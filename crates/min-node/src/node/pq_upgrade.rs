@@ -1039,6 +1039,14 @@ fn switch(
     if !state.link_registry.upgrade(&link_id, base, peer) {
         return false;
     }
+    // TASK-497: the one place both ends bind a Link to a proved peer; the
+    // pair bug report pairs only the Links named on this target.
+    tracing::info!(
+        target: crate::DIAG_PAIR_LINK_TARGET,
+        link_id = %hex::encode(link_id),
+        peer = %hex::encode(peer_addr),
+        "Link bound to the peer its upgrade proved"
+    );
     if role == crate::link::state::LinkRole::Initiator || related(&peer_addr, peer_node, state) {
         state.link_pq.note_lane_ticket(role, base, peer_addr, now);
     }

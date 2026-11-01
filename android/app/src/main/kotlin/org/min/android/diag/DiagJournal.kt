@@ -160,13 +160,23 @@ object DiagJournal {
 
     /**
      * The journal so far; empty when it is off. With a pair [code] (sent by
-     * whoever asked for the report) every pseudonym is renamed under it, so
-     * the two reports name a common peer alike.
+     * whoever asked for the report) and the [peerHashHex] on the other end,
+     * that peer and the Links bound to it are renamed under the code, so the
+     * two reports name them alike; other names stay private (TASK-497).
      */
-    fun journal(context: Context, prefs: SharedPreferences, code: ByteArray? = null): String {
+    fun journal(
+        context: Context,
+        prefs: SharedPreferences,
+        code: ByteArray? = null,
+        peerHashHex: String? = null,
+    ): String {
         if (!isEnabled(prefs)) return ""
         val dir = dir(context).absolutePath
-        return if (code == null) diagExport(dir) else diagExportPaired(dir, code)
+        return if (code == null || peerHashHex == null) {
+            diagExport(dir)
+        } else {
+            diagExportPaired(dir, code, peerHashHex)
+        }
     }
 
     /** Write [text] where the share sheet can read it. */

@@ -4112,14 +4112,15 @@ impl DeliveryPair {
     }
 
     /// The delivery leg upgrades end to end, each end naming the other's
-    /// `lxmf.delivery`.
-    async fn upgrades_on_delivery(&mut self) {
+    /// `lxmf.delivery`. Returns the Link.
+    async fn upgrades_on_delivery(&mut self) -> [u8; 16] {
         self.open(self.r_lxmf, PqLeg::Delivery).await;
         let (link_i, peer_at_i) = self.i.upgraded().await;
         let (link_r, peer_at_r) = self.r.upgraded().await;
         assert_eq!(link_i, link_r, "one Link");
         assert_eq!(peer_at_i, self.r_lxmf, "I proved R's delivery address");
         assert_eq!(peer_at_r, self.i_lxmf, "R proved I's delivery address");
+        link_i
     }
 
     fn stop(&self) {
@@ -4135,6 +4136,80 @@ async fn d1_a_node_without_propagation_answers_on_its_delivery_address() {
     let mut p = DeliveryPair::start(false);
     p.upgrades_on_delivery().await;
     p.stop();
+}
+
+/// TASK-497: each end binds the upgraded Link to the delivery address its
+/// upgrade proved, on the target the diag journal pairs Links by; a pair
+/// report renames only those. Lines of other tests' Links are filtered out
+/// by the Link id (`cargo test` runs them in one process).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_end_binds_the_link_to_the_proved_peer_for_the_pair_report() {
+    let bound = pair_links();
+    let mut p = DeliveryPair::start(false);
+    let link = hex::encode(p.upgrades_on_delivery().await);
+    let mut seen: Vec<(String, String)> = bound
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(l, _)| *l == link)
+        .cloned()
+        .collect();
+    seen.sort();
+    let mut want = vec![
+        (link.clone(), hex::encode(p.r_lxmf)),
+        (link.clone(), hex::encode(p.i_lxmf)),
+    ];
+    want.sort();
+    assert_eq!(seen, want, "I binds R's address, R binds I's, once each");
+    p.stop();
+}
+
+/// TASK-497: `(link_id, peer)` of every line on
+/// [`min_node::DIAG_PAIR_LINK_TARGET`].
+type PairLinks = Arc<Mutex<Vec<(String, String)>>>;
+
+static PAIR_LINKS: std::sync::OnceLock<PairLinks> = std::sync::OnceLock::new();
+
+struct PairLinkLayer(PairLinks);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for PairLinkLayer {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if event.metadata().target() != min_node::DIAG_PAIR_LINK_TARGET {
+            return;
+        }
+        let mut fields = PairFields::default();
+        event.record(&mut fields);
+        self.0.lock().unwrap().push((fields.link_id, fields.peer));
+    }
+}
+
+#[derive(Default)]
+struct PairFields {
+    link_id: String,
+    peer: String,
+}
+
+impl tracing::field::Visit for PairFields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "link_id" => self.link_id = format!("{value:?}"),
+            "peer" => self.peer = format!("{value:?}"),
+            _ => {}
+        }
+    }
+}
+
+/// The process-wide capture of [`PairLinks`], installed once.
+fn pair_links() -> PairLinks {
+    PAIR_LINKS
+        .get_or_init(|| {
+            use tracing_subscriber::layer::SubscriberExt;
+            let sink = PairLinks::default();
+            let subscriber = tracing_subscriber::registry().with(PairLinkLayer(sink.clone()));
+            let _ = tracing::subscriber::set_global_default(subscriber);
+            sink
+        })
+        .clone()
 }
 
 /// D2: R is a PN as well; the LR named its delivery address, so M2 must be

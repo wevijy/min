@@ -33,7 +33,7 @@ fun DiagPairDialog(nodeVm: NodeViewModel) {
         text = { Text(stringResource(R.string.diag_pair_body, ask.peerName)) },
         confirmButton = {
             DialogPrimaryButton(onClick = {
-                request = BugReportRequest(ask.code)
+                request = BugReportRequest(PairCode(ask.code, ask.peerHashHex))
                 nodeVm.signals.dismissDiagPair()
             }) {
                 Text(stringResource(R.string.diag_pair_review))

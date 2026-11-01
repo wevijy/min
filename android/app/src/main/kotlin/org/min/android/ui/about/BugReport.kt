@@ -19,11 +19,14 @@ import org.min.android.R
 import org.min.android.diag.DiagJournal
 
 /**
- * TASK-361: a bug report to show and send. [code] is null for a plain
- * report; a pair report carries the code of the request (`min:diag_pair`),
- * sent by the asker or received from them.
+ * TASK-361: the code of a pair request (`min:diag_pair`), sent by the asker
+ * or received from them, and the peer on the other end. TASK-497: only the
+ * peer and the Links bound to it are named under the code.
  */
-internal class BugReportRequest(val code: ByteArray? = null)
+internal class PairCode(val code: ByteArray, val peerHashHex: String)
+
+/** TASK-361: a bug report to show and send; [pair] is null for a plain one. */
+internal class BugReportRequest(val pair: PairCode? = null)
 
 /**
  * The report for [request], shown exactly as it will leave (TASK-213); on
@@ -40,13 +43,13 @@ internal fun BugReportHost(request: BugReportRequest?, onDone: () -> Unit) {
     // Remembered before the early return: the share outlives the dialog.
     val scope = rememberCoroutineScope()
     val report by produceState<Diagnostics?>(null, request) {
-        value = request?.let { withContext(Dispatchers.IO) { load(MinApp.from(ctx), it.code) } }
+        value = request?.let { withContext(Dispatchers.IO) { load(MinApp.from(ctx), it.pair) } }
     }
     val shown = report ?: return
     if (request == null) return
     DiagnosticsPreviewDialog(
         report = shown,
-        paired = request.code != null,
+        paired = request.pair != null,
         onShare = {
             onDone()
             scope.launch { share(MinApp.from(ctx), shown, resources.getString(R.string.about_log_chooser)) }
@@ -55,12 +58,12 @@ internal fun BugReportHost(request: BugReportRequest?, onDone: () -> Unit) {
     )
 }
 
-private fun load(app: MinApp, code: ByteArray?): Diagnostics {
+private fun load(app: MinApp, pair: PairCode?): Diagnostics {
     val metrics = runCatching { app.nodeRepository.metrics() }.getOrNull()
-    val journal = runCatching { DiagJournal.journal(app, app.prefs, code) }.getOrDefault("")
+    val journal = runCatching { DiagJournal.journal(app, app.prefs, pair?.code, pair?.peerHashHex) }.getOrDefault("")
     val counters = metrics?.let { DiagJournal.metricsLine(it) + "\n" + DiagJournal.txCtxLine(it) }
     val uptimeMs = SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()
-    val header = DiagJournal.header(app.prefs, counters, code != null, journal, uptimeMs)
+    val header = DiagJournal.header(app.prefs, counters, pair != null, journal, uptimeMs)
     return Diagnostics(header = header, journal = journal)
 }
 

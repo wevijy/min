@@ -9,8 +9,13 @@
 //! journal secret, so it survives a restart and is unreadable without the
 //! Keystore. It lives exactly as long as the journal: [`super::journal`]
 //! deletes it with the segments.
+//!
+//! TASK-497: the asker holds the code, so any value it knows (a contact, a
+//! heard announce) it can rename too and look for in the report. A pair
+//! report therefore renames only the asker's address and the Links the node
+//! bound to it ([`Names::bind`]); everything else stays private.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -40,9 +45,37 @@ pub(crate) const PAIR_MARK: char = '#';
 /// Bytes of the length prefix of a record on disk.
 const LEN_PREFIX: usize = 4;
 
-/// Pseudonym → value.
+/// Between the Link and the peer in a binding record. A value never holds
+/// it, so a record with it is a binding.
+const BIND_SEP: char = ' ';
+
+/// Pseudonym → value, and peer → the Links bound to it.
 pub(crate) struct Names {
     map: Mutex<HashMap<String, String>>,
+    links: Mutex<Links>,
+}
+
+/// Peer value → Link values; `len` counts the bindings for the cap.
+#[derive(Default)]
+struct Links {
+    by_peer: HashMap<String, HashSet<String>>,
+    len: usize,
+}
+
+impl Links {
+    /// Add `link` → `peer`; `false` if it was there or the cap is reached.
+    fn insert(&mut self, link: &str, peer: &str) -> bool {
+        if self.len >= MAX_NAMES {
+            return false;
+        }
+        let added = self
+            .by_peer
+            .entry(peer.to_string())
+            .or_default()
+            .insert(link.to_string());
+        self.len += usize::from(added);
+        added
+    }
 }
 
 impl Names {
@@ -54,6 +87,7 @@ impl Names {
         pseudonym: impl Fn(&str) -> String,
     ) -> Self {
         let mut map = HashMap::new();
+        let mut links = Links::default();
         let bytes = std::fs::read(dir.join(NAMES)).unwrap_or_default();
         let mut rest = bytes.as_slice();
         while rest.len() >= LEN_PREFIX && map.len() < MAX_NAMES {
@@ -69,11 +103,19 @@ impl Names {
             let Ok(value) = String::from_utf8(value) else {
                 break;
             };
-            map.insert(pseudonym(&value), value);
+            match value.split_once(BIND_SEP) {
+                Some((link, peer)) => {
+                    links.insert(link, peer);
+                }
+                None => {
+                    map.insert(pseudonym(&value), value);
+                }
+            }
             rest = tail;
         }
         Self {
             map: Mutex::new(map),
+            links: Mutex::new(links),
         }
     }
 
@@ -90,19 +132,35 @@ impl Names {
             return None;
         }
         map.insert(pseudonym.to_string(), value.to_string());
-        let blob = seal(value.as_bytes(), secret, NAMES_DOMAIN, b"");
-        let mut record = Vec::with_capacity(LEN_PREFIX + blob.len());
-        record.extend_from_slice(&(blob.len() as u32).to_be_bytes());
-        record.extend_from_slice(&blob);
-        Some(record)
+        Some(record(value, secret))
     }
 
-    /// `text` with every known pseudonym renamed under `code`; an unknown
-    /// one stays as it is, private.
-    pub(crate) fn pair(&self, text: &str, mark: char, hex_len: usize, code: &[u8]) -> String {
-        let Ok(map) = self.map.lock() else {
+    /// TASK-497: remember that the node bound `link` to `peer`, the address
+    /// its upgrade proved. A new binding returns the record to append.
+    pub(crate) fn bind(&self, link: &str, peer: &str, secret: &[u8; DEK_LEN]) -> Option<Vec<u8>> {
+        let mut links = self.links.lock().ok()?;
+        if !links.insert(link, peer) {
+            return None;
+        }
+        Some(record(&format!("{link}{BIND_SEP}{peer}"), secret))
+    }
+
+    /// `text` with the pseudonyms of `peer` and of the Links bound to it
+    /// renamed under `code`; every other one stays as it is, private.
+    pub(crate) fn pair(
+        &self,
+        text: &str,
+        mark: char,
+        hex_len: usize,
+        code: &[u8],
+        peer: &str,
+    ) -> String {
+        let (Ok(map), Ok(links)) = (self.map.lock(), self.links.lock()) else {
             return text.to_string();
         };
+        let peer_links = links.by_peer.get(peer);
+        let shared =
+            |value: &String| value == peer || peer_links.is_some_and(|l| l.contains(value));
         let key = pair_key(code);
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
@@ -111,7 +169,8 @@ impl Names {
             let token = rest[at..].get(..mark.len_utf8() + hex_len);
             let value = token
                 .filter(|t| t[mark.len_utf8()..].bytes().all(|b| b.is_ascii_hexdigit()))
-                .and_then(|t| map.get(t));
+                .and_then(|t| map.get(t))
+                .filter(|v| shared(v));
             match (token, value) {
                 (Some(token), Some(value)) => {
                     let digest = keyed_digest(&key, PAIR_INFO, value.as_bytes());
@@ -133,6 +192,15 @@ impl Names {
     pub(crate) fn len(&self) -> usize {
         self.map.lock().map(|m| m.len()).unwrap_or(0)
     }
+}
+
+/// `value` sealed under `secret`, length-prefixed, as the table file holds it.
+fn record(value: &str, secret: &[u8; DEK_LEN]) -> Vec<u8> {
+    let blob = seal(value.as_bytes(), secret, NAMES_DOMAIN, b"");
+    let mut record = Vec::with_capacity(LEN_PREFIX + blob.len());
+    record.extend_from_slice(&(blob.len() as u32).to_be_bytes());
+    record.extend_from_slice(&blob);
+    record
 }
 
 /// The 32-byte HMAC key a pair code stands for.

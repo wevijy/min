@@ -84,6 +84,13 @@ impl Active {
         name
     }
 
+    /// TASK-497: the node bound `link` to `peer`.
+    fn bind(&self, link: &str, peer: &str) {
+        if let Some(record) = self.names.bind(link, peer, &self.secret) {
+            self.writer.push_name(record);
+        }
+    }
+
     fn push(&self, line: String) {
         self.writer.push(line, |dropped| {
             line::format_note(
@@ -149,16 +156,22 @@ impl Diag {
         journal::read_all(dir)
     }
 
-    /// [`Self::export`] with every pseudonym renamed under the pair `code`,
-    /// so the peer's report, renamed under the same code, names each node
-    /// alike. Without a running journal the names are not known: nothing
-    /// is renamed.
-    pub(crate) fn export_paired(&self, dir: &Path, code: &[u8]) -> std::io::Result<String> {
+    /// [`Self::export`] with the pseudonyms of `peer` (lowercase hex) and of
+    /// the Links bound to it renamed under the pair `code`, so the peer's
+    /// report, renamed under the same code, names them alike; every other
+    /// name stays private (TASK-497). Without a running journal the names
+    /// are not known: nothing is renamed.
+    pub(crate) fn export_paired(
+        &self,
+        dir: &Path,
+        code: &[u8],
+        peer: &str,
+    ) -> std::io::Result<String> {
         let text = self.export(dir)?;
         Ok(match self.active() {
             Some(active) => active
                 .names
-                .pair(&text, PSEUDONYM_MARK, 2 * PSEUDONYM_LEN, code),
+                .pair(&text, PSEUDONYM_MARK, 2 * PSEUDONYM_LEN, code, peer),
             None => text,
         })
     }
@@ -183,6 +196,11 @@ impl Diag {
         if let Some(active) = self.active() {
             let line = line::format_event(event, active.offset_ms(), &|v| active.pseudonym(v));
             active.push(line);
+            if event.metadata().target() == min_node::DIAG_PAIR_LINK_TARGET {
+                if let Some((link, peer)) = line::link_binding(event) {
+                    active.bind(&link, &peer);
+                }
+            }
         }
     }
 
@@ -264,19 +282,25 @@ pub fn diag_export(dir: String) -> Result<String, FfiError> {
         .map_err(|e| FfiError::Io(format!("diag journal: {e}")))
 }
 
-/// The journal in `dir` for a pair report: every pseudonym renamed under
-/// `code`, the code of a [`NodeApi::send_diag_pair`](crate::NodeApi) request
-/// or of the peer's. The code itself is not in the text.
+/// The journal in `dir` for a pair report with `peer_hash_hex`: its name
+/// and those of the Links bound to it renamed under `code`, the code of a
+/// [`NodeApi::send_diag_pair`](crate::NodeApi) request or of the peer's;
+/// other names stay private (TASK-497). The code itself is not in the text.
 #[uniffi::export]
-pub fn diag_export_paired(dir: String, code: Vec<u8>) -> Result<String, FfiError> {
+pub fn diag_export_paired(
+    dir: String,
+    code: Vec<u8>,
+    peer_hash_hex: String,
+) -> Result<String, FfiError> {
     if code.len() != min_node::DIAG_PAIR_CODE_LEN {
         return Err(FfiError::InvalidArgument(format!(
             "diag pair code must be {} bytes",
             min_node::DIAG_PAIR_CODE_LEN
         )));
     }
+    let peer = hex::encode(crate::parse_dest_hash(&peer_hash_hex)?);
     JOURNAL
-        .export_paired(&PathBuf::from(dir), &code)
+        .export_paired(&PathBuf::from(dir), &code, &peer)
         .map_err(|e| FfiError::Io(format!("diag journal: {e}")))
 }
 

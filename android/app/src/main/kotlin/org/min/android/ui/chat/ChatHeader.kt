@@ -34,6 +34,7 @@ import org.min.android.node.ConnStatus
 import org.min.android.R
 import org.min.android.ui.about.BugReportHost
 import org.min.android.ui.about.BugReportRequest
+import org.min.android.ui.about.PairCode
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
@@ -97,7 +98,7 @@ internal fun ChatHeader(
     onVerify: () -> Unit,
     onEstablishSecure: () -> Unit,
     /** TASK-361: ask the peer for a pair bug report; the pair code, or null. */
-    onAskBugReport: suspend () -> ByteArray?,
+    onAskBugReport: suspend () -> PairCode?,
 ) {
     Row(
         modifier = Modifier
@@ -301,9 +302,9 @@ internal fun ChatHeader(
                     onClick = {
                         moreOpen = false
                         scope.launch {
-                            val code = onAskBugReport()
-                            if (code != null) {
-                                bugReport = BugReportRequest(code)
+                            val pair = onAskBugReport()
+                            if (pair != null) {
+                                bugReport = BugReportRequest(pair)
                             } else {
                                 Toast.makeText(ctx, R.string.chat_ask_bug_report_failed, Toast.LENGTH_LONG).show()
                             }

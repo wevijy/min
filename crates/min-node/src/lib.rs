@@ -22,6 +22,10 @@ pub use min_crypto::wrapper::flags::F_DELIVERY_ACK;
 /// made with no node running in the same wire the node builds.
 pub use min_lxmf::build_edit_message;
 pub use min_lxmf::DIAG_PAIR_CODE_LEN;
+/// TASK-497: the `tracing` target of the line that binds an upgraded Link
+/// to the peer its upgrade proved (`link_id`, `peer`). A pair bug report
+/// renames the asker's address and the Links bound to it, nothing else.
+pub const DIAG_PAIR_LINK_TARGET: &str = "min_node::diag_pair_link";
 /// TASK-234: how many members forward a newcomer's Welcome.
 pub use min_lxmf::WELCOME_FORWARDERS;
 /// TASK-335: a file bubble's preview as the wire takes it, so `min-ffi`

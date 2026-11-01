@@ -209,3 +209,29 @@ impl Visit for Fields<'_> {
         self.text(field, &format!("{value:?}"));
     }
 }
+
+/// TASK-497: the `link_id` and `peer` of the node's binding line, lowercase,
+/// as the journal names them; `None` unless both are hex identifiers.
+pub(crate) fn link_binding(event: &Event<'_>) -> Option<(String, String)> {
+    let mut binding = Binding::default();
+    event.record(&mut binding);
+    let (link, peer) = (binding.link?, binding.peer?);
+    (is_hex_identifier(&link) && is_hex_identifier(&peer)).then_some((link, peer))
+}
+
+#[derive(Default)]
+struct Binding {
+    link: Option<String>,
+    peer: Option<String>,
+}
+
+impl Visit for Binding {
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        let value = format!("{value:?}").to_ascii_lowercase();
+        match field.name() {
+            "link_id" => self.link = Some(value),
+            "peer" => self.peer = Some(value),
+            _ => {}
+        }
+    }
+}

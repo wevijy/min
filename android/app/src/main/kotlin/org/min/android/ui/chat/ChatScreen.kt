@@ -66,6 +66,7 @@ import org.min.android.media.readAtMost
 import org.min.android.service.MessageActions
 import org.min.android.service.pictureExport
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.about.PairCode
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.FollowNewest
 import org.min.android.ui.nearby.ContactRow
@@ -383,7 +384,9 @@ fun ChatScreen(
                     nodeVm.signals.establishSecure(peerHashHex)
                 }
             },
-            onAskBugReport = { nodeVm.signals.askBugReport(peerHashHex) },
+            onAskBugReport = {
+                nodeVm.signals.askBugReport(peerHashHex)?.let { PairCode(it, peerHashHex) }
+            },
         )
 
         if (searchOpen) {
