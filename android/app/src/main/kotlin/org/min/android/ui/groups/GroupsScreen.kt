@@ -22,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +68,7 @@ fun GroupsScreen(
             onBack = onBack,
         )
         state.groupCreateError?.let { ErrorNote(it, onDismiss = nodeVm::clearGroupCreateError) }
+        OpenCreatedGroup(state.createdGroup, onOpen = onOpenGroup, onConsumed = nodeVm::consumeCreatedGroup)
         Box(modifier = Modifier.fillMaxSize()) {
             if (groups.isEmpty()) {
                 Text(
@@ -109,6 +111,19 @@ fun GroupsScreen(
                 showCreate = false
             },
         )
+    }
+}
+
+/**
+ * TASK-565: a group created here opens as soon as the node reports it, so
+ * "Create" lands in the new group instead of back on the list.
+ */
+@Composable
+internal fun OpenCreatedGroup(created: Pair<String, String>?, onOpen: (String, String) -> Unit, onConsumed: () -> Unit) {
+    LaunchedEffect(created) {
+        val (gid, name) = created ?: return@LaunchedEffect
+        onConsumed()
+        onOpen(gid, name)
     }
 }
 

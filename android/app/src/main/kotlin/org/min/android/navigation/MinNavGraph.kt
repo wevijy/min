@@ -104,6 +104,8 @@ fun MinNavGraph(
     onOnboarded: () -> Unit = {},
     deepLinkChat: Pair<String, String>? = null,
     onDeepLinkConsumed: () -> Unit = {},
+    deepLinkGroup: Pair<String, String>? = null,
+    onDeepLinkGroupConsumed: () -> Unit = {},
     deepLinkIntro: String? = null,
     onDeepLinkIntroConsumed: () -> Unit = {},
     navController: NavHostController = rememberNavController(),
@@ -120,6 +122,16 @@ fun MinNavGraph(
             }
         }
         onDeepLinkConsumed()
+    }
+    // TASK-565: the same for a group's notification.
+    LaunchedEffect(deepLinkGroup) {
+        val (gid, name) = deepLinkGroup ?: return@LaunchedEffect
+        if (isOnboarded) {
+            navController.navigate("${Routes.GROUP_CHAT}/$gid/${Uri.encode(name)}") {
+                launchSingleTop = true
+            }
+        }
+        onDeepLinkGroupConsumed()
     }
     // ONBOARD-1: deep link from `min://intro`. TASK-414: it lands where a pasted
     // link does — the card sheet on Nearby, "Scan", asking "Add …?" — so the

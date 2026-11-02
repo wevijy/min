@@ -142,6 +142,8 @@ data class NodeUiState(
      * already closed by then, so without this the failure was a log line.
      */
     @StringRes val groupCreateError: Int? = null,
+    /** TASK-565: the group this node just created, as (id, name), to open; consumed by the screen. */
+    val createdGroup: Pair<String, String>? = null,
     /**
      * A-S4d: dest_hex values of peers with a currently Established PQXDH→MLS
      * secure session. The UI draws a green shield for them; a tap on a grey shield

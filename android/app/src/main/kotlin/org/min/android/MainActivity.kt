@@ -52,6 +52,7 @@ import org.min.android.service.openBatteryExemptionRequest
 import org.min.android.service.shouldAskBluetoothEnableAtStart
 import org.min.android.service.shouldOfferBatteryExemption
 import org.min.android.store.ContactStore
+import org.min.android.store.GroupStore
 import org.min.android.store.InterfaceStore
 import org.min.android.ui.applock.LockGateScreen
 import org.min.android.ui.components.BatteryExemptionSheet
@@ -144,9 +145,21 @@ class MainActivity : FragmentActivity() {
      */
     private fun consumeChatExtra() {
         val i = intent ?: return
+        // TASK-565: a group's notification names the group the same way.
+        i.getStringExtra(MinService.EXTRA_OPEN_GROUP_ID)?.let { gid ->
+            i.removeExtra(MinService.EXTRA_OPEN_GROUP_ID)
+            pendingGroup.value = gid to (groupNames.nameFor(gid) ?: gid.take(8))
+        }
         val hash = i.getStringExtra(MinService.EXTRA_OPEN_CHAT_HASH) ?: return
         i.removeExtra(MinService.EXTRA_OPEN_CHAT_HASH)
         pendingChat.value = chatDeepLink(hash, contactAliases)
+    }
+
+    /** TASK-565: the group a notification tap opens, as (id, name); consumed like [pendingChat]. */
+    private val pendingGroup = mutableStateOf<Pair<String, String>?>(null)
+
+    private val groupNames: GroupStore by lazy {
+        GroupStore(sealedContactPrefs(getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)))
     }
 
     /** TASK-266: the saved aliases, which alone name a chat opened from outside. */
@@ -208,7 +221,10 @@ class MainActivity : FragmentActivity() {
         // in the correct state.
         setScreenSecure(false)
         freshStart = savedInstanceState == null
-        if (!maybeRequestNotifications()) maybeRequestBlePermissions()
+        // TASK-565: nothing is asked before onboarding — a stock dialog over the
+        // first screen, before the person knows what Min is. The questions come
+        // when the node first starts ([onOnboardingComplete]), which needs them.
+        if (MinApp.from(this).isOnboarded) askStartupPermissions()
         lockEnabled.value = appLockVault.isEnabled()
         consumeChatExtra()
         consumeIntroLink()
@@ -310,6 +326,8 @@ class MainActivity : FragmentActivity() {
                             onOnboarded = ::onOnboardingComplete,
                             deepLinkChat = pendingChat.value,
                             onDeepLinkConsumed = { pendingChat.value = null },
+                            deepLinkGroup = pendingGroup.value,
+                            onDeepLinkGroupConsumed = { pendingGroup.value = null },
                             deepLinkIntro = pendingIntroLink.value,
                             onDeepLinkIntroConsumed = { pendingIntroLink.value = null },
                             navController = navController,
@@ -374,6 +392,12 @@ class MainActivity : FragmentActivity() {
     fun onOnboardingComplete() {
         MinApp.from(this).startNodeService()
         bindNode()
+        askStartupPermissions()
+    }
+
+    /** Notifications first, then BLE after its answer (TASK-395 item a). */
+    private fun askStartupPermissions() {
+        if (!maybeRequestNotifications()) maybeRequestBlePermissions()
     }
 
     /**

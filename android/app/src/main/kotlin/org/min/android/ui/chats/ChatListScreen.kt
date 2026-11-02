@@ -316,12 +316,7 @@ fun ChatListScreen(
                 selected = folder,
                 onSelect = { folderIdx = it.ordinal },
                 folders = folders,
-                counts = mapOf(
-                    ChatFolder.All to feed.size,
-                    ChatFolder.Direct to feed.count { it is FeedItem.Direct },
-                    ChatFolder.Groups to feed.count { it is FeedItem.Group },
-                    ChatFolder.Channels to feed.count { it is FeedItem.Channel },
-                ),
+                counts = folderUnreadCounts(feed),
             )
         }
         val filteredFeed = feed.inFolder(folder)
@@ -973,6 +968,19 @@ internal fun ChatsStatusChip(ui: NodeUiState, onClick: () -> Unit) {
         online = ui.farContacts.isNotEmpty(),
     )
 }
+
+/**
+ * TASK-565: a folder's badge is what waits to be read in it — the sum of
+ * unread, not the number of chats (a list of read chats showed "12"). Group
+ * and channel unread is not tracked yet ([FeedItem.unread] is an honest 0),
+ * so their folders show no badge rather than a made-up one.
+ */
+internal fun folderUnreadCounts(feed: List<FeedItem>): Map<ChatFolder, Int> = mapOf(
+    ChatFolder.All to feed.sumOf { it.unread },
+    ChatFolder.Direct to feed.filterIsInstance<FeedItem.Direct>().sumOf { it.unread },
+    ChatFolder.Groups to feed.filterIsInstance<FeedItem.Group>().sumOf { it.unread },
+    ChatFolder.Channels to feed.filterIsInstance<FeedItem.Channel>().sumOf { it.unread },
+)
 
 internal fun chatListHasRows(feedSize: Int, pendingInvites: Int, refusedInvites: Long): Boolean =
     feedSize > 0 || pendingInvites > 0 || refusedInvites > 0L

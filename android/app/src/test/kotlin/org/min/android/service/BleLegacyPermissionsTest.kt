@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.service
 
+import org.min.android.MinApp
+import org.junit.Before
 import android.Manifest
 import android.content.pm.PackageManager
 import org.junit.Assert.assertTrue
@@ -24,6 +26,12 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30])
 class BleLegacyPermissionsTest {
+
+    /** TASK-565: the start asks only once Min is onboarded; these are such starts. */
+    @Before
+    fun onboarded() {
+        MinApp.from(RuntimeEnvironment.getApplication()).isOnboarded = true
+    }
 
     @Test
     fun api30_start_asks_for_the_permission_ble_needs() {

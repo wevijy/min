@@ -59,6 +59,14 @@ object GroupReducer {
     }
 
     /**
+     * TASK-565: a `GroupCreated` of the owner path — the group this node just
+     * created ([onGroupCreated] names it from the pending queue). A Welcome
+     * always lists other members.
+     */
+    fun createdByMe(memberHashesHex: List<String>, myDestHashHex: String): Boolean =
+        memberHashesHex.all { it.equals(myDestHashHex, ignoreCase = true) }
+
+    /**
      * `NodeEvent::GroupMemberAdded` reducer (owner-side emit after a successful
      * `add_member` + fan-out, or receiver-side via `GroupCommitApplied`).
      * Self-filter is enforced: hard-fail (see the invariant in the doc comment).

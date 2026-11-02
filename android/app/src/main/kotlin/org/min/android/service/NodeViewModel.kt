@@ -534,6 +534,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     /** TASK-190: the create-group failure has been seen. */
     fun clearGroupCreateError() = _state.update { it.copy(groupCreateError = null) }
 
+    /** TASK-565: the created group has been opened. */
+    fun consumeCreatedGroup() = _state.update { it.copy(createdGroup = null) }
+
     /**
      * UX-bug-2: re-serialize the in-memory [pendingCreateNames] into sealed
      * prefs. Called whenever a name is popped (consumed by `GroupCreated`)
@@ -1035,6 +1038,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // mirror the new in-memory state to sealed prefs so the next
                 // process restart hydrates the right names.
                 syncPendingCreateNamesToPrefs()
+                // TASK-565: the group just created opens at once.
+                if (GroupReducer.createdByMe(ev.membersHex, me)) {
+                    val gid = ev.groupIdHex.lowercase()
+                    _state.update { it.copy(createdGroup = gid to (groupStore.nameFor(gid) ?: gid.take(8))) }
+                }
                 if (isRejoin) {
                     val gid = ev.groupIdHex.lowercase()
                     val now = System.currentTimeMillis()

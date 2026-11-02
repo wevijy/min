@@ -59,8 +59,21 @@ object MissedSource {
         else -> null
     }
 
-    /** A direct-chat key (bare dest-hash) — the only kind a tap can deep-link to. */
+    /** A direct-chat key (bare dest-hash). */
     fun isDirect(key: String): Boolean = ':' !in key
+
+    /**
+     * The extra a tap on a notification of the single chat [soleKey] carries:
+     * a direct chat by its hash, TASK-565 a group by its id. Null — a summary
+     * of several chats, or a channel, whose name only the node store knows —
+     * opens the app at the chat list.
+     */
+    fun tapExtra(soleKey: String?): Pair<String, String>? {
+        val key = soleKey ?: return null
+        if (isDirect(key)) return MinService.EXTRA_OPEN_CHAT_HASH to key
+        val id = key.substringAfter(':')
+        return if (key == FeedItem.groupKey(id)) MinService.EXTRA_OPEN_GROUP_ID to id else null
+    }
 
     /**
      * Line name for a [MissedTracker] key: the contact's name, the group's

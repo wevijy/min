@@ -1109,11 +1109,9 @@ class MinService : Service() {
         // TASK-182 item 13: the deep-link goes only to a 1:1 chat; a group or
         // a channel opens the app (their nav-arg is different). The lock gate
         // intercepts the tap and asks for the PIN before the chat is shown.
-        val soleKey = chats.singleOrNull()?.key
-        if (soleKey != null && MissedSource.isDirect(soleKey)) {
-            // TASK-266: the hash alone; the activity names the chat itself.
-            tapIntent.putExtra(EXTRA_OPEN_CHAT_HASH, soleKey)
-        }
+        // TASK-266: the id alone; the activity names the chat itself.
+        // TASK-565: a group's notification opens the group.
+        MissedSource.tapExtra(chats.singleOrNull()?.key)?.let { (extra, id) -> tapIntent.putExtra(extra, id) }
         val tap = PendingIntent.getActivity(
             this,
             0,
@@ -1368,6 +1366,9 @@ class MinService : Service() {
 
         // MSGR-NOTIFY N2: single-sender deep-link → a specific chat.
         const val EXTRA_OPEN_CHAT_HASH = "open_chat_hash"
+
+        /** TASK-565: the group a notification tap opens. */
+        const val EXTRA_OPEN_GROUP_ID = "open_group_id"
 
         // GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND: how many events we keep
         // while there is no subscriber. Matches extraBufferCapacity of the live stream —

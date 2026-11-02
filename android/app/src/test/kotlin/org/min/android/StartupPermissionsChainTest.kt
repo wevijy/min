@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android
 
+import org.robolectric.RuntimeEnvironment
+import org.min.android.MinApp
+import org.junit.Before
 import android.Manifest
 import android.app.Activity
 import android.app.Application
@@ -29,6 +32,12 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class StartupPermissionsChainTest {
+
+    /** TASK-565: the start asks only once Min is onboarded; these are such starts. */
+    @Before
+    fun onboarded() {
+        MinApp.from(RuntimeEnvironment.getApplication()).isOnboarded = true
+    }
 
     @Test
     fun api35_start_asks_one_thing_at_a_time_and_ble_after_the_notification_answer() {
@@ -171,6 +180,7 @@ class StartupPermissionsChainTest {
 
     @Test
     fun api35_before_onboarding_there_is_no_battery_sheet() {
+        MinApp.from(RuntimeEnvironment.getApplication()).isOnboarded = false
         val controller = Robolectric.buildActivity(MainActivity::class.java)
         shadowOf(controller.get().application)
             .grantPermissions(Manifest.permission.POST_NOTIFICATIONS, *blePermissions(35))
