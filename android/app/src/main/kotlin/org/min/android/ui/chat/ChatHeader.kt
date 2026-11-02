@@ -213,7 +213,8 @@ internal fun ChatHeader(
                 val statusColor = when (if (presence is Presence.Away) conn else ConnStatus.CONNECTED) {
                     ConnStatus.CONNECTED -> MaterialTheme.minColors.okInk
                     ConnStatus.CONNECTING -> MaterialTheme.minColors.text2
-                    ConnStatus.OFFLINE -> MaterialTheme.colorScheme.error
+                    // TASK-559: a peer out of reach is normal in a mesh, not an error.
+                    ConnStatus.OFFLINE -> MaterialTheme.minColors.text2
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

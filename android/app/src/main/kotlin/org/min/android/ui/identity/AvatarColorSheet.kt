@@ -46,7 +46,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -167,7 +166,7 @@ private fun AutoButton(selected: Boolean, onClick: () -> Unit) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text("A", color = Color.White, fontSize = 15.sp)
+        Text("A", color = Color.White, style = MaterialTheme.typography.titleMedium)
     }
 }
 

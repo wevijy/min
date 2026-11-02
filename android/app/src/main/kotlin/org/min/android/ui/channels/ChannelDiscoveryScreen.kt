@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,7 +40,6 @@ import org.min.android.ui.components.FOREIGN_NAME_MAX_LINES
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
-import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.switchRow
 import org.min.android.channel.visibleChannels
 
@@ -110,7 +110,7 @@ fun ChannelDiscoveryScreen(
                     title = stringResource(R.string.channels_show_strangers),
                     modifier = Modifier.switchRow(on = showStrangers) { showStrangers = it },
                     subtitle = stringResource(R.string.channels_show_strangers_hint),
-                    right = { Toggle(on = showStrangers) },
+                    right = { Switch(checked = showStrangers, onCheckedChange = null) },
                 )
                 if (ui.hiddenChannels.isNotEmpty()) {
                     MinRow(

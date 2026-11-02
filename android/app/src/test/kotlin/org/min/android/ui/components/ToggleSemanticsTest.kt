@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.components
 
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,7 +23,10 @@ import org.junit.runner.RunWith
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 
-/** TASK-190: TalkBack hears a switch with its state, once per row. */
+/**
+ * TASK-190: TalkBack hears a switch with its state, once per row.
+ * TASK-559: the switch in the row is the M3 `Switch`, display-only.
+ */
 @RunWith(RobolectricTestRunner::class)
 class ToggleSemanticsTest {
 
@@ -30,18 +34,6 @@ class ToggleSemanticsTest {
     val compose = createComposeRule()
 
     private val isSwitch = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
-
-    @Test
-    fun standalone_toggle_is_a_switch_with_state() {
-        compose.setContent {
-            MinTheme {
-                var on by remember { mutableStateOf(false) }
-                Toggle(on = on, onChange = { on = it })
-            }
-        }
-        compose.onNode(isSwitch).assertIsOff().performClick()
-        compose.onNode(isSwitch).assertIsOn()
-    }
 
     @Test
     fun a_switch_row_is_one_focus_stop() {
@@ -52,7 +44,7 @@ class ToggleSemanticsTest {
                     title = "Typing indicator",
                     modifier = Modifier.switchRow(on = on) { on = it },
                     subtitle = "Show when I type",
-                    right = { Toggle(on = on) },
+                    right = { Switch(checked = on, onCheckedChange = null) },
                 )
             }
         }

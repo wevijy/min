@@ -2,6 +2,7 @@
 package org.min.android.ui.settings
 
 import android.content.res.Configuration
+import androidx.compose.material3.Switch
 import androidx.compose.ui.tooling.preview.Preview
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,7 +43,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -75,7 +75,6 @@ import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.ShowsErrorsInline
 import org.min.android.ui.components.rememberBleBlocker
 import org.min.android.ui.components.rememberBleFix
-import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinPreviewSurface
@@ -471,12 +470,7 @@ internal fun DeleteButton(onClick: () -> Unit) {
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            "✕",
-            color = MaterialTheme.minColors.text3,
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
+        Icon(MinIcons.X, contentDescription = null, tint = MaterialTheme.minColors.text3, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -654,7 +648,7 @@ private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
-        Toggle(on = on)
+        Switch(checked = on, onCheckedChange = null)
     }
 }
 
@@ -699,7 +693,7 @@ private fun TransportRow(
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.weight(1f),
         )
-        Toggle(on = on)
+        Switch(checked = on, onCheckedChange = null)
     }
 }
 

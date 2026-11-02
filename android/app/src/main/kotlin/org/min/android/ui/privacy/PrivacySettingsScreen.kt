@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,7 +36,6 @@ import org.min.android.service.NotificationContent
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
-import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.switchRow
 import org.min.android.ui.settings.SectionLabel
 import org.min.android.ui.theme.MinDimens
@@ -256,7 +256,7 @@ private fun ToggleRow(
         modifier = Modifier.switchRow(on = checked, onChange = onChange),
         subtitle = stringResource(sub),
         left = { RowIcon(icon, tint) },
-        right = { Toggle(on = checked) },
+        right = { Switch(checked = checked, onCheckedChange = null) },
     )
 }
 

@@ -44,7 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.media.AvatarEncoding
@@ -364,7 +363,7 @@ private fun IdCard(hash: String) {
         Text(
             hash,
             color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 17.sp,
+            style = MaterialTheme.typography.titleLarge,
             fontFamily = FontFamily.Monospace,
         )
     }

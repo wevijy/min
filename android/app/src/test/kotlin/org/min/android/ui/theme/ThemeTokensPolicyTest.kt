@@ -45,6 +45,32 @@ class ThemeTokensPolicyTest {
     }
 
     /**
+     * TASK-559: text sizes come from the type scale in `ui/theme/Typography.kt`
+     * — only it follows the S/M/L text-size setting. A `14.sp` at a call site
+     * stays 14 whatever the user picked, and starts a second scale.
+     */
+    @Test
+    fun noFontSizeLiteralsOutsideTheme() {
+        val inlineSize = Regex("""\b\d+(\.\d+)?f?\.sp\b""")
+        var files = 0
+        val offenders = mutableListOf<String>()
+        for (file in MainSourceTree.files()) {
+            files++
+            val text = file.readText()
+            val mask = MainSourceTree.masked(text)
+            val rel = MainSourceTree.relative(file)
+            if (rel.startsWith(themeDir)) continue
+            val hits = inlineSize.findAll(mask)
+            hits.forEach { offenders += "$rel:${MainSourceTree.lineAt(text, it.range.first)}" }
+        }
+        // Live controls: the matcher finds the form it bans, and the walk read
+        // the tree. The theme spells sizes through `s(size, …)`, so it shows none.
+        assertTrue("the matcher is blind", inlineSize.containsMatchIn("Text(x, fontSize = 13.sp)"))
+        assertTrue("the walk read too few files ($files)", files >= MIN_FILES)
+        assertEquals("font sizes outside $themeDir (of $files files)", emptyList<String>(), offenders)
+    }
+
+    /**
      * Stock components keep Material's own radii: moving them onto the
      * prototype's is a visible change of its own, not part of the token.
      */
@@ -56,5 +82,10 @@ class ThemeTokensPolicyTest {
         assertEquals(stock.medium, MinMaterialShapes.medium)
         assertEquals(stock.large, MinMaterialShapes.large)
         assertEquals(stock.extraLarge, MinMaterialShapes.extraLarge)
+    }
+
+    private companion object {
+        /** The tree holds well over this many sources; fewer means the walk broke. */
+        const val MIN_FILES = 100
     }
 }

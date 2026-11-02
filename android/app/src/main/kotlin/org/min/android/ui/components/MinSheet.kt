@@ -42,7 +42,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.SecureFlagPolicy
 import org.min.android.R
 import org.min.android.ui.theme.MinDimens
@@ -177,10 +176,7 @@ fun MinDialog(
         if (title != null) {
             Box(modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 10.dp)) {
                 ProvideTextStyle(
-                    MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
+                    MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     title,
                 )
             }

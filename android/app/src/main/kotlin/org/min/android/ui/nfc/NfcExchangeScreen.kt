@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,6 +27,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import org.min.android.R
 import org.min.android.nfc.NfcState
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.contacts.CardButton
 
 /**
  * ONBOARD-1-NFC: the tap exchange of contact cards. TASK-398: one tap moves
@@ -101,9 +101,7 @@ private fun NfcUnavailable(message: String, action: Pair<String, () -> Unit>?) {
     )
     if (action != null) {
         Spacer(Modifier.height(8.dp))
-        OutlinedButton(onClick = action.second, modifier = Modifier.fillMaxWidth()) {
-            Text(action.first)
-        }
+        CardButton(null, action.first, action.second, Modifier.fillMaxWidth())
     }
 }
 

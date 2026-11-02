@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.searchKeys
 import org.min.android.ui.components.rememberClockFormat
 import androidx.compose.foundation.background
@@ -28,8 +31,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import org.min.android.R
 import org.min.android.service.MsgSearchResult
 import org.min.android.ui.components.NoSearchResults
@@ -74,12 +75,7 @@ internal fun ChatSearchBar(
         )
         if (query.isNotEmpty()) {
             IconButton(onClick = onClear) {
-                Text(
-                    "✕",
-                    color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.semantics { contentDescription = clearDesc },
-                )
+                Icon(MinIcons.X, contentDescription = clearDesc, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(20.dp))
             }
         }
     }

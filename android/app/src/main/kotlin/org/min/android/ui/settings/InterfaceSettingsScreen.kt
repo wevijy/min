@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -50,7 +51,6 @@ import org.min.android.store.InterfaceStore
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.ui.components.ScreenHeader
-import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.AccentChoicesDark
 import org.min.android.ui.theme.AccentChoicesLight
@@ -198,7 +198,7 @@ internal fun ToggleRow(
                 )
             }
         }
-        Toggle(on = on)
+        Switch(checked = on, onCheckedChange = null)
     }
 }
 

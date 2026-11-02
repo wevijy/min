@@ -20,7 +20,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import org.min.android.node.ConfigFallbackReason
 import org.min.android.R
 import org.min.android.node.configFallbackReason
@@ -66,7 +65,7 @@ fun ConfigIgnoredBanner(fallback: ConfigFallback, modifier: Modifier = Modifier)
         Text(
             text = stringResource(body),
             color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 13.sp,
+            style = MaterialTheme.typography.bodySmall,
         )
         if (detailOpen) {
             // The technical reason from the loader. It carries no secrets: the `Display`
@@ -76,7 +75,7 @@ fun ConfigIgnoredBanner(fallback: ConfigFallback, modifier: Modifier = Modifier)
             Text(
                 text = fallback.detail,
                 color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.labelMedium,
                 maxLines = 6,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 4.dp),
@@ -92,11 +91,11 @@ fun ConfigIgnoredBanner(fallback: ConfigFallback, modifier: Modifier = Modifier)
                 Text(
                     text = stringResource(R.string.cfg_ignored_detail),
                     color = MaterialTheme.colorScheme.primary,
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
             TextButton(onClick = { hidden = true }) {
-                Text(stringResource(R.string.cfg_ignored_dismiss), fontSize = 13.sp)
+                Text(stringResource(R.string.cfg_ignored_dismiss), style = MaterialTheme.typography.bodySmall)
             }
         }
     }

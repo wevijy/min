@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -30,14 +31,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
 import org.min.android.identity.SafetyNumber
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.AnimatedQr
 import org.min.android.ui.components.ScreenHeader
-import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.switchRow
 import org.min.android.ui.nfc.NfcExchangeViewModel
 import org.min.android.ui.theme.MinShapes
@@ -106,7 +105,7 @@ fun VerifyScreen(
                             number ?: stringResource(R.string.verify_bad_hash),
                             color = MaterialTheme.colorScheme.onSurface,
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 20.sp,
+                            style = MaterialTheme.typography.headlineSmall,
                             textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -148,7 +147,7 @@ fun VerifyScreen(
                                 style = MaterialTheme.typography.labelMedium,
                             )
                         }
-                        Toggle(on = verified)
+                        Switch(checked = verified, onCheckedChange = null)
                     }
                 }
             }

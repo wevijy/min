@@ -51,8 +51,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -629,13 +627,11 @@ fun ChatScreen(
                             .padding(start = 8.dp),
                     )
                     IconButton(onClick = { pendingReply = null }) {
-                        Text(
-                            "✕",
-                            color = MaterialTheme.minColors.text2,
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.semantics {
-                                contentDescription = cancelDesc
-                            },
+                        Icon(
+                            MinIcons.X,
+                            contentDescription = cancelDesc,
+                            tint = MaterialTheme.minColors.text2,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }

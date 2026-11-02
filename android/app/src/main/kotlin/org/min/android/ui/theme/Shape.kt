@@ -60,7 +60,7 @@ object MinShapes {
     /** Outlined compact action in a list row (`.icon-btn`). */
     val outlinedAction = RoundedCornerShape(12.dp)
 
-    /** Custom on/off switch track and the date separator pill (`.toggle`, `.date-pill`). */
+    /** The date separator pill (`.date-pill`). */
     val toggle = RoundedCornerShape(13.dp)
 
     /** Pill and dialog buttons (`.pill-btn`, `.btn-primary`, `.btn-ghost.btn-wide`). */

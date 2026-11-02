@@ -52,6 +52,7 @@ fun scaledTypography(scale: Float): Typography {
         headlineSmall = s(22, 28, FontWeight.SemiBold, -0.2, scale),
         titleLarge = s(17, 22, FontWeight.SemiBold, scale = scale),
         titleMedium = s(15, 20, FontWeight.SemiBold, scale = scale),
+        titleSmall = s(14, 20, FontWeight.SemiBold, scale = scale),
         bodyLarge = s(15, 21, FontWeight.Normal, scale = scale),
         bodyMedium = s(14, 20, FontWeight.Normal, scale = scale),
         bodySmall = s(13, 18, FontWeight.Normal, scale = scale),
@@ -70,6 +71,8 @@ val MinTypography = Typography(
     titleLarge = s(17, 22, FontWeight.SemiBold),
     // Names in lists (chat name).
     titleMedium = s(15, 20, FontWeight.SemiBold),
+    // Card and banner titles (the ignored-config banner).
+    titleSmall = s(14, 20, FontWeight.SemiBold),
     // Message text in the bubble, input fields (Telegram-ward +0.5 over the former 14.5).
     bodyLarge = s(15, 21, FontWeight.Normal),
     // Body text (onboarding pitch, body copy).

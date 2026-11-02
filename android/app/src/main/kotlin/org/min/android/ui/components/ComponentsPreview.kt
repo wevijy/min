@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -48,8 +49,8 @@ private fun SharedControlsPreview() {
             ) {
                 PillButton(text = "Pill", onClick = {}, primary = true)
                 PillButton(text = "Pill", onClick = {})
-                Toggle(on = true)
-                Toggle(on = false)
+                Switch(checked = true, onCheckedChange = null)
+                Switch(checked = false, onCheckedChange = null)
             }
             Row(
                 modifier = Modifier.padding(horizontal = 16.dp),

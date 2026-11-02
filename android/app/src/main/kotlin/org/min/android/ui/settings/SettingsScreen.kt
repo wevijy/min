@@ -88,7 +88,7 @@ fun SettingsScreen(
             Column(modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.surface)) {
                 SettingsRow(MinIcons.User, MaterialTheme.colorScheme.primary, R.string.s_account, R.string.s_account_sub, onOpenIdentity)
                 SettingsRow(MinIcons.Sliders, MaterialTheme.minColors.ok, R.string.s_net, R.string.s_net_sub, onOpenNet)
-                SettingsRow(MinIcons.Shield, MaterialTheme.colorScheme.error, R.string.s_privacy, R.string.s_privacy_sub, onOpenPrivacy)
+                SettingsRow(MinIcons.Shield, MaterialTheme.colorScheme.primary, R.string.s_privacy, R.string.s_privacy_sub, onOpenPrivacy)
                 SettingsRow(MinIcons.Eye, MaterialTheme.minColors.accent, R.string.s_interface, R.string.s_interface_sub, onOpenInterface)
                 SettingsRow(MinIcons.File, MaterialTheme.minColors.ok, R.string.s_data, R.string.s_data_sub, onOpenData)
                 SettingsRow(

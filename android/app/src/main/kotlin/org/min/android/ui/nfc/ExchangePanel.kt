@@ -14,11 +14,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,6 +37,9 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.ui.components.Avatar
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.contacts.CardButton
+import org.min.android.ui.contacts.CardPrimaryButton
 import org.min.android.ui.theme.MinMotion
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
@@ -74,23 +75,23 @@ internal fun ExchangePanel(
         if (progress != null) StageList(progress)
         when {
             result == null && progress != null ->
-                OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.nfc_cancel))
-                }
+                CardButton(null, stringResource(R.string.nfc_cancel), onCancel, Modifier.fillMaxWidth())
 
             result != null -> {
                 if (peer != null && label != null) PeerCard(label)
                 // TASK-414 (artboard `Tap2Done`): "Message" and "Another one" side by side.
+                // TASK-559: the card sheet's own buttons, as on the scan and link panes.
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (peer != null && label != null) {
-                        Button(onClick = { onOpenChat(peer.hashHex, label) }, modifier = Modifier.weight(1f)) {
-                            Text(stringResource(R.string.btn_write))
-                        }
+                        CardPrimaryButton(
+                            MinIcons.Chat,
+                            stringResource(R.string.btn_write),
+                            { onOpenChat(peer.hashHex, label) },
+                            Modifier.weight(1f),
+                        )
                     }
                     if (result.final) {
-                        OutlinedButton(onClick = onAnother, modifier = Modifier.weight(1f)) {
-                            Text(stringResource(R.string.nfc_another))
-                        }
+                        CardButton(null, stringResource(R.string.nfc_another), onAnother, Modifier.weight(1f))
                     }
                 }
             }
