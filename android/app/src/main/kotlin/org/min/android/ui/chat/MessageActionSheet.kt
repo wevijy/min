@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
+import android.widget.Toast
+import org.min.android.security.SensitiveClipboard
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -39,6 +46,7 @@ internal fun MessageActionSheet(
     onEdit: (() -> Unit)?,
     onDelete: (() -> Unit)?,
     onForward: (() -> Unit)?,
+    onCopy: (() -> Unit)? = null,
 ) {
     // Every action closes the sheet first, then acts.
     fun act(action: () -> Unit): () -> Unit = {
@@ -89,6 +97,10 @@ internal fun MessageActionSheet(
         if (onEdit != null) {
             SheetAction(MinIcons.Edit, stringResource(R.string.chat_edit), onClick = act(onEdit))
         }
+        // TASK-564 (brief §3): the text of a message can be copied.
+        if (onCopy != null && msg.text.isNotBlank()) {
+            SheetAction(MinIcons.Copy, stringResource(R.string.chat_copy), onClick = act(onCopy))
+        }
         if (onForward != null) {
             SheetAction(MinIcons.Forward, stringResource(R.string.chat_forward), onClick = act(onForward))
         }
@@ -100,6 +112,26 @@ internal fun MessageActionSheet(
                 onClick = act(onDelete),
             )
         }
+    }
+}
+
+/**
+ * TASK-564: puts a message's text on the clipboard, marked sensitive so the
+ * system preview and clipboard sync keep it to themselves. Not cleared
+ * later, unlike a secret: the user copies to paste it somewhere. Android
+ * 13+ confirms the copy itself; older releases get a toast.
+ */
+internal fun copyMessageText(context: Context, text: String) {
+    val cm = context.getSystemService(ClipboardManager::class.java) ?: return
+    cm.setPrimaryClip(
+        ClipData.newPlainText("min-message", text).apply {
+            description.extras = PersistableBundle().apply {
+                putBoolean(SensitiveClipboard.EXTRA_IS_SENSITIVE, true)
+            }
+        },
+    )
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        Toast.makeText(context, R.string.chat_copied, Toast.LENGTH_SHORT).show()
     }
 }
 

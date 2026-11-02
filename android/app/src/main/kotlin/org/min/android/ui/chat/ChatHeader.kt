@@ -2,6 +2,9 @@
 package org.min.android.ui.chat
 
 import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -99,7 +102,15 @@ internal fun ChatHeader(
     onEstablishSecure: () -> Unit,
     /** TASK-361: ask the peer for a pair bug report; the pair code, or null. */
     onAskBugReport: suspend () -> PairCode?,
+    /** TASK-564: the name and avatar open the contact; null in Saved. */
+    onOpenProfile: (() -> Unit)? = null,
 ) {
+    val openLabel = stringResource(R.string.chat_open_profile)
+    val profileClick = if (onOpenProfile != null) {
+        Modifier.clickable(onClickLabel = openLabel, role = Role.Button, onClick = onOpenProfile)
+    } else {
+        Modifier
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -110,8 +121,11 @@ internal fun ChatHeader(
         IconButton(onClick = onBack) {
             Icon(MinIcons.Back, stringResource(R.string.nav_back), tint = MaterialTheme.colorScheme.onSurface)
         }
-        Avatar(name = peerName, size = 38.dp, photo = peerPhoto)
-        Column(modifier = Modifier.weight(1f).padding(start = 10.dp)) {
+        // The avatar is the same target as the name: one stop for TalkBack.
+        Box(modifier = Modifier.then(profileClick).clearAndSetSemantics {}) {
+            Avatar(name = peerName, size = 38.dp, photo = peerPhoto)
+        }
+        Column(modifier = Modifier.weight(1f).then(profileClick).padding(start = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     peerName,

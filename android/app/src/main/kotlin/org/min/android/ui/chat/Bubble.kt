@@ -99,6 +99,7 @@ fun Bubble(
     // first, then contacts). `null` ⇒ the item is hidden (FWD-POLICY, or
     // nothing to forward).
     onForward: (() -> Unit)? = null,
+    onCopy: (() -> Unit)? = null,
     // PROD-ANDROID-ATTACH-RAM: lazy loader of this row's attachment bytes
     // (ChatScreen binds it to nodeVm.messaging.loadAttachment(peer, mine, lxmfTs)).
     // `null` ⇒ there is no lazy path (legacy / no lxmfTs) — we render only the
@@ -342,6 +343,7 @@ fun Bubble(
                     onEdit = onEdit,
                     onDelete = onDelete,
                     onForward = onForward,
+                    onCopy = onCopy,
                 )
             }
         }

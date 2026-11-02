@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import org.min.android.ui.components.NewMessagesPill
+import org.min.android.ui.components.rememberUndoableDelete
 import android.content.Context
 import org.min.android.ui.components.sameDay
 import org.min.android.ui.components.longDate
@@ -99,7 +103,16 @@ fun ChatScreen(
     // MSGR-PROFILE: the peer's status from the announce; re-read on each new announce
     // (ui.nearby is rebuilt on receipt).
     val peerStatus = remember(peerHashHex, ui.nearby) { nodeVm.contacts.peerStatus(peerHashHex) }
-    val messages = ui.messages[peerHashHex].orEmpty()
+    // TASK-564: a note in Saved is deleted with Undo, not at once.
+    val chatSnackbar = remember { SnackbarHostState() }
+    val noteUndo = rememberUndoableDelete(
+        chatSnackbar,
+        stringResource(R.string.note_deleted),
+        stringResource(R.string.undo),
+    ) { sid -> nodeVm.messaging.deleteNote(sid) }
+    val messages = ui.messages[peerHashHex].orEmpty().let { all ->
+        if (noteUndo.hidden.isEmpty()) all else all.filterNot { it.sendId in noteUndo.hidden }
+    }
     // TASK-415: names this chat on the "now playing" bar of its voices.
     val voiceChat = remember(peerHashHex, peerName) { org.min.android.media.VoiceChat(peerHashHex, peerName) }
     // Unit 12: the Saved chat is the same screen, but with its own address.
@@ -317,7 +330,7 @@ fun ChatScreen(
     // FT-net4-6: when the keyboard opens, the list is scrolled to the bottom. Padding is NOT
     // touched (root already insets safeDrawing together with ime — otherwise an empty strip).
     // TASK-190: new messages are followed only from the bottom or when mine.
-    FollowNewest(
+    val missed = FollowNewest(
         listState = listState,
         count = messages.size,
         lastKey = messages.lastOrNull()?.id,
@@ -384,6 +397,8 @@ fun ChatScreen(
             onAskBugReport = {
                 nodeVm.signals.askBugReport(peerHashHex)?.let { PairCode(it, peerHashHex) }
             },
+            // TASK-564: the contact's own screen (address, check) from its name.
+            onOpenProfile = if (isSaved) null else onVerify,
         )
 
         if (searchOpen) {
@@ -404,6 +419,8 @@ fun ChatScreen(
             ChatTrustBanner(collision = collision, onVerify = onVerify)
         }
 
+        // TASK-564: the list area also holds the "N new" pill and the Undo snackbar.
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
         if (searchOpen && searchQuery.isNotBlank()) {
             // Results mode: the chat feed is replaced by matches. Neither
             // highlighting nor jumping to the message in the feed exists in v1 — the match
@@ -413,10 +430,10 @@ fun ChatScreen(
                 search = search,
                 todayStr = todayStr,
                 yesterdayStr = yesterdayStr,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.fillMaxSize(),
             )
         } else if (messages.isEmpty()) {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     stringResource(R.string.chat_empty),
                     color = MaterialTheme.minColors.text2,
@@ -426,7 +443,7 @@ fun ChatScreen(
         } else {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
             ) {
                 itemsIndexed(messages, key = { _, m -> m.id }) { index, msg ->
@@ -536,7 +553,7 @@ fun ChatScreen(
                             // Unit 12: a note is deleted locally by sendId —
                             // the chat path `deleteMessage` does not apply here
                             // (a note has no wire-ts and no addressee).
-                            isSaved -> msg.sendId?.let { sid -> { nodeVm.messaging.deleteNote(sid) } }
+                            isSaved -> msg.sendId?.let { sid -> { noteUndo.delete(sid) } }
                             // TASK-417: any 1:1 message, ours (even before its
                             // stamp) or the peer's, after a confirmation.
                             else -> msg.deleteRef()?.let { { deletingMsg = msg } }
@@ -546,6 +563,11 @@ fun ChatScreen(
                         // not to forward (`min:nofwd`), the item is hidden for
                         // THEIR messages; one's own always go. A file's "Share"
                         // and "Save to Downloads" are not covered (TASK-429).
+                        // TASK-564: copy follows the forward policy — a text
+                        // the peer asked not to pass on is not handed to the clipboard.
+                        onCopy = if (msg.text.isNotBlank() && forwardOffered(msg, peerHashHex in ui.noForwardPeers)) {
+                            { copyMessageText(ctx, msg.text) }
+                        } else null,
                         onForward = if (forwardOffered(msg, peerHashHex in ui.noForwardPeers)) {
                             { forwarding = msg }
                         } else null,
@@ -565,6 +587,9 @@ fun ChatScreen(
                     )
                 }
             }
+        }
+        NewMessagesPill(missed, listState, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+        SnackbarHost(chatSnackbar, modifier = Modifier.align(Alignment.BottomCenter))
         }
 
         // Unit 13: in search mode the composer is hidden entirely. Leaving it

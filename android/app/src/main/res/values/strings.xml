@@ -1084,4 +1084,13 @@
     <string name="wipe_all_body">Your account, messages and contacts on this phone will be deleted, and Min will close. This cannot be undone. Without a backup file the account cannot be brought back.</string>
     <string name="wipe_all_confirm">Erase everything</string>
     <string name="wipe_all_failed">Could not erase the data. Clear Min\'s storage in the system settings.</string>
+    <plurals name="chat_new_messages">
+        <item quantity="one">%1$d new message</item>
+        <item quantity="other">%1$d new messages</item>
+    </plurals>
+    <string name="chat_copy">Copy</string>
+    <string name="chat_copied">Copied</string>
+    <string name="note_deleted">Note deleted</string>
+    <string name="undo">Undo</string>
+    <string name="chat_open_profile">Open contact info</string>
 </resources>

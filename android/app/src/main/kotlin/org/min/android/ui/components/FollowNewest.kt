@@ -9,10 +9,30 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import org.min.android.R
+import org.min.android.ui.theme.MinShapes
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
@@ -31,6 +51,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
  *
  * TASK-190: the chat, group and channel screens scrolled to the bottom on
  * every arrival, wherever the reader was.
+ *
+ * TASK-564: returns how many entries arrived while the reader was up in the
+ * history — for a "N new" pill ([NewMessagesPill]); it goes back to zero
+ * once the newest entry is on screen.
  */
 @Composable
 fun FollowNewest(
@@ -39,8 +63,18 @@ fun FollowNewest(
     lastKey: Any?,
     lastIsMine: Boolean,
     followKeyboard: Boolean = true,
-) {
+): Int {
     var seen by remember { mutableIntStateOf(0) }
+    var missed by remember { mutableIntStateOf(0) }
+    val latestCount by rememberUpdatedState(count)
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            last >= latestCount - 1
+        }
+            .distinctUntilChanged()
+            .collect { atNewest -> if (atNewest) missed = 0 }
+    }
     LaunchedEffect(lastKey) {
         val prev = seen
         seen = count
@@ -51,9 +85,18 @@ fun FollowNewest(
         }
         val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
         val wasAtNewest = lastVisible >= prev - 1
-        if (wasAtNewest || lastIsMine) listState.animateScrollToItem(count - 1)
+        if (wasAtNewest || lastIsMine) {
+            listState.animateScrollToItem(count - 1)
+        } else if (count > prev) {
+            missed += count - prev
+        }
     }
-    if (!followKeyboard) return
+    if (followKeyboard) FollowKeyboard(listState, count)
+    return missed
+}
+
+@Composable
+private fun FollowKeyboard(listState: LazyListState, count: Int) {
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val currentCount by rememberUpdatedState(count)
@@ -63,5 +106,43 @@ fun FollowNewest(
             .collect { open ->
                 if (open && currentCount > 0) listState.animateScrollToItem(currentCount - 1)
             }
+    }
+}
+
+/** [NewMessagesPill] that scrolls [listState] to its last item. */
+@Composable
+fun NewMessagesPill(count: Int, listState: LazyListState, modifier: Modifier = Modifier) {
+    val scope = rememberCoroutineScope()
+    NewMessagesPill(count, onClick = {
+        scope.launch {
+            val last = listState.layoutInfo.totalItemsCount - 1
+            if (last >= 0) listState.animateScrollToItem(last)
+        }
+    }, modifier = modifier)
+}
+
+/**
+ * TASK-564: "N new" over the bottom of a chat list while the reader is up
+ * in the history; a tap goes to the newest. Draws nothing for [count] 0.
+ */
+@Composable
+fun NewMessagesPill(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    if (count <= 0) return
+    Row(
+        modifier = modifier
+            .clip(MinShapes.statusChip)
+            .background(MaterialTheme.colorScheme.primary)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // The chevron points right; turned, it points down to the newest.
+        Icon(MinIcons.Chevron, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp).rotate(90f))
+        Text(
+            pluralStringResource(R.plurals.chat_new_messages, count, count),
+            color = MaterialTheme.colorScheme.onPrimary,
+            style = MaterialTheme.typography.labelLarge,
+        )
     }
 }
