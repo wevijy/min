@@ -21,10 +21,12 @@ import org.min.android.security.ByteSealer
 import org.min.android.security.LockStore
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.applock.LockGateScreen
+import org.min.android.ui.backup.RecoveryBackupSettingsScreen
 import org.min.android.ui.chat.ChatScreen
 import org.min.android.ui.chats.ChatListScreen
 import org.min.android.ui.onboarding.OnboardingContent
 import org.min.android.ui.onboarding.OnboardingState
+import org.min.android.ui.privacy.PrivacySettingsScreen
 import org.min.android.ui.recovery.RecoveryGateScreen
 import org.min.android.ui.settings.SettingsScreen
 import org.min.android.ui.theme.MinTheme
@@ -119,6 +121,13 @@ class ScreenShotTest(private val screen: Screen, private val variant: Variant) {
                 current = "settings", onTab = {}, onOpenIdentity = {}, onOpenNet = {}, onOpenPrivacy = {},
                 onOpenInterface = {}, onOpenData = {}, onOpenRecoveryBackup = {}, onOpenAbout = {},
             )
+        }),
+        // TASK-563: the approved layout — Privacy in sections, a visible "Log out" row.
+        PRIVACY("privacy", { it.getString(R.string.privacy_title) }, content = {
+            PrivacySettingsScreen(onBack = {}, onOpenAppLock = {}, onOpenBlocked = {})
+        }),
+        RECOVERY_BACKUP("recovery_backup", { it.getString(R.string.recovery_logout) }, content = {
+            RecoveryBackupSettingsScreen(onBack = {}, onOpenRecovery = {}, onOpenBackup = {}, onLogout = {})
         }),
         ONBOARDING_NAME("onboarding_name", { it.getString(R.string.onb_start) }, content = {
             OnboardingContent(
