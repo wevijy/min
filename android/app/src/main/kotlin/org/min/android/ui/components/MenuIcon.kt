@@ -7,7 +7,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import org.min.android.R
 import org.min.android.ui.theme.minColors
 
 /**
@@ -25,12 +27,16 @@ fun MenuIcon(icon: ImageVector, stop: Boolean = false) {
     )
 }
 
-/** Trailing check of a toggled menu item (chat, group and channel mute). */
+/**
+ * Trailing check of a toggled menu item (chat, group and channel mute, the
+ * chosen timer). TASK-555: it names its state, which the item's text merges
+ * in — a screen reader heard "Mute notifications" whether muted or not.
+ */
 @Composable
 fun MenuCheck() {
     Icon(
         MinIcons.Check2,
-        null,
+        stringResource(R.string.menu_item_checked),
         tint = MaterialTheme.minColors.ok,
         modifier = Modifier.size(16.dp),
     )

@@ -78,21 +78,25 @@ val PalADarkIdle = Color(0xFF6FA8B8)
 // (Settings → Interface → color), not to be confused with [PalADarkErr] (= --stop,
 // the fixed status color of offline/error; in the prototype these are two different
 // values).
-val PalADarkStopAccent = Color(0xFFC4564E)
+// TASK-555: was 0xFFC4564E (4.08:1 on --surface as text); now AA on ground and surface.
+val PalADarkStopAccent = Color(0xFFCE6058)
 
 // IFACE-BACKING: 4 accent variants (index 0..3) — the order matches the
 // swatches in AccentRow. Index 0 = brand primary (no remap). MinTheme
 // replaces colorScheme.primary with the chosen color.
 // Dark: order and values — the prototype's ACCENTS[] (signal/calm/ok/stop).
-val AccentChoicesLight = listOf(PalALightPrimary, PalALightAccent, PalALightOk, PalALightErr)
+// TASK-555: the amber and green swatches are text too (tabs, links, every
+// TextButton), and at 0xFFB88748 / 0xFF3E9C58 they read 3.0:1 / 3.24:1 on the
+// page. Their deeper tones read 5.11:1 / 5.66:1 and take white ink.
+val PalALightAmberAccent = Color(0xFF8A6230)
+val PalALightGreenAccent = Color(0xFF2B7040)
+val AccentChoicesLight = listOf(PalALightPrimary, PalALightAmberAccent, PalALightGreenAccent, PalALightErr)
 val AccentChoicesDark = listOf(PalADarkPrimary, PalADarkIdle, PalADarkOk, PalADarkStopAccent)
 
-// TASK-190: ink on each accent swatch, same order. The brand ink stays on the
-// swatches it fits; amber and green in light take dark text (white read
-// 3.18:1 and 3.44:1), and the dark "stop" swatch takes black (--accent-ink
-// reads 4.27:1 on it, black 4.79:1).
+// TASK-190: ink on each accent swatch, same order. Since TASK-555 every light
+// swatch is deep enough for white ink; the dark "stop" swatch takes black.
 val PalADarkStopAccentInk = Color(0xFF000000)
-val AccentInksLight = listOf(PalALightPrimaryFg, PalALightText, PalALightText, PalALightPrimaryFg)
+val AccentInksLight = listOf(PalALightPrimaryFg, PalALightPrimaryFg, PalALightPrimaryFg, PalALightPrimaryFg)
 val AccentInksDark = listOf(PalADarkPrimaryFg, PalADarkPrimaryFg, PalADarkPrimaryFg, PalADarkStopAccentInk)
 
 // IFACE-BACKING: chat wallpaper (index 1..2; 0 = none, the theme background). A thin fill

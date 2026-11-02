@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -419,12 +420,14 @@ internal fun NodeRow(
  * so this row never blocks the tap.
  */
 @Composable
-private fun PropagationNodeRow(node: PropagationNodeInfo, active: Boolean, onSelect: () -> Unit) {
+internal fun PropagationNodeRow(node: PropagationNodeInfo, active: Boolean, onSelect: () -> Unit) {
+    // TASK-555: the chosen node was a green dot only — colour alone, and no
+    // state for a screen reader. Now it is one of a radio group, with a check.
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = ROW_MIN_HEIGHT)
-            .clickable(onClick = onSelect)
+            .selectable(selected = active, role = Role.RadioButton, onClick = onSelect)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -445,6 +448,9 @@ private fun PropagationNodeRow(node: PropagationNodeInfo, active: Boolean, onSel
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
+        }
+        if (active) {
+            Icon(MinIcons.Check2, contentDescription = null, tint = MaterialTheme.minColors.ok, modifier = Modifier.size(18.dp))
         }
     }
 }

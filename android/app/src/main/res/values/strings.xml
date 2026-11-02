@@ -1049,4 +1049,5 @@
     <string name="card_scan_camera_needed">Min needs the camera to read your friend\'s QR.</string>
     <string name="card_scan_camera_allow">Allow camera</string>
     <string name="card_scan_viewfinder_cd">Camera viewfinder</string>
+    <string name="menu_item_checked">Checked</string>
 </resources>

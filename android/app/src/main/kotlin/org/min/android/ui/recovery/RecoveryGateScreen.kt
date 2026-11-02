@@ -3,6 +3,8 @@ package org.min.android.ui.recovery
 
 import android.util.Base64
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +31,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -140,10 +145,13 @@ fun RecoveryGateScreen(
         }
     }
 
+    // TASK-555: it scrolls — at a large font, or with the keyboard up, the
+    // button went below the screen with no way to reach it.
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -195,6 +203,8 @@ fun RecoveryGateScreen(
             color = if (locked || error || writeFailed) MaterialTheme.minColors.warn
             else MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.bodyMedium,
+            // TASK-555: a wrong password or the wait is announced, not only drawn.
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
         Spacer(Modifier.height(16.dp))
         Button(

@@ -47,6 +47,30 @@ class ThemeContrastTest {
         assertTrue("below AA: $failures", failures.isEmpty())
     }
 
+    /**
+     * TASK-555 AC#1: the accent is text as well as fill — the active tab, the
+     * folder, every `TextButton`. Each selectable accent reads at AA as text
+     * on the page and on a surface.
+     */
+    @Test
+    fun accentTextContrastOnBackground() {
+        val failures = mutableListOf<String>()
+        var considered = 0
+        for (dark in listOf(false, true)) {
+            val count = (if (dark) AccentChoicesDark else AccentChoicesLight).size
+            for (index in 0 until count) {
+                val scheme = minColorScheme(dark, index)
+                for ((name, ground) in listOf("background" to scheme.background, "surface" to scheme.surface)) {
+                    considered++
+                    val ratio = contrast(scheme.primary, ground)
+                    if (ratio < aa) failures += "dark=$dark accent=$index on $name %.2f".format(ratio)
+                }
+            }
+        }
+        assertTrue("considered $considered", considered == 16)
+        assertTrue("accent text below AA: $failures", failures.isEmpty())
+    }
+
     @Test
     fun the_third_text_tone_is_readable_on_the_page() {
         val failures = mutableListOf<String>()

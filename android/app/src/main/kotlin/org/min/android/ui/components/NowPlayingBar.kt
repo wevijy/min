@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.HorizontalDivider
@@ -23,10 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import org.min.android.R
 import org.min.android.media.VoiceChat
 import org.min.android.media.VoiceNow
@@ -55,7 +54,7 @@ fun NowPlayingBar(onOpenChat: (VoiceChat) -> Unit, modifier: Modifier = Modifier
 }
 
 @Composable
-private fun NowPlayingContent(
+internal fun NowPlayingContent(
     now: VoiceNow,
     onToggle: () -> Unit,
     onStop: () -> Unit,
@@ -74,8 +73,10 @@ private fun NowPlayingContent(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
+            // TASK-555: a minimum, not a fixed height — two lines at a large
+            // system font outgrew 52 dp and were cut.
             modifier = Modifier
-                .height(52.dp)
+                .heightIn(min = 52.dp)
                 .padding(start = 2.dp, end = 4.dp),
         ) {
             IconButton(onClick = onToggle) {
@@ -98,8 +99,7 @@ private fun NowPlayingContent(
                 Text(
                     text = now.title,
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
