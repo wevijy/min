@@ -1064,4 +1064,26 @@
     <string name="net_node_link_broken">Ссылка неполная. Скопируйте её снова или отсканируйте QR-код.</string>
     <string name="card_scan_rejected">Код не прошёл проверку. Отсканируйте его снова или попросите друга показать его заново.</string>
     <string name="card_link_rejected">Ссылка не прошла проверку. Попросите друга прислать её заново.</string>
+    <string name="onb_restore">Восстановить из резервной копии</string>
+    <string name="onb_step">Шаг %1$d из %2$d</string>
+    <string name="onb_next">Далее</string>
+    <string name="onb_name_fixed">Аккаунт уже создан. Имя можно сменить позже в настройках.</string>
+    <string name="onb_check_title">Проверьте фразу</string>
+    <string name="onb_check_hint">Введите эти три слова из записанной фразы.</string>
+    <string name="onb_check_word">Слово %1$d</string>
+    <string name="onb_check_wrong">Слово %1$d не совпадает. Сверьтесь с записью.</string>
+    <string name="onb_check_ok">Проверить</string>
+    <string name="onb_check_later">Проверю позже</string>
+    <string name="phrase_check_reminder">Проверьте секретную фразу</string>
+    <string name="phrase_check_reminder_sub">Без неё аккаунт не восстановить на другом телефоне.</string>
+    <string name="phrase_check_passed">Фраза проверена.</string>
+    <string name="recovery_forgot">Забыли пароль?</string>
+    <string name="recovery_forgot_title">Без пароля эти данные не открыть</string>
+    <string name="recovery_forgot_body">Пароль восстановления не может сбросить никто, даже мы. Можно восстановить аккаунт из файла резервной копии или стереть всё на этом телефоне и начать заново.</string>
+    <string name="recovery_forgot_restore">Восстановить из резервной копии</string>
+    <string name="recovery_forgot_wipe">Стереть и начать заново</string>
+    <string name="wipe_all_title">Стереть все данные Min на этом телефоне?</string>
+    <string name="wipe_all_body">Аккаунт, сообщения и контакты на этом телефоне будут удалены, Min закроется. Отменить нельзя. Без файла резервной копии аккаунт не вернуть.</string>
+    <string name="wipe_all_confirm">Стереть всё</string>
+    <string name="wipe_all_failed">Не удалось стереть данные. Очистите хранилище Min в настройках системы.</string>
 </resources>

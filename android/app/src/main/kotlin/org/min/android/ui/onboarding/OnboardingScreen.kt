@@ -44,6 +44,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import org.min.android.MinApp
+import org.min.android.ui.backup.BackupNote
+import org.min.android.ui.backup.BackupNoteText
+import org.min.android.ui.backup.rememberRestoreFlow
 import org.min.android.ui.components.MinLogo
 import org.min.android.ui.components.PillButton
 import org.min.android.ui.components.SecretCopyButton
@@ -51,16 +58,41 @@ import org.min.android.ui.components.SecretOnScreen
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
+/** The onboarding steps; the numbers are saved state, so they stay as they were. */
+internal object OnboardingStep {
+    const val NAME = 0
+    const val PHRASE = 1
+    const val RELAY = 2
+
+    /** TASK-561: three words of the phrase asked back. */
+    const val CHECK = 3
+
+    /** How many steps a new account goes through. */
+    const val TOTAL = 4
+
+    /** The 1-based place of [step] in the order the user sees. */
+    fun ordinal(step: Int): Int = when (step) {
+        NAME -> 1
+        PHRASE -> 2
+        CHECK -> 3
+        else -> 4
+    }
+}
+
 /**
- * Onboarding (simplified in M6 — 2 steps instead of 4; TASK-435 added the third):
- *  0 — logo/tag/pitch + name + opt-in of the 24-word security → creating the identity;
- *  1 — the backup phrase (mandatory for a new identity) → "I saved it";
- *  2 — "help the network?": the answer sets the relay toggle → onComplete.
+ * Onboarding (simplified in M6 — 2 steps instead of 4; TASK-435 added the
+ * relay question, TASK-561 the phrase check):
+ *  NAME — logo/tag/pitch + name → creating the identity; or a restore from a
+ *         backup file, which creates nothing;
+ *  PHRASE — the backup phrase (mandatory for a new identity) → "I saved it";
+ *  CHECK — three words of it asked back, or "Check later" (the reminder
+ *         stays in Settings until a check passes);
+ *  RELAY — "help the network?": the answer sets the relay toggle → onComplete.
  *
- * A repeated entry without a mnemonic skips both 1 and 2: the relay setting
- * stays what it was (default off). Should the process die on step 2, the
- * account is already onboarded and the app starts in the main screen with
- * relay off — the side that needs consent.
+ * A repeated entry without a mnemonic skips the rest: the relay setting
+ * stays what it was (default off). Should the process die after the
+ * account exists, it is already onboarded and the app starts in the main
+ * screen with relay off — the side that needs consent.
  *
  * The former decorative steps "identity ready" (NodesArt) and the fake "scan QR"
  * (FakeQr; both buttons led to onComplete anyway) were removed as filler — adding
@@ -72,24 +104,33 @@ fun OnboardingScreen(
     vm: OnboardingViewModel = viewModel(),
 ) {
     val ui by vm.state.collectAsState()
-    var step by rememberSaveable { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val phraseCheck = remember { PhraseCheckFlag(MinApp.from(context).prefs) }
+    var step by rememberSaveable { mutableIntStateOf(OnboardingStep.NAME) }
     var name by rememberSaveable { mutableStateOf("") }
+    // The words typed back are words of the phrase: memory only, never saved state.
+    var check by remember { mutableStateOf<PhraseCheckState?>(null) }
+    var restoreNote by remember { mutableStateOf<BackupNote?>(null) }
+    val restore = rememberRestoreFlow(onNote = { restoreNote = it }, onRestored = onComplete)
 
-    // A freshly created identity (a mnemonic exists) → the mandatory backup step (1).
+    // A freshly created identity (a mnemonic exists) → the mandatory backup step.
     // A repeated entry without a mnemonic → onboarding is not needed, we finish at once.
     LaunchedEffect(ui.done) {
         if (ui.done) {
-            if (ui.mnemonic != null) step = 1 else onComplete()
+            if (ui.mnemonic != null) {
+                // TASK-561: the check is owed from this moment, whichever way
+                // the user leaves onboarding.
+                phraseCheck.pending = true
+                step = OnboardingStep.PHRASE
+            } else {
+                onComplete()
+            }
         }
     }
-    // TASK-190: the phrase step is mandatory. The account is already marked
-    // onboarded, so Back here would leave without ever showing the phrase.
-    BackHandler(enabled = step == 1) {}
-    BackHandler(enabled = step == 2) { step = 1 }
     // TASK-190: after process death the step is restored but the phrase is
     // not; read it again, and leave if it cannot be read.
     LaunchedEffect(step, ui.mnemonic) {
-        if (step == 1 && ui.mnemonic == null) vm.restorePhrase()
+        if ((step == OnboardingStep.PHRASE || step == OnboardingStep.CHECK) && ui.mnemonic == null) vm.restorePhrase()
     }
     LaunchedEffect(ui.phraseLost) {
         if (ui.phraseLost) onComplete()
@@ -97,16 +138,53 @@ fun OnboardingScreen(
     LaunchedEffect(ui.relayAnswered) {
         if (ui.relayAnswered) onComplete()
     }
+    // A fresh check each time the step opens; after process death too.
+    LaunchedEffect(step, ui.mnemonic) {
+        val phrase = ui.mnemonic ?: return@LaunchedEffect
+        if (step == OnboardingStep.CHECK && check == null) check = PhraseCheckState.of(phrase)
+    }
 
     OnboardingContent(
         step = step,
         name = name,
         ui = ui,
         onName = { name = it },
-        onStart = { vm.complete(name.trim()) },
-        onSaved = { step = 2 },
+        onStart = {
+            // The account exists already (Back from the phrase): go forward, create nothing.
+            if (ui.done && ui.mnemonic != null) step = OnboardingStep.PHRASE else vm.complete(name.trim())
+        },
+        onSaved = {
+            check = null
+            step = OnboardingStep.CHECK
+        },
         onRelayAnswer = vm::answerRelay,
+        onRestore = {
+            restoreNote = null
+            restore.start()
+        },
+        restoring = restore.busy,
+        restoreNote = restoreNote,
+        check = check,
+        onCheckPassed = {
+            phraseCheck.pending = false
+            check?.clear()
+            step = OnboardingStep.RELAY
+        },
+        onCheckLater = {
+            // The flag set at creation stays: the reminder waits in Settings.
+            check?.clear()
+            step = OnboardingStep.RELAY
+        },
+        onStep = { step = it },
     )
+}
+
+/** Where Back leads from [step]; null leaves Back to the system. */
+internal fun onboardingBackTarget(step: Int): Int? = when (step) {
+    OnboardingStep.PHRASE -> OnboardingStep.NAME
+    OnboardingStep.CHECK -> OnboardingStep.PHRASE
+    OnboardingStep.RELAY -> OnboardingStep.PHRASE
+    else -> null
 }
 
 /**
@@ -122,11 +200,25 @@ internal fun OnboardingContent(
     onStart: () -> Unit,
     onSaved: () -> Unit,
     onRelayAnswer: (Boolean) -> Unit,
+    onRestore: () -> Unit = {},
+    restoring: Boolean = false,
+    restoreNote: BackupNote? = null,
+    check: PhraseCheckState? = null,
+    onCheckPassed: () -> Unit = {},
+    onCheckLater: () -> Unit = {},
+    onStep: (Int) -> Unit = {},
 ) {
+    // TASK-561: Back walks the steps back instead of being swallowed. The
+    // account already exists by the phrase step, so the name step it returns
+    // to only leads forward again ([created] below).
+    val back = onboardingBackTarget(step)
+    BackHandler(enabled = back != null) { back?.let(onStep) }
     // TASK-558: the button stays live; an empty name is said at the field
     // after the press, not by a grey button with no reason.
     var tried by rememberSaveable { mutableStateOf(false) }
-    val submit = { if (name.isBlank()) tried = true else onStart() }
+    // TASK-561: Back from the phrase returns here with the account made.
+    val created = ui.done && ui.mnemonic != null
+    val submit = { if (!created && name.isBlank()) tried = true else onStart() }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -144,13 +236,19 @@ internal fun OnboardingContent(
             contentAlignment = Alignment.Center,
         ) {
             when (step) {
-                0 -> Step0(
+                OnboardingStep.NAME -> Step0(
                     name = name,
                     onName = onName,
                     nameMissing = tried && name.isBlank(),
                     onDone = submit,
+                    created = created,
                 )
-                2 -> OnboardingRelayStep()
+                OnboardingStep.RELAY -> OnboardingRelayStep()
+                OnboardingStep.CHECK -> if (check != null) {
+                    PhraseCheckStep(check)
+                } else {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                }
                 else -> ui.mnemonic?.let { StepBackup(phrase = it) }
                     ?: CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
@@ -161,9 +259,18 @@ internal fun OnboardingContent(
                 .padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // TASK-561: how far along the user is, once there is more than one step ahead.
+            if (step != OnboardingStep.NAME || created) {
+                Text(
+                    stringResource(R.string.onb_step, OnboardingStep.ordinal(step), OnboardingStep.TOTAL),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                )
+            }
             when (step) {
-                0 -> {
-                    if (ui.creating) {
+                OnboardingStep.NAME -> {
+                    if (ui.creating || restoring) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -174,18 +281,25 @@ internal fun OnboardingContent(
                                 color = MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                text = stringResource(R.string.onb_gen_keys),
+                                text = stringResource(if (restoring) R.string.backup_checking else R.string.onb_gen_keys),
                                 color = MaterialTheme.minColors.text2,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         }
                     } else {
                         PillButton(
-                            text = stringResource(R.string.onb_start),
+                            text = stringResource(if (created) R.string.onb_next else R.string.onb_start),
                             onClick = submit,
                             modifier = Modifier.fillMaxWidth(),
                             primary = true,
                         )
+                        // TASK-561: an account from a backup file, without
+                        // creating a throwaway one first.
+                        if (!created) {
+                            TextButton(onClick = onRestore, modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(R.string.onb_restore))
+                            }
+                        }
                     }
                     ui.error?.let {
                         Text(
@@ -194,8 +308,20 @@ internal fun OnboardingContent(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                    restoreNote?.let { BackupNoteText(it) }
                 }
-                2 -> OnboardingRelayButtons(onAnswer = onRelayAnswer)
+                OnboardingStep.RELAY -> OnboardingRelayButtons(onAnswer = onRelayAnswer)
+                OnboardingStep.CHECK -> {
+                    PillButton(
+                        text = stringResource(R.string.onb_check_ok),
+                        onClick = { if (check?.check() == true) onCheckPassed() },
+                        modifier = Modifier.fillMaxWidth(),
+                        primary = true,
+                    )
+                    TextButton(onClick = onCheckLater, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.onb_check_later))
+                    }
+                }
                 else -> {
                     // TASK-193: marked sensitive on every API level and cleared
                     // after a timeout; TASK-391: the copy is confirmed in place.
@@ -218,7 +344,13 @@ internal fun OnboardingContent(
 }
 
 @Composable
-private fun Step0(name: String, onName: (String) -> Unit, nameMissing: Boolean, onDone: () -> Unit) {
+private fun Step0(
+    name: String,
+    onName: (String) -> Unit,
+    nameMissing: Boolean,
+    onDone: () -> Unit,
+    created: Boolean = false,
+) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -246,11 +378,17 @@ private fun Step0(name: String, onName: (String) -> Unit, nameMissing: Boolean, 
             singleLine = true,
             label = { Text(stringResource(R.string.onb_name_label)) },
             placeholder = { Text(stringResource(R.string.onb_name_hint)) },
+            // TASK-561: once the account exists, the name is changed in Settings.
+            readOnly = created,
             isError = nameMissing,
-            supportingText = if (nameMissing) {
-                { Text(stringResource(R.string.onb_name_required), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
-            } else {
-                null
+            supportingText = when {
+                nameMissing -> {
+                    { Text(stringResource(R.string.onb_name_required), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+                }
+                created -> {
+                    { Text(stringResource(R.string.onb_name_fixed)) }
+                }
+                else -> null
             },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onDone() }),

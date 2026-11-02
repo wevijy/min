@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.ui.onboarding
+
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.min.android.MinApp
+import org.min.android.R
+import org.min.android.ui.settings.PhraseCheckReminderRow
+import org.min.android.ui.theme.MinTheme
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * TASK-561: the first screen leads to a restore without creating an
+ * account; the phrase is checked by three words, and a check put off stays
+ * as a reminder in Settings; Back on the phrase step goes back instead of
+ * doing nothing.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w360dp-h740dp")
+class OnboardingFlowTest {
+
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val app = RuntimeEnvironment.getApplication()
+
+    private fun s(id: Int, vararg args: Any) = app.getString(id, *args)
+
+    private fun shown(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+
+    private val phrase = (1..24).joinToString(" ") { "word$it" }
+
+    @Test
+    fun onboardingOffersRestoreFromBackup() {
+        var restores = 0
+        var starts = 0
+        compose.setContent {
+            MinTheme {
+                OnboardingContent(
+                    step = OnboardingStep.NAME, name = "", ui = OnboardingState(),
+                    onName = {}, onStart = { starts++ }, onSaved = {}, onRelayAnswer = {},
+                    onRestore = { restores++ },
+                )
+            }
+        }
+        compose.onNode(hasText(s(R.string.onb_restore)) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        assertEquals("the restore starts", 1, restores)
+        assertEquals("and no account is created", 0, starts)
+    }
+
+    @Test
+    fun phraseCheckRejectsWrongWord() {
+        val words = phrase.split(" ")
+        val check = PhraseCheckState(words, positions = listOf(1, 7, 15))
+        var passed = 0
+        compose.setContent {
+            MinTheme {
+                OnboardingContent(
+                    step = OnboardingStep.CHECK, name = "Ann",
+                    ui = OnboardingState(done = true, mnemonic = phrase),
+                    onName = {}, onStart = {}, onSaved = {}, onRelayAnswer = {},
+                    check = check, onCheckPassed = { passed++ },
+                )
+            }
+        }
+        val fields = compose.onAllNodes(hasSetTextAction())
+        fields[0].performTextInput("word2")
+        fields[1].performTextInput("wrong")
+        fields[2].performTextInput("Word16") // a capital from the keyboard is not a mistake
+        val ok = compose.onNode(hasText(s(R.string.onb_check_ok)) and hasClickAction())
+        ok.performClick()
+        compose.waitForIdle()
+        assertEquals("a wrong word does not pass", 0, passed)
+        assertTrue("it says which word", shown(s(R.string.onb_check_wrong, 8)))
+        assertFalse("and only that one", shown(s(R.string.onb_check_wrong, 2)))
+
+        // Control: the right word passes.
+        compose.runOnUiThread { check.answer(1, "word8") }
+        ok.performClick()
+        compose.waitForIdle()
+        assertEquals(1, passed)
+    }
+
+    @Test
+    fun deferredPhraseCheckShowsReminder() {
+        // Set when the account is created (OnboardingScreen); "Check later" leaves it.
+        val prefsFlag = PhraseCheckFlag(MinApp.from(app).prefs)
+        prefsFlag.pending = true
+        var later = 0
+        val step = mutableIntStateOf(OnboardingStep.CHECK)
+        compose.setContent {
+            MinTheme {
+                if (step.intValue == OnboardingStep.CHECK) {
+                    OnboardingContent(
+                        step = OnboardingStep.CHECK, name = "Ann",
+                        ui = OnboardingState(done = true, mnemonic = phrase),
+                        onName = {}, onStart = {}, onSaved = {}, onRelayAnswer = {},
+                        check = PhraseCheckState.of(phrase),
+                        onCheckLater = {
+                            later++
+                            step.intValue = OnboardingStep.RELAY
+                        },
+                    )
+                } else {
+                    PhraseCheckReminderRow(onOpen = {})
+                }
+            }
+        }
+        compose.onNode(hasText(s(R.string.onb_check_later)) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        assertEquals(1, later)
+        assertTrue("put off: the reminder is in Settings", shown(s(R.string.phrase_check_reminder)))
+
+        // Control: once a check passed, the reminder is gone.
+        prefsFlag.pending = false
+        step.intValue = OnboardingStep.CHECK
+        compose.waitForIdle()
+        step.intValue = OnboardingStep.RELAY
+        compose.waitForIdle()
+        assertFalse(shown(s(R.string.phrase_check_reminder)))
+    }
+
+    @Test
+    fun onboardingBackFromPhraseStep() {
+        lateinit var dispatcher: OnBackPressedDispatcher
+        var starts = 0
+        compose.setContent {
+            MinTheme {
+                dispatcher = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+                var step by remember { mutableIntStateOf(OnboardingStep.PHRASE) }
+                OnboardingContent(
+                    step = step, name = "Ann",
+                    ui = OnboardingState(done = true, mnemonic = phrase),
+                    onName = {}, onStart = { starts++; step = OnboardingStep.PHRASE }, onSaved = {}, onRelayAnswer = {},
+                    onStep = { step = it },
+                )
+            }
+        }
+        compose.waitForIdle()
+        assertTrue("on the phrase step", shown(s(R.string.onb_backup_title)))
+        assertTrue("Back is taken by onboarding, not swallowed by nothing", dispatcher.hasEnabledCallbacks())
+        compose.runOnUiThread { dispatcher.onBackPressed() }
+        compose.waitForIdle()
+        assertTrue("back on the name step", shown(s(R.string.onb_name_fixed)))
+        assertFalse("the phrase is gone from screen", shown(s(R.string.onb_backup_title)))
+        // The account exists: the button goes forward and creates nothing new.
+        compose.onNode(hasText(s(R.string.onb_next)) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        assertTrue(shown(s(R.string.onb_backup_title)))
+        assertEquals(1, starts)
+    }
+}

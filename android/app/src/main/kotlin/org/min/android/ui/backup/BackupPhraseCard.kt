@@ -45,6 +45,8 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
+import org.min.android.ui.onboarding.PhraseCheckDialog
+import org.min.android.ui.onboarding.PhraseCheckFlag
 import org.min.android.ui.applock.GATE_BIOMETRICS
 import org.min.android.security.AppLockCrypto
 import org.min.android.security.AppLockVault
@@ -85,13 +87,46 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
     val vault = remember { AppLockVault.real(MinApp.from(ctx).prefs) }
     var showGate by rememberSaveable { mutableStateOf(false) }
     var showDenied by rememberSaveable { mutableStateOf(false) }
+    // TASK-561: the phrase check put off in onboarding is passed here, behind
+    // the same gate that shows the phrase.
+    val phraseCheck = remember { PhraseCheckFlag(MinApp.from(ctx).prefs) }
+    var checkPending by remember { mutableStateOf(phraseCheck.pending) }
+    var wantCheck by remember { mutableStateOf(false) }
+
+    fun openPhrase(check: Boolean) {
+        wantCheck = check
+        // `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: the vault decides,
+        // not `isEnabled()`. The old condition was cleared by one tap on
+        // "Forgot PIN?" on the lock screen — which switched off exactly this flag.
+        when (vault.secretAccess()) {
+            AppLockVault.SecretAccess.GATED -> showGate = true
+            AppLockVault.SecretAccess.DENIED -> showDenied = true
+            AppLockVault.SecretAccess.OPEN -> vm.revealMnemonic()
+        }
+    }
 
     val shown = mnem
     if (shown is MnemonicUi.Shown) {
-        MnemonicDialog(
-            phrase = shown.phrase,
-            onDismiss = { vm.hideMnemonic() },
-        )
+        if (wantCheck) {
+            PhraseCheckDialog(
+                phrase = shown.phrase,
+                onPassed = {
+                    phraseCheck.pending = false
+                    checkPending = false
+                    wantCheck = false
+                    vm.hideMnemonic()
+                },
+                onDismiss = {
+                    wantCheck = false
+                    vm.hideMnemonic()
+                },
+            )
+        } else {
+            MnemonicDialog(
+                phrase = shown.phrase,
+                onDismiss = { vm.hideMnemonic() },
+            )
+        }
     }
     Column(
         modifier = Modifier
@@ -106,16 +141,7 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
         )
         Spacer(Modifier.height(8.dp))
         Button(
-            onClick = {
-                // `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: the vault decides,
-                // not `isEnabled()`. The old condition was cleared by one tap on
-                // "Forgot PIN?" on the lock screen — which switched off exactly this flag.
-                when (vault.secretAccess()) {
-                    AppLockVault.SecretAccess.GATED -> showGate = true
-                    AppLockVault.SecretAccess.DENIED -> showDenied = true
-                    AppLockVault.SecretAccess.OPEN -> vm.revealMnemonic()
-                }
-            },
+            onClick = { openPhrase(check = false) },
             modifier = Modifier.fillMaxWidth(),
             shape = MinShapes.fieldButton,
             colors = ButtonDefaults.buttonColors(
@@ -126,6 +152,17 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
             Icon(MinIcons.Eye, contentDescription = null, modifier = Modifier.height(16.dp))
             Spacer(Modifier.width(6.dp))
             Text(stringResource(R.string.id_show), style = MaterialTheme.typography.labelLarge)
+        }
+        if (checkPending) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(R.string.phrase_check_reminder_sub),
+                color = MaterialTheme.minColors.warn,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            TextButton(onClick = { openPhrase(check = true) }) {
+                Text(stringResource(R.string.phrase_check_reminder))
+            }
         }
         if (mnem is MnemonicUi.Unavailable) {
             Spacer(Modifier.height(8.dp))

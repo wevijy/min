@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
+import org.min.android.ui.onboarding.PhraseCheckFlag
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.MinNotifications
@@ -83,6 +84,7 @@ fun SettingsScreen(
         Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             SettingsProfileHeader(name = name, own = myAvatar, onClick = onOpenIdentity)
             NotificationsOffRow()
+            PhraseCheckReminderRow(onOpen = onOpenRecoveryBackup)
             Column(modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.surface)) {
                 SettingsRow(MinIcons.User, MaterialTheme.colorScheme.primary, R.string.s_account, R.string.s_account_sub, onOpenIdentity)
                 SettingsRow(MinIcons.Sliders, MaterialTheme.minColors.ok, R.string.s_net, R.string.s_net_sub, onOpenNet)
@@ -122,6 +124,26 @@ private fun NotificationsOffRow() {
         SettingsRow(MinIcons.BellOff, MaterialTheme.minColors.warn, R.string.s_notif_off, R.string.s_notif_off_sub) {
             ctx.startActivity(MinNotifications.settingsIntent(ctx))
         }
+    }
+}
+
+/**
+ * TASK-561: the phrase check was put off (or onboarding was left before it),
+ * so the reminder stays here until a check passes. Re-read on every resume:
+ * the check is passed on the backup screen this row leads to.
+ */
+@Composable
+internal fun PhraseCheckReminderRow(onOpen: () -> Unit) {
+    val ctx = LocalContext.current
+    val flag = remember { PhraseCheckFlag(MinApp.from(ctx).prefs) }
+    var pending by remember { mutableStateOf(flag.pending) }
+    LifecycleResumeEffect(Unit) {
+        pending = flag.pending
+        onPauseOrDispose {}
+    }
+    if (!pending) return
+    Column(modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.surface)) {
+        SettingsRow(MinIcons.Warning, MaterialTheme.minColors.warn, R.string.phrase_check_reminder, R.string.phrase_check_reminder_sub, onOpen)
     }
 }
 

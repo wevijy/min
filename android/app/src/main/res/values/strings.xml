@@ -1062,4 +1062,26 @@
     <string name="net_node_link_broken">This link is incomplete. Copy it again or scan its QR code.</string>
     <string name="card_scan_rejected">This code did not pass the check. Scan it again, or ask your friend to show it again.</string>
     <string name="card_link_rejected">This link did not pass the check. Ask your friend to send it again.</string>
+    <string name="onb_restore">Restore from a backup</string>
+    <string name="onb_step">Step %1$d of %2$d</string>
+    <string name="onb_next">Next</string>
+    <string name="onb_name_fixed">Your account is created. You can change the name later in Settings.</string>
+    <string name="onb_check_title">Check your phrase</string>
+    <string name="onb_check_hint">Type these three words from the phrase you wrote down.</string>
+    <string name="onb_check_word">Word %1$d</string>
+    <string name="onb_check_wrong">Word %1$d does not match. Look at your note again.</string>
+    <string name="onb_check_ok">Check</string>
+    <string name="onb_check_later">Check later</string>
+    <string name="phrase_check_reminder">Check your backup phrase</string>
+    <string name="phrase_check_reminder_sub">Without it, the account cannot be restored on another phone.</string>
+    <string name="phrase_check_passed">Phrase checked.</string>
+    <string name="recovery_forgot">Forgot the password?</string>
+    <string name="recovery_forgot_title">Without the password this data cannot be opened</string>
+    <string name="recovery_forgot_body">Nobody can reset the recovery password, not even us. You can restore your account from a backup file, or erase everything on this phone and start over.</string>
+    <string name="recovery_forgot_restore">Restore from a backup</string>
+    <string name="recovery_forgot_wipe">Erase and start over</string>
+    <string name="wipe_all_title">Erase all Min data on this phone?</string>
+    <string name="wipe_all_body">Your account, messages and contacts on this phone will be deleted, and Min will close. This cannot be undone. Without a backup file the account cannot be brought back.</string>
+    <string name="wipe_all_confirm">Erase everything</string>
+    <string name="wipe_all_failed">Could not erase the data. Clear Min\'s storage in the system settings.</string>
 </resources>

@@ -53,7 +53,6 @@ import kotlinx.coroutines.withContext
 import org.min.android.recovery.BackupPasswordPolicy
 import org.min.android.recovery.BackupRestore
 import org.min.android.security.IdentityDek
-import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.recovery.RecoverySession
@@ -65,7 +64,6 @@ import org.min.android.ui.components.MinRow
 import org.min.android.ui.settings.ToggleRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
-import uniffi.min_ffi.BackupContent
 import java.io.File
 import timber.log.Timber
 import org.min.android.ui.takeWithoutSplitting
@@ -261,132 +259,20 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         }
     }
 
-    // ── Import pipeline state ──
-    var importSecret by remember { mutableStateOf(false) }
-    var importBlob by remember { mutableStateOf<ByteArray?>(null) }
-    // TASK-338: the restore reads the files from the same document again.
-    var importUri by remember { mutableStateOf<Uri?>(null) }
-    var parsed by remember { mutableStateOf<BackupContent?>(null) }
-    var showWipe by remember { mutableStateOf(false) }
-    val openLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val head = runCatching {
-                val fd = withContext(Dispatchers.IO) {
-                    ctx.contentResolver.openFileDescriptor(uri, "r")?.detachFd()
-                } ?: error("no input descriptor")
-                withContext(Dispatchers.IO) {
-                    app.nodeRepository.backupReadHead(fd, backupCapBytes(Runtime.getRuntime().maxMemory()))
-                }
-            }
-            head.onSuccess { blob ->
-                if (blob == null) {
-                    note = BackupNote(resources.getString(R.string.backup_too_big), failed = true)
-                } else {
-                    importBlob = blob
-                    importUri = uri
-                    importSecret = true
-                }
-            }.onFailure {
-                Timber.w(it, "backup head read failed")
-                note = BackupNote(resources.getString(R.string.backup_bad), failed = true)
-            }
-        }
-    }
-
-    fun runRestore(content: BackupContent) {
-        // TASK-190: one restore at a time. The confirm dialog closes at once;
-        // a second Proceed would apply `content` after the first run zeroed it.
-        if (busy) return
-        busy = true
-        parsed = null
-        val source = importUri
-        var missing = 0uL
-        scope.launchRestore(
-            // A: teardown of the node on main (the owner of the bind lifecycle = Activity;
-            // unbind/stopService — like onRecoveryLogout, NOT from the IO thread).
-            teardown = { (ctx as? MainActivity)?.onRestoreTeardown() },
-            apply = { withContext(Dispatchers.IO) {
-                // B′+B: clear the pointers (atomic) and MOVE the identity files into
-                // staging, rather than delete — `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK`.
-                val point = BackupRestore.stageForRestore(app.filesDir, store)
-                // The former DEK is part of the rollback point: step C overwrites it,
-                // and without it the returned files of the former account cannot be
-                // decrypted (SEC-1). `clearForRestore` does not touch the DEK keys,
-                // so it is read here, already after staging.
-                val previousDek = runCatching { IdentityDek.load(ctx) }.getOrNull()
-                // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: previousDek and
-                // content.{dek,entropy,db} are used only inside this
-                // block (the last reader is the rollback in onFailure) — zero
-                // all four at once afterwards, rather than relying on `parsed = null`
-                // (that only drops the reference to content; the GC does not touch the bytes).
-                try {
-                    runCatching {
-                        // C: backup DEK under the live Keystore master (handoff).
-                        IdentityDek.store(ctx, content.dek)
-                        // D: write the identity (db→seed→identity LAST), the
-                        // files streamed from the document before it (TASK-338).
-                        val fd = source?.let { ctx.contentResolver.openFileDescriptor(it, "r")?.detachFd() }
-                            ?: error("the backup document is gone")
-                        missing = app.nodeRepository.backupImportApplyFd(
-                            app.filesDir.absolutePath,
-                            content,
-                            true,
-                            fd,
-                        ).missing
-                        // E: point to the restored account (atomic).
-                        BackupRestore.finalizeRestore(store, content.name)
-                    }.onSuccess {
-                        BackupRestore.discardRestorePoint(point)
-                    }.onFailure {
-                        // C or D failed ⇒ there is no new account. Return the former one.
-                        previousDek?.let { dek -> runCatching { IdentityDek.store(ctx, dek) } }
-                        BackupRestore.rollbackRestore(app.filesDir, store, point)
-                    }.isSuccess
-                } finally {
-                    previousDek?.fill(0)
-                    content.dek.fill(0)
-                    content.entropy.fill(0)
-                    content.db.fill(0)
-                }
-            } },
-        ) { ok ->
-            busy = false
-            if (ok) {
-                // F: fresh Service+NodeApi (getOrCreate will load the backup DEK).
-                app.resetNode()
-                (ctx as? MainActivity)?.onOnboardingComplete()
-                note = BackupNote(
-                    if (missing == 0uL) {
-                        resources.getString(R.string.backup_restored)
-                    } else {
-                        resources.getString(R.string.backup_restored_missing, missing.toInt())
-                    },
-                    failed = false,
-                )
-            } else {
-                // The rollback returned the former account and pointers, but the node was already
-                // stopped by step A — start it again, otherwise the "failure" looks like
-                // a loss of an account that no longer exists.
-                app.resetNode()
-                (ctx as? MainActivity)?.onOnboardingComplete()
-                note = BackupNote(resources.getString(R.string.backup_restore_fail), failed = true)
-            }
-        }
-    }
+    // ── Import: the restore flow (TASK-561/562 share it) ──
+    val restore = rememberRestoreFlow(onNote = { note = it })
+    val working = busy || restore.busy
 
     // TASK-190: leaving mid-operation is blocked, not just ignored by the rows.
-    BackHandler(enabled = busy) {}
+    BackHandler(enabled = working) {}
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        ScreenHeader(title = stringResource(R.string.backup_title), onBack = { if (!busy) onBack() })
-        if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        ScreenHeader(title = stringResource(R.string.backup_title), onBack = { if (!working) onBack() })
+        if (working) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         Column(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
@@ -406,7 +292,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             MinRow(
                 title = stringResource(R.string.backup_export),
                 subtitle = stringResource(R.string.backup_export_sub),
-                onClick = if (busy) null else {
+                onClick = if (working) null else {
                     {
                         exportMode = ExportMode.SAVE
                         exportStage = ExportStage.ACK
@@ -416,7 +302,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             MinRow(
                 title = stringResource(R.string.backup_share),
                 subtitle = stringResource(R.string.backup_share_sub),
-                onClick = if (busy) null else {
+                onClick = if (working) null else {
                     {
                         exportMode = ExportMode.SHARE
                         exportStage = ExportStage.ACK
@@ -426,7 +312,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             MinRow(
                 title = stringResource(R.string.backup_import),
                 subtitle = stringResource(R.string.backup_import_sub),
-                onClick = if (busy) null else { { openLauncher.launch(arrayOf("*/*")) } },
+                onClick = if (working) null else { restore::start },
             )
         }
         note?.let { BackupNoteText(it) }
@@ -464,42 +350,6 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             onDismiss = { exportStage = ExportStage.IDLE },
         )
         ExportStage.IDLE -> Unit
-    }
-
-    // ── Import dialogs ──
-    importBlob?.takeIf { importSecret }?.let { blob ->
-        RestoreSecretHost(
-            parse = { pass, words ->
-                withContext(Dispatchers.IO) { app.nodeRepository.backupImportParse(blob, pass, words) }
-            },
-            onParsed = {
-                importSecret = false
-                parsed = it
-            },
-            onCancel = { importSecret = false; importBlob = null },
-        )
-    }
-
-    parsed?.let { content ->
-        val exists = BackupRestore.hasExistingAccount(app.isOnboarded, app.activeIdentity)
-        ConfirmDialog(
-            name = content.name,
-            fingerprint = BackupRestore.fingerprint(content.identity.destinationHashHex),
-            existing = exists,
-            onProceed = { if (exists) showWipe = true else runRestore(content) },
-            onDismiss = { parsed = null },
-        )
-    }
-
-    if (showWipe) {
-        val content = parsed
-        WipeConfirmDialog(
-            onConfirm = {
-                showWipe = false
-                content?.let { runRestore(it) }
-            },
-            onDismiss = { showWipe = false },
-        )
     }
 }
 
@@ -776,7 +626,7 @@ private fun SecretDialog(
 }
 
 @Composable
-private fun ConfirmDialog(
+internal fun RestoreConfirmDialog(
     name: String,
     fingerprint: String,
     existing: Boolean,
@@ -816,7 +666,7 @@ private fun ConfirmDialog(
 }
 
 @Composable
-private fun WipeConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+internal fun WipeConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
     val token = stringResource(R.string.backup_wipe_token)
     var typed by remember { mutableStateOf("") }
     MinDialog(

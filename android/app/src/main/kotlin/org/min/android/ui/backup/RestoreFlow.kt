@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.ui.backup
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.min.android.MainActivity
+import org.min.android.MinApp
+import org.min.android.R
+import org.min.android.recovery.BackupRestore
+import org.min.android.security.AppLockVault
+import org.min.android.security.IdentityDek
+import timber.log.Timber
+import uniffi.min_ffi.BackupContent
+
+/**
+ * The restore of a backup file — picker, password and words, the check of
+ * the account it holds, and the brick-critical apply ([BackupRestore]).
+ * TASK-561/562: one flow for the backup screen, the first onboarding screen
+ * and the recovery gate; none of them needs an account to start it.
+ */
+@Stable
+class RestoreFlow internal constructor() {
+    /** A restore is running; leaving is blocked meanwhile. */
+    var busy by mutableStateOf(false)
+        internal set
+
+    internal var pick: () -> Unit = {}
+
+    /** Opens the file picker; the rest of the flow follows in dialogs. */
+    fun start() {
+        if (!busy) pick()
+    }
+}
+
+/**
+ * Remembers a [RestoreFlow] and draws its dialogs where it is called.
+ * [onNote] receives the outcome to show; [onRestored] runs after a restore
+ * that applied, once the fresh node is up.
+ */
+@Composable
+internal fun rememberRestoreFlow(
+    onNote: (BackupNote) -> Unit,
+    onRestored: () -> Unit = {},
+): RestoreFlow {
+    val ctx = LocalContext.current
+    val resources = LocalResources.current
+    val app = remember { MinApp.from(ctx) }
+    val store = remember { AppLockVault.sharedStore(app.prefs) }
+    val scope = rememberCoroutineScope()
+    val flow = remember { RestoreFlow() }
+    val note by rememberUpdatedState(onNote)
+    val restored by rememberUpdatedState(onRestored)
+
+    var importSecret by remember { mutableStateOf(false) }
+    var importBlob by remember { mutableStateOf<ByteArray?>(null) }
+    // TASK-338: the restore reads the files from the same document again.
+    var importUri by remember { mutableStateOf<Uri?>(null) }
+    var parsed by remember { mutableStateOf<BackupContent?>(null) }
+    var showWipe by remember { mutableStateOf(false) }
+
+    val openLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val head = runCatching {
+                val fd = withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openFileDescriptor(uri, "r")?.detachFd()
+                } ?: error("no input descriptor")
+                withContext(Dispatchers.IO) {
+                    app.nodeRepository.backupReadHead(fd, backupCapBytes(Runtime.getRuntime().maxMemory()))
+                }
+            }
+            head.onSuccess { blob ->
+                if (blob == null) {
+                    note(BackupNote(resources.getString(R.string.backup_too_big), failed = true))
+                } else {
+                    importBlob = blob
+                    importUri = uri
+                    importSecret = true
+                }
+            }.onFailure {
+                Timber.w(it, "backup head read failed")
+                note(BackupNote(resources.getString(R.string.backup_bad), failed = true))
+            }
+        }
+    }
+    flow.pick = { openLauncher.launch(arrayOf("*/*")) }
+
+    fun runRestore(content: BackupContent) {
+        // TASK-190: one restore at a time. The confirm dialog closes at once;
+        // a second Proceed would apply `content` after the first run zeroed it.
+        if (flow.busy) return
+        flow.busy = true
+        parsed = null
+        val source = importUri
+        var missing = 0uL
+        scope.launchRestore(
+            // A: teardown of the node on main (the owner of the bind lifecycle = Activity;
+            // unbind/stopService — like onRecoveryLogout, NOT from the IO thread).
+            teardown = { (ctx as? MainActivity)?.onRestoreTeardown() },
+            apply = { withContext(Dispatchers.IO) {
+                // B′+B: clear the pointers (atomic) and MOVE the identity files into
+                // staging, rather than delete — `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK`.
+                val point = BackupRestore.stageForRestore(app.filesDir, store)
+                // The former DEK is part of the rollback point: step C overwrites it,
+                // and without it the returned files of the former account cannot be
+                // decrypted (SEC-1). `clearForRestore` does not touch the DEK keys,
+                // so it is read here, already after staging.
+                val previousDek = runCatching { IdentityDek.load(ctx) }.getOrNull()
+                // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: previousDek and
+                // content.{dek,entropy,db} are used only inside this
+                // block (the last reader is the rollback in onFailure) — zero
+                // all four at once afterwards, rather than relying on `parsed = null`
+                // (that only drops the reference to content; the GC does not touch the bytes).
+                try {
+                    runCatching {
+                        // C: backup DEK under the live Keystore master (handoff).
+                        IdentityDek.store(ctx, content.dek)
+                        // D: write the identity (db→seed→identity LAST), the
+                        // files streamed from the document before it (TASK-338).
+                        val fd = source?.let { ctx.contentResolver.openFileDescriptor(it, "r")?.detachFd() }
+                            ?: error("the backup document is gone")
+                        missing = app.nodeRepository.backupImportApplyFd(
+                            app.filesDir.absolutePath,
+                            content,
+                            true,
+                            fd,
+                        ).missing
+                        // E: point to the restored account (atomic).
+                        BackupRestore.finalizeRestore(store, content.name)
+                    }.onSuccess {
+                        BackupRestore.discardRestorePoint(point)
+                    }.onFailure {
+                        // C or D failed ⇒ there is no new account. Return the former one.
+                        previousDek?.let { dek -> runCatching { IdentityDek.store(ctx, dek) } }
+                        BackupRestore.rollbackRestore(app.filesDir, store, point)
+                    }.isSuccess
+                } finally {
+                    previousDek?.fill(0)
+                    content.dek.fill(0)
+                    content.entropy.fill(0)
+                    content.db.fill(0)
+                }
+            } },
+        ) { ok ->
+            flow.busy = false
+            if (ok) {
+                // F: fresh Service+NodeApi (getOrCreate will load the backup DEK).
+                app.resetNode()
+                (ctx as? MainActivity)?.onOnboardingComplete()
+                note(
+                    BackupNote(
+                        if (missing == 0uL) {
+                            resources.getString(R.string.backup_restored)
+                        } else {
+                            resources.getString(R.string.backup_restored_missing, missing.toInt())
+                        },
+                        failed = false,
+                    ),
+                )
+                restored()
+            } else {
+                // The rollback returned the former account and pointers, but the node was already
+                // stopped by step A — start it again, otherwise the "failure" looks like
+                // a loss of an account that no longer exists.
+                app.resetNode()
+                (ctx as? MainActivity)?.onOnboardingComplete()
+                note(BackupNote(resources.getString(R.string.backup_restore_fail), failed = true))
+            }
+        }
+    }
+
+    importBlob?.takeIf { importSecret }?.let { blob ->
+        RestoreSecretHost(
+            parse = { pass, words ->
+                withContext(Dispatchers.IO) { app.nodeRepository.backupImportParse(blob, pass, words) }
+            },
+            onParsed = {
+                importSecret = false
+                parsed = it
+            },
+            onCancel = { importSecret = false; importBlob = null },
+        )
+    }
+
+    parsed?.let { content ->
+        val exists = BackupRestore.hasExistingAccount(app.isOnboarded, app.activeIdentity)
+        RestoreConfirmDialog(
+            name = content.name,
+            fingerprint = BackupRestore.fingerprint(content.identity.destinationHashHex),
+            existing = exists,
+            onProceed = { if (exists) showWipe = true else runRestore(content) },
+            onDismiss = { parsed = null },
+        )
+    }
+
+    if (showWipe) {
+        val content = parsed
+        WipeConfirmDialog(
+            onConfirm = {
+                showWipe = false
+                content?.let { runRestore(it) }
+            },
+            onDismiss = { showWipe = false },
+        )
+    }
+    return flow
+}

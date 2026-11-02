@@ -47,6 +47,17 @@ import org.min.android.security.PrefsWriteFailed
 import timber.log.Timber
 import org.min.android.MinApp
 import org.min.android.R
+import android.content.Context
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalResources
+import org.min.android.recovery.wipeAllData
+import org.min.android.ui.backup.BackupNote
+import org.min.android.ui.backup.BackupNoteText
+import org.min.android.ui.backup.rememberRestoreFlow
+import org.min.android.ui.components.ConfirmStopDialog
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MinDialog
 import org.min.android.recovery.RecoverySession
 import org.min.android.di.AppContainer
 import org.min.android.ui.components.MinIcons
@@ -77,11 +88,25 @@ import org.min.android.ui.theme.minColors
 fun RecoveryGateScreen(
     session: RecoverySession,
     onReauthed: () -> Unit,
+    wipeAll: ((Context) -> Boolean)? = null,
 ) {
     SecretOnScreen() // TASK-194: the recovery password is typed here
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var pw by remember { mutableStateOf("") }
+    val resources = LocalResources.current
+    var forgot by remember { mutableStateOf(ForgotStage.NONE) }
+    var restoreNote by remember { mutableStateOf<BackupNote?>(null) }
+    // TASK-562: a restore from a backup file replaces the account the gate
+    // guards; once it applied, the gate has nothing left to ask.
+    val restore = rememberRestoreFlow(
+        onNote = { restoreNote = it },
+        onRestored = {
+            session.completeReauth()
+            AppContainer.setUnlocked(true)
+            onReauthed()
+        },
+    )
     var failed by remember { mutableIntStateOf(session.reauthFailures()) }
     var lockRemaining by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf(false) }
@@ -214,5 +239,46 @@ fun RecoveryGateScreen(
         ) {
             Text(stringResource(R.string.applock_unlock))
         }
+        // TASK-562: the gate covers the whole app; without this it was a dead end.
+        TextButton(onClick = { forgot = ForgotStage.CHOICE }, enabled = !busy && !restore.busy) {
+            Text(stringResource(R.string.recovery_forgot))
+        }
+        restoreNote?.let { BackupNoteText(it) }
+    }
+
+    when (forgot) {
+        ForgotStage.CHOICE -> MinDialog(
+            onDismissRequest = { forgot = ForgotStage.NONE },
+            title = { Text(stringResource(R.string.recovery_forgot_title)) },
+            text = { Text(stringResource(R.string.recovery_forgot_body)) },
+            confirmButton = {
+                DialogPrimaryButton(onClick = {
+                    forgot = ForgotStage.NONE
+                    restoreNote = null
+                    restore.start()
+                }) { Text(stringResource(R.string.recovery_forgot_restore)) }
+            },
+            dismissButton = {
+                DialogGhostButton(stop = true, onClick = { forgot = ForgotStage.WIPE }) {
+                    Text(stringResource(R.string.recovery_forgot_wipe))
+                }
+            },
+        )
+        // The confirmation repeats the action and what it costs (`ux-ui` copy.md).
+        ForgotStage.WIPE -> ConfirmStopDialog(
+            title = stringResource(R.string.wipe_all_title),
+            body = stringResource(R.string.wipe_all_body),
+            confirmLabel = stringResource(R.string.wipe_all_confirm),
+            onConfirm = {
+                forgot = ForgotStage.NONE
+                if (!(wipeAll ?: ::wipeAllData)(ctx)) {
+                    restoreNote = BackupNote(resources.getString(R.string.wipe_all_failed), failed = true)
+                }
+            },
+            onDismiss = { forgot = ForgotStage.NONE },
+        )
+        ForgotStage.NONE -> Unit
     }
 }
+
+private enum class ForgotStage { NONE, CHOICE, WIPE }
