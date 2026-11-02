@@ -55,14 +55,18 @@ import timber.log.Timber
  * `requires` StateFlow → MainActivity itself recomposes into RecoveryGate.
  */
 @Composable
-fun RecoverySettingsScreen(onBack: () -> Unit) {
+fun RecoverySettingsScreen(
+    onBack: () -> Unit,
+    /** TASK-563: came from the "Log out" row — the confirmation opens at once when a password exists. */
+    startLogout: Boolean = false,
+) {
     val ctx = LocalContext.current
     val app = remember { MinApp.from(ctx) }
     val session = remember { app.recoverySession }
 
     var isSet by remember { mutableStateOf(session.isSet()) }
     var showSet by remember { mutableStateOf(false) }
-    var showLogout by remember { mutableStateOf(false) }
+    var showLogout by remember { mutableStateOf(startLogout && session.isSet()) }
     var wrongSecret by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<Int?>(null) }

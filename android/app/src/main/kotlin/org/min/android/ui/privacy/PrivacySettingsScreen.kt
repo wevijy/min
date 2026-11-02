@@ -77,22 +77,11 @@ fun PrivacySettingsScreen(
         ScreenHeader(title = stringResource(R.string.privacy_title), onBack = onBack)
         // TASK-190: nine rows with subtitles outgrow a landscape phone.
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            // TASK-563 (layout approved by the decided 2026-11-02): four sections —
+            // the lock, what others see, notifications, blocked.
+            SectionLabel(stringResource(R.string.privacy_sec_lock))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                 NavRow(MinIcons.Lock, MaterialTheme.colorScheme.primary, R.string.s_applock, R.string.s_applock_sub, onOpenAppLock)
-                // TASK-190: error red only for failures; the prototype gives this row the muted tone.
-                NavRow(MinIcons.Shield, MaterialTheme.minColors.text2, R.string.s_blocked, R.string.s_blocked_sub, onOpenBlocked)
-                ToggleRow(
-                    MinIcons.Shield,
-                    MaterialTheme.minColors.accent,
-                    R.string.s_ask_noss,
-                    R.string.s_ask_noss_sub,
-                    askNoss,
-                ) { on ->
-                    // A: persist only; the policy will reach the peer at the next
-                    // opening of the chat (ChatScreen → onChatOpened → sendScreenPolicy).
-                    MinApp.from(ctx).askNoScreenshot = on
-                    askNoss = on
-                }
                 ToggleRow(
                     MinIcons.Eye,
                     MaterialTheme.minColors.ok,
@@ -105,29 +94,20 @@ fun PrivacySettingsScreen(
                     (ctx as? MainActivity)?.setScreenSecure(false)
                     selfScr = on
                 }
+            }
+            SectionLabel(stringResource(R.string.privacy_sec_peers))
+            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                 ToggleRow(
                     MinIcons.Shield,
-                    MaterialTheme.colorScheme.primary,
-                    R.string.s_bg_delivery,
-                    R.string.s_bg_delivery_sub,
-                    bgDelivery,
+                    MaterialTheme.minColors.accent,
+                    R.string.s_ask_noss,
+                    R.string.s_ask_noss_sub,
+                    askNoss,
                 ) { on ->
-                    // FT-net4 bug-2/7: persist + push it into the live node at once.
-                    MinApp.from(ctx).backgroundDelivery = on
-                    MinApp.from(ctx).setBackgroundDeliveryAsync(on)
-                    bgDelivery = on
-                }
-                ToggleRow(
-                    MinIcons.Send,
-                    MaterialTheme.colorScheme.primary,
-                    R.string.s_bg_resend,
-                    R.string.s_bg_resend_sub,
-                    bgResend,
-                ) { on ->
-                    // MSGR-DELIVERY: a mirror of "Delivery in background" for outgoing.
-                    MinApp.from(ctx).backgroundResend = on
-                    MinApp.from(ctx).setBackgroundResendAsync(on)
-                    bgResend = on
+                    // A: persist only; the policy will reach the peer at the next
+                    // opening of the chat (ChatScreen → onChatOpened → sendScreenPolicy).
+                    MinApp.from(ctx).askNoScreenshot = on
+                    askNoss = on
                 }
                 ToggleRow(
                     MinIcons.Check2,
@@ -168,8 +148,40 @@ fun PrivacySettingsScreen(
                     askNoFwd = on
                 }
             }
+            SectionLabel(stringResource(R.string.privacy_sec_notifications))
+            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                ToggleRow(
+                    MinIcons.Shield,
+                    MaterialTheme.colorScheme.primary,
+                    R.string.s_bg_delivery,
+                    R.string.s_bg_delivery_sub,
+                    bgDelivery,
+                ) { on ->
+                    // FT-net4 bug-2/7: persist + push it into the live node at once.
+                    MinApp.from(ctx).backgroundDelivery = on
+                    MinApp.from(ctx).setBackgroundDeliveryAsync(on)
+                    bgDelivery = on
+                }
+                ToggleRow(
+                    MinIcons.Send,
+                    MaterialTheme.colorScheme.primary,
+                    R.string.s_bg_resend,
+                    R.string.s_bg_resend_sub,
+                    bgResend,
+                ) { on ->
+                    // MSGR-DELIVERY: a mirror of "Delivery in background" for outgoing.
+                    MinApp.from(ctx).backgroundResend = on
+                    MinApp.from(ctx).setBackgroundResendAsync(on)
+                    bgResend = on
+                }
+            }
             // TASK-428: what a missed-messages notification says.
             NotificationContentSection()
+            SectionLabel(stringResource(R.string.privacy_sec_blocked))
+            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                // TASK-190: error red only for failures; the prototype gives this row the muted tone.
+                NavRow(MinIcons.Shield, MaterialTheme.minColors.text2, R.string.s_blocked, R.string.s_blocked_sub, onOpenBlocked)
+            }
         }
     }
 }

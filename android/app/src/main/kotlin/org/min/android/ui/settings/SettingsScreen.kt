@@ -11,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
@@ -31,12 +32,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import android.content.Context
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import org.min.android.ui.onboarding.PhraseCheckFlag
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.recovery.wipeAllData
+import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.service.MinNotifications
 import org.min.android.store.OwnAvatarLook
 import org.min.android.ui.components.Avatar
@@ -58,6 +63,8 @@ fun SettingsScreen(
     onOpenData: () -> Unit,
     onOpenRecoveryBackup: () -> Unit,
     onOpenAbout: () -> Unit,
+    /** TASK-563: the eraser; a test hands in a counter instead of the real one. */
+    wipeAll: (Context) -> Boolean = ::wipeAllData,
 ) {
     val ctx = LocalContext.current
     val name = MinApp.from(ctx).activeIdentity ?: "—"
@@ -100,6 +107,7 @@ fun SettingsScreen(
                 )
                 SettingsRow(MinIcons.Info, MaterialTheme.minColors.text2, R.string.s_about, R.string.s_about_sub, onOpenAbout)
             }
+            DeleteAllDataRow(wipeAll)
         }
         BottomTabBar(current = current, onTab = onTab)
     }
@@ -194,4 +202,49 @@ private fun SettingsRow(icon: ImageVector, tile: Color, title: Int, sub: Int, on
         },
         right = { Icon(MinIcons.Chevron, null, tint = MaterialTheme.minColors.text3) },
     )
+}
+
+/**
+ * TASK-563 (layout approved by the decided 2026-11-02): "Delete all data" at
+ * the bottom of the hub, a group of its own, red text and no tile. It
+ * erases only after [ConfirmStopDialog]; a refusal from the system is said
+ * in place.
+ */
+@Composable
+private fun DeleteAllDataRow(wipeAll: (Context) -> Boolean) {
+    val ctx = LocalContext.current
+    var asking by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.padding(top = 24.dp, bottom = 16.dp).background(MaterialTheme.colorScheme.surface)) {
+        Text(
+            stringResource(R.string.s_delete_all),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = MinDimens.touchTarget)
+                .clickable(role = Role.Button) { asking = true }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        )
+        if (failed) {
+            Text(
+                stringResource(R.string.wipe_all_failed),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            )
+        }
+    }
+    if (asking) {
+        ConfirmStopDialog(
+            title = stringResource(R.string.wipe_all_title),
+            body = stringResource(R.string.wipe_all_body),
+            confirmLabel = stringResource(R.string.wipe_all_confirm),
+            onConfirm = {
+                asking = false
+                failed = !wipeAll(ctx)
+            },
+            onDismiss = { asking = false },
+        )
+    }
 }

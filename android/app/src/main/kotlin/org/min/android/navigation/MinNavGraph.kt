@@ -81,6 +81,9 @@ object Routes {
     const val GROUP_CHAT = "group_chat" // F11-S5: group_chat/{gid}/{name}
     const val CHANNEL_DISCOVERY = "channel_discovery" // CHANNEL-S4: channel search
 
+    /** TASK-563: query flag that opens [RECOVERY] with the logout confirmation up. */
+    const val RECOVERY_LOGOUT_ARG = "logout"
+
     /** TASK-556: query flag that opens [CHANNEL_DISCOVERY] with the create form up. */
     const val CHANNEL_CREATE_ARG = "create"
     const val CHANNEL = "channel" // channel/{channel hex}
@@ -257,8 +260,19 @@ fun MinNavGraph(
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             DataStorageSettingsScreen(nodeVm = nodeVm, onBack = { navController.popBackStack() })
         }
-        composable(Routes.RECOVERY) {
-            RecoverySettingsScreen(onBack = { navController.popBackStack() })
+        composable(
+            "${Routes.RECOVERY}?${Routes.RECOVERY_LOGOUT_ARG}={${Routes.RECOVERY_LOGOUT_ARG}}",
+            arguments = listOf(
+                navArgument(Routes.RECOVERY_LOGOUT_ARG) {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
+            ),
+        ) { entry ->
+            RecoverySettingsScreen(
+                onBack = { navController.popBackStack() },
+                startLogout = entry.arguments?.getBoolean(Routes.RECOVERY_LOGOUT_ARG) == true,
+            )
         }
         composable(Routes.BACKUP) {
             BackupSettingsScreen(onBack = { navController.popBackStack() })
@@ -268,6 +282,7 @@ fun MinNavGraph(
                 onBack = { navController.popBackStack() },
                 onOpenRecovery = { navController.navigate(Routes.RECOVERY) },
                 onOpenBackup = { navController.navigate(Routes.BACKUP) },
+                onLogout = { navController.navigate("${Routes.RECOVERY}?${Routes.RECOVERY_LOGOUT_ARG}=true") },
             )
         }
         composable(Routes.ABOUT) {

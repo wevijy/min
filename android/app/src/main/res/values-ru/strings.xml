@@ -1087,6 +1087,12 @@
     <string name="wipe_all_body">Аккаунт, сообщения и контакты на этом телефоне будут удалены, Min закроется. Отменить нельзя. Без файла резервной копии аккаунт не вернуть.</string>
     <string name="wipe_all_confirm">Стереть всё</string>
     <string name="wipe_all_failed">Не удалось стереть данные. Очистите хранилище Min в настройках системы.</string>
+    <string name="s_delete_all">Удалить все данные</string>
+    <string name="privacy_sec_lock">Замок</string>
+    <string name="privacy_sec_peers">Что видят собеседники</string>
+    <string name="privacy_sec_notifications">Уведомления</string>
+    <string name="privacy_sec_blocked">Заблокированные</string>
+    <string name="recovery_backup_logout_sub">Приложение закроется до ввода пароля восстановления</string>
     <plurals name="chat_new_messages">
         <item quantity="one">%1$d новое сообщение</item>
         <item quantity="few">%1$d новых сообщения</item>

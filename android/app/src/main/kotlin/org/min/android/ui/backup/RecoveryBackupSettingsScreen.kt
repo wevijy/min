@@ -35,6 +35,8 @@ fun RecoveryBackupSettingsScreen(
     onBack: () -> Unit,
     onOpenRecovery: () -> Unit,
     onOpenBackup: () -> Unit,
+    /** TASK-563: logging out is a visible row here, not only inside the password screen. */
+    onLogout: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -45,6 +47,7 @@ fun RecoveryBackupSettingsScreen(
         Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
             NavRow(MinIcons.Lock, MaterialTheme.colorScheme.primary, R.string.s_recovery, R.string.s_recovery_sub, onOpenRecovery)
             NavRow(MinIcons.Copy, MaterialTheme.minColors.accent, R.string.s_backup, R.string.s_backup_sub, onOpenBackup)
+            NavRow(MinIcons.Logout, MaterialTheme.minColors.text2, R.string.recovery_logout, R.string.recovery_backup_logout_sub, onLogout)
         }
     }
 }

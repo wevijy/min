@@ -1085,6 +1085,12 @@
     <string name="wipe_all_body">Your account, messages and contacts on this phone will be deleted, and Min will close. This cannot be undone. Without a backup file the account cannot be brought back.</string>
     <string name="wipe_all_confirm">Erase everything</string>
     <string name="wipe_all_failed">Could not erase the data. Clear Min\'s storage in the system settings.</string>
+    <string name="s_delete_all">Delete all data</string>
+    <string name="privacy_sec_lock">Lock</string>
+    <string name="privacy_sec_peers">What others see</string>
+    <string name="privacy_sec_notifications">Notifications</string>
+    <string name="privacy_sec_blocked">Blocked</string>
+    <string name="recovery_backup_logout_sub">The app stays locked until the recovery password is entered</string>
     <plurals name="chat_new_messages">
         <item quantity="one">%1$d new message</item>
         <item quantity="other">%1$d new messages</item>
