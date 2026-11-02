@@ -600,7 +600,7 @@ internal fun MembersDialog(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "${roleLabel(mem.role)} ${memberLabel(mem.memberDestHashHex, nameFor)}",
+                                text = stringResource(R.string.rosters_member_role, memberLabel(mem.memberDestHashHex, nameFor), roleLabel(mem.role)),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(1f),

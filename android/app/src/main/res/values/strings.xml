@@ -20,7 +20,7 @@
     <string name="onb_relay_cost">It uses battery and data: off the charger only while the battery is above %1$d%%, and to an internet node only over an unmetered network.</string>
     <string name="onb_relay_private">Your phone cannot read the messages it passes on.</string>
     <string name="onb_relay_hint">You can change this in Settings → Network.</string>
-    <string name="onb_relay_yes">Help</string>
+    <string name="onb_relay_yes">Help the network</string>
     <string name="onb_relay_no">Not now</string>
     <!-- SEC-17 UI: opt-in 24-word high-security identity -->
 
@@ -54,7 +54,7 @@
     <string name="profile_avatar_lightness">Lightness</string>
     <string name="profile_set_photo">Set photo</string>
     <string name="profile_clear_photo">Remove photo</string>
-    <string name="profile_photo_too_big">Could not shrink this photo to fit a single packet over the mesh. Try another image</string>
+    <string name="profile_photo_too_big">The photo is too big even after shrinking. Pick another one.</string>
     <string name="profile_photo_unreadable">Could not open this image: its format cannot be read. Choose another photo</string>
 
     <!-- chats placeholder + temp nav -->
@@ -106,7 +106,7 @@
     <string name="s_data">Data and storage</string>
     <string name="s_data_sub">Storage, auto-download, file size limits</string>
     <string name="s_about">About</string>
-    <string name="s_about_sub">Version, license, our commitments</string>
+    <string name="s_about_sub">Version and license</string>
     <string name="s_interface">Interface</string>
     <string name="s_interface_sub">Theme, accent color, text size</string>
     <!-- interface sub-screen (M4 design-first shell) -->
@@ -351,7 +351,7 @@
     <string name="forward_file_not_here">Download the file first to forward it</string>
     <string name="forward_failed">Could not forward the message</string>
     <string name="forward_done">Forwarded</string>
-    <string name="chat_verify_cd">Security check</string>
+    <string name="chat_verify_cd">Verify contact</string>
     <!-- Unit 13: in-chat search -->
     <string name="chat_search_cd">Search in chat</string>
     <string name="chat_menu_cd">Chat menu</string>
@@ -376,8 +376,8 @@
     <string name="chat_delete_confirm">Delete</string>
     <string name="chat_delete_cancel">Cancel</string>
     <!-- A-S1-S4b: desync prompt (reset a desynchronized MLS session). -->
-    <string name="desync_title">Secure connection out of sync</string>
-    <string name="desync_body">The secure connection with %1$s got out of sync. Reset it to keep messaging securely — your old messages stay intact.</string>
+    <string name="desync_title">Messages from %1$s don\'t open</string>
+    <string name="desync_body">Encryption with %1$s got out of step. Reset it — your old messages stay.</string>
     <string name="desync_reset">Reset</string>
     <string name="desync_dismiss">Later</string>
     <string name="chat_image_attachment">Image attachment</string>
@@ -497,9 +497,9 @@
     <string name="backup_share_fail">Could not share the backup. Try again, or save it to the phone instead.</string>
     <string name="backup_import">Restore from backup</string>
     <string name="backup_import_sub">Pick a backup file</string>
-    <string name="backup_footer">This file + the password + your words = full access to every conversation, on any device, forever. All three are needed, but store the file like a password. Tip: set a recovery password — export will sit behind it too.</string>
-    <string name="backup_warn_title">This is a dangerous file</string>
-    <string name="backup_warn_body">A backup holds the keys to ALL your conversations. It opens only with the password AND your words together — the file alone is not enough.</string>
+    <string name="backup_footer">This file + the password + your words = full access to every conversation, on any device. All three are needed, but store the file like a password. Tip: set a recovery password — export will sit behind it too.</string>
+    <string name="backup_warn_title">Keep this file safe</string>
+    <string name="backup_warn_body">A backup holds the keys to all your conversations. It opens only with the password AND your words together — the file alone is not enough.</string>
     <string name="backup_warn_lost">The password cannot be recovered. Forget it and the backup is dead, even with your words intact. There is no back door, by design.</string>
     <string name="backup_warn_ack">I understand: without the password nobody can open it, including me</string>
     <string name="backup_continue">Continue</string>
@@ -522,7 +522,7 @@
     <string name="backup_checking">Checking…</string>
     <string name="backup_phrase_24_only">The phrase must be 24 words. 12-word phrases are no longer supported.</string>
     <string name="backup_confirm_title">Is this your account?</string>
-    <string name="backup_confirm_body">Account “%1$s”, fingerprint %2$s. Check the fingerprint against the one you saved when creating the backup.</string>
+    <string name="backup_confirm_body">Is this your account “%1$s”, code %2$s?</string>
     <string name="backup_confirm_ok">Restore</string>
     <string name="backup_exists_body">This device already has an account. Restoring over it is only possible via “Wipe and restore”: the current account and all messages will be erased permanently.</string>
     <string name="backup_wipe">Wipe and restore</string>
@@ -534,16 +534,16 @@
     <string name="backup_restored">Account restored</string>
     <string name="backup_restore_fail">Could not restore from the backup. Your previous account is back as it was. Check the file and try again.</string>
     <!-- MSGR-CHANNEL/GROUP UI-1: roster list + create + invite-QR -->
-    <string name="s_rosters">Channels and groups</string>
+    <string name="s_rosters">Channels</string>
     <string name="s_rosters_sub">Create or join via QR</string>
-    <string name="rosters_title">Channels and groups</string>
+    <string name="rosters_title">Channels</string>
     <string name="rosters_empty">None yet. Accept an invite or scan its QR; to start your own channel, open Find channels.</string>
     <string name="rosters_role_owner">Owner</string>
     <string name="rosters_role_admin">Admin</string>
     <string name="rosters_role_member">Subscriber</string>
     <string name="rosters_invite_loading">Preparing QR…</string>
     <string name="rosters_invite_error">Could not get the invite. Check the connection and try again.</string>
-    <string name="channel_post_send_failed">⚠ Not sent — node busy, try again</string>
+    <string name="channel_post_send_failed">Not sent. Try again later.</string>
     <string name="rosters_invite_hint">Show this QR — the other person scans it to join.</string>
     <string name="rosters_cancel">Cancel</string>
     <!-- UI-2: scan invite + member-list + delete -->
@@ -567,9 +567,10 @@
     <string name="rosters_member_remove_title">Remove this subscriber?</string>
     <string name="rosters_member_block">Block</string>
     <string name="rosters_member_unblock">Unblock</string>
-    <string name="rosters_role_owner_short">[O]</string>
-    <string name="rosters_role_admin_short">[A]</string>
-    <string name="rosters_role_member_short">[S]</string>
+    <string name="rosters_role_owner_short">owner</string>
+    <string name="rosters_role_admin_short">admin</string>
+    <string name="rosters_role_member_short">subscriber</string>
+    <string name="rosters_member_role">%1$s · %2$s</string>
     <!-- UI-3: roster-view (channel feed + composer + menu) -->
     <string name="rosters_view_menu">Channel menu</string>
     <string name="rosters_posts_empty">No posts yet.</string>
@@ -676,7 +677,7 @@
     <string name="group_remove_confirm">Remove</string>
     <string name="group_remove_no_members">No other members in this group.</string>
     <string name="group_leave_title">Leave group?</string>
-    <string name="group_leave_body">You will leave \"%1$s\". Local messages of this group will be removed. The others get a notice, but until the owner removes you from the group by hand, they keep encrypting messages to your key as well.</string>
+    <string name="group_leave_body">You will leave \"%1$s\". Local messages of this group will be removed. The others get a notice, but new messages will keep going to you as well until the owner removes you from the group.</string>
     <string name="group_leave_confirm">Leave</string>
     <!-- UX-unified: empty main feed + new-conversation bottom sheet -->
     <string name="chats_empty">Your chats, groups and channels appear here. Tap + to start.</string>
@@ -728,7 +729,7 @@
     <string name="nfc_stage_state_next">waiting</string>
     <string name="nfc_cancel">Cancel</string>
     <string name="nfc_another">Another one</string>
-    <string name="nfc_peer_verified">in contacts · keys verified</string>
+    <string name="nfc_peer_verified">in contacts · verified</string>
     <string name="nfc_result_theirs_title">%1$s is in your contacts</string>
     <string name="nfc_result_theirs_retry">Your contact did not get through. Touch the phones again so they get it too.</string>
     <string name="nfc_result_theirs_old">Their Min is an older version that only gives its contact. Have them tap “Read”, then touch the phones again.</string>
@@ -769,9 +770,9 @@
     <string name="licenses_error">Could not read the list of licences. Close this screen and open it again.</string>
     <string name="licenses_group_header" translatable="false">%1$s · %2$d</string>
     <string name="licenses_row_sub" translatable="false">%1$s · %2$s</string>
-    <string name="verify_title">Security verification</string>
+    <string name="verify_title">Verify contact</string>
     <string name="verify_loading">Loading…</string>
-    <string name="verify_instruction">Compare this number with the other person over a trusted channel (in person or by call). If it matches, end-to-end encryption is confirmed and no key has been substituted.</string>
+    <string name="verify_instruction">Compare this number with the other person over a trusted channel (in person or by call). If it matches, only the two of you can read this conversation.</string>
     <string name="verify_bad_hash">— couldn\'t get the number —</string>
     <string name="verify_qr_hint">Your contact card — when you meet, have the other person film it from Nearby → Add contact → Scan and hold until all frames are collected (this confirms the contact automatically):</string>
     <string name="verify_mark_verified">Mark as verified</string>
@@ -790,10 +791,10 @@
     <string name="channels_link_add">Add</string>
     <string name="channels_link_invalid">This is not a channel link</string>
     <string name="channels_catalog_title">Node catalogs</string>
-    <string name="channels_catalog_fetch">Catalog</string>
+    <string name="channels_catalog_fetch">Node\'s channels</string>
     <string name="channels_empty">No channels yet</string>
     <string name="channels_no_card">No card yet</string>
-    <string name="channels_fetch_card">Card</string>
+    <string name="channels_fetch_card">Description</string>
     <string name="channels_fetching">Requesting…</string>
     <string name="channels_private">Private</string>
     <string name="channels_introduced">From a link</string>
@@ -832,7 +833,7 @@
     <string name="nav_back">Back</string>
     <string name="chat_identity_verified">Identity verified</string>
     <string name="err_service_connecting">Service is connecting, try again</string>
-    <string name="err_wifi_iface_missing">Wi-Fi interface not found — turn Wi-Fi on</string>
+    <string name="err_wifi_iface_missing">Wi-Fi is off — turn it on</string>
     <string name="err_node_connect">Could not connect to the node. Check the address and the network.</string>
     <string name="err_node_not_confirmed">The node did not confirm it is the one its link names, so Min did not connect to it. Check the link to the node.</string>
     <string name="err_send_failed">Message not sent. You can send it again from the chat.</string>
@@ -1018,7 +1019,7 @@
     <string name="nearby_contacts_empty">No contacts yet. Add someone with the button below.</string>
     <string name="nearby_contacts_none_found">No one by that name</string>
     <string name="nearby_presence_near">nearby</string>
-    <string name="nearby_presence_far">online · via a node</string>
+    <string name="nearby_presence_far">online · not nearby</string>
     <string name="nearby_presence_away">not visible</string>
     <string name="nearby_presence_away_since">not visible · %1$s</string>
     <string name="nearby_presence_near_via">nearby · %1$s</string>

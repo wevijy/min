@@ -26,8 +26,8 @@ class GroupLeaveWarningTest {
 
     /** Locale → (word for local deletion, word for the owner, word for the key). */
     private val locales = mapOf(
-        "values" to Triple("removed", "owner", "key"),
-        "values-ru" to Triple("удален", "владелец", "ключ"),
+        "values" to Triple("removed", "owner", "to you"),
+        "values-ru" to Triple("удален", "владелец", "и вам"),
     )
 
     private fun resRoot(): File {
@@ -59,7 +59,7 @@ class GroupLeaveWarningTest {
             val (localWipe, owner, key) = words
             if (!body.contains(localWipe)) offenders += "$locale: does not promise deleting local messages"
             if (!body.contains(owner)) offenders += "$locale: does not say the owner removes for good"
-            if (!body.contains(key)) offenders += "$locale: does not say the key stays in the group"
+            if (!body.contains(key)) offenders += "$locale: does not say messages keep reaching the leaver"
         }
         assertEquals("locales examined", locales.size, checked)
         assertEquals("leave warning is incomplete: $offenders", emptyList<String>(), offenders)

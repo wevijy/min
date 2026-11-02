@@ -51,6 +51,7 @@ class PlaintextUiStatePolicyTest {
         "navigation/MinNavGraph.kt::tab" to "selected tab name",
         "ui/nearby/NearbyScreen.kt::pane" to "selected pane index (Nearby / Contacts)",
         "ui/channels/ChannelDiscoveryScreen.kt::showStrangers" to "toggle \"show strangers' channels\"",
+        "ui/channels/ChannelDiscoveryScreen.kt::creating" to "flag \"the create form is open\" (TASK-556), not its fields",
         "ui/licenses/LicensesScreen.kt::openIndex" to "index of the open entry in the public license list",
     )
 

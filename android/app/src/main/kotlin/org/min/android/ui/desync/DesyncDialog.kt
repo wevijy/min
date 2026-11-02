@@ -36,7 +36,7 @@ fun DesyncDialog(nodeVm: NodeViewModel) {
 internal fun DesyncContent(peerName: String, onReset: () -> Unit, onLater: () -> Unit) {
     MinDialog(
         onDismissRequest = onLater,
-        title = { Text(stringResource(R.string.desync_title)) },
+        title = { Text(stringResource(R.string.desync_title, peerName)) },
         text = {
             Text(stringResource(R.string.desync_body, peerName))
         },

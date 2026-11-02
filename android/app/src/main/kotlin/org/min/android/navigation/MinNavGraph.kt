@@ -20,9 +20,11 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.channels.ChannelDiscoveryScreen
 import org.min.android.ui.channels.ChannelScreen
@@ -78,6 +80,9 @@ object Routes {
     const val GROUPS = "groups" // GROUP-FS F11: MLS groups (separate from ROSTERS)
     const val GROUP_CHAT = "group_chat" // F11-S5: group_chat/{gid}/{name}
     const val CHANNEL_DISCOVERY = "channel_discovery" // CHANNEL-S4: channel search
+
+    /** TASK-556: query flag that opens [CHANNEL_DISCOVERY] with the create form up. */
+    const val CHANNEL_CREATE_ARG = "create"
     const val CHANNEL = "channel" // channel/{channel hex}
 }
 
@@ -206,7 +211,7 @@ fun MinNavGraph(
                     onOpenChat = openChat,
                     onOpenGroup = openGroup,
                     onOpenChannel = openChannel,
-                    onOpenRosters = { navController.navigate(Routes.ROSTERS) },
+                    onNewChannel = { navController.navigate("${Routes.CHANNEL_DISCOVERY}?${Routes.CHANNEL_CREATE_ARG}=true") },
                     onOpenGroups = { navController.navigate(Routes.GROUPS) },
                 )
                 "nearby" -> NearbyScreen(
@@ -289,13 +294,22 @@ fun MinNavGraph(
                 onOpenDiscovery = { navController.navigate(Routes.CHANNEL_DISCOVERY) },
             )
         }
-        composable(Routes.CHANNEL_DISCOVERY) {
+        composable(
+            "${Routes.CHANNEL_DISCOVERY}?${Routes.CHANNEL_CREATE_ARG}={${Routes.CHANNEL_CREATE_ARG}}",
+            arguments = listOf(
+                navArgument(Routes.CHANNEL_CREATE_ARG) {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
+            ),
+        ) { entry ->
             val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             ChannelDiscoveryScreen(
                 nodeVm = nodeVm,
                 onBack = { navController.popBackStack() },
                 onOpenChannel = { navController.navigate("${Routes.CHANNEL}/$it") },
+                startCreating = entry.arguments?.getBoolean(Routes.CHANNEL_CREATE_ARG) == true,
             )
         }
         composable("${Routes.CHANNEL}/{channel}") { entry ->

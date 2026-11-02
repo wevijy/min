@@ -20,7 +20,7 @@
     <string name="onb_relay_cost">Это тратит батарею и трафик: без зарядки — только пока заряд выше %1$d %%, на интернет-узел — только по безлимитной сети.</string>
     <string name="onb_relay_private">Прочитать пересылаемые сообщения телефон не может.</string>
     <string name="onb_relay_hint">Можно изменить в Настройках → Сеть.</string>
-    <string name="onb_relay_yes">Помогать</string>
+    <string name="onb_relay_yes">Помогать сети</string>
     <string name="onb_relay_no">Не сейчас</string>
     <!-- SEC-17 UI: opt-in 24-слов high-security identity -->
 
@@ -54,7 +54,7 @@
     <string name="profile_avatar_lightness">Светлота</string>
     <string name="profile_set_photo">Выбрать фото</string>
     <string name="profile_clear_photo">Убрать фото</string>
-    <string name="profile_photo_too_big">Не удалось сжать фото до размера, который уходит по сети одним пакетом. Попробуйте другое изображение</string>
+    <string name="profile_photo_too_big">Фото слишком большое даже после сжатия. Выберите другое.</string>
     <string name="profile_photo_unreadable">Не удалось открыть это изображение: его формат не читается. Выберите другое фото</string>
 
     <!-- chats placeholder + temp nav -->
@@ -106,7 +106,7 @@
     <string name="s_data">Данные и память</string>
     <string name="s_data_sub">Память, автозагрузка, пределы размера файлов</string>
     <string name="s_about">О приложении</string>
-    <string name="s_about_sub">Версия, лицензия, наши обязательства</string>
+    <string name="s_about_sub">Версия и лицензия</string>
     <string name="s_interface">Интерфейс</string>
     <string name="s_interface_sub">Тема, цвет акцента, размер текста</string>
     <!-- interface sub-screen (M4 design-first shell) -->
@@ -354,7 +354,7 @@
     <string name="forward_file_not_here">Сначала скачайте файл, чтобы переслать его</string>
     <string name="forward_failed">Не удалось переслать сообщение</string>
     <string name="forward_done">Переслано</string>
-    <string name="chat_verify_cd">Сверка безопасности</string>
+    <string name="chat_verify_cd">Проверка контакта</string>
     <!-- Единица 13: поиск внутри чата -->
     <string name="chat_search_cd">Поиск в чате</string>
     <string name="chat_menu_cd">Меню чата</string>
@@ -379,8 +379,8 @@
     <string name="chat_delete_confirm">Удалить</string>
     <string name="chat_delete_cancel">Отмена</string>
     <!-- A-S1-S4b: desync-prompt (сброс рассинхронизованной MLS-сессии). -->
-    <string name="desync_title">Защищённая связь сбилась</string>
-    <string name="desync_body">Защищённая связь с контактом «%1$s» сбилась. Сбросьте её, чтобы снова переписываться безопасно — старые сообщения не пострадают.</string>
+    <string name="desync_title">Сообщения от «%1$s» не открываются</string>
+    <string name="desync_body">Шифрование с «%1$s» разошлось. Сбросьте его — старые сообщения останутся.</string>
     <string name="desync_reset">Сбросить</string>
     <string name="desync_dismiss">Позже</string>
     <string name="chat_image_attachment">Изображение-вложение</string>
@@ -500,9 +500,9 @@
     <string name="backup_share_fail">Не удалось поделиться копией. Попробуйте ещё раз или сохраните её на телефон.</string>
     <string name="backup_import">Восстановить из копии</string>
     <string name="backup_import_sub">Выбрать файл резервной копии</string>
-    <string name="backup_footer">Этот файл + пароль + ваши слова = полный доступ ко всем перепискам на любом устройстве, навсегда. Нужны все три, но храните файл как пароль. Совет: задайте пароль восстановления — экспорт будет дополнительно за ним.</string>
-    <string name="backup_warn_title">Это опасный файл</string>
-    <string name="backup_warn_body">Резервная копия содержит ключи ко ВСЕМ вашим перепискам. Открыть её можно только паролем И вашими словами вместе — одного файла мало.</string>
+    <string name="backup_footer">Этот файл + пароль + ваши слова = полный доступ ко всем перепискам на любом устройстве. Нужны все три, но храните файл как пароль. Совет: задайте пароль восстановления — экспорт будет дополнительно за ним.</string>
+    <string name="backup_warn_title">Берегите этот файл</string>
+    <string name="backup_warn_body">Резервная копия содержит ключи ко всем вашим перепискам. Открыть её можно только паролем И вашими словами вместе — одного файла мало.</string>
     <string name="backup_warn_lost">Пароль восстановить нельзя. Забудете — копия мертва, даже если слова целы. Запасного входа нет по замыслу.</string>
     <string name="backup_warn_ack">Понимаю: без пароля копию не открыть никому, включая меня</string>
     <string name="backup_continue">Продолжить</string>
@@ -525,7 +525,7 @@
     <string name="backup_checking">Проверяем…</string>
     <string name="backup_phrase_24_only">Во фразе должно быть 24 слова. Фразы из 12 слов больше не поддерживаются.</string>
     <string name="backup_confirm_title">Это ваш аккаунт?</string>
-    <string name="backup_confirm_body">Аккаунт «%1$s», отпечаток %2$s. Сверьте отпечаток с записанным при создании копии.</string>
+    <string name="backup_confirm_body">Это ваш аккаунт «%1$s», код %2$s?</string>
     <string name="backup_confirm_ok">Восстановить</string>
     <string name="backup_exists_body">На устройстве уже есть аккаунт. Восстановление поверх — только через «Стереть и восстановить»: текущий аккаунт и все сообщения будут стёрты безвозвратно.</string>
     <string name="backup_wipe">Стереть и восстановить</string>
@@ -537,16 +537,16 @@
     <string name="backup_restored">Аккаунт восстановлен</string>
     <string name="backup_restore_fail">Не удалось восстановить из копии. Прежний аккаунт вернулся как был. Проверьте файл и попробуйте ещё раз.</string>
     <!-- MSGR-CHANNEL/GROUP UI-1: roster список + создание + invite-QR -->
-    <string name="s_rosters">Каналы и группы</string>
+    <string name="s_rosters">Каналы</string>
     <string name="s_rosters_sub">Создавать и подписываться через QR</string>
-    <string name="rosters_title">Каналы и группы</string>
+    <string name="rosters_title">Каналы</string>
     <string name="rosters_empty">Пока ни одного. Примите приглашение или отсканируйте его QR; свой канал создаётся в «Найти каналы».</string>
     <string name="rosters_role_owner">Владелец</string>
     <string name="rosters_role_admin">Админ</string>
     <string name="rosters_role_member">Подписчик</string>
     <string name="rosters_invite_loading">Готовим QR…</string>
     <string name="rosters_invite_error">Не удалось получить приглашение. Проверьте связь и попробуйте ещё раз.</string>
-    <string name="channel_post_send_failed">⚠ Не отправлено — узел занят, повторите</string>
+    <string name="channel_post_send_failed">Не отправлено. Повторите позже.</string>
     <string name="rosters_invite_hint">Покажите QR — собеседник отсканирует и присоединится.</string>
     <string name="rosters_cancel">Отмена</string>
     <!-- UI-2: scan invite + member-list + delete -->
@@ -570,9 +570,10 @@
     <string name="rosters_member_remove_title">Удалить подписчика?</string>
     <string name="rosters_member_block">Заблокировать</string>
     <string name="rosters_member_unblock">Разблокировать</string>
-    <string name="rosters_role_owner_short">[В]</string>
-    <string name="rosters_role_admin_short">[А]</string>
-    <string name="rosters_role_member_short">[П]</string>
+    <string name="rosters_role_owner_short">владелец</string>
+    <string name="rosters_role_admin_short">админ</string>
+    <string name="rosters_role_member_short">подписчик</string>
+    <string name="rosters_member_role">%1$s · %2$s</string>
     <!-- UI-3: roster-view (channel feed + composer + menu) -->
     <string name="rosters_view_menu">Меню канала</string>
     <string name="rosters_posts_empty">Постов пока нет.</string>
@@ -681,7 +682,7 @@
     <string name="group_remove_confirm">Удалить</string>
     <string name="group_remove_no_members">В группе нет других участников.</string>
     <string name="group_leave_title">Покинуть группу?</string>
-    <string name="group_leave_body">Вы покинете «%1$s». Локальные сообщения этой группы будут удалены. Остальные получат уведомление, но пока владелец не удалит вас из группы вручную, они продолжат шифровать сообщения и на ваш ключ.</string>
+    <string name="group_leave_body">Вы покинете «%1$s». Локальные сообщения этой группы будут удалены. Остальные получат уведомление, но новые сообщения будут уходить и вам, пока владелец не удалит вас из группы.</string>
     <string name="group_leave_confirm">Покинуть</string>
     <!-- UX-unified: пусто на главной + bottom-sheet нового разговора -->
     <string name="chats_empty">Здесь появятся ваши чаты, группы и каналы. Нажмите +, чтобы начать.</string>
@@ -737,7 +738,7 @@
     <string name="nfc_stage_state_next">впереди</string>
     <string name="nfc_cancel">Отменить</string>
     <string name="nfc_another">Ещё один</string>
-    <string name="nfc_peer_verified">в контактах · ключи проверены</string>
+    <string name="nfc_peer_verified">в контактах · проверен</string>
     <string name="nfc_result_theirs_title">%1$s у вас в контактах</string>
     <string name="nfc_result_theirs_retry">Ваш контакт не успел уйти. Приложите телефоны ещё раз, чтобы вас тоже добавили.</string>
     <string name="nfc_result_theirs_old">На том телефоне старая версия Min: она только отдаёт контакт. Пусть там нажмут «Считать», и приложите телефоны ещё раз.</string>
@@ -780,9 +781,9 @@
     <string name="licenses_source">Источник: %1$s</string>
     <string name="licenses_error">Не удалось прочитать список лицензий. Закройте экран и откройте его снова.</string>
     <!-- UI-HARDCODED-RU-STRINGS: экран сверки говорил по-русски в любой локали. -->
-    <string name="verify_title">Сверка безопасности</string>
+    <string name="verify_title">Проверка контакта</string>
     <string name="verify_loading">Загрузка…</string>
-    <string name="verify_instruction">Сверьте это число с собеседником по доверенному каналу (личная встреча или звонок). Совпало — сквозное шифрование подтверждено, подмены ключа нет.</string>
+    <string name="verify_instruction">Сверьте это число с собеседником по доверенному каналу (личная встреча или звонок). Совпало — переписку читаете только вы двое.</string>
     <string name="verify_bad_hash">— не удалось получить число —</string>
     <string name="verify_qr_hint">Ваша карточка — при встрече пусть собеседник откроет «Рядом» → «Добавить контакт» → «Сканировать» и подержит камеру, пока не соберутся все кадры (это подтвердит контакт автоматически):</string>
     <string name="verify_mark_verified">Отметить проверенным</string>
@@ -802,10 +803,10 @@
     <string name="channels_link_add">Добавить</string>
     <string name="channels_link_invalid">Это не ссылка на канал</string>
     <string name="channels_catalog_title">Каталоги узлов</string>
-    <string name="channels_catalog_fetch">Каталог</string>
+    <string name="channels_catalog_fetch">Каналы узла</string>
     <string name="channels_empty">Каналов пока нет</string>
     <string name="channels_no_card">Карточки ещё нет</string>
-    <string name="channels_fetch_card">Карточка</string>
+    <string name="channels_fetch_card">Описание</string>
     <string name="channels_fetching">Запрашиваем…</string>
     <string name="channels_private">Закрытый</string>
     <string name="channels_introduced">По ссылке</string>
@@ -844,7 +845,7 @@
     <string name="nav_back">Назад</string>
     <string name="chat_identity_verified">Идентичность подтверждена</string>
     <string name="err_service_connecting">Сервис подключается, повторите</string>
-    <string name="err_wifi_iface_missing">Wi-Fi-интерфейс не найден — включите Wi-Fi</string>
+    <string name="err_wifi_iface_missing">Wi-Fi выключен — включите его</string>
     <string name="err_node_connect">Не удалось подключиться к узлу. Проверьте адрес и сеть.</string>
     <string name="err_node_not_confirmed">Узел не подтвердил, что это он, — Min к нему не подключился. Проверьте ссылку на узел.</string>
     <string name="err_send_failed">Сообщение не отправлено. Его можно отправить ещё раз из чата.</string>
@@ -1024,7 +1025,7 @@
     <string name="nearby_contacts_empty">Контактов пока нет. Добавьте человека кнопкой внизу.</string>
     <string name="nearby_contacts_none_found">Никого с таким именем</string>
     <string name="nearby_presence_near">рядом</string>
-    <string name="nearby_presence_far">в сети · через узел</string>
+    <string name="nearby_presence_far">в сети · не рядом</string>
     <string name="nearby_presence_away">не видно</string>
     <string name="nearby_presence_away_since">не видно · %1$s</string>
     <string name="nearby_presence_near_via">рядом · %1$s</string>

@@ -57,13 +57,15 @@ fun ChannelDiscoveryScreen(
     nodeVm: NodeViewModel,
     onBack: () -> Unit,
     onOpenChannel: (channelHex: String) -> Unit = {},
+    /** TASK-556: "New channel" lands here with the create form already open. */
+    startCreating: Boolean = false,
 ) {
     val ui by nodeVm.state.collectAsState()
     var showStrangers by rememberSaveable { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
     var linkInvalid by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var creating by remember { mutableStateOf(false) }
+    var creating by rememberSaveable { mutableStateOf(startCreating) }
 
     LaunchedEffect(Unit) {
         nodeVm.channels.refreshFoundChannels()
@@ -221,7 +223,11 @@ fun ChannelDiscoveryScreen(
 
     if (creating) {
         CreateChannelDialog(
-            onDismiss = { creating = false },
+            onDismiss = {
+                creating = false
+                // Came for the form only: closing it goes back where "New channel" was.
+                if (startCreating) onBack()
+            },
             onCreate = { name, description, isPrivate ->
                 creating = false
                 nodeVm.channels.createChannel(name, description, isPrivate)

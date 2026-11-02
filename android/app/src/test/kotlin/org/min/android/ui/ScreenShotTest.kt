@@ -108,7 +108,7 @@ class ScreenShotTest(private val screen: Screen, private val variant: Variant) {
             ChatListScreen(
                 nodeVm = vm, current = "chats", onTab = {},
                 onOpenChat = { _, _ -> }, onOpenGroup = { _, _ -> }, onOpenChannel = { _, _ -> },
-                onOpenRosters = {}, onOpenGroups = {},
+                onNewChannel = {}, onOpenGroups = {},
             )
         }),
         CHAT("chat", { LAST_TEXT }, content = { vm ->

@@ -377,7 +377,6 @@ private fun Step0(
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             label = { Text(stringResource(R.string.onb_name_label)) },
-            placeholder = { Text(stringResource(R.string.onb_name_hint)) },
             // TASK-561: once the account exists, the name is changed in Settings.
             readOnly = created,
             isError = nameMissing,
@@ -388,7 +387,10 @@ private fun Step0(
                 created -> {
                     { Text(stringResource(R.string.onb_name_fixed)) }
                 }
-                else -> null
+                // TASK-556: the hint stays under the field instead of vanishing on the first letter.
+                else -> {
+                    { Text(stringResource(R.string.onb_name_hint)) }
+                }
             },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onDone() }),

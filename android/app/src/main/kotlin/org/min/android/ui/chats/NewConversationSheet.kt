@@ -88,8 +88,8 @@ internal fun NewConversationFlow(
  *
  *  - `onNewGroup` — navigate to `Routes.GROUPS` (there the FAB →
  *    `CreateGroupDialog`).
- *  - `onNewChannel` — navigate to `Routes.ROSTERS` (there the FAB →
- *    `CreateRosterDialog`).
+ *  - `onNewChannel` — the create form on `Routes.CHANNEL_DISCOVERY`
+ *    (TASK-556: straight to the form, no list in between).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

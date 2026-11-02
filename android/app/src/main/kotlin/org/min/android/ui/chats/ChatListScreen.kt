@@ -106,7 +106,7 @@ fun ChatListScreen(
     onOpenChat: (String, String) -> Unit,
     onOpenGroup: (String, String) -> Unit,
     onOpenChannel: (String, String) -> Unit,
-    onOpenRosters: () -> Unit,
+    onNewChannel: () -> Unit,
     onOpenGroups: () -> Unit,
 ) {
     val ui by nodeVm.state.collectAsStateWithLifecycle()
@@ -196,7 +196,7 @@ fun ChatListScreen(
             },
             onNewChannel = {
                 showNewConv = false
-                onOpenRosters()
+                onNewChannel()
             },
         )
     }

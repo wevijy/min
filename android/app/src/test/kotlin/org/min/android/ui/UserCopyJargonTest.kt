@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.ui
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * TASK-556: the words people read are the words they use. The vocabulary
+ * the user approved on 2026-11-02 replaced engineering terms ("security
+ * verification", "a single packet", "Wi-Fi interface"), bracketed role
+ * letters and shouting capitals; this keeps them from coming back, in both
+ * languages.
+ */
+class UserCopyJargonTest {
+
+    /** Locale directory → phrases the approved vocabulary retired. */
+    private val retired = mapOf(
+        "values" to listOf(
+            "Security verification", "end-to-end encryption is confirmed", "key has been substituted",
+            "connection out of sync", "keys verified", "via a node", "single packet", "Wi-Fi interface",
+            "dangerous file", "ALL your", "any device, forever", "our commitments", "[O]", "[A]", "[S]",
+            "node busy", "Channels and groups",
+        ),
+        "values-ru" to listOf(
+            "Сверка безопасности", "шифрование подтверждено", "подмены ключа", "связь сбилась",
+            "ключи проверены", "через узел", "одним пакетом", "Wi-Fi-интерфейс", "опасный файл", "ВСЕМ",
+            "устройстве, навсегда", "наши обязательства", "[В]", "[А]", "[П]", "узел занят", "Каналы и группы",
+        ),
+    )
+
+    private val stringTag = Regex("""<string name="([^"]+)"[^>]*>(.*?)</string>""", RegexOption.DOT_MATCHES_ALL)
+
+    private fun resRoot(): File {
+        val root = listOf(File("src/main/res"), File("app/src/main/res"), File("android/app/src/main/res"))
+            .firstOrNull { it.isDirectory }
+        assertTrue("src/main/res not found (cwd=${File(".").absolutePath})", root != null)
+        return root!!
+    }
+
+    private fun strings(locale: String): Map<String, String> {
+        val xml = File(resRoot(), "$locale/strings.xml")
+        assertTrue("missing ${xml.path}", xml.isFile)
+        return stringTag.findAll(xml.readText()).associate { it.groupValues[1] to it.groupValues[2] }
+    }
+
+    @Test
+    fun userStringsAvoidJargon() {
+        val offenders = mutableListOf<String>()
+        for ((locale, phrases) in retired) {
+            val values = strings(locale)
+            // Live control: the parse read the file, not an empty map.
+            assertTrue("$locale: only ${values.size} strings parsed", values.size >= MIN_STRINGS)
+            for ((name, text) in values) {
+                phrases.filter { it in text }.forEach { offenders += "$locale/$name: «$it»" }
+            }
+        }
+        assertEquals("retired jargon in user strings", emptyList<String>(), offenders)
+    }
+
+    private companion object {
+        /** Each locale holds well over this many strings; fewer means the parse broke. */
+        const val MIN_STRINGS = 500
+    }
+}
