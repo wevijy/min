@@ -1052,4 +1052,14 @@
     <string name="card_scan_camera_allow">Разрешить камеру</string>
     <string name="card_scan_viewfinder_cd">Видоискатель камеры</string>
     <string name="menu_item_checked">Отмечено</string>
+    <string name="onb_name_required">Введите имя: так вас увидят рядом.</string>
+    <string name="form_name_required">Введите название.</string>
+    <string name="form_saving">Сохраняется…</string>
+    <string name="form_discard_title">Отбросить введённое?</string>
+    <string name="form_discard">Отбросить</string>
+    <string name="form_keep_editing">Продолжить ввод</string>
+    <string name="net_node_field_label">Ссылка или адрес узла</string>
+    <string name="net_node_required">Вставьте ссылку или адрес узла.</string>
+    <string name="net_node_duplicate">Этот узел уже в списке.</string>
+    <string name="net_node_link_broken">Ссылка неполная. Скопируйте её снова или отсканируйте QR-код.</string>
 </resources>

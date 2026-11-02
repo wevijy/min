@@ -29,7 +29,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import android.widget.Toast
-import androidx.annotation.StringRes
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import org.min.android.security.AppLockCrypto
 import org.min.android.security.AppLockVault
 import org.min.android.MinApp
@@ -63,25 +65,15 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
     var showChangeNew by remember { mutableStateOf(false) }
     var showDisable by remember { mutableStateOf(false) }
     var showBioVerify by remember { mutableStateOf(false) }
-    var setFailure by remember { mutableStateOf<Int?>(null) }
     val pinScope = rememberCoroutineScope()
 
     // TASK-538: a PIN the disk refused stays in the dialog as a refusal, not "set".
-    fun savePin(pin: String, saved: () -> Unit) {
-        pinScope.launch {
-            setFailure = null
+    suspend fun savePin(pin: String): RecoveryStep =
+        recoveryStep(R.string.applock_save_failed) {
             // TASK-190: PBKDF2 (100k iterations) off the main thread.
-            val step = recoveryStep(R.string.applock_save_failed) {
-                withContext(Dispatchers.Default) { vault.setPin(pin) } // atomic: cred + enabled
-                true
-            }
-            when (step) {
-                RecoveryStep.Done -> saved()
-                is RecoveryStep.Failed -> setFailure = step.notice
-                RecoveryStep.WrongSecret -> Unit
-            }
+            withContext(Dispatchers.Default) { vault.setPin(pin) } // atomic: cred + enabled
+            true
         }
-    }
 
     val biometricAvailable = remember {
         BiometricManager.from(ctx).canAuthenticate(
@@ -165,17 +157,12 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
     if (showSet) {
         PinSetDialog(
             title = stringResource(R.string.applock_set_title),
-            failure = setFailure,
-            onConfirm = { pin ->
-                savePin(pin) {
-                    enabled = true
-                    showSet = false
-                }
-            },
-            onDismiss = {
+            save = ::savePin,
+            onSaved = {
+                enabled = true
                 showSet = false
-                setFailure = null
             },
+            onDismiss = { showSet = false },
         )
     }
 
@@ -194,12 +181,9 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
     if (showChangeNew) {
         PinSetDialog(
             title = stringResource(R.string.applock_change_new),
-            failure = setFailure,
-            onConfirm = { pin -> savePin(pin) { showChangeNew = false } },
-            onDismiss = {
-                showChangeNew = false
-                setFailure = null
-            },
+            save = ::savePin,
+            onSaved = { showChangeNew = false },
+            onDismiss = { showChangeNew = false },
         )
     }
 
@@ -233,47 +217,75 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
 
 /**
  * Dialog for entering a new PIN with confirmation (policy + match).
- * [failure]: why the last save did not happen (TASK-538), shown in place.
+ * TASK-558: [save] runs here, so the dialog shows it is working (the PIN
+ * goes through PBKDF2) and takes no second press or dismissal meanwhile; a
+ * rule the PIN breaks is said after the press, not from the first digit.
+ * A failed [save] (TASK-538) stays in place as its notice.
  */
 @Composable
 internal fun PinSetDialog(
     title: String,
-    @StringRes failure: Int?,
-    onConfirm: (String) -> Unit,
+    save: suspend (String) -> RecoveryStep,
+    onSaved: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var pin by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
+    var tried by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<Int?>(null) }
+    val scope = rememberCoroutineScope()
     val policyOk = AppLockCrypto.isValidPin(pin)
     val match = pin == confirm
-    val canOk = policyOk && match
     MinDialog(
         onDismissRequest = onDismiss,
+        dismissible = !saving,
+        discardGuard = pin.isNotEmpty() || confirm.isNotEmpty(),
         title = { Text(title) },
         text = {
             Column {
                 NumberField(pin, { pin = it }, stringResource(R.string.applock_pin_new))
                 NumberField(confirm, { confirm = it }, stringResource(R.string.applock_pin_confirm))
                 val err = when {
-                    pin.isNotEmpty() && !policyOk -> stringResource(R.string.applock_pin_policy)
-                    pin.isNotEmpty() && !match -> stringResource(R.string.applock_pin_mismatch)
-                    failure != null -> stringResource(failure)
+                    tried && !policyOk -> stringResource(R.string.applock_pin_policy)
+                    tried && !match -> stringResource(R.string.applock_pin_mismatch)
+                    failure != null -> stringResource(failure!!)
                     else -> " "
                 }
                 Text(
                     err,
                     color = MaterialTheme.minColors.warn,
                     style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
         },
         confirmButton = {
-            DialogPrimaryButton(enabled = canOk, onClick = { onConfirm(pin) }) {
-                Text(stringResource(R.string.applock_save))
+            DialogPrimaryButton(
+                enabled = !saving,
+                onClick = {
+                    tried = true
+                    if (saving || !policyOk || !match) return@DialogPrimaryButton
+                    saving = true
+                    failure = null
+                    scope.launch {
+                        try {
+                            when (val step = save(pin)) {
+                                RecoveryStep.Done -> onSaved()
+                                is RecoveryStep.Failed -> failure = step.notice
+                                RecoveryStep.WrongSecret -> Unit
+                            }
+                        } finally {
+                            saving = false
+                        }
+                    }
+                },
+            ) {
+                Text(stringResource(if (saving) R.string.form_saving else R.string.applock_save))
             }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) {
+            DialogGhostButton(enabled = !saving, onClick = onDismiss) {
                 Text(stringResource(android.R.string.cancel))
             }
         },
@@ -297,6 +309,7 @@ private fun PinVerifyDialog(
 ) {
     var pin by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
+    var tooShort by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<Int?>(null) }
     var inFlight by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -309,8 +322,13 @@ private fun PinVerifyDialog(
                 NumberField(pin, {
                     pin = it
                     wrong = false
+                    tooShort = false
                 }, stringResource(R.string.applock_pin_current))
-                val err = if (wrong) R.string.applock_wrong_pin else failure
+                val err = when {
+                    wrong -> R.string.applock_wrong_pin
+                    tooShort -> R.string.applock_pin_policy
+                    else -> failure
+                }
                 if (err != null) {
                     Text(
                         stringResource(err),
@@ -322,9 +340,14 @@ private fun PinVerifyDialog(
         },
         confirmButton = {
             DialogPrimaryButton(
-                enabled = AppLockCrypto.isValidPin(pin) && !inFlight,
+                enabled = !inFlight,
                 onClick = {
                     if (inFlight) return@DialogPrimaryButton
+                    // TASK-558: a PIN too short to be one is said, not a grey button.
+                    if (!AppLockCrypto.isValidPin(pin)) {
+                        tooShort = true
+                        return@DialogPrimaryButton
+                    }
                     inFlight = true
                     scope.launch {
                         try {
@@ -341,7 +364,10 @@ private fun PinVerifyDialog(
                         }
                     }
                 },
-            ) { Text(confirmLabel ?: stringResource(R.string.applock_continue)) }
+            ) {
+                // TASK-558: the check (and its throttle pause) shows as work.
+                Text(if (inFlight) stringResource(R.string.applock_checking) else confirmLabel ?: stringResource(R.string.applock_continue))
+            }
         },
         dismissButton = {
             DialogGhostButton(onClick = onDismiss) {

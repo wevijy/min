@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,6 +30,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.SecureFlagPolicy
+import org.min.android.R
 import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
@@ -46,7 +53,8 @@ import org.min.android.ui.theme.minColors
  * Bottom sheet in the prototype's system (`.sheet`, `site/prototype/app.css`):
  * surface, 20 dp top corners, a 36×4 handle, content padded 12 dp at the
  * sides. Opens fully expanded — the sheets here are short. With
- * [dismissible] false the sheet only closes when the caller removes it.
+ * [dismissible] false the sheet only closes when the caller removes it;
+ * a swipe, scrim tap or Back it refused is reported to [onBlockedDismiss].
  * [secure] marks a sheet that shows a secret (recovery phrase, backup
  * password): its window gets FLAG_SECURE whatever the activity has.
  */
@@ -56,8 +64,13 @@ fun MinSheet(
     onDismiss: () -> Unit,
     dismissible: Boolean = true,
     secure: Boolean = false,
+    onBlockedDismiss: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // Read through state: the sheet state keeps the first lambda it is given,
+    // and a guard that turns on while typing must reach it.
+    val canHide by rememberUpdatedState(dismissible)
+    val blocked by rememberUpdatedState(onBlockedDismiss)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         // The sheet is its own window: FLAG_SECURE of the activity does not
@@ -69,12 +82,21 @@ fun MinSheet(
         // hide: swipe, scrim tap and back all ask this first.
         sheetState = rememberModalBottomSheetState(
             skipPartiallyExpanded = true,
-            confirmValueChange = { dismissible || it != SheetValue.Hidden },
+            confirmValueChange = remember {
+                { value: SheetValue ->
+                    val refused = value == SheetValue.Hidden && !canHide
+                    if (refused) blocked?.invoke()
+                    !refused
+                }
+            },
         ),
         shape = MinShapes.sheet,
         containerColor = MaterialTheme.colorScheme.surface,
         dragHandle = { SheetHandle() },
     ) {
+        // Back in the sheet's window calls `hide()` directly, past
+        // `confirmValueChange`: a sheet that refuses to hide catches it here.
+        BackHandler(enabled = !dismissible) { onBlockedDismiss?.invoke() }
         Column(
             modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 22.dp),
             content = content,
@@ -129,7 +151,8 @@ fun SheetAction(
  * a bottom sheet with a title, a muted body and wide stacked buttons
  * (`.dlg-actions`). The slots mirror M3 `AlertDialog`, so a call site moves
  * over by name; put [DialogPrimaryButton] in [confirmButton] and
- * [DialogGhostButton] in [dismissButton].
+ * [DialogGhostButton] in [dismissButton]. Set [discardGuard] while the
+ * dialog holds input the user typed: dismissing it then asks first.
  */
 @Composable
 fun MinDialog(
@@ -140,8 +163,17 @@ fun MinDialog(
     text: (@Composable () -> Unit)? = null,
     dismissible: Boolean = true,
     secure: Boolean = false,
+    discardGuard: Boolean = false,
 ) {
-    MinSheet(onDismiss = onDismissRequest, dismissible = dismissible, secure = secure) {
+    // TASK-558: with something typed ([discardGuard]), a stray tap or Back
+    // asks first instead of throwing the input away.
+    var asking by remember { mutableStateOf(false) }
+    MinSheet(
+        onDismiss = onDismissRequest,
+        dismissible = dismissible && !discardGuard,
+        secure = secure,
+        onBlockedDismiss = if (dismissible) ({ asking = true }) else null,
+    ) {
         if (title != null) {
             Box(modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 10.dp)) {
                 ProvideTextStyle(
@@ -167,6 +199,18 @@ fun MinDialog(
             confirmButton()
             dismissButton?.invoke()
         }
+    }
+    if (asking) {
+        ConfirmStopDialog(
+            title = stringResource(R.string.form_discard_title),
+            confirmLabel = stringResource(R.string.form_discard),
+            cancelLabel = stringResource(R.string.form_keep_editing),
+            onConfirm = {
+                asking = false
+                onDismissRequest()
+            },
+            onDismiss = { asking = false },
+        )
     }
 }
 
@@ -234,7 +278,7 @@ fun DialogGhostButton(
 /**
  * Confirmation of a destructive action (TASK-190): [title] asks the question,
  * [body] adds what follows if given, the stop-coloured [confirmLabel] runs
- * [onConfirm] and Cancel runs [onDismiss].
+ * [onConfirm] and [cancelLabel] (Cancel unless given) runs [onDismiss].
  */
 @Composable
 fun ConfirmStopDialog(
@@ -243,6 +287,7 @@ fun ConfirmStopDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     body: String? = null,
+    cancelLabel: String? = null,
 ) {
     MinDialog(
         onDismissRequest = onDismiss,
@@ -253,7 +298,7 @@ fun ConfirmStopDialog(
         },
         dismissButton = {
             DialogGhostButton(onClick = onDismiss) {
-                Text(stringResource(android.R.string.cancel))
+                Text(cancelLabel ?: stringResource(android.R.string.cancel))
             }
         },
     )

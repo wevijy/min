@@ -627,11 +627,15 @@ private fun RecoveryVerifyDialog(
 private fun BackupPassDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
     var pw by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
+    // TASK-558: a rule the password breaks is said after the press, not
+    // from its first letter, and the button stays live.
+    var tried by remember { mutableStateOf(false) }
     val policyOk = BackupPasswordPolicy.isValid(pw)
     val match = pw == confirm
     MinDialog(
         onDismissRequest = onDismiss,
         secure = true, // TASK-194
+        discardGuard = pw.isNotEmpty() || confirm.isNotEmpty(),
         title = { Text(stringResource(R.string.backup_pw_title)) },
         text = {
             Column {
@@ -646,7 +650,7 @@ private fun BackupPassDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit)
                 PassField(pw, { pw = it }, stringResource(R.string.recovery_pw_label))
                 PassField(confirm, { confirm = it }, stringResource(R.string.recovery_pw_confirm))
                 val err = when {
-                    pw.isEmpty() -> " "
+                    !tried -> " "
                     !policyOk -> stringResource(R.string.backup_pw_policy)
                     !match -> stringResource(R.string.recovery_pw_mismatch)
                     else -> " "
@@ -659,7 +663,10 @@ private fun BackupPassDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit)
             }
         },
         confirmButton = {
-            DialogPrimaryButton(enabled = policyOk && match, onClick = { onConfirm(pw) }) {
+            DialogPrimaryButton(onClick = {
+                tried = true
+                if (policyOk && match) onConfirm(pw)
+            }) {
                 Text(stringResource(R.string.applock_save))
             }
         },

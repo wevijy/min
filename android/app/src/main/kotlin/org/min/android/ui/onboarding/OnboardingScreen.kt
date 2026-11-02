@@ -32,7 +32,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
@@ -117,6 +123,10 @@ internal fun OnboardingContent(
     onSaved: () -> Unit,
     onRelayAnswer: (Boolean) -> Unit,
 ) {
+    // TASK-558: the button stays live; an empty name is said at the field
+    // after the press, not by a grey button with no reason.
+    var tried by rememberSaveable { mutableStateOf(false) }
+    val submit = { if (name.isBlank()) tried = true else onStart() }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -134,7 +144,12 @@ internal fun OnboardingContent(
             contentAlignment = Alignment.Center,
         ) {
             when (step) {
-                0 -> Step0(name = name, onName = onName)
+                0 -> Step0(
+                    name = name,
+                    onName = onName,
+                    nameMissing = tried && name.isBlank(),
+                    onDone = submit,
+                )
                 2 -> OnboardingRelayStep()
                 else -> ui.mnemonic?.let { StepBackup(phrase = it) }
                     ?: CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -167,10 +182,9 @@ internal fun OnboardingContent(
                     } else {
                         PillButton(
                             text = stringResource(R.string.onb_start),
-                            onClick = onStart,
+                            onClick = submit,
                             modifier = Modifier.fillMaxWidth(),
                             primary = true,
-                            enabled = name.isNotBlank(),
                         )
                     }
                     ui.error?.let {
@@ -204,7 +218,7 @@ internal fun OnboardingContent(
 }
 
 @Composable
-private fun Step0(name: String, onName: (String) -> Unit) {
+private fun Step0(name: String, onName: (String) -> Unit, nameMissing: Boolean, onDone: () -> Unit) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -232,6 +246,14 @@ private fun Step0(name: String, onName: (String) -> Unit) {
             singleLine = true,
             label = { Text(stringResource(R.string.onb_name_label)) },
             placeholder = { Text(stringResource(R.string.onb_name_hint)) },
+            isError = nameMissing,
+            supportingText = if (nameMissing) {
+                { Text(stringResource(R.string.onb_name_required), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+            } else {
+                null
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { onDone() }),
         )
     }
 }

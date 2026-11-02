@@ -1050,4 +1050,14 @@
     <string name="card_scan_camera_allow">Allow camera</string>
     <string name="card_scan_viewfinder_cd">Camera viewfinder</string>
     <string name="menu_item_checked">Checked</string>
+    <string name="onb_name_required">Enter a name: this is how others nearby will see you.</string>
+    <string name="form_name_required">Enter a name.</string>
+    <string name="form_saving">Saving…</string>
+    <string name="form_discard_title">Discard what you typed?</string>
+    <string name="form_discard">Discard</string>
+    <string name="form_keep_editing">Keep editing</string>
+    <string name="net_node_field_label">Node link or address</string>
+    <string name="net_node_required">Paste the node\'s link or address.</string>
+    <string name="net_node_duplicate">This node is already in the list.</string>
+    <string name="net_node_link_broken">This link is incomplete. Copy it again or scan its QR code.</string>
 </resources>

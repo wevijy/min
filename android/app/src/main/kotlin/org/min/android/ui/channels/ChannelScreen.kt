@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.channels
 
+import org.min.android.ui.takeWithoutSplitting
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.toggleable
 import androidx.annotation.StringRes
@@ -288,21 +289,32 @@ fun CreateChannelDialog(
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var isPrivate by remember { mutableStateOf(false) }
+    var tried by remember { mutableStateOf(false) }
+    val nameMissing = tried && name.isBlank()
     MinDialog(
         onDismissRequest = onDismiss,
+        // TASK-558: a stray tap does not throw away what was typed.
+        discardGuard = name.isNotEmpty() || description.isNotEmpty(),
         title = { Text(stringResource(R.string.channel_create_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it.take(64) },
+                    // TASK-558: the cut keeps an emoji whole, as the group's does.
+                    onValueChange = { name = it.takeWithoutSplitting(64) },
                     label = { Text(stringResource(R.string.channel_name)) },
                     singleLine = true,
+                    isError = nameMissing,
+                    supportingText = if (nameMissing) {
+                        { Text(stringResource(R.string.form_name_required)) }
+                    } else {
+                        null
+                    },
                     modifier = Modifier.testTag(ChannelTags.CREATE_NAME),
                 )
                 OutlinedTextField(
                     value = description,
-                    onValueChange = { description = it.take(256) },
+                    onValueChange = { description = it.takeWithoutSplitting(256) },
                     label = { Text(stringResource(R.string.channel_description)) },
                     maxLines = 4,
                     modifier = Modifier.testTag(ChannelTags.CREATE_DESCRIPTION),
@@ -326,8 +338,10 @@ fun CreateChannelDialog(
         },
         confirmButton = {
             DialogPrimaryButton(
-                onClick = { onCreate(name.trim(), description.trim(), isPrivate) },
-                enabled = name.isNotBlank(),
+                onClick = {
+                    tried = true
+                    if (name.isNotBlank()) onCreate(name.trim(), description.trim(), isPrivate)
+                },
                 modifier = Modifier.testTag(ChannelTags.CREATE_CONFIRM),
             ) {
                 Text(stringResource(R.string.channel_create))

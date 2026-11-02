@@ -5,7 +5,12 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import java.util.Base64
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -79,9 +84,27 @@ class PrefsCommitTest {
         refusalsAreSteps()
         // The PIN dialog shows the refusal in place (the recovery dialog's
         // display is `RecoveryStepTest`'s).
+        // TASK-558: the dialog runs the save itself; drive it through the refusing disk.
         compose.setContent {
-            MinTheme { PinSetDialog(title = "", failure = R.string.applock_save_failed, onConfirm = {}, onDismiss = {}) }
+            MinTheme {
+                PinSetDialog(
+                    title = "",
+                    save = { pin ->
+                        recoveryStep(R.string.applock_save_failed) {
+                            vault(store(RefusingDisk(prefs))).setPin(pin)
+                            true
+                        }
+                    },
+                    onSaved = {},
+                    onDismiss = {},
+                )
+            }
         }
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("2580")
+        compose.onAllNodes(hasSetTextAction())[1].performTextInput("2580")
+        compose.onNode(hasText(RuntimeEnvironment.getApplication().getString(R.string.applock_save)) and hasClickAction())
+            .performClick()
+        compose.waitForIdle()
         compose.onNodeWithText(RuntimeEnvironment.getApplication().getString(R.string.applock_save_failed))
             .assertIsDisplayed()
     }

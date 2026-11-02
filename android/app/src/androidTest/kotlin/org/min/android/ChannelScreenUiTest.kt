@@ -30,7 +30,9 @@ class ChannelScreenUiTest {
         compose.setContent {
             CreateChannelDialog(onDismiss = {}, onCreate = { n, d, p -> created = Triple(n, d, p) })
         }
-        compose.onNodeWithTag(ChannelTags.CREATE_CONFIRM).assertIsNotEnabled()
+        // TASK-558: the button stays live; with no name it creates nothing.
+        compose.onNodeWithTag(ChannelTags.CREATE_CONFIRM).performClick()
+        assertEquals(null, created)
         compose.onNodeWithTag(ChannelTags.CREATE_NAME).performTextInput(" news ")
         compose.onNodeWithTag(ChannelTags.CREATE_DESCRIPTION).performTextInput("daily")
         compose.onNodeWithTag(ChannelTags.CREATE_PRIVATE).performClick()
@@ -47,7 +49,7 @@ class ChannelScreenUiTest {
                 posts = listOf(ChannelPostView("0a".repeat(24), 1, 10, "first post")),
                 canPublish = true,
                 error = null,
-                onPublish = { published += it },
+                onPublish = { published += it; true },
                 onPull = {},
                 onBack = {},
             )
@@ -67,7 +69,7 @@ class ChannelScreenUiTest {
                 posts = emptyList(),
                 canPublish = false,
                 error = null,
-                onPublish = {},
+                onPublish = { false },
                 onPull = {},
                 onBack = {},
             )

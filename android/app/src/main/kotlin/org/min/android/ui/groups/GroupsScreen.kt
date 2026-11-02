@@ -120,9 +120,13 @@ private fun CreateGroupDialog(
 ) {
     var name by remember { mutableStateOf("") }
     val selected = remember { mutableStateOf(setOf<String>()) }
+    var tried by remember { mutableStateOf(false) }
+    val nameMissing = tried && name.isBlank()
 
     MinDialog(
         onDismissRequest = onDismiss,
+        // TASK-558: a stray tap does not throw away a name or a choice.
+        discardGuard = name.isNotEmpty() || selected.value.isNotEmpty(),
         title = { Text(stringResource(R.string.groups_create_title)) },
         text = {
             Column {
@@ -131,6 +135,12 @@ private fun CreateGroupDialog(
                     onValueChange = { name = it.takeWithoutSplitting(64) },
                     label = { Text(stringResource(R.string.groups_name_label)) },
                     singleLine = true,
+                    isError = nameMissing,
+                    supportingText = if (nameMissing) {
+                        { Text(stringResource(R.string.form_name_required)) }
+                    } else {
+                        null
+                    },
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
@@ -157,8 +167,10 @@ private fun CreateGroupDialog(
         },
         confirmButton = {
             DialogPrimaryButton(
-                onClick = { onCreate(name.trim(), selected.value.toList()) },
-                enabled = name.trim().isNotEmpty(),
+                onClick = {
+                    tried = true
+                    if (name.isNotBlank()) onCreate(name.trim(), selected.value.toList())
+                },
             ) {
                 Text(stringResource(R.string.groups_create_confirm))
             }

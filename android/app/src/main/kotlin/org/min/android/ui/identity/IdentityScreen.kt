@@ -32,7 +32,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.window.Dialog
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
@@ -59,8 +58,11 @@ import org.min.android.ui.components.AvatarColor
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.MinDimens
-import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.MinDialog
+import org.min.android.ui.takeWithoutSplitting
 
 /**
  * Identity screen (Min.html Identity, Variant A): avatar + name, a card
@@ -381,26 +383,34 @@ private fun EditNameDialog(
     onDismiss: () -> Unit,
 ) {
     var draft by rememberSaveable { mutableStateOf(currentName) }
+    var tried by rememberSaveable { mutableStateOf(false) }
     val trimmed = draft.trim()
-    val canSave = trimmed.isNotEmpty() && trimmed != currentName
-    Dialog(onDismissRequest = onDismiss) {
-        androidx.compose.material3.Surface(
-            shape = MinShapes.dialog,
-            color = MaterialTheme.colorScheme.surface,
-        ) {
-            Column(modifier = Modifier.padding(20.dp)) {
-                Text(
-                    stringResource(R.string.id_change_name),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                Spacer(Modifier.height(16.dp))
+    val saving = renameState == RenameUi.Saving
+    val nameMissing = tried && trimmed.isEmpty()
+    // TASK-558: the dialog of the app's system (stray tap asks once something
+    // changed, Cancel not Close), a live button with the reason at the field,
+    // and the node restart of a rename shown as work, not silence.
+    MinDialog(
+        onDismissRequest = onDismiss,
+        dismissible = !saving,
+        discardGuard = draft != currentName,
+        title = { Text(stringResource(R.string.id_change_name)) },
+        text = {
+            Column {
                 OutlinedTextField(
                     value = draft,
-                    onValueChange = { draft = it },
+                    onValueChange = { draft = it.takeWithoutSplitting(64) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
+                    enabled = !saving,
+                    label = { Text(stringResource(R.string.onb_name_label)) },
                     placeholder = { Text(stringResource(R.string.id_name_hint)) },
+                    isError = nameMissing,
+                    supportingText = if (nameMissing) {
+                        { Text(stringResource(R.string.form_name_required)) }
+                    } else {
+                        null
+                    },
                 )
                 if (renameState is RenameUi.Blocked) {
                     Spacer(Modifier.height(8.dp))
@@ -410,32 +420,29 @@ private fun EditNameDialog(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                Spacer(Modifier.height(16.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text(
-                            stringResource(R.string.close),
-                            color = MaterialTheme.minColors.text2,
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    TextButton(
-                        onClick = { onSave(trimmed) },
-                        enabled = canSave && renameState != RenameUi.Saving,
-                    ) {
-                        Text(
-                            stringResource(R.string.id_save),
-                            color = if (canSave) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.minColors.text2,
-                        )
-                    }
-                }
             }
-        }
-    }
+        },
+        confirmButton = {
+            DialogPrimaryButton(
+                enabled = !saving,
+                onClick = {
+                    tried = true
+                    when {
+                        trimmed.isEmpty() -> Unit
+                        trimmed == currentName -> onDismiss()
+                        else -> onSave(trimmed)
+                    }
+                },
+            ) {
+                Text(stringResource(if (saving) R.string.form_saving else R.string.id_save))
+            }
+        },
+        dismissButton = {
+            DialogGhostButton(enabled = !saving, onClick = onDismiss) {
+                Text(stringResource(android.R.string.cancel))
+            }
+        },
+    )
 }
 
 /**

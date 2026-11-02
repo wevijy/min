@@ -36,6 +36,7 @@ class PlaintextUiStatePolicyTest {
     private val allowed = mapOf(
         "ui/onboarding/OnboardingScreen.kt::step" to "wizard step index",
         "ui/onboarding/OnboardingScreen.kt::name" to "profile name — the same one the announce carries",
+        "ui/onboarding/OnboardingScreen.kt::tried" to "flag \"Get started was pressed\" (TASK-558), not the name",
         "ui/chats/ChatListScreen.kt::showNewChat" to "flag; must survive leaving for a third-party CaptureActivity",
         "ui/chats/ChatListScreen.kt::searchOpen" to "flag \"search expanded\", not the query",
         "ui/chats/ChatListScreen.kt::folderIdx" to "filter tab index",
@@ -43,6 +44,7 @@ class PlaintextUiStatePolicyTest {
         "ui/chat/ImageViewerDialog.kt::chrome" to "flag \"viewer panels shown\", not the picture",
         "ui/identity/IdentityScreen.kt::showEditName" to "dialog flag",
         "ui/identity/IdentityScreen.kt::draft" to "profile name edit — public material",
+        "ui/identity/IdentityScreen.kt::tried" to "flag \"Save was pressed\" (TASK-558), not the name",
         "ui/verify/VerifyScreen.kt::verified" to "verification result flag",
         "ui/backup/BackupPhraseCard.kt::showGate" to "dialog flag",
         "ui/backup/BackupPhraseCard.kt::showDenied" to "dialog flag",

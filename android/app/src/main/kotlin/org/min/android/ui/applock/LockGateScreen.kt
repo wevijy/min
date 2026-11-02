@@ -96,6 +96,8 @@ fun LockGateScreen(
     var failed by remember { mutableIntStateOf(vault.failedAttempts()) }
     var lockRemaining by remember { mutableIntStateOf(0) } // seconds until input unlocks
     var error by remember { mutableStateOf(false) }
+    // TASK-558: "ok" on a PIN too short to be one says so instead of nothing.
+    var tooShort by remember { mutableStateOf(false) }
     var writeFailed by remember { mutableStateOf(false) }
     var showForgot by remember { mutableStateOf(false) }
     var inFlight by remember { mutableStateOf(false) }
@@ -240,12 +242,13 @@ fun LockGateScreen(
             inFlight -> stringResource(R.string.applock_checking)
             writeFailed -> stringResource(R.string.applock_write_failed)
             error -> stringResource(R.string.applock_wrong_pin)
+            tooShort -> stringResource(R.string.applock_pin_policy)
             else -> " "
         }
         Text(
             status,
             color = when {
-                lockRemaining > 0 || error || writeFailed -> MaterialTheme.minColors.warn
+                lockRemaining > 0 || error || writeFailed || tooShort -> MaterialTheme.minColors.warn
                 inFlight -> MaterialTheme.minColors.text2
                 else -> MaterialTheme.colorScheme.onBackground
             },
@@ -274,9 +277,10 @@ fun LockGateScreen(
                         enabled = !locked,
                         onClick = {
                             error = false
+                            tooShort = false
                             when (key) {
                                 "del" -> if (pin.isNotEmpty()) pin = pin.dropLast(1)
-                                "ok" -> if (AppLockCrypto.isValidPin(pin)) submit()
+                                "ok" -> if (AppLockCrypto.isValidPin(pin)) submit() else tooShort = true
                                 else -> if (pin.length < maxLen) pin += key
                             }
                         },

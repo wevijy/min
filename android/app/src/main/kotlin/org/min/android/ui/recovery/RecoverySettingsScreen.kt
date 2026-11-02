@@ -138,6 +138,7 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
             onEdit = { wrongSecret = false },
             onConfirm = ::persist,
             onDismiss = { showSet = false },
+            busy = busy,
         )
     }
 
@@ -354,15 +355,21 @@ internal fun PasswordSetDialog(
     onEdit: () -> Unit,
     onConfirm: (password: String, current: String) -> Unit,
     onDismiss: () -> Unit,
+    busy: Boolean = false,
 ) {
     var current by remember { mutableStateOf("") }
     var pw by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
+    // TASK-558: rules are said after the press; while Argon2id runs the
+    // dialog says it is saving and takes no second press or dismissal.
+    var tried by remember { mutableStateOf(false) }
     val policyOk = RecoveryPasswordPolicy.isValid(pw)
     val match = pw == confirm
     MinDialog(
         onDismissRequest = onDismiss,
         secure = true, // TASK-194
+        dismissible = !busy,
+        discardGuard = current.isNotEmpty() || pw.isNotEmpty() || confirm.isNotEmpty(),
         title = { Text(title) },
         text = {
             Column {
@@ -384,7 +391,7 @@ internal fun PasswordSetDialog(
                     stringResource(R.string.recovery_pw_confirm),
                 )
                 val err = when {
-                    pw.isEmpty() -> " "
+                    !tried -> " "
                     !policyOk -> stringResource(R.string.recovery_pw_policy)
                     !match -> stringResource(R.string.recovery_pw_mismatch)
                     else -> " "
@@ -399,12 +406,15 @@ internal fun PasswordSetDialog(
         },
         confirmButton = {
             val currentOk = proof == RecoverySession.Proof.NONE || current.isNotEmpty()
-            DialogPrimaryButton(enabled = policyOk && match && currentOk, onClick = { onConfirm(pw, current) }) {
-                Text(stringResource(R.string.applock_save))
+            DialogPrimaryButton(enabled = !busy, onClick = {
+                tried = true
+                if (policyOk && match && currentOk) onConfirm(pw, current)
+            }) {
+                Text(stringResource(if (busy) R.string.form_saving else R.string.applock_save))
             }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) {
+            DialogGhostButton(enabled = !busy, onClick = onDismiss) {
                 Text(stringResource(android.R.string.cancel))
             }
         },

@@ -306,10 +306,15 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             // the old `host:port`. A broken link is rejected HERE, not at
             // connection time: "added, but does not work" a person would read as
             // a bug in the app, not as a typo in the link.
-            validate = {
+            // TASK-558: the reason the node is refused, said at the field.
+            refusal = {
                 val v = it.trim()
-                v.isNotBlank() && v !in nodes &&
-                    (!v.startsWith("min://") || NodeUri.parse(v) != null)
+                when {
+                    v.isBlank() -> R.string.net_node_required
+                    v in nodes -> R.string.net_node_duplicate
+                    v.startsWith("min://") && NodeUri.parse(v) == null -> R.string.net_node_link_broken
+                    else -> null
+                }
             },
             // §3.8.2 item 2: said before the node is saved, in words that do
             // not claim the messages are exposed — they never are.
@@ -503,13 +508,17 @@ private fun AddDialog(
     title: String,
     hint: String,
     keyboard: KeyboardType,
-    validate: (String) -> Boolean,
+    refusal: (String) -> Int?,
     note: (String) -> String?,
     scanPrompt: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
     var value by remember { mutableStateOf("") }
+    // TASK-558: the button stays live; why the value is refused shows at
+    // the field after a press, and stays live while it is corrected.
+    var tried by remember { mutableStateOf(false) }
+    val reason = refusal(value)
     // §3.8.8: `min node-link` prints the link as a QR — scanning spares
     // retyping a 64-hex pin.
     val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
@@ -517,6 +526,7 @@ private fun AddDialog(
     }
     MinDialog(
         onDismissRequest = onDismiss,
+        discardGuard = value.isNotEmpty(),
         title = { Text(title) },
         text = {
             Column {
@@ -524,7 +534,14 @@ private fun AddDialog(
                     value = value,
                     onValueChange = { value = it },
                     singleLine = true,
+                    label = { Text(stringResource(R.string.net_node_field_label)) },
                     placeholder = { Text(hint) },
+                    isError = tried && reason != null,
+                    supportingText = if (tried && reason != null) {
+                        { Text(stringResource(reason)) }
+                    } else {
+                        null
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     trailingIcon = {
                         IconButton(onClick = {
@@ -545,7 +562,7 @@ private fun AddDialog(
                         }
                     },
                 )
-                if (validate(value)) {
+                if (reason == null) {
                     note(value)?.let {
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -559,8 +576,10 @@ private fun AddDialog(
         },
         confirmButton = {
             DialogPrimaryButton(
-                onClick = { onConfirm(value) },
-                enabled = validate(value),
+                onClick = {
+                    tried = true
+                    if (reason == null) onConfirm(value)
+                },
             ) { Text(stringResource(R.string.net_add_confirm)) }
         },
         dismissButton = {

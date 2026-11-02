@@ -261,6 +261,7 @@ private fun BackupGateDialog(
     val ctx = LocalContext.current
     var pin by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
+    var tooShort by remember { mutableStateOf(false) }
     var inFlight by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -312,15 +313,22 @@ private fun BackupGateDialog(
                     onValueChange = { s ->
                         pin = s.filter { it.isDigit() }.take(12)
                         wrong = false
+                        tooShort = false
                     },
                     label = { Text(stringResource(R.string.applock_enter_pin)) },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                 )
-                if (wrong) {
+                // TASK-558: a PIN too short to be one is said, not ignored.
+                val notice = when {
+                    wrong -> R.string.applock_wrong_pin
+                    tooShort -> R.string.applock_pin_policy
+                    else -> null
+                }
+                if (notice != null) {
                     Text(
-                        stringResource(R.string.applock_wrong_pin),
+                        stringResource(notice),
                         color = MaterialTheme.minColors.warn,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -337,9 +345,13 @@ private fun BackupGateDialog(
         },
         confirmButton = {
             DialogPrimaryButton(
-                enabled = AppLockCrypto.isValidPin(pin) && !inFlight,
+                enabled = !inFlight,
                 onClick = {
                     if (inFlight) return@DialogPrimaryButton
+                    if (!AppLockCrypto.isValidPin(pin)) {
+                        tooShort = true
+                        return@DialogPrimaryButton
+                    }
                     inFlight = true
                     scope.launch {
                         try {
@@ -352,7 +364,10 @@ private fun BackupGateDialog(
                         }
                     }
                 },
-            ) { Text(stringResource(R.string.applock_unlock)) }
+            ) {
+                // TASK-558: the check (and its throttle pause) shows as work.
+                Text(stringResource(if (inFlight) R.string.applock_checking else R.string.applock_unlock))
+            }
         },
         dismissButton = {
             DialogGhostButton(onClick = onDismiss) {
