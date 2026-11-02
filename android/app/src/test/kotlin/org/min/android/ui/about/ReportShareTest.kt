@@ -34,6 +34,8 @@ class ReportShareTest {
         assertTrue("the Clear handler exists", handler >= 0)
         val body = about.substring(handler, MainSourceTree.matching(about, about.indexOf('{', handler)))
         assertTrue("the rotation is in the Clear handler", body.contains("DiagJournal.rotate("))
-        assertTrue("the Clear button calls it", about.contains("onClick = ::clearJournal"))
+        // TASK-554: the button asks first; the confirmation calls the handler.
+        assertTrue("the Clear button asks first", about.contains("onClick = { confirmClear = true }"))
+        assertTrue("the confirmation calls it", Regex("""confirmClear = false\s+clearJournal\(\)""").containsMatchIn(about))
     }
 }

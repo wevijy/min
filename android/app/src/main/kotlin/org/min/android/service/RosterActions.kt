@@ -32,7 +32,7 @@ class RosterActions internal constructor(
     fun refreshRosters() {
         val identity = app.activeIdentity
         if (identity.isNullOrBlank()) return
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         scope.launch(Dispatchers.IO) {
             // TASK-503 (2): the VM of a recreated Activity reads before the unlock lands.
             val list = loadOnceUnlocked(app.dekUnlocks, label = "refreshRosters") {
@@ -117,7 +117,7 @@ class RosterActions internal constructor(
      * volatile membership sync, not a critical path).
      */
     fun sendRosterLeave(ownerHashHex: String, rosterIdHex: String) {
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         scope.launchFfi("sendRosterLeave") {
             nodeApi.sendRosterLeave(ownerHashHex, rosterIdHex)
         }
@@ -134,7 +134,7 @@ class RosterActions internal constructor(
         rosterIdHex: String,
         memberIdentityHex: String,
     ) {
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         scope.launchFfi("sendRosterRemove") {
             nodeApi.sendRosterRemove(memberHashHex, rosterIdHex, memberIdentityHex)
         }
@@ -149,7 +149,7 @@ class RosterActions internal constructor(
      * new member shows up only when their join arrives.
      */
     fun rosterInviteMember(targetDestHashHex: String, rosterIdHex: String) {
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         val sendId = "inv-${System.currentTimeMillis()}-${(0 until 0xFFFFFF).random().toString(16)}"
         state.update { it.copy(rosterInviteSends = it.rosterInviteSends + (sendId to rosterIdHex)) }
         scope.launch(Dispatchers.IO) {
@@ -184,7 +184,7 @@ class RosterActions internal constructor(
      */
     fun loadRosterPosts(rosterIdHex: String, limit: Int = ROSTER_POSTS_LIMIT) {
         val identity = app.activeIdentity ?: return
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         scope.launch(Dispatchers.IO) {
             val readStartMs = System.currentTimeMillis()
             val items = runCatching {
@@ -224,7 +224,7 @@ class RosterActions internal constructor(
     fun postChannel(rosterIdHex: String, content: String) {
         if (content.isBlank()) return
         val identity = app.activeIdentity ?: return
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         val now = System.currentTimeMillis()
         // Local echo: we use a placeholder for sourceHash until the real
         // event arrives (it will NOT go through fan-out to ourselves — the owner is NOT

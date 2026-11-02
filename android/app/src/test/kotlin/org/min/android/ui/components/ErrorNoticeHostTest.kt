@@ -7,7 +7,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -67,5 +69,25 @@ class ErrorNoticeHostTest {
 
         compose.onNodeWithText(ctx.getString(error)).assertDoesNotExist()
         assertEquals("the screen still has it to show", error, ui.error)
+    }
+
+    /** TASK-554 AC#3: a failure stays on screen until the user closes it. */
+    @Test
+    fun actionableErrorStaysUntilDismissed() {
+        var ui by mutableStateOf(NodeUiState(error = R.string.err_group_action))
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            MinTheme(useDarkTheme = false) {
+                ErrorNoticeHost(error = ui.error, onShown = { ui = ui.copy(error = null) })
+            }
+        }
+        // Past the ~10 s a timed snackbar lived.
+        compose.mainClock.advanceTimeBy(60_000)
+        val text = ctx.getString(R.string.err_group_action)
+        compose.onNodeWithText(text).assertIsDisplayed()
+
+        compose.onNodeWithContentDescription(ctx.getString(androidx.compose.material3.R.string.m3c_snackbar_dismiss)).performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithText(text).assertDoesNotExist()
     }
 }

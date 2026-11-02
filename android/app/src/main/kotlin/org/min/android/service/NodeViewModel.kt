@@ -1128,6 +1128,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearError() = _state.update { it.copy(error = null) }
 
+    /** TASK-554: show [error] through the notice host, like a failed action. */
+    fun showError(@StringRes error: Int) = _state.update { it.copy(error = error) }
+
     private companion object {
         const val HISTORY_LIMIT = 500u
 

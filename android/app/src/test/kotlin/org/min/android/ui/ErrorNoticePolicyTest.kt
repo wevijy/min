@@ -70,6 +70,10 @@ class ErrorNoticePolicyTest {
                     ?: refusal.find(mask, m.range.first)?.takeIf { it.range.first == m.groups[1]!!.range.first }
                         ?.groupValues?.get(1)
                     ?: if (transportText.matches(value)) "err_node_connect" else null
+                    // TASK-554: a helper that takes the resource as a `@StringRes`
+                    // parameter (`launchMemberAction`, `showError`); its callers
+                    // name the resource.
+                    ?: Regex("""@StringRes\s+${Regex.escape(value)}\s*:\s*Int\b""").find(mask)?.let { "param:$value" }
                 when {
                     name == null -> offenders += "$at writes `$value`, not a string resource"
                     name in inline && rel == "service/TransportActions.kt" && screensDeclare.isEmpty() -> {}

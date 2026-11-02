@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.service
 
+import androidx.annotation.StringRes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,18 +31,32 @@ class GroupActions internal constructor(
     private val groupStore: GroupStore,
     private val selfDest: () -> String?,
 ) {
+    /**
+     * TASK-554: a group change the user asked for. A refusal of the call is
+     * shown through [NodeUiState.error] (the notice host), not only logged:
+     * the member sheet used to look as if the change was made.
+     */
+    private fun launchMemberAction(label: String, @StringRes error: Int, block: suspend () -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            runCatching { block() }.onFailure { e ->
+                Timber.tag(label).w(e, "group action failed")
+                state.update { it.copy(error = error) }
+            }
+        }
+    }
+
     /** F11-S4: add a member to an existing group (admin/owner action). */
     fun addGroupMember(groupIdHex: String, memberDestHashHex: String) {
-        val nodeApi = app.nodeRepository
-        scope.launchFfi("addGroupMember") {
+        val nodeApi by lazy { app.nodeRepository }
+        launchMemberAction("addGroupMember", R.string.err_group_action) {
             nodeApi.addGroupMember(groupIdHex, memberDestHashHex)
         }
     }
 
     /** F8 S4: remove a member from a group (owner-only action). */
     fun removeGroupMember(groupIdHex: String, memberDestHashHex: String) {
-        val nodeApi = app.nodeRepository
-        scope.launchFfi("removeGroupMember") {
+        val nodeApi by lazy { app.nodeRepository }
+        launchMemberAction("removeGroupMember", R.string.err_group_member_remove) {
             nodeApi.removeGroupMember(groupIdHex, memberDestHashHex)
         }
     }
@@ -57,7 +72,7 @@ class GroupActions internal constructor(
         val me = selfDest()?.lowercase()
         val dests = (groupStore.knownMembers(gid) + listOfNotNull(me)).distinct()
         if (dests.isEmpty()) return
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         scope.launchFfi("loadGroupRoles") {
             nodeApi.requestGroupRoles(gid, dests)
         }
@@ -69,8 +84,8 @@ class GroupActions internal constructor(
      * the self-view comes back as `GroupRoleChanged`. Rejection is silent (no event).
      */
     fun changeGroupRole(groupIdHex: String, targetDestHashHex: String, newRole: GroupRole) {
-        val nodeApi = app.nodeRepository
-        scope.launchFfi("changeGroupRole") {
+        val nodeApi by lazy { app.nodeRepository }
+        launchMemberAction("changeGroupRole", R.string.err_group_action) {
             nodeApi.changeGroupRole(groupIdHex, targetDestHashHex, newRole.toU8())
         }
     }
@@ -81,8 +96,8 @@ class GroupActions internal constructor(
      * after the GroupLeft event.
      */
     fun leaveGroup(groupIdHex: String) {
-        val nodeApi = app.nodeRepository
-        scope.launchFfi("leaveGroup") {
+        val nodeApi by lazy { app.nodeRepository }
+        launchMemberAction("leaveGroup", R.string.err_group_leave) {
             nodeApi.leaveGroup(groupIdHex)
         }
     }
@@ -96,7 +111,7 @@ class GroupActions internal constructor(
      * when the group menu opens: every reader of the map sits behind it.
      */
     fun loadGroupBlocklist(groupIdHex: String) {
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         scope.launchFfi("loadGroupBlocklist") {
             nodeApi.requestGroupBlocklist(groupIdHex.lowercase())
         }
@@ -110,16 +125,16 @@ class GroupActions internal constructor(
      * `min:member_block` and merges the copies per target with an LWW register.
      */
     fun blockGroupMember(groupIdHex: String, memberDestHashHex: String) {
-        val nodeApi = app.nodeRepository
-        scope.launchFfi("blockGroupMember") {
+        val nodeApi by lazy { app.nodeRepository }
+        launchMemberAction("blockGroupMember", R.string.err_group_action) {
             nodeApi.blockGroupMember(groupIdHex, memberDestHashHex)
         }
     }
 
     /** F10 S2: lift the block on `member_dest_hash`; AddGroupMember is allowed again. */
     fun unblockGroupMember(groupIdHex: String, memberDestHashHex: String) {
-        val nodeApi = app.nodeRepository
-        scope.launchFfi("unblockGroupMember") {
+        val nodeApi by lazy { app.nodeRepository }
+        launchMemberAction("unblockGroupMember", R.string.err_group_action) {
             nodeApi.unblockGroupMember(groupIdHex, memberDestHashHex)
         }
     }
@@ -139,7 +154,7 @@ class GroupActions internal constructor(
                 groupInviteFailed = it.groupInviteFailed - gid,
             )
         }
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         scope.launchFfi("generateInviteToken") {
             nodeApi.generateInviteToken(groupIdHex)
         }
@@ -157,7 +172,7 @@ class GroupActions internal constructor(
         groupIdHex: String,
         tokenHex: String,
     ) {
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         scope.launchFfi("acceptInviteByQr") {
             nodeApi.acceptInviteByQr(inviterDestHashHex, inviterKeyHex, groupIdHex, tokenHex)
         }
@@ -172,7 +187,7 @@ class GroupActions internal constructor(
      * until the next event would invite a second answer.
      */
     fun answerGroupInvite(senderHex: String, accept: Boolean) {
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         state.update { st ->
             st.copy(pendingGroupInvites = st.pendingGroupInvites.filterNot { it.senderHex == senderHex })
         }
@@ -226,7 +241,7 @@ class GroupActions internal constructor(
      * rather than only reach the log (`launchFfi` is log-only by contract).
      */
     private fun launchGroupSend(gid: String, msg: GroupMsg) {
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         // TASK-286: each attempt names itself, so a late Failed of an earlier
         // attempt cannot mark a retry that is still under way.
         val sendId = "gsnd-${System.currentTimeMillis()}-${(0 until 0xFFFFFF).random().toString(16)}"

@@ -73,8 +73,8 @@ fun ShowsErrorsInline(errors: Set<Int>) {
  * forget or group change was never seen. The host takes each new [error]
  * once, hands it back with [onShown] (the slot is cleared, so it does not
  * come again on the next screen), and shows it as a snackbar with a close
- * action. An error an open screen shows itself ([ShowsErrorsInline]) is
- * left in the slot for that screen.
+ * action that stays until closed (TASK-554). An error an open screen shows
+ * itself ([ShowsErrorsInline]) is left in the slot for that screen.
  */
 @Composable
 fun ErrorNoticeHost(
@@ -96,7 +96,9 @@ fun ErrorNoticeHost(
     }
     LaunchedEffect(notice) {
         val text = notice ?: return@LaunchedEffect
-        host.showSnackbar(resources.getString(text), withDismissAction = true, duration = SnackbarDuration.Long)
+        // TASK-554: a failure stays until it is closed. A timed snackbar
+        // (`Long`, about 10 s) was gone before a user who looked away saw it.
+        host.showSnackbar(resources.getString(text), withDismissAction = true, duration = SnackbarDuration.Indefinite)
         notice = null
     }
     SnackbarHost(host, modifier)
@@ -113,7 +115,7 @@ private fun ErrorNoticePreview() {
                 override val message = text
                 override val actionLabel: String? = null
                 override val withDismissAction = true
-                override val duration = SnackbarDuration.Long
+                override val duration = SnackbarDuration.Indefinite
             }
             override fun performAction() {}
             override fun dismiss() {}

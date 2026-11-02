@@ -27,6 +27,7 @@ import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.min.android.service.toast
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -74,16 +75,25 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
 
     // TASK-464, decision 2026-10-25: the only way the journal starts
     // anew (new journal, secret and start time) while it stays on.
+    // TASK-554: clearing erases what the journal holds, so it asks first and
+    // says how it went; a switch the store refused goes back and says so.
+    var confirmClear by remember { mutableStateOf(false) }
+
     fun clearJournal() {
-        scope.launch(Dispatchers.IO) {
-            runCatching { DiagJournal.rotate(app, app.prefs) }
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { runCatching { DiagJournal.rotate(app, app.prefs) }.isSuccess }
+            app.toast(if (ok) R.string.about_log_cleared else R.string.about_log_clear_failed)
         }
     }
 
     fun switchJournal(on: Boolean) {
         journalOn = on
-        scope.launch(Dispatchers.IO) {
-            runCatching { DiagJournal.setEnabled(app, app.prefs, on) }
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { runCatching { DiagJournal.setEnabled(app, app.prefs, on) }.isSuccess }
+            if (!ok) {
+                journalOn = !on
+                app.toast(R.string.about_log_switch_failed)
+            }
         }
     }
 
@@ -184,7 +194,7 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
             }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
-                onClick = ::clearJournal,
+                onClick = { confirmClear = true },
                 enabled = journalOn,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -194,6 +204,24 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
     }
 
     BugReportHost(report, onDone = { report = null })
+    if (confirmClear) {
+        org.min.android.ui.components.MinDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text(stringResource(R.string.about_clear_log_title)) },
+            text = { Text(stringResource(R.string.about_clear_log_body)) },
+            confirmButton = {
+                org.min.android.ui.components.DialogPrimaryButton(stop = true, onClick = {
+                    confirmClear = false
+                    clearJournal()
+                }) { Text(stringResource(R.string.about_clear_log_confirm)) }
+            },
+            dismissButton = {
+                org.min.android.ui.components.DialogGhostButton(onClick = { confirmClear = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
 }
 
 /** A "label — value" row (the value monospaced for the version/SHA). */

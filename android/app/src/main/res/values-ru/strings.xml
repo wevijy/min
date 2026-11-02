@@ -34,8 +34,8 @@
     <string name="id_backup_warn">Не показывайте секретную фразу никому. У кого она есть, тот может выдать себя за вас.</string>
     <string name="id_change_name">Изменить имя</string>
     <string name="id_name_hint">Имя профиля</string>
-    <string name="id_err_no_profile">Профиль не найден.</string>
-    <string name="id_err_load">Не удалось загрузить профиль.</string>
+    <string name="id_err_no_profile">Профиль не найден. Перезапустите Min; если не поможет, восстановите его из резервной копии.</string>
+    <string name="id_err_load">Не удалось загрузить профиль. Закройте экран и откройте его снова.</string>
     <string name="id_rename_failed">Не удалось сменить имя. Возможно, оно уже занято — попробуйте другое.</string>
     <string name="id_save">Сохранить</string>
     <string name="id_backup_unavailable">Для этого аккаунта секретная фраза недоступна (создан в старой версии или импортирован).</string>
@@ -76,10 +76,10 @@
 
     <!-- FFI-CONFIG-ERRORS-SWALLOWED: узел стартовал, но не на тех настройках -->
     <string name="cfg_ignored_title">Настройки узла не применены</string>
-    <string name="cfg_ignored_read">Файл настроек не прочитался. Узел работает на значениях по умолчанию.</string>
-    <string name="cfg_ignored_malformed">В файле настроек опечатка. Узел работает на значениях по умолчанию.</string>
-    <string name="cfg_ignored_unsupported">Файл настроек просит того, чего узел пока не умеет. Узел работает на значениях по умолчанию.</string>
-    <string name="cfg_ignored_unknown">Файл настроек не применён. Узел работает на значениях по умолчанию.</string>
+    <string name="cfg_ignored_read">Файл настроек не прочитался. Узел работает на значениях по умолчанию. Проверьте настройки узла в разделе «Сеть».</string>
+    <string name="cfg_ignored_malformed">В файле настроек опечатка. Узел работает на значениях по умолчанию. Проверьте настройки узла в разделе «Сеть».</string>
+    <string name="cfg_ignored_unsupported">Файл настроек просит того, чего узел пока не умеет. Узел работает на значениях по умолчанию. Проверьте настройки узла в разделе «Сеть».</string>
+    <string name="cfg_ignored_unknown">Файл настроек не применён. Узел работает на значениях по умолчанию. Проверьте настройки узла в разделе «Сеть».</string>
     <string name="cfg_ignored_detail">Подробности</string>
     <string name="cfg_ignored_dismiss">Скрыть</string>
 
@@ -137,6 +137,13 @@
     <!-- PROD-OBS-CRASH: шаринг crash-лога -->
     <string name="about_share_log">Поделиться диагностикой</string>
     <string name="about_clear_log">Очистить журнал</string>
+    <string name="about_clear_log_title">Очистить журнал?</string>
+    <string name="about_clear_log_body">Журнал начнётся заново. Всё, что он записал, сотрётся, и поделиться этим будет нельзя.</string>
+    <string name="about_clear_log_confirm">Очистить</string>
+    <string name="about_log_cleared">Журнал очищен</string>
+    <string name="about_log_clear_failed">Не удалось очистить журнал. Попробуйте ещё раз.</string>
+    <string name="about_log_switch_failed">Не удалось изменить настройку журнала. Попробуйте ещё раз.</string>
+    <string name="about_share_failed">Не удалось подготовить отчёт. Попробуйте ещё раз.</string>
     <string name="about_log_chooser">Отправить отчёт об ошибке</string>
     <string name="about_diag_title">Отправить диагностику?</string>
     <string name="about_diag_body">Вот всё, что уйдёт с телефона, ровно в таком виде. Проверьте перед отправкой.</string>
@@ -396,7 +403,7 @@
     <string name="voice_record_perm_denied">Микрофон недоступен — разрешите доступ в настройках.</string>
     <string name="voice_play">Воспроизвести</string>
     <string name="voice_pause">Пауза</string>
-    <string name="voice_failed">Не удаётся воспроизвести</string>
+    <string name="voice_failed">Не удаётся воспроизвести. Попросите прислать снова.</string>
     <!-- TASK-415: пузырь голосового и полоса «сейчас играет». -->
     <string name="voice_loading">Загрузка… · %1$s</string>
     <string name="voice_loading_cd">Загрузка</string>
@@ -490,7 +497,7 @@
     <string name="backup_share">Поделиться файлом</string>
     <string name="backup_share_sub">Тот же файл — через другое приложение</string>
     <string name="backup_share_chooser">Поделиться резервной копией</string>
-    <string name="backup_share_fail">Не удалось поделиться резервной копией</string>
+    <string name="backup_share_fail">Не удалось поделиться копией. Попробуйте ещё раз или сохраните её на телефон.</string>
     <string name="backup_import">Восстановить из копии</string>
     <string name="backup_import_sub">Выбрать файл резервной копии</string>
     <string name="backup_footer">Этот файл + пароль + ваши слова = полный доступ ко всем перепискам на любом устройстве, навсегда. Нужны все три, но храните файл как пароль. Совет: задайте пароль восстановления — экспорт будет дополнительно за ним.</string>
@@ -508,8 +515,8 @@
     <string name="backup_pw_hint">Четыре несвязанных слова подряд надёжнее короткого «Пароль123!» и запоминаются легче. Пробелы можно.</string>
     <string name="backup_save_name">min-backup.mbk</string>
     <string name="backup_exported">Резервная копия сохранена</string>
-    <string name="backup_export_fail">Не удалось создать резервную копию</string>
-    <string name="backup_too_big">Файл слишком большой для резервной копии</string>
+    <string name="backup_export_fail">Не удалось создать копию. Проверьте, что на телефоне есть место, и попробуйте ещё раз.</string>
+    <string name="backup_too_big">Файл слишком большой для копии Min. Выберите файл, который сохранил Min.</string>
     <string name="backup_secret_title">Пароль и слова</string>
     <string name="backup_secret_hint">Копия открывается только двумя факторами сразу.</string>
     <string name="backup_mnem_label">24 слова через пробел</string>
@@ -528,7 +535,7 @@
     <string name="backup_wipe_token_hint">Введите «%1$s» для подтверждения</string>
     <string name="backup_wipe_confirm">Стереть и восстановить</string>
     <string name="backup_restored">Аккаунт восстановлен</string>
-    <string name="backup_restore_fail">Не удалось восстановить из копии</string>
+    <string name="backup_restore_fail">Не удалось восстановить из копии. Прежний аккаунт вернулся как был. Проверьте файл и попробуйте ещё раз.</string>
     <!-- MSGR-CHANNEL/GROUP UI-1: roster список + создание + invite-QR -->
     <string name="s_rosters">Каналы и группы</string>
     <string name="s_rosters_sub">Создавать и подписываться через QR</string>
@@ -538,7 +545,7 @@
     <string name="rosters_role_admin">Админ</string>
     <string name="rosters_role_member">Подписчик</string>
     <string name="rosters_invite_loading">Готовим QR…</string>
-    <string name="rosters_invite_error">Не удалось получить приглашение</string>
+    <string name="rosters_invite_error">Не удалось получить приглашение. Проверьте связь и попробуйте ещё раз.</string>
     <string name="channel_post_send_failed">⚠ Не отправлено — узел занят, повторите</string>
     <string name="rosters_invite_hint">Покажите QR — собеседник отсканирует и присоединится.</string>
     <string name="rosters_cancel">Отмена</string>
@@ -546,11 +553,11 @@
     <string name="rosters_scan">Принять приглашение</string>
     <string name="rosters_scan_prompt">Наведите камеру на QR приглашения</string>
     <string name="rosters_scan_invalid">Это не приглашение в канал/группу</string>
-    <string name="rosters_err_load">Не удалось загрузить список.</string>
+    <string name="rosters_err_load">Не удалось загрузить список. Попробуйте ещё раз чуть позже.</string>
     <string name="rosters_err_accept">Не удалось принять приглашение. Попробуйте ещё раз.</string>
-    <string name="rosters_err_view_load">Не удалось загрузить канал.</string>
-    <string name="rosters_err_delete">Не удалось удалить.</string>
-    <string name="rosters_err_leave">Не удалось покинуть канал.</string>
+    <string name="rosters_err_view_load">Не удалось загрузить канал. Вернитесь назад и откройте его снова.</string>
+    <string name="rosters_err_delete">Не удалось удалить. Попробуйте ещё раз.</string>
+    <string name="rosters_err_leave">Не удалось покинуть канал. Попробуйте ещё раз.</string>
     <string name="rosters_members_title">Подписчики</string>
     <string name="rosters_members_loading">Загрузка подписчиков…</string>
     <string name="rosters_members_empty">Подписчиков пока нет</string>
@@ -583,8 +590,8 @@
     <string name="rosters_invite_decline">Отклонить</string>
     <string name="rosters_invite_sent">Приглашение отправлено. Контакт увидит его и сможет принять.</string>
     <string name="rosters_invite_failed">Приглашение не отправлено. Возможно, контакт не в сети или защищённая связь с ним ещё не установлена — попробуйте позже.</string>
-    <string name="rosters_err_member_remove">Не удалось удалить подписчика.</string>
-    <string name="rosters_err_member_block">Не удалось изменить блокировку.</string>
+    <string name="rosters_err_member_remove">Не удалось удалить подписчика. Попробуйте ещё раз.</string>
+    <string name="rosters_err_member_block">Не удалось изменить блокировку. Попробуйте ещё раз.</string>
     <!-- GROUP-UNPINNED-WELCOME-JOINS-SILENTLY: приглашение в группу без пина -->
     <string name="group_invite_offered_title">Приглашение в группу от %1$s</string>
     <string name="group_invite_offered_owner_unverified">Владелец не подтверждён: %1$s</string>
@@ -658,8 +665,8 @@
     <string name="group_invite_qr_generating">Готовим приглашение…</string>
     <string name="group_invite_qr_failed">Не удалось подготовить приглашение. Закройте и попробуйте ещё раз.</string>
     <string name="err_group_leave">Не удалось выйти из группы. Попробуйте ещё раз.</string>
-    <string name="err_group_action">Изменение в группе не выполнено.</string>
-    <string name="err_group_member_remove">Участник не удалён.</string>
+    <string name="err_group_action">Изменение в группе не выполнено. Проверьте связь и попробуйте ещё раз.</string>
+    <string name="err_group_member_remove">Участник не удалён. Попробуйте ещё раз.</string>
     <string name="err_forget_contact">Чат скрыт, но его история не стёрта и может вернуться. Разблокируйте приложение и удалите чат ещё раз.</string>
     <string name="invite_accept_title">Принять приглашение?</string>
     <string name="invite_accept_body">%1$s приглашает вас в группу. Принять?</string>
@@ -744,9 +751,9 @@
     <string name="nfc_err_not_ours">Это не визитка Min.</string>
     <string name="nfc_err_interrupted">Касание прервалось. Приложите ещё раз и подержите.</string>
     <string name="nfc_err_rejected">Визитка не прошла проверку. Приложите телефоны ещё раз.</string>
-    <string name="nfc_err_import">Не удалось сохранить контакт на этом телефоне.</string>
+    <string name="nfc_err_import">Не удалось сохранить контакт на этом телефоне. Попробуйте ещё раз.</string>
     <string name="nfc_err_expired">Визитка устарела — ключ в ней уже сменился. Попросите у друга свежую.</string>
-    <string name="nfc_err_export">Не удалось собрать визитку.</string>
+    <string name="nfc_err_export">Не удалось собрать визитку. Перезапустите Min и попробуйте снова.</string>
     <!-- ONBOARD-1: ссылка-визитка — второй носитель того же материала. -->
     <string name="intro_link_confirm">Добавить %1$s в контакты?</string>
     <string name="intro_link_confirm_id">ID %1$s</string>
@@ -771,7 +778,7 @@
     <string name="licenses_group_rust">Крейты Rust</string>
     <string name="licenses_group_maven">Библиотеки Android</string>
     <string name="licenses_source">Источник: %1$s</string>
-    <string name="licenses_error">Не удалось прочитать список лицензий.</string>
+    <string name="licenses_error">Не удалось прочитать список лицензий. Закройте экран и откройте его снова.</string>
     <!-- UI-HARDCODED-RU-STRINGS: экран сверки говорил по-русски в любой локали. -->
     <string name="verify_title">Сверка безопасности</string>
     <string name="verify_loading">Загрузка…</string>
@@ -811,7 +818,7 @@
     <string name="channel_pull">Обновить</string>
     <string name="channel_no_posts">Постов пока нет</string>
     <string name="channel_loading_posts">Загружаем посты…</string>
-    <string name="channel_err_create">Не удалось создать канал.</string>
+    <string name="channel_err_create">Не удалось создать канал. Проверьте, что сеть включена, и попробуйте ещё раз.</string>
     <string name="channel_err_publish">Пост не опубликован. Попробуйте ещё раз.</string>
     <string name="channel_err_pull">Не удалось обновить канал. Попробуйте позже.</string>
     <string name="channel_err_link">Не удалось добавить канал по ссылке.</string>
@@ -825,7 +832,7 @@
     <string name="channel_description">Описание</string>
     <string name="channel_create">Создать</string>
     <string name="channel_share">Поделиться</string>
-    <string name="channel_err_invite">Не удалось создать приглашение.</string>
+    <string name="channel_err_invite">Не удалось создать приглашение. Попробуйте ещё раз.</string>
     <string name="channel_invite">Пригласить</string>
     <string name="channel_invite_title">Пригласить в канал</string>
     <string name="channel_invite_empty">Нет чатов, из которых можно пригласить.</string>
@@ -868,9 +875,9 @@
     <string name="file_ask_slow_no_eta">Скачивание идёт медленно. Продолжить?</string>
     <string name="file_continue_anyway">Продолжить</string>
     <string name="file_refused_not_served">Больше недоступен у отправителя</string>
-    <string name="file_refused_over_limit">Больше лимита скачивания</string>
-    <string name="file_refused_corrupt">Файл пришёл повреждённым</string>
-    <string name="file_refused">Не скачан</string>
+    <string name="file_refused_over_limit">Больше лимита скачивания — увеличьте его в настройках</string>
+    <string name="file_refused_corrupt">Пришёл повреждённым — попросите прислать снова</string>
+    <string name="file_refused">Не скачан — попробуйте позже</string>
     <string name="file_peer_progress">У получателя %1$d%%</string>
     <string name="file_open">Открыть</string>
     <string name="file_share">Поделиться</string>
@@ -909,7 +916,7 @@
     <string name="viewer_controls">Показать или скрыть панели</string>
     <string name="viewer_zoom_in">Увеличить</string>
     <string name="viewer_zoom_out">Уменьшить</string>
-    <string name="viewer_failed">Не удалось открыть картинку</string>
+    <string name="viewer_failed">Не удалось открыть картинку. Попросите прислать её снова.</string>
     <string name="file_eta_under_min">меньше минуты</string>
     <string name="file_eta_min">%1$d мин</string>
     <string name="file_eta_hours">%1$d ч %2$d мин</string>

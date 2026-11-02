@@ -34,8 +34,8 @@
     <string name="id_backup_warn">Never share the backup phrase. Whoever has it is you, on the network.</string>
     <string name="id_change_name">Change name</string>
     <string name="id_name_hint">Profile name</string>
-    <string name="id_err_no_profile">No profile found.</string>
-    <string name="id_err_load">Couldn\'t load the profile.</string>
+    <string name="id_err_no_profile">No profile found. Restart Min; if it is still missing, restore from a backup.</string>
+    <string name="id_err_load">Couldn\'t load the profile. Close this screen and open it again.</string>
     <string name="id_rename_failed">Couldn\'t change the name. It may already be taken — try another one.</string>
     <string name="id_save">Save</string>
     <string name="id_backup_unavailable">Backup phrase is unavailable for this account (created on an older version or imported).</string>
@@ -76,10 +76,10 @@
 
     <!-- FFI-CONFIG-ERRORS-SWALLOWED: the node started, but not on your settings -->
     <string name="cfg_ignored_title">Node settings were not applied</string>
-    <string name="cfg_ignored_read">The settings file could not be read. The node is running on defaults.</string>
-    <string name="cfg_ignored_malformed">There is a typo in the settings file. The node is running on defaults.</string>
-    <string name="cfg_ignored_unsupported">The settings file asks for something the node cannot do yet. The node is running on defaults.</string>
-    <string name="cfg_ignored_unknown">The settings file was not applied. The node is running on defaults.</string>
+    <string name="cfg_ignored_read">The settings file could not be read. The node is running on defaults. Check the node settings in Network.</string>
+    <string name="cfg_ignored_malformed">There is a typo in the settings file. The node is running on defaults. Check the node settings in Network.</string>
+    <string name="cfg_ignored_unsupported">The settings file asks for something the node cannot do yet. The node is running on defaults. Check the node settings in Network.</string>
+    <string name="cfg_ignored_unknown">The settings file was not applied. The node is running on defaults. Check the node settings in Network.</string>
     <string name="cfg_ignored_detail">Details</string>
     <string name="cfg_ignored_dismiss">Dismiss</string>
 
@@ -137,6 +137,13 @@
     <!-- PROD-OBS-CRASH: crash-log sharing -->
     <string name="about_share_log">Share diagnostics</string>
     <string name="about_clear_log">Clear journal</string>
+    <string name="about_clear_log_title">Clear the journal?</string>
+    <string name="about_clear_log_body">The journal starts anew. What it has recorded so far is erased and cannot be shared.</string>
+    <string name="about_clear_log_confirm">Clear</string>
+    <string name="about_log_cleared">Journal cleared</string>
+    <string name="about_log_clear_failed">Could not clear the journal. Try again.</string>
+    <string name="about_log_switch_failed">Could not change the journal setting. Try again.</string>
+    <string name="about_share_failed">Could not prepare the report to share. Try again.</string>
     <string name="about_log_chooser">Send bug report</string>
     <string name="about_diag_title">Share diagnostics?</string>
     <string name="about_diag_body">This is everything that will leave the phone, exactly as shown. Check it before you send it.</string>
@@ -393,7 +400,7 @@
     <string name="voice_record_perm_denied">Microphone unavailable — grant access in settings.</string>
     <string name="voice_play">Play</string>
     <string name="voice_pause">Pause</string>
-    <string name="voice_failed">Can\'t play this</string>
+    <string name="voice_failed">Can\'t play this. Ask the sender to send it again.</string>
     <!-- TASK-415: the voice bubble and the "now playing" bar. -->
     <string name="voice_loading">Loading… · %1$s</string>
     <string name="voice_loading_cd">Loading</string>
@@ -487,7 +494,7 @@
     <string name="backup_share">Share file</string>
     <string name="backup_share_sub">Same backup — via another app</string>
     <string name="backup_share_chooser">Share backup</string>
-    <string name="backup_share_fail">Could not share backup</string>
+    <string name="backup_share_fail">Could not share the backup. Try again, or save it to the phone instead.</string>
     <string name="backup_import">Restore from backup</string>
     <string name="backup_import_sub">Pick a backup file</string>
     <string name="backup_footer">This file + the password + your words = full access to every conversation, on any device, forever. All three are needed, but store the file like a password. Tip: set a recovery password — export will sit behind it too.</string>
@@ -505,8 +512,8 @@
     <string name="backup_pw_hint">Four unrelated words in a row beat a short «Passw0rd!» and are easier to remember. Spaces are fine.</string>
     <string name="backup_save_name">min-backup.mbk</string>
     <string name="backup_exported">Backup saved</string>
-    <string name="backup_export_fail">Could not create backup</string>
-    <string name="backup_too_big">File is too large for a backup</string>
+    <string name="backup_export_fail">Could not create the backup. Check that the phone has free space and try again.</string>
+    <string name="backup_too_big">This file is too large to be a Min backup. Pick the file Min saved.</string>
     <string name="backup_secret_title">Password and words</string>
     <string name="backup_secret_hint">The backup opens only with both factors at once.</string>
     <string name="backup_mnem_label">24 words separated by spaces</string>
@@ -525,7 +532,7 @@
     <string name="backup_wipe_token_hint">Type “%1$s” to confirm</string>
     <string name="backup_wipe_confirm">Wipe and restore</string>
     <string name="backup_restored">Account restored</string>
-    <string name="backup_restore_fail">Could not restore from backup</string>
+    <string name="backup_restore_fail">Could not restore from the backup. Your previous account is back as it was. Check the file and try again.</string>
     <!-- MSGR-CHANNEL/GROUP UI-1: roster list + create + invite-QR -->
     <string name="s_rosters">Channels and groups</string>
     <string name="s_rosters_sub">Create or join via QR</string>
@@ -535,7 +542,7 @@
     <string name="rosters_role_admin">Admin</string>
     <string name="rosters_role_member">Subscriber</string>
     <string name="rosters_invite_loading">Preparing QR…</string>
-    <string name="rosters_invite_error">Could not fetch invite</string>
+    <string name="rosters_invite_error">Could not get the invite. Check the connection and try again.</string>
     <string name="channel_post_send_failed">⚠ Not sent — node busy, try again</string>
     <string name="rosters_invite_hint">Show this QR — the other person scans it to join.</string>
     <string name="rosters_cancel">Cancel</string>
@@ -543,11 +550,11 @@
     <string name="rosters_scan">Accept invite</string>
     <string name="rosters_scan_prompt">Point the camera at an invite QR</string>
     <string name="rosters_scan_invalid">Not a channel/group invite</string>
-    <string name="rosters_err_load">Couldn\'t load the list.</string>
+    <string name="rosters_err_load">Couldn\'t load the list. Try again in a moment.</string>
     <string name="rosters_err_accept">Couldn\'t accept the invitation. Try again.</string>
-    <string name="rosters_err_view_load">Couldn\'t load the channel.</string>
-    <string name="rosters_err_delete">Couldn\'t delete it.</string>
-    <string name="rosters_err_leave">Couldn\'t leave the channel.</string>
+    <string name="rosters_err_view_load">Couldn\'t load the channel. Go back and open it again.</string>
+    <string name="rosters_err_delete">Couldn\'t delete it. Try again.</string>
+    <string name="rosters_err_leave">Couldn\'t leave the channel. Try again.</string>
     <string name="rosters_members_title">Subscribers</string>
     <string name="rosters_members_loading">Loading subscribers…</string>
     <string name="rosters_members_empty">No subscribers yet</string>
@@ -580,8 +587,8 @@
     <string name="rosters_invite_decline">Decline</string>
     <string name="rosters_invite_sent">Invite sent. The contact will see it and can accept.</string>
     <string name="rosters_invite_failed">Invite not sent. The contact may be offline or not reachable over a secure connection yet; try again later.</string>
-    <string name="rosters_err_member_remove">Could not remove the subscriber.</string>
-    <string name="rosters_err_member_block">Could not change the block.</string>
+    <string name="rosters_err_member_remove">Could not remove the subscriber. Try again.</string>
+    <string name="rosters_err_member_block">Could not change the block. Try again.</string>
     <!-- GROUP-UNPINNED-WELCOME-JOINS-SILENTLY: an unpinned group invitation -->
     <string name="group_invite_offered_title">Group invitation from %1$s</string>
     <string name="group_invite_offered_owner_unverified">Owner unverified: %1$s</string>
@@ -653,8 +660,8 @@
     <string name="group_invite_qr_generating">Preparing invite…</string>
     <string name="group_invite_qr_failed">Could not prepare the invite. Close and try again.</string>
     <string name="err_group_leave">Could not leave the group. Try again.</string>
-    <string name="err_group_action">The group change was not made.</string>
-    <string name="err_group_member_remove">The member was not removed.</string>
+    <string name="err_group_action">The group change was not made. Check the connection and try again.</string>
+    <string name="err_group_member_remove">The member was not removed. Try again.</string>
     <string name="err_forget_contact">The chat is hidden, but its history was not erased and may come back. Unlock the app and delete it again.</string>
     <string name="invite_accept_title">Accept invite?</string>
     <string name="invite_accept_body">%1$s invites you to a group. Accept?</string>
@@ -735,9 +742,9 @@
     <string name="nfc_err_not_ours">That is not a Min card.</string>
     <string name="nfc_err_interrupted">The tap was interrupted. Tap again and hold.</string>
     <string name="nfc_err_rejected">The card failed verification. Tap the phones together again.</string>
-    <string name="nfc_err_import">Couldn\'t save the contact on this phone.</string>
+    <string name="nfc_err_import">Couldn\'t save the contact on this phone. Try again.</string>
     <string name="nfc_err_expired">This card is out of date — its key has already been replaced. Ask your friend for a fresh one.</string>
-    <string name="nfc_err_export">Could not build your card.</string>
+    <string name="nfc_err_export">Could not build your card. Restart Min and try again.</string>
     <!-- ONBOARD-1: the card link — a second carrier for the same material. -->
     <string name="intro_link_confirm">Add %1$s to contacts?</string>
     <string name="intro_link_confirm_id">ID %1$s</string>
@@ -759,7 +766,7 @@
     <string name="licenses_group_rust">Rust crates</string>
     <string name="licenses_group_maven">Android libraries</string>
     <string name="licenses_source">Source: %1$s</string>
-    <string name="licenses_error">Could not read the list of licences.</string>
+    <string name="licenses_error">Could not read the list of licences. Close this screen and open it again.</string>
     <string name="licenses_group_header" translatable="false">%1$s · %2$d</string>
     <string name="licenses_row_sub" translatable="false">%1$s · %2$s</string>
     <string name="verify_title">Security verification</string>
@@ -799,7 +806,7 @@
     <string name="channel_pull">Refresh</string>
     <string name="channel_no_posts">No posts yet</string>
     <string name="channel_loading_posts">Loading posts…</string>
-    <string name="channel_err_create">Couldn\'t create the channel.</string>
+    <string name="channel_err_create">Couldn\'t create the channel. Check that the network is on and try again.</string>
     <string name="channel_err_publish">The post wasn\'t published. Try again.</string>
     <string name="channel_err_pull">Couldn\'t refresh the channel. Try again later.</string>
     <string name="channel_err_link">Couldn\'t add the channel from the link.</string>
@@ -813,7 +820,7 @@
     <string name="channel_description">Description</string>
     <string name="channel_create">Create</string>
     <string name="channel_share">Share</string>
-    <string name="channel_err_invite">Couldn\'t create the invite.</string>
+    <string name="channel_err_invite">Couldn\'t create the invite. Try again.</string>
     <string name="channel_invite">Invite</string>
     <string name="channel_invite_title">Invite to the channel</string>
     <string name="channel_invite_empty">No chats to invite from.</string>
@@ -856,9 +863,9 @@
     <string name="file_ask_slow_no_eta">The download is slow. Continue?</string>
     <string name="file_continue_anyway">Continue</string>
     <string name="file_refused_not_served">No longer available from the sender</string>
-    <string name="file_refused_over_limit">Over the download limit</string>
-    <string name="file_refused_corrupt">The file arrived damaged</string>
-    <string name="file_refused">Not downloaded</string>
+    <string name="file_refused_over_limit">Over the download limit — raise it in Settings</string>
+    <string name="file_refused_corrupt">Arrived damaged — ask the sender to send it again</string>
+    <string name="file_refused">Not downloaded — try again later</string>
     <string name="file_peer_progress">Recipient has %1$d%%</string>
     <string name="file_open">Open</string>
     <string name="file_share">Share</string>
@@ -898,7 +905,7 @@
     <string name="viewer_controls">Show or hide the controls</string>
     <string name="viewer_zoom_in">Zoom in</string>
     <string name="viewer_zoom_out">Zoom out</string>
-    <string name="viewer_failed">Can\'t open this picture</string>
+    <string name="viewer_failed">Can\'t open this picture. Ask the sender to send it again.</string>
     <string name="viewer_image_meta" translatable="false">%1$d × %2$d · %3$s</string>
     <string name="viewer_stamp" translatable="false">%1$s, %2$s</string>
     <string name="file_eta_under_min">under a minute</string>

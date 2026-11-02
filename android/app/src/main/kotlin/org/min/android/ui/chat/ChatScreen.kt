@@ -192,8 +192,9 @@ fun ChatScreen(
             if (picked != null) {
                 val (bytes, encoded) = picked
                 when {
-                    // Not an image — it is more honest to send nothing than garbage.
-                    encoded == null -> Unit
+                    // Not an image — it is more honest to send nothing than garbage,
+                    // and to say so (TASK-554: this used to end in silence).
+                    encoded == null -> undecodableImageNotice(encoded)?.let(nodeVm::showError)
                     // The original is already smaller than the compressed one: nothing to ask.
                     !encoded.recompressed -> guardedSend {
                         nodeVm.messaging.attach(
@@ -989,6 +990,10 @@ internal fun isYesterday(ms: Long, now: Long): Boolean {
 }
 
 /** TASK-275: tell the user the picked attachment is over [limit] and was not sent. */
+/** TASK-554: what to tell when a picked file did not decode as a picture; null when it did. */
+internal fun undecodableImageNotice(encoded: ImageAttachment.Encoded?): Int? =
+    if (encoded == null) R.string.image_send_undecodable else null
+
 private fun refuseTooLarge(ctx: android.content.Context, limit: Int) {
     android.widget.Toast.makeText(
         ctx,

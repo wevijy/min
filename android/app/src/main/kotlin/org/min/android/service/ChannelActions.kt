@@ -51,7 +51,7 @@ class ChannelActions internal constructor(
     fun refreshFoundChannels() {
         val identity = app.activeIdentity
         if (identity.isNullOrBlank()) return
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         scope.launch(Dispatchers.IO) {
             runCatching { nodeApi.channelsDiscovered(identity) }
                 .onSuccess { rows ->
@@ -81,7 +81,7 @@ class ChannelActions internal constructor(
         val parsed = ChannelUri.parse(link) ?: return false
         val identity = app.activeIdentity
         if (identity.isNullOrBlank()) return false
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         state.update { it.copy(channelDiscoveryError = null) }
         parsed.inviteHex?.let { invite ->
             pendingChannelJoins[parsed.channelHex] = invite
@@ -121,7 +121,7 @@ class ChannelActions internal constructor(
     internal fun joinPendingChannels() {
         val identity = app.activeIdentity
         if (identity.isNullOrBlank()) return
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         scope.launch(Dispatchers.IO) {
             for ((channelHex, invite) in pendingChannelJoins.toMap()) {
                 if (!pendingChannelJoins.remove(channelHex, invite)) continue
@@ -143,7 +143,7 @@ class ChannelActions internal constructor(
         val identity = app.activeIdentity
         if (identity.isNullOrBlank()) return
         val hosted = state.value.hostedChannels.firstOrNull { it.channelHex == channelHex } ?: return
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         state.update { it.copy(channelError = null) }
         scope.launch {
             runCatching {
@@ -163,7 +163,7 @@ class ChannelActions internal constructor(
 
     /** `CHANNEL-S4`: fetch the card a found channel points at. */
     fun fetchChannelCard(channel: FoundChannel) {
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         state.update {
             it.copy(
                 channelDiscoveryError = null,
@@ -188,7 +188,7 @@ class ChannelActions internal constructor(
     fun refreshHostedChannels() {
         val identity = app.activeIdentity
         if (identity.isNullOrBlank()) return
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         scope.launch(Dispatchers.IO) {
             runCatching { nodeApi.channelsHosted(identity) }
                 .onSuccess { rows ->
@@ -215,7 +215,7 @@ class ChannelActions internal constructor(
     fun createChannel(name: String, description: String, isPrivate: Boolean) {
         val identity = app.activeIdentity
         if (identity.isNullOrBlank()) return
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         state.update { it.copy(channelError = null) }
         scope.launch(Dispatchers.IO) {
             runCatching { nodeApi.channelCreate(identity, name, description, isPrivate, true) }
@@ -258,7 +258,7 @@ class ChannelActions internal constructor(
     fun pullChannel(channelHex: String) {
         val identity = app.activeIdentity
         if (identity.isNullOrBlank()) return
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         state.update { it.copy(channelError = null, channelsPulling = it.channelsPulling + channelHex) }
         scope.launch(Dispatchers.IO) {
             runCatching {
@@ -307,7 +307,7 @@ class ChannelActions internal constructor(
 
     /** `CHANNEL-S4`: ask a propagation node for the channels it archives. */
     fun fetchChannelCatalog(nodeHex: String) {
-        val nodeApi = app.nodeRepository
+        val nodeApi by lazy { app.nodeRepository }
         state.update {
             it.copy(channelDiscoveryError = null, channelDiscoveryFetching = it.channelDiscoveryFetching + nodeHex)
         }
