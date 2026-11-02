@@ -60,6 +60,8 @@ import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.media.MediaOrigin
 import org.min.android.R
+import org.min.android.ui.draft.rememberDraft
+import uniffi.min_ffi.DraftChatKind
 import org.min.android.node.connStatusOf
 import org.min.android.policy.peerTypingVisible
 import org.min.android.media.readAtMost
@@ -120,18 +122,13 @@ fun ChatScreen(
     // UI-REDESIGN M2: labels of the date-pill separators.
     val todayStr = stringResource(R.string.chat_date_today)
     val yesterdayStr = stringResource(R.string.chat_date_yesterday)
-    // `CHAT-DRAFT-AND-SEARCH-IN-SAVED-INSTANCE-STATE`: `remember`, not
-    // `rememberSaveable`. Saveable state goes into the activity's `Bundle`,
-    // i.e. across the process boundary, into `system_server`, which holds it
-    // itself, surviving both an app process death and the app-lock screen: after
-    // unlocking, the typed text returns to its place. Neither SEC-1c
-    // (`SealingContactPrefs`) nor SEC-1 (`IdentityDek`) reach there —
-    // the draft lies there in the clear. The cost: the draft is lost on rotation
-    // of the screen; the conversation is worth it. (Whether the Bundle survives a reboot is
-    // UNCONFIRMED: only `PersistableBundle` is guaranteed to be written to disk,
-    // which is not used here. The fix
-    // does not depend on the answer.)
-    var draft by remember { mutableStateOf("") }
+    // TASK-553: the draft and the reply it answers live in the store
+    // (`rememberDraft`), not in the saved-state `Bundle`
+    // (`CHAT-DRAFT-AND-SEARCH-IN-SAVED-INSTANCE-STATE`: that leaves the process
+    // in the clear). So they survive leaving for the verify screen, the app
+    // lock and the death of the process.
+    val chatDraft = rememberDraft(DraftChatKind.DIRECT, peerHashHex, PendingReplyCodec)
+    var draft by chatDraft::text
     // MSGR-EPHEMERAL E1b-UI: per-chat TTL for disappearing messages. Seeded from sealed-
     // prefs; re-seeded when the chat changes (key peerHashHex). This screen is
     // the only mutator, so a global rev (like verifyRev) is not needed.
@@ -144,9 +141,8 @@ fun ChatScreen(
     var muted by remember(peerHashHex) {
         mutableStateOf(nodeVm.contacts.isContactMuted(peerHashHex))
     }
-    // MSGR-REPLY R3: the quoted message (transient, per-chat —
-    // like ttlSel; reset when the chat changes, keyed by peerHashHex).
-    var pendingReply by remember(peerHashHex) { mutableStateOf<PendingReply?>(null) }
+    // MSGR-REPLY R3: the quoted message, per chat; part of the draft (TASK-553).
+    var pendingReply by chatDraft::reply
     // MSGR-EDITDEL B5: state for EditDialog (opened by tapping Edit
     // in the Bubble menu; closed after save/cancel).
     var editingMsg by remember(peerHashHex) { mutableStateOf<ChatMsg?>(null) }

@@ -83,6 +83,8 @@ cells! {
     FILES_NAME = "files", "name", STORE_BLOB_DOMAIN;
     FILES_MIME = "files", "mime", STORE_BLOB_DOMAIN;
     FILES_PREVIEW = "files", "preview", STORE_BLOB_DOMAIN;
+    DRAFT_TEXT = "drafts", "text", STORE_BLOB_DOMAIN;
+    DRAFT_REPLY = "drafts", "reply", STORE_BLOB_DOMAIN;
 }
 
 /// The own-prekeys file. It lives beside the database, not in a table.

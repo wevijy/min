@@ -512,6 +512,7 @@
     <string name="backup_mnem_label">24 words separated by spaces</string>
     <string name="backup_open">Open</string>
     <string name="backup_bad">Wrong password or words, or the file is damaged</string>
+    <string name="backup_checking">Checking…</string>
     <string name="backup_phrase_24_only">The phrase must be 24 words. 12-word phrases are no longer supported.</string>
     <string name="backup_confirm_title">Is this your account?</string>
     <string name="backup_confirm_body">Account “%1$s”, fingerprint %2$s. Check the fingerprint against the one you saved when creating the backup.</string>

@@ -515,6 +515,7 @@
     <string name="backup_mnem_label">24 слова через пробел</string>
     <string name="backup_open">Открыть</string>
     <string name="backup_bad">Неверный пароль или слова, либо файл повреждён</string>
+    <string name="backup_checking">Проверяем…</string>
     <string name="backup_phrase_24_only">Во фразе должно быть 24 слова. Фразы из 12 слов больше не поддерживаются.</string>
     <string name="backup_confirm_title">Это ваш аккаунт?</string>
     <string name="backup_confirm_body">Аккаунт «%1$s», отпечаток %2$s. Сверьте отпечаток с записанным при создании копии.</string>

@@ -30,6 +30,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +40,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.min.android.channel.ChannelPostView
 import org.min.android.R
+import org.min.android.ui.draft.DraftState
+import org.min.android.ui.draft.rememberDraft
+import uniffi.min_ffi.DraftChatKind
 import org.min.android.service.NodeViewModel
 import org.min.android.service.messageFor
 import org.min.android.ui.components.DialogGhostButton
@@ -83,6 +88,7 @@ fun ChannelScreen(nodeVm: NodeViewModel, channelHex: String, onBack: () -> Unit)
         error = ui.channelError.messageFor(channelHex),
         loading = channelHex in ui.channelsPulling,
         onPublish = { nodeVm.channels.publishToChannel(channelHex, it) },
+        channelHex = channelHex,
         onPull = { nodeVm.channels.pullChannel(channelHex) },
         onBack = onBack,
         onInvite = if (hosted?.isPrivate == true) {
@@ -153,12 +159,24 @@ fun ChannelContent(
     canPublish: Boolean,
     @StringRes error: Int?,
     loading: Boolean = false,
-    onPublish: (String) -> Unit,
+    onPublish: suspend (String) -> Boolean,
     onPull: () -> Unit,
     onBack: () -> Unit,
     onInvite: (() -> Unit)? = null,
+    channelHex: String? = null,
 ) {
-    var draft by remember { mutableStateOf("") }
+    // TASK-553: a channel's draft is kept in the store; without an address
+    // (the ui-tests) it lives only as long as the screen.
+    val channelDraft = if (channelHex != null) {
+        rememberDraft<Nothing>(DraftChatKind.CHANNEL, channelHex, null)
+    } else {
+        remember { DraftState<Nothing>() }
+    }
+    var draft by channelDraft::text
+    // TASK-553: the text leaves the field only once the post went out; a
+    // refusal keeps it, so the user does not type it again.
+    var publishing by remember { mutableStateOf(false) }
+    val publishScope = rememberCoroutineScope()
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -237,10 +255,14 @@ fun ChannelContent(
                 )
                 IconButton(
                     onClick = {
-                        onPublish(draft.trim())
-                        draft = ""
+                        val text = draft.trim()
+                        publishing = true
+                        publishScope.launch {
+                            if (onPublish(text) && draft.trim() == text) draft = ""
+                            publishing = false
+                        }
                     },
-                    enabled = draft.isNotBlank(),
+                    enabled = draft.isNotBlank() && !publishing,
                     modifier = Modifier.testTag(ChannelTags.PUBLISH),
                 ) {
                     Icon(

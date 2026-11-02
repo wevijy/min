@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import org.min.android.di.AppContainer
 import org.min.android.navigation.MinNavGraph
+import org.min.android.navigation.GatedApp
 import org.min.android.security.AppLockVault
 import org.min.android.security.IdentityDek
 import org.min.android.security.ScreenSecurityPolicy
@@ -264,31 +266,39 @@ class MainActivity : FragmentActivity() {
                     // the same "bring the node up" semantics; the flag is already cleared
                     // completeReauth → canRunNode=true).
                     val requires by recoverySession.requires.collectAsState()
-                    if (requires) {
-                        RecoveryGateScreen(
-                            session = recoverySession,
-                            onReauthed = { onOnboardingComplete() },
-                        )
+                    // TASK-553: the back stack outlives a gate ([GatedApp]).
+                    val gate: (@Composable () -> Unit)? = if (requires) {
+                        {
+                            RecoveryGateScreen(
+                                session = recoverySession,
+                                onReauthed = { onOnboardingComplete() },
+                            )
+                        }
                     } else if (enabled && !unlocked) {
-                        LockGateScreen(
-                            vault = appLockVault,
-                            onUnlocked = {
-                                AppContainer.setUnlocked(true)
-                                // SEC-9: unlocking the Rust side after a
-                                // successful PIN/biometric — the DEK is taken from the
-                                // Keystore-wrapped blob (IdentityDek is already
-                                // unwrapped once when NodeApi is created; here it is
-                                // loaded again for the FFI). load() returns
-                                // null if sec1_dek_* is empty (legacy / no-DEK install)
-                                // — then the unlock is skipped, and the Store runs in
-                                // legacy passthrough mode (`dek=None,
-                                // locked=false` after lock_dek() above).
-                                IdentityDek.load(this@MainActivity)?.let { dek ->
-                                    MinApp.from(this@MainActivity).unlockNodeDekAsync(dek)
-                                }
-                            },
-                        )
+                        {
+                            LockGateScreen(
+                                vault = appLockVault,
+                                onUnlocked = {
+                                    AppContainer.setUnlocked(true)
+                                    // SEC-9: unlocking the Rust side after a
+                                    // successful PIN/biometric — the DEK is taken from the
+                                    // Keystore-wrapped blob (IdentityDek is already
+                                    // unwrapped once when NodeApi is created; here it is
+                                    // loaded again for the FFI). load() returns
+                                    // null if sec1_dek_* is empty (legacy / no-DEK install)
+                                    // — then the unlock is skipped, and the Store runs in
+                                    // legacy passthrough mode (`dek=None,
+                                    // locked=false` after lock_dek() above).
+                                    IdentityDek.load(this@MainActivity)?.let { dek ->
+                                        MinApp.from(this@MainActivity).unlockNodeDekAsync(dek)
+                                    }
+                                },
+                            )
+                        }
                     } else {
+                        null
+                    }
+                    GatedApp(gate) { navController ->
                         MinNavGraph(
                             // IDEXPORT #1: read LIVE, NOT a 1× capture
                             // onCreate — gate-toggle (RecoveryGate/
@@ -302,6 +312,7 @@ class MainActivity : FragmentActivity() {
                             onDeepLinkConsumed = { pendingChat.value = null },
                             deepLinkIntro = pendingIntroLink.value,
                             onDeepLinkIntroConsumed = { pendingIntroLink.value = null },
+                            navController = navController,
                         )
                         // TASK-451: over the app, not over a gate — a locked Min
                         // shows the sheet once it is unlocked.

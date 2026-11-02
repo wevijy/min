@@ -226,20 +226,23 @@ class ChannelActions internal constructor(
         }
     }
 
-    /** Publish [body] to a channel hosted here. */
-    fun publishToChannel(channelHex: String, body: String) {
-        val identity = app.activeIdentity
-        if (identity.isNullOrBlank()) return
-        val nodeApi = app.nodeRepository
+    /**
+     * Publish [body] to a channel hosted here; true when it went out.
+     * TASK-553: the composer clears its text only on true.
+     */
+    suspend fun publishToChannel(channelHex: String, body: String): Boolean {
         state.update { it.copy(channelError = null) }
-        scope.launch(Dispatchers.IO) {
-            runCatching { nodeApi.channelPublish(identity, channelHex, body) }
+        return withContext(Dispatchers.IO) {
+            val identity = app.activeIdentity
+            if (identity.isNullOrBlank()) return@withContext false
+            runCatching { app.nodeRepository.channelPublish(identity, channelHex, body) }
                 .onFailure { e ->
                     Timber.w(e, "channelPublish failed")
                     state.update {
                         it.copy(channelError = ChannelError(channelHex, R.string.channel_err_publish))
                     }
                 }
+                .isSuccess
         }
     }
 

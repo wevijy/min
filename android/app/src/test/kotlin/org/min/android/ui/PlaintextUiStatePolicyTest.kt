@@ -116,7 +116,11 @@ class PlaintextUiStatePolicyTest {
             val mask = MainSourceTree.masked(MainSourceTree.file(relative).readText())
             checked++
             val plain = Regex("""\bvar\s+$name\s+by\s+remember\s*[({]""").containsMatchIn(mask)
-            if (!plain) offenders += "$relative::$name"
+            // TASK-553: or a draft held by the store (`rememberDraft`, SQLCipher
+            // with a sealed cell), which is off the Bundle as well.
+            val stored = Regex("""\bvar\s+$name\s+by\s+(\w+)::text\b""").find(mask)?.groupValues?.get(1)
+                ?.let { holder -> Regex("""\bval\s+$holder\s*=\s*rememberDraft\s*[(<]""").containsMatchIn(mask) } == true
+            if (!plain && !stored) offenders += "$relative::$name"
         }
         assertEquals("sites examined", mustStayOffTheBundle.size, checked)
         assertEquals(

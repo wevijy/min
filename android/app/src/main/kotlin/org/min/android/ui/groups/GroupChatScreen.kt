@@ -39,6 +39,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.min.android.R
+import org.min.android.ui.draft.rememberDraft
+import uniffi.min_ffi.DraftChatKind
 import org.min.android.service.GroupMsg
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.chats.FeedItem
@@ -208,7 +210,7 @@ fun GroupChatScreen(
                 }
             }
         }
-        GroupComposer(onSend = { text -> nodeVm.groups.sendGroupMessage(gid, text) })
+        GroupComposer(groupIdHex = gid, onSend = { text -> nodeVm.groups.sendGroupMessage(gid, text) })
     }
 
     if (showAddMember) {
@@ -461,10 +463,15 @@ private fun GroupNoticeBanner(text: String) {
     )
 }
 
-/** Message composer of [GroupChatScreen]; holds its own draft. */
+/**
+ * Message composer of [GroupChatScreen]; its draft is kept in the store
+ * (TASK-553). A sent text leaves the field at once: a group message that
+ * fails stays in the chat as a bubble to retry, so nothing typed is lost.
+ */
 @Composable
-private fun GroupComposer(onSend: (String) -> Unit) {
-    var draft by remember { mutableStateOf("") }
+private fun GroupComposer(groupIdHex: String, onSend: (String) -> Unit) {
+    val groupDraft = rememberDraft<Nothing>(DraftChatKind.GROUP, groupIdHex, null)
+    var draft by groupDraft::text
     Row(
         modifier = Modifier
             .fillMaxWidth()

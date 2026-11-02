@@ -34,6 +34,7 @@ pub mod channel_hosted;
 pub mod channel_readers;
 mod cipher;
 pub(crate) mod contact;
+pub mod drafts;
 pub(crate) mod editdel;
 pub(crate) mod ephemeral;
 pub mod erase;
@@ -273,7 +274,7 @@ pub(crate) struct MemorySidecars {
 
 /// Last migration number. Tests check against it rather than a literal —
 /// otherwise every new migration would edit a dozen `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 62;
+pub const LATEST_SCHEMA_VERSION: i64 = 63;
 
 /// Address width that `0021_address_width_cutover.sql` was written for.
 ///
@@ -419,6 +420,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         62,
         include_str!("migrations/0062_blocked_send_sealed_to_self.sql"),
     ),
+    (63, include_str!("migrations/0063_drafts.sql")),
 ];
 
 /// DB file permissions. `messages.db` without a DEK keeps message bodies

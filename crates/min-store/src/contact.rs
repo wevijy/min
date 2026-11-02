@@ -10,6 +10,7 @@
 //! - `known_destinations` row WHERE dest_hash = peer_hash (path metadata)
 //! - `direct_held_edits` rows WHERE peer = peer_hash (TASK-436: edits that
 //!   came before their message)
+//! - the 1:1 `drafts` row of the peer (TASK-553)
 //!
 //! NOT in scope of this method (separate concern):
 //! - `mls_state`: keyed by `credential_pk` (Ed25519 pubkey 32B), not
@@ -26,6 +27,7 @@
 use min_identity::ADDRESS_LEN;
 use rusqlite::params;
 
+use crate::drafts::DraftKind;
 use crate::{Result, Store, StoreError};
 
 /// Count of affected rows, for UX telemetry / debug log.
@@ -75,6 +77,11 @@ impl Store {
         tx.execute(
             "DELETE FROM direct_held_edits WHERE peer = ?",
             params![peer_hash.as_slice()],
+        )?;
+        // TASK-553: what was typed to the peer and not sent.
+        tx.execute(
+            "DELETE FROM drafts WHERE kind = ? AND chat = ?",
+            params![DraftKind::Direct.code(), peer_hash.as_slice()],
         )?;
         tx.commit()?;
         Ok(ForgetContactStats {

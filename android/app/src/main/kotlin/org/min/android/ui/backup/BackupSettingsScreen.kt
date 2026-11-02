@@ -467,26 +467,16 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     }
 
     // ── Import dialogs ──
-    if (importSecret) {
-        SecretDialog(
-            onSubmit = { pass, words ->
-                importSecret = false
-                val blob = importBlob ?: return@SecretDialog
-                phraseLengthRefusal(words)?.let {
-                    note = BackupNote(resources.getString(it), failed = true)
-                    return@SecretDialog
-                }
-                busy = true
-                scope.launch {
-                    val res = withContext(Dispatchers.IO) {
-                        runCatching { app.nodeRepository.backupImportParse(blob, pass, words) }
-                    }
-                    busy = false
-                    res.onSuccess { parsed = it }
-                        .onFailure { note = BackupNote(resources.getString(R.string.backup_bad), failed = true) }
-                }
+    importBlob?.takeIf { importSecret }?.let { blob ->
+        RestoreSecretHost(
+            parse = { pass, words ->
+                withContext(Dispatchers.IO) { app.nodeRepository.backupImportParse(blob, pass, words) }
             },
-            onDismiss = { importSecret = false; importBlob = null },
+            onParsed = {
+                importSecret = false
+                parsed = it
+            },
+            onCancel = { importSecret = false; importBlob = null },
         )
     }
 
@@ -679,8 +669,52 @@ private fun BackupPassDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit)
     )
 }
 
+/**
+ * TASK-553: the password and the 24 words of a restore, tried in place. The
+ * dialog stays open until the backup opens: a wrong secret is said under the
+ * fields and leaves both as typed, and the file is not picked again. The
+ * input lives in memory only — it is the key to the backup.
+ */
 @Composable
-private fun SecretDialog(onSubmit: (String, String) -> Unit, onDismiss: () -> Unit) {
+internal fun <T> RestoreSecretHost(
+    parse: suspend (pass: String, words: String) -> T,
+    onParsed: (T) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val resources = LocalContext.current.resources
+    val scope = rememberCoroutineScope()
+    var error by remember { mutableStateOf<String?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    SecretDialog(
+        error = error,
+        checking = checking,
+        onSubmit = { pass, words ->
+            phraseLengthRefusal(words)?.let {
+                error = resources.getString(it)
+                return@SecretDialog
+            }
+            error = null
+            checking = true
+            scope.launch {
+                val res = runCatching { parse(pass, words) }
+                checking = false
+                res.onSuccess(onParsed).onFailure {
+                    Timber.w(it, "backup secret refused")
+                    error = resources.getString(R.string.backup_bad)
+                }
+            }
+        },
+        onDismiss = { if (!checking) onCancel() },
+    )
+}
+
+@Composable
+private fun SecretDialog(
+    error: String?,
+    checking: Boolean,
+    onSubmit: (String, String) -> Unit,
+    onDismiss: () -> Unit,
+) {
     var pass by remember { mutableStateOf("") }
     var words by remember { mutableStateOf("") }
     MinDialog(
@@ -708,16 +742,28 @@ private fun SecretDialog(onSubmit: (String, String) -> Unit, onDismiss: () -> Un
                     // but we disable IME learning.
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 )
+                error?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
             }
         },
         confirmButton = {
             DialogPrimaryButton(
-                enabled = pass.isNotBlank() && words.isNotBlank(),
+                enabled = pass.isNotBlank() && words.isNotBlank() && !checking,
                 onClick = { onSubmit(pass, words.trim()) },
-            ) { Text(stringResource(R.string.backup_open)) }
+            ) { Text(stringResource(if (checking) R.string.backup_checking else R.string.backup_open)) }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(onClick = onDismiss, enabled = !checking) {
+                Text(stringResource(android.R.string.cancel))
+            }
         },
     )
 }

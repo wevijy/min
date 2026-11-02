@@ -35,7 +35,7 @@ class ChannelLoadingTest {
                 canPublish = false,
                 error = null,
                 loading = loading,
-                onPublish = {},
+                onPublish = { true },
                 onPull = {},
                 onBack = {},
             )

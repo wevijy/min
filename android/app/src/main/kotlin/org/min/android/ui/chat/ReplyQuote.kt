@@ -2,6 +2,8 @@
 package org.min.android.ui.chat
 
 import androidx.compose.runtime.Immutable
+import org.json.JSONObject
+import org.min.android.ui.draft.ReplyCodec
 
 /**
  * TASK-433: the 1:1 message a reply answers, as this device keys it: its
@@ -14,6 +16,30 @@ data class ReplyTarget(val lxmfTimestampF64: Double, val mine: Boolean)
 /** The reply being composed: the quote shown above the field and its target. */
 @Immutable
 data class PendingReply(val quote: String, val target: ReplyTarget?)
+
+/**
+ * TASK-553: a [PendingReply] in a saved draft, as JSON. A stored reply that
+ * no longer reads is dropped, not shown half-filled.
+ */
+object PendingReplyCodec : ReplyCodec<PendingReply> {
+    private const val QUOTE = "q"
+    private const val STAMP = "t"
+    private const val MINE = "m"
+
+    override fun encode(reply: PendingReply): String = JSONObject().apply {
+        put(QUOTE, reply.quote)
+        reply.target?.let {
+            put(STAMP, it.lxmfTimestampF64)
+            put(MINE, it.mine)
+        }
+    }.toString()
+
+    override fun decode(stored: String): PendingReply? = runCatching {
+        val json = JSONObject(stored)
+        val target = if (json.has(STAMP)) ReplyTarget(json.getDouble(STAMP), json.getBoolean(MINE)) else null
+        PendingReply(json.getString(QUOTE), target)
+    }.getOrNull()
+}
 
 /** What a reply's quote strip shows. */
 sealed interface QuoteView {

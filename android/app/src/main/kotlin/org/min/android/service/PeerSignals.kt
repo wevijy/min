@@ -108,8 +108,8 @@ class PeerSignals internal constructor(
             return
         }
         lastTypingSentMs[peerHashHex] = now
-        val nodeApi = app.nodeRepository
-        scope.launchFfi("sendTyping") { nodeApi.sendTyping(peerHashHex) }
+        // TASK-553: resolved in the FFI job, not on the keystroke's thread.
+        scope.launchFfi("sendTyping") { app.nodeRepository.sendTyping(peerHashHex) }
     }
 
     /**

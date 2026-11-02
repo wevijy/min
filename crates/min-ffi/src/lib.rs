@@ -69,6 +69,7 @@ use zeroize::Zeroizing;
 uniffi::setup_scaffolding!();
 
 mod api_device;
+mod api_drafts;
 mod api_files;
 mod api_groups;
 mod api_history;
