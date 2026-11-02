@@ -1285,6 +1285,8 @@ pub enum NodeEvent {
     /// [`NodeApi::reset_ratchet`] with the same `peer_credential_pk_hex`.
     /// The epochs are given for diagnostics (the UI may show "N vs N").
     SessionDesyncDetected {
+        /// The peer's address, hex: the prompt names the contact (TASK-556).
+        peer_hash_hex: String,
         /// Key of the peer's MLS state, hex; pass it to `reset_ratchet`.
         peer_credential_pk_hex: String,
         /// This side's MLS epoch.

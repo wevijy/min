@@ -314,6 +314,8 @@ pub enum NodeEvent {
     /// dialog). `peer_credential_pk` = the key in the peer's `mls_state` on our
     /// side (for addressing the reset command).
     SessionDesyncDetected {
+        /// The peer's address, so the prompt names the contact (TASK-556).
+        peer_hash: [u8; ADDRESS_LEN],
         /// Key of the peer's `mls_state` row; pass it to `NodeCommand::ResetRatchet`.
         peer_credential_pk: Vec<u8>,
         /// Our MLS epoch of the session.

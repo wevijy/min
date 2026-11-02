@@ -119,6 +119,7 @@ fn protective_events() -> Vec<NodeEvent> {
             no_forward: true,
         },
         NodeEvent::SessionDesyncDetected {
+            peer_hash: [0x22; ADDRESS_LEN],
             peer_credential_pk: vec![0x22],
             own_epoch: 1,
             peer_epoch: 2,

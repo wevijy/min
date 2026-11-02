@@ -849,6 +849,7 @@ pub(super) fn emit_session_desync(
     emit(
         tx,
         NodeEvent::SessionDesyncDetected {
+            peer_hash: dest_hash,
             peer_credential_pk,
             own_epoch,
             peer_epoch,

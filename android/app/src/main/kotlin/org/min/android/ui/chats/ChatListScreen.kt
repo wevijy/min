@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chats
 
+import org.min.android.service.NodeUiState
 import org.min.android.ui.contacts.CardSheetMode
 import org.min.android.ui.contacts.CardSheetState
 import org.min.android.ui.nearby.contactRows
@@ -249,12 +250,7 @@ fun ChatListScreen(
                     color = MaterialTheme.colorScheme.onBackground,
                     style = MaterialTheme.typography.displaySmall,
                 )
-                StatusChip(
-                    // The "N nearby" badge = announce identities (as on the Nearby screen),
-                    // NOT transport peers: otherwise it would read "1 nearby" with an empty Nearby.
-                    peerCount = ui.nearby.size,
-                    onClick = { onTab("nearby") },
-                )
+                ChatsStatusChip(ui = ui, onClick = { onTab("nearby") })
             }
             IconButton(onClick = {
                 searchOpen = !searchOpen
@@ -962,6 +958,22 @@ private fun DirectRowLongContentPreview(@PreviewParameter(LongTextProvider::clas
  * sit above the feed, so an empty feed with pending or refused invitations
  * still shows the list — a newcomer's first invitation arrives exactly then.
  */
+/**
+ * The chip under the "Chats" title, wired to the node's state. The "N
+ * nearby" count is announce identities (as on the Nearby screen), NOT
+ * transport peers: otherwise it would read "1 nearby" with an empty Nearby.
+ * TASK-556: contacts heard through the network (a node over TCP) mean the
+ * app is online — the chip no longer says "No network" while they answer.
+ */
+@Composable
+internal fun ChatsStatusChip(ui: NodeUiState, onClick: () -> Unit) {
+    StatusChip(
+        peerCount = ui.nearby.size,
+        onClick = onClick,
+        online = ui.farContacts.isNotEmpty(),
+    )
+}
+
 internal fun chatListHasRows(feedSize: Int, pendingInvites: Int, refusedInvites: Long): Boolean =
     feedSize > 0 || pendingInvites > 0 || refusedInvites > 0L
 

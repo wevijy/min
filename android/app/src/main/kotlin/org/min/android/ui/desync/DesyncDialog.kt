@@ -24,19 +24,29 @@ import org.min.android.ui.components.MinDialog
 fun DesyncDialog(nodeVm: NodeViewModel) {
     val ui by nodeVm.state.collectAsState()
     val prompt = ui.desyncPrompt ?: return
+    DesyncContent(
+        peerName = prompt.peerName,
+        onReset = { nodeVm.signals.resetRatchet(prompt.peerCredentialPkHex) },
+        onLater = { nodeVm.signals.dismissDesync() },
+    )
+}
+
+/** The prompt itself; TASK-556: it names [peerName], since it can rise over any screen. */
+@Composable
+internal fun DesyncContent(peerName: String, onReset: () -> Unit, onLater: () -> Unit) {
     MinDialog(
-        onDismissRequest = { nodeVm.signals.dismissDesync() },
+        onDismissRequest = onLater,
         title = { Text(stringResource(R.string.desync_title)) },
         text = {
-            Text(stringResource(R.string.desync_body))
+            Text(stringResource(R.string.desync_body, peerName))
         },
         confirmButton = {
-            DialogPrimaryButton(onClick = { nodeVm.signals.resetRatchet(prompt.peerCredentialPkHex) }) {
+            DialogPrimaryButton(onClick = onReset) {
                 Text(stringResource(R.string.desync_reset))
             }
         },
         dismissButton = {
-            DialogGhostButton(onClick = { nodeVm.signals.dismissDesync() }) {
+            DialogGhostButton(onClick = onLater) {
                 Text(stringResource(R.string.desync_dismiss))
             }
         },

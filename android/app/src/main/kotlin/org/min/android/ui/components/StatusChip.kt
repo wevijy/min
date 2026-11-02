@@ -37,10 +37,9 @@ import org.min.android.ui.theme.minColors
  * Replaces the full-width network banner on the main screen; tapping it leads to
  * "Nearby", the single home of connectivity.
  *
- * Three states. Green "Online" requires an internet reachability signal,
- * which [org.min.android.service.NodeUiState] does not provide yet, so it is shown only
- * on an explicit `online = true` (forward-looking). Otherwise: peers>0 → amber
- * "Local" (pulsing), peers==0 → calm "No network".
+ * Three states. Green "Online" on `online = true` — the chat list passes it
+ * when contacts answer through the network (TASK-556, `ChatsStatusChip`).
+ * Otherwise: peers>0 → amber "Local" (pulsing), peers==0 → calm "No network".
  */
 enum class NetState { Online, Local, Offline }
 

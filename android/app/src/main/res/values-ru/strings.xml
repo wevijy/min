@@ -380,7 +380,7 @@
     <string name="chat_delete_cancel">Отмена</string>
     <!-- A-S1-S4b: desync-prompt (сброс рассинхронизованной MLS-сессии). -->
     <string name="desync_title">Защищённая связь сбилась</string>
-    <string name="desync_body">Защищённая связь с этим контактом сбилась. Сбросьте её, чтобы снова переписываться безопасно — старые сообщения не пострадают.</string>
+    <string name="desync_body">Защищённая связь с контактом «%1$s» сбилась. Сбросьте её, чтобы снова переписываться безопасно — старые сообщения не пострадают.</string>
     <string name="desync_reset">Сбросить</string>
     <string name="desync_dismiss">Позже</string>
     <string name="chat_image_attachment">Изображение-вложение</string>
@@ -1062,4 +1062,6 @@
     <string name="net_node_required">Вставьте ссылку или адрес узла.</string>
     <string name="net_node_duplicate">Этот узел уже в списке.</string>
     <string name="net_node_link_broken">Ссылка неполная. Скопируйте её снова или отсканируйте QR-код.</string>
+    <string name="card_scan_rejected">Код не прошёл проверку. Отсканируйте его снова или попросите друга показать его заново.</string>
+    <string name="card_link_rejected">Ссылка не прошла проверку. Попросите друга прислать её заново.</string>
 </resources>

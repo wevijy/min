@@ -124,7 +124,7 @@ private fun CameraState(
     when {
         added != null -> AddedCard(added, onWrite, onAnother)
         notice != null -> {
-            ScanFailure(notice)
+            ScanFailure(notice, CardSource.CAMERA)
             CardButton(null, stringResource(R.string.card_scan_another), onAnother, Modifier.fillMaxWidth())
         }
         else -> ScanProgress(scan)
@@ -161,13 +161,25 @@ private fun ScanProgress(scan: CardScan?) {
     }
 }
 
+/**
+ * Why a card was not added. TASK-556: the refusal speaks of the [source]
+ * that brought the card — a camera scan or a pasted link is not told to
+ * tap the phones together.
+ */
 @Composable
-internal fun ScanFailure(notice: NfcNotice) {
+internal fun ScanFailure(notice: NfcNotice, source: CardSource) {
     val text = when (notice) {
         is NfcNotice.Expired -> stringResource(R.string.nfc_err_expired)
         is NfcNotice.ImportFailed -> stringResource(R.string.nfc_err_import)
         is NfcNotice.ExportFailed -> stringResource(R.string.nfc_err_export)
-        else -> stringResource(R.string.nfc_err_rejected)
+        is NfcNotice.NotOurCard -> stringResource(R.string.nfc_err_not_ours)
+        else -> stringResource(
+            when (source) {
+                CardSource.CAMERA -> R.string.card_scan_rejected
+                CardSource.LINK -> R.string.card_link_rejected
+                CardSource.NFC -> R.string.nfc_err_rejected
+            },
+        )
     }
     Text(
         text,

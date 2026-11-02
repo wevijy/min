@@ -70,7 +70,7 @@ class PeerSignalsWithoutNodeTest {
     @Test
     fun a_reset_with_no_node_does_not_close_the_prompt_silently() {
         assertNull("premise: the service is not bound", AppContainer.binder.value)
-        state.value = NodeUiState(desyncPrompt = DesyncInfo("cd".repeat(32), 3, 5))
+        state.value = NodeUiState(desyncPrompt = DesyncInfo("cd".repeat(32), "Boris", 3, 5))
 
         signals.resetRatchet("cd".repeat(32))
 

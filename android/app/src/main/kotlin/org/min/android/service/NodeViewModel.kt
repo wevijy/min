@@ -1068,6 +1068,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(
                         desyncPrompt = DesyncInfo(
                             peerCredentialPkHex = ev.peerCredentialPkHex,
+                            peerName = nameFor(ev.peerHashHex),
                             ownEpoch = ev.ownEpoch.toLong(),
                             peerEpoch = ev.peerEpoch.toLong(),
                         ),

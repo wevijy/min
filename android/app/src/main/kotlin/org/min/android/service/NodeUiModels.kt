@@ -491,6 +491,8 @@ class DiagPairAsk(
 
 data class DesyncInfo(
     val peerCredentialPkHex: String,
+    /** The contact's name, so the prompt says whom it means (TASK-556). */
+    val peerName: String,
     val ownEpoch: Long,
     val peerEpoch: Long,
 )

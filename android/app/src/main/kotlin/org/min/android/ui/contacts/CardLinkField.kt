@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.min.android.ui.nfc.CardSource
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.nearby.shortId
@@ -121,7 +122,7 @@ private fun LinkError(link: CardLink) {
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
-        is CardLink.Refused -> ScanFailure(link.reason)
+        is CardLink.Refused -> ScanFailure(link.reason, CardSource.LINK)
         else -> Unit
     }
 }

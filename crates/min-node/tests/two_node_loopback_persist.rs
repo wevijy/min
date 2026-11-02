@@ -473,6 +473,7 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
                     peer_credential_pk,
                     own_epoch,
                     peer_epoch,
+                    ..
                 } => {
                     let _ = b_tx
                         .send(BMsg::Desync {

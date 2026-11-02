@@ -173,3 +173,29 @@ fn announce_event_carries_hops_and_the_link_it_came_over() {
         }
     }
 }
+
+/// TASK-556: the desync prompt names the contact, so the event carries the
+/// peer's address alongside the credential key the reset needs.
+#[test]
+fn desync_event_carries_the_peer_address() {
+    let peer_hash = [0x33u8; ADDRESS_LEN];
+    let ev = convert_core_event(CoreEvent::SessionDesyncDetected {
+        peer_hash,
+        peer_credential_pk: vec![0x44, 0x55],
+        own_epoch: 3,
+        peer_epoch: 5,
+    });
+    match ev {
+        Some(NodeEvent::SessionDesyncDetected {
+            peer_hash_hex,
+            peer_credential_pk_hex,
+            own_epoch,
+            peer_epoch,
+        }) => {
+            assert_eq!(peer_hash_hex, hex::encode(peer_hash));
+            assert_eq!(peer_credential_pk_hex, "4455");
+            assert_eq!((own_epoch, peer_epoch), (3, 5));
+        }
+        other => panic!("expected SessionDesyncDetected, got {other:?}"),
+    }
+}

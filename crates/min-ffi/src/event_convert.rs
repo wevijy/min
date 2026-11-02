@@ -129,10 +129,12 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             reason,
         },
         CoreEvent::SessionDesyncDetected {
+            peer_hash,
             peer_credential_pk,
             own_epoch,
             peer_epoch,
         } => NodeEvent::SessionDesyncDetected {
+            peer_hash_hex: hex::encode(peer_hash),
             peer_credential_pk_hex: hex::encode(peer_credential_pk),
             own_epoch,
             peer_epoch,
