@@ -92,6 +92,31 @@ fun OnboardingScreen(
         if (ui.relayAnswered) onComplete()
     }
 
+    OnboardingContent(
+        step = step,
+        name = name,
+        ui = ui,
+        onName = { name = it },
+        onStart = { vm.complete(name.trim()) },
+        onSaved = { step = 2 },
+        onRelayAnswer = vm::answerRelay,
+    )
+}
+
+/**
+ * TASK-560: what [OnboardingScreen] draws for [step] and [ui], without its
+ * state, so a JVM screenshot can show any step without creating an identity.
+ */
+@Composable
+internal fun OnboardingContent(
+    step: Int,
+    name: String,
+    ui: OnboardingState,
+    onName: (String) -> Unit,
+    onStart: () -> Unit,
+    onSaved: () -> Unit,
+    onRelayAnswer: (Boolean) -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -109,7 +134,7 @@ fun OnboardingScreen(
             contentAlignment = Alignment.Center,
         ) {
             when (step) {
-                0 -> Step0(name = name, onName = { name = it })
+                0 -> Step0(name = name, onName = onName)
                 2 -> OnboardingRelayStep()
                 else -> ui.mnemonic?.let { StepBackup(phrase = it) }
                     ?: CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -142,7 +167,7 @@ fun OnboardingScreen(
                     } else {
                         PillButton(
                             text = stringResource(R.string.onb_start),
-                            onClick = { vm.complete(name.trim()) },
+                            onClick = onStart,
                             modifier = Modifier.fillMaxWidth(),
                             primary = true,
                             enabled = name.isNotBlank(),
@@ -156,7 +181,7 @@ fun OnboardingScreen(
                         )
                     }
                 }
-                2 -> OnboardingRelayButtons(onAnswer = vm::answerRelay)
+                2 -> OnboardingRelayButtons(onAnswer = onRelayAnswer)
                 else -> {
                     // TASK-193: marked sensitive on every API level and cleared
                     // after a timeout; TASK-391: the copy is confirmed in place.
@@ -167,7 +192,7 @@ fun OnboardingScreen(
                     )
                     PillButton(
                         text = stringResource(R.string.onb_backup_saved),
-                        onClick = { step = 2 },
+                        onClick = onSaved,
                         modifier = Modifier.fillMaxWidth(),
                         primary = true,
                         enabled = ui.mnemonic != null,

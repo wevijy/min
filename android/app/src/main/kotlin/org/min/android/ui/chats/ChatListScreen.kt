@@ -81,6 +81,8 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
+import org.min.android.ui.theme.LongTextProvider
+import androidx.compose.ui.tooling.preview.PreviewParameter
 import org.min.android.ui.takeWithoutSplitting
 import uniffi.min_ffi.SearchCursor
 
@@ -932,6 +934,26 @@ private fun DirectRowPreview() {
                 onOpen = {}, onTogglePin = {}, onRename = {}, onBlock = {}, onDelete = {},
             )
         }
+    }
+}
+
+/** TASK-560: a chat row whose name and last line break along [LongTextProvider]. */
+@MinPreviews
+@Composable
+private fun DirectRowLongContentPreview(@PreviewParameter(LongTextProvider::class) text: String) {
+    MinPreviewSurface {
+        DirectRow(
+            item = FeedItem.Direct(
+                peerHashHex = "a1b2c3d4",
+                title = text,
+                subtitle = text,
+                lastActivityMs = 0L,
+                unread = 1_234,
+                pinned = true,
+            ),
+            photo = null,
+            onOpen = {}, onTogglePin = {}, onRename = {}, onBlock = {}, onDelete = {},
+        )
     }
 }
 

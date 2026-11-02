@@ -56,6 +56,8 @@ import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.AttachmentBlob
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
+import org.min.android.ui.theme.LongTextProvider
+import androidx.compose.ui.tooling.preview.PreviewParameter
 
 /**
  * Message bubble (Min.html Bubble, Variant A): asymmetric corners, status.
@@ -673,6 +675,21 @@ private fun BubbleFailedPreview() {
                 ChatMsg("4", mine = true, text = "Not delivered", timeMs = PREVIEW_TIME_MS, status = MsgStatus.FAILED),
                 onRetry = {},
             )
+        }
+    }
+}
+
+/** TASK-560: incoming and own bubbles whose text breaks along [LongTextProvider]. */
+@MinPreviews
+@Composable
+private fun BubbleLongContentPreview(@PreviewParameter(LongTextProvider::class) text: String) {
+    MinPreviewSurface {
+        Column(
+            modifier = Modifier.padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Bubble(ChatMsg("1", mine = false, text = text, timeMs = PREVIEW_TIME_MS))
+            Bubble(ChatMsg("2", mine = true, text = text, timeMs = PREVIEW_TIME_MS, status = MsgStatus.DELIVERED, replyQuote = text))
         }
     }
 }

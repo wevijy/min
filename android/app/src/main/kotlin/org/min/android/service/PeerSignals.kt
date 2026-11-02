@@ -164,9 +164,11 @@ class PeerSignals internal constructor(
         // of the chat is one, and two packets on every chat open would cost twice
         // as much for nothing.
         val askNoFwd = app.askNoForward
-        val nodeApi = app.nodeRepository
+        // TASK-560: the repository is resolved inside the FFI job — its first
+        // access builds the node (Keystore DEK + a synchronous FFI constructor),
+        // which has no place on the main thread of a chat opening.
         scope.launchFfi("sendScreenPolicy") {
-            nodeApi.sendScreenPolicy(peerHashHex, ask, askNoFwd)
+            app.nodeRepository.sendScreenPolicy(peerHashHex, ask, askNoFwd)
         }
     }
 
@@ -179,8 +181,7 @@ class PeerSignals internal constructor(
      */
     private fun sendMyAvatarTo(peerHashHex: String) {
         val bytes = app.myAvatarBytes() ?: return
-        val nodeApi = app.nodeRepository
-        scope.launchFfi("sendAvatar") { nodeApi.sendAvatar(peerHashHex, bytes) }
+        scope.launchFfi("sendAvatar") { app.nodeRepository.sendAvatar(peerHashHex, bytes) }
     }
 
     /**
@@ -189,9 +190,8 @@ class PeerSignals internal constructor(
      * HIT-only opportunistic; failure silently dropped.
      */
     fun sendScreenshotTaken(peerHashHex: String) {
-        val nodeApi = app.nodeRepository
         scope.launchFfi("sendScreenshotTaken") {
-            nodeApi.sendScreenshotTaken(peerHashHex)
+            app.nodeRepository.sendScreenshotTaken(peerHashHex)
         }
     }
 
