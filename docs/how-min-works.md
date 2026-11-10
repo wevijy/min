@@ -48,7 +48,7 @@ They are listed bottom-up.
 | `min-crypto` | Wire AEAD and suite tags, HKDF, the one-packet pair envelope, Link key derivation, at-rest sealing, the `n1` obfuscation handshake. |
 | `min-packet` | Packet formats: headers, announces, path requests, Link request/proof, Resource and Channel envelopes, HDLC framing, MTU arithmetic. |
 | `min-path` | Path table: the next hop, the hop count and the expiry for each known destination. |
-| `min-transport` | Interfaces: TCP client/server, AutoInterface (LAN multicast), BLE fragmentation, IFAC, the `n1`/`t1` wrappers, and the fan-out `MultiTransport`. |
+| `min-transport` | Interfaces: TCP client/server, AutoInterface (LAN multicast), BLE (fragmentation, the sans-io GATT handshake, a BlueZ radio behind the `bluez` feature), IFAC, the `n1`/`t1` wrappers, and the fan-out `MultiTransport`. |
 | `min-channel` | Reticulum Channel/Buffer: sequenced, windowed messages over a Link. Sans-io. |
 | `min-resource` | Reticulum Resource: transfers of arbitrary size over a Link, with windowed ARQ and a proof. Sans-io. |
 | `min-lxmf` | LXMF message build/parse/sign, and Min's application fields. |
@@ -65,8 +65,17 @@ They are listed bottom-up.
 - `android/min-core` ships `libmin_ffi.so` and the Kotlin bindings, which
   UniFFI generates in proc-macro mode from `crates/min-ffi/src/lib.rs`.
 
-The BLE radio itself is driven from Kotlin (`BleRadioManager.kt`). The Rust
-side only fragments and reassembles.
+**Who drives the BLE radio.** On Android the radio is driven from Kotlin
+(`service/BleRadioManager.kt`), and the signatures of the handshake come from
+Rust over the FFI (`min-ffi/src/ble_auth.rs`). The handshake itself, the
+peripheral and central roles and fragmentation are sans-io Rust in
+`min-transport/src/ble/` (`handshake.rs`, `auth.rs`). On Linux the same code
+drives a BlueZ radio (`ble/bluez.rs`, feature `bluez`, enabled only by
+`min-cli`), so `min run --ble` makes a PC a BLE neighbour of a phone.
+
+A plain-language version of this document, with no constants, is
+[how-min-works-simple.md](how-min-works-simple.md)
+([по-русски](how-min-works-simple.ru.md)).
 
 ## 3. Layers, bottom-up
 
@@ -204,7 +213,23 @@ requests and packets:
 - it deduplicates path requests by (target, tag).
 
 A phone that only chats does not carry other people's traffic unless its
-owner turns this on.
+owner turns this on. The app asks once, during onboarding.
+
+**The power gate** (`min_node::power`, called from `node/recv.rs`). On a
+node with a battery, `transport.mode = "on"` is not enough. Each relayed
+frame is judged by the interface it would leave through
+(`power::egress_allowed`):
+
+- the battery condition must hold: the phone is charging, or
+  "only while charging" is off and the charge is above the threshold;
+- BLE and AutoInterface need nothing more;
+- TCP also needs an unmetered network, unless the owner allowed mobile data.
+
+A reading older than `stale_after_mins` (5 minutes) counts as no reading,
+and no reading means no relaying. A node without a battery (the CLI, a
+server) is `Platform::NoBattery` and the gate does not apply. The Android
+defaults are a 50 % threshold, "only while charging" off and mobile data off
+(`android/app/.../node/RelayConditions.kt`).
 
 ### 3.4 The wire cipher and the pair envelope
 
@@ -341,7 +366,20 @@ Min's own fields ride in `fields[0xFD]`. Examples:
 - a message TTL;
 - a reply quote;
 - the delivery acknowledgement `min:ack`, which carries a 16-byte message
-  hash (`DELIVERY_ACK_LEN`).
+  hash (`DELIVERY_ACK_LEN`);
+- the read cursor `min:read_to` and the voice receipt `min:heard` (up to 16
+  voice notes per receipt). Each is one packet in a pair envelope; an unsent
+  one is repeated when the peer's next announce arrives
+  (`node/command/message.rs`);
+- an edit, `min:edit_t` with `min:edit_c`, and delete-for-everyone,
+  `min:del_t` for one's own message and `min:del_r` for a received one. Each
+  is its own outbox row, so it survives a restart and reaches an offline
+  recipient through the propagation node (`node/outgoing_rows.rs`,
+  `node/delete.rs`);
+- the target of a reply, `min:reply_t` or `min:reply_r`, next to the quote.
+
+The full list, with reactions, typing and the avatar, is in
+`min-lxmf/src/consts.rs`.
 
 **The PQ bundle** is how a peer's post-quantum keys are learned. The bundle
 is requested with prefix `PQ_BUNDLE_REQUEST_PREFIX` (0xC2) and comes in two
@@ -527,12 +565,47 @@ and restored at node start.
 
 ### 3.11 Attachments and compression
 
-**Attachments ride inside the signed LXMF.** `min_lxmf::build_with_attachments`
-puts an image in the reserved field `0x06` as `(type, bytes)` and files in
-field `0x05` as `[(filename, bytes), …]`. Both go through the same
-`encode_payload` path as the text, so the Ed25519 signature covers them. A
-message with an attachment is too large for a packet and goes as a Resource
-over a Link.
+**How an attachment travels is decided by its kind**
+(`min_node::file_policy::transport_for`):
+
+- A **photo or a voice note** rides inside the signed LXMF, so it reaches an
+  offline recipient together with the message. The image goes in the
+  reserved field `0x06` as `(type, bytes)`; the voice note is the single
+  entry of field `0x05` under the key `min:voice`. The cap is
+  `MAX_INLINE_ATTACHMENT_BYTES` (512 KiB); a larger one is refused when the
+  message is composed. Such a message is too large for a packet and goes as
+  a Resource over a Link.
+- A **file** always goes by reference, whatever its size. The message
+  carries only a `min:file` entry: the file id, its key, name and size.
+
+**A file is sealed once and the same bytes sit on disk and on the wire**
+(`min_crypto::file_seal`, format `MNF1`). It is cut into chunks of
+`FILE_CHUNK_LEN` (64 KiB). Each chunk is sealed with XChaCha20-Poly1305
+under a per-file key, with a nonce made of the file id and the chunk index.
+
+**The recipient pulls the file** (`min_node::file_pull`). It opens a Link to
+the sender, asks for a segment of `SEGMENT_CHUNKS` (15 chunks, about
+960 KiB) on the path `min:file`, and receives it as one Resource. A segment
+is written only when all its chunks open. Progress is kept in the store, so
+a pull resumes where it broke. At most `MAX_PULLS` (2) run at once; a pull
+is dropped after `PULL_STALL` (120 s) of silence and retried after
+`PULL_RETRY` (30 s). The sender serves a segment only over a Link that has
+been through LINK-PQ-UPGRADE, only to the address that upgrade proved, and
+only for a file in a message it sent to that address and has not deleted
+(`node/file_pull.rs`).
+
+**A file can wait on a propagation node** (`min_node::file_put`,
+`pn_files`). The sender uploads the sealed file on the path `min:file-put`;
+the node never has the key. The node keeps it for `PN_FILE_TTL` (7 days), or
+for `PN_FILE_AFTER_SERVED` (1 hour) after it handed out the last segment.
+Its quota refuses a new file rather than evicting an old one. By default a
+phone does not upload over BLE.
+
+**Limits** (`file_policy.rs`): a file is at most `DEFAULT_MAX_FILE_BYTES`
+(1 GiB); up to `DEFAULT_AUTO_DOWNLOAD_BYTES` (16 MiB) it downloads by
+itself; a download estimated above `DEFAULT_SLOW_ETA_SECS` (30 minutes) asks
+first; the sender keeps a file nobody downloaded for
+`DEFAULT_SENDER_HOLD_SECS` (30 days).
 
 **Resource compression is zstd, and conditional** (`min_resource::compress`).
 The sender compresses only when the data is at most `AUTO_COMPRESS_MAX_SIZE`
@@ -591,7 +664,9 @@ code's.
      relay) goes as one Link packet carrying the MLS ciphertext.
    - A larger body goes as a Resource over the same Link, with the same MLS
      ciphertext.
-   - Beyond `MAX_EFFICIENT_SIZE` the send fails honestly.
+   - Beyond `MAX_EFFICIENT_SIZE` the send fails honestly. That is the
+     ceiling of one Resource, so of one message body; a file does not ride
+     in the body (section 3.11).
 
 6. **Waiting for the ACK.** The row stays `in_flight` with a deadline of
    `DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS` (30 s). The stored MLS ciphertext is
@@ -616,7 +691,10 @@ of these branches:
    current Link, and the deadline moves.
 
 Backoff (`min_store::retry`) doubles from `BASE` (30 s) up to `MAX` (1 h),
-plus up to `JITTER` (10 s). After `MAX_ATTEMPTS` (10) the row is `dead`.
+plus up to `JITTER` (10 s). For a 1:1 delivery row, running out of
+`MAX_ATTEMPTS` (10) does not kill the row: it keeps retrying at the 1 h
+ceiling until the queue TTL of 7 days, and only then becomes `dead`
+(`node/delivery.rs`, `delivery_backoff_ms`).
 
 ### 4.3 On the wire and at Bob
 
@@ -686,8 +764,48 @@ bounded lane, sized by
   without a DEK (tests, the CLI without a sealed identity) stays plain
   SQLite.
 
-On Android the DEK itself is sealed by the platform Keystore. That part is
-Kotlin-side and is not described here.
+- **Files live outside the database** (`min-store/src/files.rs`), in
+  `<db>-files/<file id>.mnf`, in the sealed `MNF1` form of section 3.11. The
+  `files` row holds the file key, name and type, sealed under the DEK. A
+  file lives while a message that is not deleted refers to it; a sealed file
+  not yet attached to a message is kept for `UNREFERENCED_GRACE_MS`
+  (1 hour). A propagation node keeps the files it holds for others
+  separately, in `<db>-pn-files/`.
+
+On Android the DEK itself is sealed by the platform Keystore
+(`security/IdentityDek.kt`). The app lock PIN is a gate, not a key: it does
+not encrypt the data. When the app goes to the background the DEK is wiped
+from the running node, and incoming bodies wait in the sealed spool of
+section 4.3.
+
+### 5.1 Contact cards
+
+Two people become contacts by exchanging a card
+(`min_node::pq_bundle_session::build_own_intro_card`): the address, the core
+keys and both parts of the PQ bundle. The check on import is the same for
+every carrier (`bind_verified_intro_card`). The carriers
+(`min_node::intro_carrier`):
+
+- a link, `min://intro?c=<base64url>`;
+- an animated QR code: frames with the prefix `MINC1:`, `QR_CHUNK_BYTES`
+  (420) card bytes per frame, at most `QR_MAX_FRAMES` (24), read by the
+  camera in any order;
+- an NFC tap, which exchanges both cards in one session;
+- in the CLI, `card-show` and `card-add`.
+
+"Verified" is a local flag on the phone, not a cryptographic state. A camera
+scan and an NFC tap set it; a link never does; it can also be set by hand
+after comparing a safety number (`ui/verify/VerifyScreen.kt`). It shows a
+badge and skips the one-time question before the first send
+(`service/ContactActions.kt`).
+
+### 5.2 Backup
+
+A backup file (`MNB1`, `min_crypto::backup`) opens only with the password
+and the 24-word phrase together. It holds the identity, the DEK, the display
+name and a snapshot of `messages.db` (`min-ffi/src/backup_bundle.rs`); the
+stream form `MNBF` adds the sealed files as they are
+(`min-ffi/src/backup_stream.rs`).
 
 ## 6. The simulator and how behaviour is measured
 
@@ -746,6 +864,12 @@ Measure on the side where the mechanism lives.
   content key on removal and weekly, not per post.
 - **Relaying is opt-in.** By default a node does not relay. A mesh needs
   some nodes with transport on.
+- **A neighbour learns who you are.** The announce carries the permanent
+  address and the display name in the clear, to every direct neighbour.
+  A sensor in radio range can recognise a person at every meeting, and
+  anyone who hears the announce can write to them. Removing the name is
+  decided and not built (TASK-495); a changing address for strangers is
+  open (TASK-519).
 - **No NAT traversal.** Over the internet a node reaches another only through
   a node with a reachable address (a TCP server it is configured with).
   There is no hole punching, STUN, relay discovery or DHT; a rendezvous

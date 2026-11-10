@@ -63,7 +63,9 @@ improving on the analysis is:
   then upgraded in place before they carry anything: a node's Links to its
   propagation-node peers; its Links to its own storage node, to upload an
   envelope or to fetch its mail; a storage node's Link to the recipient it
-  delivers to; and the Links that carry chat sessions, restore included. A
+  delivers to; the Links over which a file is downloaded from its sender or
+  from a storage node, or uploaded to one; and the Links that carry chat
+  sessions, restore included. A
   hybrid X25519 + ML-KEM-1024 exchange replaces the Link key, and both sides
   sign the transcript with Ed25519 and ML-DSA-65 keys bound to their
   addresses. The upgrade is fail-closed: what waits for that Link is held
@@ -149,23 +151,19 @@ improving on the analysis is:
   already erased, undoing the forward secrecy of pairs; elsewhere the
   sidecar shares the database's lack of an anchor
   (`PAIR-SIDECAR-NO-ROLLBACK-ANCHOR`).
-- **A disk image of an Android device allows offline guessing of the recovery
-  password.** The recovery blob — the data encryption key wrapped under a key
-  derived from the password with Argon2id — sits in the app's preferences unsealed,
-  outside the set that the Keystore-backed preference sealing covers. Whoever
-  has an image of the app directory can try passwords offline, bounded only by
-  the Argon2id parameters and the password policy. App backup is disabled, so
-  taking the image needs root or a forensic extraction. Tracked as
-  `RECOVERY-BLOB-UNSEALED-IN-PREFS`.
-- **A replayed store-and-forward envelope can bring back a message that
-  expired or was deleted.** A store-and-forward envelope (version 3 or its
-  stamped form) that arrives as a Resource is deduplicated only by the stored
-  message row. Once the row is gone — the
-  message expired, or the contact was forgotten — the same envelope bytes are
-  accepted again and the message reappears with a fresh timer. Whoever kept
-  those bytes, such as the propagation node that stored them, can do this.
-  Single packets are not affected: their replay memory outlives the row.
-  Tracked as `OFFLINE-ENVELOPE-REPLAY-RESURRECTS`.
+- **A neighbour in radio range learns who you are, and can write to you.**
+  The periodic announce carries the permanent address and the display name
+  in the clear, and it is also sent to every newly connected neighbour,
+  Bluetooth included. The Bluetooth link itself is anonymous (a rotating
+  address, one-time keys), but the announce that follows ties it to a
+  permanent identity: a sensor near a doorway can recognise a person at
+  every meeting. There is no setting that hides a node from its neighbours
+  short of turning the local transports off. Anyone who hears the announce
+  can also send a message; the only filter is the block list, and it hides
+  messages after they are decrypted. Removing the name from the announce is
+  decided and not built (`BLE-CONNECT-HANDS-OUT-CARD`); a changing address
+  for strangers (`ADDRESS-ROTATION-FOR-STRANGERS`) and consent before a
+  stranger's message is shown (`MESSAGE-REQUESTS-FOR-STRANGERS`) are open.
 - **Key material crossing the Kotlin/Rust FFI boundary as a `String` cannot be
   zeroed.** Several FFI entry points take or return sensitive material as
   `String` — the recovery mnemonic, wrap/unwrap passphrases, backup export and

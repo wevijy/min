@@ -18,7 +18,14 @@
 > calendar mentions and 1 mention of the beta were removed; to recount, run
 > `grep -ci 'month\|beta' docs/threat-model-and-defense-layers.md`,
 > and everything it finds today lives in this paragraph.
-> **Still valid:** §1 (military-use scenarios), Layers 1–4 and 6, and the
+> **Corrected on 2026-11-10** against the code at `c60c2bfd`: Min is no longer
+> wire-compatible with Reticulum (24-byte addresses, suite tag `0x02` only,
+> `min_crypto::suite`), so **Layer 3 (a bridge to mainline) cannot be built**
+> and "we do not fork the wire format" is no longer true; the relay "auto
+> mode" was removed; TLS and obfuscation wrappers exist; two of the three
+> at-rest gaps of the pre-release audit are closed; proximity tracking over
+> the announce is named in the BLE section. Each place is corrected below.
+> **Still valid:** §1 (military-use scenarios), Layers 1, 2, 4 and 6, and the
 > **reason** for zero-Beechat: positioning, not licensing.
 > Current → `ROADMAP.md` §Red lines and §Milestones.
 
@@ -73,7 +80,11 @@ ifac_size = 16
 - ✅ Beechat devices with the default configuration → rejected (they do not have our IFAC key)
 - ✅ Any mainline Reticulum node (Sideband, Columba, public relays) → rejected
 - ✅ Military deployments with their own IFAC → mutually isolated
-- ✅ Zero protocol modification, zero custom code
+
+Since the wire cutover, the first two are rejected by the wire format itself,
+with or without IFAC: a Reticulum node cannot parse a 24-byte address or open
+suite `0x02`. IFAC is Min's own port (`crates/min-transport/src/ifac.rs`), not
+"zero custom code".
 
 **What it does not protect:**
 - ❌ Someone reverse-engineers our APK, extracts the passphrase → can join the network. Protection against this is Layer 4 (transport off) and Layer 7 (lineage).
@@ -89,12 +100,12 @@ Instrument: `grep -n 'fn ifac_enabled' -A 3 crates/min-node/src/config.rs`.
 
 ### Layer 2 — Transport mode off by default
 
-**What it is:** In the Reticulum config: `enable_transport = no` by default. The user routes **only their own** packets, not other people's.
+**What it is:** `[transport] mode = "off"` by default (`TransportMode`, `crates/min-node/src/config.rs`). The user routes **only their own** packets, not other people's.
 
 **UX consequence:** A "Help neighbors" toggle in settings (default: off), with the description:
 > "Your phone will relay other users' messages through itself. This helps people who have no internet and are out of range of the person they are talking to. Extra battery use: ~5-10%."
 
-**Auto mode (for experienced users):** Enable transport automatically when `charging + Wi-Fi + battery >50%`. The Briar pattern.
+**Conditions instead of an auto mode.** `mode = "auto"` was removed; the modes are `off` and `on`. With relaying on, a phone still relays only while a battery condition holds, judged per outgoing interface (`crates/min-node/src/power.rs`): charging, or above a threshold the owner sets (50 % by default); over TCP also only on an unmetered network unless the owner allows mobile data. The app asks about relaying once, at onboarding.
 
 **What it protects:**
 - ✅ Even **inside** our network (with the correct IFAC) the user is not, by default, a link for other people's traffic
@@ -111,6 +122,14 @@ Instrument: `grep -n 'fn ifac_enabled' -A 3 crates/min-node/src/config.rs`.
 ---
 
 ### Layer 3 — Bridge to mainline Reticulum only as an opt-in advanced setting
+
+> ❌ **SUPERSEDED (2026-11-10).** This layer was never built and cannot be
+> built as described: since the wire cutover (`WIRE-CRYPTO-2`, 24-byte
+> addresses) a Min node and a Reticulum node do not understand each other's
+> packets, so "a second interface without IFAC" connects to nothing. A bridge
+> would need a translator of the wire format, and none is planned. Isolation
+> from the public Reticulum network is now a property of the wire, not a
+> setting. The text below is kept as history.
 
 **What it is:** The ability to connect to the public Reticulum network **exists**, but is **hidden in advanced settings** and requires explicit consent:
 
@@ -290,7 +309,12 @@ So we do not waste time on illusions:
 - **It breaks the optional bridge (Layer 3)**: users lose the ability to talk to the larger Reticulum
 - **Extra code to maintain**: technical debt
 
-**Verdict:** **Not needed.** IFAC solves the same problem as a standard feature.
+**Verdict at the time:** not needed as a *defense*. That verdict still holds — incompatibility is not protection against a targeted fork.
+
+> **What happened since (2026-11-10):** the wire format *was* forked, for a
+> different reason: post-quantum strength (`WIRE-CRYPTO-2`, the suite tag and
+> the 24-byte address). Isolation from Reticulum networks came as a side
+> effect and is not counted as a defense layer here.
 
 ### Self-hosted-only mode
 
@@ -336,10 +360,10 @@ closed from the tracker (GitHub Issues, after the repository is published).
 | **4. Featureset prohibitions** | first commit | 0 (documentation) | **done** |
 | **1. IFAC by default** | before publication | hours (config) | opt-in per interface, not the default (`InterfaceConfig::ifac_enabled`) |
 | **2. Transport off by default** | done | hours (config) + UI | `TransportMode::Off` is marked `#[default]` |
-| **3. Opt-in mainline bridge** | →v0.3 | days (UI + config) | planned |
+| **3. Opt-in mainline bridge** | — | — | **superseded**: impossible after the wire cutover |
 | **7. Code independence** | — | 0 (the stack was our own from the start) | **done** |
 
-**No defense layer requires breaking the architecture.** All of them are either documentation, standard Reticulum features, or UX decisions.
+**No defense layer requires breaking the architecture.** All of them are either documentation, features inherited from Reticulum and ported here, or UX decisions.
 
 ---
 
@@ -353,8 +377,8 @@ All these measures must be **visible and understandable** to users. In the app a
 - No military integrations. Ever.
 - No AI/ML training datasets from your traffic.
 - No surveillance, no telemetry, no backdoors.
-- Our license forbids use by the military,
-  intelligence services and for harm-related applications.
+- The license is Apache-2.0. It does not forbid any use; the
+  commitments above are about what we build, not about a licence term.
 - A transparent roadmap toward full code independence.
 ```
 
@@ -363,8 +387,8 @@ All these measures must be **visible and understandable** to users. In the app a
 ℹ️ About the app
    This app works in an isolated network.
    Your phone does not relay other users' messages
-   without your consent. Connection to the public Reticulum network
-   is off by default.
+   without your consent. It does not connect to the public
+   Reticulum network: the two do not understand each other.
    
    Learn more → link to the threat model
 ```
@@ -400,7 +424,8 @@ So we do not create illusions:
 > in the document in any substantive way — one incidental hit in 398 lines — and a
 > reader could reasonably conclude that the second radio arm is not part of the
 > threat model. It is. The implementation is `crates/min-transport/src/ble/` and the
-> Android half is in `android/min-core/`.
+> Android half is in `android/app/.../service/` (`BleRadioManager.kt`); a Linux
+radio through BlueZ is in `crates/min-transport/src/ble/bluez/`.
 
 BLE is a second transport alongside TCP/AutoInterface: nodes find each other and
 exchange frames directly, without the internet and without a relay. For §1 this
@@ -409,7 +434,7 @@ matters twice.
 **What BLE does NOT change.** Layers 1–4 and 6 apply to it as to any interface:
 IFAC (Layer 1) sits on the interface, not on the carrier; transport mode is off
 by default (Layer 2), so a phone does not become a relay just because a foreign
-node happens to be nearby; there is no bridge to mainline (Layer 3) over BLE;
+node happens to be nearby; there is no bridge to mainline over any carrier (Layer 3 is superseded);
 the featureset prohibitions (Layer 4) do not depend on the carrier at all.
 Zero-Beechat is intact: the port is clean-room from an MIT reference, and there
 is no interface to their hardware and there will not be.
@@ -446,10 +471,12 @@ consequences, which we accept and name out loud:
    the earlier edition of this item said "one direction only". That was
    true for the original Ed25519 challenge/response implementation
    (`df84dfb`/`0787ac8`) and is now outdated). Both sides prove possession of
-   the claimed key pair in one exchange:
+   a key pair in one exchange — since `BLE-ANON-LINK` a **one-time** pair made
+   for this connection (`crates/min-transport/src/ble/auth.rs`), so the proof
+   says "the same party on both ends of this link", not "this identity":
    when answering the challenge, the peripheral puts its own counter-nonce in the tail of
    the NOTIFY, the central must sign it and return it in a second WRITE
-   (`BleRadioManager.kt:1139-1147`), and only after this proof is verified
+   (`BleRadioManager.kt`, the second WRITE of the central), and only after this proof is verified
    does the peripheral move to `Authed`
    (`BleChallengeStateMachine.kt:284-324`; entering the state is possible only from
    `AwaitingPeerProof`, `:286`). Until `Authed`, everything from the peer is dropped.
@@ -558,9 +585,13 @@ spelled out in the operator's instructions, not chosen for them by default.
 ### Arm 2 — protocol fingerprint
 
 **Today, to a classifier, Min is an "unidentified protocol", and this is
-measurable at this commit.** The wire carries raw TCP with no TLS at all: in
-`Cargo.lock` there are **zero packages** `rustls`/`native-tls`/`openssl`/`ring`
-**out of 345**. The first byte of every connection is the constant `0x7E`
+measurable at this commit.** This paragraph describes a bare TCP connection,
+the default. (Corrected 2026-11-10: wrappers now exist — the `t1` TLS profile
+on OpenSSL, `crates/min-transport/src/tls.rs`, and the `n1` obfuscation
+profile, `obfs.rs`; `Cargo.lock` at `c60c2bfd` has 373 packages, `openssl`
+among them and still no `rustls`/`ring`/`native-tls`. A node link carrying
+`w=` uses a wrapper and does not start with `0x7E`.) On a bare connection
+the first byte is the constant `0x7E`
 (`crates/min-packet/src/hdlc.rs:16`); framing is applied in
 `crates/min-transport/src/tcp_client.rs:96` and
 `crates/min-transport/src/tcp_server.rs:491`. This is enough for a classifier:
@@ -573,12 +604,11 @@ HDLC framing of Reticulum itself: the reference implementation frames the same w
 `rns 1.2.5`, not against our own comment). The protocol is public, and
 its signature is known to anyone who has read the specification.
 
-This is also why "remove the constant" is the wrong problem statement: `0x7E`
-holds up **RNS interop**, which is maintained deliberately
-(`scripts/e2e_via_rnsd.sh`), and removing it globally would break it. The correct
-formulation: **the wrapper replaces the framing entirely** — `0x7E` disappears
-inside the wrapper profile and stays on the bare RNS path. The work reads as
-"decide where the wrapper sits relative to HDLC", not "delete a line".
+"Remove the constant" was the wrong problem statement, and the wrapper was
+built instead: **the wrapper replaces the framing entirely** — `0x7E`
+disappears inside a wrapper profile and stays on the bare path. (An earlier
+edition justified keeping `0x7E` by RNS interop; that interop is no longer
+maintained — the classic suite is refused, `min_crypto::suite`.)
 
 **We do not take a ready-made obfuscator, and this is a decision, not a lack of
 choice.** Shadowsocks was rejected (decision of 2026-08-21, based on
@@ -666,9 +696,14 @@ of the decisions has been made):
 
 ### What the censor gets for free — named so as not to create illusions
 
-- **The first byte of a TCP connection is the same across the whole network
-  today** — until the wrapper profile appears, blocking by signature costs the
-  censor one byte.
+- **The first byte of a bare TCP connection is the same across the whole
+  network** — a node reached without a wrapper profile (`w=` in its link)
+  costs the censor one byte to block by signature.
+- **A person's presence is recognisable to anyone nearby.** The announce
+  hands every direct neighbour the permanent address and the display name in
+  the clear, so a sensor in radio range can tell *who* is there, at every
+  meeting, not only that Min is in use (`BLE-CONNECT-HANDS-OUT-CARD`,
+  `ADDRESS-ROTATION-FOR-STRANGERS`; listed in `SECURITY.md`).
 - **The very fact of using Min is visible to anyone nearby over BLE** (section
   above): the service UUID is a sign of the app, and payload encryption does not
   hide it.
@@ -704,16 +739,20 @@ only with Ed25519 stay a deliberate, documented limit.
 
 **The holder of a disk image or an old copy of the device's storage.** This is
 the adversary that at-rest sealing exists for: root, a forensic extraction, a
-filesystem snapshot, a backup. Two gaps reach it. The recovery blob sits in
-preferences unsealed, which allows offline guessing of the recovery password
-(`RECOVERY-BLOB-UNSEALED-IN-PREFS`). The pair registry has no rollback anchor,
-so an old copy brings erased pair seeds back
-(`PAIR-SIDECAR-NO-ROLLBACK-ANCHOR`).
+filesystem snapshot, a backup. The audit found two gaps. The recovery blob
+sat in preferences unsealed (`RECOVERY-BLOB-UNSEALED-IN-PREFS`) — **closed**
+on 2026-10-12: it is in the sealed set (`MinApp.kt`, `SEALED_PREF_KEYS`). The
+pair registry has no rollback anchor, so an old copy brings erased pair seeds
+back (`PAIR-SIDECAR-NO-ROLLBACK-ANCHOR`) — narrowed on Android, where the
+registry is dropped together with a rolled-back database; **the remainder is
+open** and described in `SECURITY.md`.
 
 **A storage node that keeps what it carried.** A propagation node is trusted
 to deliver, not to forget. One that keeps envelope bytes can replay them after
-the message expired or the contact was forgotten, and the message comes back
-(`OFFLINE-ENVELOPE-REPLAY-RESURRECTS`).
+the message expired or the contact was forgotten, and the message came back
+(`OFFLINE-ENVELOPE-REPLAY-RESURRECTS`) — **closed** on 2026-10-12: an opened
+envelope is remembered for 60 days (`open_offline_envelope_once`,
+`crates/min-node/src/node/recv_resource.rs`).
 
 **What the audit did not find.** No input crashes a parser: a deterministic
 fuzz smoke fed 42 public wire and file parsers 5 661 684 inputs without a
@@ -722,8 +761,11 @@ fuzzing of the same parsers (`fuzz/`, cargo-fuzz) ran five targets for ten
 minutes each — 326 361 894 executions, no crash. The cryptographic
 constructions match references that share no code with the project
 (`crates/min-crypto/tests/kat_external.rs`: RFC 5869, the XChaCha20-Poly1305
-draft, python-rns). Production code has one `unsafe` site, an
-`if_nametoindex` call.
+draft, python-rns). Production code had one `unsafe` site at the time of the
+audit, an `if_nametoindex` call; at `c60c2bfd` there are three — that call
+and two `OwnedFd::from_raw_fd` for a file descriptor handed over the FFI
+(`min-ffi/src/api_files.rs`, `backup_stream.rs`). Recount:
+`rg -n 'unsafe \{' crates -g '*.rs'`.
 
 ---
 
@@ -731,15 +773,15 @@ draft, python-rns). Production code has one `unsafe` site, an
 
 **Seven layers, implemented in parallel**, protect against accidental use of the network for military and harm-related purposes:
 
-1. **IFAC** — cryptographic isolation of the network (standard, zero code)
+1. **IFAC** — cryptographic isolation of a network segment (opt-in per interface)
 2. **Transport off** — users are not relays by default (UX)
-3. **Opt-in bridge** — the bridge to mainline only by conscious choice (UX)
+3. ~~**Opt-in bridge** — the bridge to mainline only by conscious choice~~ — **superseded**: no bridge is possible after the wire cutover
 4. **Featureset prohibitions** — no MAVLink/ATAK/tactical integrations (documentation)
 5. ~~**License** — anti-harm/AI/military/intelligence clauses~~ — **cancelled**, the project is under Apache-2.0 (Layer 5)
 6. **Brand separation** — separation from Beechat on all fronts (documentation + marketing)
 7. **Code independence** — achieved, the stack has been our own from the start (Layer 7)
 
-**What we do NOT do:** we do not fork the wire format (IFAC already gives isolation), we do not introduce KYC, we do not build blacklists.
+**What we do NOT do:** we do not introduce KYC, we do not build blacklists. (The wire format was forked after this document was written — for post-quantum strength, not as a defense layer.)
 
 **The BLE arm** (see the section above) does not weaken layers 1–4 and 6, but adds
 physical locality to the model: the presence of a device is observable to those
@@ -752,13 +794,14 @@ section above). The seven layers protect against someone who wants to use the
 network; the censor wants to prevent it from being used, and against the censor
 they do not work. Three arms: blocking of known addresses (16 KB threshold for a
 foreign IP, residual censorship of 420 s — reconnect must wait longer),
-protocol fingerprint (today the constant `0x7E` as the first byte, the same
-across the whole network; the cure is a swappable wrapper with per-node
-parameters, not a ready-made obfuscator and not TLS camouflage) and app
+protocol fingerprint (the constant `0x7E` as the first byte of a bare
+connection; the cure — a swappable wrapper with per-node parameters, not a
+ready-made obfuscator — is built as the `n1` and `t1` profiles) and app
 distribution (there is not a single channel, and this is an open gap, named out
 loud).
 
 **The pre-release audit** (see the section above) adds three adversaries: a
 quantum attacker on Ed25519, the holder of a disk image or an old storage copy,
-and a storage node that keeps what it carried. Each has an open gap, listed in
-`SECURITY.md`; an external cryptographic review has not been done.
+and a storage node that keeps what it carried. The recovery-blob and
+envelope-replay gaps are closed; what remains open is listed in
+`SECURITY.md`. An external cryptographic review has not been done.

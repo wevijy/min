@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Min — мессенджер без сети</title>
-<meta name="description" content="Min — мессенджер поверх Reticulum: Bluetooth LE, локальная Wi-Fi и TCP вместо оператора и сервера. Личные сообщения защищены постквантовым гибридом.">
+<meta name="description" content="Min — mesh-мессенджер на своём протоколе, выросшем из Reticulum: Bluetooth LE, локальная Wi-Fi и TCP вместо оператора и сервера. Личные сообщения защищены постквантовым гибридом.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -19,7 +19,7 @@
 <meta property="og:site_name" content="Min">
 <meta property="og:locale" content="ru_RU">
 <meta property="og:title" content="Min — мессенджер без сети">
-<meta property="og:description" content="Мессенджер поверх Reticulum: Bluetooth LE, локальная Wi-Fi и TCP вместо оператора и сервера. Личные сообщения защищены постквантовым гибридом.">
+<meta property="og:description" content="Mesh-мессенджер на своём протоколе, выросшем из Reticulum: Bluetooth LE, локальная Wi-Fi и TCP вместо оператора и сервера. Личные сообщения защищены постквантовым гибридом.">
 <meta property="og:image" content="og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -692,9 +692,9 @@ footer{
     <div class="wrap hero-grid">
 
       <div class="hero-copy">
-        <span class="eyebrow" data-en="Mesh messenger · Reticulum">Mesh-мессенджер · Reticulum</span>
+        <span class="eyebrow" data-en="Mesh messenger · grown out of Reticulum">Mesh-мессенджер · вырос из Reticulum</span>
         <h1 data-en="Messages get through when the network is gone.">Сообщение доходит, когда сети нет.</h1>
-        <p class="lead" data-en="Min speaks Reticulum over Bluetooth LE, local Wi-Fi and TCP. Two phones in one room — or two phones separated by a chain of relays — exchange messages with no carrier, no server and no account. Encryption is always on.">Min говорит по протоколу Reticulum поверх Bluetooth&nbsp;LE, локальной Wi-Fi и TCP. Два телефона в одной комнате — или два телефона через цепочку промежуточных узлов — обмениваются сообщениями без оператора, без сервера и без учётной записи. Шифрование включено всегда.</p>
+        <p class="lead" data-en="Min runs its own protocol, grown out of Reticulum, over Bluetooth LE, local Wi-Fi and TCP. Two phones in one room — or two phones separated by a chain of relays — exchange messages with no carrier, no server and no account. Encryption is always on.">Min работает по своему протоколу, выросшему из Reticulum, поверх Bluetooth&nbsp;LE, локальной Wi-Fi и TCP. Два телефона в одной комнате — или два телефона через цепочку промежуточных узлов — обмениваются сообщениями без оператора, без сервера и без учётной записи. Шифрование включено всегда.</p>
 
         <div class="cta-row">
           <a class="btn btn-primary" href="#route" data-en="See how it works">Как это работает</a>
@@ -744,7 +744,7 @@ footer{
           <div class="card">
             <span class="tag">Bluetooth LE</span>
             <h3 data-en="Without a router at all">Вообще без роутера</h3>
-            <p data-en="Advertising, GATT, fragmentation. Finds a neighbour with no access point and no internet; every link is authenticated by an Ed25519 challenge/response.">Реклама, GATT, фрагментация. Находит соседа без точки доступа и без интернета; каждое соединение аутентифицировано по Ed25519 challenge/response.</p>
+            <p data-en="Advertising, GATT, fragmentation. Finds a neighbour with no access point and no internet; every link passes a mutual challenge/response signed with one-time keys.">Реклама, GATT, фрагментация. Находит соседа без точки доступа и без интернета; каждое соединение проходит взаимный challenge/response с подписью одноразовыми ключами.</p>
           </div>
           <div class="card">
             <span class="tag" data-en="Local Wi-Fi">Локальная Wi-Fi</span>
@@ -779,7 +779,7 @@ footer{
             <span class="step-n">01</span>
             <div>
               <h3 data-en="Announce">Анонс</h3>
-              <p data-en="A device announces its address — a hash of its identity. No name, no phone number, nothing that ties it to a person.">Устройство объявляет свой адрес — хеш личности. Ни имени, ни номера телефона, ничего, что связывает его с человеком.</p>
+              <p data-en="A device announces its address — a hash of its identity — and the display name you chose. No phone number, no account. Neighbours in range see that name today; removing it from the announce is in progress.">Устройство объявляет свой адрес — хеш личности — и выбранное вами отображаемое имя. Ни номера телефона, ни учётной записи. Соседи в радиусе сегодня видят это имя; убрать его из анонса — в работе.</p>
             </div>
           </div>
           <div class="step">
@@ -1001,7 +1001,7 @@ footer{
     </div>
     <div class="foot-meta">
       <span>Apache-2.0</span>
-      <span data-en="Protocol: Reticulum (public domain)">Протокол: Reticulum (public domain)</span>
+      <span data-en="Protocol: own, derived from Reticulum (public domain)">Протокол: свой, на основе Reticulum (public domain)</span>
       <span data-en="Pre-release · no published builds">До релиза · опубликованных сборок нет</span>
     </div>
   </div>

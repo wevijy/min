@@ -2,10 +2,10 @@
 
 **A privacy-first mesh messenger that keeps working when the internet does not.**
 
-Min speaks the [Reticulum](https://reticulum.network/) network stack over
-Bluetooth LE, local Wi-Fi, and TCP, so two phones in the same room — or two
+Min runs its own protocol, grown out of [Reticulum](https://reticulum.network/),
+over Bluetooth LE, local Wi-Fi, and TCP, so two phones in the same room — or two
 phones several relay hops apart — can exchange messages with no carrier, no
-server, and no account. Encryption is always on. Metadata is treated as an
+server, and no account. It does not interoperate with Reticulum networks. Encryption is always on. Metadata is treated as an
 attack surface, not an afterthought.
 
 > **Status: pre-release.** The protocol stack, the crypto, and the Android app
@@ -19,8 +19,8 @@ attack surface, not an afterthought.
 
 | | |
 |---|---|
-| **Transports** | Bluetooth LE (advertise, GATT, fragmentation, Ed25519 challenge/response auth) · local Wi-Fi via multicast discovery · TCP |
-| **Messaging** | 1:1 chats · MLS groups · broadcast channels · attachments, files, voice notes |
+| **Transports** | Bluetooth LE (advertise, GATT, fragmentation, a mutual challenge/response signed with one-time keys; also on Linux through BlueZ) · local Wi-Fi via multicast discovery · TCP |
+| **Messaging** | 1:1 chats · photos and voice notes · files up to 1 GiB, downloaded in resumable pieces · MLS groups and broadcast channels (in the core; hidden in the Android app for now) |
 | **Delivery** | Store-and-forward through propagation nodes when the recipient is offline · retry with backoff · per-message delivery state |
 | **Privacy** | Screenshot blocking · no-forward policy · read receipts and typing indicators (both on by default, each can be turned off) · disappearing messages · per-chat blocking and mute |
 | **At rest** | Identity keys, message bodies, and the address book sealed under a device key held by the Android Keystore; the message database encrypted as a whole with SQLCipher |
@@ -34,7 +34,7 @@ does not become an unwitting node for someone else's traffic unless you say so.
 ```
 crates/                        Rust workspace, 14 members
   min-identity   Ed25519 + X25519 + ML-DSA-65, identity and destination hashing
-  min-packet     Reticulum wire format, HDLC framing
+  min-packet     wire format inherited from Reticulum (24-byte addresses), HDLC framing
   min-crypto     AEAD suites, HKDF, ratchet primitives
   min-lxmf       LXMF messaging layer
   min-path       path table, path requests
@@ -62,7 +62,8 @@ travel inside PQXDH feeding the MLS key schedule, and store-and-forward
 envelopes are sealed to the recipient with a hybrid KEM: recorded now, they do
 not become readable later because someone builds a quantum computer. Every
 Link starts with the classical Reticulum handshake, and the Links that carry
-chat sessions, uploads to and mail fetches from a storage node, its deliveries,
+chat sessions, file downloads and file uploads to a storage node, uploads to
+and mail fetches from a storage node, its deliveries,
 and sync between storage nodes are upgraded in place to the hybrid before they
 carry anything; if the upgrade fails, nothing goes over the classical Link.
 Other Links, bundle pulls among them, stay classical by design. Single
@@ -73,8 +74,9 @@ MLS itself still runs the X25519 ciphersuite with no post-quantum half; on
 the wire it always sits inside one of these hybrid layers. `SECURITY.md`
 lists what stays classical. Forward secrecy for 1:1 and group chats comes
 from MLS via `openmls`. The classic RNS 1.2.5 suite (AES-256-CBC +
-HMAC-SHA256) is refused on the wire, so Min does not interoperate with
-existing Reticulum networks at the crypto layer. Details and the deliberate
+HMAC-SHA256) is refused on the wire, addresses are 24 bytes instead of 16, and
+an identity carries an ML-DSA-65 key, so Min does not interoperate with
+existing Reticulum networks at all. Details and the deliberate
 deviations from the reference: `docs/how-min-works.md`; the protocol
 specifications are in `docs/spec/`.
 
@@ -85,9 +87,11 @@ Min is a messenger for civilians, so it does not build on that stack.
 
 The protocol itself has been in the public domain since 2016, so it is
 implemented here from scratch — and a post-quantum encryption layer is added on
-top to protect private conversations. Correctness is checked byte-for-byte
-against the python-rns reference by Mark Qvist with golden-vector cross-tests
-(`tests/interop/`); python-rns is read as a specification, not copied.
+top to protect private conversations. The parts inherited unchanged (framing,
+IFAC, Resource, LXMF fields) are checked byte-for-byte against the python-rns
+reference by Mark Qvist with golden-vector cross-tests (`tests/interop/`);
+addresses and the crypto envelope are Min's own and have no reference to match.
+python-rns is read as a specification, not copied.
 
 Min contains no Beechat code and no Beechat dependency — verified, zero hits in
 `Cargo.lock`. More detail: `docs/threat-model-and-defense-layers.md`.
@@ -112,7 +116,8 @@ scripts/install-arm64.sh                      # strip + arm64-only repack (~27 M
 Run a headless node:
 
 ```bash
-cargo run -p min-cli -- run --auto            # auto-detect a local interface
+cargo run -p min-cli -- identity-create --name alice   # once: prints the 24 words
+cargo run -p min-cli -- run --identity alice --auto    # auto-detect a local interface
 ```
 
 ## Documentation
@@ -121,6 +126,7 @@ cargo run -p min-cli -- run --auto            # auto-detect a local interface
 |---|---|
 | Where the project is going | `ROADMAP.md` |
 | Open task list (single source of truth) | GitHub Issues, once this repository is published |
+| How Min works, in plain language | `docs/how-min-works-simple.md` |
 | How Min works: layers, wire, the path of a message | `docs/how-min-works.md` |
 | Protocol specifications | `docs/spec/` |
 | Reliability per packet type | `docs/packet-reliability-matrix.md` |
