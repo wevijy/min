@@ -122,6 +122,7 @@ pub(super) async fn on_announce<T: Transport>(
                 me,
                 my_lxmf_dest,
                 events_tx,
+                personal: config.announce.personal,
             };
             let why = super::neighbour_announce::Why::Hello(announce.destination_hash);
             super::neighbour_announce::announce_to_neighbour(from, why, who, transport, state)

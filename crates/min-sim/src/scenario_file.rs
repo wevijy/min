@@ -132,6 +132,9 @@ pub struct LoadedScenario {
     /// `DELIVERY-REDRIVE-POLICY`: `[outbox] redrive_on_announce` of the node. Three
     /// arms of one policy, including the counterfactual `off`.
     pub redrive_on_announce: Option<min_node::config::RedriveOnAnnounce>,
+    /// `UNLINK-1` (TASK-589): `false` = no node sends a personal announce or
+    /// a neighbour card; a destination is found by path request alone.
+    pub personal_announce: Option<bool>,
     /// `PROP-DELIVERY-FANOUT-UNCAPPED`: `[propagation]
     /// max_concurrent_deliveries` of the node. `0` = the counterfactual arm "no ceiling",
     /// that is, the behaviour before the line: N envelopes = N simultaneous `LinkRequest`s.
@@ -754,6 +757,9 @@ struct NodeConfigRepr {
     /// (ACK window untouched) | `off` (counterfactual: the announce does not touch the
     /// queue).
     redrive_on_announce: Option<min_node::config::RedriveOnAnnounce>,
+    /// `UNLINK-1` (TASK-589): `false` switches off the personal announce and
+    /// the neighbour card of every node (default `true`).
+    personal_announce: Option<bool>,
     /// `PROP-DELIVERY-FANOUT-UNCAPPED`: how many delivery envelopes the node runs
     /// simultaneously. `0` = the counterfactual "no ceiling".
     prop_max_concurrent_deliveries: Option<usize>,
@@ -1116,6 +1122,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         offline_handoff_after_attempts: repr.node_config.offline_handoff_after_attempts,
         prop_max_concurrent_deliveries: repr.node_config.prop_max_concurrent_deliveries,
         redrive_on_announce: repr.node_config.redrive_on_announce,
+        personal_announce: repr.node_config.personal_announce,
         handshake_fail_fast: repr.node_config.handshake_fail_fast,
         handshake_stage_grace_secs: repr.node_config.handshake_stage_grace_secs,
         bundle_serve: repr.node_config.bundle_serve,

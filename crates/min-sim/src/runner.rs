@@ -18,6 +18,8 @@
 use crate::harness::{spawn_scenario_staggered, SpawnArgs};
 use crate::net::NodeId;
 use crate::scenario_file::LoadedScenario;
+#[cfg(test)]
+use crate::trace::PktCtx;
 use crate::trace::{
     EdgeMeta, NodeMeta, SummaryJson, TraceEvent, TraceRecord, TransportSummary, SCHEMA_VERSION,
 };
@@ -98,6 +100,11 @@ pub fn node_config(loaded: &LoadedScenario, id: NodeId) -> Config {
     // `--set node_config.redrive_on_announce=all|retried|off`.
     if let Some(policy) = loaded.redrive_on_announce {
         config.outbox.redrive_on_announce = policy;
+    }
+    // `UNLINK-1`: `--set node_config.personal_announce=false` is the arm
+    // "found by path request alone", with the same binary.
+    if let Some(personal) = loaded.personal_announce {
+        config.announce.personal = personal;
     }
     // // `COLD-START-STALL-UNDER-LOSS`: counterfactual arm —
     // // `--set node_config.handshake_fail_fast=false` restores the previous
@@ -261,6 +268,76 @@ self_announce_interval_secs = 1
             node_config(&loaded, NodeId(0)).announce.self_interval_secs,
             1
         );
+    }
+
+    /// `UNLINK-1` (TASK-589): four nodes in a line, nobody sends a personal
+    /// announce. The ends are not acquainted in advance: a sender that
+    /// already holds the peer's identity skips the path request and floods
+    /// the `LinkRequest`, and the relays, never having seen the responder's
+    /// key, drop its `LinkProof` (`relay::relay_link_proof`,
+    /// `UnknownResponder`) — measured 0 of 12 delivered, see TASK-589.
+    const LINE_NO_PERSONAL_ANNOUNCE: &str = r#"
+schema_version = 1
+name = "runner_no_personal_announce"
+seed = 7
+nodes = 4
+duration_ms = 60000
+
+[topology]
+kind = "line"
+
+[link]
+preset = "tcp_lan"
+latency_ms = 10
+
+[workload]
+kind = "uniform"
+warmup_ms = 5000
+period_ms = 5000
+payload_bytes = 64
+pairs = "fixed"
+fixed = [[0, 3]]
+
+[node_config]
+relay = [1, 2]
+personal_announce = false
+"#;
+
+    /// `UNLINK-1` (TASK-589): with the personal announce switched off no
+    /// node puts its delivery address on the air unasked, and messages
+    /// still arrive, the path being found by a path request alone.
+    #[tokio::test(start_paused = true)]
+    async fn delivers_by_path_request_without_personal_announce() {
+        let loaded = load_scenario_str(LINE_NO_PERSONAL_ANNOUNCE).unwrap();
+        assert!(!node_config(&loaded, NodeId(0)).announce.personal);
+        let out = run_once(RunOnceArgs {
+            loaded: &loaded,
+            trace: TraceLevel::Events,
+        })
+        .await
+        .unwrap();
+        let tx = &out.summary.transport.tx_by_ctx;
+        let count = |ctx: PktCtx| tx.get(&ctx).copied().unwrap_or(0);
+        let e2e = out.summary.e2e.expect("workload set");
+        assert!(e2e.sent > 0, "workload must send");
+        assert_eq!(count(PktCtx::Announce), 0, "unasked announce on the air");
+        assert!(
+            count(PktCtx::PathRequest) > 0,
+            "nobody asked for a path: {e2e:?} {tx:?}"
+        );
+        assert!(
+            count(PktCtx::PathResponse) > 0,
+            "nobody answered: {e2e:?} {tx:?}"
+        );
+        assert_eq!(e2e.delivered, e2e.sent, "tx_by_ctx: {tx:?}");
+    }
+
+    /// The knob is a counterfactual arm: a scene that does not name it keeps
+    /// the announce.
+    #[test]
+    fn personal_announce_is_on_unless_the_scene_switches_it_off() {
+        let loaded = load_scenario_str(TWO_NODE).unwrap();
+        assert!(node_config(&loaded, NodeId(0)).announce.personal);
     }
 
     /// /// A run must return a filled summary without writing to disk —

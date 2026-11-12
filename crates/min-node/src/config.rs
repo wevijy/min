@@ -474,6 +474,17 @@ pub struct AnnounceConfig {
     /// `config.toml`, and a node without it draws from the OS.
     #[serde(skip)]
     pub jitter_seed: Option<u64>,
+    /// `UNLINK-1` (TASK-589): whether the node puts its delivery address on
+    /// the air unasked — the periodic self-announce and the card for a new
+    /// neighbour. `false` is the measurement arm "found by path request
+    /// alone"; answers to a path request stay. Set only by the simulator,
+    /// never read from `config.toml`.
+    #[serde(skip, default = "personal_announce_default")]
+    pub personal: bool,
+}
+
+fn personal_announce_default() -> bool {
+    true
 }
 
 impl Default for AnnounceConfig {
@@ -485,6 +496,7 @@ impl Default for AnnounceConfig {
             window_secs: DEFAULT_ANNOUNCE_WINDOW_SECS,
             endpoint: None,
             jitter_seed: None,
+            personal: true,
         }
     }
 }

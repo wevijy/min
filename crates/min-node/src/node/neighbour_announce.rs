@@ -283,6 +283,9 @@ pub(super) struct Me<'a> {
     pub(super) me: &'a PrivateIdentity,
     pub(super) my_lxmf_dest: &'a Destination,
     pub(super) events_tx: &'a Option<EventSink>,
+    /// `[announce] personal`: `false` in the `UNLINK-1` measurement arm,
+    /// where no card leaves unasked.
+    pub(super) personal: bool,
 }
 
 impl<'a> Me<'a> {
@@ -292,6 +295,7 @@ impl<'a> Me<'a> {
             me: env.me,
             my_lxmf_dest: env.my_lxmf_dest,
             events_tx: env.events_tx,
+            personal: env.config.announce.personal,
         }
     }
 }
@@ -310,7 +314,11 @@ pub(super) async fn announce_to_neighbour<T: Transport>(
         me,
         my_lxmf_dest,
         events_tx,
+        personal,
     } = who;
+    if !personal {
+        return;
+    }
     // TASK-413: the budget below is our own so that a flood cannot drain
     // `announce_limiter`, not so that a card leaves a node whose limiter lets
     // none: a silent node answered hellos and greeted neighbours, and a

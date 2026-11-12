@@ -826,7 +826,9 @@ pub(super) async fn on_announce_tick<T: Transport>(
     );
     let bytes = raw.len() as u64;
     let now = clock.now();
-    if !state.announce.announce_limiter.can_send(now, bytes) {
+    if !config.announce.personal {
+        // `UNLINK-1`: the measurement arm without a personal announce.
+    } else if !state.announce.announce_limiter.can_send(now, bytes) {
         // `ANNOUNCE-CAP-HIT-NOT-COUNTED`: until now the trigger lived
         // only in `warn!`, that is, the mechanism's metrics did not have it.
         if let Some(sink) = &events_tx {
