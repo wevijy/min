@@ -51,38 +51,6 @@ ignore = [
   # basic-toml 0.1.10, unmaintained. A build-time dependency only (it parses
   # manifests for a proc-macro); nothing of it is in the shipped binary.
   "RUSTSEC-2026-0374",
-
-  # ── Curable by a lock-file bump that awaits the owner's approval (dependency
-  #    changes are ask-first). These entries are TEMPORARY and break the rule
-  #    below on purpose, so that the gate is not red for a decision it cannot
-  #    take; delete each one with its `cargo update -p`. Filed 2026-11-13. ──
-
-  # tokio 1.53.1, `AsyncFd::new` and related constructors violate I/O safety;
-  # fixed in 1.53.3. Reached through dbus-tokio 0.7.6 (connection.rs:121,
-  # `AsyncFd::with_interest`) from `bluer::Session::new` — min-cli on Linux
-  # only, not min-ffi, so not on Android. First in line for the bump.
-  "RUSTSEC-2026-0386",
-
-  # ctutils 0.4.2, non-constant-time mask generation and u128 comparisons;
-  # fixed in 0.4.4. None of its dependents in the tree (digest, hybrid-array,
-  # ml-dsa, ml-kem, module-lattice, universal-hash) calls the affected
-  # `to_u*_mask` / `select_u*` / `from_u128_*`: zero call sites, against 79
-  # hits of the same pattern inside ctutils itself.
-  "RUSTSEC-2026-0385",
-
-  # rustix 1.1.5, xattr functions mark unwritten bytes as initialized; fixed
-  # in 1.1.6. Min calls one rustix function, `fs::statvfs`
-  # (crates/min-node/src/pn_files.rs); no xattr call in the tree.
-  "RUSTSEC-2026-0486",
-
-  # zstd 0.14.0 / zstd-safe 8.0.0 / zstd-sys 2.1.0, four advisories: stream
-  # data leaking across a reused context (0391: `with_context` is not called),
-  # `Seekable::decompress` (0398) and legacy frames (0403) — both features
-  # off, and the WebAssembly allocator shim (0410) — no wasm target.
-  "RUSTSEC-2026-0391",
-  "RUSTSEC-2026-0398",
-  "RUSTSEC-2026-0403",
-  "RUSTSEC-2026-0410",
 ]
 
 # Two more advisories this config found on its first run did NOT get here
