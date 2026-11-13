@@ -215,3 +215,115 @@ async fn a_classic_packet_is_dropped_by_a_node_holding_no_pairs() {
         .lxmf
         .is_some());
 }
+
+/// TASK-602: Bob's rendezvous set with a secret for Alice, and the address
+/// Alice puts her packets to Bob on.
+fn rendezvous_with_alice(scene: &Scene) -> (crate::rendezvous::Rendezvous, [u8; ADDRESS_LEN]) {
+    let clock = Clock::virtual_paused(NOW_S * 1000);
+    let secret = || Zeroizing::new([0x77; 32]);
+    let mut bobs = crate::rendezvous::Rendezvous::new(scene.bob_lxmf.hash, clock);
+    bobs.set(scene.alice_lxmf.hash, secret());
+    bobs.refresh();
+    let mut alices = crate::rendezvous::Rendezvous::new(scene.alice_lxmf.hash, clock);
+    alices.set(scene.bob_lxmf.hash, secret());
+    let addr = alices
+        .wire_address(&scene.bob_lxmf.hash)
+        .expect("a pair with a secret has an address");
+    (bobs, addr)
+}
+
+fn take_at(
+    scene: &mut Scene,
+    data: &DataPacket,
+    rendezvous: &crate::rendezvous::Rendezvous,
+) -> DataOutcome {
+    handle_incoming_data_at(
+        Clock::virtual_paused(NOW_S * 1000),
+        data,
+        &scene.bob,
+        &scene.bob_lxmf.hash,
+        None,
+        &scene.table,
+        Some(&scene.store),
+        true,
+        &no_stamp_gate(),
+        &mut scene.nonces,
+        Some(&mut scene.registry),
+        Some(rendezvous),
+    )
+}
+
+fn proved_by(out: &DataOutcome, signer: &PrivateIdentity) -> bool {
+    out.proofs.iter().any(|p| {
+        min_packet::ProofPacket::from_bytes(p).is_ok_and(|proof| proof.verify(&signer.public()))
+    })
+}
+
+/// TASK-602: an envelope on the pair's rendezvous address is delivered and
+/// proved with the key of that address, not with the node's own.
+#[tokio::test(start_paused = true)]
+async fn an_envelope_on_the_pairs_address_is_proved_with_that_addresss_key() {
+    let mut scene = Scene::new();
+    scene.hold_pair(SEED, scene.alice_lxmf.hash, NOW_S + 3600);
+    let (bobs, addr) = rendezvous_with_alice(&scene);
+    let mut packet = scene.under_pair(SEED, "на адрес встречи");
+    packet.target = DataPacket::new(addr, Vec::new(), min_packet::CONTEXT_NONE).target;
+
+    let out = take_at(&mut scene, &packet, &bobs);
+    assert!(out.lxmf.as_ref().is_some_and(|l| l.verified));
+    let key = bobs.answer_key(&addr).expect("Bob listens there");
+    assert!(proved_by(&out, &key), "proved with the address's key");
+    assert!(!proved_by(&out, &scene.bob), "not with the node's own");
+}
+
+/// TASK-602: the same envelope sent again to the node's permanent address is
+/// neither opened nor proved — fresh or as a copy of a proved one. A proof
+/// there would tell its sender that the rendezvous address and the permanent
+/// one are the same node.
+#[tokio::test(start_paused = true)]
+async fn an_envelope_of_a_pair_with_a_secret_is_refused_on_the_permanent_address() {
+    let mut scene = Scene::new();
+    scene.hold_pair(SEED, scene.alice_lxmf.hash, NOW_S + 3600);
+    let (bobs, addr) = rendezvous_with_alice(&scene);
+    let on_permanent = scene.under_pair(SEED, "переслано");
+    let mut on_pair = on_permanent.clone();
+    on_pair.target = DataPacket::new(addr, Vec::new(), min_packet::CONTEXT_NONE).target;
+
+    let fresh = take_at(&mut scene, &on_permanent, &bobs);
+    assert!(
+        fresh.lxmf.is_none() && fresh.proofs.is_empty(),
+        "fresh copy"
+    );
+
+    assert!(!take_at(&mut scene, &on_pair, &bobs).proofs.is_empty());
+    let replay = take_at(&mut scene, &on_permanent, &bobs);
+    assert!(replay.proofs.is_empty(), "a copy of a proved packet");
+
+    // The control: without a secret for Alice the permanent address takes it.
+    let none = crate::rendezvous::Rendezvous::none();
+    let mut plain = Scene::new();
+    plain.hold_pair(SEED, plain.alice_lxmf.hash, NOW_S + 3600);
+    let packet = plain.under_pair(SEED, "без секрета");
+    assert!(!take_at(&mut plain, &packet, &none).proofs.is_empty());
+}
+
+/// TASK-602: an envelope on the rendezvous address of another pair is
+/// refused: its proof would tie the two pairs to one node.
+#[tokio::test(start_paused = true)]
+async fn an_envelope_on_another_pairs_address_is_refused() {
+    let mut scene = Scene::new();
+    let carol = [0xCA; ADDRESS_LEN];
+    scene.hold_pair(SEED, scene.alice_lxmf.hash, NOW_S + 3600);
+    let clock = Clock::virtual_paused(NOW_S * 1000);
+    let mut bobs = crate::rendezvous::Rendezvous::new(scene.bob_lxmf.hash, clock);
+    bobs.set(carol, Zeroizing::new([0x99; 32]));
+    bobs.refresh();
+    let mut carols = crate::rendezvous::Rendezvous::new(carol, clock);
+    carols.set(scene.bob_lxmf.hash, Zeroizing::new([0x99; 32]));
+    let carols_addr = carols.wire_address(&scene.bob_lxmf.hash).unwrap();
+    let mut packet = scene.under_pair(SEED, "не туда");
+    packet.target = DataPacket::new(carols_addr, Vec::new(), min_packet::CONTEXT_NONE).target;
+
+    let out = take_at(&mut scene, &packet, &bobs);
+    assert!(out.lxmf.is_none() && out.proofs.is_empty());
+}

@@ -25,6 +25,26 @@ pub(super) enum PairOpen {
     NotPair,
 }
 
+/// The address a single packet came on, as far as pairs go.
+struct PairArrival<'a> {
+    /// The contact whose rendezvous address the packet names; `None` on one
+    /// of the node's own destinations.
+    via_pair: Option<[u8; ADDRESS_LEN]>,
+    rendezvous: Option<&'a crate::rendezvous::Rendezvous>,
+}
+
+impl PairArrival<'_> {
+    /// Whether an envelope of `sender` belongs on this address: on a
+    /// rendezvous address, the one of its pair; on the node's own, only for
+    /// a sender with no rendezvous secret.
+    fn is_of(&self, sender: &[u8; ADDRESS_LEN]) -> bool {
+        match self.via_pair {
+            Some(peer) => peer == *sender,
+            None => !self.rendezvous.is_some_and(|r| r.has(sender)),
+        }
+    }
+}
+
 /// Open `token` as a one-packet envelope under a live inbound pair of
 /// `registry`; a pair past `expires_at` (unix seconds) opens nothing.
 pub(super) fn open_under_pair(
@@ -235,10 +255,15 @@ pub fn handle_incoming_data_paired(
 /// [`handle_incoming_data`] that also opens one-packet envelopes under the
 /// inbound pairs of `pairs` (TASK-170 §5).
 ///
-/// TASK-602: `rendezvous_key` is the key of the rendezvous address the packet
-/// names, when the node listens on it. Such a packet is a delivery to us, and
-/// its proof is signed with that key: the node's own would tell whoever holds
-/// its contact card who answered.
+/// TASK-602: a packet that names a rendezvous address of `rendezvous` is a
+/// delivery to us, and its proof is signed with the key of that address: the
+/// node's own would tell whoever holds its contact card who answered.
+///
+/// An envelope is taken only on the address of its own pair: one from a
+/// contact with a rendezvous secret opens on that pair's addresses and
+/// nowhere else. Otherwise whoever recorded it on the pair's address could
+/// send it again to the node's permanent one, or to another pair's, and read
+/// from the proof that the two addresses are one node.
 #[allow(clippy::too_many_arguments)]
 pub fn handle_incoming_data_at(
     clock: Clock,
@@ -252,10 +277,9 @@ pub fn handle_incoming_data_at(
     gate: &crate::propagation::PropagationGate,
     nonce_tracker: &mut NonceTracker,
     pairs: Option<&mut PairRegistry>,
-    rendezvous_key: Option<&PrivateIdentity>,
+    rendezvous: Option<&crate::rendezvous::Rendezvous>,
 ) -> DataOutcome {
     let mut out = DataOutcome::default();
-    let prover = rendezvous_key.unwrap_or(me);
     // Link-addressed packets do not belong here — they are parsed by
     // `handle_incoming_link_data`.
     let Some(dest_hash) = data.target.as_single() else {
@@ -266,6 +290,14 @@ pub fn handle_incoming_data_at(
         propagation: my_propagation_dest_hash.copied(),
     }
     .kind(dest_hash);
+    let rendezvous_key = rendezvous.and_then(|r| r.answer_key(dest_hash));
+    let prover = rendezvous_key.as_ref().unwrap_or(me);
+    let arrival = PairArrival {
+        via_pair: rendezvous
+            .and_then(|r| r.pair_listening(dest_hash))
+            .map(|pair| pair.peer),
+        rendezvous,
+    };
     let dest_is_delivery = own == Some(OwnKind::Delivery) || rendezvous_key.is_some();
     let dest_is_propagation = own == Some(OwnKind::Propagation);
     if !dest_is_delivery && !dest_is_propagation {
@@ -313,6 +345,7 @@ pub fn handle_incoming_data_at(
         data,
         me,
         prover,
+        &arrival,
         store,
         nonce_tracker,
         pairs,
@@ -479,6 +512,7 @@ fn open_single_under_pair(
     data: &DataPacket,
     me: &PrivateIdentity,
     prover: &PrivateIdentity,
+    arrival: &PairArrival<'_>,
     store: Option<&min_store::Store>,
     nonce_tracker: &mut NonceTracker,
     pairs: Option<&mut PairRegistry>,
@@ -530,6 +564,12 @@ fn open_single_under_pair(
             return None;
         }
     };
+    // TASK-602: before the replay check — a copy of a proved packet is
+    // proved again, and a copy on a foreign address must not be.
+    if !arrival.is_of(&sender) {
+        warn!("pair envelope on an address that is not its pair's, drop");
+        return None;
+    }
     let Some(nonce24) = min_crypto::pair_envelope::pair_nonce_of(&data.encrypted_token) else {
         warn!("single data too short for AEAD nonce, drop");
         return None;
