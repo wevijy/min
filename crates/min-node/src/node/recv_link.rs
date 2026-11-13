@@ -5,6 +5,7 @@
 //! (`match *packet`) stays in `node_loop`; each function here is one leaf's body.
 
 use super::*;
+use crate::own_addr::{OwnDests, OwnKind};
 
 /// `IncomingPacket::PreauthFragment`: reassembles the pre-Link PQ handshake and registers the
 /// resulting Link session.
@@ -28,10 +29,9 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
     // respond (responder) / finish (initiator) →
     // register the 64B hybrid base as a Link session.
     let now = clock.now();
-    let my_delivery = my_lxmf_dest.hash;
-    let my_prop = my_propagation_dest.as_ref().map(|d| d.hash);
+    let own = OwnDests::of(my_lxmf_dest, my_propagation_dest.as_ref());
     let dispatch = state.pq_link_state.on_fragment(&frag, from, now, me, |lr| {
-        lr.destination_hash == my_delivery || my_prop == Some(lr.destination_hash)
+        own.kind(&lr.destination_hash).is_some()
     });
     match dispatch {
         crate::pq_link::PqDispatch::RespondAndEstablish {
@@ -45,10 +45,9 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
             // Link is demultiplexed differently (handlers.rs:835 —
             // 0xC0-batch ingest vs delivery-decrypt),
             // so a hardcoded Delivery would break prop traffic.
-            let target_kind = if my_prop == Some(matched_dest) {
-                crate::link::state::LinkTargetKind::Propagation
-            } else {
-                crate::link::state::LinkTargetKind::Delivery
+            let target_kind = match own.kind(&matched_dest) {
+                Some(OwnKind::Propagation) => crate::link::state::LinkTargetKind::Propagation,
+                _ => crate::link::state::LinkTargetKind::Delivery,
             };
             let pq_evicted = state.link_registry.insert(crate::link::state::LinkSession {
                 link_id,
@@ -245,11 +244,9 @@ pub(super) async fn on_link_request<T: Transport>(
     // handle_incoming_link_request — that is, after. The whole
     // of this body runs synchronously in the `select!` arm:
     // while it computes, the node serves nothing.
-    let addressed_to_us = lr.destination_hash == my_lxmf_dest.hash
-        || my_propagation_dest
-            .as_ref()
-            .is_some_and(|d| d.hash == lr.destination_hash)
-        || state.channels.hosts(&lr.destination_hash);
+    let addressed_to_us = OwnDests::of(my_lxmf_dest, my_propagation_dest.as_ref())
+        .kind_with_channels(&lr.destination_hash, |d| state.channels.hosts(d))
+        .is_some();
     if !addressed_to_us {
         tracing::debug!(?from,
                                     target_hash = %hex::encode(

@@ -5,6 +5,7 @@
 //! (`match *packet`) stays in `node_loop`; each function here is one leaf's body.
 
 use super::*;
+use crate::own_addr::{OwnDests, OwnKind};
 
 /// `IncomingPacket::Proof`: resolves a delivery proof and emits `SendReceipt`.
 pub(super) fn on_proof(
@@ -66,10 +67,9 @@ pub(super) async fn on_path_request<T: Transport>(
         .announce
         .neighbour_announces
         .note_path_request(pr.target_hash, tokio::time::Instant::now());
-    let for_delivery = pr.target_hash == my_lxmf_dest.hash;
-    let for_propagation = my_propagation_dest
-        .as_ref()
-        .is_some_and(|d| pr.target_hash == d.hash);
+    let own = OwnDests::of(my_lxmf_dest, my_propagation_dest.as_ref()).kind(&pr.target_hash);
+    let for_delivery = own == Some(OwnKind::Delivery);
+    let for_propagation = own == Some(OwnKind::Propagation);
     // `PATH-REQUEST-REPLY-EATS-ANNOUNCE-BUDGET`:
     // the reply bucket is checked BEFORE the card is assembled —
     // the signature is the most expensive part of the reply, and
@@ -200,7 +200,12 @@ struct NodeEnds<'a> {
 impl crate::relay::OwnEnds for NodeEnds<'_> {
     /// Our delivery and propagation addresses and the channels we host.
     fn is_our_address(&self, dest: &[u8; ADDRESS_LEN]) -> bool {
-        *dest == self.lxmf || self.propagation == Some(*dest) || self.state.channels.hosts(dest)
+        OwnDests {
+            delivery: self.lxmf,
+            propagation: self.propagation,
+        }
+        .kind_with_channels(dest, |d| self.state.channels.hosts(d))
+        .is_some()
     }
 
     /// A Link in the registry, or one we are raising: the same pending

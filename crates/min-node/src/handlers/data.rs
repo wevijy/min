@@ -4,6 +4,7 @@
 //! Moved out of `handlers.rs` verbatim (TASK-167 row N); only visibility changed.
 
 use super::*;
+use crate::own_addr::{OwnDests, OwnKind};
 
 /// Nonce domain of a one-packet envelope under a pair (TASK-170 §5). The
 /// Link path leaves bytes `[24..32]` zero, so a non-zero domain keeps the two
@@ -221,8 +222,13 @@ pub fn handle_incoming_data_paired(
     let Some(dest_hash) = data.target.as_single() else {
         return out;
     };
-    let dest_is_delivery = dest_hash == my_lxmf_dest_hash;
-    let dest_is_propagation = my_propagation_dest_hash.is_some_and(|h| dest_hash == h);
+    let own = OwnDests {
+        delivery: *my_lxmf_dest_hash,
+        propagation: my_propagation_dest_hash.copied(),
+    }
+    .kind(dest_hash);
+    let dest_is_delivery = own == Some(OwnKind::Delivery);
+    let dest_is_propagation = own == Some(OwnKind::Propagation);
     if !dest_is_delivery && !dest_is_propagation {
         // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: the gate was completely silent.
         // The behaviour does not change — the packet is still dropped here and now,

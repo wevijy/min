@@ -55,6 +55,7 @@ pub mod link;
 pub(crate) mod member_pull;
 pub mod node;
 pub mod nonce_cache;
+pub mod own_addr;
 pub(crate) mod pair;
 pub mod pathfinder;
 pub(crate) mod peer_channel;

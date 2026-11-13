@@ -4,6 +4,7 @@
 //! Moved out of `handlers.rs` verbatim (TASK-167 row N); only visibility changed.
 
 use super::*;
+use crate::own_addr::{OwnDests, OwnKind};
 
 /// Responder-side LR handler: check the addressing, derive the session key, sign LP,
 /// register the session, and send LP to the initiator directly (`transport.send_to`).
@@ -117,24 +118,25 @@ async fn answer_link_request<T: Transport>(
     // destinations for one identity.
     // `CHANNEL-S1`: a hosted channel answers with its own key; the caller
     // passes it only for a channel address of this node.
-    let (target_kind, me) = if lr.destination_hash == my_lxmf_dest.hash {
-        (crate::link::state::LinkTargetKind::Delivery, me)
-    } else if my_propagation_dest.is_some_and(|d| d.hash == lr.destination_hash) {
-        (crate::link::state::LinkTargetKind::Propagation, me)
-    } else if let Some(channel_key) = channel_key {
-        (
+    let own = OwnDests::of(my_lxmf_dest, my_propagation_dest)
+        .kind_with_channels(&lr.destination_hash, |_| channel_key.is_some());
+    let (target_kind, me) = match (own, channel_key) {
+        (Some(OwnKind::Delivery), _) => (crate::link::state::LinkTargetKind::Delivery, me),
+        (Some(OwnKind::Propagation), _) => (crate::link::state::LinkTargetKind::Propagation, me),
+        (Some(OwnKind::Channel), Some(channel_key)) => (
             crate::link::state::LinkTargetKind::Channel {
                 dest: lr.destination_hash,
             },
             channel_key,
-        )
-    } else {
-        tracing::debug!(
-            target_hash = %hex::encode(lr.destination_hash),
-            my_hash = %hex::encode(my_lxmf_dest.hash),
-            "LR not to our destination — ignored"
-        );
-        return None;
+        ),
+        _ => {
+            tracing::debug!(
+                target_hash = %hex::encode(lr.destination_hash),
+                my_hash = %hex::encode(my_lxmf_dest.hash),
+                "LR not to our destination — ignored"
+            );
+            return None;
+        }
     };
 
     let link_id = compute_link_id(lr);
