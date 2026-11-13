@@ -47,6 +47,35 @@ pub(super) async fn request_node_path_at_start<T: Transport>(
     .await;
 }
 
+/// TASK-598: an address this node seeks a contact on takes one key, the
+/// pair's. `false` — the announce carries another and must not be recorded:
+/// the first key seen for an address is pinned, and whoever saw the path
+/// request could otherwise answer first and shut the contact out. With the
+/// pair's key, a slot an earlier announce took for the address is released,
+/// so the pin cannot refuse the true answer. Any other announce passes.
+fn admit_rendezvous_answer(
+    rendezvous: &crate::rendezvous::Rendezvous,
+    store: &min_store::Store,
+    table: &mut min_path::PathTable,
+    announce: &min_packet::AnnouncePacket,
+) -> bool {
+    let dest = announce.destination_hash;
+    match rendezvous.expects(&dest, &announce.public_key) {
+        None => true,
+        Some(false) => false,
+        Some(true) => {
+            let ours = table
+                .get(&dest)
+                .is_some_and(|entry| entry.public_identity.to_bytes() == announce.public_key);
+            if !ours {
+                crate::handlers::drop_unverified_slot(store, table, dest);
+                table.remove(&dest);
+            }
+            true
+        }
+    }
+}
+
 /// `IncomingPacket::Announce`: records the path, resumes the sends and secure sessions that waited
 /// for it, re-drives the delivery queue, and starts propagation sync when the announce opens the
 /// path to our propagation node.
@@ -83,6 +112,18 @@ pub(super) async fn on_announce<T: Transport>(
     // TASK-170 §7.3: B's stamp before this announce, so a fresh one is told
     // from one already seen.
     let stamp_before = state.paths.path_table.emitted(&announce.destination_hash);
+    if !admit_rendezvous_answer(
+        &state.rendezvous,
+        &state.store,
+        &mut state.paths.path_table,
+        &announce,
+    ) {
+        tracing::debug!(
+            dest = %hex::encode(announce.destination_hash),
+            "an answer for a sought rendezvous address with a foreign key — dropped"
+        );
+        return;
+    }
     if let Some(outcome) = handle_incoming_announce(
         clock,
         &announce,
@@ -741,5 +782,72 @@ async fn answer_waiting_path_request<T: Transport>(
         }
         Err(e) => tracing::debug!(?via, error = %e,
             "TASK-376: waiting path request answer send failed"),
+    }
+}
+
+#[cfg(test)]
+mod rendezvous_answer_tests {
+    use super::*;
+    use crate::handlers::build_rendezvous_path_response;
+    use crate::rendezvous::{Rendezvous, Seek};
+
+    const ALICE: [u8; ADDRESS_LEN] = [0xA1; ADDRESS_LEN];
+    const BOB: [u8; ADDRESS_LEN] = [0xB2; ADDRESS_LEN];
+    const NAME: [u8; min_identity::NAME_HASH_LEN] = [0x4E; min_identity::NAME_HASH_LEN];
+
+    /// A sought rendezvous address takes the pair's key and no other, even
+    /// when a foreign key got to the address first. Without the gate the
+    /// first key seen holds the slot and the true answer is refused — the
+    /// control half of the test shows that refusal.
+    #[tokio::test(start_paused = true)]
+    async fn a_sought_rendezvous_address_takes_only_the_pairs_key() {
+        let clock = Clock::virtual_paused(3_600_000 * 500 + 17_000);
+        let secret = || zeroize::Zeroizing::new([7u8; 32]);
+        let mut alice = Rendezvous::new(ALICE, clock);
+        alice.set(BOB, secret());
+        let mut bob = Rendezvous::new(BOB, clock);
+        bob.set(ALICE, secret());
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = min_path::PathTable::new();
+
+        // Somebody guessed nothing, it only answers what it overheard: a
+        // stranger's key for an address nobody here asked about yet passes
+        // as any announce does and takes the slot.
+        let Some(Seek::Ask(addr)) = alice.seek(&BOB, Duration::from_secs(15)) else {
+            panic!("scene: Alice asks for Bob");
+        };
+        let stranger = PrivateIdentity::generate();
+        let forged = build_rendezvous_path_response(&stranger, addr, NAME, clock);
+        let key = bob.answer_key(&addr).expect("scene: Bob listens on it");
+        let genuine = build_rendezvous_path_response(&key, addr, NAME, clock);
+
+        // Asked for: the foreign key is refused before anything is recorded.
+        assert!(!admit_rendezvous_answer(
+            &alice, &store, &mut table, &forged
+        ));
+        assert!(table.get(&addr).is_none());
+
+        // The slot taken beforehand, as by an announce that came when the
+        // address was not sought.
+        handle_incoming_announce(clock, &forged, &mut table, Some(&store))
+            .expect("scene: the forged announce is a valid one of its own key");
+        assert!(
+            handle_incoming_announce(clock, &genuine, &mut table, Some(&store)).is_none(),
+            "control: the pin refuses the true answer when nothing releases it"
+        );
+
+        assert!(admit_rendezvous_answer(
+            &alice, &store, &mut table, &genuine
+        ));
+        handle_incoming_announce(clock, &genuine, &mut table, Some(&store))
+            .expect("the true answer is recorded");
+        assert_eq!(
+            table.get(&addr).map(|e| e.public_identity.to_bytes()),
+            Some(key.public_bytes())
+        );
+
+        // An address this node does not seek is none of the gate's business.
+        let other = build_rendezvous_path_response(&stranger, [0x77; ADDRESS_LEN], NAME, clock);
+        assert!(admit_rendezvous_answer(&alice, &store, &mut table, &other));
     }
 }

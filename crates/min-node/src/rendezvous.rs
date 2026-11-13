@@ -17,7 +17,7 @@
 //! No I/O of its own: the node loop hands it the store, and the periods come
 //! from the node's [`Clock`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use min_crypto::rendezvous::{
@@ -77,6 +77,10 @@ pub struct Rendezvous {
     built_for: Option<u64>,
     listened: HashMap<[u8; ADDRESS_LEN], Listened>,
     sought: HashMap<[u8; ADDRESS_LEN], Sought>,
+    /// Contacts forgotten while the store may still hold their secret (it
+    /// refused the wipe, locked): [`Rendezvous::load`] must not bring them
+    /// back and erases their rows once the store lets it.
+    forgotten: HashSet<[u8; ADDRESS_LEN]>,
 }
 
 impl Rendezvous {
@@ -89,6 +93,7 @@ impl Rendezvous {
             built_for: None,
             listened: HashMap::new(),
             sought: HashMap::new(),
+            forgotten: HashSet::new(),
         }
     }
 
@@ -97,7 +102,22 @@ impl Rendezvous {
     pub fn load(&mut self, store: &min_store::Store) {
         match store.rendezvous_all() {
             Ok(rows) => {
-                self.secrets = rows.into_iter().collect();
+                let forgotten = &self.forgotten;
+                self.secrets = rows
+                    .into_iter()
+                    .filter(|(peer, _)| !forgotten.contains(peer))
+                    .collect();
+                // A contact deleted while the store refused: its secret dies
+                // at the first read the store allows, whatever became of the
+                // contact's other rows.
+                self.forgotten.retain(|peer| {
+                    store
+                        .rendezvous_forget(peer)
+                        .inspect_err(
+                            |e| tracing::warn!(error = %e, "rendezvous: forgotten secret not erased"),
+                        )
+                        .is_err()
+                });
                 self.rebuild();
             }
             Err(min_store::StoreError::Locked) => {
@@ -109,6 +129,7 @@ impl Rendezvous {
 
     /// `peer` got a secret: listen for it from now on.
     pub fn set(&mut self, peer: [u8; ADDRESS_LEN], secret: RendezvousSecret) {
+        self.forgotten.remove(&peer);
         self.secrets.insert(
             peer,
             RendezvousSecrets {
@@ -123,6 +144,7 @@ impl Rendezvous {
     /// answer of its is waited for.
     pub fn forget(&mut self, peer: &[u8; ADDRESS_LEN]) {
         self.secrets.remove(peer);
+        self.forgotten.insert(*peer);
         self.listened.retain(|_, l| l.peer != *peer);
         self.sought.retain(|_, s| s.peer != *peer);
     }
@@ -187,8 +209,7 @@ impl Rendezvous {
         public_key: &[u8; RENDEZVOUS_KEY_LEN],
     ) -> Option<Found> {
         let sought = self.sought.get(addr)?;
-        let secret = &self.secrets.get(&sought.peer)?.current;
-        let expected = key(secret, &sought.peer, sought.period).public_bytes();
+        let expected = self.expected_key(sought)?;
         if expected != *public_key {
             return None;
         }
@@ -199,6 +220,23 @@ impl Rendezvous {
             addr: *addr,
             key: expected,
         })
+    }
+
+    /// Whether a path answer for `addr` carries the pair's key: `None` when
+    /// this node did not ask for `addr`. Spends nothing — the answer's
+    /// signature is not checked yet.
+    pub fn expects(
+        &self,
+        addr: &[u8; ADDRESS_LEN],
+        public_key: &[u8; RENDEZVOUS_KEY_LEN],
+    ) -> Option<bool> {
+        let sought = self.sought.get(addr)?;
+        Some(self.expected_key(sought) == Some(*public_key))
+    }
+
+    fn expected_key(&self, sought: &Sought) -> Option<[u8; RENDEZVOUS_KEY_LEN]> {
+        let secret = &self.secrets.get(&sought.peer)?.current;
+        Some(key(secret, &sought.peer, sought.period).public_bytes())
     }
 
     fn rebuild(&mut self) {
@@ -275,7 +313,14 @@ mod tests {
 
         let answer = alice.answer_key(&addr).expect("listened").public_bytes();
         let stranger = PrivateIdentity::generate().public_bytes();
+        assert_eq!(bob.expects(&addr, &stranger), Some(false));
+        assert_eq!(bob.expects(&ALICE, &answer), None, "not asked for");
         assert_eq!(bob.found(&addr, &stranger), None, "a foreign key");
+        assert_eq!(
+            bob.expects(&addr, &answer),
+            Some(true),
+            "asking spends nothing"
+        );
         assert_eq!(
             bob.found(&addr, &answer),
             Some(Found {
@@ -285,6 +330,34 @@ mod tests {
             })
         );
         assert_eq!(bob.found(&addr, &answer), None, "the request is spent");
+    }
+
+    /// A contact deleted while the store refused the wipe does not come back
+    /// when the store is read again, and its row is erased by that read.
+    #[tokio::test(start_paused = true)]
+    async fn a_forgotten_contact_is_not_reloaded_from_the_store() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        store.rendezvous_set(&ALICE, &secret(7), 1).unwrap();
+        store
+            .rendezvous_set(&[0xC3; ADDRESS_LEN], &secret(8), 1)
+            .unwrap();
+        let mut bob = Rendezvous::new(BOB, clock());
+        bob.load(&store);
+        assert!(bob.has(&ALICE));
+
+        // The node forgets in memory; the store kept the row.
+        bob.forget(&ALICE);
+        assert!(store.rendezvous_get(&ALICE).unwrap().is_some(), "scene");
+        bob.load(&store);
+        assert!(!bob.has(&ALICE), "the deleted contact is back");
+        assert!(bob.has(&[0xC3; ADDRESS_LEN]), "control: the other pair");
+        assert_eq!(store.rendezvous_get(&ALICE).unwrap(), None);
+
+        // A new secret for the same contact is a new pairing.
+        bob.set(ALICE, secret(9));
+        store.rendezvous_set(&ALICE, &secret(9), 2).unwrap();
+        bob.load(&store);
+        assert!(bob.has(&ALICE));
     }
 
     #[tokio::test(start_paused = true)]
