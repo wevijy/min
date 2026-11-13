@@ -357,6 +357,7 @@ pub(super) async fn drive_bundle_wait<T: Transport>(
             transport,
             &state.bundles.bundle_relay,
             &mut state.bundles.bundle_pulls,
+            &mut state.rendezvous,
             events_tx,
         )
         .await;

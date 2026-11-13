@@ -146,6 +146,7 @@ pub(super) async fn request_pq_bundle<T: Transport>(
                 transport,
                 &state.bundles.bundle_relay,
                 &mut state.bundles.bundle_pulls,
+                &mut state.rendezvous,
                 events_tx,
             )
             .await
@@ -274,6 +275,7 @@ pub(super) async fn resolve<T: Transport>(
             transport,
             &state.bundles.bundle_relay,
             &mut state.bundles.bundle_pulls,
+            &mut state.rendezvous,
             events_tx,
         )
         .await;

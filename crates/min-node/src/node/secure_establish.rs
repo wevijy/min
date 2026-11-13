@@ -5,6 +5,31 @@
 
 use super::*;
 
+/// TASK-604: the `LinkRequest` of a service Link to the contact `dest_hash`.
+/// A pair with a rendezvous secret is asked on the pair's address and
+/// answers with its key, so the request names neither end; a path request
+/// goes first, for the relays to learn the key the `LinkProof` is checked
+/// with. Without the secret the contact's own address and key are used.
+/// The pending Link keeps `dest_hash` either way: it is who the Link is to.
+pub(super) async fn link_request_to_contact<T: Transport>(
+    transport: &T,
+    rendezvous: &mut crate::rendezvous::Rendezvous,
+    dest_hash: [u8; ADDRESS_LEN],
+    peer_key: [u8; 64],
+) -> crate::link::initiator::BuiltLinkRequest {
+    let Some(dial) = rendezvous.dial(&dest_hash) else {
+        return crate::link::initiator::build_direct_link_request(dest_hash, peer_key);
+    };
+    if let Some(addr) = rendezvous.seek_for_packet(&dest_hash) {
+        transport
+            .broadcast(PathRequest::new(addr, random_tag()).to_bytes())
+            .await;
+    }
+    let mut built = crate::link::initiator::build_direct_link_request(dial.addr, dial.key);
+    built.pending.dest_hash = dest_hash;
+    built
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn initiate_bundle_pull<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
@@ -14,6 +39,7 @@ pub(super) async fn initiate_bundle_pull<T: Transport>(
     transport: &T,
     relay: &crate::bundle_relay::RelayState,
     bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
+    rendezvous: &mut crate::rendezvous::Rendezvous,
     events_tx: &Option<EventSink>,
 ) {
     let IntentNoted(intent) = intent;
@@ -36,7 +62,8 @@ pub(super) async fn initiate_bundle_pull<T: Transport>(
         );
         return;
     }
-    let built = crate::link::initiator::build_direct_link_request(dest_hash, peer_pub.to_bytes());
+    let built =
+        link_request_to_contact(transport, rendezvous, dest_hash, peer_pub.to_bytes()).await;
     let link_id = built.pending.expected_link_id;
     let lr_wire = built.lr.to_bytes();
     transport.broadcast(lr_wire.clone()).await;
@@ -304,6 +331,7 @@ pub(super) async fn begin_secure_establish<T: Transport>(
                 transport,
                 bundle_relay,
                 bundle_pulls,
+                seeker.rendezvous,
                 events_tx,
             )
             .await;

@@ -1287,6 +1287,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 transport,
                                 &state.bundles.bundle_relay,
                                 &mut state.bundles.bundle_pulls,
+                                &mut state.rendezvous,
                                 events_tx,
                             )
                             .await;

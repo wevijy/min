@@ -623,6 +623,7 @@ pub(super) async fn drive_held_inbound<T: Transport>(
                     transport,
                     &state.bundles.bundle_relay,
                     &mut state.bundles.bundle_pulls,
+                    &mut state.rendezvous,
                     events_tx,
                 )
                 .await;
@@ -989,6 +990,7 @@ pub(super) async fn drive_blocked_sends<T: Transport>(
                     transport,
                     bundle_relay,
                     bundle_pulls,
+                    push.rendezvous,
                     events_tx,
                 )
                 .await;

@@ -69,6 +69,8 @@ struct Round {
     typing_seen: bool,
     /// The sender was told the target read its texts.
     read_seen: bool,
+    /// The sender bound the target's bundle it pulled.
+    bundle_bound: bool,
 }
 
 /// The air of one run and the permanent identities of its two ends.
@@ -80,13 +82,24 @@ struct Wire {
 }
 
 async fn round(nodes: u32, arm: Arm) -> Round {
-    round_tapped(nodes, arm, 1, false).await.0
+    round_tapped(nodes, arm, 1, Extra::None).await.0
+}
+
+/// What a run does beside its texts.
+#[derive(Clone, Copy, PartialEq)]
+enum Extra {
+    None,
+    /// After the texts the ends exchange a read receipt and "typing".
+    Chatter,
+    /// The sender, with no session to the target, sends "typing" and pulls
+    /// the target's bundle: each raises a Link of its own.
+    ServiceLinks,
 }
 
 /// A run with `texts` texts from the sender, [`TEXT_GAP_MS`] apart;
 /// `received` means all of them arrived. With `chatter` the ends then
 /// exchange a read receipt and "typing".
-async fn round_tapped(nodes: u32, arm: Arm, texts: u32, chatter: bool) -> (Round, Wire) {
+async fn round_tapped(nodes: u32, arm: Arm, texts: u32, extra: Extra) -> (Round, Wire) {
     let target = NodeId(nodes - 1);
     let scenario = Scenario {
         seed: 7,
@@ -174,11 +187,15 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32, chatter: bool) -> (Round
             }
         }
     };
-    let window = WINDOW + Duration::from_millis(u64::from(texts - 1) * TEXT_GAP_MS);
-    let _ = tokio::time::timeout(window, watch).await;
+    let window = WINDOW + Duration::from_millis(u64::from(texts.saturating_sub(1)) * TEXT_GAP_MS);
+    if texts > 0 {
+        let _ = tokio::time::timeout(window, watch).await;
+    } else {
+        drop(watch);
+    }
     let received = arrived == texts;
     let (mut typing_seen, mut read_seen) = (false, false);
-    if chatter {
+    if extra == Extra::Chatter {
         // What a chat sends beside its texts, each a packet of its own: the
         // reader's cursor one way, "typing" the other.
         let to = |id: NodeId| run.nodes[id.0 as usize].cmd_tx.clone();
@@ -206,6 +223,32 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32, chatter: bool) -> (Round
         };
         let _ = tokio::time::timeout(CHATTER_WINDOW, settle).await;
     }
+    let mut bundle_bound = false;
+    if extra == Extra::ServiceLinks {
+        let to_sender = run.nodes[SENDER.0 as usize].cmd_tx.clone();
+        to_sender
+            .send(NodeCommand::SendTyping {
+                peer_hash: target_addr,
+            })
+            .await
+            .expect("SendTyping accepted");
+        to_sender
+            .send(NodeCommand::RequestPqBundle {
+                dest_hash: target_addr,
+            })
+            .await
+            .expect("RequestPqBundle accepted");
+        let settle = async {
+            while let Some((node, _, ev)) = run.next_event().await {
+                match ev {
+                    NodeEvent::TypingReceived { .. } if node == target => typing_seen = true,
+                    NodeEvent::PqBundleBound { .. } if node == SENDER => bundle_bound = true,
+                    _ => {}
+                }
+            }
+        };
+        let _ = tokio::time::timeout(WINDOW, settle).await;
+    }
     let report = run.net.report();
     let frames = run.net.tapped_wire();
     run.shutdown().await;
@@ -219,6 +262,7 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32, chatter: bool) -> (Round
         proofs: sent(PktCtx::ProofPacket) + sent(PktCtx::ProofLxmf),
         typing_seen,
         read_seen,
+        bundle_bound,
     };
     (round, Wire { frames, ends })
 }
@@ -374,7 +418,7 @@ async fn blocked_peer_gets_no_path_and_no_proof() {
 /// control: the same instrument must see the permanent identity there.
 #[tokio::test(start_paused = true)]
 async fn no_permanent_identity_on_wire() {
-    let (round, wire) = round_tapped(4, Arm::Both, 3, false).await;
+    let (round, wire) = round_tapped(4, Arm::Both, 3, Extra::None).await;
     assert!(round.received, "the text arrives: {round:?}");
     assert!(!wire.frames.is_empty(), "the tap saw nothing");
     let found = leaks(&wire);
@@ -383,7 +427,7 @@ async fn no_permanent_identity_on_wire() {
         "permanent identity on the air: {found:#?}"
     );
 
-    let (_, control) = round_tapped(2, Arm::Neither, 3, false).await;
+    let (_, control) = round_tapped(2, Arm::Neither, 3, Extra::None).await;
     let seen = leaks(&control);
     assert!(
         seen.keys().any(|(_, leak)| *leak == Leak::Address),
@@ -429,7 +473,7 @@ fn the_wire_instrument_sees_keys_and_proofs() {
 async fn no_permanent_identity_on_one_packet_path() {
     let sent = |wire: &Wire, ctx: PktCtx| wire.frames.iter().filter(|(c, _)| *c == ctx).count();
 
-    let (round, wire) = round_tapped(4, Arm::Both, 1, true).await;
+    let (round, wire) = round_tapped(4, Arm::Both, 1, Extra::Chatter).await;
     assert!(round.received, "the text arrives: {round:?}");
     assert!(round.typing_seen, "\"typing\" crosses the line: {round:?}");
     assert!(
@@ -455,11 +499,46 @@ async fn no_permanent_identity_on_one_packet_path() {
         "permanent identity on the air: {found:#?}"
     );
 
-    let (_, control) = round_tapped(2, Arm::Neither, 1, true).await;
+    let (_, control) = round_tapped(2, Arm::Neither, 1, Extra::Chatter).await;
     let seen = leaks(&control);
     for leak in [
         ("Lxmf".to_string(), Leak::Address),
         ("ProofLxmf".to_string(), Leak::ProofSignature),
+    ] {
+        assert!(
+            seen.contains_key(&leak),
+            "the instrument is blind to {leak:?}: {seen:#?}"
+        );
+    }
+}
+
+/// TASK-604 AC#1-2. A Link raised beside the chat's own — here the pull of
+/// the contact's bundle — is asked on the pair's address too: across two
+/// relays the bundle arrives and nothing names either end. The pair without
+/// the secret is the control: its `LinkRequest` carries the permanent
+/// address and its `LinkProof` checks under the permanent key.
+#[tokio::test(start_paused = true)]
+async fn no_permanent_identity_on_a_bundle_pull() {
+    let sent = |wire: &Wire, ctx: PktCtx| wire.frames.iter().filter(|(c, _)| *c == ctx).count();
+
+    let (round, wire) = round_tapped(4, Arm::Both, 0, Extra::ServiceLinks).await;
+    assert!(round.bundle_bound, "the bundle arrives: {round:?}");
+    assert!(
+        sent(&wire, PktCtx::PqBundleReq) > 0,
+        "no bundle request on the air, the path under test did not run"
+    );
+    let found = leaks(&wire);
+    assert!(
+        found.is_empty(),
+        "permanent identity on the air: {found:#?}"
+    );
+
+    let (round, control) = round_tapped(2, Arm::Neither, 0, Extra::ServiceLinks).await;
+    assert!(round.bundle_bound, "neighbours pull directly: {round:?}");
+    let seen = leaks(&control);
+    for leak in [
+        ("LinkRequest".to_string(), Leak::Address),
+        ("LinkProof".to_string(), Leak::LinkProofSignature),
     ] {
         assert!(
             seen.contains_key(&leak),

@@ -59,8 +59,13 @@ pub(super) async fn carry_direct<T: Transport>(
         });
         return waits;
     }
-    let built =
-        crate::link::initiator::build_direct_link_request(dest_hash, recipient_pub.to_bytes());
+    let built = super::secure_establish::link_request_to_contact(
+        transport,
+        push.rendezvous,
+        dest_hash,
+        recipient_pub.to_bytes(),
+    )
+    .await;
     let lr_wire = built.lr.to_bytes();
     if !push.pairs.carry.raise(
         dest_hash,
@@ -81,6 +86,7 @@ pub(super) async fn carry_direct<T: Transport>(
 pub(super) async fn raise_waiting_carries<T: Transport>(
     transport: &T,
     carry: &mut crate::pair::carry::CarryLegs,
+    rendezvous: &mut crate::rendezvous::Rendezvous,
     events_tx: &Option<EventSink>,
 ) {
     while let Some(waiting) = carry.next_waiting() {
@@ -88,8 +94,13 @@ pub(super) async fn raise_waiting_carries<T: Transport>(
         let Some(first) = envelopes.next() else {
             continue;
         };
-        let built =
-            crate::link::initiator::build_direct_link_request(waiting.dest, waiting.identity);
+        let built = super::secure_establish::link_request_to_contact(
+            transport,
+            rendezvous,
+            waiting.dest,
+            waiting.identity,
+        )
+        .await;
         let lr_wire = built.lr.to_bytes();
         carry.raise(
             waiting.dest,

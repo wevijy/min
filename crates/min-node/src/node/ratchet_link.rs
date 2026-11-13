@@ -327,6 +327,7 @@ pub(super) async fn announce_a4_gate<T: Transport>(
         transport,
         &state.bundles.bundle_relay,
         &mut state.bundles.bundle_pulls,
+        &mut state.rendezvous,
         events_tx,
     )
     .await;

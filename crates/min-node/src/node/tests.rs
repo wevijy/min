@@ -10102,6 +10102,39 @@ mod pair_carry_direct_tests {
         assert_eq!(scene.metrics.snapshot().pair_carry_link_raised, 1);
     }
 
+    /// TASK-604: for a pair with a rendezvous secret the Link that carries
+    /// the envelope is asked on the pair's address, after a path request
+    /// for it; B's own address is not on the air.
+    #[tokio::test]
+    async fn the_carrying_link_of_a_pair_with_a_secret_names_its_rendezvous_address() {
+        let mut scene = Scene::new();
+        scene.state.rendezvous.set(
+            scene.bob_dest.hash,
+            zeroize::Zeroizing::new([0x5A; min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN]),
+        );
+        let dial = scene
+            .state
+            .rendezvous
+            .dial(&scene.bob_dest.hash)
+            .expect("the pair has a secret");
+        let message = scene.message(b"first");
+        scene.send(&message).await;
+        let frames = scene.out.take();
+        let [path_request, lr] = &frames[..] else {
+            panic!("a path request, then the LR: {}", frames.len())
+        };
+        let Some(IncomingPacket::PathRequest(pr)) = try_parse_packet(path_request) else {
+            panic!("a path request")
+        };
+        assert_eq!(pr.target_hash, dial.addr);
+        let Some(IncomingPacket::LinkRequest(lr)) = try_parse_packet(lr) else {
+            panic!("an LR")
+        };
+        assert_eq!(lr.destination_hash, dial.addr, "to the pair's address");
+        assert_ne!(dial.addr, scene.bob_dest.hash);
+        assert_eq!(scene.metrics.snapshot().pair_carry_link_raised, 1);
+    }
+
     /// §8: a carrying envelope no leg takes is lost and counted; nothing
     /// falls back to a classic envelope on the wire.
     #[tokio::test]
@@ -13551,6 +13584,7 @@ mod bundle_relay_node_tests {
                 &alice.out,
                 &alice.state.bundles.bundle_relay,
                 &mut alice.state.bundles.bundle_pulls,
+                &mut alice.state.rendezvous,
                 &alice.sink,
             )
             .await;

@@ -51,6 +51,15 @@ struct Sought {
     for_link: bool,
 }
 
+/// TASK-604: where a Link to a contact of a pair with a secret is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dial {
+    /// The rendezvous address the `LinkRequest` names.
+    pub addr: [u8; ADDRESS_LEN],
+    /// The key the `LinkProof` must be signed with.
+    pub key: [u8; RENDEZVOUS_KEY_LEN],
+}
+
 /// TASK-602: how long a path request sent for a packet outside a Link is
 /// not repeated while unanswered. The packet itself does not wait for the
 /// answer, so the request is only as urgent as the next packet.
@@ -223,6 +232,19 @@ impl Rendezvous {
         let secret = &self.secrets.get(peer)?.current;
         let period = rendezvous_period(self.clock.unix_secs());
         Some(rendezvous_addr(secret, peer, period))
+    }
+
+    /// TASK-604: the address and the key a Link to `peer` is asked on: what
+    /// `peer` listens on and answers with for this pair now. The seeker
+    /// derives both, so it waits for no path answer to check the
+    /// `LinkProof`. `None` when the pair has no secret.
+    pub fn dial(&self, peer: &[u8; ADDRESS_LEN]) -> Option<Dial> {
+        let secret = &self.secrets.get(peer)?.current;
+        let period = rendezvous_period(self.clock.unix_secs());
+        Some(Dial {
+            addr: rendezvous_addr(secret, peer, period),
+            key: key(secret, peer, period).public_bytes(),
+        })
     }
 
     /// TASK-602: whether `proof` is signed with the key `peer` answers with

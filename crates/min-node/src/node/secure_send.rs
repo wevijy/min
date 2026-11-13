@@ -206,6 +206,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
                 transport,
                 &state.bundles.bundle_relay,
                 bundle_pulls,
+                &mut state.rendezvous,
                 events_tx,
             )
             .await;
