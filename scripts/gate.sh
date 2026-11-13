@@ -15,8 +15,9 @@
 #   scripts/gate.sh fast     fmt + mods + spdx + tasks + metrics + scripts + licenses + secrets + test-weaken — compiles nothing, ~4s
 #   scripts/gate.sh clippy   lint, warnings are errors
 #   scripts/gate.sh test     cargo nextest run --workspace + doctests
-#   scripts/gate.sh rust     all of the above, in that order   (default)
+#   scripts/gate.sh rust     all of the above plus RustSec advisories, in plan order   (default)
 #   scripts/gate.sh android  assembleDebug + unit tests + lintDebug
+#   scripts/gate.sh advisories  cargo-deny: RustSec advisories against Cargo.lock
 #   scripts/gate.sh deny     cargo-deny: advisories/licenses/bans/sources
 #   scripts/gate.sh maven    CVE of the Android dependencies via OSV (from lock files)
 #   scripts/gate.sh coverage zero cells of the coverage matrix against a live measurement
@@ -34,6 +35,9 @@
 # `deny`, `maven` and `supply` are NOT part of `rust`/`all`: both stages go to the network
 # (the RustSec advisory DB, api.osv.dev), and offline they would go red for no reason.
 # Their place is before a release and in CI, not in pre-commit.
+# The advisories class alone IS part of `rust`/`all` (TASK-586, 2026-11-13): it
+# refreshes the database when the network answers and otherwise checks against
+# the copy on disk, saying so — offline it is stale, not red.
 #
 # The run ends with a step x status matrix and `gate: N/M steps ok (<mode>)`:
 # M counts every stage of the mode, including the ones a failure kept from
@@ -240,13 +244,26 @@ secrets_staged()  { need_gitleaks && step "gitleaks (staged)" \
 secrets_history() { need_gitleaks && step "gitleaks (history)" \
     gitleaks git "$TREE" --no-banner --redact -c "$TREE/.gitleaks.toml"; }
 
+need_cargo_deny() {
+  command -v cargo-deny >/dev/null 2>&1 && return 0
+  echo "gate: cargo-deny not installed — supply-chain checks cannot run." >&2
+  echo "      Arch: pacman -S cargo-deny | any: cargo install cargo-deny --locked" >&2
+  return 127
+}
 cargo_deny() {
-  if ! command -v cargo-deny >/dev/null 2>&1; then
-    echo "gate: cargo-deny not installed — supply-chain checks cannot run." >&2
-    echo "      Arch: pacman -S cargo-deny | any: cargo install cargo-deny --locked" >&2
-    return 127
+  need_cargo_deny && step "cargo deny" cargo deny --manifest-path "$MANIFEST" check
+}
+# RustSec advisories against Cargo.lock, the one cargo-deny class in `rust`.
+# The fetch is a separate, forgiving call: a machine without network still
+# checks, against the database it fetched last, and the line below says the
+# verdict is about that copy. With no copy at all the check itself fails.
+advisories_check() {
+  need_cargo_deny || return $?
+  if ! cargo deny --manifest-path "$MANIFEST" fetch db >/dev/null 2>&1; then
+    echo "gate: advisory database NOT refreshed (offline?) — checking against the local copy" >&2
   fi
-  step "cargo deny" cargo deny --manifest-path "$MANIFEST" check
+  step "cargo deny advisories" \
+    cargo deny --offline --manifest-path "$MANIFEST" check advisories
 }
 # Reads the resolved graph from android/**/gradle.lockfile. Without the lock it fails with
 # code 2 rather than checking direct coordinates: "checked 17 of 123" reads
@@ -383,15 +400,16 @@ case "$MODE" in
   fast)    run_plan rust_fmt_staged rust_mods spdx_check tasks_check metrics_asserted scripts_tests licenses_check secrets_staged test_weaken ;;
   clippy)  rust_clippy ;;
   test)    rust_test ;;
-  rust)    temp_sweep; run_plan rust_fmt rust_mods spdx_check tasks_check metrics_asserted scripts_tests licenses_check secrets_staged rust_clippy rust_test ;;
+  rust)    temp_sweep; run_plan rust_fmt rust_mods spdx_check tasks_check metrics_asserted scripts_tests licenses_check secrets_staged advisories_check rust_clippy rust_test ;;
   android) android_gate ;;
+  advisories) advisories_check ;;
   deny)    cargo_deny ;;
   maven)    maven_cve ;;
   coverage) sim_coverage ;;
   metrics)  metrics_asserted ;;
   supply)  run_plan cargo_deny maven_cve ;;
-  all)     temp_sweep; run_plan rust_fmt rust_mods spdx_check tasks_check metrics_asserted scripts_tests licenses_check secrets_staged rust_clippy rust_test android_gate ;;
-  *) echo "usage: scripts/gate.sh {fmt|mods|spdx|tasks|scripts|licenses|temp|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|coverage|metrics|all|tree-id}" >&2; exit 2 ;;
+  all)     temp_sweep; run_plan rust_fmt rust_mods spdx_check tasks_check metrics_asserted scripts_tests licenses_check secrets_staged advisories_check rust_clippy rust_test android_gate ;;
+  *) echo "usage: scripts/gate.sh {fmt|mods|spdx|tasks|scripts|licenses|temp|secrets|history|fast|clippy|test|rust|android|advisories|deny|maven|supply|coverage|metrics|all|tree-id}" >&2; exit 2 ;;
 esac
 RC=$?
 

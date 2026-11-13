@@ -19,7 +19,7 @@ as superseded — read the banner first; it names what replaced the claim.
 Every change must pass, at the final commit:
 
 ```bash
-scripts/gate.sh rust     # fmt, mod check, SPDX, task files, licenses, secret scan, clippy -D warnings, test --workspace
+scripts/gate.sh rust     # fmt, mod check, SPDX, task files, licenses, secret scan, RustSec advisories, clippy -D warnings, test --workspace
 ```
 
 That one script is what a hook runs and what CI will run once CI exists —

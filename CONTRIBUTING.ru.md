@@ -19,7 +19,7 @@ Min ещё до релиза и движется быстро. После пуб
 Каждое изменение на финальном коммите обязано проходить:
 
 ```bash
-scripts/gate.sh rust     # fmt, модули, SPDX, файлы задач, лицензии, скан секретов, clippy -D warnings, test --workspace
+scripts/gate.sh rust     # fmt, модули, SPDX, файлы задач, лицензии, скан секретов, уязвимости RustSec, clippy -D warnings, test --workspace
 ```
 
 Этот же скрипт зовут хуки и будет звать CI, когда тот появится
