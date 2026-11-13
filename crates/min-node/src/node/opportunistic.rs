@@ -185,6 +185,17 @@ pub(super) async fn send_opportunistic<T: Transport>(
         .rendezvous
         .wire_address(&dest_hash)
         .unwrap_or(dest_hash);
+    // The path request first: its answer passes the relays before the proof
+    // of this packet does, and gives them the key to check the proof with.
+    if let Some(addr) = push.rendezvous.seek_for_packet(&dest_hash) {
+        transport
+            .broadcast(PathRequest::new(addr, random_tag()).to_bytes())
+            .await;
+        tracing::debug!(
+            dest = %hex::encode(dest_hash),
+            "TASK-602: path request for the pair's rendezvous address before a packet"
+        );
+    }
     let pkt = DataPacket::new(wire_dest, envelope, min_packet::CONTEXT_NONE);
     let wire = pkt.to_bytes();
     // GROUP-WIRE-NO-SIZE-GATE: before this fix the opportunistic path called `to_bytes()` and

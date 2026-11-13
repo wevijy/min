@@ -440,6 +440,15 @@ async fn no_permanent_identity_on_one_packet_path() {
         sent(&wire, PktCtx::Lxmf) > 0 && sent(&wire, PktCtx::ProofLxmf) > 0,
         "no packet outside the Link, the path under test did not run"
     );
+    // Every hop a packet crosses, its proof crosses back: a relay forwards a
+    // proof only when it holds the key of the address, and it holds the key
+    // of a rendezvous address only after the path answer the sender asked
+    // for.
+    assert_eq!(
+        sent(&wire, PktCtx::ProofLxmf),
+        sent(&wire, PktCtx::Lxmf),
+        "a proof of delivery was dropped at a relay"
+    );
     let found = leaks(&wire);
     assert!(
         found.is_empty(),

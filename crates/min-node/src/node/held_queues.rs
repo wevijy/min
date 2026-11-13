@@ -420,7 +420,7 @@ pub(super) async fn replay_held_inbound<T: Transport>(
         &state.link_registry,
         &mut state.resources.resource_links,
         &mut state.pairs,
-        &state.rendezvous,
+        &mut state.rendezvous,
     );
     // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: the queue has been taken out of RAM, so we remove its
     // mirror too. Here, and not in the two callers: `take` and the removal of the mirror must go
@@ -935,7 +935,7 @@ pub(super) async fn drive_blocked_sends<T: Transport>(
         &state.link_registry,
         &mut state.resources.resource_links,
         &mut state.pairs,
-        &state.rendezvous,
+        &mut state.rendezvous,
     );
     // The marks are created before the walk and removed after it: a key that left the queue
     // during this same pass must not leave a permanent mark behind.

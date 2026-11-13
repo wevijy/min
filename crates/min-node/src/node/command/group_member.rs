@@ -89,7 +89,7 @@ pub(super) async fn add<T: Transport>(
             &state.link_registry,
             &mut state.resources.resource_links,
             &mut state.pairs,
-            &state.rendezvous,
+            &mut state.rendezvous,
         ),
     )
     .await;
@@ -182,7 +182,7 @@ pub(super) async fn remove<T: Transport>(
                 &state.link_registry,
                 &mut state.resources.resource_links,
                 &mut state.pairs,
-                &state.rendezvous,
+                &mut state.rendezvous,
             ),
         )
         .await;
@@ -236,7 +236,7 @@ pub(super) async fn remove<T: Transport>(
                 &state.link_registry,
                 &mut state.resources.resource_links,
                 &mut state.pairs,
-                &state.rendezvous,
+                &mut state.rendezvous,
             ),
         )
         .await;
@@ -488,7 +488,7 @@ async fn dispatch_member_block<T: Transport>(
         &state.link_registry,
         &mut state.resources.resource_links,
         &mut state.pairs,
-        &state.rendezvous,
+        &mut state.rendezvous,
     );
     let actor_dest = lxmf_dest_hash_of(&me.public());
     let actor_identity = me.public().hash();
@@ -704,7 +704,7 @@ async fn fan_out_group_commit<T: Transport>(
                 &state.link_registry,
                 &mut state.resources.resource_links,
                 &mut state.pairs,
-                &state.rendezvous,
+                &mut state.rendezvous,
             ),
         )
         .await;

@@ -391,7 +391,7 @@ async fn on_carry_proof<T: Transport>(
         &state.link_registry,
         &mut state.resources.resource_links,
         &mut state.pairs,
-        &state.rendezvous,
+        &mut state.rendezvous,
     );
     for envelope in carry.envelopes {
         let sent = push_resource_on_link(

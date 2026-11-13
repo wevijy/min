@@ -297,7 +297,7 @@ pub async fn handle_incoming_group_meta_paired<T: Transport>(
             &LinkRegistry::default(),
             &mut HashMap::new(),
             &mut node_pairs,
-            &crate::rendezvous::Rendezvous::none(),
+            &mut crate::rendezvous::Rendezvous::none(),
         ),
     )
     .await;

@@ -408,7 +408,7 @@ async fn send_carry<T: Transport>(
         &state.link_registry,
         &mut state.resources.resource_links,
         &mut state.pairs,
-        &state.rendezvous,
+        &mut state.rendezvous,
     );
     for envelope in envelopes {
         let counter = if super::push_resource_on_link(

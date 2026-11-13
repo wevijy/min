@@ -46,7 +46,15 @@ struct Sought {
     peer: [u8; ADDRESS_LEN],
     period: u64,
     asked_at: Instant,
+    /// A `LinkRequest` waits for the answer; `false` when only a packet
+    /// outside a Link asked (TASK-602).
+    for_link: bool,
 }
+
+/// TASK-602: how long a path request sent for a packet outside a Link is
+/// not repeated while unanswered. The packet itself does not wait for the
+/// answer, so the request is only as urgent as the next packet.
+const PACKET_SEEK_IN_FLIGHT: Duration = Duration::from_secs(60);
 
 /// What [`Rendezvous::seek`] says about the path to a contact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +74,9 @@ pub struct Found {
     pub addr: [u8; ADDRESS_LEN],
     /// The key the `LinkProof` must be signed with.
     pub key: [u8; RENDEZVOUS_KEY_LEN],
+    /// Whether a `LinkRequest` waits for this answer. `false`: only a packet
+    /// outside a Link asked, and nothing is to be raised (TASK-602).
+    pub for_link: bool,
 }
 
 /// The rendezvous state of one node.
@@ -78,6 +89,10 @@ pub struct Rendezvous {
     built_for: Option<u64>,
     listened: HashMap<[u8; ADDRESS_LEN], Listened>,
     sought: HashMap<[u8; ADDRESS_LEN], Sought>,
+    /// TASK-602: the addresses a path answer was verified for, with their
+    /// period: the relays on the way hold the key, and a packet outside a
+    /// Link asks no more.
+    reached: HashMap<[u8; ADDRESS_LEN], u64>,
     /// Contacts forgotten while the store may still hold their secret (it
     /// refused the wipe, locked): [`Rendezvous::load`] must not bring them
     /// back and erases their rows once the store lets it.
@@ -94,6 +109,7 @@ impl Rendezvous {
             built_for: None,
             listened: HashMap::new(),
             sought: HashMap::new(),
+            reached: HashMap::new(),
             forgotten: HashSet::new(),
         }
     }
@@ -231,8 +247,11 @@ impl Rendezvous {
         let addr = rendezvous_addr(secret, peer, period);
         self.sought
             .retain(|_, s| s.period.saturating_add(1) >= period);
-        if let Some(sought) = self.sought.get(&addr) {
+        if let Some(sought) = self.sought.get_mut(&addr) {
             if now.duration_since(sought.asked_at) < in_flight {
+                // A packet's request may be the one in flight: its answer
+                // must raise the Link too.
+                sought.for_link = true;
                 return Some(Seek::InFlight(addr));
             }
         }
@@ -242,9 +261,41 @@ impl Rendezvous {
                 peer: *peer,
                 period,
                 asked_at: now,
+                for_link: true,
             },
         );
         Some(Seek::Ask(addr))
+    }
+
+    /// TASK-602: the address to ask a path for before a packet outside a
+    /// Link goes to `peer`. A relay forwards the proof of such a packet only
+    /// when it holds the key of the address, and it learns the key from the
+    /// path answer. `None` when the pair has no secret, the address was
+    /// answered for in this period, or a request is in flight.
+    pub fn seek_for_packet(&mut self, peer: &[u8; ADDRESS_LEN]) -> Option<[u8; ADDRESS_LEN]> {
+        let now = Instant::now();
+        let secret = &self.secrets.get(peer)?.current;
+        let period = rendezvous_period(self.clock.unix_secs());
+        let addr = rendezvous_addr(secret, peer, period);
+        self.reached.retain(|_, p| p.saturating_add(1) >= period);
+        if self.reached.contains_key(&addr) {
+            return None;
+        }
+        if let Some(sought) = self.sought.get(&addr) {
+            if now.duration_since(sought.asked_at) < PACKET_SEEK_IN_FLIGHT {
+                return None;
+            }
+        }
+        self.sought.insert(
+            addr,
+            Sought {
+                peer: *peer,
+                period,
+                asked_at: now,
+                for_link: false,
+            },
+        );
+        Some(addr)
     }
 
     /// A path answer for `addr` carrying `public_key`: the contact it finds,
@@ -260,12 +311,14 @@ impl Rendezvous {
         if expected != *public_key {
             return None;
         }
-        let peer = sought.peer;
+        let (peer, period, for_link) = (sought.peer, sought.period, sought.for_link);
         self.sought.remove(addr);
+        self.reached.insert(*addr, period);
         Some(Found {
             peer,
             addr: *addr,
             key: expected,
+            for_link,
         })
     }
 
@@ -373,10 +426,37 @@ mod tests {
             Some(Found {
                 peer: ALICE,
                 addr,
-                key: answer
+                key: answer,
+                for_link: true,
             })
         );
         assert_eq!(bob.found(&addr, &answer), None, "the request is spent");
+    }
+
+    /// TASK-602: a packet outside a Link asks the path once, its answer
+    /// raises nothing, and the address answered for is not asked again.
+    #[tokio::test(start_paused = true)]
+    async fn a_packet_asks_the_path_once_and_raises_no_link() {
+        let (alice, mut bob) = pair();
+        let addr = bob.seek_for_packet(&ALICE).expect("asked");
+        assert!(alice.listens(&addr));
+        assert_eq!(bob.seek_for_packet(&ALICE), None, "a request is in flight");
+        let answer = alice.answer_key(&addr).expect("listened").public_bytes();
+        let found = bob.found(&addr, &answer).expect("answered");
+        assert!(!found.for_link, "only a packet asked");
+        assert_eq!(bob.seek_for_packet(&ALICE), None, "answered for");
+        assert_eq!(bob.seek_for_packet(&[9u8; ADDRESS_LEN]), None, "no secret");
+    }
+
+    /// TASK-602: a Link asked while the packet's request is in flight takes
+    /// its answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_link_seek_takes_over_the_packets_request() {
+        let (alice, mut bob) = pair();
+        let addr = bob.seek_for_packet(&ALICE).expect("asked");
+        assert_eq!(bob.seek(&ALICE, IN_FLIGHT), Some(Seek::InFlight(addr)));
+        let answer = alice.answer_key(&addr).expect("listened").public_bytes();
+        assert!(bob.found(&addr, &answer).expect("answered").for_link);
     }
 
     /// A contact deleted while the store refused the wipe does not come back

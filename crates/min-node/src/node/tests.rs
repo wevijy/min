@@ -279,7 +279,7 @@ mod queue1_blocked_send_drops {
                 &Default::default(),
                 &mut HashMap::new(),
                 &mut Default::default(),
-                &crate::rendezvous::Rendezvous::none(),
+                &mut crate::rendezvous::Rendezvous::none(),
             ),
         )
         .await;
@@ -318,7 +318,7 @@ mod queue1_blocked_send_drops {
                 &Default::default(),
                 &mut HashMap::new(),
                 &mut Default::default(),
-                &crate::rendezvous::Rendezvous::none(),
+                &mut crate::rendezvous::Rendezvous::none(),
             ),
         )
         .await;
@@ -383,7 +383,7 @@ mod queue1_blocked_send_drops {
                     &Default::default(),
                     &mut HashMap::new(),
                     &mut Default::default(),
-                    &crate::rendezvous::Rendezvous::none(),
+                    &mut crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await;
@@ -451,7 +451,7 @@ mod queue1_blocked_send_drops {
                     &Default::default(),
                     &mut HashMap::new(),
                     &mut Default::default(),
-                    &crate::rendezvous::Rendezvous::none(),
+                    &mut crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await;
@@ -490,7 +490,7 @@ mod queue1_blocked_send_drops {
                     &Default::default(),
                     &mut HashMap::new(),
                     &mut Default::default(),
-                    &crate::rendezvous::Rendezvous::none(),
+                    &mut crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await;
@@ -516,7 +516,7 @@ mod queue1_blocked_send_drops {
                 &Default::default(),
                 &mut HashMap::new(),
                 &mut Default::default(),
-                &crate::rendezvous::Rendezvous::none(),
+                &mut crate::rendezvous::Rendezvous::none(),
             ),
         )
         .await;
@@ -557,7 +557,7 @@ mod queue1_blocked_send_drops {
                     &Default::default(),
                     &mut HashMap::new(),
                     &mut Default::default(),
-                    &crate::rendezvous::Rendezvous::none(),
+                    &mut crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await;
@@ -620,7 +620,7 @@ mod queue1_blocked_send_drops {
                         &Default::default(),
                         &mut HashMap::new(),
                         &mut Default::default(),
-                        &crate::rendezvous::Rendezvous::none(),
+                        &mut crate::rendezvous::Rendezvous::none(),
                     ),
                 )
                 .await,
@@ -650,7 +650,7 @@ mod queue1_blocked_send_drops {
                     &Default::default(),
                     &mut HashMap::new(),
                     &mut Default::default(),
-                    &crate::rendezvous::Rendezvous::none(),
+                    &mut crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await,
@@ -679,7 +679,7 @@ mod queue1_blocked_send_drops {
                     &Default::default(),
                     &mut HashMap::new(),
                     &mut Default::default(),
-                    &crate::rendezvous::Rendezvous::none(),
+                    &mut crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await,
@@ -700,7 +700,7 @@ mod queue1_blocked_send_drops {
         let ratchet = Default::default();
         let links = Default::default();
         let mut resource_links = HashMap::new();
-        let no_rendezvous = crate::rendezvous::Rendezvous::none();
+        let mut no_rendezvous = crate::rendezvous::Rendezvous::none();
 
         for _ in 0..super::MAX_BLOCKED_SEND_PEERS {
             let (dest, peer) = core_only_peer();
@@ -709,7 +709,7 @@ mod queue1_blocked_send_drops {
                 &links,
                 &mut resource_links,
                 &mut pairs,
-                &no_rendezvous,
+                &mut no_rendezvous,
             );
             send_opportunistic(
                 &t,
@@ -731,7 +731,7 @@ mod queue1_blocked_send_drops {
             &links,
             &mut resource_links,
             &mut pairs,
-            &no_rendezvous,
+            &mut no_rendezvous,
         );
         let outcome = send_opportunistic(
             &t,
@@ -758,7 +758,7 @@ mod queue1_blocked_send_drops {
             &links,
             &mut resource_links,
             &mut pairs,
-            &no_rendezvous,
+            &mut no_rendezvous,
         );
         let outcome = send_opportunistic(
             &t,
@@ -847,7 +847,7 @@ mod queue1_blocked_send_drops {
                     &Default::default(),
                     &mut HashMap::new(),
                     &mut Default::default(),
-                    &crate::rendezvous::Rendezvous::none(),
+                    &mut crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await;
@@ -6801,7 +6801,7 @@ mod group_meta_resource_push {
                     &links,
                     &mut resource_links,
                     &mut pairs,
-                    &crate::rendezvous::Rendezvous::none(),
+                    &mut crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await;
@@ -6869,7 +6869,7 @@ mod group_meta_resource_push {
                     &links,
                     &mut resource_links,
                     &mut pairs,
-                    &crate::rendezvous::Rendezvous::none(),
+                    &mut crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await;
@@ -6973,7 +6973,7 @@ mod group_meta_resource_push {
                 &links,
                 &mut resource_links,
                 &mut pairs,
-                &crate::rendezvous::Rendezvous::none(),
+                &mut crate::rendezvous::Rendezvous::none(),
             ),
         )
         .await;
@@ -7117,7 +7117,7 @@ mod group_meta_resource_push {
                 &Default::default(),
                 &mut HashMap::new(),
                 &mut pairs,
-                &crate::rendezvous::Rendezvous::none(),
+                &mut crate::rendezvous::Rendezvous::none(),
             ),
         )
         .await;
@@ -7183,7 +7183,7 @@ mod group_meta_resource_push {
                 &Default::default(),
                 &mut HashMap::new(),
                 &mut pairs,
-                &crate::rendezvous::Rendezvous::none(),
+                &mut crate::rendezvous::Rendezvous::none(),
             ),
         )
         .await;
@@ -7315,7 +7315,7 @@ mod group_meta_resource_push {
                         &self.links,
                         &mut self.resource_links,
                         &mut self.pairs,
-                        &crate::rendezvous::Rendezvous::none(),
+                        &mut crate::rendezvous::Rendezvous::none(),
                     ),
                 )
                 .await;
@@ -9505,7 +9505,7 @@ mod pair_carry_direct_tests {
                     &state.link_registry,
                     &mut state.resources.resource_links,
                     &mut state.pairs,
-                    &state.rendezvous,
+                    &mut state.rendezvous,
                 ),
             )
             .await
@@ -9908,7 +9908,7 @@ mod pair_carry_direct_tests {
                     &state.link_registry,
                     &mut state.resources.resource_links,
                     &mut state.pairs,
-                    &state.rendezvous,
+                    &mut state.rendezvous,
                 ),
             )
             .await;

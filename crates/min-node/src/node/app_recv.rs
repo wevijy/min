@@ -1066,7 +1066,7 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
         &state.link_registry,
         &mut state.resources.resource_links,
         &mut state.pairs,
-        &state.rendezvous,
+        &mut state.rendezvous,
     );
     let consumed = handle_incoming_group_meta_pushing(
         clock,

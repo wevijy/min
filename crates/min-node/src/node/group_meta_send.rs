@@ -246,8 +246,9 @@ pub(crate) struct MetaResourcePush<'a> {
     /// TASK-170 §6: the pairs a send is sealed under, where a new outbound
     /// pair is recorded, and the direct legs that carry it (§3.1).
     pub pairs: &'a mut crate::pair::store::NodePairs,
-    /// TASK-602: the address a packet to a contact goes on the air with.
-    pub rendezvous: &'a crate::rendezvous::Rendezvous,
+    /// TASK-602: the address a packet to a contact goes on the air with, and
+    /// the record of the paths asked for it.
+    pub rendezvous: &'a mut crate::rendezvous::Rendezvous,
 }
 
 impl<'a> MetaResourcePush<'a> {
@@ -266,7 +267,7 @@ impl<'a> MetaResourcePush<'a> {
         links: &'a LinkRegistry,
         resource_links: &'a mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
         pairs: &'a mut crate::pair::store::NodePairs,
-        rendezvous: &'a crate::rendezvous::Rendezvous,
+        rendezvous: &'a mut crate::rendezvous::Rendezvous,
     ) -> Self {
         Self {
             ratchet,

@@ -137,7 +137,12 @@ pub(super) async fn on_announce<T: Transport>(
             .rendezvous
             .found(&announce.destination_hash, &announce.public_key)
         {
-            super::secure_establish::rendezvous_found(found, me, transport, events_tx, state).await;
+            // TASK-602: a packet outside a Link asked only so that the relays
+            // learn the key; nothing is raised for it.
+            if found.for_link {
+                super::secure_establish::rendezvous_found(found, me, transport, events_tx, state)
+                    .await;
+            }
             return;
         }
         state.pairs.proofs.note_announce(

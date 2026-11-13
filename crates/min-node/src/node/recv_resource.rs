@@ -649,7 +649,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                                             &state.link_registry,
                                             &mut state.resources.resource_links,
                                             &mut state.pairs,
-                                            &state.rendezvous,
+                                            &mut state.rendezvous,
                                         ),
                                     )
                                     .await;
@@ -1312,7 +1312,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 &state.link_registry,
                                 &mut state.resources.resource_links,
                                 &mut state.pairs,
-                                &state.rendezvous,
+                                &mut state.rendezvous,
                             ),
                         )
                         .await;
@@ -1349,7 +1349,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 &state.link_registry,
                                 &mut state.resources.resource_links,
                                 &mut state.pairs,
-                                &state.rendezvous,
+                                &mut state.rendezvous,
                             ),
                         )
                         .await;
