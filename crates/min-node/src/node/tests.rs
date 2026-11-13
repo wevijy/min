@@ -245,6 +245,10 @@ mod queue1_blocked_send_drops {
             pn_uploads: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
+            rendezvous: crate::rendezvous::Rendezvous::new(
+                [0; ADDRESS_LEN],
+                crate::clock::Clock::real(),
+            ),
         }
     }
 
@@ -1093,6 +1097,10 @@ mod node_helper_tests {
             pn_uploads: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
+            rendezvous: crate::rendezvous::Rendezvous::new(
+                [0; ADDRESS_LEN],
+                crate::clock::Clock::real(),
+            ),
         }
     }
 
@@ -5395,6 +5403,10 @@ mod delivery_tick_establish_tests {
             pn_uploads: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
+            rendezvous: crate::rendezvous::Rendezvous::new(
+                [0; ADDRESS_LEN],
+                crate::clock::Clock::real(),
+            ),
         }
     }
 
@@ -5876,6 +5888,10 @@ mod prekey_rotation_tick_tests {
             pn_uploads: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
+            rendezvous: crate::rendezvous::Rendezvous::new(
+                [0; ADDRESS_LEN],
+                crate::clock::Clock::real(),
+            ),
         }
     }
 
@@ -6285,6 +6301,10 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
             pn_uploads: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
+            rendezvous: crate::rendezvous::Rendezvous::new(
+                [0; ADDRESS_LEN],
+                crate::clock::Clock::real(),
+            ),
         }
     }
 

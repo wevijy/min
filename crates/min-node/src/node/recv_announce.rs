@@ -89,6 +89,16 @@ pub(super) async fn on_announce<T: Transport>(
         &mut state.paths.path_table,
         Some(&state.store),
     ) {
+        // TASK-598: the answer to our path request for a rendezvous address.
+        // It names no identity and is nobody's card: the Link goes up and
+        // nothing below, which reacts to a peer's card, runs for it.
+        if let Some(found) = state
+            .rendezvous
+            .found(&announce.destination_hash, &announce.public_key)
+        {
+            super::secure_establish::rendezvous_found(found, me, transport, events_tx, state).await;
+            return;
+        }
         state.pairs.proofs.note_announce(
             &outcome.destination_hash,
             stamp_before,
@@ -227,6 +237,10 @@ pub(super) async fn on_announce<T: Transport>(
                 &state.paths.path_table,
                 &state.client_legs,
                 true,
+                Seeker {
+                    rendezvous: &mut state.rendezvous,
+                    asked: &mut state.announce.neighbour_announces,
+                },
             )
             .await;
             // BUG-ESTABLISH-LOST-ON-PULL: the rule lives in
@@ -430,6 +444,10 @@ pub(super) async fn on_announce<T: Transport>(
                     &state.paths.path_table,
                     &state.client_legs,
                     true,
+                    Seeker {
+                        rendezvous: &mut state.rendezvous,
+                        asked: &mut state.announce.neighbour_announces,
+                    },
                 )
                 .await;
             }

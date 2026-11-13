@@ -3,6 +3,7 @@
 //! bundle, open a PQ-Link.
 
 use super::*;
+use crate::events::SecretBytes;
 
 /// [`NodeCommand::ForgetContact`].
 pub(super) fn forget(
@@ -37,6 +38,9 @@ pub(super) fn forget(
             None
         }
     };
+    // TASK-598: the pair's addresses stop being ours with the contact, store
+    // refusal or not — a deleted contact must not find us.
+    state.rendezvous.forget(&peer_hash);
     let path_removed = state.paths.path_table.remove(&peer_hash);
     let ratchet_removed = state.ratchet_registry.remove(&peer_hash);
     info!(
@@ -48,6 +52,27 @@ pub(super) fn forget(
         ratchet_removed,
         "Contact-delete S2: ForgetContact complete"
     );
+}
+
+/// [`NodeCommand::SetRendezvousSecret`].
+pub(super) fn set_rendezvous_secret(
+    state: &mut NodeLoopState,
+    clock: Clock,
+    peer_hash: [u8; ADDRESS_LEN],
+    secret: SecretBytes,
+) {
+    // The store first: a secret the disk refused would be listened on until
+    // the restart and gone after it.
+    if let Err(e) = state
+        .store
+        .rendezvous_set(&peer_hash, secret.expose(), clock.unix_ms_i64())
+    {
+        warn!(peer = %hex::encode(peer_hash), error = %e, "rendezvous secret not stored");
+        return;
+    }
+    state
+        .rendezvous
+        .set(peer_hash, zeroize::Zeroizing::new(*secret.expose()));
 }
 
 /// [`NodeCommand::ResetRatchet`].

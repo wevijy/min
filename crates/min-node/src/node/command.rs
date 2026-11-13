@@ -66,9 +66,21 @@ pub(super) async fn request_secure_session<T: Transport>(
         &state.paths.path_table,
         &state.client_legs,
         true,
+        Seeker {
+            rendezvous: &mut state.rendezvous,
+            asked: &mut state.announce.neighbour_announces,
+        },
     )
     .await;
     match started {
+        // TASK-598: the path request for the rendezvous address is out; the
+        // request waits for its answer like any path resolve.
+        SecureEstablishStart::RendezvousPath => {
+            state
+                .delivery
+                .pending_secure_establish
+                .insert(dest_hash, tokio::time::Instant::now());
+        }
         SecureEstablishStart::Unknown => {
             broadcast_path_request(
                 dest_hash,
@@ -557,6 +569,8 @@ pub(super) async fn on_command<T: Transport>(
             .await;
             // TASK-170 §6: a node booted locked reads its pair sidecar now.
             state.pairs.load(&state.store, clock.unix_secs());
+            // TASK-598: so are the rendezvous secrets.
+            state.rendezvous.load(&state.store);
             // TASK-252: group state a locked store refused reaches the disk.
             state.group_registry.persist_unsaved(&mut state.store);
             state.group_registry.persist_prejoin(me, &mut state.store);
@@ -751,6 +765,9 @@ pub(super) async fn handle_command<T: Transport>(
             info!("SEC-9: Store locked — DEK zeroed, new seal/open will be rejected");
         }
         NodeCommand::ForgetContact { peer_hash } => contact::forget(state, events_tx, peer_hash),
+        NodeCommand::SetRendezvousSecret { peer_hash, secret } => {
+            contact::set_rendezvous_secret(state, clock, peer_hash, secret)
+        }
         NodeCommand::ResetRatchet { peer_credential_pk } => {
             contact::reset_ratchet(state, peer_credential_pk)
         }

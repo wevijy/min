@@ -456,6 +456,7 @@ pub(super) async fn on_path_retry<T: Transport>(
                             false,
                             &state.paths.path_table,
                             &state.client_legs,
+                            prl.via,
                         )
                         .await;
                     }

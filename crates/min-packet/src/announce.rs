@@ -185,9 +185,26 @@ impl AnnouncePacket {
         random_hash: [u8; RANDOM_HASH_LEN],
         app_data: &[u8],
     ) -> Self {
+        Self::build_for(
+            identity,
+            destination.hash,
+            destination.name_hash,
+            random_hash,
+            app_data,
+        )
+    }
+
+    /// [`AnnouncePacket::build`] for an address that is not recomputed from
+    /// `identity`: a rendezvous address answers with a key derived for it
+    /// (TASK-598), and no `Destination` stands behind the pair.
+    pub fn build_for(
+        identity: &PrivateIdentity,
+        destination_hash: [u8; ADDRESS_LEN],
+        name_hash: [u8; NAME_HASH_LEN],
+        random_hash: [u8; RANDOM_HASH_LEN],
+        app_data: &[u8],
+    ) -> Self {
         let public_key = identity.public_bytes();
-        let destination_hash = destination.hash;
-        let name_hash = destination.name_hash;
 
         let signed = build_signed_data(
             &destination_hash,

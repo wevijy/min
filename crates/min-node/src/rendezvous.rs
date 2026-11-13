@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-598: the rendezvous addresses of this node's contact pairs
+//! (`plans/unlinkable-addresses.md` §3.1, §0.1 P6, P7).
+//!
+//! A pair of contacts shares a secret (`min_store::rendezvous`). From it the
+//! node derives, per period, the address it **listens** on for that contact
+//! and the address it **seeks** the contact on; the two differ, each names
+//! the one being looked for. Neither is derivable from a contact card, and
+//! the addresses of two periods or two pairs share nothing.
+//!
+//! An address answers with a key derived from the same secret
+//! ([`min_crypto::rendezvous::rendezvous_key_seed`]): the path answer and
+//! the `LinkProof` are signed by it, never by the node's identity. A relay
+//! learns it from the path answer passing through and checks the proof with
+//! it; the seeker computes it beforehand and takes no other.
+//!
+//! No I/O of its own: the node loop hands it the store, and the periods come
+//! from the node's [`Clock`].
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use min_crypto::rendezvous::{
+    listened_periods, rendezvous_addr, rendezvous_key_seed, rendezvous_period, RendezvousSecret,
+};
+use min_identity::{PrivateIdentity, ADDRESS_LEN};
+use min_store::rendezvous::RendezvousSecrets;
+use tokio::time::Instant;
+use zeroize::Zeroizing;
+
+use crate::clock::Clock;
+
+/// Width of the core public key an address answers with.
+pub const RENDEZVOUS_KEY_LEN: usize = 64;
+
+/// One address this node answers on.
+struct Listened {
+    peer: [u8; ADDRESS_LEN],
+    secret: RendezvousSecret,
+    period: u64,
+}
+
+/// One address this node asked a path for.
+struct Sought {
+    peer: [u8; ADDRESS_LEN],
+    period: u64,
+    asked_at: Instant,
+}
+
+/// What [`Rendezvous::seek`] says about the path to a contact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seek {
+    /// Ask for a path to this address now.
+    Ask([u8; ADDRESS_LEN]),
+    /// A request for this address is still in flight.
+    InFlight([u8; ADDRESS_LEN]),
+}
+
+/// A verified path answer: the contact `peer` answers on `addr` with `key`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Found {
+    /// The contact's identity address.
+    pub peer: [u8; ADDRESS_LEN],
+    /// The rendezvous address the `LinkRequest` goes to.
+    pub addr: [u8; ADDRESS_LEN],
+    /// The key the `LinkProof` must be signed with.
+    pub key: [u8; RENDEZVOUS_KEY_LEN],
+}
+
+/// The rendezvous state of one node.
+pub struct Rendezvous {
+    /// This node's delivery address: the listener its contacts name.
+    me: [u8; ADDRESS_LEN],
+    clock: Clock,
+    secrets: HashMap<[u8; ADDRESS_LEN], RendezvousSecrets>,
+    /// The period `listened` was built for.
+    built_for: Option<u64>,
+    listened: HashMap<[u8; ADDRESS_LEN], Listened>,
+    sought: HashMap<[u8; ADDRESS_LEN], Sought>,
+}
+
+impl Rendezvous {
+    /// A node with the delivery address `me` and no contacts yet.
+    pub fn new(me: [u8; ADDRESS_LEN], clock: Clock) -> Self {
+        Self {
+            me,
+            clock,
+            secrets: HashMap::new(),
+            built_for: None,
+            listened: HashMap::new(),
+            sought: HashMap::new(),
+        }
+    }
+
+    /// Read every pair's secret from `store`. A locked store leaves the set
+    /// as it is: the node reads again once it is unlocked.
+    pub fn load(&mut self, store: &min_store::Store) {
+        match store.rendezvous_all() {
+            Ok(rows) => {
+                self.secrets = rows.into_iter().collect();
+                self.rebuild();
+            }
+            Err(min_store::StoreError::Locked) => {
+                tracing::debug!("rendezvous: store locked, secrets not read yet");
+            }
+            Err(e) => tracing::warn!(error = %e, "rendezvous: secrets unreadable"),
+        }
+    }
+
+    /// `peer` got a secret: listen for it from now on.
+    pub fn set(&mut self, peer: [u8; ADDRESS_LEN], secret: RendezvousSecret) {
+        self.secrets.insert(
+            peer,
+            RendezvousSecrets {
+                current: secret,
+                candidate: None,
+            },
+        );
+        self.rebuild();
+    }
+
+    /// `peer` is deleted or blocked: its addresses are no longer ours and no
+    /// answer of its is waited for.
+    pub fn forget(&mut self, peer: &[u8; ADDRESS_LEN]) {
+        self.secrets.remove(peer);
+        self.listened.retain(|_, l| l.peer != *peer);
+        self.sought.retain(|_, s| s.peer != *peer);
+    }
+
+    /// Whether `peer` is reached by rendezvous address.
+    pub fn has(&self, peer: &[u8; ADDRESS_LEN]) -> bool {
+        self.secrets.contains_key(peer)
+    }
+
+    /// Rebuild the listened set when the clock crossed into another period.
+    pub fn refresh(&mut self) {
+        if self.built_for != Some(rendezvous_period(self.clock.unix_secs())) {
+            self.rebuild();
+        }
+    }
+
+    /// Whether `addr` is one this node answers on. The set covers the period
+    /// it was built for and both neighbours, so a set one period stale still
+    /// holds the current addresses.
+    pub fn listens(&self, addr: &[u8; ADDRESS_LEN]) -> bool {
+        self.listened.contains_key(addr)
+    }
+
+    /// The key this node answers with on `addr`; `None` when it does not
+    /// listen there.
+    pub fn answer_key(&self, addr: &[u8; ADDRESS_LEN]) -> Option<PrivateIdentity> {
+        let listened = self.listened.get(addr)?;
+        Some(key(&listened.secret, &self.me, listened.period))
+    }
+
+    /// The address to find `peer` on now; `None` when the pair has no
+    /// secret. A request younger than `in_flight` is not repeated.
+    pub fn seek(&mut self, peer: &[u8; ADDRESS_LEN], in_flight: Duration) -> Option<Seek> {
+        let now = Instant::now();
+        let secret = &self.secrets.get(peer)?.current;
+        let period = rendezvous_period(self.clock.unix_secs());
+        let addr = rendezvous_addr(secret, peer, period);
+        self.sought
+            .retain(|_, s| s.period.saturating_add(1) >= period);
+        if let Some(sought) = self.sought.get(&addr) {
+            if now.duration_since(sought.asked_at) < in_flight {
+                return Some(Seek::InFlight(addr));
+            }
+        }
+        self.sought.insert(
+            addr,
+            Sought {
+                peer: *peer,
+                period,
+                asked_at: now,
+            },
+        );
+        Some(Seek::Ask(addr))
+    }
+
+    /// A path answer for `addr` carrying `public_key`: the contact it finds,
+    /// when this node asked for that address and the key is the pair's. The
+    /// request is spent by it.
+    pub fn found(
+        &mut self,
+        addr: &[u8; ADDRESS_LEN],
+        public_key: &[u8; RENDEZVOUS_KEY_LEN],
+    ) -> Option<Found> {
+        let sought = self.sought.get(addr)?;
+        let secret = &self.secrets.get(&sought.peer)?.current;
+        let expected = key(secret, &sought.peer, sought.period).public_bytes();
+        if expected != *public_key {
+            return None;
+        }
+        let peer = sought.peer;
+        self.sought.remove(addr);
+        Some(Found {
+            peer,
+            addr: *addr,
+            key: expected,
+        })
+    }
+
+    fn rebuild(&mut self) {
+        let unix_secs = self.clock.unix_secs();
+        self.listened.clear();
+        for (peer, secrets) in &self.secrets {
+            for secret in std::iter::once(&secrets.current).chain(secrets.candidate.as_ref()) {
+                for period in listened_periods(unix_secs) {
+                    self.listened.insert(
+                        rendezvous_addr(secret, &self.me, period),
+                        Listened {
+                            peer: *peer,
+                            secret: secret.clone(),
+                            period,
+                        },
+                    );
+                }
+            }
+        }
+        self.built_for = Some(rendezvous_period(unix_secs));
+    }
+}
+
+/// The key pair `listener` answers with in `period` of the pair `secret`.
+fn key(secret: &RendezvousSecret, listener: &[u8; ADDRESS_LEN], period: u64) -> PrivateIdentity {
+    let seed = rendezvous_key_seed(secret, listener, period);
+    let mut sign = Zeroizing::new([0u8; 32]);
+    let mut enc = Zeroizing::new([0u8; 32]);
+    sign.copy_from_slice(&seed[..32]);
+    enc.copy_from_slice(&seed[32..]);
+    PrivateIdentity::from_seeds(*sign, *enc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use min_crypto::rendezvous::{RENDEZVOUS_PERIOD_SECS, RENDEZVOUS_SECRET_LEN};
+
+    const ALICE: [u8; ADDRESS_LEN] = [0xA1; ADDRESS_LEN];
+    const BOB: [u8; ADDRESS_LEN] = [0xB2; ADDRESS_LEN];
+    const T0: u64 = RENDEZVOUS_PERIOD_SECS * 1000 + 17;
+
+    fn clock() -> Clock {
+        Clock::virtual_paused(T0 * 1000)
+    }
+    const IN_FLIGHT: Duration = Duration::from_secs(15);
+
+    fn secret(byte: u8) -> RendezvousSecret {
+        Zeroizing::new([byte; RENDEZVOUS_SECRET_LEN])
+    }
+
+    fn pair() -> (Rendezvous, Rendezvous) {
+        let mut alice = Rendezvous::new(ALICE, clock());
+        let mut bob = Rendezvous::new(BOB, clock());
+        alice.set(BOB, secret(7));
+        bob.set(ALICE, secret(7));
+        (alice, bob)
+    }
+
+    fn ask(seeker: &mut Rendezvous, peer: &[u8; ADDRESS_LEN]) -> [u8; ADDRESS_LEN] {
+        match seeker.seek(peer, IN_FLIGHT) {
+            Some(Seek::Ask(addr)) => addr,
+            other => panic!("expected a fresh request, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_seeker_finds_the_listener_and_checks_its_key() {
+        let (alice, mut bob) = pair();
+        let addr = ask(&mut bob, &ALICE);
+        assert_ne!(addr, ALICE, "the identity address is not asked for");
+        assert!(alice.listens(&addr));
+        assert!(!bob.listens(&addr), "each side listens on its own address");
+
+        let answer = alice.answer_key(&addr).expect("listened").public_bytes();
+        let stranger = PrivateIdentity::generate().public_bytes();
+        assert_eq!(bob.found(&addr, &stranger), None, "a foreign key");
+        assert_eq!(
+            bob.found(&addr, &answer),
+            Some(Found {
+                peer: ALICE,
+                addr,
+                key: answer
+            })
+        );
+        assert_eq!(bob.found(&addr, &answer), None, "the request is spent");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_nobody_asked_for_finds_nothing() {
+        let (alice, mut bob) = pair();
+        let addr = rendezvous_addr(&secret(7), &ALICE, rendezvous_period(T0));
+        let answer = alice.answer_key(&addr).unwrap().public_bytes();
+        assert_eq!(bob.found(&addr, &answer), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_in_flight_is_not_repeated() {
+        let (_, mut bob) = pair();
+        let addr = ask(&mut bob, &ALICE);
+        assert_eq!(bob.seek(&ALICE, IN_FLIGHT), Some(Seek::InFlight(addr)));
+        tokio::time::advance(IN_FLIGHT).await;
+        assert_eq!(ask(&mut bob, &ALICE), addr);
+        assert_eq!(bob.seek(&[0xC3; ADDRESS_LEN], IN_FLIGHT), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_node_listens_a_period_either_side_and_moves_with_the_clock() {
+        let (mut alice, _) = pair();
+        let at = |period: u64| rendezvous_addr(&secret(7), &ALICE, period);
+        let t = rendezvous_period(T0);
+        for period in [t - 1, t, t + 1] {
+            assert!(alice.listens(&at(period)), "period {period}");
+        }
+        assert!(!alice.listens(&at(t + 2)));
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        alice.refresh();
+        assert!(!alice.listens(&at(t + 2)), "same period: nothing rebuilt");
+        tokio::time::advance(Duration::from_secs(RENDEZVOUS_PERIOD_SECS)).await;
+        alice.refresh();
+        assert!(alice.listens(&at(t + 2)));
+        assert!(!alice.listens(&at(t - 1)), "the old address is dropped");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_key_of_an_address_survives_a_restart() {
+        let (alice, _) = pair();
+        let (again, _) = pair();
+        let addr = rendezvous_addr(&secret(7), &ALICE, rendezvous_period(T0));
+        assert_eq!(
+            alice.answer_key(&addr).unwrap().public_bytes(),
+            again.answer_key(&addr).unwrap().public_bytes()
+        );
+        let next = rendezvous_addr(&secret(7), &ALICE, rendezvous_period(T0) + 1);
+        assert_ne!(
+            alice.answer_key(&addr).unwrap().public_bytes(),
+            alice.answer_key(&next).unwrap().public_bytes(),
+            "two periods share no key"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_forgotten_contact_is_neither_listened_for_nor_awaited() {
+        let (mut alice, mut bob) = pair();
+        let to_alice = ask(&mut bob, &ALICE);
+        let to_bob = ask(&mut alice, &BOB);
+        let bob_answer = bob.answer_key(&to_bob).unwrap().public_bytes();
+
+        alice.forget(&BOB);
+        assert!(!alice.has(&BOB));
+        assert!(!alice.listens(&to_alice));
+        assert!(alice.answer_key(&to_alice).is_none());
+        assert_eq!(alice.found(&to_bob, &bob_answer), None);
+        assert_eq!(alice.seek(&BOB, IN_FLIGHT), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_candidate_is_listened_for_beside_the_secret() {
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        store.unlock([7; 32]);
+        store.rendezvous_set(&BOB, &[7; 32], 1).unwrap();
+        store.rendezvous_propose(&BOB, &[8; 32]).unwrap();
+        let mut alice = Rendezvous::new(ALICE, clock());
+        alice.load(&store);
+        let t = rendezvous_period(T0);
+        assert!(alice.listens(&rendezvous_addr(&secret(7), &ALICE, t)));
+        assert!(alice.listens(&rendezvous_addr(&secret(8), &ALICE, t)));
+
+        store.lock();
+        alice.load(&store);
+        assert!(alice.has(&BOB), "a locked store does not empty the set");
+    }
+}

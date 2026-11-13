@@ -47,6 +47,8 @@ pub(super) struct NodeLoopState {
     pub(super) channels: channel::Channels,
     /// TASK-170: pair secrets both ways and their deferred sidecar write.
     pub(super) pairs: crate::pair::store::NodePairs,
+    /// TASK-598: the rendezvous addresses listened on and sought.
+    pub(super) rendezvous: crate::rendezvous::Rendezvous,
 }
 
 /// Paths: the table, the resolves in flight, the answers we owe.

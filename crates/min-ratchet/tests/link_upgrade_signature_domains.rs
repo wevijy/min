@@ -138,7 +138,7 @@ const SITES: &[Site] = &[
     site(
         "min-packet/src/announce.rs",
         Sign,
-        "build",
+        "build_for",
         Some(6),
         "announce",
     ),

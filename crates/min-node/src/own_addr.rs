@@ -10,6 +10,8 @@
 
 use min_identity::{Destination, ADDRESS_LEN};
 
+use crate::rendezvous::Rendezvous;
+
 /// What an address of this node is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnKind {
@@ -19,6 +21,9 @@ pub enum OwnKind {
     Propagation,
     /// A channel this node hosts.
     Channel,
+    /// A rendezvous address of one of this node's contact pairs (TASK-598):
+    /// answered with the key of that address, never with the node's own.
+    Rendezvous,
 }
 
 /// The addresses this node answers for under its own identity.
@@ -51,6 +56,29 @@ impl OwnDests {
         }
     }
 
+    /// [`OwnDests::kind`] for a site that also answers on rendezvous
+    /// addresses. The own destinations win.
+    pub fn kind_listening(
+        &self,
+        dest: &[u8; ADDRESS_LEN],
+        rendezvous: &Rendezvous,
+    ) -> Option<OwnKind> {
+        self.kind(dest)
+            .or_else(|| rendezvous.listens(dest).then_some(OwnKind::Rendezvous))
+    }
+
+    /// Every address this node ends: its destinations, the rendezvous
+    /// addresses it listens on and the channels `hosts` names.
+    pub fn kind_among(
+        &self,
+        dest: &[u8; ADDRESS_LEN],
+        rendezvous: &Rendezvous,
+        hosts: impl FnOnce(&[u8; ADDRESS_LEN]) -> bool,
+    ) -> Option<OwnKind> {
+        self.kind_listening(dest, rendezvous)
+            .or_else(|| hosts(dest).then_some(OwnKind::Channel))
+    }
+
     /// [`OwnDests::kind`] for a site that also serves hosted channels:
     /// `hosts` says whether `dest` is one. The own destinations win, so
     /// `hosts` is not asked for them.
@@ -76,8 +104,8 @@ mod tests {
     /// TASK-597 AC#1. One question names the kind of every own address and
     /// refuses a foreign one; the five sites that used to compare hashes
     /// themselves hold no such comparison any more.
-    #[test]
-    fn own_address_kind_is_asked_in_one_place() {
+    #[tokio::test(start_paused = true)]
+    async fn own_address_kind_is_asked_in_one_place() {
         let own = OwnDests {
             delivery: DELIVERY,
             propagation: Some(PROPAGATION),
@@ -96,6 +124,31 @@ mod tests {
             Some(OwnKind::Delivery)
         );
         assert_eq!(own.kind_with_channels(&FOREIGN, hosts), None);
+
+        // A rendezvous address is ours while its pair holds a secret.
+        let clock = crate::clock::Clock::virtual_paused(0);
+        let mut rendezvous = Rendezvous::new(DELIVERY, clock);
+        let secret = zeroize::Zeroizing::new([9u8; 32]);
+        rendezvous.set(FOREIGN, secret.clone());
+        let listened = min_crypto::rendezvous::rendezvous_addr(&secret, &DELIVERY, 0);
+        assert_eq!(
+            own.kind_listening(&listened, &rendezvous),
+            Some(OwnKind::Rendezvous)
+        );
+        assert_eq!(
+            own.kind_listening(&DELIVERY, &rendezvous),
+            Some(OwnKind::Delivery)
+        );
+        assert_eq!(
+            own.kind_among(&listened, &rendezvous, |_| panic!("not asked")),
+            Some(OwnKind::Rendezvous)
+        );
+        assert_eq!(
+            own.kind_among(&CHANNEL, &rendezvous, hosts),
+            Some(OwnKind::Channel)
+        );
+        rendezvous.forget(&FOREIGN);
+        assert_eq!(own.kind_among(&listened, &rendezvous, |_| false), None);
 
         let no_node = OwnDests {
             delivery: DELIVERY,

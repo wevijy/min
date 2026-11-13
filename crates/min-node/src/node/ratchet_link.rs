@@ -462,7 +462,15 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
     // (`link::budget::hops_to`) and for its key (§16.5 D5).
     path_table: &PathTable,
     client_legs: &crate::client_channel::ClientLegs,
+    // TASK-598: the rendezvous address the LR goes to and the key its LP is
+    // signed with. `dest_hash` stays the peer's identity address: sessions
+    // are keyed by it and the Link's upgrade binds it, off the wire.
+    via: Option<crate::rendezvous::Found>,
 ) {
+    let (link_dest, link_key) = match via {
+        Some(found) => (found.addr, found.key),
+        None => (dest_hash, recipient_pub.to_bytes()),
+    };
     // §16.5 D5: past its LP the attempt waits for its upgrade in
     // `client_legs`, where the callers' «LR in flight» checks do not look. A
     // second LR here would be a second handshake to the same peer, and the
@@ -497,7 +505,7 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
             return;
         }
     };
-    let hops = crate::link::budget::hops_to(&dest_hash, Some(path_table), Some(&*store));
+    let hops = crate::link::budget::hops_to(&link_dest, Some(path_table), Some(&*store));
     let lp_wait = crate::link::budget::link_proof_wait(RATCHET_LINK_TTL_BASE, hops);
     // A-S1 S3c: if a persisted MLS session with the peer exists, try a resume without
     // a BUNDLE, via restore-LR (epoch + fingerprint marker). The responder looks for
@@ -518,11 +526,9 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
                 .ok()
                 .map(|s| s.state_fingerprint());
             if let Some(fp) = fp_opt {
-                let built = crate::link::initiator::build_restore_link_request(
-                    dest_hash,
-                    recipient_pub.to_bytes(),
-                    fp,
-                );
+                let mut built =
+                    crate::link::initiator::build_restore_link_request(link_dest, link_key, fp);
+                built.pending.dest_hash = dest_hash;
                 let expected_link_id = built.pending.expected_link_id;
                 let lr_wire = built.lr.to_bytes();
                 transport.broadcast(lr_wire.clone()).await;
@@ -542,6 +548,7 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
                         last_lr_sent: sent_at,
                         attempts: 0,
                         lp_wait,
+                        via,
                     },
                 );
                 info!(
@@ -592,8 +599,8 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
             return;
         }
     }
-    let built_lr =
-        crate::link::initiator::build_direct_link_request(dest_hash, recipient_pub.to_bytes());
+    let mut built_lr = crate::link::initiator::build_direct_link_request(link_dest, link_key);
+    built_lr.pending.dest_hash = dest_hash;
     let expected_link_id = built_lr.pending.expected_link_id;
     let lr_wire = built_lr.lr.to_bytes();
     transport.broadcast(lr_wire.clone()).await;
@@ -610,6 +617,7 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
             last_lr_sent: sent_at,
             attempts: 0,
             lp_wait,
+            via,
         },
     );
     info!(
@@ -617,6 +625,7 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
         link_id = %hex::encode(expected_link_id),
         hops = ?hops,
         lp_wait_s = lp_wait.as_secs(),
+        rendezvous = via.is_some(),
         "A-S4c2: secure session → direct-Link initiated"
     );
 }

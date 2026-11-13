@@ -36,6 +36,12 @@ const ADDR_LABEL: &[u8] = b"min/rendezvous/addr/v1";
 /// HKDF info prefix of a mailbox tag.
 const MAILBOX_LABEL: &[u8] = b"min/rendezvous/mailbox/v1";
 
+/// HKDF info prefix of the key a rendezvous address answers with.
+const KEY_LABEL: &[u8] = b"min/rendezvous/key/v1";
+
+/// Width of [`rendezvous_key_seed`]: an Ed25519 seed, then an X25519 one.
+pub const RENDEZVOUS_KEY_SEED_LEN: usize = 64;
+
 /// A pair's rendezvous secret; wiped on drop.
 pub type RendezvousSecret = Zeroizing<[u8; RENDEZVOUS_SECRET_LEN]>;
 
@@ -66,6 +72,23 @@ pub fn rendezvous_addr(
     period: u64,
 ) -> [u8; ADDRESS_LEN] {
     *derive_array::<ADDRESS_LEN>(secret, None, &info(ADDR_LABEL, listener, period))
+}
+
+/// Seed of the key pair `listener` answers with on [`rendezvous_addr`] of the
+/// same `period`: the first 32 bytes seed Ed25519, the last 32 X25519.
+///
+/// Both sides derive it, so the searcher knows the public key before the
+/// answer comes and takes no other; to everyone else it is a fresh key. It
+/// proves "holds the pair's secret", nothing about the identity — that is
+/// proved later, under the Link's post-quantum upgrade. Derived, not drawn:
+/// a relay pins the first key it sees for an address, and a listener that
+/// restarted inside the period must answer with the same one.
+pub fn rendezvous_key_seed(
+    secret: &[u8; RENDEZVOUS_SECRET_LEN],
+    listener: &[u8; ADDRESS_LEN],
+    period: u64,
+) -> Zeroizing<[u8; RENDEZVOUS_KEY_SEED_LEN]> {
+    derive_array::<RENDEZVOUS_KEY_SEED_LEN>(secret, None, &info(KEY_LABEL, listener, period))
 }
 
 /// The tag under which mail for `listener` from this pair waits on a
@@ -146,6 +169,26 @@ mod tests {
             hex::encode(mailbox_tag(&k, &ALICE, 20_480)),
             "4fa10e6cad98f3369519302bd6a2567b"
         );
+    }
+
+    /// TASK-598. The key seed follows the address: one per pair, listener
+    /// and period, and unrelated to the address bytes.
+    #[test]
+    fn the_key_seed_is_one_per_pair_listener_and_period() {
+        let k = secret();
+        let seed = rendezvous_key_seed(&k, &ALICE, 491_520);
+        assert_eq!(
+            hex::encode(*seed),
+            "a823cdc25d9b93f04b27ac99dfccfb1131f2eff16063da7f41bf2e5661c52099\
+             7afafb63424b06c5b8b00a6cc42e35c25bfdf4ad80e39e6474c26f1371c30662"
+        );
+        assert_eq!(*seed, *rendezvous_key_seed(&k, &ALICE, 491_520));
+        assert_ne!(*seed, *rendezvous_key_seed(&k, &ALICE, 491_521));
+        assert_ne!(*seed, *rendezvous_key_seed(&k, &BOB, 491_520));
+        let mut other_pair = secret();
+        other_pair[0] ^= 1;
+        assert_ne!(*seed, *rendezvous_key_seed(&other_pair, &ALICE, 491_520));
+        assert_ne!(seed[..ADDRESS_LEN], rendezvous_addr(&k, &ALICE, 491_520));
     }
 
     #[test]

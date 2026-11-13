@@ -67,9 +67,53 @@ pub(super) async fn on_path_request<T: Transport>(
         .announce
         .neighbour_announces
         .note_path_request(pr.target_hash, tokio::time::Instant::now());
-    let own = OwnDests::of(my_lxmf_dest, my_propagation_dest.as_ref()).kind(&pr.target_hash);
+    state.rendezvous.refresh();
+    let own = OwnDests::of(my_lxmf_dest, my_propagation_dest.as_ref())
+        .kind_listening(&pr.target_hash, &state.rendezvous);
     let for_delivery = own == Some(OwnKind::Delivery);
     let for_propagation = own == Some(OwnKind::Propagation);
+    // TASK-598: a contact looks for us on the address of our pair. The
+    // answer is the key of that address, not our card.
+    let rendezvous_key = state.rendezvous.answer_key(&pr.target_hash);
+    if let Some(key) = rendezvous_key.filter(|_| own == Some(OwnKind::Rendezvous)) {
+        if !state
+            .announce
+            .path_answer_rl
+            .allow(from, pr.target_hash, now_pr)
+        {
+            tracing::debug!(
+                ?from,
+                "rendezvous path answer skipped (per-source answer cap)"
+            );
+            return;
+        }
+        state
+            .announce
+            .path_answer_rl
+            .charge_originator(pr.target_hash, now_pr);
+        let raw = crate::handlers::announce_wire_observed(
+            &crate::handlers::build_rendezvous_path_response(
+                &key,
+                pr.target_hash,
+                my_lxmf_dest.name_hash,
+                clock,
+            ),
+            "path-response",
+        );
+        let bytes = raw.len() as u64;
+        if state.announce.announce_limiter.can_send(now_pr, bytes) {
+            let n = transport.broadcast(raw).await;
+            state.announce.announce_limiter.record_sent(now_pr, bytes);
+            tracing::info!(
+                ?from,
+                receivers = n,
+                "PathRequest for a rendezvous address → answered"
+            );
+        } else if let Some(sink) = &events_tx {
+            sink.note_announce_tx_capped();
+        }
+        return;
+    }
     // `PATH-REQUEST-REPLY-EATS-ANNOUNCE-BUDGET`:
     // the reply bucket is checked BEFORE the card is assembled —
     // the signature is the most expensive part of the reply, and
@@ -198,13 +242,16 @@ struct NodeEnds<'a> {
 }
 
 impl crate::relay::OwnEnds for NodeEnds<'_> {
-    /// Our delivery and propagation addresses and the channels we host.
+    /// Our delivery and propagation addresses, the rendezvous addresses we
+    /// listen on and the channels we host.
     fn is_our_address(&self, dest: &[u8; ADDRESS_LEN]) -> bool {
         OwnDests {
             delivery: self.lxmf,
             propagation: self.propagation,
         }
-        .kind_with_channels(dest, |d| self.state.channels.hosts(d))
+        .kind_among(dest, &self.state.rendezvous, |d| {
+            self.state.channels.hosts(d)
+        })
         .is_some()
     }
 

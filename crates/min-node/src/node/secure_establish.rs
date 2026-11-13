@@ -127,6 +127,58 @@ pub(super) fn plan_prekey_top_up(
     Some((bound_pub, noted))
 }
 
+/// TASK-598: what [`begin_secure_establish`] needs to look for a contact on
+/// the rendezvous address of the pair.
+pub(super) struct Seeker<'a> {
+    pub(super) rendezvous: &'a mut crate::rendezvous::Rendezvous,
+    pub(super) asked: &'a mut neighbour_announce::NeighbourAnnounces,
+}
+
+/// TASK-598: the contact answered on the rendezvous address this node asked
+/// for, with the key of the pair. The `LinkRequest` goes to that address;
+/// the request that waited for the path is spent.
+pub(super) async fn rendezvous_found<T: Transport>(
+    found: crate::rendezvous::Found,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    state.delivery.pending_secure_establish.remove(&found.peer);
+    if state.ratchet_registry.is_established(&found.peer)
+        || state
+            .pending_ratchet_links
+            .values()
+            .any(|p| p.peer_dest_hash == found.peer)
+    {
+        return;
+    }
+    let PqReadiness::Bound(identity) =
+        pq_readiness(&found.peer, &state.paths.path_table, &state.store)
+    else {
+        tracing::debug!(
+            peer = %hex::encode(found.peer),
+            "rendezvous answer for a peer whose identity is no longer bound — ignored"
+        );
+        return;
+    };
+    initiate_ratchet_link(
+        found.peer,
+        identity,
+        me,
+        &mut state.ratchet_registry,
+        transport,
+        &mut state.pending_ratchet_links,
+        events_tx,
+        &mut state.store,
+        true,
+        &state.paths.path_table,
+        &state.client_legs,
+        Some(found),
+    )
+    .await;
+}
+
 /// How the attempt to start a secure session ([`begin_secure_establish`]) ended.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SecureEstablishStart {
@@ -137,6 +189,11 @@ pub(super) enum SecureEstablishStart {
     BundlePull,
     /// Nothing is known about the peer: a `PathRequest` is needed, the caller decides.
     Unknown,
+    /// TASK-598: the peer is reached by the rendezvous address of the pair. A
+    /// path request for it is on the air (this call's or an earlier one's);
+    /// the `LinkRequest` follows its verified answer (`rendezvous_found`),
+    /// never before it.
+    RendezvousPath,
 }
 
 impl SecureEstablishStart {
@@ -154,7 +211,10 @@ impl SecureEstablishStart {
     /// arrived BEFORE the peer's first card hung forever.
     /// (`BUG-ESTABLISH-LOST-ON-PULL`).
     pub(super) fn keeps_request_pending(self) -> bool {
-        matches!(self, SecureEstablishStart::BundlePull)
+        matches!(
+            self,
+            SecureEstablishStart::BundlePull | SecureEstablishStart::RendezvousPath
+        )
     }
 }
 
@@ -187,8 +247,26 @@ pub(super) async fn begin_secure_establish<T: Transport>(
     path_table: &PathTable,
     client_legs: &crate::client_channel::ClientLegs,
     allow_restore: bool,
+    seeker: Seeker<'_>,
 ) -> SecureEstablishStart {
     match pq_readiness(&dest_hash, path_table, store) {
+        // TASK-598: a contact with a rendezvous secret is found by path
+        // request first, however well its identity is known: a
+        // `LinkRequest` sent blind dies at the first relay that never saw
+        // the responder's key (plan §0.1 P6).
+        PqReadiness::Bound(_) if seeker.rendezvous.has(&dest_hash) => {
+            let seek = seeker
+                .rendezvous
+                .seek(&dest_hash, RATCHET_ESTABLISH_PATH_TTL);
+            if let Some(crate::rendezvous::Seek::Ask(addr)) = seek {
+                broadcast_path_request(addr, transport, seeker.asked).await;
+                info!(
+                    dest = %hex::encode(dest_hash),
+                    "TASK-598: path request for the pair's rendezvous address"
+                );
+            }
+            SecureEstablishStart::RendezvousPath
+        }
         PqReadiness::Bound(recipient_pub) => {
             initiate_ratchet_link(
                 dest_hash,
@@ -202,6 +280,7 @@ pub(super) async fn begin_secure_establish<T: Transport>(
                 allow_restore,
                 path_table,
                 client_legs,
+                None,
             )
             .await;
             SecureEstablishStart::RatchetLink
@@ -310,6 +389,10 @@ pub(super) async fn resume_send_after_bundle<T: Transport>(
         &state.paths.path_table,
         &state.client_legs,
         true,
+        Seeker {
+            rendezvous: &mut state.rendezvous,
+            asked: &mut state.announce.neighbour_announces,
+        },
     )
     .await;
 }

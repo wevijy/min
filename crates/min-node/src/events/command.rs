@@ -29,6 +29,30 @@ impl std::fmt::Debug for Dek {
     }
 }
 
+/// 32 secret bytes a command carries: zeroized on drop and kept out of
+/// `Debug`, like [`Dek`].
+#[derive(Clone)]
+pub struct SecretBytes(zeroize::Zeroizing<[u8; 32]>);
+
+impl SecretBytes {
+    /// The bytes, for the one that stores them.
+    pub fn expose(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl From<[u8; 32]> for SecretBytes {
+    fn from(bytes: [u8; 32]) -> Self {
+        Self(zeroize::Zeroizing::new(bytes))
+    }
+}
+
+impl std::fmt::Debug for SecretBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretBytes(<redacted>)")
+    }
+}
+
 /// Commands coming into `node_loop` from the FFI caller over an `mpsc` channel.
 /// Mirrors `NodeEvent` in the other direction. In CLI mode the receiver is `None`.
 #[derive(Debug, Clone)]
@@ -325,6 +349,17 @@ pub enum NodeCommand {
     ForgetContact {
         /// The peer whose state to wipe.
         peer_hash: [u8; ADDRESS_LEN],
+    },
+    /// TASK-598: the contact pair with `peer_hash` got its rendezvous secret
+    /// (`plans/unlinkable-addresses.md` §3.1). The node stores it and from
+    /// now on listens for that contact on the pair's addresses and looks for
+    /// it there. Replaces a previous secret of the pair. Erased by
+    /// `ForgetContact`.
+    SetRendezvousSecret {
+        /// The contact's identity address (`lxmf.delivery`).
+        peer_hash: [u8; ADDRESS_LEN],
+        /// The secret both sides hold.
+        secret: SecretBytes,
     },
     /// A-S1 S4a: reset the persisted MLS state for a peer — deletes the row
     /// `mls_state` by `peer_credential_pk` (= the key from `SessionDesyncDetected`).

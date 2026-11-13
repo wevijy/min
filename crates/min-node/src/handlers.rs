@@ -40,9 +40,9 @@ pub(crate) use announce::past_stamp;
 #[cfg(test)]
 use announce::*;
 pub use announce::{
-    announce_wire_observed, build_path_response_announce, build_self_announce,
-    drop_unverified_slot, generate_random_hash, handle_incoming_announce, random_hash_at,
-    warm_up_path_table,
+    announce_wire_observed, build_path_response_announce, build_rendezvous_path_response,
+    build_self_announce, drop_unverified_slot, generate_random_hash, handle_incoming_announce,
+    random_hash_at, warm_up_path_table,
 };
 pub(crate) use data::insert_with_file_reference;
 use data::*;
@@ -52,7 +52,7 @@ pub use link_data::{
 };
 pub use link_request::{
     handle_incoming_link_request, handle_incoming_link_request_for, handle_incoming_proof,
-    handle_incoming_restore_link_request,
+    handle_incoming_restore_link_request, AnswerKey,
 };
 pub(crate) use spool::spool_locked_group_message;
 use spool::*;

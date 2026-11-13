@@ -617,6 +617,10 @@ pub(super) async fn on_outbox_tick<T: Transport>(
             &state.paths.path_table,
             &state.client_legs,
             true,
+            Seeker {
+                rendezvous: &mut state.rendezvous,
+                asked: &mut state.announce.neighbour_announces,
+            },
         )
         .await;
     }

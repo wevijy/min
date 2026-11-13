@@ -37,9 +37,21 @@ pub async fn handle_incoming_link_request<T: Transport>(
     .await
 }
 
-/// [`handle_incoming_link_request`] that may also answer for a hosted channel:
-/// `channel_key` is the key of the `min.channel` address `lr` names, when this
-/// node hosts it (`CHANNEL-S1`).
+/// The key a Link is answered with when `lr` names an address that is not
+/// one of the node's own destinations.
+#[derive(Clone, Copy)]
+pub enum AnswerKey<'a> {
+    /// The key of a `min.channel` address this node hosts (`CHANNEL-S1`).
+    Channel(&'a PrivateIdentity),
+    /// The key of a rendezvous address this node listens on (TASK-598). The
+    /// Link is a delivery Link: what its upgrade binds is the node's
+    /// delivery address, which the wire does not carry.
+    Rendezvous(&'a PrivateIdentity),
+}
+
+/// [`handle_incoming_link_request`] that may also answer for a hosted channel
+/// or a rendezvous address: `answer_key` is the key of the address `lr`
+/// names, when it is one of those.
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_incoming_link_request_for<T: Transport>(
     clock: Clock,
@@ -47,7 +59,7 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
     me: &PrivateIdentity,
     my_lxmf_dest: &Destination,
     my_propagation_dest: Option<&Destination>,
-    channel_key: Option<&PrivateIdentity>,
+    answer_key: Option<AnswerKey<'_>>,
     transport: &T,
     from: TransportAddr,
     link_registry: &mut LinkRegistry,
@@ -58,7 +70,7 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
         me,
         my_lxmf_dest,
         my_propagation_dest,
-        channel_key,
+        answer_key,
         false,
         transport,
         from,
@@ -80,6 +92,7 @@ pub async fn handle_incoming_restore_link_request<T: Transport>(
     my_lxmf_dest: &Destination,
     my_propagation_dest: Option<&Destination>,
     resume: bool,
+    rendezvous_key: Option<&PrivateIdentity>,
     transport: &T,
     from: TransportAddr,
     link_registry: &mut LinkRegistry,
@@ -90,7 +103,7 @@ pub async fn handle_incoming_restore_link_request<T: Transport>(
         me,
         my_lxmf_dest,
         my_propagation_dest,
-        None,
+        rendezvous_key.map(AnswerKey::Rendezvous),
         !resume,
         transport,
         from,
@@ -106,7 +119,7 @@ async fn answer_link_request<T: Transport>(
     me: &PrivateIdentity,
     my_lxmf_dest: &Destination,
     my_propagation_dest: Option<&Destination>,
-    channel_key: Option<&PrivateIdentity>,
+    answer_key: Option<AnswerKey<'_>>,
     refuse_restore: bool,
     transport: &T,
     from: TransportAddr,
@@ -118,16 +131,31 @@ async fn answer_link_request<T: Transport>(
     // destinations for one identity.
     // `CHANNEL-S1`: a hosted channel answers with its own key; the caller
     // passes it only for a channel address of this node.
-    let own = OwnDests::of(my_lxmf_dest, my_propagation_dest)
-        .kind_with_channels(&lr.destination_hash, |_| channel_key.is_some());
-    let (target_kind, me) = match (own, channel_key) {
-        (Some(OwnKind::Delivery), _) => (crate::link::state::LinkTargetKind::Delivery, me),
-        (Some(OwnKind::Propagation), _) => (crate::link::state::LinkTargetKind::Propagation, me),
-        (Some(OwnKind::Channel), Some(channel_key)) => (
+    // TASK-598: a rendezvous address answers with its own key too, as a
+    // delivery Link. `bound` is the address an upgrade of the Link binds.
+    let own = OwnDests::of(my_lxmf_dest, my_propagation_dest).kind(&lr.destination_hash);
+    let (target_kind, me, bound) = match (own, answer_key) {
+        (Some(OwnKind::Delivery), _) => (
+            crate::link::state::LinkTargetKind::Delivery,
+            me,
+            lr.destination_hash,
+        ),
+        (Some(OwnKind::Propagation), _) => (
+            crate::link::state::LinkTargetKind::Propagation,
+            me,
+            lr.destination_hash,
+        ),
+        (None, Some(AnswerKey::Channel(channel_key))) => (
             crate::link::state::LinkTargetKind::Channel {
                 dest: lr.destination_hash,
             },
             channel_key,
+            lr.destination_hash,
+        ),
+        (None, Some(AnswerKey::Rendezvous(key))) => (
+            crate::link::state::LinkTargetKind::Delivery,
+            key,
+            my_lxmf_dest.hash,
         ),
         _ => {
             tracing::debug!(
@@ -231,7 +259,7 @@ async fn answer_link_request<T: Transport>(
         pq: crate::link::state::LinkPq {
             tb: Some(min_ratchet::link_upgrade::Tb::new(
                 &link_id,
-                &lr.destination_hash,
+                &bound,
                 &lr.initiator_x25519_pub,
                 &lr.initiator_ed25519_pub,
                 &my_x25519_pub,

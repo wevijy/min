@@ -275,4 +275,7 @@ pub(super) struct PendingRatchetLink {
     /// `PKT-F16`: how long we wait for the LP from this addressee specifically —
     /// [`crate::link::budget::link_proof_wait`] from its distance in hops.
     pub(super) lp_wait: Duration,
+    /// TASK-598: the rendezvous address and key the LR went to, when the
+    /// peer is reached that way; a fallback LR goes the same way.
+    pub(super) via: Option<crate::rendezvous::Found>,
 }

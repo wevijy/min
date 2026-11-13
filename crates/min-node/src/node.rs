@@ -1269,7 +1269,9 @@ pub async fn node_loop<T: Transport>(
         pn_uploads: Default::default(),
         channels: Default::default(),
         pairs,
+        rendezvous: crate::rendezvous::Rendezvous::new(my_lxmf_dest.hash, clock),
     };
+    state.rendezvous.load(&state.store);
     state.bundles.bundle_relay.own = Some(crate::bundle_relay::OwnCached::build(
         &me,
         &my_lxmf_dest,

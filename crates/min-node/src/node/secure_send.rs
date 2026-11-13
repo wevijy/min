@@ -315,6 +315,10 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
             path_table,
             client_legs,
             true,
+            Seeker {
+                rendezvous: &mut state.rendezvous,
+                asked: &mut state.announce.neighbour_announces,
+            },
         )
         .await;
         if started == SecureEstablishStart::Unknown {
@@ -329,6 +333,8 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
                 dest = %hex::encode(recipient_hash),
                 "P1b: secure 1-1 send, path MISS — PathRequest broadcast, waiting for resolve"
             );
+        } else if started == SecureEstablishStart::RendezvousPath {
+            pending_secure_establish.insert(recipient_hash, tokio::time::Instant::now());
         }
     }
     (store, registry)

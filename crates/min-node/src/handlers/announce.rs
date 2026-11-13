@@ -83,6 +83,22 @@ pub fn build_path_response_announce(
     answer
 }
 
+/// TASK-598: the answer to a path request for the rendezvous address `addr`,
+/// signed by the `key` of that address. No profile: the answer says "the
+/// one you look for is here" to the one contact who can derive `key`, and to
+/// everyone else it is a fresh key on a fresh address. `name_hash` is the
+/// one every `lxmf.delivery` address shares.
+pub fn build_rendezvous_path_response(
+    key: &PrivateIdentity,
+    addr: [u8; ADDRESS_LEN],
+    name_hash: [u8; min_identity::NAME_HASH_LEN],
+    clock: Clock,
+) -> AnnouncePacket {
+    let mut answer = AnnouncePacket::build_for(key, addr, name_hash, random_hash_at(clock), &[]);
+    answer.is_path_response = true;
+    answer
+}
+
 /// `ANNOUNCE-SEND-NO-MTU-GATE`: build the wire form of the profile card, **recording** an overrun
 /// of the relay budget.
 ///

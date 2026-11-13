@@ -245,7 +245,9 @@ pub(super) async fn on_link_request<T: Transport>(
     // of this body runs synchronously in the `select!` arm:
     // while it computes, the node serves nothing.
     let addressed_to_us = OwnDests::of(my_lxmf_dest, my_propagation_dest.as_ref())
-        .kind_with_channels(&lr.destination_hash, |d| state.channels.hosts(d))
+        .kind_among(&lr.destination_hash, &state.rendezvous, |d| {
+            state.channels.hosts(d)
+        })
         .is_some();
     if !addressed_to_us {
         tracing::debug!(?from,
@@ -254,6 +256,9 @@ pub(super) async fn on_link_request<T: Transport>(
                                     "LR not to our destination — drop before any lookup");
         return;
     }
+    // TASK-598: an LR to a rendezvous address is answered with the key of
+    // that address.
+    let rendezvous_key = state.rendezvous.answer_key(&lr.destination_hash);
     if let Some(marker) = lr.restore_marker {
         use crate::link::restore::{resolve_restore_marker, RestoreOutcome};
         // Reduce the decision to a Send value BEFORE any
@@ -316,6 +321,7 @@ pub(super) async fn on_link_request<T: Transport>(
             my_lxmf_dest,
             my_propagation_dest.as_ref(),
             resume_peer.is_some(),
+            rendezvous_key.as_ref(),
             transport,
             from,
             &mut state.link_registry,
@@ -386,7 +392,13 @@ pub(super) async fn on_link_request<T: Transport>(
         me,
         my_lxmf_dest,
         my_propagation_dest.as_ref(),
-        state.channels.key_for(&lr.destination_hash),
+        state
+            .channels
+            .key_for(&lr.destination_hash)
+            .map(crate::handlers::AnswerKey::Channel)
+            .or(rendezvous_key
+                .as_ref()
+                .map(crate::handlers::AnswerKey::Rendezvous)),
         transport,
         from,
         &mut state.link_registry,
