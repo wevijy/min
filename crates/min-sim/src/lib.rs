@@ -177,8 +177,8 @@ pub use clock::{VirtualClock, VIRTUAL_CLOCK_TICK_US};
 pub use geo::{derive_link, topology_from_positions, DeriveLink, Position, RadioProfile};
 pub use group_report::GroupReport;
 pub use harness::{
-    plain_send_lxmf, spawn_scenario, spawn_scenario_staggered, start_offset_ms, SimNodeHandle,
-    SimRun, SpawnArgs, EDITED_PREFIX, SIM_WALL_EPOCH_MS,
+    plain_send_lxmf, spawn_scenario, spawn_scenario_staggered, spawn_scenario_unpaired,
+    start_offset_ms, SimNodeHandle, SimRun, SpawnArgs, EDITED_PREFIX, SIM_WALL_EPOCH_MS,
 };
 pub use interface::SimInterface;
 pub use link::{LinkModel, LossModel, MtuPolicy};

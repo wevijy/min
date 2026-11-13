@@ -168,6 +168,17 @@ pub fn spawn_scenario_staggered(
     args: SpawnArgs<'_>,
     start_jitter_ms: u64,
 ) -> anyhow::Result<SimRun> {
+    spawn(args, start_jitter_ms, true)
+}
+
+/// TASK-604: [`spawn_scenario`] whose acquaintances hold each other's
+/// identity but no pair yet: the first send to one has to transfer a pair,
+/// which is what raises the carrying Link.
+pub fn spawn_scenario_unpaired(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
+    spawn(args, 0, false)
+}
+
+fn spawn(args: SpawnArgs<'_>, start_jitter_ms: u64, paired: bool) -> anyhow::Result<SimRun> {
     let scenario = args.scenario.clone();
     let (net, ifaces) = scenario.build()?;
     let (agg_tx, agg_rx) = mpsc::unbounded_channel();
@@ -182,7 +193,11 @@ pub fn spawn_scenario_staggered(
     // in its clients' config, and the address book of "prior acquaintances" goes into the store
     // before the node starts (`warm_up_path_table` reads it at boot).
     let (secrets, cards) = make_cards(&scenario, ifaces.len())?;
-    let pairs = known_peer_pairs(&scenario, &cards);
+    let pairs = if paired {
+        known_peer_pairs(&scenario, &cards)
+    } else {
+        cards.iter().map(|_| PairRegistry::default()).collect()
+    };
 
     let durable = scenario.durable_nodes();
     let clock_shifts = scenario.clock_shifts_at_start();

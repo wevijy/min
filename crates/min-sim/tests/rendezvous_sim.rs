@@ -71,6 +71,9 @@ struct Round {
     read_seen: bool,
     /// The sender bound the target's bundle it pulled.
     bundle_bound: bool,
+    /// Links the sender raised to carry a pair's envelope, and the envelopes
+    /// that went over one.
+    carried: (u64, u64),
 }
 
 /// The air of one run and the permanent identities of its two ends.
@@ -94,6 +97,9 @@ enum Extra {
     /// The sender, with no session to the target, sends "typing" and pulls
     /// the target's bundle: each raises a Link of its own.
     ServiceLinks,
+    /// As [`Extra::ServiceLinks`], between ends that hold no pair yet: the
+    /// "typing" has to transfer one, in an envelope a Link carries.
+    Unpaired,
 }
 
 /// A run with `texts` texts from the sender, [`TEXT_GAP_MS`] apart;
@@ -142,10 +148,15 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32, extra: Extra) -> (Round,
         }
         c
     };
-    let mut run = spawn_scenario(SpawnArgs {
+    let args = SpawnArgs {
         scenario: &scenario,
         config_fn: &config_fn,
-    })
+    };
+    let mut run = if extra == Extra::Unpaired {
+        min_sim::spawn_scenario_unpaired(args)
+    } else {
+        spawn_scenario(args)
+    }
     .expect("spawn line");
     run.net.tap_wire();
     let ends = [SENDER, target].map(|id| {
@@ -224,7 +235,7 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32, extra: Extra) -> (Round,
         let _ = tokio::time::timeout(CHATTER_WINDOW, settle).await;
     }
     let mut bundle_bound = false;
-    if extra == Extra::ServiceLinks {
+    if matches!(extra, Extra::ServiceLinks | Extra::Unpaired) {
         let to_sender = run.nodes[SENDER.0 as usize].cmd_tx.clone();
         to_sender
             .send(NodeCommand::SendTyping {
@@ -249,6 +260,10 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32, extra: Extra) -> (Round,
         };
         let _ = tokio::time::timeout(WINDOW, settle).await;
     }
+    let carried = {
+        let m = run.nodes[SENDER.0 as usize].metrics.snapshot();
+        (m.pair_carry_link_raised, m.pair_carry_sent_direct)
+    };
     let report = run.net.report();
     let frames = run.net.tapped_wire();
     run.shutdown().await;
@@ -263,6 +278,7 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32, extra: Extra) -> (Round,
         typing_seen,
         read_seen,
         bundle_bound,
+        carried,
     };
     (round, Wire { frames, ends })
 }
@@ -539,6 +555,48 @@ async fn no_permanent_identity_on_a_bundle_pull() {
     for leak in [
         ("LinkRequest".to_string(), Leak::Address),
         ("LinkProof".to_string(), Leak::LinkProofSignature),
+    ] {
+        assert!(
+            seen.contains_key(&leak),
+            "the instrument is blind to {leak:?}: {seen:#?}"
+        );
+    }
+}
+
+/// TASK-604. Two ends that know each other and hold no pair yet: the first
+/// "typing" has to transfer one. The sender pulls the bundle, a Link carries
+/// the envelope with the pair, and the target answers with the pair's open
+/// ack, a packet of its own. With the rendezvous secret none of it names
+/// either end across two relays; without it the Links and the ack carry the
+/// permanent address.
+#[tokio::test(start_paused = true)]
+async fn no_permanent_identity_on_a_pair_transfer() {
+    let sent = |wire: &Wire, ctx: PktCtx| wire.frames.iter().filter(|(c, _)| *c == ctx).count();
+
+    let (round, wire) = round_tapped(4, Arm::Both, 0, Extra::Unpaired).await;
+    assert!(round.typing_seen, "\"typing\" arrives: {round:?}");
+    assert_eq!(
+        round.carried,
+        (1, 1),
+        "one carrying Link, one envelope over it: {round:?}"
+    );
+    assert!(
+        sent(&wire, PktCtx::DataOther) > 0,
+        "no open pair ack on the air, the path under test did not run"
+    );
+    let found = leaks(&wire);
+    assert!(
+        found.is_empty(),
+        "permanent identity on the air: {found:#?}"
+    );
+
+    let (round, control) = round_tapped(2, Arm::Neither, 0, Extra::Unpaired).await;
+    assert_eq!(round.carried, (1, 1), "{round:?}");
+    let seen = leaks(&control);
+    for leak in [
+        ("LinkRequest".to_string(), Leak::Address),
+        ("LinkProof".to_string(), Leak::LinkProofSignature),
+        ("DataOther".to_string(), Leak::Address),
     ] {
         assert!(
             seen.contains_key(&leak),
