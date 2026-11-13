@@ -417,7 +417,7 @@ const SITES: &[Site] = &[
     site(
         "min-sim/src/harness.rs",
         PrivateBytes,
-        "spawn_scenario_staggered",
+        "spawn",
         None,
         "not a format: a throwaway sim identity kept to start the node again (TASK-170)",
     ),
