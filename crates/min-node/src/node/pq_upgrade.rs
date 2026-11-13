@@ -260,7 +260,7 @@ pub(super) async fn on_link_proof<T: Transport>(
     } = pending;
     let rtt = clock.now().saturating_duration_since(sent_at).as_secs_f64();
     start_on_proved_link(
-        &link, lp, dk, key, my_dest, claim, rtt, clock, me, transport, events_tx, state,
+        &link, lp, dk, key, my_dest, claim, None, rtt, clock, me, transport, events_tx, state,
     )
     .await;
 }
@@ -269,7 +269,9 @@ pub(super) async fn on_link_proof<T: Transport>(
 /// end here: the upgrade's own Link above, and the chat's, whose LR phase —
 /// retransmits, the resend on an announce, restore's fallback — stays in
 /// `PendingRatchetLink` (§16.5 D5). `rtt` is measured by the caller, from
-/// the LR its phase sent last.
+/// the LR its phase sent last. `pair` names the contact pair when the Link
+/// was opened on its rendezvous address (TASK-599): M2 must then come sealed
+/// under the pair's secret, and the lane ticket shown is the Link's own.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_on_proved_link<T: Transport>(
     link: &crate::link::initiator::PendingLink,
@@ -278,6 +280,7 @@ pub(super) async fn start_on_proved_link<T: Transport>(
     key: lu::ResponderKey,
     my_dest: Destination,
     claim: bool,
+    pair: Option<crate::link::state::PairLink>,
     rtt: f64,
     clock: Clock,
     me: &Arc<PrivateIdentity>,
@@ -314,6 +317,7 @@ pub(super) async fn start_on_proved_link<T: Transport>(
         pq: crate::link::state::LinkPq {
             security: LinkSecurity::Upgrading(UpgradeStage::AwaitAck),
             tb: Some(tb.clone()),
+            pair: pair.clone(),
             ..Default::default()
         },
     });
@@ -327,15 +331,28 @@ pub(super) async fn start_on_proved_link<T: Transport>(
     let supported = state.link_pq.settings.accepted;
     // §17.2: a leg without a claim shows the ticket this responder issued on
     // an earlier upgrade, if one is alive.
-    let ticket = if claim {
-        None
-    } else {
-        state.link_pq.held.get(&dest, now).copied()
+    //
+    // A pair Link shows a ticket of its own instead, derived from the pair's
+    // secret and this Link's id: the day-long one would tie the pair's
+    // Links together for whoever reads the classical layer.
+    let pair_secret = pair.map(|pair| pair.secret);
+    let ticket = match &pair_secret {
+        Some(secret) => Some(lu::pair_lane_ticket(secret, &link_id)),
+        None if claim => None,
+        None => state.link_pq.held.get(&dest, now).copied(),
     };
     let me = Arc::clone(me);
-    let started = tokio::task::spawn_blocking(move || match ticket {
-        Some(ticket) => lu::initiator_start_with_ticket(tb, supported, key, &me, &my_dest, ticket),
-        None => lu::initiator_start(tb, supported, key, &me, &my_dest, claim),
+    let started = tokio::task::spawn_blocking(move || {
+        let resp = match ticket {
+            Some(ticket) => {
+                lu::initiator_start_with_ticket(tb, supported, key, &me, &my_dest, ticket)
+            }
+            None => lu::initiator_start(tb, supported, key, &me, &my_dest, claim),
+        }?;
+        Ok(match pair_secret {
+            Some(secret) => resp.on_pair_link(secret),
+            None => resp,
+        })
     })
     .await;
     let resp = match started {
@@ -1047,7 +1064,15 @@ fn switch(
         peer = %hex::encode(peer_addr),
         "Link bound to the peer its upgrade proved"
     );
-    if role == crate::link::state::LinkRole::Initiator || related(&peer_addr, peer_node, state) {
+    // A pair Link needs no ticket kept: its next Link derives one anew.
+    let on_pair_link = state
+        .link_registry
+        .get(&link_id)
+        .is_some_and(|s| s.pq.pair.is_some());
+    if !on_pair_link
+        && (role == crate::link::state::LinkRole::Initiator
+            || related(&peer_addr, peer_node, state))
+    {
         state.link_pq.note_lane_ticket(role, base, peer_addr, now);
     }
     let mut rctx = ResourceLinkContext::new(*base, link_id, role);

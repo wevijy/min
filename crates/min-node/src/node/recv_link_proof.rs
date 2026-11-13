@@ -111,6 +111,12 @@ pub(super) async fn on_link_proof<T: Transport>(
                 // upgrade starts, so every way it can fail finds it.
                 let link_id = prl.pending.expected_link_id;
                 state.ratchet_registry.note_link_proved(&prl.peer_dest_hash);
+                // TASK-599: a Link opened on the pair's rendezvous address is
+                // upgraded under the pair's secret.
+                let pair = prl
+                    .via
+                    .as_ref()
+                    .and_then(|found| state.rendezvous.pair_sought(&found.peer));
                 state.client_legs.hold(
                     link_id,
                     crate::client_channel::ClientLeg::Ratchet {
@@ -129,6 +135,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                     prl.key,
                     my_lxmf_dest.clone(),
                     false,
+                    pair,
                     handshake_rtt_secs(prl.last_lr_sent),
                     clock,
                     me,

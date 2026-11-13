@@ -74,9 +74,20 @@ pub struct InitiatorAwaitResp {
     /// address binds `me` at M2 to the identity of M1.
     my_name_hash: [u8; NAME_HASH_LEN],
     my_address: [u8; ADDRESS_LEN],
+    /// The secret of the contact pair whose rendezvous address the Link was
+    /// opened on: M2 must come sealed under it.
+    pair: Option<Zeroizing<[u8; PAIR_SECRET_LEN]>>,
 }
 
 impl InitiatorAwaitResp {
+    /// This Link was opened on a rendezvous address of the pair holding
+    /// `pair`: an M2 that is not sealed under it is refused. To be set before
+    /// the ACK, whose gate reads [`InitiatorAwaitResp::expected_m2_lens`].
+    pub fn on_pair_link(mut self, pair: Zeroizing<[u8; PAIR_SECRET_LEN]>) -> Self {
+        self.pair = Some(pair);
+        self
+    }
+
     /// M1, to be sent as a Resource without compression after the ACK.
     pub fn m1(&self) -> &[u8] {
         &self.m1
@@ -91,9 +102,14 @@ impl InitiatorAwaitResp {
     /// offered that the codec knows, with I's part-A flag (§3.2 item 3).
     pub fn expected_m2_lens(&self) -> Vec<usize> {
         let want_part_a = self.responder.wants_part_a();
+        let len = if self.pair.is_some() {
+            m2_sealed_len
+        } else {
+            m2_len
+        };
         self.supported
             .iter()
-            .filter_map(|v| m2_len(v, want_part_a))
+            .filter_map(|v| len(v, want_part_a))
             .collect()
     }
 }
@@ -231,6 +247,7 @@ fn start_m1(
         responder,
         my_name_hash: my_dest.name_hash,
         my_address,
+        pair: None,
     })
 }
 
@@ -251,19 +268,37 @@ pub fn initiator_on_m2(
         responder,
         my_name_hash,
         my_address,
+        pair,
         ..
     } = state;
     if compute_destination_hash_from_name_hash(&my_name_hash, &me.hash()) != my_address {
         return Err(UpgradeError::WrongLocalDestination);
     }
-    let parsed = parse_m2(m2, supported, responder.wants_part_a())?;
+    let want_part_a = responder.wants_part_a();
+    let head = parse_m2_head(m2, supported, want_part_a, pair.is_some())?;
+
+    // A pair Link: σ_R and part A are under the pair's key, which needs the
+    // hybrid secret first. Elsewhere the secret waits for σ_R, as before.
+    let mut eph = Some(eph);
+    let mut finish = || match eph.take() {
+        Some(eph) => pqxdh::initiator_finish(eph, &head.response, &ctx).map_err(from_pqxdh),
+        None => unreachable!("the hybrid secret is derived once"),
+    };
+    let (tail, early_hyb) = match &pair {
+        Some(pair) => {
+            let hyb = finish()?;
+            let opened = Zeroizing::new(open_m2_tail(&tb.link_id(), &ctx, m2, &hyb, pair)?);
+            (parse_m2_tail(&opened, want_part_a)?, Some(hyb))
+        }
+        None => (parse_m2_tail(&m2[M2_PART_A_AT..], want_part_a)?, None),
+    };
 
     // I1.4: the identity σ_R is checked against recomputes to dest_R. A Bound
     // key was recomputed by `initiator_start`.
     let dest_r = tb.dest_r();
     let responder_identity = match &responder {
         ResponderKey::Bound { identity, .. } => identity.clone(),
-        ResponderKey::NeedsBundle { core } => parsed
+        ResponderKey::NeedsBundle { core } => tail
             .part_a
             .as_ref()
             .ok_or(CodecError::Malformed { what: "M2 part A" })?
@@ -272,13 +307,17 @@ pub fn initiator_on_m2(
     };
 
     // I1.5: both halves of σ_R.
-    let th2 = th2_of(&ctx, &m2[..parsed.unsigned_len]);
-    if !verify_hybrid(&responder_identity, LABEL_RESPONDER, &th2, &parsed.sig) {
+    let unsigned = [&m2[..M2_PART_A_AT], &tail.part_a_bytes[..]].concat();
+    let th2 = th2_of(&ctx, &unsigned);
+    if !verify_hybrid(&responder_identity, LABEL_RESPONDER, &th2, &tail.sig) {
         return Err(UpgradeError::BadResponderSig);
     }
 
     // I1.6: hybrid secret, M3, and the keys it leads to.
-    let hyb = pqxdh::initiator_finish(eph, &parsed.response, &ctx).map_err(from_pqxdh)?;
+    let hyb = match early_hyb {
+        Some(hyb) => hyb,
+        None => finish()?,
+    };
     let k_hs = derive_k_hs(&hyb, &th2);
     let core_i = me.public_bytes();
     let part_a_i = PqBundlePartA {
@@ -287,16 +326,16 @@ pub fn initiator_on_m2(
     }
     .to_bytes();
     let flags3 = 0;
-    let th3 = th3_of(&th2, &parsed.sig, flags3, &core_i, &part_a_i);
+    let th3 = th3_of(&th2, &tail.sig, flags3, &core_i, &part_a_i);
     let sig_i = sign_initiator(me, &th3);
     let plaintext = encode_m3_plaintext(flags3, &core_i, &part_a_i, &sig_i);
-    let m3 = seal_m3(&tb.link_id(), parsed.version, &k_hs, &plaintext);
+    let m3 = seal_m3(&tb.link_id(), head.version, &k_hs, &plaintext);
     let th4 = th4_of(&th3, &sig_i);
     let base = derive_link_base(&hyb, base_classic, &th4);
 
     Ok((
         InitiatorAwaitDone {
-            version: parsed.version,
+            version: head.version,
             base,
             peer: VerifiedPeer {
                 address: dest_r,
@@ -386,6 +425,34 @@ pub fn responder_respond(
     me: &PrivateIdentity,
     my_dest: &Destination,
 ) -> Result<(ResponderAwaitFin, Vec<u8>), UpgradeError> {
+    respond(tb, m1, accepted, me, my_dest, None)
+}
+
+/// [`responder_respond`] on a Link whose LR named a rendezvous address of the
+/// contact pair holding `pair` (TASK-599): part A and σ_R leave sealed under
+/// `HKDF(hyb ‖ pair, TH2h)`. Whoever dialled the address without the pair's
+/// secret gets nothing it can check against this node's card, now or after
+/// the classical layer falls. `my_dest` and `dest_R` of `tb` stay the
+/// permanent delivery address: both ends take it off the wire.
+pub fn responder_respond_on_pair_link(
+    tb: &Tb,
+    m1: &ParsedM1,
+    accepted: VersionSet,
+    me: &PrivateIdentity,
+    my_dest: &Destination,
+    pair: &[u8; PAIR_SECRET_LEN],
+) -> Result<(ResponderAwaitFin, Vec<u8>), UpgradeError> {
+    respond(tb, m1, accepted, me, my_dest, Some(pair))
+}
+
+fn respond(
+    tb: &Tb,
+    m1: &ParsedM1,
+    accepted: VersionSet,
+    me: &PrivateIdentity,
+    my_dest: &Destination,
+    pair: Option<&[u8; PAIR_SECRET_LEN]>,
+) -> Result<(ResponderAwaitFin, Vec<u8>), UpgradeError> {
     if compute_destination_hash_from_name_hash(&my_dest.name_hash, &me.hash()) != tb.dest_r() {
         return Err(UpgradeError::WrongLocalDestination);
     }
@@ -393,15 +460,20 @@ pub fn responder_respond(
     let ctx = upgrade_context(tb, &m1.raw);
     let (hyb, response) = pqxdh::responder_complete(&m1.bundle, &ctx).map_err(from_pqxdh)?;
     let part_a = m1.wants_part_a().then(|| PqBundlePartA::build(me, my_dest));
-    let flags = if part_a.is_some() {
-        M2_FLAG_PART_A_ATTACHED
-    } else {
-        0
-    };
+    let mut flags = 0;
+    if part_a.is_some() {
+        flags |= M2_FLAG_PART_A_ATTACHED;
+    }
+    if pair.is_some() {
+        flags |= M2_FLAG_SEALED;
+    }
     let mut m2 = encode_m2_unsigned(version, &response, flags, part_a.as_ref());
     let th2 = th2_of(&ctx, &m2);
     let sig_r = sign_responder(me, &th2);
     sig_r.write_to(&mut m2);
+    if let Some(pair) = pair {
+        seal_m2_tail(&tb.link_id(), &ctx, &mut m2, &hyb, pair);
+    }
     let k_hs = derive_k_hs(&hyb, &th2);
     Ok((
         ResponderAwaitFin {

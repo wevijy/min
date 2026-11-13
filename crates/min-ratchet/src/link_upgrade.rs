@@ -35,6 +35,11 @@
 //! σ_claim = Ed25519_P(LABEL_CLAIM ‖ SHA-256(TB))       peer leg only
 //! hyb   = PQXDH(ctx), 32 B
 //! k_hs  = HKDF-SHA256(ikm = hyb, salt = TH2, info = HS_INITIATOR_INFO, 32)
+//! pair Link only (the LR named a rendezvous address of a contact pair, `k`
+//! is the pair's secret; TASK-599):
+//! TH2h  = SHA-256(ctx ‖ M2 up to and including its flags)
+//! k_rs  = HKDF-SHA256(ikm = hyb ‖ k, salt = TH2h, info = HS_RESPONDER_INFO, 32)
+//! M2    = header ‖ response ‖ flags ‖ AEAD_k_rs([part A] ‖ σ_R)
 //! base' = HKDF-SHA256(ikm = hyb ‖ base_classic, salt = TH4, info = LINK_BASE_INFO, 64)
 //! ```
 //!
@@ -49,7 +54,7 @@ use std::time::Duration;
 
 use min_crypto::aead::{self, AEAD_MIN_WIRE_LEN};
 use min_crypto::hkdf_kdf::derive_array;
-use min_crypto::link::{LINK_DIR_INITIATOR, LINK_SESSION_BASE_LEN};
+use min_crypto::link::{LINK_DIR_INITIATOR, LINK_DIR_RESPONDER, LINK_SESSION_BASE_LEN};
 use min_crypto::suite::{CryptoSuite, SUITE_TAG_XCHACHA_PQ_HYBRID};
 use min_identity::{
     compute_destination_hash_from_name_hash, mldsa_verify, Destination, PrivateIdentity,
@@ -143,6 +148,15 @@ const M2_PART_A_AT: usize = M2_FLAGS_AT + FLAGS_LEN;
 pub const M2_V1_LEN: usize = M2_PART_A_AT + HYBRID_SIG_LEN;
 /// M2 of version 1 with the responder's part A (first contact).
 pub const M2_V1_WITH_PART_A_LEN: usize = M2_V1_LEN + PQ_BUNDLE_PART_A_WIRE_LEN;
+/// M2 of version 1 on a pair Link: everything after the flags is sealed.
+pub const M2_V1_SEALED_LEN: usize = M2_V1_LEN + AEAD_MIN_WIRE_LEN;
+/// [`M2_V1_SEALED_LEN`] with the responder's part A inside the seal.
+pub const M2_V1_SEALED_WITH_PART_A_LEN: usize = M2_V1_WITH_PART_A_LEN + AEAD_MIN_WIRE_LEN;
+/// AAD context of a sealed M2: `link_id ‖ dir_R ‖ M2 header`.
+const M2_AAD_LEN: usize = LINK_ID_LEN + 1 + HEADER_LEN;
+/// A pair's rendezvous secret (`min_crypto::rendezvous`), as M2 is sealed
+/// with it.
+pub const PAIR_SECRET_LEN: usize = 32;
 
 const M3_FLAGS_AT: usize = 0;
 const M3_CORE_AT: usize = M3_FLAGS_AT + FLAGS_LEN;
@@ -165,12 +179,15 @@ pub const M1_FLAG_PEER_CLAIM: u8 = 1 << 1;
 pub const M1_FLAG_LANE_TICKET: u8 = 1 << 2;
 /// M2 bit 0: the responder's part A is attached; must match the request.
 pub const M2_FLAG_PART_A_ATTACHED: u8 = 1 << 0;
+/// M2 bit 1: part A and σ_R are sealed under the pair's key (TASK-599). Set
+/// exactly on a pair Link; both ends know which Link is one.
+pub const M2_FLAG_SEALED: u8 = 1 << 1;
 /// Bits 0–3 of every flags byte are critical: an unknown one is a codec error.
 /// Bits 4–7 are ignorable: skipped, but part of the transcript (§3.2).
 pub const FLAGS_CRITICAL_MASK: u8 = 0x0F;
 const M1_KNOWN_CRITICAL: u8 =
     M1_FLAG_WANT_RESPONDER_PART_A | M1_FLAG_PEER_CLAIM | M1_FLAG_LANE_TICKET;
-const M2_V1_KNOWN_CRITICAL: u8 = M2_FLAG_PART_A_ATTACHED;
+const M2_V1_KNOWN_CRITICAL: u8 = M2_FLAG_PART_A_ATTACHED | M2_FLAG_SEALED;
 const M3_V1_KNOWN_CRITICAL: u8 = 0;
 
 /// Transcript label, the prefix of every signing label (§3.3).
@@ -187,6 +204,10 @@ pub const LABEL_INITIATOR: &[u8; SIGNED_LABEL_LEN] = b"min-link-pq-upgrade-v1/in
 pub const LABEL_PEER_CLAIM: &[u8; SIGNED_LABEL_LEN] = b"min-link-pq-upgrade-v1/peerclaim";
 /// HKDF `info` of `k_hs`, the key of M3.
 pub const HS_INITIATOR_INFO: &[u8] = b"min-link-pq-upgrade-v1/hs-initiator";
+/// HKDF `info` of `k_rs`, the key of a sealed M2's tail.
+pub const HS_RESPONDER_INFO: &[u8] = b"min-link-pq-upgrade-v1/hs-responder";
+/// HKDF `info` of a pair Link's lane ticket.
+pub const PAIR_LANE_TICKET_INFO: &[u8] = b"min-link-pq-upgrade-v1/pair-lane-ticket";
 /// HKDF `info` of `base'`, the new Link base.
 pub const LINK_BASE_INFO: &[u8] = b"min-link-pq-upgrade-v1/link-base";
 /// HKDF `info` of the lane ticket (§17.2).
@@ -397,6 +418,10 @@ pub enum UpgradeError {
     /// R: either half of the initiator's hybrid signature over TH3 fails.
     #[error("link upgrade: σ_I does not verify")]
     BadInitiatorSig,
+    /// I, pair Link: M2's tail does not open under the key the pair's secret
+    /// gives — the responder holds another secret, or none.
+    #[error("link upgrade: M2 does not open under the pair's key")]
+    ResponderSeal,
     /// R: M3's AEAD tag does not verify under the handshake key `k_hs`.
     #[error("link upgrade: M3 does not open under k_hs")]
     Aead,
@@ -506,6 +531,17 @@ pub fn lane_ticket(base: &[u8; LINK_SESSION_BASE_LEN]) -> [u8; LANE_TICKET_LEN] 
     *derive_array::<LANE_TICKET_LEN>(base, None, LANE_TICKET_INFO)
 }
 
+/// The lane ticket of a pair Link: both ends derive it from the pair's secret
+/// and the Link's id, so it names the pair to the responder, is spent with
+/// the Link and ties no two Links together — unlike [`lane_ticket`], which a
+/// pair shows unchanged for a day.
+pub fn pair_lane_ticket(
+    pair: &[u8; PAIR_SECRET_LEN],
+    link_id: &[u8; LINK_ID_LEN],
+) -> [u8; LANE_TICKET_LEN] {
+    *derive_array::<LANE_TICKET_LEN>(pair, Some(link_id), PAIR_LANE_TICKET_INFO)
+}
+
 /// Length of M2 of `version`; `None` for a version this codec does not know.
 pub fn m2_len(version: u8, with_part_a: bool) -> Option<usize> {
     match version {
@@ -513,6 +549,11 @@ pub fn m2_len(version: u8, with_part_a: bool) -> Option<usize> {
         LINK_PQ_UPGRADE_V1 => Some(M2_V1_LEN),
         _ => None,
     }
+}
+
+/// [`m2_len`] of an M2 sealed for a pair Link.
+pub fn m2_sealed_len(version: u8, with_part_a: bool) -> Option<usize> {
+    m2_len(version, with_part_a).map(|len| len + AEAD_MIN_WIRE_LEN)
 }
 
 /// Length of M3 of `version`; `None` for a version this codec does not know.
@@ -658,6 +699,23 @@ fn derive_k_hs(
     th2: &[u8; DIGEST_LEN],
 ) -> Zeroizing<[u8; K_HS_LEN]> {
     derive_array::<K_HS_LEN>(hyb, Some(th2), HS_INITIATOR_INFO)
+}
+
+/// `k_rs = HKDF-SHA256(ikm = hyb ‖ k, salt = TH2h, info = HS_RESPONDER_INFO)`:
+/// the key of a sealed M2's tail. `hyb` closes it to whoever recorded the
+/// Link, `k` to whoever dialled the address without being the pair's other
+/// half — that one knows `hyb`, it is its own.
+fn derive_k_rs(
+    hyb: &[u8; PQXDH_HYBRID_SECRET_LEN],
+    pair: &[u8; PAIR_SECRET_LEN],
+    th2_head: &[u8; DIGEST_LEN],
+) -> Zeroizing<[u8; K_HS_LEN]> {
+    let mut ikm = Zeroizing::new(Vec::with_capacity(
+        PQXDH_HYBRID_SECRET_LEN + PAIR_SECRET_LEN,
+    ));
+    ikm.extend_from_slice(hyb);
+    ikm.extend_from_slice(pair);
+    derive_array::<K_HS_LEN>(&ikm, Some(th2_head), HS_RESPONDER_INFO)
 }
 
 /// `base' = HKDF-SHA256(ikm = hyb ‖ base_classic, salt = TH4, info = LINK_BASE_INFO)`.
@@ -1065,11 +1123,17 @@ fn propagation_address(identity: &PublicIdentity) -> Option<[u8; ADDRESS_LEN]> {
 
 // ───────────────────────────────────── M2 ─────────────────────────────────────
 
-struct ParsedM2 {
+/// What anyone on the Link reads of M2: header, PQXDH response, flags.
+struct M2Head {
     version: u8,
     response: ResponderResponse,
+}
+
+/// What follows the flags, in the clear or opened: `[part A] ‖ σ_R`.
+struct M2Tail {
     part_a: Option<PqBundlePartA>,
-    unsigned_len: usize,
+    /// Part A as it arrived: TH2 hashes these bytes.
+    part_a_bytes: Vec<u8>,
     sig: HybridSig,
 }
 
@@ -1089,13 +1153,64 @@ fn encode_m2_unsigned(
     out
 }
 
+fn m2_aad(link_id: &[u8; LINK_ID_LEN], m2: &[u8]) -> [u8; M2_AAD_LEN] {
+    let mut aad = [0u8; M2_AAD_LEN];
+    aad[..LINK_ID_LEN].copy_from_slice(link_id);
+    aad[LINK_ID_LEN] = LINK_DIR_RESPONDER;
+    aad[LINK_ID_LEN + 1..].copy_from_slice(&m2[..HEADER_LEN]);
+    aad
+}
+
+/// The key of the tail of `m2`, whose head (through the flags) is in place.
+fn m2_tail_key(
+    ctx: &[u8; LINK_UPGRADE_CONTEXT_LEN],
+    m2: &[u8],
+    hyb: &[u8; PQXDH_HYBRID_SECRET_LEN],
+    pair: &[u8; PAIR_SECRET_LEN],
+) -> Zeroizing<[u8; K_HS_LEN]> {
+    derive_k_rs(hyb, pair, &sha256(&[ctx, &m2[..M2_PART_A_AT]]))
+}
+
+/// Seal `[part A] ‖ σ_R` of a signed M2 in place, for a pair Link.
+fn seal_m2_tail(
+    link_id: &[u8; LINK_ID_LEN],
+    ctx: &[u8; LINK_UPGRADE_CONTEXT_LEN],
+    m2: &mut Vec<u8>,
+    hyb: &[u8; PQXDH_HYBRID_SECRET_LEN],
+    pair: &[u8; PAIR_SECRET_LEN],
+) {
+    let key = m2_tail_key(ctx, m2, hyb, pair);
+    let sealed = aead::seal(
+        CryptoSuite::XChaChaPqHybrid,
+        &key,
+        &m2_aad(link_id, m2),
+        &m2[M2_PART_A_AT..],
+    );
+    m2.truncate(M2_PART_A_AT);
+    m2.extend_from_slice(&sealed);
+}
+
+/// The tail of a sealed M2 whose head parsed.
+fn open_m2_tail(
+    link_id: &[u8; LINK_ID_LEN],
+    ctx: &[u8; LINK_UPGRADE_CONTEXT_LEN],
+    m2: &[u8],
+    hyb: &[u8; PQXDH_HYBRID_SECRET_LEN],
+    pair: &[u8; PAIR_SECRET_LEN],
+) -> Result<Vec<u8>, UpgradeError> {
+    let key = m2_tail_key(ctx, m2, hyb, pair);
+    aead::open(&key, &m2_aad(link_id, m2), &m2[M2_PART_A_AT..])
+        .map_err(|_| UpgradeError::ResponderSeal)
+}
+
 /// I1.2–I1.3: the version is one I offered, the message is parsed by it, and
-/// the flags answer the request.
-fn parse_m2(
+/// the flags answer the request and the kind of Link.
+fn parse_m2_head(
     bytes: &[u8],
     supported: VersionSet,
     want_part_a: bool,
-) -> Result<ParsedM2, CodecError> {
+    sealed: bool,
+) -> Result<M2Head, CodecError> {
     const WHAT: &str = "M2";
     let version = read_header(bytes, WHAT, MSG_UPG_RESP)?;
     if !supported.contains(version) {
@@ -1105,51 +1220,65 @@ fn parse_m2(
         });
     }
     match version {
-        LINK_PQ_UPGRADE_V1 => parse_m2_v1(bytes, want_part_a),
+        LINK_PQ_UPGRADE_V1 => parse_m2_v1_head(bytes, want_part_a, sealed),
         got => Err(CodecError::UnexpectedVersion { what: WHAT, got }),
     }
 }
 
-fn parse_m2_v1(bytes: &[u8], want_part_a: bool) -> Result<ParsedM2, CodecError> {
+fn parse_m2_v1_head(bytes: &[u8], want_part_a: bool, sealed: bool) -> Result<M2Head, CodecError> {
     const WHAT: &str = "M2";
-    let expected = if want_part_a {
-        M2_V1_WITH_PART_A_LEN
-    } else {
-        M2_V1_LEN
+    let expected = match (want_part_a, sealed) {
+        (false, false) => M2_V1_LEN,
+        (true, false) => M2_V1_WITH_PART_A_LEN,
+        (false, true) => M2_V1_SEALED_LEN,
+        (true, true) => M2_V1_SEALED_WITH_PART_A_LEN,
     };
     exact_len(bytes, WHAT, expected)?;
     let flags = bytes[M2_FLAGS_AT];
     check_critical(flags, M2_V1_KNOWN_CRITICAL, WHAT)?;
-    let expected_part_a_bit = if want_part_a {
-        M2_FLAG_PART_A_ATTACHED
-    } else {
-        0
-    };
-    if flags & M2_FLAG_PART_A_ATTACHED != expected_part_a_bit {
+    let mut expected_bits = 0;
+    if want_part_a {
+        expected_bits |= M2_FLAG_PART_A_ATTACHED;
+    }
+    if sealed {
+        expected_bits |= M2_FLAG_SEALED;
+    }
+    if flags & M2_V1_KNOWN_CRITICAL != expected_bits {
         return Err(CodecError::FlagsMismatch {
             got: flags,
-            expected: expected_part_a_bit,
+            expected: expected_bits,
         });
     }
     let response = ResponderResponse::from_wire_bytes(&bytes[M2_RESPONSE_AT..M2_FLAGS_AT])
         .map_err(|_| CodecError::Malformed {
             what: "M2 responder response",
         })?;
-    let unsigned_len = bytes.len() - HYBRID_SIG_LEN;
+    Ok(M2Head {
+        version: LINK_PQ_UPGRADE_V1,
+        response,
+    })
+}
+
+fn parse_m2_tail(tail: &[u8], want_part_a: bool) -> Result<M2Tail, CodecError> {
+    let part_a_len = if want_part_a {
+        PQ_BUNDLE_PART_A_WIRE_LEN
+    } else {
+        0
+    };
+    exact_len(tail, "M2 tail", part_a_len + HYBRID_SIG_LEN)?;
+    let part_a_bytes = tail[..part_a_len].to_vec();
     let part_a = if want_part_a {
         Some(
-            PqBundlePartA::from_bytes(&bytes[M2_PART_A_AT..unsigned_len])
+            PqBundlePartA::from_bytes(&part_a_bytes)
                 .map_err(|_| CodecError::Malformed { what: "M2 part A" })?,
         )
     } else {
         None
     };
-    Ok(ParsedM2 {
-        version: LINK_PQ_UPGRADE_V1,
-        response,
+    Ok(M2Tail {
         part_a,
-        unsigned_len,
-        sig: HybridSig::from_slice(&bytes[unsigned_len..]),
+        part_a_bytes,
+        sig: HybridSig::from_slice(&tail[part_a_len..]),
     })
 }
 

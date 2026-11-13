@@ -184,6 +184,25 @@ pub enum LinkSecurity {
     Upgraded(Box<min_ratchet::link_upgrade::VerifiedPeer>),
 }
 
+/// The contact pair a Link serves: it was opened on one of the pair's
+/// rendezvous addresses (TASK-599). Its upgrade seals the responder's
+/// signature under `secret`, so that only the pair's other half reads it.
+#[derive(Clone)]
+pub struct PairLink {
+    /// The contact at the other end, by its identity address.
+    pub peer: [u8; min_identity::ADDRESS_LEN],
+    /// The pair's rendezvous secret the address was derived from.
+    pub secret: Zeroizing<[u8; min_ratchet::link_upgrade::PAIR_SECRET_LEN]>,
+}
+
+impl std::fmt::Debug for PairLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairLink")
+            .field("peer", &hex::encode(self.peer))
+            .finish_non_exhaustive()
+    }
+}
+
 /// The upgrade's part of a [`LinkSession`] (§3.6: the state lives in the
 /// session). The heavy per-stage crypto state lives in the node's upgrade
 /// engine, keyed by `link_id`.
@@ -206,6 +225,9 @@ pub struct LinkPq {
     /// The session is resumed on `Upgraded` only if the upgrade proved this
     /// address; it goes with the Link, so a failed upgrade leaves nothing.
     pub restore_peer: Option<[u8; min_identity::ADDRESS_LEN]>,
+    /// The contact pair whose rendezvous address this Link was opened on;
+    /// `None` on a Link to a permanent address.
+    pub pair: Option<PairLink>,
 }
 
 /// One established Link: its key, role, purpose and liveness timers.
@@ -699,6 +721,16 @@ impl LinkRegistry {
             return false;
         };
         s.pq.restore_peer = Some(peer);
+        true
+    }
+
+    /// TASK-599: this Link was opened on a rendezvous address of `pair`.
+    /// `false` for an unknown Link.
+    pub fn set_pair(&mut self, link_id: &[u8; 16], pair: PairLink) -> bool {
+        let Some(s) = self.sessions.get_mut(link_id) else {
+            return false;
+        };
+        s.pq.pair = Some(pair);
         true
     }
 

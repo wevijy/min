@@ -259,6 +259,9 @@ pub(super) async fn on_link_request<T: Transport>(
     // TASK-598: an LR to a rendezvous address is answered with the key of
     // that address.
     let rendezvous_key = state.rendezvous.answer_key(&lr.destination_hash);
+    // TASK-599: the Link then serves that pair, and its upgrade is sealed
+    // under the pair's secret.
+    let pair = state.rendezvous.pair_listening(&lr.destination_hash);
     if let Some(marker) = lr.restore_marker {
         use crate::link::restore::{resolve_restore_marker, RestoreOutcome};
         // Reduce the decision to a Send value BEFORE any
@@ -351,6 +354,9 @@ pub(super) async fn on_link_request<T: Transport>(
                     "responder cap eviction",
                 );
             }
+            if let Some(pair) = pair {
+                state.link_registry.set_pair(&outcome.link_id, pair);
+            }
             if let Some(dk) = state.link_registry.derived_key(&outcome.link_id) {
                 // R4b-integ symmetry: the peer may
                 // send a Resource over the Link.
@@ -428,6 +434,9 @@ pub(super) async fn on_link_request<T: Transport>(
                 events_tx,
                 "responder cap eviction",
             );
+        }
+        if let Some(pair) = pair {
+            state.link_registry.set_pair(&outcome.link_id, pair);
         }
         // R4b-integ: the responder is ready to accept
         // a Resource ADV over this Link (the same

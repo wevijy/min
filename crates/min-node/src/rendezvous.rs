@@ -29,6 +29,7 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use crate::clock::Clock;
+use crate::link::state::PairLink;
 
 /// Width of the core public key an address answers with.
 pub const RENDEZVOUS_KEY_LEN: usize = 64;
@@ -173,6 +174,24 @@ impl Rendezvous {
     pub fn answer_key(&self, addr: &[u8; ADDRESS_LEN]) -> Option<PrivateIdentity> {
         let listened = self.listened.get(addr)?;
         Some(key(&listened.secret, &self.me, listened.period))
+    }
+
+    /// The pair whose address `addr` this node listens on, with the secret
+    /// the address was derived from.
+    pub fn pair_listening(&self, addr: &[u8; ADDRESS_LEN]) -> Option<PairLink> {
+        let listened = self.listened.get(addr)?;
+        Some(PairLink {
+            peer: listened.peer,
+            secret: listened.secret.clone(),
+        })
+    }
+
+    /// The pair this node seeks `peer` with: its current secret.
+    pub fn pair_sought(&self, peer: &[u8; ADDRESS_LEN]) -> Option<PairLink> {
+        Some(PairLink {
+            peer: *peer,
+            secret: self.secrets.get(peer)?.current.clone(),
+        })
     }
 
     /// The address to find `peer` on now; `None` when the pair has no

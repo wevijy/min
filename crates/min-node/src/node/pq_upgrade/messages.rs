@@ -18,10 +18,10 @@ pub(super) async fn on_m1<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    let tb = state
-        .link_registry
-        .get(&link_id)
-        .and_then(|s| s.pq.tb.clone());
+    let session = state.link_registry.get(&link_id);
+    let tb = session.and_then(|s| s.pq.tb.clone());
+    // TASK-599: the LR named a rendezvous address of this pair.
+    let pair = session.and_then(|s| s.pq.pair.clone());
     let neighbour = state.link_pq.flights.get(&link_id).map(|f| f.neighbour);
     let (Some(tb), Some(neighbour)) = (tb, neighbour) else {
         return;
@@ -53,8 +53,16 @@ pub(super) async fn on_m1<T: Transport>(
     let now = clock.now();
     // §17.2: a ticket this node issued names a known initiator; any other is
     // counted and falls to the anonymous budget, like a missing one.
+    // On a pair Link the ticket is the Link's own, derived from the pair's
+    // secret: it names the pair's other half and nobody who only dialled the
+    // address.
     let known = parsed.ticket().and_then(|ticket| {
-        let addr = state.link_pq.issued.get(ticket, now).copied();
+        let addr = match &pair {
+            Some(pair) => {
+                (*ticket == lu::pair_lane_ticket(&pair.secret, &link_id)).then_some(pair.peer)
+            }
+            None => state.link_pq.issued.get(ticket, now).copied(),
+        };
         note(
             events_tx,
             match addr {
@@ -94,8 +102,11 @@ pub(super) async fn on_m1<T: Transport>(
     };
     let accepted = state.link_pq.settings.accepted;
     let me = Arc::clone(me);
-    let responded = tokio::task::spawn_blocking(move || {
-        lu::responder_respond(&tb, &parsed, accepted, &me, &my_dest)
+    let responded = tokio::task::spawn_blocking(move || match pair {
+        Some(pair) => {
+            lu::responder_respond_on_pair_link(&tb, &parsed, accepted, &me, &my_dest, &pair.secret)
+        }
+        None => lu::responder_respond(&tb, &parsed, accepted, &me, &my_dest),
     })
     .await;
     match responded {

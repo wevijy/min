@@ -259,6 +259,14 @@ fn hybrid_sig_by(
 
 fn no_tamper(_: &mut ResponderResponse) {}
 
+/// M2 of a Link that is not a pair's, parsed whole: the codec's verdict on
+/// its head and on the tail in the clear.
+fn parse_m2(bytes: &[u8], supported: VersionSet, want_part_a: bool) -> Result<M2Head, CodecError> {
+    let head = parse_m2_head(bytes, supported, want_part_a, false)?;
+    parse_m2_tail(&bytes[M2_PART_A_AT..], want_part_a)?;
+    Ok(head)
+}
+
 fn shorter(bytes: &[u8]) -> &[u8] {
     &bytes[..bytes.len() - 1]
 }
@@ -1690,4 +1698,162 @@ fn both_ends_derive_the_same_ticket_after_an_upgrade() {
     assert_eq!(lane_ticket(&i_out.base), lane_ticket(&r_out.base));
     let (other, _) = finish(up_to_m3(&s, Key::Bound, false));
     assert_ne!(lane_ticket(&i_out.base), lane_ticket(&other.base));
+}
+
+// ─────────────────────── pair Link: sealed M2 (TASK-599) ──────────────────────
+
+const PAIR: [u8; PAIR_SECRET_LEN] = [0x6B; PAIR_SECRET_LEN];
+const OTHER_PAIR: [u8; PAIR_SECRET_LEN] = [0x6C; PAIR_SECRET_LEN];
+/// How much of a signature or a key is searched for in a message: enough
+/// that a chance match is out of the question.
+const TRACE_LEN: usize = 32;
+
+fn carries(message: &[u8], secret: &[u8]) -> bool {
+    let trace = &secret[..TRACE_LEN];
+    message.windows(TRACE_LEN).any(|window| window == trace)
+}
+
+/// I with `holds` of the pair's secret, R answering on a pair Link or not.
+fn pair_up_to_m2(
+    s: &Scene,
+    key: Key,
+    holds: Option<[u8; PAIR_SECRET_LEN]>,
+    sealed: bool,
+) -> UpToM2 {
+    let mut st = s.start(key, false);
+    if let Some(pair) = holds {
+        st = st.on_pair_link(Zeroizing::new(pair));
+    }
+    let m1 = parse_m1(st.m1()).expect("an honest M1 parses");
+    let (r_fin, m2) = if sealed {
+        responder_respond_on_pair_link(
+            &s.tb,
+            &m1,
+            LINK_PQ_KNOWN_VERSIONS,
+            &s.r.id,
+            &s.r.propagation,
+            &PAIR,
+        )
+        .expect("an honest M1 is answered")
+    } else {
+        s.respond_on(&s.tb, &m1)
+    };
+    UpToM2 { st, m1, r_fin, m2 }
+}
+
+/// TASK-599 AC#1. Whoever opens a Link on a pair's rendezvous address
+/// without the pair's secret — it ran the PQXDH itself, so it holds `hyb` —
+/// gets an M2 that carries nothing it can check against R's card: neither
+/// half of σ_R, nor R's ML-DSA key, and the upgrade does not pass. The
+/// control arm is the same exchange on a Link that is not a pair's: there
+/// all three are in M2 and the stranger's upgrade passes.
+#[test]
+fn link_upgrade_reveals_nothing_without_pair_secret() {
+    let s = scene();
+    let r_mldsa = s.r.id.mldsa_public_bytes();
+    for key in [Key::Bound, Key::NeedsBundle] {
+        let part_a_asked = matches!(key, Key::NeedsBundle);
+
+        // Control: no pair, everything is readable.
+        let open = pair_up_to_m2(&s, key, None, false);
+        assert!(carries(&open.m2, &open.r_fin.sig_r.ed25519), "{key:?}");
+        assert!(carries(&open.m2, &open.r_fin.sig_r.mldsa), "{key:?}");
+        assert_eq!(carries(&open.m2, &r_mldsa), part_a_asked, "{key:?}");
+        s.on_m2(open.st, &open.m2)
+            .expect("control: a stranger verifies R");
+
+        // A stranger with another secret.
+        let guess = pair_up_to_m2(&s, key, Some(OTHER_PAIR), true);
+        assert!(!carries(&guess.m2, &guess.r_fin.sig_r.ed25519), "{key:?}");
+        assert!(!carries(&guess.m2, &guess.r_fin.sig_r.mldsa), "{key:?}");
+        assert!(!carries(&guess.m2, &r_mldsa), "{key:?}");
+        assert_eq!(
+            s.on_m2(guess.st, &guess.m2).err(),
+            Some(UpgradeError::ResponderSeal),
+            "{key:?}"
+        );
+
+        // A stranger with none: the message is not even the one it expects.
+        let none = pair_up_to_m2(&s, key, None, true);
+        assert!(
+            matches!(
+                s.on_m2(none.st, &none.m2),
+                Err(UpgradeError::Codec(CodecError::BadLength { .. }))
+            ),
+            "{key:?}"
+        );
+
+        // The pair's other half.
+        let pair = pair_up_to_m2(&s, key, Some(PAIR), true);
+        let (i_done, m3) = s.on_m2(pair.st, &pair.m2).expect("the pair's M2 opens");
+        let (r_out, m4) =
+            responder_on_m3(pair.r_fin, &m3, &BASE_CLASSIC).expect("an honest M3 passes");
+        let i_out = on_m4(i_done, &m4);
+        assert_eq!(*i_out.base, *r_out.base, "{key:?}");
+        assert_eq!(i_out.peer.address, s.r.propagation.hash);
+        assert_eq!(r_out.peer.address, s.i.delivery.hash);
+    }
+}
+
+/// A pair Link takes a sealed M2 and no other: a responder that answers in
+/// the clear — it holds no secret, or stands in for the one that does — is
+/// refused, and so is a sealed M2 whose flag was cleared on the way.
+#[test]
+fn a_pair_link_refuses_an_m2_that_is_not_sealed_for_it() {
+    let s = scene();
+    let clear = pair_up_to_m2(&s, Key::Bound, Some(PAIR), false);
+    assert_eq!(clear.st.expected_m2_lens(), vec![M2_V1_SEALED_LEN]);
+    assert!(matches!(
+        s.on_m2(clear.st, &clear.m2),
+        Err(UpgradeError::Codec(CodecError::BadLength { .. }))
+    ));
+
+    let sealed = pair_up_to_m2(&s, Key::Bound, Some(PAIR), true);
+    assert_eq!(sealed.m2.len(), M2_V1_SEALED_LEN);
+    let unflagged = with_byte(&sealed.m2, M2_FLAGS_AT, 0);
+    assert_eq!(
+        s.on_m2(sealed.st, &unflagged).err(),
+        Some(UpgradeError::Codec(CodecError::FlagsMismatch {
+            got: 0,
+            expected: M2_FLAG_SEALED
+        }))
+    );
+
+    let with_part_a = pair_up_to_m2(&s, Key::NeedsBundle, Some(PAIR), true);
+    assert_eq!(with_part_a.m2.len(), M2_V1_SEALED_WITH_PART_A_LEN);
+    assert_eq!(
+        with_part_a.st.expected_m2_lens(),
+        vec![M2_V1_SEALED_WITH_PART_A_LEN]
+    );
+}
+
+/// The seal is bound to the Link and to the transcript: an M2 sealed on one
+/// Link does not open on another, and a flipped bit of the tail is refused.
+#[test]
+fn a_sealed_m2_is_bound_to_its_link() {
+    let s = scene();
+    let run = pair_up_to_m2(&s, Key::Bound, Some(PAIR), true);
+    let last = run.m2.len() - 1;
+    let flipped = with_byte(&run.m2, last, run.m2[last] ^ 1);
+    assert_eq!(
+        s.on_m2(run.st, &flipped).err(),
+        Some(UpgradeError::ResponderSeal)
+    );
+
+    let ctx = upgrade_context(&s.tb, &run.m1.raw);
+    assert!(open_m2_tail(&LINK_ID, &ctx, &run.m2, &run.r_fin.hyb, &PAIR).is_ok());
+    assert_eq!(
+        open_m2_tail(&OTHER_LINK_ID, &ctx, &run.m2, &run.r_fin.hyb, &PAIR).err(),
+        Some(UpgradeError::ResponderSeal)
+    );
+}
+
+/// A pair Link's lane ticket names the pair on this Link alone.
+#[test]
+fn a_pair_lane_ticket_is_one_per_link_and_pair() {
+    let ticket = pair_lane_ticket(&PAIR, &LINK_ID);
+    assert_eq!(ticket, pair_lane_ticket(&PAIR, &LINK_ID));
+    assert_ne!(ticket, pair_lane_ticket(&PAIR, &OTHER_LINK_ID));
+    assert_ne!(ticket, pair_lane_ticket(&OTHER_PAIR, &LINK_ID));
+    assert_ne!(ticket, [0u8; LANE_TICKET_LEN]);
 }

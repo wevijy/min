@@ -92,7 +92,9 @@ impl LinkPqFailure {
                 Self::Codec
             }
             UpgradeError::ClaimMismatch => Self::ClaimMismatch,
-            UpgradeError::BadResponderSig => Self::BadResponderSig,
+            // A pair Link's M2 that does not open proves the responder as
+            // little as a signature that does not verify.
+            UpgradeError::BadResponderSig | UpgradeError::ResponderSeal => Self::BadResponderSig,
             UpgradeError::ResponderAddrMismatch => Self::ResponderAddrMismatch,
             UpgradeError::BadInitiatorSig => Self::BadInitiatorSig,
             UpgradeError::Aead => Self::Aead,
