@@ -29,6 +29,7 @@ pub mod pair_envelope;
 pub mod propagation;
 mod pwkdf;
 pub mod recovery;
+pub mod rendezvous;
 pub mod suite;
 pub mod wrapper;
 

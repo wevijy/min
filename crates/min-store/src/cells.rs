@@ -32,6 +32,8 @@ const MLS_GROUPS_DOMAIN: &[u8] = b"min-ratchet-group-state-v1";
 const GROUP_PREJOIN_DOMAIN: &[u8] = b"min-group-prejoin-v1";
 /// HKDF domain of the own-prekeys file.
 const OWN_PREKEYS_DOMAIN: &[u8] = b"min-store-own-prekeys-v1";
+/// HKDF domain of the contacts' rendezvous secrets.
+const RENDEZVOUS_DOMAIN: &[u8] = b"min-store-rendezvous-v1";
 /// HKDF domain of the pair-secrets file.
 const PAIR_SECRETS_DOMAIN: &[u8] = b"min-store-pair-secrets-v1";
 
@@ -85,6 +87,8 @@ cells! {
     FILES_PREVIEW = "files", "preview", STORE_BLOB_DOMAIN;
     DRAFT_TEXT = "drafts", "text", STORE_BLOB_DOMAIN;
     DRAFT_REPLY = "drafts", "reply", STORE_BLOB_DOMAIN;
+    RENDEZVOUS_SECRET = "rendezvous_secrets", "secret", RENDEZVOUS_DOMAIN;
+    RENDEZVOUS_CANDIDATE = "rendezvous_secrets", "candidate", RENDEZVOUS_DOMAIN;
 }
 
 /// The own-prekeys file. It lives beside the database, not in a table.

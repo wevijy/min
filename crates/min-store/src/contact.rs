@@ -11,6 +11,7 @@
 //! - `direct_held_edits` rows WHERE peer = peer_hash (TASK-436: edits that
 //!   came before their message)
 //! - the 1:1 `drafts` row of the peer (TASK-553)
+//! - the `rendezvous_secrets` row of the peer (TASK-590)
 //!
 //! NOT in scope of this method (separate concern):
 //! - `mls_state`: keyed by `credential_pk` (Ed25519 pubkey 32B), not
@@ -82,6 +83,12 @@ impl Store {
         tx.execute(
             "DELETE FROM drafts WHERE kind = ? AND chat = ?",
             params![DraftKind::Direct.code(), peer_hash.as_slice()],
+        )?;
+        // TASK-590: without the pair's rendezvous secret the node no longer
+        // listens for this peer, and the peer can no longer find it.
+        tx.execute(
+            "DELETE FROM rendezvous_secrets WHERE peer = ?",
+            params![peer_hash.as_slice()],
         )?;
         tx.commit()?;
         Ok(ForgetContactStats {

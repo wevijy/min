@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Rendezvous addresses of a contact pair (`plans/unlinkable-addresses.md`
+//! §3.1, §3.5; TASK-590).
+//!
+//! Two contacts share a rendezvous secret. From it each derives, per period,
+//! the address the other listens on and the mailbox tag the other collects
+//! by. Without the secret the outputs of different periods, directions and
+//! pairs are unrelated, and none is derivable from a contact card.
+//!
+//! The derivation is HKDF-SHA256 only, so the hybrid baseline holds: the
+//! secret itself is born and replaced under the hybrid key agreement, never
+//! here.
+
+use min_identity::ADDRESS_LEN;
+use zeroize::Zeroizing;
+
+use crate::hkdf_kdf::derive_array;
+
+/// Width of a pair's rendezvous secret.
+pub const RENDEZVOUS_SECRET_LEN: usize = 32;
+
+/// How long one rendezvous address lives, seconds. A working value
+/// (`plans/unlinkable-addresses.md` §0): confirmed by the scene that rotates
+/// the address on the wire (TASK-591).
+pub const RENDEZVOUS_PERIOD_SECS: u64 = 3600;
+
+/// How long one mailbox tag lives, seconds.
+pub const MAILBOX_PERIOD_SECS: u64 = 86_400;
+
+/// Width of a mailbox tag.
+pub const MAILBOX_TAG_LEN: usize = 16;
+
+/// HKDF info prefix of a rendezvous address.
+const ADDR_LABEL: &[u8] = b"min/rendezvous/addr/v1";
+
+/// HKDF info prefix of a mailbox tag.
+const MAILBOX_LABEL: &[u8] = b"min/rendezvous/mailbox/v1";
+
+/// A pair's rendezvous secret; wiped on drop.
+pub type RendezvousSecret = Zeroizing<[u8; RENDEZVOUS_SECRET_LEN]>;
+
+/// The rendezvous period `unix_secs` falls into.
+pub fn rendezvous_period(unix_secs: u64) -> u64 {
+    unix_secs / RENDEZVOUS_PERIOD_SECS
+}
+
+/// The mailbox period `unix_secs` falls into.
+pub fn mailbox_period(unix_secs: u64) -> u64 {
+    unix_secs / MAILBOX_PERIOD_SECS
+}
+
+/// The periods a node listens on at `unix_secs`: the previous, the current
+/// and the next, so two clocks an hour apart still meet.
+pub fn listened_periods(unix_secs: u64) -> [u64; 3] {
+    let now = rendezvous_period(unix_secs);
+    [now.saturating_sub(1), now, now.saturating_add(1)]
+}
+
+/// The address `listener` answers on for this pair in `period`. The side
+/// that wants to reach `listener` asks for a path to it; `listener` is the
+/// identity address of the one being looked for, so the two directions of a
+/// pair use different addresses.
+pub fn rendezvous_addr(
+    secret: &[u8; RENDEZVOUS_SECRET_LEN],
+    listener: &[u8; ADDRESS_LEN],
+    period: u64,
+) -> [u8; ADDRESS_LEN] {
+    *derive_array::<ADDRESS_LEN>(secret, None, &info(ADDR_LABEL, listener, period))
+}
+
+/// The tag under which mail for `listener` from this pair waits on a
+/// propagation node during mailbox period `period`.
+pub fn mailbox_tag(
+    secret: &[u8; RENDEZVOUS_SECRET_LEN],
+    listener: &[u8; ADDRESS_LEN],
+    period: u64,
+) -> [u8; MAILBOX_TAG_LEN] {
+    *derive_array::<MAILBOX_TAG_LEN>(secret, None, &info(MAILBOX_LABEL, listener, period))
+}
+
+/// `label ‖ listener ‖ period`: both tails are fixed-width, so no two
+/// inputs share an encoding.
+fn info(label: &[u8], listener: &[u8; ADDRESS_LEN], period: u64) -> Vec<u8> {
+    let mut info = Vec::with_capacity(label.len() + ADDRESS_LEN + 8);
+    info.extend_from_slice(label);
+    info.extend_from_slice(listener);
+    info.extend_from_slice(&period.to_be_bytes());
+    info
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALICE: [u8; ADDRESS_LEN] = [0xA1; ADDRESS_LEN];
+    const BOB: [u8; ADDRESS_LEN] = [0xB2; ADDRESS_LEN];
+
+    fn secret() -> [u8; RENDEZVOUS_SECRET_LEN] {
+        let mut k = [0u8; RENDEZVOUS_SECRET_LEN];
+        for (i, b) in k.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        k
+    }
+
+    /// TASK-590 AC#1. Alice listening and Bob searching hold the same secret
+    /// and name the same listener, so they compute one address; the next
+    /// period, the other direction and another pair each give a different
+    /// one.
+    #[test]
+    fn rendezvous_addr_matches_across_pair() {
+        let at_alice = secret();
+        let at_bob = secret();
+        let t = rendezvous_period(1_769_472_000);
+        let listened = rendezvous_addr(&at_alice, &ALICE, t);
+        let searched = rendezvous_addr(&at_bob, &ALICE, t);
+        assert_eq!(listened, searched);
+
+        assert_ne!(listened, rendezvous_addr(&at_alice, &ALICE, t + 1));
+        assert_ne!(listened, rendezvous_addr(&at_alice, &ALICE, t - 1));
+        assert_ne!(listened, rendezvous_addr(&at_alice, &BOB, t));
+        let mut other_pair = secret();
+        other_pair[0] ^= 1;
+        assert_ne!(listened, rendezvous_addr(&other_pair, &ALICE, t));
+        assert_ne!(listened, ALICE, "the identity address stays off the wire");
+    }
+
+    /// Vectors computed outside this crate (Python `hmac`/`hashlib`,
+    /// RFC 5869 with a 32-byte zero salt).
+    #[test]
+    fn golden_vectors() {
+        let k = secret();
+        assert_eq!(
+            hex::encode(rendezvous_addr(&k, &ALICE, 0)),
+            "6057d2ee314b156340a1710269aa0456d6b47e6036a2dbd8"
+        );
+        assert_eq!(
+            hex::encode(rendezvous_addr(&k, &ALICE, 491_520)),
+            "92c8e65e14fd6f60be0a00588267f97c0928c4275b2be5a5"
+        );
+        assert_eq!(
+            hex::encode(rendezvous_addr(&k, &BOB, 491_520)),
+            "282dfa640146d36c04f1d8c1ab50dde77acd11320fab5f83"
+        );
+        assert_eq!(
+            hex::encode(mailbox_tag(&k, &ALICE, 20_480)),
+            "4fa10e6cad98f3369519302bd6a2567b"
+        );
+    }
+
+    #[test]
+    fn a_mailbox_tag_is_not_a_prefix_of_the_address() {
+        let k = secret();
+        let addr = rendezvous_addr(&k, &ALICE, 7);
+        let tag = mailbox_tag(&k, &ALICE, 7);
+        assert_ne!(&addr[..MAILBOX_TAG_LEN], &tag[..]);
+    }
+
+    #[test]
+    fn periods_follow_the_clock() {
+        assert_eq!(rendezvous_period(0), 0);
+        assert_eq!(rendezvous_period(RENDEZVOUS_PERIOD_SECS - 1), 0);
+        assert_eq!(rendezvous_period(RENDEZVOUS_PERIOD_SECS), 1);
+        assert_eq!(mailbox_period(MAILBOX_PERIOD_SECS * 3 + 5), 3);
+        assert_eq!(listened_periods(RENDEZVOUS_PERIOD_SECS * 10), [9, 10, 11]);
+        assert_eq!(listened_periods(0), [0, 0, 1]);
+    }
+}
