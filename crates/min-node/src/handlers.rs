@@ -196,6 +196,11 @@ mod spool_seal_overhead_tests;
 #[cfg(test)]
 mod noncontributory_link_tests;
 
+/// TASK-604: a Link on a pair's rendezvous address mixes the pair's secret
+/// into its key.
+#[cfg(test)]
+mod pair_link_key_tests;
+
 /// TASK-304 HND-6: a PROOF is checked against the peer's bound identity,
 /// RAM then disk, as `prove_unproven` checks a pair proof.
 #[cfg(test)]

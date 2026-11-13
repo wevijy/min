@@ -467,6 +467,8 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
     // signed with. `dest_hash` stays the peer's identity address: sessions
     // are keyed by it and the Link's upgrade binds it, off the wire.
     via: Option<crate::rendezvous::Found>,
+    // TASK-604: what the Link asked on `via` mixes into its key.
+    pair_psk: Option<min_crypto::rendezvous::RendezvousLinkPsk>,
 ) {
     let (link_dest, link_key) = match via {
         Some(found) => (found.addr, found.key),
@@ -530,6 +532,7 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
                 let mut built =
                     crate::link::initiator::build_restore_link_request(link_dest, link_key, fp);
                 built.pending.dest_hash = dest_hash;
+                built.pending.pair_psk = pair_psk;
                 let expected_link_id = built.pending.expected_link_id;
                 let lr_wire = built.lr.to_bytes();
                 transport.broadcast(lr_wire.clone()).await;
@@ -602,6 +605,7 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
     }
     let mut built_lr = crate::link::initiator::build_direct_link_request(link_dest, link_key);
     built_lr.pending.dest_hash = dest_hash;
+    built_lr.pending.pair_psk = pair_psk;
     let expected_link_id = built_lr.pending.expected_link_id;
     let lr_wire = built_lr.lr.to_bytes();
     transport.broadcast(lr_wire.clone()).await;

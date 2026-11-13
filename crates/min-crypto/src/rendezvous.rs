@@ -45,6 +45,15 @@ pub const RENDEZVOUS_KEY_SEED_LEN: usize = 64;
 /// A pair's rendezvous secret; wiped on drop.
 pub type RendezvousSecret = Zeroizing<[u8; RENDEZVOUS_SECRET_LEN]>;
 
+/// Domain of [`rendezvous_link_psk`].
+const LINK_PSK_LABEL: &[u8] = b"min/rendezvous/link-psk/v1";
+
+/// Width of [`rendezvous_link_psk`].
+pub const RENDEZVOUS_LINK_PSK_LEN: usize = 32;
+
+/// What a pair Link mixes into its key; see [`rendezvous_link_psk`].
+pub type RendezvousLinkPsk = Zeroizing<[u8; RENDEZVOUS_LINK_PSK_LEN]>;
+
 /// The rendezvous period `unix_secs` falls into.
 pub fn rendezvous_period(unix_secs: u64) -> u64 {
     unix_secs / RENDEZVOUS_PERIOD_SECS
@@ -89,6 +98,18 @@ pub fn rendezvous_key_seed(
     period: u64,
 ) -> Zeroizing<[u8; RENDEZVOUS_KEY_SEED_LEN]> {
     derive_array::<RENDEZVOUS_KEY_SEED_LEN>(secret, None, &info(KEY_LABEL, listener, period))
+}
+
+/// TASK-604: what a Link opened on [`rendezvous_addr`] of the same `period`
+/// mixes into its key beside the X25519 share
+/// ([`crate::derive_pair_session_key`]). Both ends derive it; whoever records
+/// the handshake and later breaks X25519 still lacks it.
+pub fn rendezvous_link_psk(
+    secret: &[u8; RENDEZVOUS_SECRET_LEN],
+    listener: &[u8; ADDRESS_LEN],
+    period: u64,
+) -> RendezvousLinkPsk {
+    derive_array::<RENDEZVOUS_LINK_PSK_LEN>(secret, None, &info(LINK_PSK_LABEL, listener, period))
 }
 
 /// The tag under which mail for `listener` from this pair waits on a
@@ -189,6 +210,23 @@ mod tests {
         other_pair[0] ^= 1;
         assert_ne!(*seed, *rendezvous_key_seed(&other_pair, &ALICE, 491_520));
         assert_ne!(seed[..ADDRESS_LEN], rendezvous_addr(&k, &ALICE, 491_520));
+    }
+
+    /// TASK-604. The Link psk is one per pair, listener and period, and is
+    /// not the key seed an address answers with.
+    #[test]
+    fn the_link_psk_is_one_per_pair_listener_and_period() {
+        let k = secret();
+        let psk = rendezvous_link_psk(&k, &ALICE, 491_520);
+        assert_eq!(*psk, *rendezvous_link_psk(&k, &ALICE, 491_520));
+        assert_ne!(*psk, *rendezvous_link_psk(&k, &ALICE, 491_521));
+        assert_ne!(*psk, *rendezvous_link_psk(&k, &BOB, 491_520));
+        let mut other_pair = secret();
+        other_pair[0] ^= 1;
+        assert_ne!(*psk, *rendezvous_link_psk(&other_pair, &ALICE, 491_520));
+        let seed = rendezvous_key_seed(&k, &ALICE, 491_520);
+        assert_ne!(psk[..], seed[..RENDEZVOUS_LINK_PSK_LEN]);
+        assert_ne!(psk[..], seed[RENDEZVOUS_LINK_PSK_LEN..]);
     }
 
     #[test]

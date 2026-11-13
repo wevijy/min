@@ -21,7 +21,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use min_crypto::rendezvous::{
-    listened_periods, rendezvous_addr, rendezvous_key_seed, rendezvous_period, RendezvousSecret,
+    listened_periods, rendezvous_addr, rendezvous_key_seed, rendezvous_link_psk, rendezvous_period,
+    RendezvousLinkPsk, RendezvousSecret,
 };
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
 use min_store::rendezvous::RendezvousSecrets;
@@ -205,6 +206,32 @@ impl Rendezvous {
     pub fn answer_key(&self, addr: &[u8; ADDRESS_LEN]) -> Option<PrivateIdentity> {
         let listened = self.listened.get(addr)?;
         Some(key(&listened.secret, &self.me, listened.period))
+    }
+
+    /// TASK-604: what a Link answered on `addr` mixes into its key; `None`
+    /// when this node does not listen there.
+    pub fn link_psk(&self, addr: &[u8; ADDRESS_LEN]) -> Option<RendezvousLinkPsk> {
+        let listened = self.listened.get(addr)?;
+        Some(rendezvous_link_psk(
+            &listened.secret,
+            &self.me,
+            listened.period,
+        ))
+    }
+
+    /// TASK-604: what a Link asked on `addr`, an address `peer` listens on
+    /// for this pair, mixes into its key. `None` when the pair has no secret
+    /// or `addr` is not its address in a period near now.
+    pub fn link_psk_to(
+        &self,
+        peer: &[u8; ADDRESS_LEN],
+        addr: &[u8; ADDRESS_LEN],
+    ) -> Option<RendezvousLinkPsk> {
+        let secret = &self.secrets.get(peer)?.current;
+        listened_periods(self.clock.unix_secs())
+            .into_iter()
+            .find(|period| rendezvous_addr(secret, peer, *period) == *addr)
+            .map(|period| rendezvous_link_psk(secret, peer, period))
     }
 
     /// The pair whose address `addr` this node listens on, with the secret

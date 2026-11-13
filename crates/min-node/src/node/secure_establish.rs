@@ -27,6 +27,7 @@ pub(super) async fn link_request_to_contact<T: Transport>(
     }
     let mut built = crate::link::initiator::build_direct_link_request(dial.addr, dial.key);
     built.pending.dest_hash = dest_hash;
+    built.pending.pair_psk = rendezvous.link_psk_to(&dest_hash, &dial.addr);
     built
 }
 
@@ -189,6 +190,7 @@ pub(super) async fn rendezvous_found<T: Transport>(
         );
         return;
     };
+    let pair_psk = state.rendezvous.link_psk_to(&found.peer, &found.addr);
     initiate_ratchet_link(
         found.peer,
         identity,
@@ -202,6 +204,7 @@ pub(super) async fn rendezvous_found<T: Transport>(
         &state.paths.path_table,
         &state.client_legs,
         Some(found),
+        pair_psk,
     )
     .await;
 }
@@ -307,6 +310,7 @@ pub(super) async fn begin_secure_establish<T: Transport>(
                 allow_restore,
                 path_table,
                 client_legs,
+                None,
                 None,
             )
             .await;

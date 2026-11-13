@@ -259,6 +259,11 @@ pub(super) async fn on_link_request<T: Transport>(
     // TASK-598: an LR to a rendezvous address is answered with the key of
     // that address.
     let rendezvous_key = state.rendezvous.answer_key(&lr.destination_hash);
+    let rendezvous_psk = state.rendezvous.link_psk(&lr.destination_hash);
+    let rendezvous_answer = match (&rendezvous_key, &rendezvous_psk) {
+        (Some(key), Some(psk)) => Some(crate::handlers::AnswerKey::Rendezvous { key, psk }),
+        _ => None,
+    };
     // TASK-599: the Link then serves that pair, and its upgrade is sealed
     // under the pair's secret.
     let pair = state.rendezvous.pair_listening(&lr.destination_hash);
@@ -324,7 +329,7 @@ pub(super) async fn on_link_request<T: Transport>(
             my_lxmf_dest,
             my_propagation_dest.as_ref(),
             resume_peer.is_some(),
-            rendezvous_key.as_ref(),
+            rendezvous_answer,
             transport,
             from,
             &mut state.link_registry,
@@ -402,9 +407,7 @@ pub(super) async fn on_link_request<T: Transport>(
             .channels
             .key_for(&lr.destination_hash)
             .map(crate::handlers::AnswerKey::Channel)
-            .or(rendezvous_key
-                .as_ref()
-                .map(crate::handlers::AnswerKey::Rendezvous)),
+            .or(rendezvous_answer),
         transport,
         from,
         &mut state.link_registry,

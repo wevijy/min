@@ -46,7 +46,15 @@ pub enum AnswerKey<'a> {
     /// The key of a rendezvous address this node listens on (TASK-598). The
     /// Link is a delivery Link: what its upgrade binds is the node's
     /// delivery address, which the wire does not carry.
-    Rendezvous(&'a PrivateIdentity),
+    ///
+    /// TASK-604: `psk` goes into the Link's key beside the X25519 share
+    /// (`min_crypto::derive_pair_session_key`).
+    Rendezvous {
+        /// The key the address answers with.
+        key: &'a PrivateIdentity,
+        /// What the pair mixes into the Link's key.
+        psk: &'a min_crypto::rendezvous::RendezvousLinkPsk,
+    },
 }
 
 /// [`handle_incoming_link_request`] that may also answer for a hosted channel
@@ -92,7 +100,7 @@ pub async fn handle_incoming_restore_link_request<T: Transport>(
     my_lxmf_dest: &Destination,
     my_propagation_dest: Option<&Destination>,
     resume: bool,
-    rendezvous_key: Option<&PrivateIdentity>,
+    rendezvous: Option<AnswerKey<'_>>,
     transport: &T,
     from: TransportAddr,
     link_registry: &mut LinkRegistry,
@@ -103,7 +111,7 @@ pub async fn handle_incoming_restore_link_request<T: Transport>(
         me,
         my_lxmf_dest,
         my_propagation_dest,
-        rendezvous_key.map(AnswerKey::Rendezvous),
+        rendezvous,
         !resume,
         transport,
         from,
@@ -134,6 +142,10 @@ async fn answer_link_request<T: Transport>(
     // TASK-598: a rendezvous address answers with its own key too, as a
     // delivery Link. `bound` is the address an upgrade of the Link binds.
     let own = OwnDests::of(my_lxmf_dest, my_propagation_dest).kind(&lr.destination_hash);
+    let pair_psk = match answer_key {
+        Some(AnswerKey::Rendezvous { psk, .. }) if own.is_none() => Some(psk),
+        _ => None,
+    };
     let (target_kind, me, bound) = match (own, answer_key) {
         (Some(OwnKind::Delivery), _) => (
             crate::link::state::LinkTargetKind::Delivery,
@@ -152,7 +164,7 @@ async fn answer_link_request<T: Transport>(
             channel_key,
             lr.destination_hash,
         ),
-        (None, Some(AnswerKey::Rendezvous(key))) => (
+        (None, Some(AnswerKey::Rendezvous { key, .. })) => (
             crate::link::state::LinkTargetKind::Delivery,
             key,
             my_lxmf_dest.hash,
@@ -208,8 +220,10 @@ async fn answer_link_request<T: Transport>(
     }
     // SEC-4: key material is wrapped at the point of computation — zeroized on any
     // exit from the function (including the early return below).
-    let derived_key: Zeroizing<[u8; 64]> =
-        Zeroizing::new(min_crypto::derive_session_key(&shared, &link_id));
+    let derived_key: Zeroizing<[u8; 64]> = Zeroizing::new(match pair_psk {
+        Some(psk) => min_crypto::derive_pair_session_key(&shared, &link_id, psk),
+        None => min_crypto::derive_session_key(&shared, &link_id),
+    });
 
     let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
     let signed = if refuse_restore {

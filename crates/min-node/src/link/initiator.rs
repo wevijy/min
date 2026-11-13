@@ -37,6 +37,10 @@ pub struct PendingLink {
     pub responder_long_term_pub: [u8; 64],
     /// Whom we initiate with (for logs / Resource routing in R4a).
     pub dest_hash: [u8; ADDRESS_LEN],
+    /// TASK-604: set on a Link asked on a contact pair's rendezvous address
+    /// ([`crate::rendezvous::Rendezvous::link_psk_to`]); the session key is
+    /// then `min_crypto::derive_pair_session_key`. `None` on any other Link.
+    pub pair_psk: Option<min_crypto::rendezvous::RendezvousLinkPsk>,
 }
 
 /// Result of [`build_direct_link_request`].
@@ -77,6 +81,7 @@ pub fn build_direct_link_request(
             ephemeral,
             responder_long_term_pub,
             dest_hash,
+            pair_psk: None,
         },
     }
 }
@@ -133,6 +138,7 @@ pub fn build_restore_link_request(
             ephemeral,
             responder_long_term_pub,
             dest_hash,
+            pair_psk: None,
         },
     }
 }
@@ -180,10 +186,10 @@ fn complete_with(
     if !min_identity::x25519_shared_is_contributory(&shared) {
         return None;
     }
-    Some(min_crypto::derive_session_key(
-        &shared,
-        &pending.expected_link_id,
-    ))
+    Some(match &pending.pair_psk {
+        Some(psk) => min_crypto::derive_pair_session_key(&shared, &pending.expected_link_id, psk),
+        None => min_crypto::derive_session_key(&shared, &pending.expected_link_id),
+    })
 }
 
 #[cfg(test)]

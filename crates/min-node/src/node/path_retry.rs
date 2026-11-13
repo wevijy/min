@@ -463,6 +463,7 @@ pub(super) async fn on_path_retry<T: Transport>(
                             &state.paths.path_table,
                             &state.client_legs,
                             prl.via,
+                            prl.pending.pair_psk.clone(),
                         )
                         .await;
                     }

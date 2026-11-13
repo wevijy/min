@@ -179,9 +179,53 @@ pub fn derive_session_key(
     *derive_array::<LINK_SESSION_BASE_LEN>(shared_x25519, Some(link_id), b"")
 }
 
+/// Domain of [`derive_pair_session_key`].
+const PAIR_SESSION_INFO: &[u8] = b"min/link/pair-session/v1";
+
+/// TASK-604: [`derive_session_key`] of a Link opened on a contact pair's
+/// rendezvous address. `psk` comes from the pair's secret
+/// (`rendezvous::rendezvous_link_psk`), so the key holds while either the
+/// X25519 share or the pair's secret does: what such a Link carries before
+/// its post-quantum upgrade is not opened by breaking X25519 alone.
+///
+/// ```text
+/// derived_key = HKDF-SHA256(
+///     ikm    = shared_x25519 (32 bytes) ‖ psk (32 bytes),
+///     salt   = link_id (16 bytes),
+///     info   = "min/link/pair-session/v1",
+///     length = 64,
+/// )
+/// ```
+pub fn derive_pair_session_key(
+    shared_x25519: &[u8; 32],
+    link_id: &[u8; 16],
+    psk: &[u8; 32],
+) -> [u8; LINK_SESSION_BASE_LEN] {
+    let mut ikm = Zeroizing::new([0u8; 64]);
+    ikm[..32].copy_from_slice(shared_x25519);
+    ikm[32..].copy_from_slice(psk);
+    *derive_array::<LINK_SESSION_BASE_LEN>(&ikm[..], Some(link_id), PAIR_SESSION_INFO)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TASK-604. The pair key needs both inputs: the X25519 share alone
+    /// gives the classical key, not this one.
+    #[test]
+    fn the_pair_session_key_needs_the_psk() {
+        let shared = [0x42u8; 32];
+        let link_id = [0xAAu8; 16];
+        let key = derive_pair_session_key(&shared, &link_id, &[7u8; 32]);
+        assert_eq!(key, derive_pair_session_key(&shared, &link_id, &[7u8; 32]));
+        assert_ne!(key, derive_pair_session_key(&shared, &link_id, &[8u8; 32]));
+        assert_ne!(
+            key,
+            derive_pair_session_key(&[0x43u8; 32], &link_id, &[7u8; 32])
+        );
+        assert_ne!(key, derive_session_key(&shared, &link_id));
+    }
 
     #[test]
     fn deterministic() {

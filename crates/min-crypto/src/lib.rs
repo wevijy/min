@@ -40,8 +40,8 @@ pub use group::{
 };
 pub use link::xor_resource_stream;
 pub use link::{
-    derive_session_key, link_nonce_of, open_link, seal_link, LINK_DIR_INITIATOR,
-    LINK_DIR_RESPONDER, LINK_SESSION_BASE_LEN,
+    derive_pair_session_key, derive_session_key, link_nonce_of, open_link, seal_link,
+    LINK_DIR_INITIATOR, LINK_DIR_RESPONDER, LINK_SESSION_BASE_LEN,
 };
 
 /// Compare two byte strings in time that depends only on their lengths, for
