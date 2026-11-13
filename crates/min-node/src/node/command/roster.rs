@@ -46,6 +46,7 @@ pub(super) async fn send_leave<T: Transport>(
             &state.link_registry,
             &mut state.resources.resource_links,
             &mut state.pairs,
+            &state.rendezvous,
         ),
     )
     .await;
@@ -138,6 +139,7 @@ pub(super) async fn send_join<T: Transport>(
             &state.link_registry,
             &mut state.resources.resource_links,
             &mut state.pairs,
+            &state.rendezvous,
         ),
     )
     .await;
@@ -330,6 +332,7 @@ pub(super) async fn send_remove<T: Transport>(
                     &state.link_registry,
                     &mut state.resources.resource_links,
                     &mut state.pairs,
+                    &state.rendezvous,
                 ),
             )
             .await;
@@ -424,6 +427,7 @@ pub(super) async fn send_remove<T: Transport>(
                 &state.link_registry,
                 &mut state.resources.resource_links,
                 &mut state.pairs,
+                &state.rendezvous,
             ),
         )
         .await;

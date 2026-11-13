@@ -16,7 +16,12 @@ pub(super) fn on_proof(
     // TASK-170 §7.3: a send under a pair may also be an outbox row (1-1), so
     // its proof goes on to the outbox match.
     super::prove_unproven(&proof, events_tx, state);
-    if let Some(outcome) = handle_incoming_proof(&proof, &state.store, &state.paths.path_table) {
+    if let Some(outcome) = handle_incoming_proof(
+        &proof,
+        &state.store,
+        &state.paths.path_table,
+        &state.rendezvous,
+    ) {
         if let Some(send_id) = outcome.send_id {
             emit(
                 events_tx,

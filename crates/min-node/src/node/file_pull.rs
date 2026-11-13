@@ -885,6 +885,7 @@ async fn send_file_got<T: Transport>(
             &state.link_registry,
             &mut state.resources.resource_links,
             &mut state.pairs,
+            &state.rendezvous,
         ),
     )
     .await;

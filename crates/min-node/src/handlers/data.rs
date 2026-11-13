@@ -200,8 +200,8 @@ pub fn handle_incoming_data(
     )
 }
 
-/// [`handle_incoming_data`] that also opens one-packet envelopes under the
-/// inbound pairs of `pairs` (TASK-170 §5).
+/// [`handle_incoming_data_at`] for a packet that names one of the node's own
+/// destinations.
 #[allow(clippy::too_many_arguments)]
 pub fn handle_incoming_data_paired(
     clock: Clock,
@@ -216,7 +216,46 @@ pub fn handle_incoming_data_paired(
     nonce_tracker: &mut NonceTracker,
     pairs: Option<&mut PairRegistry>,
 ) -> DataOutcome {
+    handle_incoming_data_at(
+        clock,
+        data,
+        me,
+        my_lxmf_dest_hash,
+        my_propagation_dest_hash,
+        table,
+        store,
+        background_delivery,
+        gate,
+        nonce_tracker,
+        pairs,
+        None,
+    )
+}
+
+/// [`handle_incoming_data`] that also opens one-packet envelopes under the
+/// inbound pairs of `pairs` (TASK-170 §5).
+///
+/// TASK-602: `rendezvous_key` is the key of the rendezvous address the packet
+/// names, when the node listens on it. Such a packet is a delivery to us, and
+/// its proof is signed with that key: the node's own would tell whoever holds
+/// its contact card who answered.
+#[allow(clippy::too_many_arguments)]
+pub fn handle_incoming_data_at(
+    clock: Clock,
+    data: &DataPacket,
+    me: &PrivateIdentity,
+    my_lxmf_dest_hash: &[u8; ADDRESS_LEN],
+    my_propagation_dest_hash: Option<&[u8; ADDRESS_LEN]>,
+    table: &PathTable,
+    store: Option<&min_store::Store>,
+    background_delivery: bool,
+    gate: &crate::propagation::PropagationGate,
+    nonce_tracker: &mut NonceTracker,
+    pairs: Option<&mut PairRegistry>,
+    rendezvous_key: Option<&PrivateIdentity>,
+) -> DataOutcome {
     let mut out = DataOutcome::default();
+    let prover = rendezvous_key.unwrap_or(me);
     // Link-addressed packets do not belong here — they are parsed by
     // `handle_incoming_link_data`.
     let Some(dest_hash) = data.target.as_single() else {
@@ -227,7 +266,7 @@ pub fn handle_incoming_data_paired(
         propagation: my_propagation_dest_hash.copied(),
     }
     .kind(dest_hash);
-    let dest_is_delivery = own == Some(OwnKind::Delivery);
+    let dest_is_delivery = own == Some(OwnKind::Delivery) || rendezvous_key.is_some();
     let dest_is_propagation = own == Some(OwnKind::Propagation);
     if !dest_is_delivery && !dest_is_propagation {
         // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: the gate was completely silent.
@@ -273,6 +312,7 @@ pub fn handle_incoming_data_paired(
         clock,
         data,
         me,
+        prover,
         store,
         nonce_tracker,
         pairs,
@@ -331,7 +371,7 @@ pub fn handle_incoming_data_paired(
         // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: the proof goes out HERE, that is,
         // after `parse`, after the sender's signature has matched, and after
         // the write.
-        push_delivery_proof(&mut out, packet_hash, me);
+        push_delivery_proof(&mut out, packet_hash, prover);
         nonce_tracker.mark_proven(&single_nonce);
         (spooled, duplicate, file_id, deferred, received_at_ms)
     } else {
@@ -438,6 +478,7 @@ fn open_single_under_pair(
     clock: Clock,
     data: &DataPacket,
     me: &PrivateIdentity,
+    prover: &PrivateIdentity,
     store: Option<&min_store::Store>,
     nonce_tracker: &mut NonceTracker,
     pairs: Option<&mut PairRegistry>,
@@ -509,7 +550,7 @@ fn open_single_under_pair(
         // vain. The proof signs `packet_hash` alone and needs no decrypt.
         if nonce_tracker.was_proven(&nonce_id) {
             tracing::debug!("replay of a proven single data packet, proof resent");
-            push_delivery_proof(out, packet_hash, me);
+            push_delivery_proof(out, packet_hash, prover);
         } else {
             warn!("replay detected on single data, drop");
         }

@@ -317,6 +317,7 @@ pub fn handle_incoming_proof(
     proof: &min_packet::ProofPacket,
     store: &min_store::Store,
     path_table: &PathTable,
+    rendezvous: &crate::rendezvous::Rendezvous,
 ) -> Option<ProofOutcome> {
     let outbox_id = match store.proof_lookup(proof.packet_hash) {
         Ok(Some(id)) => id,
@@ -359,7 +360,9 @@ pub fn handle_incoming_proof(
         return None;
     };
 
-    if !proof.verify(&identity) {
+    // TASK-602: a packet that went to the pair's rendezvous address is proved
+    // with the key of that address.
+    if !proof.verify(&identity) && !rendezvous.proves(&outbox.dest_hash, proof) {
         tracing::warn!(
             dest = %hex::encode(outbox.dest_hash),
             outbox_id,

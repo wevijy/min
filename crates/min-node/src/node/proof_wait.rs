@@ -67,7 +67,11 @@ pub(super) fn prove_unproven(
         &state.paths.path_table,
         Some(&state.store),
     );
-    if !identity.is_some_and(|identity| proof.verify(&identity)) {
+    // TASK-602: or with the key of the pair's rendezvous address, when the
+    // packet went there.
+    if !identity.is_some_and(|identity| proof.verify(&identity))
+        && !state.rendezvous.proves(&peer, proof)
+    {
         debug!(peer = %hex::encode(peer), "TASK-170: a proof not by its peer — ignored");
         return;
     }
@@ -193,6 +197,7 @@ pub(super) async fn drive_proof_wait<T: Transport>(
             &state.link_registry,
             &mut state.resources.resource_links,
             &mut state.pairs,
+            &state.rendezvous,
         );
         for wire in wires {
             send_opportunistic(

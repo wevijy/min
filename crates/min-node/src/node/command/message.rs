@@ -315,6 +315,7 @@ pub(in crate::node) async fn push_read_receipt<T: Transport>(
             &state.link_registry,
             &mut state.resources.resource_links,
             &mut state.pairs,
+            &state.rendezvous,
         ),
     )
     .await;
@@ -404,6 +405,7 @@ pub(in crate::node) async fn push_heard_receipt<T: Transport>(
                 &state.link_registry,
                 &mut state.resources.resource_links,
                 &mut state.pairs,
+                &state.rendezvous,
             ),
         )
         .await;
@@ -509,6 +511,7 @@ pub(super) async fn send_reaction<T: Transport>(
             &state.link_registry,
             &mut state.resources.resource_links,
             &mut state.pairs,
+            &state.rendezvous,
         ),
     )
     .await;
@@ -563,6 +566,7 @@ pub(super) async fn send_typing<T: Transport>(
             &state.link_registry,
             &mut state.resources.resource_links,
             &mut state.pairs,
+            &state.rendezvous,
         ),
     )
     .await;
@@ -627,6 +631,7 @@ pub(super) async fn send_avatar<T: Transport>(
             &state.link_registry,
             &mut state.resources.resource_links,
             &mut state.pairs,
+            &state.rendezvous,
         ),
     )
     .await;
@@ -683,6 +688,7 @@ pub(super) async fn send_screen_policy<T: Transport>(
             &state.link_registry,
             &mut state.resources.resource_links,
             &mut state.pairs,
+            &state.rendezvous,
         ),
     )
     .await;
@@ -735,6 +741,7 @@ pub(super) async fn send_diag_pair<T: Transport>(
             &state.link_registry,
             &mut state.resources.resource_links,
             &mut state.pairs,
+            &state.rendezvous,
         ),
     )
     .await;
@@ -784,6 +791,7 @@ pub(super) async fn send_screenshot_taken<T: Transport>(
             &state.link_registry,
             &mut state.resources.resource_links,
             &mut state.pairs,
+            &state.rendezvous,
         ),
     )
     .await;

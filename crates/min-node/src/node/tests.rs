@@ -279,6 +279,7 @@ mod queue1_blocked_send_drops {
                 &Default::default(),
                 &mut HashMap::new(),
                 &mut Default::default(),
+                &crate::rendezvous::Rendezvous::none(),
             ),
         )
         .await;
@@ -317,6 +318,7 @@ mod queue1_blocked_send_drops {
                 &Default::default(),
                 &mut HashMap::new(),
                 &mut Default::default(),
+                &crate::rendezvous::Rendezvous::none(),
             ),
         )
         .await;
@@ -381,6 +383,7 @@ mod queue1_blocked_send_drops {
                     &Default::default(),
                     &mut HashMap::new(),
                     &mut Default::default(),
+                    &crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await;
@@ -448,6 +451,7 @@ mod queue1_blocked_send_drops {
                     &Default::default(),
                     &mut HashMap::new(),
                     &mut Default::default(),
+                    &crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await;
@@ -486,6 +490,7 @@ mod queue1_blocked_send_drops {
                     &Default::default(),
                     &mut HashMap::new(),
                     &mut Default::default(),
+                    &crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await;
@@ -511,6 +516,7 @@ mod queue1_blocked_send_drops {
                 &Default::default(),
                 &mut HashMap::new(),
                 &mut Default::default(),
+                &crate::rendezvous::Rendezvous::none(),
             ),
         )
         .await;
@@ -551,6 +557,7 @@ mod queue1_blocked_send_drops {
                     &Default::default(),
                     &mut HashMap::new(),
                     &mut Default::default(),
+                    &crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await;
@@ -612,7 +619,8 @@ mod queue1_blocked_send_drops {
                         &Default::default(),
                         &Default::default(),
                         &mut HashMap::new(),
-                        &mut Default::default()
+                        &mut Default::default(),
+                        &crate::rendezvous::Rendezvous::none(),
                     ),
                 )
                 .await,
@@ -641,7 +649,8 @@ mod queue1_blocked_send_drops {
                     &Default::default(),
                     &Default::default(),
                     &mut HashMap::new(),
-                    &mut Default::default()
+                    &mut Default::default(),
+                    &crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await,
@@ -669,7 +678,8 @@ mod queue1_blocked_send_drops {
                     &Default::default(),
                     &Default::default(),
                     &mut HashMap::new(),
-                    &mut Default::default()
+                    &mut Default::default(),
+                    &crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await,
@@ -690,10 +700,17 @@ mod queue1_blocked_send_drops {
         let ratchet = Default::default();
         let links = Default::default();
         let mut resource_links = HashMap::new();
+        let no_rendezvous = crate::rendezvous::Rendezvous::none();
 
         for _ in 0..super::MAX_BLOCKED_SEND_PEERS {
             let (dest, peer) = core_only_peer();
-            let mut push = MetaResourcePush::new(&ratchet, &links, &mut resource_links, &mut pairs);
+            let mut push = MetaResourcePush::new(
+                &ratchet,
+                &links,
+                &mut resource_links,
+                &mut pairs,
+                &no_rendezvous,
+            );
             send_opportunistic(
                 &t,
                 test_me(),
@@ -709,7 +726,13 @@ mod queue1_blocked_send_drops {
             .await;
         }
         let (extra, extra_pub) = core_only_peer();
-        let mut push = MetaResourcePush::new(&ratchet, &links, &mut resource_links, &mut pairs);
+        let mut push = MetaResourcePush::new(
+            &ratchet,
+            &links,
+            &mut resource_links,
+            &mut pairs,
+            &no_rendezvous,
+        );
         let outcome = send_opportunistic(
             &t,
             test_me(),
@@ -730,7 +753,13 @@ mod queue1_blocked_send_drops {
         // A slot frees; the peer's next send still joins its first one.
         let freed = *blocked.keys().next().unwrap();
         blocked.remove(&freed);
-        let mut push = MetaResourcePush::new(&ratchet, &links, &mut resource_links, &mut pairs);
+        let mut push = MetaResourcePush::new(
+            &ratchet,
+            &links,
+            &mut resource_links,
+            &mut pairs,
+            &no_rendezvous,
+        );
         let outcome = send_opportunistic(
             &t,
             test_me(),
@@ -818,6 +847,7 @@ mod queue1_blocked_send_drops {
                     &Default::default(),
                     &mut HashMap::new(),
                     &mut Default::default(),
+                    &crate::rendezvous::Rendezvous::none(),
                 ),
             )
             .await;
@@ -6766,7 +6796,13 @@ mod group_meta_resource_push {
                 &None,
                 &mut store,
                 0,
-                &mut MetaResourcePush::new(&ratchet, &links, &mut resource_links, &mut pairs),
+                &mut MetaResourcePush::new(
+                    &ratchet,
+                    &links,
+                    &mut resource_links,
+                    &mut pairs,
+                    &crate::rendezvous::Rendezvous::none(),
+                ),
             )
             .await;
             assert_eq!(outcome, OpportunisticSend::Sent);
@@ -6828,7 +6864,13 @@ mod group_meta_resource_push {
                 &None,
                 &mut store,
                 0,
-                &mut MetaResourcePush::new(&ratchet, &links, &mut resource_links, &mut pairs),
+                &mut MetaResourcePush::new(
+                    &ratchet,
+                    &links,
+                    &mut resource_links,
+                    &mut pairs,
+                    &crate::rendezvous::Rendezvous::none(),
+                ),
             )
             .await;
             assert_eq!(outcome, OpportunisticSend::Sent);
@@ -6926,7 +6968,13 @@ mod group_meta_resource_push {
             &None,
             &mut store,
             0,
-            &mut MetaResourcePush::new(&ratchet, &links, &mut resource_links, &mut pairs),
+            &mut MetaResourcePush::new(
+                &ratchet,
+                &links,
+                &mut resource_links,
+                &mut pairs,
+                &crate::rendezvous::Rendezvous::none(),
+            ),
         )
         .await;
         assert_eq!(outcome, OpportunisticSend::Sent);
@@ -7069,6 +7117,7 @@ mod group_meta_resource_push {
                 &Default::default(),
                 &mut HashMap::new(),
                 &mut pairs,
+                &crate::rendezvous::Rendezvous::none(),
             ),
         )
         .await;
@@ -7134,6 +7183,7 @@ mod group_meta_resource_push {
                 &Default::default(),
                 &mut HashMap::new(),
                 &mut pairs,
+                &crate::rendezvous::Rendezvous::none(),
             ),
         )
         .await;
@@ -7265,6 +7315,7 @@ mod group_meta_resource_push {
                         &self.links,
                         &mut self.resource_links,
                         &mut self.pairs,
+                        &crate::rendezvous::Rendezvous::none(),
                     ),
                 )
                 .await;
@@ -9454,6 +9505,7 @@ mod pair_carry_direct_tests {
                     &state.link_registry,
                     &mut state.resources.resource_links,
                     &mut state.pairs,
+                    &state.rendezvous,
                 ),
             )
             .await
@@ -9856,6 +9908,7 @@ mod pair_carry_direct_tests {
                     &state.link_registry,
                     &mut state.resources.resource_links,
                     &mut state.pairs,
+                    &state.rendezvous,
                 ),
             )
             .await;

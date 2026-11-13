@@ -155,6 +155,12 @@ impl Rendezvous {
         self.secrets.contains_key(peer)
     }
 
+    /// A node with no contact pairs, for a site that runs without a node's
+    /// state: every packet it sends names the contact's own address.
+    pub(crate) fn none() -> Self {
+        Self::new([0; ADDRESS_LEN], Clock::default())
+    }
+
     /// Rebuild the listened set when the clock crossed into another period.
     pub fn refresh(&mut self) {
         if self.built_for != Some(rendezvous_period(self.clock.unix_secs())) {
@@ -192,6 +198,28 @@ impl Rendezvous {
             peer: *peer,
             secret: self.secrets.get(peer)?.current.clone(),
         })
+    }
+
+    /// TASK-602: the address a packet to `peer` is put on the air with: the
+    /// one `peer` listens on for this pair now. `None` when the pair has no
+    /// secret, and the packet names the contact's own address.
+    pub fn wire_address(&self, peer: &[u8; ADDRESS_LEN]) -> Option<[u8; ADDRESS_LEN]> {
+        let secret = &self.secrets.get(peer)?.current;
+        let period = rendezvous_period(self.clock.unix_secs());
+        Some(rendezvous_addr(secret, peer, period))
+    }
+
+    /// TASK-602: whether `proof` is signed with the key `peer` answers with
+    /// on a rendezvous address of this pair. The period the packet went out
+    /// in is not kept, so the neighbouring ones count too, as they do for
+    /// the listener.
+    pub fn proves(&self, peer: &[u8; ADDRESS_LEN], proof: &min_packet::ProofPacket) -> bool {
+        let Some(secrets) = self.secrets.get(peer) else {
+            return false;
+        };
+        listened_periods(self.clock.unix_secs())
+            .into_iter()
+            .any(|period| proof.verify(&key(&secrets.current, peer, period).public()))
     }
 
     /// The address to find `peer` on now; `None` when the pair has no

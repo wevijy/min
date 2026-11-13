@@ -46,7 +46,7 @@ pub use announce::{
 };
 pub(crate) use data::insert_with_file_reference;
 use data::*;
-pub use data::{handle_incoming_data, handle_incoming_data_paired};
+pub use data::{handle_incoming_data, handle_incoming_data_at, handle_incoming_data_paired};
 pub use link_data::{
     handle_incoming_link_data, ingest_link_lxmf, ingest_link_lxmf_proved, LinkDataOutcome,
 };

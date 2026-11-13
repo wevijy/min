@@ -72,7 +72,13 @@ pub(super) async fn take_carried_pair<T: Transport>(
             ack
         }
     };
-    let (wire, sent) = pair_ack_packet(&ack, &sender, link_id, &state.link_registry);
+    let (wire, sent) = pair_ack_packet(
+        &ack,
+        &sender,
+        link_id,
+        &state.link_registry,
+        &state.rendezvous,
+    );
     transport.broadcast(wire).await;
     note(sent);
 }
@@ -129,7 +135,13 @@ async fn send_alive<T: Transport>(
         AliveVerdict::Withheld => return,
         AliveVerdict::Throttled => PairCounter::AliveThrottled,
         AliveVerdict::Send(receipt) => {
-            let (wire, _) = pair_ack_packet(&receipt, &sender, link_id, &state.link_registry);
+            let (wire, _) = pair_ack_packet(
+                &receipt,
+                &sender,
+                link_id,
+                &state.link_registry,
+                &state.rendezvous,
+            );
             transport.broadcast(wire).await;
             PairCounter::AliveSent
         }
@@ -184,13 +196,15 @@ pub(super) async fn reack_on_link<T: Transport>(
 }
 
 /// §3.3: the ack goes over `link_id` when it is a Link to the sender, else
-/// as a single Data packet to the sender's LXMF address — open, since it
-/// holds no secret.
+/// as a single Data packet to the sender — open, since it holds no secret.
+/// TASK-602: the packet names the pair's rendezvous address when the pair has
+/// one, the sender's LXMF address otherwise.
 fn pair_ack_packet(
     ack: &[u8],
     sender: &[u8; ADDRESS_LEN],
     link_id: [u8; 16],
     links: &LinkRegistry,
+    rendezvous: &crate::rendezvous::Rendezvous,
 ) -> (Vec<u8>, PairCounter) {
     let to_sender = links
         .verified_peer(&link_id)
@@ -203,6 +217,7 @@ fn pair_ack_packet(
         let pkt = DataPacket::new_for_link(link_id, sealed, min_packet::CONTEXT_PAIR_ACK);
         return (pkt.to_bytes(), PairCounter::AckSentLink);
     }
-    let pkt = DataPacket::new(*sender, ack.to_vec(), min_packet::CONTEXT_PAIR_ACK);
+    let dest = rendezvous.wire_address(sender).unwrap_or(*sender);
+    let pkt = DataPacket::new(dest, ack.to_vec(), min_packet::CONTEXT_PAIR_ACK);
     (pkt.to_bytes(), PairCounter::AckSentSingle)
 }

@@ -562,7 +562,14 @@ pub(super) async fn on_nonlink_data<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    let outcome = handle_incoming_data_paired(
+    // TASK-602: a packet on a rendezvous address of one of our pairs is a
+    // delivery to us, proved with the key of that address.
+    state.rendezvous.refresh();
+    let rendezvous_key = data
+        .target
+        .as_single()
+        .and_then(|dest| state.rendezvous.answer_key(dest));
+    let outcome = crate::handlers::handle_incoming_data_at(
         clock,
         &data,
         me,
@@ -574,6 +581,7 @@ pub(super) async fn on_nonlink_data<T: Transport>(
         propagation_gate,
         &mut state.nonce_tracker,
         Some(&mut state.pairs.registry),
+        rendezvous_key.as_ref(),
     );
     // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`:
     // the addressed gate of `handlers.rs` — the packet is not for us.
@@ -712,6 +720,7 @@ pub(super) async fn on_nonlink_data<T: Transport>(
                 &state.link_registry,
                 &mut state.resources.resource_links,
                 &mut state.pairs,
+                &state.rendezvous,
             ),
         )
         .await;
@@ -731,6 +740,7 @@ pub(super) async fn on_nonlink_data<T: Transport>(
                 &state.link_registry,
                 &mut state.resources.resource_links,
                 &mut state.pairs,
+                &state.rendezvous,
             ),
         )
         .await;

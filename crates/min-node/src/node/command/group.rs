@@ -87,6 +87,7 @@ pub(super) async fn create<T: Transport>(
                 &state.link_registry,
                 &mut state.resources.resource_links,
                 &mut state.pairs,
+                &state.rendezvous,
             ),
         )
         .await;
@@ -324,6 +325,7 @@ pub(super) async fn send_message<T: Transport>(
                     &state.link_registry,
                     &mut state.resources.resource_links,
                     &mut state.pairs,
+                    &state.rendezvous,
                 ),
             )
             .await;
@@ -523,6 +525,7 @@ pub(super) async fn leave<T: Transport>(
                 &state.link_registry,
                 &mut state.resources.resource_links,
                 &mut state.pairs,
+                &state.rendezvous,
             ),
         )
         .await;
@@ -687,6 +690,7 @@ pub(super) async fn accept_invite_by_qr<T: Transport>(
             &state.link_registry,
             &mut state.resources.resource_links,
             &mut state.pairs,
+            &state.rendezvous,
         ),
     )
     .await;
@@ -762,6 +766,7 @@ pub(super) async fn answer_invite<T: Transport>(
                             &state.link_registry,
                             &mut state.resources.resource_links,
                             &mut state.pairs,
+                            &state.rendezvous,
                         ),
                     )
                     .await;

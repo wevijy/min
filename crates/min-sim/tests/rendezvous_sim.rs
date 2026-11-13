@@ -37,6 +37,9 @@ const SEND_AT_MS: u64 = 5_000;
 /// session standing and goes the way every later text goes.
 const TEXT_GAP_MS: u64 = 60_000;
 
+/// How long the receipts and "typing" of a chat get to cross the line.
+const CHATTER_WINDOW: Duration = Duration::from_secs(30);
+
 /// How long a text may take: several rounds of path request, Link and
 /// post-quantum upgrade over three hops.
 const WINDOW: Duration = Duration::from_secs(90);
@@ -62,6 +65,10 @@ struct Round {
     path_responses: u64,
     link_proofs: u64,
     proofs: u64,
+    /// The target was told the sender is typing.
+    typing_seen: bool,
+    /// The sender was told the target read its texts.
+    read_seen: bool,
 }
 
 /// The air of one run and the permanent identities of its two ends.
@@ -73,12 +80,13 @@ struct Wire {
 }
 
 async fn round(nodes: u32, arm: Arm) -> Round {
-    round_tapped(nodes, arm, 1).await.0
+    round_tapped(nodes, arm, 1, false).await.0
 }
 
 /// A run with `texts` texts from the sender, [`TEXT_GAP_MS`] apart;
-/// `received` means all of them arrived.
-async fn round_tapped(nodes: u32, arm: Arm, texts: u32) -> (Round, Wire) {
+/// `received` means all of them arrived. With `chatter` the ends then
+/// exchange a read receipt and "typing".
+async fn round_tapped(nodes: u32, arm: Arm, texts: u32, chatter: bool) -> (Round, Wire) {
     let target = NodeId(nodes - 1);
     let scenario = Scenario {
         seed: 7,
@@ -169,6 +177,35 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32) -> (Round, Wire) {
     let window = WINDOW + Duration::from_millis(u64::from(texts - 1) * TEXT_GAP_MS);
     let _ = tokio::time::timeout(window, watch).await;
     let received = arrived == texts;
+    let (mut typing_seen, mut read_seen) = (false, false);
+    if chatter {
+        // What a chat sends beside its texts, each a packet of its own: the
+        // reader's cursor one way, "typing" the other.
+        let to = |id: NodeId| run.nodes[id.0 as usize].cmd_tx.clone();
+        to(target)
+            .send(NodeCommand::SendReadReceipt {
+                peer_hash: sender_addr,
+                read_to_f64: f64::MAX,
+            })
+            .await
+            .expect("SendReadReceipt accepted");
+        to(SENDER)
+            .send(NodeCommand::SendTyping {
+                peer_hash: target_addr,
+            })
+            .await
+            .expect("SendTyping accepted");
+        let settle = async {
+            while let Some((node, _, ev)) = run.next_event().await {
+                match ev {
+                    NodeEvent::TypingReceived { .. } if node == target => typing_seen = true,
+                    NodeEvent::ReadReceiptApplied { .. } if node == SENDER => read_seen = true,
+                    _ => {}
+                }
+            }
+        };
+        let _ = tokio::time::timeout(CHATTER_WINDOW, settle).await;
+    }
     let report = run.net.report();
     let frames = run.net.tapped_wire();
     run.shutdown().await;
@@ -180,6 +217,8 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32) -> (Round, Wire) {
         path_responses: sent(PktCtx::PathResponse),
         link_proofs: sent(PktCtx::LinkProof),
         proofs: sent(PktCtx::ProofPacket) + sent(PktCtx::ProofLxmf),
+        typing_seen,
+        read_seen,
     };
     (round, Wire { frames, ends })
 }
@@ -335,7 +374,7 @@ async fn blocked_peer_gets_no_path_and_no_proof() {
 /// control: the same instrument must see the permanent identity there.
 #[tokio::test(start_paused = true)]
 async fn no_permanent_identity_on_wire() {
-    let (round, wire) = round_tapped(4, Arm::Both, 3).await;
+    let (round, wire) = round_tapped(4, Arm::Both, 3, false).await;
     assert!(round.received, "the text arrives: {round:?}");
     assert!(!wire.frames.is_empty(), "the tap saw nothing");
     let found = leaks(&wire);
@@ -344,7 +383,7 @@ async fn no_permanent_identity_on_wire() {
         "permanent identity on the air: {found:#?}"
     );
 
-    let (_, control) = round_tapped(2, Arm::Neither, 3).await;
+    let (_, control) = round_tapped(2, Arm::Neither, 3, false).await;
     let seen = leaks(&control);
     assert!(
         seen.keys().any(|(_, leak)| *leak == Leak::Address),
@@ -378,4 +417,44 @@ fn the_wire_instrument_sees_keys_and_proofs() {
     assert_eq!(seen(&around(&mldsa[7..7 + 48])), vec![Leak::MlDsaKey]);
     let proof = min_packet::ProofPacket::build([0x44; 16], min_packet::ProofKind::Lxmf, &me);
     assert_eq!(seen(&proof.to_bytes()), vec![Leak::ProofSignature]);
+}
+
+/// TASK-602 AC#1. What a chat sends beside its texts goes as packets of its
+/// own, outside the Link: the reader's cursor one way, "typing" the other,
+/// each answered with a proof of delivery. For a pair with the secret none
+/// of them names either end, across two relays. The pair without the secret
+/// is the control: there the packet carries the permanent address and its
+/// proof verifies under the permanent key.
+#[tokio::test(start_paused = true)]
+async fn no_permanent_identity_on_one_packet_path() {
+    let sent = |wire: &Wire, ctx: PktCtx| wire.frames.iter().filter(|(c, _)| *c == ctx).count();
+
+    let (round, wire) = round_tapped(4, Arm::Both, 1, true).await;
+    assert!(round.received, "the text arrives: {round:?}");
+    assert!(round.typing_seen, "\"typing\" crosses the line: {round:?}");
+    assert!(
+        round.read_seen,
+        "the read receipt crosses the line: {round:?}"
+    );
+    assert!(
+        sent(&wire, PktCtx::Lxmf) > 0 && sent(&wire, PktCtx::ProofLxmf) > 0,
+        "no packet outside the Link, the path under test did not run"
+    );
+    let found = leaks(&wire);
+    assert!(
+        found.is_empty(),
+        "permanent identity on the air: {found:#?}"
+    );
+
+    let (_, control) = round_tapped(2, Arm::Neither, 1, true).await;
+    let seen = leaks(&control);
+    for leak in [
+        ("Lxmf".to_string(), Leak::Address),
+        ("ProofLxmf".to_string(), Leak::ProofSignature),
+    ] {
+        assert!(
+            seen.contains_key(&leak),
+            "the instrument is blind to {leak:?}: {seen:#?}"
+        );
+    }
 }

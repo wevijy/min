@@ -30,7 +30,13 @@ fn proven(bob_on_disk: bool) -> bool {
         .proof_record_outgoing(packet_hash, row, bob_dest, 1)
         .unwrap();
     let proof = ProofPacket::build(packet_hash, ProofKind::Packet, &bob);
-    handle_incoming_proof(&proof, &store, &PathTable::new()).is_some()
+    handle_incoming_proof(
+        &proof,
+        &store,
+        &PathTable::new(),
+        &crate::rendezvous::Rendezvous::none(),
+    )
+    .is_some()
 }
 
 #[test]

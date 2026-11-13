@@ -179,7 +179,13 @@ pub(super) async fn send_opportunistic<T: Transport>(
             );
         }
     };
-    let pkt = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE);
+    // TASK-602: a pair with a rendezvous secret is named on the air by the
+    // address of the pair, never by the contact's own.
+    let wire_dest = push
+        .rendezvous
+        .wire_address(&dest_hash)
+        .unwrap_or(dest_hash);
+    let pkt = DataPacket::new(wire_dest, envelope, min_packet::CONTEXT_NONE);
     let wire = pkt.to_bytes();
     // GROUP-WIRE-NO-SIZE-GATE: before this fix the opportunistic path called `to_bytes()` and
     // checked
@@ -257,6 +263,7 @@ pub(super) async fn send_opportunistic<T: Transport>(
             transport,
             me,
             dest_hash,
+            wire_dest,
             recipient_pub,
             signed_lxmf,
             now_ms,

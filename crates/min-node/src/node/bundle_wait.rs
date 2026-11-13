@@ -55,6 +55,7 @@ pub(super) async fn release_bundle_wait<T: Transport>(
         &state.link_registry,
         &mut state.resources.resource_links,
         &mut state.pairs,
+        &state.rendezvous,
     );
     for wire in wires {
         send_opportunistic(
