@@ -100,6 +100,10 @@ pub struct Rendezvous {
     /// answers on their addresses as on a pair's; the first contact proved
     /// there takes the secret as the pair's ([`Rendezvous::adopt_card`]).
     cards: Vec<RendezvousSecret>,
+    /// Cards revoked while the store may still hold their secret (it refused
+    /// the erase, locked): [`Rendezvous::load`] must not bring them back and
+    /// erases their rows once the store lets it.
+    revoked_cards: Vec<RendezvousSecret>,
     /// The period `listened` was built for.
     built_for: Option<u64>,
     listened: HashMap<[u8; ADDRESS_LEN], Listened>,
@@ -122,6 +126,7 @@ impl Rendezvous {
             clock,
             secrets: HashMap::new(),
             cards: Vec::new(),
+            revoked_cards: Vec::new(),
             built_for: None,
             listened: HashMap::new(),
             sought: HashMap::new(),
@@ -151,8 +156,25 @@ impl Rendezvous {
                         )
                         .is_err()
                 });
+                // A card revoked while the store refused: its secret dies at
+                // the first read the store allows, and is not listened on
+                // in between.
+                self.revoked_cards.retain(|secret| {
+                    store
+                        .card_secret_revoke(secret)
+                        .inspect_err(
+                            |e| tracing::warn!(error = %e, "rendezvous: revoked card not erased"),
+                        )
+                        .is_err()
+                });
                 match store.card_secrets_all() {
-                    Ok(cards) => self.cards = cards,
+                    Ok(cards) => {
+                        let revoked = &self.revoked_cards;
+                        self.cards = cards
+                            .into_iter()
+                            .filter(|secret| !revoked.contains(secret))
+                            .collect();
+                    }
                     Err(e) => tracing::warn!(error = %e, "rendezvous: card secrets unreadable"),
                 }
                 self.rebuild();
@@ -180,22 +202,29 @@ impl Rendezvous {
     /// TASK-595: an own card with `secret` was handed out: listen for its
     /// first holder.
     pub fn add_card(&mut self, secret: RendezvousSecret) {
+        self.revoked_cards.retain(|held| *held != secret);
         if !self.cards.contains(&secret) {
             self.cards.push(secret);
             self.rebuild();
         }
     }
 
-    /// TASK-595: the card with `secret` is spent or revoked: nobody is
-    /// listened for on it. `true` when a card held it.
-    pub fn drop_card(&mut self, secret: &RendezvousSecret) -> bool {
-        let before = self.cards.len();
-        self.cards.retain(|held| held != secret);
-        let dropped = self.cards.len() != before;
-        if dropped {
-            self.rebuild();
+    /// TASK-595: the card with `secret` is revoked: nobody is listened for
+    /// on it, and no later [`Rendezvous::load`] brings it back. The caller
+    /// erases the store's row and reports it with
+    /// [`Rendezvous::card_erased`]; until then the revocation is remembered
+    /// here.
+    pub fn revoke_card(&mut self, secret: RendezvousSecret) {
+        self.cards.retain(|held| *held != secret);
+        if !self.revoked_cards.contains(&secret) {
+            self.revoked_cards.push(secret);
         }
-        dropped
+        self.rebuild();
+    }
+
+    /// The store no longer holds the revoked card with `secret`.
+    pub fn card_erased(&mut self, secret: &RendezvousSecret) {
+        self.revoked_cards.retain(|held| held != secret);
     }
 
     /// TASK-595: `peer` was proved on the address of the card with `secret`:
@@ -671,5 +700,38 @@ mod tests {
         store.lock();
         alice.load(&store);
         assert!(alice.has(&BOB), "a locked store does not empty the set");
+    }
+
+    /// TASK-595: a card revoked while the store refuses the erase stays
+    /// revoked: the next read neither brings it back nor leaves its row.
+    #[tokio::test(start_paused = true)]
+    async fn a_card_revoked_under_a_locked_store_stays_revoked() {
+        let dek = [7u8; 32];
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        store.unlock(dek);
+        store.card_secret_add(&secret(1), 1).unwrap();
+        let mut alice = Rendezvous::new(ALICE, clock());
+        alice.load(&store);
+        let addr = rendezvous_addr(&secret(1), &ALICE, rendezvous_period(clock().unix_secs()));
+        assert!(alice.listens(&addr), "control: the card is listened on");
+
+        store.lock();
+        alice.revoke_card(secret(1));
+        assert!(
+            store.card_secret_revoke(&secret(1)).is_err(),
+            "control: locked"
+        );
+        assert!(!alice.listens(&addr));
+
+        store.unlock(dek);
+        alice.load(&store);
+        assert!(
+            !alice.listens(&addr),
+            "the read brought the revoked card back"
+        );
+        assert!(
+            store.card_secrets_all().unwrap().is_empty(),
+            "the row survived"
+        );
     }
 }

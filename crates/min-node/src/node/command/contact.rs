@@ -92,12 +92,13 @@ pub(super) fn add_card_secret(state: &mut NodeLoopState, clock: Clock, secret: S
 
 /// [`NodeCommand::RevokeCardSecret`].
 pub(super) fn revoke_card_secret(state: &mut NodeLoopState, secret: SecretBytes) {
-    // Memory first: the addresses stop being ours whatever the store says.
-    state
-        .rendezvous
-        .drop_card(&zeroize::Zeroizing::new(*secret.expose()));
-    if let Err(e) = state.store.card_secret_revoke(secret.expose()) {
-        warn!(error = %e, "card secret not erased");
+    // Memory first: the addresses stop being ours whatever the store says,
+    // and a store that refuses now is asked again at its next read.
+    let held = zeroize::Zeroizing::new(*secret.expose());
+    state.rendezvous.revoke_card(held.clone());
+    match state.store.card_secret_revoke(secret.expose()) {
+        Ok(_) => state.rendezvous.card_erased(&held),
+        Err(e) => warn!(error = %e, "card secret not erased yet"),
     }
 }
 

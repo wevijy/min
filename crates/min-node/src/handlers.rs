@@ -185,6 +185,10 @@ mod pq_binding_gate_tests;
 #[cfg(test)]
 mod pair_ack_tests;
 
+/// TASK-595: the address of an unused own card takes no single packet.
+#[cfg(test)]
+mod card_address_tests;
+
 #[cfg(test)]
 mod pair_envelope_receive_tests;
 

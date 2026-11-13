@@ -290,12 +290,20 @@ pub fn handle_incoming_data_at(
         propagation: my_propagation_dest_hash.copied(),
     }
     .kind(dest_hash);
+    let listening = rendezvous.and_then(|r| r.pair_listening(dest_hash));
+    // TASK-595: the address of an own card nobody has used takes a Link
+    // alone. Its first contact is whoever the Link's upgrade proves
+    // (`pair_admits`); a single packet proves nobody, and taking one here by
+    // the rules of the node's own address would let any holder of the card
+    // in beside that check, a spent card's holder included.
+    if own.is_none() && listening.as_ref().is_some_and(|pair| pair.peer.is_none()) {
+        out.not_our_destination = true;
+        return out;
+    }
     let rendezvous_key = rendezvous.and_then(|r| r.answer_key(dest_hash));
     let prover = rendezvous_key.as_ref().unwrap_or(me);
     let arrival = PairArrival {
-        via_pair: rendezvous
-            .and_then(|r| r.pair_listening(dest_hash))
-            .and_then(|pair| pair.peer),
+        via_pair: listening.and_then(|pair| pair.peer),
         rendezvous,
     };
     let dest_is_delivery = own == Some(OwnKind::Delivery) || rendezvous_key.is_some();
