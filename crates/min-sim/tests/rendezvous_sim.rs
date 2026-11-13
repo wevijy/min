@@ -14,6 +14,7 @@
 
 use std::time::Duration;
 
+use min_identity::ADDRESS_LEN;
 use min_node::config::{Config, TransportMode};
 use min_node::events::SecretBytes;
 use min_node::{NodeCommand, NodeEvent};
@@ -30,6 +31,11 @@ const SECRET: [u8; 32] = [0x5A; 32];
 
 /// When the sender's one text goes out: the secrets are in place by then.
 const SEND_AT_MS: u64 = 5_000;
+
+/// The pause between two texts of one run: longer than the first one takes
+/// with its Link and post-quantum upgrade, so the next finds the pair's
+/// session standing and goes the way every later text goes.
+const TEXT_GAP_MS: u64 = 60_000;
 
 /// How long a text may take: several rounds of path request, Link and
 /// post-quantum upgrade over three hops.
@@ -58,7 +64,21 @@ struct Round {
     proofs: u64,
 }
 
+/// The air of one run and the permanent identities of its two ends.
+struct Wire {
+    /// Every transmission: its mechanism and its bytes.
+    frames: Vec<(PktCtx, Vec<u8>)>,
+    /// Sender, then target: permanent address and stored public identity.
+    ends: [([u8; ADDRESS_LEN], Vec<u8>); 2],
+}
+
 async fn round(nodes: u32, arm: Arm) -> Round {
+    round_tapped(nodes, arm, 1).await.0
+}
+
+/// A run with `texts` texts from the sender, [`TEXT_GAP_MS`] apart;
+/// `received` means all of them arrived.
+async fn round_tapped(nodes: u32, arm: Arm, texts: u32) -> (Round, Wire) {
     let target = NodeId(nodes - 1);
     let scenario = Scenario {
         seed: 7,
@@ -66,14 +86,16 @@ async fn round(nodes: u32, arm: Arm) -> Round {
         topology: Topology::Line,
         default_link: LinkModel::preset_tcp_lan(),
         link_overrides: Vec::new(),
-        schedule: vec![ScheduledEvent {
-            at_ms: SEND_AT_MS,
-            action: ScheduledAction::Send {
-                who: SENDER,
-                to: target,
-                payload_bytes: 64,
-            },
-        }],
+        schedule: (0..texts)
+            .map(|i| ScheduledEvent {
+                at_ms: SEND_AT_MS + u64::from(i) * TEXT_GAP_MS,
+                action: ScheduledAction::Send {
+                    who: SENDER,
+                    to: target,
+                    payload_bytes: 64,
+                },
+            })
+            .collect(),
         medium: None,
         propagation: None,
         known_peers: vec![
@@ -104,6 +126,11 @@ async fn round(nodes: u32, arm: Arm) -> Round {
         config_fn: &config_fn,
     })
     .expect("spawn line");
+    run.net.tap_wire();
+    let ends = [SENDER, target].map(|id| {
+        let node = &run.nodes[id.0 as usize];
+        (node.dest_hash, node.identity_pub.clone())
+    });
     let address = |id: NodeId| run.nodes[id.0 as usize].dest_hash;
     let (sender_addr, target_addr) = (address(SENDER), address(target));
     if arm != Arm::Neither {
@@ -128,27 +155,122 @@ async fn round(nodes: u32, arm: Arm) -> Round {
             .expect("ForgetContact accepted");
     }
 
-    let mut received = false;
+    let mut arrived = 0;
     let watch = async {
         while let Some((node, _, ev)) = run.next_event().await {
             if node == target && matches!(ev, NodeEvent::LxmfReceived { .. }) {
-                received = true;
-                break;
+                arrived += 1;
+                if arrived == texts {
+                    break;
+                }
             }
         }
     };
-    let _ = tokio::time::timeout(WINDOW, watch).await;
+    let window = WINDOW + Duration::from_millis(u64::from(texts - 1) * TEXT_GAP_MS);
+    let _ = tokio::time::timeout(window, watch).await;
+    let received = arrived == texts;
     let report = run.net.report();
+    let frames = run.net.tapped_wire();
     run.shutdown().await;
     let sent = |ctx: PktCtx| report.tx_by_ctx.get(&ctx).copied().unwrap_or(0);
-    Round {
+    let round = Round {
         received,
         announces: sent(PktCtx::Announce),
         path_requests: sent(PktCtx::PathRequest),
         path_responses: sent(PktCtx::PathResponse),
         link_proofs: sent(PktCtx::LinkProof),
         proofs: sent(PktCtx::ProofPacket) + sent(PktCtx::ProofLxmf),
+    };
+    (round, Wire { frames, ends })
+}
+
+/// What of an end's permanent identity one frame gives away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Leak {
+    /// The permanent address, in the clear.
+    Address,
+    /// The X25519 half of the permanent key.
+    X25519Key,
+    /// The Ed25519 half of the permanent key.
+    Ed25519Key,
+    /// A stretch of the ML-DSA public key (it is longer than a packet).
+    MlDsaKey,
+    /// A proof of delivery that verifies under the permanent key.
+    ProofSignature,
+    /// A `LinkProof` whose signature verifies under the permanent key: what
+    /// anyone holding the contact card can check.
+    LinkProofSignature,
+}
+
+/// Width of the stretch of an ML-DSA key looked for in a frame, and the step
+/// between stretches: half the width, so any fragment of 48 bytes or more
+/// holds a whole one.
+const MLDSA_PROBE: usize = 32;
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+fn leaks_of(frame: &[u8], address: &[u8; ADDRESS_LEN], identity_pub: &[u8]) -> Vec<Leak> {
+    let (core, mldsa) = identity_pub.split_at(min_identity::CORE_PUBLIC_LEN);
+    let (x25519, ed25519) = core.split_at(min_identity::X25519_PUB_LEN);
+    let mut out = Vec::new();
+    if contains(frame, address) {
+        out.push(Leak::Address);
     }
+    if contains(frame, x25519) {
+        out.push(Leak::X25519Key);
+    }
+    if contains(frame, ed25519) {
+        out.push(Leak::Ed25519Key);
+    }
+    if mldsa
+        .windows(MLDSA_PROBE)
+        .step_by(MLDSA_PROBE / 2)
+        .any(|probe| contains(frame, probe))
+    {
+        out.push(Leak::MlDsaKey);
+    }
+    let signer = min_identity::PublicIdentity::from_stored_bytes(identity_pub)
+        .expect("a node's own identity parses");
+    if min_packet::ProofPacket::from_bytes(frame).is_ok_and(|p| p.verify(&signer)) {
+        out.push(Leak::ProofSignature);
+    }
+    if let Ok(lp) = min_packet::LinkProof::from_bytes(frame) {
+        let ed25519 = signer.sign_pub_bytes();
+        let signed = match &lp.responder_mlkem_ct {
+            Some(ct) => min_packet::link::signed_data_for_proof_pq(
+                &lp.link_id,
+                &lp.responder_x25519_pub,
+                &ed25519,
+                lp.signalling.as_ref(),
+                ct,
+            ),
+            None => min_packet::signed_data_for_proof(
+                &lp.link_id,
+                &lp.responder_x25519_pub,
+                &ed25519,
+                lp.signalling.as_ref(),
+            ),
+        };
+        if signer.verify(&signed, &lp.signature) {
+            out.push(Leak::LinkProofSignature);
+        }
+    }
+    out
+}
+
+/// Every leak of either end's permanent identity, counted by mechanism.
+fn leaks(wire: &Wire) -> std::collections::BTreeMap<(String, Leak), u64> {
+    let mut out = std::collections::BTreeMap::new();
+    for (ctx, frame) in &wire.frames {
+        for (address, identity_pub) in &wire.ends {
+            for leak in leaks_of(frame, address, identity_pub) {
+                *out.entry((format!("{ctx:?}"), leak)).or_default() += 1;
+            }
+        }
+    }
+    out
 }
 
 /// TASK-598 AC#1. Two neighbours that know each other, no personal announce:
@@ -205,4 +327,55 @@ async fn blocked_peer_gets_no_path_and_no_proof() {
     assert_eq!(blocked.link_proofs, 0, "{blocked:?}");
     assert_eq!(blocked.proofs, 0, "{blocked:?}");
     assert!(!blocked.received, "{blocked:?}");
+}
+
+/// TASK-599 AC#2. A pair with the secret, two relays between: nothing on the
+/// air names either end — not the permanent address, not a permanent key,
+/// not a signature that checks under one. The arm without the secret is the
+/// control: the same instrument must see the permanent identity there.
+#[tokio::test(start_paused = true)]
+async fn no_permanent_identity_on_wire() {
+    let (round, wire) = round_tapped(4, Arm::Both, 3).await;
+    assert!(round.received, "the text arrives: {round:?}");
+    assert!(!wire.frames.is_empty(), "the tap saw nothing");
+    let found = leaks(&wire);
+    assert!(
+        found.is_empty(),
+        "permanent identity on the air: {found:#?}"
+    );
+
+    let (_, control) = round_tapped(2, Arm::Neither, 3).await;
+    let seen = leaks(&control);
+    assert!(
+        seen.keys().any(|(_, leak)| *leak == Leak::Address),
+        "the instrument is blind to a permanent address: {seen:#?}"
+    );
+    assert!(
+        seen.keys()
+            .any(|(_, leak)| *leak == Leak::LinkProofSignature),
+        "the instrument is blind to a LinkProof under the permanent key: {seen:#?}"
+    );
+}
+
+/// The scene above shows no key and no proof of delivery on the air in
+/// either arm, so those detectors are shown live here, on frames built by
+/// hand around a fresh identity.
+#[test]
+fn the_wire_instrument_sees_keys_and_proofs() {
+    let me = min_identity::PrivateIdentity::generate();
+    let identity_pub = me.public_hybrid_bytes();
+    let address = [0xA7; ADDRESS_LEN];
+    let around = |inner: &[u8]| [&[0x11; 9][..], inner, &[0x22; 5][..]].concat();
+    let seen = |frame: &[u8]| leaks_of(frame, &address, &identity_pub);
+
+    assert_eq!(seen(&around(&[0x33; 200])), vec![]);
+    assert_eq!(seen(&around(&address)), vec![Leak::Address]);
+    assert_eq!(seen(&around(&identity_pub[..32])), vec![Leak::X25519Key]);
+    assert_eq!(seen(&around(&identity_pub[32..64])), vec![Leak::Ed25519Key]);
+    // A fragment of the ML-DSA key as a packet would cut it: not on a probe's
+    // boundary, and of the shortest length the probes promise to catch.
+    let mldsa = &identity_pub[min_identity::CORE_PUBLIC_LEN..];
+    assert_eq!(seen(&around(&mldsa[7..7 + 48])), vec![Leak::MlDsaKey]);
+    let proof = min_packet::ProofPacket::build([0x44; 16], min_packet::ProofKind::Lxmf, &me);
+    assert_eq!(seen(&proof.to_bytes()), vec![Leak::ProofSignature]);
 }

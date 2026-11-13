@@ -201,6 +201,9 @@ struct SimNetInner {
     /// TASK-435: the interface each edge stands for, keyed by [`edge_key`].
     /// An edge not named here is TCP — every scene before TASK-435.
     interfaces: HashMap<(NodeId, NodeId), InterfaceKind>,
+    /// TASK-599: every transmission's bytes, kept once [`SimNet::tap_wire`]
+    /// asked for them.
+    wire_tap: Option<Vec<(PktCtx, Vec<u8>)>>,
 }
 
 /// TASK-384: a standing loss of one sender's frames picked by their bytes.
@@ -311,8 +314,28 @@ impl SimNet {
                 drop_filter: None,
                 blocked_directions: HashSet::new(),
                 interfaces: HashMap::new(),
+                wire_tap: None,
             })),
         }
+    }
+
+    /// Keep the bytes of every transmission from now on, for
+    /// [`SimNet::tapped_wire`]. Off by default: a long scene would hold its
+    /// whole traffic in memory.
+    pub fn tap_wire(&self) {
+        self.inner.lock().expect("SimNet mutex poisoned").wire_tap = Some(Vec::new());
+    }
+
+    /// Every transmission since [`SimNet::tap_wire`], in the order sent: the
+    /// mechanism and the packet as the air carried it, once per transmission
+    /// however many neighbours heard it. Empty when the tap is off.
+    pub fn tapped_wire(&self) -> Vec<(PktCtx, Vec<u8>)> {
+        self.inner
+            .lock()
+            .expect("SimNet mutex poisoned")
+            .wire_tap
+            .clone()
+            .unwrap_or_default()
     }
 
     /// `SYNC-IDENTIFY-RETRY` test hook: drop the first packet with the given
@@ -640,7 +663,7 @@ impl SimNet {
         // left without edges does exercise the mechanism, but never reached
         // `tx_by_ctx` — i.e. it produced exactly the zero that reads as
         // "there is no mechanism".
-        self.note_tx(meta, bytes.len());
+        self.note_tx(meta, &bytes);
         // P1: with a medium a broadcast is ONE transmission, however many neighbours
         // listen. Without it (pre-P1 model) it is k independent deliveries, each with
         // its own bandwidth; that is where the falsely optimistic capacity figures came from.
@@ -681,7 +704,7 @@ impl SimNet {
             ));
         }
         let meta = PktMeta::classify(&bytes);
-        self.note_tx(meta, bytes.len());
+        self.note_tx(meta, &bytes);
         if self.medium_enabled() {
             // Addressed sending on radio occupies the air just like a broadcast:
             // neighbours hear it anyway, the addressee is simply one.
@@ -705,9 +728,13 @@ impl SimNet {
     /// transmitter queue: the coverage-table question is "does the scene exercise the
     /// mechanism", not "did the packet arrive". Otherwise the cell would go dark on a
     /// scene with losses and read as "no mechanism".
-    fn note_tx(&self, meta: PktMeta, len: usize) {
+    fn note_tx(&self, meta: PktMeta, bytes: &[u8]) {
+        let len = bytes.len();
         let Some(ctx) = meta.ctx else { return };
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+        if let Some(tap) = inner.wire_tap.as_mut() {
+            tap.push((ctx, bytes.to_vec()));
+        }
         *inner.report.tx_by_ctx.entry(ctx).or_insert(0) += 1;
         *inner.report.tx_bytes_by_ctx.entry(ctx).or_insert(0) += len as u64;
         if meta.hops.is_some_and(|h| h > 0) {

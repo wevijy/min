@@ -73,6 +73,9 @@ pub struct SimNodeHandle {
     pub id: NodeId,
     /// LXMF delivery dest-hash of the node (recipient for `SendLxmf`).
     pub dest_hash: [u8; ADDRESS_LEN],
+    /// TASK-599: the node's permanent public identity, as a contact card
+    /// carries it (`PublicIdentity::to_stored_bytes` layout).
+    pub identity_pub: Vec<u8>,
     /// PKT-F9b: `lxmf.propagation` dest-hash, only for nodes assigned
     /// as propagation nodes by the scenario. `None` for all others.
     pub propagation_dest_hash: Option<[u8; ADDRESS_LEN]>,
@@ -342,6 +345,7 @@ pub fn spawn_scenario_staggered(
         nodes.push(SimNodeHandle {
             id,
             dest_hash,
+            identity_pub: cards[i].identity_hybrid.clone(),
             propagation_dest_hash,
             cmd_tx,
             cancel,
