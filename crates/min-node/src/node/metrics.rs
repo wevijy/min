@@ -884,6 +884,8 @@ pub struct Metrics {
     /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_restore_peer_mismatch: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_pair_peer_mismatch: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
     pub link_identify_peer_core_classic: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_stale_duplicate: AtomicU64,
@@ -1211,6 +1213,7 @@ impl Metrics {
             link_pq_restore_peer_mismatch: self
                 .link_pq_restore_peer_mismatch
                 .load(Ordering::Relaxed),
+            link_pq_pair_peer_mismatch: self.link_pq_pair_peer_mismatch.load(Ordering::Relaxed),
             link_identify_peer_core_classic: self
                 .link_identify_peer_core_classic
                 .load(Ordering::Relaxed),
@@ -1701,6 +1704,8 @@ pub struct MetricsSnapshot {
     pub link_pq_classic_lxmf_drop: u64,
     /// Restores refused because the upgrade proved a different peer than the restore marker named.
     pub link_pq_restore_peer_mismatch: u64,
+    /// Pair Links closed because the upgrade proved a peer the pair does not name, a spent card's included.
+    pub link_pq_pair_peer_mismatch: u64,
     /// Times `allow_unstamped` was withheld from a classically bound peer core.
     pub link_identify_peer_core_classic: u64,
     /// Honest late copies of an upgrade stage already passed.

@@ -142,6 +142,10 @@ pub enum LinkPqCounter {
     /// R: a restore marker named one peer and the upgrade proved another
     /// (§16.6 D6); the session is not resumed and the Link is closed.
     RestorePeerMismatch,
+    /// R: a Link on a pair's rendezvous address proved a peer the pair does
+    /// not name, or one on a card's address came after the card was spent
+    /// (TASK-595); the Link is closed.
+    PairPeerMismatch,
     /// Rule E withheld `allow_unstamped` from a classically bound peer core.
     IdentifyPeerCoreClassic,
     /// An honest late copy of a stage already passed (§3.2 item 2).

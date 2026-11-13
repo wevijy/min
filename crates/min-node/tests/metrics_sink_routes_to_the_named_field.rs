@@ -100,6 +100,7 @@ const ROUTES: &[(C, &str)] = &[
     (C::ClassicRatchetDrop, "link_pq_classic_ratchet_drop"),
     (C::ClassicLxmfDrop, "link_pq_classic_lxmf_drop"),
     (C::RestorePeerMismatch, "link_pq_restore_peer_mismatch"),
+    (C::PairPeerMismatch, "link_pq_pair_peer_mismatch"),
 ];
 
 /// A sink of its own counters. The receiver is handed back so the events band

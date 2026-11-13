@@ -940,6 +940,7 @@ impl EventSink {
             C::ClassicRatchetDrop => &m.link_pq_classic_ratchet_drop,
             C::ClassicLxmfDrop => &m.link_pq_classic_lxmf_drop,
             C::RestorePeerMismatch => &m.link_pq_restore_peer_mismatch,
+            C::PairPeerMismatch => &m.link_pq_pair_peer_mismatch,
             C::IdentifyPeerCoreClassic => &m.link_identify_peer_core_classic,
             C::StaleDuplicate => &m.link_pq_stale_duplicate,
             C::M1LenConflict => &m.link_pq_m1_len_conflict,

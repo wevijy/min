@@ -189,8 +189,10 @@ pub enum LinkSecurity {
 /// signature under `secret`, so that only the pair's other half reads it.
 #[derive(Clone)]
 pub struct PairLink {
-    /// The contact at the other end, by its identity address.
-    pub peer: [u8; min_identity::ADDRESS_LEN],
+    /// The contact at the other end, by its identity address. `None` on
+    /// the address of an own card nobody has used yet (TASK-595): whoever
+    /// the Link's upgrade proves becomes that contact.
+    pub peer: Option<[u8; min_identity::ADDRESS_LEN]>,
     /// The pair's rendezvous secret the address was derived from.
     pub secret: Zeroizing<[u8; min_ratchet::link_upgrade::PAIR_SECRET_LEN]>,
 }
@@ -198,7 +200,7 @@ pub struct PairLink {
 impl std::fmt::Debug for PairLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PairLink")
-            .field("peer", &hex::encode(self.peer))
+            .field("peer", &self.peer.map(hex::encode))
             .finish_non_exhaustive()
     }
 }

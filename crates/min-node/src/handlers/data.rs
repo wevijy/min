@@ -295,7 +295,7 @@ pub fn handle_incoming_data_at(
     let arrival = PairArrival {
         via_pair: rendezvous
             .and_then(|r| r.pair_listening(dest_hash))
-            .map(|pair| pair.peer),
+            .and_then(|pair| pair.peer),
         rendezvous,
     };
     let dest_is_delivery = own == Some(OwnKind::Delivery) || rendezvous_key.is_some();

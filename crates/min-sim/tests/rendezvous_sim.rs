@@ -604,3 +604,169 @@ async fn no_permanent_identity_on_a_pair_transfer() {
         );
     }
 }
+
+/// What one run of the card scene saw.
+#[derive(Debug)]
+struct CardRound {
+    /// Texts the owner received, by sender.
+    from_first: u32,
+    from_second: u32,
+    /// The first holder received the owner's answer.
+    answered: bool,
+    /// Pair Links the owner closed because they proved somebody else.
+    refused: u64,
+}
+
+/// TASK-595. A line of five: the first holder of a card, a relay, the card's
+/// owner, a relay, a second holder of the same card. Nobody announces. Both
+/// holders know the owner's identity and the card's secret, as an import of
+/// the card leaves them; the owner knows neither of them and, with
+/// `owner_listens`, holds the card's secret. The first holder writes, the
+/// owner answers (when it listens), then the second holder writes.
+async fn card_round(owner_listens: bool) -> (CardRound, Wire) {
+    const OWNER: NodeId = NodeId(2);
+    const SECOND: NodeId = NodeId(4);
+    let send = |at_ms, who, to| ScheduledEvent {
+        at_ms,
+        action: ScheduledAction::Send {
+            who,
+            to,
+            payload_bytes: 64,
+        },
+    };
+    let scenario = Scenario {
+        seed: 7,
+        nodes: 5,
+        topology: Topology::Line,
+        default_link: LinkModel::preset_tcp_lan(),
+        link_overrides: Vec::new(),
+        // An owner that never heard the first holder has nobody to answer:
+        // its send would look the holder up by permanent address, another
+        // way in than the one under test.
+        schedule: [
+            Some(send(SEND_AT_MS, SENDER, OWNER)),
+            owner_listens.then(|| send(SEND_AT_MS + TEXT_GAP_MS, OWNER, SENDER)),
+            Some(send(SEND_AT_MS + 2 * TEXT_GAP_MS, SECOND, OWNER)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        medium: None,
+        propagation: None,
+        known_peers: vec![
+            KnownPeer {
+                who: SENDER,
+                peer: OWNER,
+            },
+            KnownPeer {
+                who: SECOND,
+                peer: OWNER,
+            },
+        ],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let config_fn = move |id: NodeId| {
+        let mut c = Config::default();
+        c.announce.personal = false;
+        if ![SENDER, OWNER, SECOND].contains(&id) {
+            c.transport.mode = TransportMode::On;
+        }
+        c
+    };
+    let mut run = min_sim::spawn_scenario_unpaired(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn line");
+    run.net.tap_wire();
+    let ends = [SENDER, OWNER].map(|id| {
+        let node = &run.nodes[id.0 as usize];
+        (node.dest_hash, node.identity_pub.clone())
+    });
+    let address = |id: NodeId| run.nodes[id.0 as usize].dest_hash;
+    let (first_addr, owner_addr, second_addr) = (address(SENDER), address(OWNER), address(SECOND));
+    if owner_listens {
+        run.nodes[OWNER.0 as usize]
+            .cmd_tx
+            .send(NodeCommand::AddCardSecret {
+                secret: SecretBytes::from(SECRET),
+            })
+            .await
+            .expect("AddCardSecret accepted");
+    }
+    for holder in [SENDER, SECOND] {
+        run.nodes[holder.0 as usize]
+            .cmd_tx
+            .send(NodeCommand::SetRendezvousSecret {
+                peer_hash: owner_addr,
+                secret: SecretBytes::from(SECRET),
+            })
+            .await
+            .expect("SetRendezvousSecret accepted");
+    }
+
+    let (mut from_first, mut from_second, mut answered) = (0, 0, false);
+    let watch = async {
+        while let Some((node, _, ev)) = run.next_event().await {
+            let NodeEvent::LxmfReceived { source_hash, .. } = ev else {
+                continue;
+            };
+            if node == OWNER && source_hash == first_addr {
+                from_first += 1;
+            } else if node == OWNER && source_hash == second_addr {
+                from_second += 1;
+            } else if node == SENDER && source_hash == owner_addr {
+                answered = true;
+            }
+        }
+    };
+    let window = WINDOW + Duration::from_millis(2 * TEXT_GAP_MS);
+    let _ = tokio::time::timeout(window, watch).await;
+    let refused = run.nodes[OWNER.0 as usize]
+        .metrics
+        .snapshot()
+        .link_pq_pair_peer_mismatch;
+    let frames = run.net.tapped_wire();
+    run.shutdown().await;
+    (
+        CardRound {
+            from_first,
+            from_second,
+            answered,
+            refused,
+        },
+        Wire { frames, ends },
+    )
+}
+
+/// TASK-595 AC#1. The first holder of a card reaches its owner on the card's
+/// address, with neither permanent identity on the air, and the owner can
+/// answer: the card's secret became the pair's. The second holder of the
+/// same card is then refused. An owner that does not hold the card's secret
+/// hears nobody — the card's address is the only way in.
+#[tokio::test(start_paused = true)]
+async fn one_shot_card_dies_after_first_accept() {
+    let (round, wire) = card_round(true).await;
+    assert_eq!(round.from_first, 1, "the first holder's text: {round:?}");
+    assert!(round.answered, "the owner's answer: {round:?}");
+    assert_eq!(round.from_second, 0, "the second holder got in: {round:?}");
+    assert!(
+        round.refused > 0,
+        "the second holder's Link was not refused, it never came: {round:?}"
+    );
+    let found = leaks(&wire);
+    assert!(
+        found.is_empty(),
+        "permanent identity on the air: {found:#?}"
+    );
+
+    let (control, _) = card_round(false).await;
+    assert_eq!(
+        (control.from_first, control.from_second),
+        (0, 0),
+        "an owner without the card's secret was reached: {control:?}"
+    );
+}

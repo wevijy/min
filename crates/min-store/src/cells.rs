@@ -89,6 +89,7 @@ cells! {
     DRAFT_REPLY = "drafts", "reply", STORE_BLOB_DOMAIN;
     RENDEZVOUS_SECRET = "rendezvous_secrets", "secret", RENDEZVOUS_DOMAIN;
     RENDEZVOUS_CANDIDATE = "rendezvous_secrets", "candidate", RENDEZVOUS_DOMAIN;
+    CARD_SECRET = "card_secrets", "secret", RENDEZVOUS_DOMAIN;
 }
 
 /// The own-prekeys file. It lives beside the database, not in a table.

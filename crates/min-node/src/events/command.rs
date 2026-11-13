@@ -361,6 +361,21 @@ pub enum NodeCommand {
         /// The secret both sides hold.
         secret: SecretBytes,
     },
+    /// TASK-595: an own contact card carrying `secret` was handed out
+    /// (`plans/unlinkable-addresses.md` §3.6). The node stores the secret
+    /// and listens for the card's first holder on the addresses derived
+    /// from it; the first contact proved there takes the secret as the
+    /// pair's and the card is spent.
+    AddCardSecret {
+        /// The secret the card carries.
+        secret: SecretBytes,
+    },
+    /// TASK-595: revoke an own card nobody has used: its addresses are no
+    /// longer answered.
+    RevokeCardSecret {
+        /// The secret the card carries.
+        secret: SecretBytes,
+    },
     /// A-S1 S4a: reset the persisted MLS state for a peer — deletes the row
     /// `mls_state` by `peer_credential_pk` (= the key from `SessionDesyncDetected`).
     /// Idempotent: no row → silent ok. **Does NOT initiate** a new handshake

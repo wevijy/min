@@ -58,9 +58,9 @@ pub(super) async fn on_m1<T: Transport>(
     // address.
     let known = parsed.ticket().and_then(|ticket| {
         let addr = match &pair {
-            Some(pair) => {
-                (*ticket == lu::pair_lane_ticket(&pair.secret, &link_id)).then_some(pair.peer)
-            }
+            Some(pair) => (*ticket == lu::pair_lane_ticket(&pair.secret, &link_id))
+                .then_some(pair.peer)
+                .flatten(),
             None => state.link_pq.issued.get(ticket, now).copied(),
         };
         note(
@@ -287,6 +287,23 @@ pub(super) async fn on_m3<T: Transport>(
         Ok(Ok((outcome, m4))) => {
             let peer = outcome.peer.address;
             let identity = outcome.peer.identity.clone();
+            if !pair_admits(link_id, peer, &identity, clock, state) {
+                note(events_tx, LinkPqCounter::PairPeerMismatch);
+                warn!(
+                    link_id = %hex::encode(link_id),
+                    "LINK-PQ-UPGRADE: a pair Link proved a peer the pair does not name — Link closed"
+                );
+                close_link(
+                    link_id,
+                    None,
+                    transport,
+                    events_tx,
+                    state,
+                    "pair peer mismatch",
+                )
+                .await;
+                return;
+            }
             if !switch(link_id, &outcome.base, outcome.peer, clock.now(), state) {
                 return;
             }
@@ -413,4 +430,65 @@ pub(super) async fn on_m3<T: Transport>(
             .await;
         }
     }
+}
+
+/// TASK-595: whether the Link's pair admits `peer`, the initiator its upgrade
+/// just proved. A Link to a permanent address admits anyone. A pair's Link
+/// admits the pair's contact alone: the pair's secret opens the address, it
+/// does not make its holder the contact. On the address of an own card the
+/// first proved peer becomes the contact: the card's secret turns into the
+/// pair's, on disk first, and the card is spent — whoever dials it next
+/// holds a secret that is no card's and is refused here.
+fn pair_admits(
+    link_id: [u8; 16],
+    peer: [u8; ADDRESS_LEN],
+    identity: &min_identity::PublicIdentity,
+    clock: Clock,
+    state: &mut NodeLoopState,
+) -> bool {
+    let Some(pair) = state
+        .link_registry
+        .get(&link_id)
+        .and_then(|s| s.pq.pair.clone())
+    else {
+        return true;
+    };
+    if let Some(contact) = pair.peer {
+        return contact == peer;
+    }
+    match state
+        .store
+        .card_secret_adopt(&pair.secret, &peer, clock.unix_ms_i64())
+    {
+        Ok(true) => {}
+        Ok(false) => return false,
+        Err(e) => {
+            warn!(error = %e, "TASK-595: the card's secret not adopted");
+            return false;
+        }
+    }
+    state.rendezvous.adopt_card(&pair.secret, peer);
+    state.link_registry.set_pair(
+        &link_id,
+        crate::link::state::PairLink {
+            peer: Some(peer),
+            secret: pair.secret,
+        },
+    );
+    // The owner of the card has no row for whoever took it: without one it
+    // could neither answer nor check what the new contact sends next.
+    if let Err(e) = crate::pq_bundle_session::bind_proved_identity(
+        peer,
+        identity,
+        &mut state.paths.path_table,
+        &state.store,
+        clock.unix_ms_i64(),
+    ) {
+        warn!(error = %e, "TASK-595: the new contact's identity not kept");
+    }
+    info!(
+        peer = %hex::encode(peer),
+        "TASK-595: first contact on an own card — its secret is the pair's now"
+    );
+    true
 }

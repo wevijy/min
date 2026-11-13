@@ -37,7 +37,8 @@ pub const RENDEZVOUS_KEY_LEN: usize = 64;
 
 /// One address this node answers on.
 struct Listened {
-    peer: [u8; ADDRESS_LEN],
+    /// The contact of the pair; `None` on an own card's address.
+    peer: Option<[u8; ADDRESS_LEN]>,
     secret: RendezvousSecret,
     period: u64,
 }
@@ -95,6 +96,10 @@ pub struct Rendezvous {
     me: [u8; ADDRESS_LEN],
     clock: Clock,
     secrets: HashMap<[u8; ADDRESS_LEN], RendezvousSecrets>,
+    /// TASK-595: the secrets of own cards nobody has used yet. The node
+    /// answers on their addresses as on a pair's; the first contact proved
+    /// there takes the secret as the pair's ([`Rendezvous::adopt_card`]).
+    cards: Vec<RendezvousSecret>,
     /// The period `listened` was built for.
     built_for: Option<u64>,
     listened: HashMap<[u8; ADDRESS_LEN], Listened>,
@@ -116,6 +121,7 @@ impl Rendezvous {
             me,
             clock,
             secrets: HashMap::new(),
+            cards: Vec::new(),
             built_for: None,
             listened: HashMap::new(),
             sought: HashMap::new(),
@@ -145,6 +151,10 @@ impl Rendezvous {
                         )
                         .is_err()
                 });
+                match store.card_secrets_all() {
+                    Ok(cards) => self.cards = cards,
+                    Err(e) => tracing::warn!(error = %e, "rendezvous: card secrets unreadable"),
+                }
                 self.rebuild();
             }
             Err(min_store::StoreError::Locked) => {
@@ -167,12 +177,40 @@ impl Rendezvous {
         self.rebuild();
     }
 
+    /// TASK-595: an own card with `secret` was handed out: listen for its
+    /// first holder.
+    pub fn add_card(&mut self, secret: RendezvousSecret) {
+        if !self.cards.contains(&secret) {
+            self.cards.push(secret);
+            self.rebuild();
+        }
+    }
+
+    /// TASK-595: the card with `secret` is spent or revoked: nobody is
+    /// listened for on it. `true` when a card held it.
+    pub fn drop_card(&mut self, secret: &RendezvousSecret) -> bool {
+        let before = self.cards.len();
+        self.cards.retain(|held| held != secret);
+        let dropped = self.cards.len() != before;
+        if dropped {
+            self.rebuild();
+        }
+        dropped
+    }
+
+    /// TASK-595: `peer` was proved on the address of the card with `secret`:
+    /// the secret is the pair's from now on and no card's.
+    pub fn adopt_card(&mut self, secret: &RendezvousSecret, peer: [u8; ADDRESS_LEN]) {
+        self.cards.retain(|held| held != secret);
+        self.set(peer, secret.clone());
+    }
+
     /// `peer` is deleted or blocked: its addresses are no longer ours and no
     /// answer of its is waited for.
     pub fn forget(&mut self, peer: &[u8; ADDRESS_LEN]) {
         self.secrets.remove(peer);
         self.forgotten.insert(*peer);
-        self.listened.retain(|_, l| l.peer != *peer);
+        self.listened.retain(|_, l| l.peer != Some(*peer));
         self.sought.retain(|_, s| s.peer != *peer);
     }
 
@@ -247,7 +285,7 @@ impl Rendezvous {
     /// The pair this node seeks `peer` with: its current secret.
     pub fn pair_sought(&self, peer: &[u8; ADDRESS_LEN]) -> Option<PairLink> {
         Some(PairLink {
-            peer: *peer,
+            peer: Some(*peer),
             secret: self.secrets.get(peer)?.current.clone(),
         })
     }
@@ -391,13 +429,26 @@ impl Rendezvous {
     fn rebuild(&mut self) {
         let unix_secs = self.clock.unix_secs();
         self.listened.clear();
+        // Cards first: a pair that took a card's secret owns its addresses.
+        for secret in &self.cards {
+            for period in listened_periods(unix_secs) {
+                self.listened.insert(
+                    rendezvous_addr(secret, &self.me, period),
+                    Listened {
+                        peer: None,
+                        secret: secret.clone(),
+                        period,
+                    },
+                );
+            }
+        }
         for (peer, secrets) in &self.secrets {
             for secret in std::iter::once(&secrets.current).chain(secrets.candidate.as_ref()) {
                 for period in listened_periods(unix_secs) {
                     self.listened.insert(
                         rendezvous_addr(secret, &self.me, period),
                         Listened {
-                            peer: *peer,
+                            peer: Some(*peer),
                             secret: secret.clone(),
                             period,
                         },

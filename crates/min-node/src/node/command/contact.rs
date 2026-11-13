@@ -75,6 +75,32 @@ pub(super) fn set_rendezvous_secret(
         .set(peer_hash, zeroize::Zeroizing::new(*secret.expose()));
 }
 
+/// [`NodeCommand::AddCardSecret`].
+pub(super) fn add_card_secret(state: &mut NodeLoopState, clock: Clock, secret: SecretBytes) {
+    // The store first, as for a pair's secret.
+    if let Err(e) = state
+        .store
+        .card_secret_add(secret.expose(), clock.unix_ms_i64())
+    {
+        warn!(error = %e, "card secret not stored");
+        return;
+    }
+    state
+        .rendezvous
+        .add_card(zeroize::Zeroizing::new(*secret.expose()));
+}
+
+/// [`NodeCommand::RevokeCardSecret`].
+pub(super) fn revoke_card_secret(state: &mut NodeLoopState, secret: SecretBytes) {
+    // Memory first: the addresses stop being ours whatever the store says.
+    state
+        .rendezvous
+        .drop_card(&zeroize::Zeroizing::new(*secret.expose()));
+    if let Err(e) = state.store.card_secret_revoke(secret.expose()) {
+        warn!(error = %e, "card secret not erased");
+    }
+}
+
 /// [`NodeCommand::ResetRatchet`].
 pub(super) fn reset_ratchet(state: &mut NodeLoopState, peer_credential_pk: Vec<u8>) {
     // A-S1 S4a: user-initiated reset of the persisted MLS state after

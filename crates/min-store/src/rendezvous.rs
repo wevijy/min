@@ -138,6 +138,93 @@ impl Store {
         Ok(rows > 0)
     }
 
+    /// TASK-595: hold `secret` as the secret of an own card nobody has used
+    /// yet. A secret already held is not held twice.
+    pub fn card_secret_add(&self, secret: &[u8; RENDEZVOUS_SECRET_LEN], now_ms: i64) -> Result<()> {
+        if self.card_secret_row(secret)?.is_some() {
+            return Ok(());
+        }
+        let sealed = self.seal_col(cells::CARD_SECRET, secret)?;
+        self.conn.execute(
+            "INSERT INTO card_secrets (secret, created_at_ms) VALUES (?1, ?2)",
+            params![sealed, now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// The secrets of every own card nobody has used yet, oldest first.
+    pub fn card_secrets_all(&self) -> Result<Vec<RendezvousSecret>> {
+        Ok(self
+            .card_secret_rows()?
+            .into_iter()
+            .map(|(_, secret)| secret)
+            .collect())
+    }
+
+    /// The first verified contact on a card: its secret becomes the secret
+    /// of the pair with `peer` and stops being a card's, in one transaction.
+    /// `false` when no card holds `secret` — it was used or revoked — and
+    /// nothing is written.
+    pub fn card_secret_adopt(
+        &mut self,
+        secret: &[u8; RENDEZVOUS_SECRET_LEN],
+        peer: &[u8; ADDRESS_LEN],
+        now_ms: i64,
+    ) -> Result<bool> {
+        let Some(id) = self.card_secret_row(secret)? else {
+            return Ok(false);
+        };
+        let sealed = self.seal_col(cells::RENDEZVOUS_SECRET, secret)?;
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM card_secrets WHERE id = ?1", params![id])?;
+        tx.execute(
+            "INSERT INTO rendezvous_secrets (peer, secret, candidate, created_at_ms)
+             VALUES (?1, ?2, NULL, ?3)
+             ON CONFLICT(peer) DO UPDATE SET
+                 secret = excluded.secret, candidate = NULL,
+                 created_at_ms = excluded.created_at_ms",
+            params![peer.as_slice(), sealed, now_ms],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Revoke an own card: nobody is listened for on `secret` any more.
+    /// `true` when a card held it.
+    pub fn card_secret_revoke(&self, secret: &[u8; RENDEZVOUS_SECRET_LEN]) -> Result<bool> {
+        let Some(id) = self.card_secret_row(secret)? else {
+            return Ok(false);
+        };
+        self.conn
+            .execute("DELETE FROM card_secrets WHERE id = ?1", params![id])?;
+        Ok(true)
+    }
+
+    fn card_secret_rows(&self) -> Result<Vec<(i64, RendezvousSecret)>> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, secret FROM card_secrets ORDER BY id")?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, Vec<u8>)>>>()?;
+        rows.into_iter()
+            .map(|(id, sealed)| Ok((id, fixed(self.open_col(cells::CARD_SECRET, &sealed)?)?)))
+            .collect()
+    }
+
+    /// The row holding `secret`. The cells are sealed with a random nonce,
+    /// so the match is on the opened value; the table is a handful of rows.
+    fn card_secret_row(&self, secret: &[u8; RENDEZVOUS_SECRET_LEN]) -> Result<Option<i64>> {
+        Ok(self
+            .card_secret_rows()?
+            .into_iter()
+            .find(|(_, held)| **held == *secret)
+            .map(|(id, _)| id))
+    }
+
     fn rendezvous_open(&self, (secret, candidate): Row) -> Result<RendezvousSecrets> {
         let current = fixed(self.open_col(cells::RENDEZVOUS_SECRET, &secret)?)?;
         let candidate = candidate
@@ -178,6 +265,36 @@ mod tests {
 
     fn current(s: &Store, peer: &[u8; ADDRESS_LEN]) -> Option<[u8; RENDEZVOUS_SECRET_LEN]> {
         s.rendezvous_get(peer).unwrap().map(|r| *r.current)
+    }
+
+    /// TASK-595: a card's secret is adopted once. The pair gets it, the card
+    /// is gone, and a second adoption of the same secret writes nothing.
+    #[test]
+    fn a_card_secret_is_adopted_once() {
+        let mut s = store();
+        s.card_secret_add(&K1, 1).unwrap();
+        s.card_secret_add(&K1, 2).unwrap();
+        s.card_secret_add(&K2, 3).unwrap();
+        let held = |s: &Store| {
+            s.card_secrets_all()
+                .unwrap()
+                .iter()
+                .map(|k| **k)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(held(&s), vec![K1, K2]);
+
+        assert!(s.card_secret_adopt(&K1, &PEER, 4).unwrap());
+        assert_eq!(current(&s, &PEER), Some(K1));
+        assert_eq!(held(&s), vec![K2]);
+
+        assert!(!s.card_secret_adopt(&K1, &OTHER, 5).unwrap());
+        assert_eq!(current(&s, &OTHER), None);
+
+        assert!(s.card_secret_revoke(&K2).unwrap());
+        assert!(!s.card_secret_revoke(&K2).unwrap());
+        assert!(!s.card_secret_adopt(&K2, &OTHER, 6).unwrap());
+        assert_eq!(held(&s), Vec::<[u8; RENDEZVOUS_SECRET_LEN]>::new());
     }
 
     #[test]
