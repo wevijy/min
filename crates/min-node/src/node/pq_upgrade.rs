@@ -905,6 +905,19 @@ async fn on_await_done<T: Transport>(
                 state.link_pq.flights.insert(link_id, flight);
                 note(events_tx, LinkPqCounter::QuarantineDrop);
             }
+            Ok(lu::DoneStep::Refused(reason)) => {
+                on_refused(link_id, reason, clock, events_tx, state);
+                finish_failure(
+                    link_id,
+                    flight.dest,
+                    Some(pending_base),
+                    LinkPqFailure::LinkClosed,
+                    transport,
+                    events_tx,
+                    state,
+                )
+                .await;
+            }
             Err(e) => {
                 finish_failure(
                     link_id,
@@ -1139,6 +1152,45 @@ async fn fail<T: Transport>(
     .await;
 }
 
+/// TASK-595: R proved itself and refused the Link. `REFUSAL_CARD_TAKEN` on
+/// a pair's Link means the pair's secret came from a card somebody else
+/// used: the pair is marked, so that the owner's next card replaces the
+/// secret, and the app hears of it once. On any other Link the word means
+/// nothing and only the Link closes.
+fn on_refused(
+    link_id: [u8; 16],
+    reason: u8,
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    if reason != lu::REFUSAL_CARD_TAKEN {
+        return;
+    }
+    let Some(peer) = state
+        .link_registry
+        .get(&link_id)
+        .and_then(|s| s.pq.pair.as_ref())
+        .and_then(|pair| pair.peer)
+    else {
+        return;
+    };
+    match state
+        .store
+        .rendezvous_mark_taken(&peer, clock.unix_ms_i64())
+    {
+        Ok(true) => {
+            info!(
+                peer = %hex::encode(peer),
+                "TASK-595: the contact's card was used by somebody else"
+            );
+            emit(events_tx, NodeEvent::ContactCardTaken { peer });
+        }
+        Ok(false) => {}
+        Err(e) => warn!(error = %e, "TASK-595: the refused pair not marked"),
+    }
+}
+
 /// §6.2: report, close the Link and clear its satellites. `LINKCLOSE` goes
 /// under the Link's key, and I in `AwaitDone` also under the pending `base'`
 /// — R may have switched already, and would otherwise hold the Link 725 s.
@@ -1220,6 +1272,23 @@ async fn send_0x13<T: Transport>(
         0,
         plain,
     );
+    let pkt = DataPacket::new_for_link(link_id, sealed, CTX);
+    transport.broadcast(pkt.to_bytes()).await;
+}
+
+/// A `0x13` packet under `key` instead of the Link's own: R's word under
+/// `base'` on a Link it does not switch (TASK-595, `UPG_REFUSED`).
+async fn send_0x13_under<T: Transport>(
+    transport: &T,
+    link_id: [u8; 16],
+    key: &[u8; 64],
+    plain: &[u8],
+    state: &mut NodeLoopState,
+) {
+    let Some(session) = state.link_registry.get(&link_id) else {
+        return;
+    };
+    let sealed = min_crypto::seal_link(key, &link_id, session.role.tx_dir(), 0, plain);
     let pkt = DataPacket::new_for_link(link_id, sealed, CTX);
     transport.broadcast(pkt.to_bytes()).await;
 }

@@ -1140,6 +1140,23 @@ fn intro_card_secret_becomes_the_pairs_and_is_not_replaced() {
     assert_eq!(*held.current, CARD_SECRET, "a later card moved the pair");
 }
 
+/// TASK-595: a pair whose secret the card's owner refused takes the secret
+/// of the owner's next card, and the mark goes with the old secret.
+#[test]
+fn a_refused_pair_takes_the_secret_of_the_next_card() {
+    let store = min_store::Store::open_in_memory().unwrap();
+    let p = peer();
+    bind_verified_intro_card(&p.card(""), &store, 9_000).unwrap();
+    assert!(store.rendezvous_mark_taken(&p.dest.hash, 9_100).unwrap());
+
+    let other = [0x77; RENDEZVOUS_SECRET_LEN];
+    let again = bind_verified_intro_card(&p.card_with("", &other), &store, 9_500).unwrap();
+    assert!(again.pair_secret_set);
+    let held = store.rendezvous_get(&p.dest.hash).unwrap().expect("set");
+    assert_eq!(*held.current, other);
+    assert!(!store.rendezvous_is_taken(&p.dest.hash).unwrap());
+}
+
 /// A card introduces from ZERO: the peer is in neither the store nor the path-table, and after
 /// reception it is at once verifiable (part A) and offline-addressable (part B).
 /// Over the air this does not happen — there an announce with core keys is needed first.

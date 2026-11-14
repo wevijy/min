@@ -801,6 +801,9 @@ impl ScriptedLink {
                             return Ok(());
                         }
                         Ok(lu::DoneStep::NotM4(_)) => return Err("not an M4".into()),
+                        Ok(lu::DoneStep::Refused(reason)) => {
+                            return Err(format!("refused, reason {reason}"))
+                        }
                         Err(e) => return Err(format!("M4 refused: {e}")),
                     }
                 }

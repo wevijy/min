@@ -271,6 +271,14 @@ pub enum NodeEvent {
         /// The address the upgrade proved.
         peer: [u8; ADDRESS_LEN],
     },
+    /// TASK-595: the contact card this node took `peer` from was used by
+    /// somebody else first. The card's owner said so itself, on a Link whose
+    /// upgrade proved it; the pair's secret finds nobody, and only a new
+    /// card of `peer` mends it. Raised once per pair and secret.
+    ContactCardTaken {
+        /// The contact, by its identity address.
+        peer: [u8; ADDRESS_LEN],
+    },
     /// `LINK-PQ-UPGRADE` (§9): an upgrade this node started failed, and the
     /// Link, if there was one, is closed. `link_id` is `None` when the attempt
     /// ended before a Link (`PeerUnknown`, no `LinkProof`).

@@ -53,7 +53,7 @@ impl Store {
              VALUES (?1, ?2, NULL, ?3)
              ON CONFLICT(peer) DO UPDATE SET
                  secret = excluded.secret, candidate = NULL,
-                 created_at_ms = excluded.created_at_ms",
+                 created_at_ms = excluded.created_at_ms, taken_at_ms = NULL",
             params![peer.as_slice(), sealed, now_ms],
         )?;
         Ok(())
@@ -128,6 +128,38 @@ impl Store {
                 Ok((peer, self.rendezvous_open(row)?))
             })
             .collect()
+    }
+
+    /// TASK-595: the owner of the card this pair's secret came from said
+    /// somebody else used it. `true` when the mark is new; `false` when the
+    /// pair was marked already or has no secret.
+    pub fn rendezvous_mark_taken(&self, peer: &[u8; ADDRESS_LEN], now_ms: i64) -> Result<bool> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let rows = self.conn.execute(
+            "UPDATE rendezvous_secrets SET taken_at_ms = ?2
+             WHERE peer = ?1 AND taken_at_ms IS NULL",
+            params![peer.as_slice(), now_ms],
+        )?;
+        Ok(rows > 0)
+    }
+
+    /// Whether the secret of `peer` is marked by
+    /// [`Self::rendezvous_mark_taken`]. `false` without a secret.
+    pub fn rendezvous_is_taken(&self, peer: &[u8; ADDRESS_LEN]) -> Result<bool> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let taken: Option<Option<i64>> = self
+            .conn
+            .query_row(
+                "SELECT taken_at_ms FROM rendezvous_secrets WHERE peer = ?1",
+                params![peer.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(taken.flatten().is_some())
     }
 
     /// Erase the secrets of `peer` — the block action. `true` when there
@@ -299,8 +331,40 @@ mod tests {
         s.rendezvous_get(peer).unwrap().map(|r| *r.current)
     }
 
-    /// TASK-595: a card's secret is adopted once. The pair gets it, the card
-    /// is gone, and a second adoption of the same secret writes nothing.
+    /// TASK-595: the mark is set once, read back, and gone when the pair
+    /// gets a secret anew; a peer without a secret cannot be marked.
+    #[test]
+    fn a_taken_mark_lives_until_the_pair_gets_a_new_secret() {
+        let store = Store::open_in_memory().unwrap();
+        let peer = [0x31; ADDRESS_LEN];
+        assert!(!store.rendezvous_mark_taken(&peer, 5).unwrap(), "no row");
+        assert!(!store.rendezvous_is_taken(&peer).unwrap());
+
+        store
+            .rendezvous_set(&peer, &[0x41; RENDEZVOUS_SECRET_LEN], 10)
+            .unwrap();
+        assert!(!store.rendezvous_is_taken(&peer).unwrap(), "scene");
+        assert!(store.rendezvous_mark_taken(&peer, 20).unwrap());
+        assert!(
+            !store.rendezvous_mark_taken(&peer, 30).unwrap(),
+            "marked twice"
+        );
+        assert!(store.rendezvous_is_taken(&peer).unwrap());
+        let held = store.rendezvous_get(&peer).unwrap().expect("kept");
+        assert_eq!(
+            *held.current, [0x41; RENDEZVOUS_SECRET_LEN],
+            "the mark ate the secret"
+        );
+
+        store
+            .rendezvous_set(&peer, &[0x42; RENDEZVOUS_SECRET_LEN], 40)
+            .unwrap();
+        assert!(
+            !store.rendezvous_is_taken(&peer).unwrap(),
+            "a new secret kept the mark"
+        );
+    }
+
     /// TASK-595: a card handed out past the cap retires the oldest.
     #[test]
     fn only_the_newest_card_secrets_are_kept() {

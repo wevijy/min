@@ -113,6 +113,14 @@ pub const MSG_UPG_DONE: u8 = 0x04;
 /// Message type `ANNOUNCE_ACK`, R→I, Link packet under `base_classic`.
 pub const MSG_ANNOUNCE_ACK: u8 = 0x05;
 
+/// Message type `UPG_REFUSED`, R→I, Link packet under `base'` in place of
+/// M4 (TASK-595): R proved itself and will not keep this Link.
+pub const MSG_UPG_REFUSED: u8 = 0x06;
+
+/// Reason of an `UPG_REFUSED`: the Link was opened with the secret of a
+/// contact card somebody else has already used.
+pub const REFUSAL_CARD_TAKEN: u8 = 0x01;
+
 /// Header of every message: `magic ‖ ver ‖ type`.
 pub const HEADER_LEN: usize = 3;
 const HEADER_VER_AT: usize = 1;
@@ -170,6 +178,9 @@ const M3_AAD_LEN: usize = LINK_ID_LEN + 1 + HEADER_LEN;
 
 /// M4 of version 1: the header alone.
 pub const M4_V1_LEN: usize = HEADER_LEN;
+
+/// `UPG_REFUSED` of version 1: header ‖ reason.
+pub const REFUSED_V1_LEN: usize = HEADER_LEN + 1;
 
 /// M1 bit 0: the initiator asks for the responder's part A (first contact).
 pub const M1_FLAG_WANT_RESPONDER_PART_A: u8 = 1 << 0;
@@ -918,6 +929,39 @@ pub fn check_announce_ack(plain: &[u8], announced_m1_len: u16) -> Result<(), Upg
 /// afresh.
 pub fn encode_m4(version: u8) -> Vec<u8> {
     encode_header(version, MSG_UPG_DONE).to_vec()
+}
+
+/// `UPG_REFUSED` plaintext of `version`; the node seals it under `base'`, the
+/// key only the proved responder of this run holds.
+pub fn encode_refused(version: u8, reason: u8) -> Vec<u8> {
+    let mut out = encode_header(version, MSG_UPG_REFUSED).to_vec();
+    out.push(reason);
+    out
+}
+
+/// The reason of an `UPG_REFUSED` of `version`. A reason this codec does not
+/// name is not a refusal it recognises.
+fn parse_refused(plain: &[u8], version: u8) -> Result<u8, CodecError> {
+    const WHAT: &str = "UPG_REFUSED";
+    if version != LINK_PQ_UPGRADE_V1 {
+        return Err(CodecError::UnexpectedVersion {
+            what: WHAT,
+            got: version,
+        });
+    }
+    exact_len(plain, WHAT, REFUSED_V1_LEN)?;
+    let got = read_header(plain, WHAT, MSG_UPG_REFUSED)?;
+    if got != version {
+        return Err(CodecError::UnexpectedVersion { what: WHAT, got });
+    }
+    match plain[HEADER_LEN] {
+        REFUSAL_CARD_TAKEN => Ok(REFUSAL_CARD_TAKEN),
+        other => Err(CodecError::UnexpectedType {
+            what: WHAT,
+            got: other,
+            expected: REFUSAL_CARD_TAKEN,
+        }),
+    }
 }
 
 /// I2: M4 carries the version of M2 and nothing else. Length, magic and type

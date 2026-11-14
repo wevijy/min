@@ -928,6 +928,35 @@ fn a_0x13_packet_that_is_not_m4_is_dropped_and_the_state_kept() {
     assert_eq!(*i_out.base, *r_out.base);
 }
 
+/// TASK-595: `UPG_REFUSED` in place of M4 ends the run with its reason; a
+/// refusal of an unnamed reason, of another length or version is not one —
+/// it is dropped like any foreign packet and the state is kept.
+#[test]
+fn a_refusal_in_place_of_m4_ends_the_run_with_its_reason() {
+    let s = scene();
+    let run = up_to_m3(&s, Key::Bound, false);
+    let refused = encode_refused(LINK_PQ_UPGRADE_V1, REFUSAL_CARD_TAKEN);
+    assert_eq!(refused.len(), REFUSED_V1_LEN, "scene");
+
+    let mut i_done = run.i_done;
+    for foreign in [
+        &with_byte(&refused, HEADER_LEN, 0x00),
+        &with_byte(&refused, HEADER_LEN, 0x7F),
+        &with_byte(&refused, HEADER_VER_AT, V2),
+        shorter(&refused),
+        &longer(&refused),
+    ] {
+        i_done = match initiator_on_m4(i_done, foreign) {
+            Ok(DoneStep::NotM4(kept)) => kept,
+            other => panic!("{foreign:02x?}: {other:?}"),
+        };
+    }
+    assert!(matches!(
+        initiator_on_m4(i_done, &refused),
+        Ok(DoneStep::Refused(REFUSAL_CARD_TAKEN))
+    ));
+}
+
 // ───────────────────────────── U11 ────────────────────────────
 
 #[test]

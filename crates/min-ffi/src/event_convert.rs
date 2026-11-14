@@ -57,6 +57,7 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::SecureSessionEstablished { .. }
         | CoreEvent::SecureSessionFailed { .. }
         | CoreEvent::PqBundleBound { .. }
+        | CoreEvent::ContactCardTaken { .. }
         | CoreEvent::ResourceSendProgress { .. }
         | CoreEvent::ResourceReceiveProgress { .. }
         | CoreEvent::FileTransfer { .. }
@@ -365,6 +366,9 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
         },
         CoreEvent::PqBundleBound { dest_hash } => NodeEvent::PqBundleBound {
             dest_hex: hex::encode(dest_hash),
+        },
+        CoreEvent::ContactCardTaken { peer } => NodeEvent::ContactCardTaken {
+            dest_hex: hex::encode(peer),
         },
         CoreEvent::ResourceSendProgress { send_id, progress } => {
             NodeEvent::ResourceSendProgress { send_id, progress }

@@ -355,6 +355,10 @@ pub enum DoneStep {
     /// a packet whose context was rewritten to `0x13` on the path lands here:
     /// dropped, not fatal (§3.2 item 5). The state is handed back.
     NotM4(InitiatorAwaitDone),
+    /// `UPG_REFUSED` (TASK-595): R, proved by M2 and holding `base'`, will
+    /// not keep this Link; the reason is one of `REFUSAL_*`. The upgrade is
+    /// over and the Link closes.
+    Refused(u8),
 }
 
 /// I2: a `0x13` packet, already opened under
@@ -371,7 +375,10 @@ pub fn initiator_on_m4(
             peer: state.peer,
         })),
         Err(err @ CodecError::UnexpectedVersion { .. }) => Err(err.into()),
-        Err(_) => Ok(DoneStep::NotM4(state)),
+        Err(_) => match parse_refused(m4_plain, state.version) {
+            Ok(reason) => Ok(DoneStep::Refused(reason)),
+            Err(_) => Ok(DoneStep::NotM4(state)),
+        },
     }
 }
 

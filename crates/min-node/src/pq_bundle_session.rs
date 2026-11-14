@@ -1132,7 +1132,9 @@ pub fn build_own_intro_card(
 /// commitment to, so only a card the owner made carries it. A pair that has
 /// a secret keeps it: a card the owner once made can be replayed after it
 /// was used, and must not move a working pair onto addresses the owner no
-/// longer listens on.
+/// longer listens on. The exception is a pair whose secret the owner itself
+/// refused (`Store::rendezvous_mark_taken`): it works for nobody, and the
+/// next card replaces it.
 pub fn bind_verified_intro_card(
     raw: &[u8],
     store: &min_store::Store,
@@ -1227,10 +1229,15 @@ pub fn bind_verified_intro_card(
     // The secret before the contact: a contact written without it would be
     // dialled on its own address, and a secret left without its contact
     // only waits for the import to be repeated.
+    // A secret its card's owner refused (somebody else used the card)
+    // finds nobody: a later card of that owner replaces it.
     let pair_secret_set = store
         .rendezvous_get(&dest_hash)
         .map_err(|e| IntroCardError::Store(e.to_string()))?
-        .is_none();
+        .is_none()
+        || store
+            .rendezvous_is_taken(&dest_hash)
+            .map_err(|e| IntroCardError::Store(e.to_string()))?;
     if pair_secret_set {
         store
             .rendezvous_set(&dest_hash, &secret, now_ms)

@@ -83,7 +83,7 @@ Every upgrade message starts with a 3-byte header:
 |---|---|---|
 | magic | 1 | `0xC7` |
 | ver | 1 | see below |
-| type | 1 | `0x00` ANNOUNCE, `0x01` UPG_INIT, `0x02` UPG_RESP, `0x03` UPG_FIN, `0x04` UPG_DONE, `0x05` ANNOUNCE_ACK |
+| type | 1 | `0x00` ANNOUNCE, `0x01` UPG_INIT, `0x02` UPG_RESP, `0x03` UPG_FIN, `0x04` UPG_DONE, `0x05` ANNOUNCE_ACK, `0x06` UPG_REFUSED |
 
 `ANNOUNCE`, `ANNOUNCE_ACK` and M1 always carry the negotiation version `1`.
 M2, M3 and M4 carry the version R selected.
@@ -166,6 +166,24 @@ layer.
 
 M4 is the 3-byte header alone, sent as a `0x13` packet sealed under `base'`.
 Because it opens under `base'`, it proves that R derived the same key.
+
+### 3.7.1 `UPG_REFUSED` (version 1, 4 bytes)
+
+`header ‖ reason(1)`, a Link packet with context `0x13` under `base'`, sent
+by R **in place of** M4 when the M3 is valid but R will not keep the Link.
+R does not switch the Link and closes it after sending. The message is sent
+once.
+
+| reason | Meaning |
+|---|---|
+| `0x01` | The Link was opened on a rendezvous address whose secret came from a contact card, and the card serves another contact. |
+
+`base'` is held only by I and by the responder that M2 proved, so I takes the
+word as R's own. I in `AwaitDone` that opens such a packet fails the upgrade
+and closes the Link. A refusal with an unknown reason, another length or
+another version is not recognised: I drops it like any other packet that is
+not an M4. On a pair Link, reason `0x01` marks the pair's secret as refused:
+the next verified card of that contact replaces it.
 
 ### 3.8 Part A
 
@@ -757,7 +775,7 @@ are not relayed (see [../memo-pq-link-unwired.md](../memo-pq-link-unwired.md)).
 | Packet context `0x13` | `min_ratchet::link_upgrade::CONTEXT_LINK_PQ_UPGRADE` |
 | Magic `0xC7` | `min_ratchet::link_upgrade::LINK_PQ_UPGRADE_MAGIC` |
 | Versions | `LINK_PQ_NEGOTIATION_VER`, `LINK_PQ_UPGRADE_V1`, `LINK_PQ_MAX_VERSION`, `LINK_PQ_KNOWN_VERSIONS`, `select_version` |
-| Message types | `MSG_ANNOUNCE`, `MSG_UPG_INIT`, `MSG_UPG_RESP`, `MSG_UPG_FIN`, `MSG_UPG_DONE`, `MSG_ANNOUNCE_ACK` |
+| Message types | `MSG_ANNOUNCE`, `MSG_UPG_INIT`, `MSG_UPG_RESP`, `MSG_UPG_FIN`, `MSG_UPG_DONE`, `MSG_ANNOUNCE_ACK`, `MSG_UPG_REFUSED` (`REFUSAL_CARD_TAKEN`, `REFUSED_V1_LEN`) |
 | Lengths | `HEADER_LEN`, `ANNOUNCE_LEN`, `ANNOUNCE_ACK_LEN`, `M1_LEN`, `M1_WITH_CLAIM_LEN`, `M1_WITH_TICKET_LEN`, `LANE_TICKET_LEN`, `M2_V1_LEN`, `M2_V1_WITH_PART_A_LEN`, `M3_V1_LEN`, `M4_V1_LEN`, `is_m1_len` |
 | Flags | `M1_FLAG_WANT_RESPONDER_PART_A`, `M1_FLAG_PEER_CLAIM`, `M1_FLAG_LANE_TICKET`, `M2_FLAG_PART_A_ATTACHED`, `FLAGS_CRITICAL_MASK` |
 | Labels and infos | `LABEL`, `LABEL_RESPONDER`, `LABEL_INITIATOR`, `LABEL_PEER_CLAIM`, `SIGNED_MESSAGE_LEN`, `HS_INITIATOR_INFO`, `LINK_BASE_INFO`, `LANE_TICKET_INFO`, `K_HS_LEN` |

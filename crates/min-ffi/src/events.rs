@@ -681,6 +681,13 @@ pub enum NodeEvent {
         /// The peer's LXMF address, hex.
         dest_hex: String,
     },
+    /// TASK-595: the contact card this device took the peer from was used
+    /// by somebody else first; the peer said so itself. Messages to it find
+    /// nobody until the peer gives a new card. Raised once per card.
+    ContactCardTaken {
+        /// The peer's LXMF address, hex.
+        dest_hex: String,
+    },
     /// MSGR-ATTACH-progress: send progress of a large attachment
     /// (Resource-over-Link, sender-side). `progress ∈ [0.0..1.0]`. UI
     /// shows a LinearProgressIndicator in the sender's Bubble.

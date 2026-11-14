@@ -1196,6 +1196,9 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         // attempt; its number is bounded by I's own schedule, so no third
         // party can fill the lane with it.
         NodeEvent::LinkPqUpgradeFailed { .. } => (Band::Reliable, "LinkPqUpgradeFailed"),
+        // Reliable (TASK-595): what the user has to act on, and once per
+        // pair — the mark in the store keeps a repeated refusal silent.
+        NodeEvent::ContactCardTaken { .. } => (Band::Reliable, "ContactCardTaken"),
         // Droppable — on overflow of the lane they are lost; the UI will ask again
         // for the state itself or survive the skipped frame.
         NodeEvent::AnnounceReceived { .. } => (Band::Droppable, "AnnounceReceived"),

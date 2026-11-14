@@ -287,12 +287,21 @@ pub(super) async fn on_m3<T: Transport>(
         Ok(Ok((outcome, m4))) => {
             let peer = outcome.peer.address;
             let identity = outcome.peer.identity.clone();
-            if !pair_admits(link_id, peer, &identity, clock, state) {
+            let admission = pair_admits(link_id, peer, &identity, clock, state);
+            if admission != PairAdmission::Admitted {
                 note(events_tx, LinkPqCounter::PairPeerMismatch);
                 warn!(
                     link_id = %hex::encode(link_id),
                     "LINK-PQ-UPGRADE: a pair Link proved a peer the pair does not name — Link closed"
                 );
+                if admission == PairAdmission::Taken {
+                    // The peer proved itself and so did this node (M2), so
+                    // it is told why: under `base'`, which only the two
+                    // ends of this run hold. Sent once — a lost one is
+                    // repeated at the peer's next dial.
+                    let refused = lu::encode_refused(version, lu::REFUSAL_CARD_TAKEN);
+                    send_0x13_under(transport, link_id, &outcome.base, &refused, state).await;
+                }
                 close_link(
                     link_id,
                     None,
@@ -432,6 +441,19 @@ pub(super) async fn on_m3<T: Transport>(
     }
 }
 
+/// What [`pair_admits`] decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PairAdmission {
+    /// The Link goes on.
+    Admitted,
+    /// The pair names another contact, or the card is no longer one: the
+    /// secret the peer dialled with will never serve it, and it is told so.
+    Taken,
+    /// The store did not answer. The Link closes without a verdict about
+    /// the peer's secret.
+    NotNow,
+}
+
 /// TASK-595: whether the Link's pair admits `peer`, the initiator its upgrade
 /// just proved. A Link to a permanent address admits anyone. A pair's Link
 /// admits the pair's contact alone: the pair's secret opens the address, it
@@ -447,26 +469,30 @@ fn pair_admits(
     identity: &min_identity::PublicIdentity,
     clock: Clock,
     state: &mut NodeLoopState,
-) -> bool {
+) -> PairAdmission {
     let Some(pair) = state
         .link_registry
         .get(&link_id)
         .and_then(|s| s.pq.pair.clone())
     else {
-        return true;
+        return PairAdmission::Admitted;
     };
     if let Some(contact) = pair.peer {
-        return contact == peer;
+        return if contact == peer {
+            PairAdmission::Admitted
+        } else {
+            PairAdmission::Taken
+        };
     }
     match state
         .store
         .card_secret_adopt(&pair.secret, &peer, clock.unix_ms_i64())
     {
         Ok(true) => {}
-        Ok(false) => return false,
+        Ok(false) => return PairAdmission::Taken,
         Err(e) => {
             warn!(error = %e, "TASK-595: the card's secret not adopted");
-            return false;
+            return PairAdmission::NotNow;
         }
     }
     match state.store.rendezvous_get(&peer) {
@@ -475,7 +501,7 @@ fn pair_admits(
         // brings it; this Link is not let through on a guess.
         Ok(None) | Err(_) => {
             warn!("TASK-595: the adopted secret not read back");
-            return false;
+            return PairAdmission::NotNow;
         }
     }
     state.link_registry.set_pair(
@@ -500,5 +526,5 @@ fn pair_admits(
         peer = %hex::encode(peer),
         "TASK-595: first contact on an own card — its secret is the pair's now"
     );
-    true
+    PairAdmission::Admitted
 }

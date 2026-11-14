@@ -615,6 +615,9 @@ struct CardRound {
     answered: bool,
     /// Pair Links the owner closed because they proved somebody else.
     refused: u64,
+    /// Times a holder heard from the owner that the card was used by
+    /// somebody else: the first holder, the second.
+    told: (u32, u32),
 }
 
 /// TASK-595. A line of five: the first holder of a card, a relay, the card's
@@ -709,8 +712,18 @@ async fn card_round(owner_listens: bool) -> (CardRound, Wire) {
     }
 
     let (mut from_first, mut from_second, mut answered) = (0, 0, false);
+    let mut told = (0, 0);
     let watch = async {
         while let Some((node, _, ev)) = run.next_event().await {
+            if let NodeEvent::ContactCardTaken { peer } = ev {
+                assert_eq!(peer, owner_addr, "a card of somebody else");
+                match node {
+                    SENDER => told.0 += 1,
+                    SECOND => told.1 += 1,
+                    other => panic!("{other:?} was told of a card it never held"),
+                }
+                continue;
+            }
             let NodeEvent::LxmfReceived { source_hash, .. } = ev else {
                 continue;
             };
@@ -737,6 +750,7 @@ async fn card_round(owner_listens: bool) -> (CardRound, Wire) {
             from_second,
             answered,
             refused,
+            told,
         },
         Wire { frames, ends },
     )
@@ -756,6 +770,13 @@ async fn one_shot_card_dies_after_first_accept() {
     assert!(
         round.refused > 0,
         "the second holder's Link was not refused, it never came: {round:?}"
+    );
+    // The second holder is told, once however often it dials; the first
+    // is never told.
+    assert_eq!(
+        round.told,
+        (0, 1),
+        "who heard the card was taken: {round:?}"
     );
     let found = leaks(&wire);
     assert!(
