@@ -56,6 +56,7 @@ import org.min.android.ui.settings.DataStorageSettingsScreen
 import org.min.android.ui.settings.InterfaceSettingsScreen
 import org.min.android.ui.settings.NetSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
+import org.min.android.ui.theme.MinMotion
 import org.min.android.ui.verify.VerifyScreen
 
 object Routes {
@@ -178,6 +179,11 @@ fun MinNavGraph(
         navController = navController,
         startDestination = if (isOnboarded) Routes.MAIN else Routes.ONBOARDING,
         modifier = Modifier.weight(1f),
+        // TASK-605: the library default is a 700 ms fade.
+        enterTransition = { MinMotion.screenEnter() },
+        exitTransition = { MinMotion.screenExit() },
+        popEnterTransition = { MinMotion.screenEnter() },
+        popExitTransition = { MinMotion.screenExit() },
     ) {
         composable(Routes.ONBOARDING) {
             OnboardingScreen(

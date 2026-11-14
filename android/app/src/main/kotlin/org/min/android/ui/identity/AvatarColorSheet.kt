@@ -56,6 +56,8 @@ import org.min.android.ui.components.AvatarColor
 import org.min.android.ui.components.PillButton
 import org.min.android.ui.components.nameHue
 import org.min.android.ui.components.wheelPick
+import org.min.android.ui.theme.AutoSwatchEnd
+import org.min.android.ui.theme.AutoSwatchStart
 import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinShapes
 
@@ -158,7 +160,7 @@ private fun AutoButton(selected: Boolean, onClick: () -> Unit) {
             )
             .padding(4.dp)
             .clip(CircleShape)
-            .background(Brush.linearGradient(listOf(AUTO_SWATCH_START, AUTO_SWATCH_END)))
+            .background(Brush.linearGradient(listOf(AutoSwatchStart, AutoSwatchEnd)))
             .clickable(onClick = onClick)
             .semantics {
                 contentDescription = label
@@ -169,10 +171,6 @@ private fun AutoButton(selected: Boolean, onClick: () -> Unit) {
         Text("A", color = Color.White, style = MaterialTheme.typography.titleMedium)
     }
 }
-
-// The prototype's `.swatch--auto` gradient.
-private val AUTO_SWATCH_START = Color(0xFF35566B)
-private val AUTO_SWATCH_END = Color(0xFF1D2B3A)
 
 @Composable
 private fun ColorWheel(draft: AvatarColor, showHandle: Boolean, onPick: (AvatarColor) -> Unit) {

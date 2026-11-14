@@ -71,6 +71,7 @@ import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
+import org.min.android.ui.theme.minItemMotion
 import org.min.android.ui.theme.softFill
 import uniffi.min_ffi.PeerLink
 
@@ -116,23 +117,27 @@ internal fun NearbyPane(
             }
         }
         items(split.contacts, key = { "c" + it.hashHex }) { p ->
-            PeerRow(
-                name = p.name,
-                subtitle = linkLabel(p.links),
-                avatar = { Avatar(name = p.name, size = AVATAR) },
-                action = {
-                    PillAction(
-                        label = stringResource(R.string.btn_write),
-                        outlined = false,
-                        onClick = { onOpenChat(p.hashHex, p.name) },
-                    )
-                },
-                onClick = { onOpenChat(p.hashHex, p.name) },
-            )
+            Box(minItemMotion()) {
+                PeerRow(
+                    name = p.name,
+                    subtitle = linkLabel(p.links),
+                    avatar = { Avatar(name = p.name, size = AVATAR) },
+                    action = {
+                        PillAction(
+                            label = stringResource(R.string.btn_write),
+                            outlined = false,
+                            onClick = { onOpenChat(p.hashHex, p.name) },
+                        )
+                    },
+                    onClick = { onOpenChat(p.hashHex, p.name) },
+                )
+            }
         }
         if (split.strangers.isNotEmpty()) {
             item { SectionLabel(stringResource(R.string.nearby_not_in_contacts)) }
-            items(split.strangers, key = { "s" + it.hashHex }) { p -> StrangerRow(p, onAdd) }
+            items(split.strangers, key = { "s" + it.hashHex }) { p ->
+                Box(minItemMotion()) { StrangerRow(p, onAdd) }
+            }
         }
         item { Spacer(Modifier.height(FAB_CLEARANCE)) }
     }
@@ -184,7 +189,7 @@ internal fun ContactsPane(
                 }
             }
             items(rows, key = { it.hash }) { row ->
-                ContactListRow(row = row, onClick = { onOpenChat(row.hash, row.name) })
+                Box(minItemMotion()) { ContactListRow(row = row, onClick = { onOpenChat(row.hash, row.name) }) }
             }
             item { Spacer(Modifier.height(FAB_CLEARANCE)) }
         }

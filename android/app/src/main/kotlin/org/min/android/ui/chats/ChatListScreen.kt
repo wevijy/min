@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chats
 
+import androidx.compose.animation.AnimatedContent
 import org.min.android.service.NodeUiState
 import org.min.android.ui.contacts.CardSheetMode
 import org.min.android.ui.contacts.CardSheetState
@@ -60,6 +61,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.min.android.ui.theme.MinMotion
+import org.min.android.ui.theme.minItemMotion
 import org.min.android.uri.InviteUri
 import org.min.android.R
 import org.min.android.service.MsgSearchResult
@@ -322,83 +325,92 @@ fun ChatListScreen(
         val filteredFeed = feed.inFolder(folder)
         val invites = shownGroupInvites(ui.pendingGroupInvites, ui.refusedGroupInvites)
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (searchQuery.isNotBlank()) {
-                // MSGR-SEARCH: results mode. Each match → open the chat.
-                if (searchResults.isEmpty()) {
-                    NoSearchResults(search, Modifier.fillMaxSize().padding(32.dp))
-                } else {
-                    val keys = remember(searchResults) {
-                        searchKeys(searchResults) { "${it.peerHashHex}:${it.timeMs}:${it.mine}" }
-                    }
-                    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = FabClearance) {
-                        itemsIndexed(searchResults, key = { i, _ -> keys[i] }) { _, hit ->
-                            SearchResultRow(
-                                hit = hit,
-                                onOpen = { onOpenChat(hit.peerHashHex, hit.peerName) },
-                            )
+            val mode = when {
+                searchQuery.isNotBlank() -> FeedMode.SEARCH
+                !chatListHasRows(filteredFeed.size, invites.pending.size, invites.refused) -> FeedMode.EMPTY
+                else -> FeedMode.FEED
+            }
+            AnimatedContent(mode, Modifier.fillMaxSize(), transitionSpec = { MinMotion.contentSwap() }, label = "chat-list") { shown ->
+                if (shown == FeedMode.SEARCH) {
+                    // MSGR-SEARCH: results mode. Each match → open the chat.
+                    if (searchResults.isEmpty()) {
+                        NoSearchResults(search, Modifier.fillMaxSize().padding(32.dp))
+                    } else {
+                        val keys = remember(searchResults) {
+                            searchKeys(searchResults) { "${it.peerHashHex}:${it.timeMs}:${it.mine}" }
                         }
-                        item(key = "search-more") { SearchMoreLine(search) }
+                        LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = FabClearance) {
+                            itemsIndexed(searchResults, key = { i, _ -> keys[i] }) { _, hit ->
+                                SearchResultRow(
+                                    hit = hit,
+                                    onOpen = { onOpenChat(hit.peerHashHex, hit.peerName) },
+                                )
+                            }
+                            item(key = "search-more") { SearchMoreLine(search) }
+                        }
                     }
-                }
-            } else if (!chatListHasRows(filteredFeed.size, invites.pending.size, invites.refused)) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        stringResource(chatsEmptyText()),
-                        color = MaterialTheme.minColors.text2,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(32.dp),
-                    )
-                }
-            } else {
-                LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = FabClearance) {
-                    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: invitations
-                    // nobody pinned are questions, not chats — the node has
-                    // joined nothing yet. They sit at the top of the list and
-                    // raise no notification, deliberately: otherwise a
-                    // stranger would own the notification shade for the price
-                    // of one message.
-                    groupInviteItems(
-                        invites = invites,
-                        onAnswer = nodeVm.groups::answerGroupInvite,
-                        onClearRefused = nodeVm.groups::clearRefusedGroupInvites,
-                    )
-                    items(filteredFeed, key = { it.stableKey }) { item ->
-                        when (item) {
-                            is FeedItem.Direct -> DirectRow(
-                                item = item,
-                                // Unit 16: a micro avatar of the counterpart, if
-                                // it sent one (`min:avatar`).
-                                photo = ui.peerAvatars[item.peerHashHex],
-                                onOpen = { onOpenChat(item.peerHashHex, item.title) },
-                                onTogglePin = {
-                                    nodeVm.contacts.setChatPinned(item.stableKey, !item.pinned)
-                                },
-                                onRename = { newName ->
-                                    nodeVm.contacts.setContactName(item.peerHashHex, newName)
-                                },
-                                onBlock = {
-                                    nodeVm.contacts.setContactBlocked(item.peerHashHex, true)
-                                },
-                                onDelete = {
-                                    nodeVm.contacts.forgetContact(item.peerHashHex)
-                                },
-                            )
-                            is FeedItem.Group -> FeedRow(
-                                item = item,
-                                icon = MinIcons.Nearby,
-                                onClick = { onOpenGroup(item.groupIdHex, item.title) },
-                                onTogglePin = {
-                                    nodeVm.contacts.setChatPinned(item.stableKey, !item.pinned)
-                                },
-                            )
-                            is FeedItem.Channel -> FeedRow(
-                                item = item,
-                                icon = MinIcons.Chat,
-                                onClick = { onOpenChannel(item.rosterIdHex, item.title) },
-                                onTogglePin = {
-                                    nodeVm.contacts.setChatPinned(item.stableKey, !item.pinned)
-                                },
-                            )
+                } else if (shown == FeedMode.EMPTY) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            stringResource(chatsEmptyText()),
+                            color = MaterialTheme.minColors.text2,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(32.dp),
+                        )
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = FabClearance) {
+                        // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: invitations
+                        // nobody pinned are questions, not chats — the node has
+                        // joined nothing yet. They sit at the top of the list and
+                        // raise no notification, deliberately: otherwise a
+                        // stranger would own the notification shade for the price
+                        // of one message.
+                        groupInviteItems(
+                            invites = invites,
+                            onAnswer = nodeVm.groups::answerGroupInvite,
+                            onClearRefused = nodeVm.groups::clearRefusedGroupInvites,
+                        )
+                        items(filteredFeed, key = { it.stableKey }) { item ->
+                            Box(minItemMotion()) {
+                                when (item) {
+                                    is FeedItem.Direct -> DirectRow(
+                                        item = item,
+                                        // Unit 16: a micro avatar of the counterpart, if
+                                        // it sent one (`min:avatar`).
+                                        photo = ui.peerAvatars[item.peerHashHex],
+                                        onOpen = { onOpenChat(item.peerHashHex, item.title) },
+                                        onTogglePin = {
+                                            nodeVm.contacts.setChatPinned(item.stableKey, !item.pinned)
+                                        },
+                                        onRename = { newName ->
+                                            nodeVm.contacts.setContactName(item.peerHashHex, newName)
+                                        },
+                                        onBlock = {
+                                            nodeVm.contacts.setContactBlocked(item.peerHashHex, true)
+                                        },
+                                        onDelete = {
+                                            nodeVm.contacts.forgetContact(item.peerHashHex)
+                                        },
+                                    )
+                                    is FeedItem.Group -> FeedRow(
+                                        item = item,
+                                        icon = MinIcons.Nearby,
+                                        onClick = { onOpenGroup(item.groupIdHex, item.title) },
+                                        onTogglePin = {
+                                            nodeVm.contacts.setChatPinned(item.stableKey, !item.pinned)
+                                        },
+                                    )
+                                    is FeedItem.Channel -> FeedRow(
+                                        item = item,
+                                        icon = MinIcons.Chat,
+                                        onClick = { onOpenChannel(item.rosterIdHex, item.title) },
+                                        onTogglePin = {
+                                            nodeVm.contacts.setChatPinned(item.stableKey, !item.pinned)
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1009,3 +1021,6 @@ private fun ScanCardSheet(
         onAddContact = nodeVm.contacts::addContact,
     )
 }
+
+/** What the list area shows; [AnimatedContent] crossfades between them (TASK-605). */
+private enum class FeedMode { SEARCH, EMPTY, FEED }

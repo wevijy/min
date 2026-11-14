@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.theme
 
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.ui.Modifier
 
 /**
  * TASK-186: durations of Min's motion. Call sites take a token from here,
@@ -11,6 +21,14 @@ import androidx.compose.animation.core.tween
  * Direction (`min-ui`): fast but not abrupt, no bounce. Looping motion
  * ([PULSE_MS], [RADAR_MS]) runs only where it carries state and stops when
  * the system removes animations (`ui/components/ReduceMotion.kt`).
+ *
+ * TASK-605 — which token for which case (rules: `mobile-ui`
+ * `compose-correctness.md` §Motion checks):
+ * - a control changes state, a value moves, a block resizes → [state];
+ * - something appears → [enter]; it leaves → [exit] (shorter, accelerating);
+ * - one state's content replaces another (loading → content) → [contentSwap];
+ * - screen to screen → [screenEnter] / [screenExit] on the nav host, which
+ *   otherwise falls back to the library's 700 ms fade.
  */
 object MinMotion {
     /** A control changing state: switch knob, segment (`.toggle` transitions, .18s). */
@@ -25,9 +43,50 @@ object MinMotion {
     /** One half of a tap acknowledgement pulse (TASK-416): rise, then fall. */
     const val TAP_MS = 120
 
+    /** Something leaving: hover/press fades in the prototype (`.15s ease`). */
+    const val EXIT_MS = 150
+
+    /** Something arriving: the prototype's `sheet-in` (220 ms). */
+    const val ENTER_MS = 220
+
+    /** The `sheet-in` curve, `cubic-bezier(.2,.8,.2,1)`: arrives fast, settles soft. */
+    val EnterEasing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
+
     /** Easing-standard tween of [STATE_MS]; no overshoot. */
     fun <T> state(): FiniteAnimationSpec<T> = tween(STATE_MS)
 
     /** Easing-standard tween of [TAP_MS]; no overshoot. */
     fun <T> tap(): FiniteAnimationSpec<T> = tween(TAP_MS)
+
+    /** [ENTER_MS] on [EnterEasing]: the spec of anything arriving. */
+    fun <T> enterSpec(): FiniteAnimationSpec<T> = tween(ENTER_MS, easing = EnterEasing)
+
+    /** [EXIT_MS], accelerating: the spec of anything leaving. */
+    fun <T> exitSpec(): FiniteAnimationSpec<T> = tween(EXIT_MS, easing = FastOutLinearInEasing)
+
+    /** Fade in on [enterSpec]. */
+    fun enter(): EnterTransition = fadeIn(enterSpec())
+
+    /** Fade out on [exitSpec]. */
+    fun exit(): ExitTransition = fadeOut(exitSpec())
+
+    /** The `transitionSpec` of an `AnimatedContent`: old fades out, new fades in. */
+    fun contentSwap(): ContentTransform = enter() togetherWith exit()
+
+    /** A screen arriving on the nav host (push and pop alike: no web-like slides). */
+    fun screenEnter(): EnterTransition = enter()
+
+    /** A screen leaving the nav host. */
+    fun screenExit(): ExitTransition = exit()
 }
+
+/**
+ * A lazy-list row arriving, leaving or moving (a chat lifted to the top by a
+ * new message): fade on [MinMotion.enterSpec] / [MinMotion.exitSpec], slide
+ * on [MinMotion.state]. Needs a stable `key` on the item.
+ */
+fun LazyItemScope.minItemMotion(): Modifier = Modifier.animateItem(
+    fadeInSpec = MinMotion.enterSpec(),
+    placementSpec = MinMotion.state(),
+    fadeOutSpec = MinMotion.exitSpec(),
+)

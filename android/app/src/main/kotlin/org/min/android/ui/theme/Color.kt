@@ -127,3 +127,7 @@ val ViewerInk2 = Color(0xFFB4BCCC)
 val ViewerTrack = Color(0x40FFFFFF) // the unplayed part of the seek bar
 val ViewerPlayGround = Color(0x9E0A0E16) // the big play button, --ground at .62
 val ViewerPlayRim = Color(0x2EFFFFFF)
+
+// The avatar colour sheet's "auto" swatch: the prototype's `.swatch--auto` gradient.
+val AutoSwatchStart = Color(0xFF35566B)
+val AutoSwatchEnd = Color(0xFF1D2B3A)

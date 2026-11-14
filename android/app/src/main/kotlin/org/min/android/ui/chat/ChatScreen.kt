@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import org.min.android.ui.components.NewMessagesPill
@@ -63,6 +64,7 @@ import org.min.android.MinApp
 import org.min.android.media.MediaOrigin
 import org.min.android.R
 import org.min.android.ui.draft.rememberDraft
+import org.min.android.ui.theme.MinMotion
 import uniffi.min_ffi.DraftChatKind
 import org.min.android.node.connStatusOf
 import org.min.android.policy.peerTypingVisible
@@ -419,170 +421,177 @@ fun ChatScreen(
 
         // TASK-564: the list area also holds the "N new" pill and the Undo snackbar.
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-        if (searchOpen && searchQuery.isNotBlank()) {
-            // Results mode: the chat feed is replaced by matches. Neither
-            // highlighting nor jumping to the message in the feed exists in v1 — the match
-            // is read directly in the result row (the honest remainder is named in the
-            // report of unit 13).
-            ChatSearchResults(
-                search = search,
-                todayStr = todayStr,
-                yesterdayStr = yesterdayStr,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else if (messages.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    stringResource(R.string.chat_empty),
-                    color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.bodyMedium,
+        val mode = when {
+            searchOpen && searchQuery.isNotBlank() -> FeedMode.RESULTS
+            messages.isEmpty() -> FeedMode.EMPTY
+            else -> FeedMode.FEED
+        }
+        AnimatedContent(mode, Modifier.fillMaxSize(), transitionSpec = { MinMotion.contentSwap() }, label = "chat-feed") { shown ->
+            if (shown == FeedMode.RESULTS) {
+                // Results mode: the chat feed is replaced by matches. Neither
+                // highlighting nor jumping to the message in the feed exists in v1 — the match
+                // is read directly in the result row (the honest remainder is named in the
+                // report of unit 13).
+                ChatSearchResults(
+                    search = search,
+                    todayStr = todayStr,
+                    yesterdayStr = yesterdayStr,
+                    modifier = Modifier.fillMaxSize(),
                 )
-            }
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
-            ) {
-                itemsIndexed(messages, key = { _, m -> m.id }) { index, msg ->
-                    if (msg.system) {
-                        SystemLine(msg.text)
-                        return@itemsIndexed
-                    }
-                    val prev = messages.getOrNull(index - 1)
-                    if (prev == null || !sameDay(prev.timeMs, msg.timeMs)) {
-                        DatePill(dateLabel(ctx, msg.timeMs, todayStr, yesterdayStr))
-                    }
-                    Bubble(
-                        msg,
-                        ephemeral = ttlSel != null,
-                        // IFACE-BACKING: read-receipt visibility + detail
-                        // of the delivery status from the persistent settings.
-                        //
-                        // READ-RECEIPTS-OFF-STILL-SHOWS-THEIRS: reciprocity
-                        // is promised by the privacy toggle's label ("if
-                        // you turn it off, you will not see the marks on
-                        // your own either"), but only `iface.showRead` controlled it —
-                        // a different toggle on a different screen. A promise that
-                        // the person has already read is worth more than code, so the code
-                        // is brought in line with the label, not the other way round.
-                        // `sendReadReceipts`
-                        // = a strictly stronger condition: not sending — not
-                        // seeing; `showRead` remains a way to hide the marks
-                        // while still sending them.
-                        showRead = iface.showRead && MinApp.from(ctx).sendReadReceipts,
-                        // MSGR-ATTACH-progress: progress of large attachments
-                        // (Resource-over-Link). sender-side: `mine` ⇒
-                        // sendProgress[sendId]. receiver-side: `!mine` ⇒
-                        // receiveProgress[rhashHex] (rhash = the wire tag from
-                        // ev.resourceRhashHex). Symmetric on both sides.
-                        progress = if (msg.mine) {
-                            msg.sendId?.let { ui.sendProgress[it] }
-                        } else {
-                            msg.rhashHex?.let { ui.receiveProgress[it] }
-                        },
-                        onRetry = { nodeVm.messaging.retry(peerHashHex, msg) },
-                        channelJoins = ui.channelJoins,
-                        onJoinChannel = { link -> nodeVm.channels.introduceChannel(link) },
-                        onOpenChannel = onOpenChannel,
-                        voiceChat = voiceChat,
-                        // TASK-426: the dot on ours follows the read ✓✓ (the
-                        // same setting); TASK-446: the dot on theirs is the
-                        // user's own and goes on the start. The Saved chat
-                        // has no listener.
-                        voiceUnheard = !isSaved &&
-                            showsUnheardDot(msg, iface.showRead && MinApp.from(ctx).sendReadReceipts),
-                        onVoiceStarted = msg.lxmfTimestampF64?.takeIf { !msg.mine && !isSaved }?.let { ts ->
-                            {
-                                nodeVm.messaging.markVoiceHeardHere(peerHashHex, ts)
-                                nodeVm.signals.onVoiceStarted(peerHashHex, ts)
-                            }
-                        },
-                        onOpenImage = { bytes -> viewer.openImage(bytes, mediaOrigin(msg, peerName, youLabel)) },
-                        fileRef = msg.fileIdHex?.let { id ->
-                            { chipModifier ->
-                                FileRefChip(
-                                    fileIdHex = id,
-                                    fallbackName = msg.fileName,
-                                    // TASK-457: a note's file went to nobody; no
-                                    // "the peer has it" or upload lines.
-                                    mine = msg.mine && !isSaved,
-                                    live = ui.fileTransfers[id],
-                                    peerReceived = ui.filePeerProgress[id],
-                                    peerHasIt = id in ui.filesPeerHas,
-                                    liveUpload = ui.fileUploads[id],
-                                    epoch = ui.filesEpoch,
-                                    actions = fileActions,
-                                    modifier = chipModifier,
-                                )
-                            }
-                        } ?: msg.takeIf { it.preparing }?.let { m ->
-                            // TASK-442: the bubble shows before the core has sealed the file.
-                            { chipModifier ->
-                                PreparingFileChip(
-                                    m.fileName.orEmpty(),
-                                    (m.fileSize ?: 0).toLong(),
-                                    onCancel = { nodeVm.messaging.cancelPreparingFile(peerHashHex, m.id) },
-                                    modifier = chipModifier,
-                                )
-                            }
-                        },
-                        onReply = {
-                            pendingReply = PendingReply(msg.text, msg.asReplyTarget())
-                        },
-                        // TASK-433: the quote comes from the target in this
-                        // chat; a tap scrolls to it when it is loaded.
-                        quote = quoteView(msg, messages),
-                        onQuoteClick = replyScroll(msg, messages) { i ->
-                            pickScope.launch { listState.animateScrollToItem(i) }
-                        },
-                        // MSGR-REACT (v9): the React menu is available if the
-                        // row has a wire-ts (legacy/pre-v8 ⇒ null ⇒
-                        // Bubble hides the item itself).
-                        onReact = msg.lxmfTimestampF64?.let { ts ->
-                            { emoji -> nodeVm.signals.react(peerHashHex, ts, emoji) }
-                        },
-                        // MSGR-EDITDEL B5: Edit/Delete are available only
-                        // for my own messages with a wire-ts (mirror REACT).
-                        onEdit = if (msg.mine && msg.lxmfTimestampF64 != null) {
-                            { editingMsg = msg }
-                        } else null,
-                        onDelete = when {
-                            // Unit 12: a note is deleted locally by sendId —
-                            // the chat path `deleteMessage` does not apply here
-                            // (a note has no wire-ts and no addressee).
-                            isSaved -> msg.sendId?.let { sid -> { noteUndo.delete(sid) } }
-                            // TASK-417: any 1:1 message, ours (even before its
-                            // stamp) or the peer's, after a confirmation.
-                            else -> msg.deleteRef()?.let { { deletingMsg = msg } }
-                        },
-                        // TASK-457: "Forward" to Saved or a contact, in any
-                        // chat. Unit 15 (FWD-POLICY): if the counterpart asked
-                        // not to forward (`min:nofwd`), the item is hidden for
-                        // THEIR messages; one's own always go. A file's "Share"
-                        // and "Save to Downloads" are not covered (TASK-429).
-                        // TASK-564: copy follows the forward policy — a text
-                        // the peer asked not to pass on is not handed to the clipboard.
-                        onCopy = if (msg.text.isNotBlank() && forwardOffered(msg, peerHashHex in ui.noForwardPeers)) {
-                            { copyMessageText(ctx, msg.text) }
-                        } else null,
-                        onForward = if (forwardOffered(msg, peerHashHex in ui.noForwardPeers)) {
-                            { forwarding = msg }
-                        } else null,
-                        // PROD-ANDROID-ATTACH-RAM: lazy loader of bytes
-                        // of an attachment (Bubble calls it only when there is an attachment
-                        // without
-                        // bytes = history). Row key = lxmfTimestampF64;
-                        // null ⇒ no lazy path (Bubble falls back to live bytes).
-                        // TASK-457: a note has no stamp; it reads by its send id.
-                        loadAttachment = if (isSaved) {
-                            msg.sendId?.let { sid -> { nodeVm.messaging.loadNoteAttachment(sid) } }
-                        } else {
-                            msg.lxmfTimestampF64?.let { ts ->
-                                { nodeVm.messaging.loadAttachment(peerHashHex, msg.mine, ts) }
-                            }
-                        },
+            } else if (shown == FeedMode.EMPTY) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        stringResource(R.string.chat_empty),
+                        color = MaterialTheme.minColors.text2,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
+                ) {
+                    itemsIndexed(messages, key = { _, m -> m.id }) { index, msg ->
+                        if (msg.system) {
+                            SystemLine(msg.text)
+                            return@itemsIndexed
+                        }
+                        val prev = messages.getOrNull(index - 1)
+                        if (prev == null || !sameDay(prev.timeMs, msg.timeMs)) {
+                            DatePill(dateLabel(ctx, msg.timeMs, todayStr, yesterdayStr))
+                        }
+                        Bubble(
+                            msg,
+                            ephemeral = ttlSel != null,
+                            // IFACE-BACKING: read-receipt visibility + detail
+                            // of the delivery status from the persistent settings.
+                            //
+                            // READ-RECEIPTS-OFF-STILL-SHOWS-THEIRS: reciprocity
+                            // is promised by the privacy toggle's label ("if
+                            // you turn it off, you will not see the marks on
+                            // your own either"), but only `iface.showRead` controlled it —
+                            // a different toggle on a different screen. A promise that
+                            // the person has already read is worth more than code, so the code
+                            // is brought in line with the label, not the other way round.
+                            // `sendReadReceipts`
+                            // = a strictly stronger condition: not sending — not
+                            // seeing; `showRead` remains a way to hide the marks
+                            // while still sending them.
+                            showRead = iface.showRead && MinApp.from(ctx).sendReadReceipts,
+                            // MSGR-ATTACH-progress: progress of large attachments
+                            // (Resource-over-Link). sender-side: `mine` ⇒
+                            // sendProgress[sendId]. receiver-side: `!mine` ⇒
+                            // receiveProgress[rhashHex] (rhash = the wire tag from
+                            // ev.resourceRhashHex). Symmetric on both sides.
+                            progress = if (msg.mine) {
+                                msg.sendId?.let { ui.sendProgress[it] }
+                            } else {
+                                msg.rhashHex?.let { ui.receiveProgress[it] }
+                            },
+                            onRetry = { nodeVm.messaging.retry(peerHashHex, msg) },
+                            channelJoins = ui.channelJoins,
+                            onJoinChannel = { link -> nodeVm.channels.introduceChannel(link) },
+                            onOpenChannel = onOpenChannel,
+                            voiceChat = voiceChat,
+                            // TASK-426: the dot on ours follows the read ✓✓ (the
+                            // same setting); TASK-446: the dot on theirs is the
+                            // user's own and goes on the start. The Saved chat
+                            // has no listener.
+                            voiceUnheard = !isSaved &&
+                                showsUnheardDot(msg, iface.showRead && MinApp.from(ctx).sendReadReceipts),
+                            onVoiceStarted = msg.lxmfTimestampF64?.takeIf { !msg.mine && !isSaved }?.let { ts ->
+                                {
+                                    nodeVm.messaging.markVoiceHeardHere(peerHashHex, ts)
+                                    nodeVm.signals.onVoiceStarted(peerHashHex, ts)
+                                }
+                            },
+                            onOpenImage = { bytes -> viewer.openImage(bytes, mediaOrigin(msg, peerName, youLabel)) },
+                            fileRef = msg.fileIdHex?.let { id ->
+                                { chipModifier ->
+                                    FileRefChip(
+                                        fileIdHex = id,
+                                        fallbackName = msg.fileName,
+                                        // TASK-457: a note's file went to nobody; no
+                                        // "the peer has it" or upload lines.
+                                        mine = msg.mine && !isSaved,
+                                        live = ui.fileTransfers[id],
+                                        peerReceived = ui.filePeerProgress[id],
+                                        peerHasIt = id in ui.filesPeerHas,
+                                        liveUpload = ui.fileUploads[id],
+                                        epoch = ui.filesEpoch,
+                                        actions = fileActions,
+                                        modifier = chipModifier,
+                                    )
+                                }
+                            } ?: msg.takeIf { it.preparing }?.let { m ->
+                                // TASK-442: the bubble shows before the core has sealed the file.
+                                { chipModifier ->
+                                    PreparingFileChip(
+                                        m.fileName.orEmpty(),
+                                        (m.fileSize ?: 0).toLong(),
+                                        onCancel = { nodeVm.messaging.cancelPreparingFile(peerHashHex, m.id) },
+                                        modifier = chipModifier,
+                                    )
+                                }
+                            },
+                            onReply = {
+                                pendingReply = PendingReply(msg.text, msg.asReplyTarget())
+                            },
+                            // TASK-433: the quote comes from the target in this
+                            // chat; a tap scrolls to it when it is loaded.
+                            quote = quoteView(msg, messages),
+                            onQuoteClick = replyScroll(msg, messages) { i ->
+                                pickScope.launch { listState.animateScrollToItem(i) }
+                            },
+                            // MSGR-REACT (v9): the React menu is available if the
+                            // row has a wire-ts (legacy/pre-v8 ⇒ null ⇒
+                            // Bubble hides the item itself).
+                            onReact = msg.lxmfTimestampF64?.let { ts ->
+                                { emoji -> nodeVm.signals.react(peerHashHex, ts, emoji) }
+                            },
+                            // MSGR-EDITDEL B5: Edit/Delete are available only
+                            // for my own messages with a wire-ts (mirror REACT).
+                            onEdit = if (msg.mine && msg.lxmfTimestampF64 != null) {
+                                { editingMsg = msg }
+                            } else null,
+                            onDelete = when {
+                                // Unit 12: a note is deleted locally by sendId —
+                                // the chat path `deleteMessage` does not apply here
+                                // (a note has no wire-ts and no addressee).
+                                isSaved -> msg.sendId?.let { sid -> { noteUndo.delete(sid) } }
+                                // TASK-417: any 1:1 message, ours (even before its
+                                // stamp) or the peer's, after a confirmation.
+                                else -> msg.deleteRef()?.let { { deletingMsg = msg } }
+                            },
+                            // TASK-457: "Forward" to Saved or a contact, in any
+                            // chat. Unit 15 (FWD-POLICY): if the counterpart asked
+                            // not to forward (`min:nofwd`), the item is hidden for
+                            // THEIR messages; one's own always go. A file's "Share"
+                            // and "Save to Downloads" are not covered (TASK-429).
+                            // TASK-564: copy follows the forward policy — a text
+                            // the peer asked not to pass on is not handed to the clipboard.
+                            onCopy = if (msg.text.isNotBlank() && forwardOffered(msg, peerHashHex in ui.noForwardPeers)) {
+                                { copyMessageText(ctx, msg.text) }
+                            } else null,
+                            onForward = if (forwardOffered(msg, peerHashHex in ui.noForwardPeers)) {
+                                { forwarding = msg }
+                            } else null,
+                            // PROD-ANDROID-ATTACH-RAM: lazy loader of bytes
+                            // of an attachment (Bubble calls it only when there is an attachment
+                            // without
+                            // bytes = history). Row key = lxmfTimestampF64;
+                            // null ⇒ no lazy path (Bubble falls back to live bytes).
+                            // TASK-457: a note has no stamp; it reads by its send id.
+                            loadAttachment = if (isSaved) {
+                                msg.sendId?.let { sid -> { nodeVm.messaging.loadNoteAttachment(sid) } }
+                            } else {
+                                msg.lxmfTimestampF64?.let { ts ->
+                                    { nodeVm.messaging.loadAttachment(peerHashHex, msg.mine, ts) }
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -1040,3 +1049,6 @@ private fun mediaOrigin(msg: ChatMsg?, peerName: String, you: String) = MediaOri
     timeMs = msg?.timeMs ?: 0L,
     caption = msg?.text.orEmpty(),
 )
+
+/** What the feed area shows; [AnimatedContent] crossfades between them (TASK-605). */
+private enum class FeedMode { RESULTS, EMPTY, FEED }

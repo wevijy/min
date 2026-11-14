@@ -71,6 +71,38 @@ class ThemeTokensPolicyTest {
     }
 
     /**
+     * TASK-605: colours have one owner, `ui/theme/Color.kt`. A hex colour at a
+     * call site does not follow the dark/light scheme or the accent choice.
+     * Bitmap pixels are content, not interface colour, and stay out: the QR
+     * raster must be pure black on white for any scanner (`Qr.kt`), and the
+     * previews paint a fake photo (`ImageViewerDialog.kt`).
+     */
+    @Test
+    fun colours_come_from_the_theme() {
+        val inlineColour = Regex("""\bColor\s*\(\s*0x""")
+        var files = 0
+        var inTheme = 0
+        val offenders = mutableListOf<String>()
+        for (file in MainSourceTree.files()) {
+            files++
+            val text = file.readText()
+            val mask = MainSourceTree.masked(text)
+            val rel = MainSourceTree.relative(file)
+            val hits = inlineColour.findAll(mask)
+            if (rel.startsWith(themeDir)) {
+                inTheme += hits.count()
+                continue
+            }
+            hits.forEach { offenders += "$rel:${MainSourceTree.lineAt(text, it.range.first)}" }
+        }
+        // Live controls: the banned form is seen, and the palette shows it.
+        assertTrue("the matcher is blind to Color(0x…)", inlineColour.containsMatchIn("Color(0xFF35566B)"))
+        assertTrue("theme shows no colour definitions — the matcher is blind ($inTheme)", inTheme >= 10)
+        assertTrue("the walk read too few files ($files)", files >= MIN_FILES)
+        assertEquals("hex colours outside $themeDir (of $files files)", emptyList<String>(), offenders)
+    }
+
+    /**
      * Stock components keep Material's own radii: moving them onto the
      * prototype's is a visible change of its own, not part of the token.
      */
