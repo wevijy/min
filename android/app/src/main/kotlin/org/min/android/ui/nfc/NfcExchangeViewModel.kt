@@ -281,6 +281,9 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
                     if (reading) reader.disable(activity)
                     reading = false
                     stopExchange()
+                    // TASK-595: a card lets one person in; the next tap
+                    // hands out a fresh one.
+                    built = null
                     continue
                 }
                 if (!MinCardHolder.isArmed && !arm()) return
@@ -330,8 +333,10 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
      * or the introduction happens not nearby at all. The animated QR card ([IntroQr])
      * also carries the whole card, but only to a camera that is nearby.
      *
-     * The material in the link is public: the same as what goes out in the announce. So the
-     * clipboard here is not the same as the recovery phrase.
+     * TASK-595: every link is a fresh card and carries the secret of the first
+     * contact: whoever reads it can reach us until it is used, and only the
+     * first one who writes gets in. It is not the recovery phrase, but it is
+     * not public either.
      */
     fun exportLink() {
         viewModelScope.launch {

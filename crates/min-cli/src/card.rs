@@ -20,6 +20,9 @@ use min_node::propagation::peer::{DELIVERY_ASPECT, LXMF_APP_NAME};
 /// LXMF delivery address, and part B signed with the store's current prekey
 /// epoch (made here if the store has none yet; never rotated here, a running
 /// node rotates its own).
+///
+/// TASK-595: every card carries a fresh secret of the first contact, held in
+/// the store before the card leaves; a node reads it when it starts.
 pub(crate) fn own_card(
     me: &PrivateIdentity,
     store: &min_store::Store,
@@ -30,8 +33,12 @@ pub(crate) fn own_card(
     let spk = pq_bundle_session::load_own_prekeys(store, now_secs)
         .context("own prekey slots")?
         .current();
+    let secret = min_crypto::rendezvous::RendezvousSecret::new(rand::random());
+    store
+        .card_secret_add(&secret, min_store::now_ms())
+        .context("card secret")?;
     Ok(pq_bundle_session::build_own_intro_card(
-        me, &dest, &spk, label,
+        me, &dest, &spk, label, &secret,
     ))
 }
 

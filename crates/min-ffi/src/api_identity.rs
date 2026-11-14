@@ -171,10 +171,17 @@ impl NodeApi {
     /// from a LIVE peer; a carrier with no capacity ceiling has nothing to share out.
     ///
     /// `display_name` — an unverified UI label (like `name=` in the contact QR),
-    /// truncated to 64 B at a character boundary. The card's bytes are NOT secret: this is
-    /// public material, the same that goes out on a bundle request.
+    /// truncated to 64 B at a character boundary.
     ///
-    /// The node is not needed for the call — the identity file and the offline-slot file are read.
+    /// TASK-595: every call mints the secret of the first contact and puts
+    /// it into the card, so the card's bytes ARE secret until it is used:
+    /// whoever reads them can seek this node. The secret reaches the store
+    /// before the card is returned — through the running node, which starts
+    /// listening at once, or directly when none runs. One call, one card:
+    /// showing it to two people lets only the first one in.
+    ///
+    /// Synchronous, and waits for the node state lock: call it off the
+    /// async runtime, as Kotlin does (`Dispatchers.IO`).
     ///
     /// `PREKEY-ROTATION` S2: part B signs the current epoch of the node's own
     /// prekey slots (the store's sidecar). Missing slots are created here and
@@ -197,11 +204,25 @@ impl NodeApi {
         let spk = min_node::pq_bundle_session::load_own_prekeys(&store, now_secs)
             .map_err(|e| FfiError::Store(e.to_string()))?
             .current();
+        let secret = zeroize::Zeroizing::new(rand::random::<[u8; 32]>());
+        // Held through the store write: a start in between would miss the
+        // card the write is about to add.
+        let guard = self.state.blocking_lock();
+        match guard.as_ref() {
+            Some(running) => running.send_command(CoreCommand::AddCardSecret {
+                secret: (*secret).into(),
+            })?,
+            None => store
+                .card_secret_add(&secret, current_time_ms())
+                .map_err(|e| FfiError::Store(e.to_string()))?,
+        }
+        drop(guard);
         Ok(min_node::pq_bundle_session::build_own_intro_card(
             &id,
             &dest,
             &spk,
             &display_name,
+            &secret,
         ))
     }
 
@@ -213,6 +234,12 @@ impl NodeApi {
     /// The record is visible to the live node at once — it reads `known_destinations` on
     /// demand, rather than caching it at startup.
     ///
+    /// TASK-595: the card's secret becomes the secret of the pair with its
+    /// owner unless the pair has one, and a running node is told, so the
+    /// first message already seeks the owner on the pair's address.
+    /// Synchronous and waits for the node state lock, as
+    /// [`Self::intro_card_export`] does.
+    ///
     /// Returns the peer's address (48 hex characters) and its unverified label.
     pub fn intro_card_import(
         &self,
@@ -220,9 +247,23 @@ impl NodeApi {
         card: Vec<u8>,
     ) -> Result<IntroCardPeer, FfiError> {
         let store = self.open_store(&identity)?;
+        // Held through the store write: a start in between would read the
+        // store before the secret is in it and never be told.
+        let guard = self.state.blocking_lock();
         let bound =
             min_node::pq_bundle_session::bind_verified_intro_card(&card, &store, current_time_ms())
                 .map_err(intro_card_error_to_ffi)?;
+        if let (true, Some(running)) = (bound.pair_secret_set, guard.as_ref()) {
+            let held = store
+                .rendezvous_get(&bound.dest_hash)
+                .map_err(|e| FfiError::Store(e.to_string()))?
+                .ok_or_else(|| FfiError::Store("pair secret not held".to_string()))?;
+            running.send_command(CoreCommand::SetRendezvousSecret {
+                peer_hash: bound.dest_hash,
+                secret: (*held.current).into(),
+            })?;
+        }
+        drop(guard);
         Ok(IntroCardPeer {
             dest_hash_hex: hex::encode(bound.dest_hash),
             display_name: bound.display_name,

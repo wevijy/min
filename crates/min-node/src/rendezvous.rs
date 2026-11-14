@@ -25,7 +25,7 @@ use min_crypto::rendezvous::{
     RendezvousLinkPsk, RendezvousSecret,
 };
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
-use min_store::rendezvous::RendezvousSecrets;
+use min_store::rendezvous::{RendezvousSecrets, CARD_SECRETS_MAX};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
@@ -205,6 +205,9 @@ impl Rendezvous {
         self.revoked_cards.retain(|held| *held != secret);
         if !self.cards.contains(&secret) {
             self.cards.push(secret);
+            // The store keeps the newest only; so does the listened set.
+            let over = self.cards.len().saturating_sub(CARD_SECRETS_MAX);
+            self.cards.drain(..over);
             self.rebuild();
         }
     }
@@ -228,10 +231,20 @@ impl Rendezvous {
     }
 
     /// TASK-595: `peer` was proved on the address of the card with `secret`:
-    /// the secret is the pair's from now on and no card's.
-    pub fn adopt_card(&mut self, secret: &RendezvousSecret, peer: [u8; ADDRESS_LEN]) {
-        self.cards.retain(|held| held != secret);
-        self.set(peer, secret.clone());
+    /// the secret is the pair's from now on and no card's. `held` is what
+    /// the store holds for the pair after the adoption
+    /// (`Store::card_secret_adopt` decides whether the card's secret became
+    /// the pair's or stands beside it).
+    pub fn adopt_card(
+        &mut self,
+        secret: &RendezvousSecret,
+        peer: [u8; ADDRESS_LEN],
+        held: RendezvousSecrets,
+    ) {
+        self.cards.retain(|card| card != secret);
+        self.forgotten.remove(&peer);
+        self.secrets.insert(peer, held);
+        self.rebuild();
     }
 
     /// `peer` is deleted or blocked: its addresses are no longer ours and no
@@ -700,6 +713,52 @@ mod tests {
         store.lock();
         alice.load(&store);
         assert!(alice.has(&BOB), "a locked store does not empty the set");
+    }
+
+    /// TASK-595: two who exchanged cards and dial each other at the same
+    /// moment. Each is proved on the other's card before either has used
+    /// what the adoption left; both must still find each other afterwards.
+    #[tokio::test(start_paused = true)]
+    async fn exchanged_cards_survive_a_dial_from_each_side_at_once() {
+        // Each side as the two imports leave it: the other's card is the
+        // pair's secret, the own card is unused.
+        let side = |me, other, own: u8, taken: u8| {
+            let store = min_store::Store::open_in_memory().unwrap();
+            store.rendezvous_set(&other, &secret(taken), 1).unwrap();
+            store.card_secret_add(&secret(own), 1).unwrap();
+            let mut node = Rendezvous::new(me, clock());
+            node.load(&store);
+            (node, store)
+        };
+        let (mut alice, mut alice_store) = side(ALICE, BOB, 1, 2);
+        let (mut bob, mut bob_store) = side(BOB, ALICE, 2, 1);
+
+        let to_bob = alice.dial(&BOB).expect("paired").addr;
+        let to_alice = bob.dial(&ALICE).expect("paired").addr;
+        for (owner, addr) in [(&bob, to_bob), (&alice, to_alice)] {
+            let pair = owner
+                .pair_listening(&addr)
+                .expect("the card is listened on");
+            assert_eq!(pair.peer, None, "scene: an own card's address");
+        }
+
+        // Both Links prove their initiator before either side dials again.
+        for (node, store, peer, own) in [
+            (&mut bob, &mut bob_store, ALICE, 2),
+            (&mut alice, &mut alice_store, BOB, 1),
+        ] {
+            assert!(store.card_secret_adopt(&secret(own), &peer, 2).unwrap());
+            let held = store.rendezvous_get(&peer).unwrap().expect("paired");
+            node.adopt_card(&secret(own), peer, held);
+        }
+
+        for (seeker, owner, peer, me) in [(&alice, &bob, BOB, ALICE), (&bob, &alice, ALICE, BOB)] {
+            let addr = seeker.dial(&peer).expect("paired").addr;
+            let pair = owner
+                .pair_listening(&addr)
+                .expect("the contact is not listened for where it seeks");
+            assert_eq!(pair.peer, Some(me), "the address admits the contact alone");
+        }
     }
 
     /// TASK-595: a card revoked while the store refuses the erase stays

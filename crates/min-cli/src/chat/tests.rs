@@ -371,11 +371,14 @@ async fn the_cli_and_a_phone_swap_cards_then_text_and_files() {
     let phone_spk = pq_bundle_session::load_own_prekeys(&phone_store, now_secs)
         .unwrap()
         .current();
+    let phone_secret = [0x5C; 32];
+    phone_store.card_secret_add(&phone_secret, now_ms).unwrap();
     let phone_link = intro_carrier::link(&pq_bundle_session::build_own_intro_card(
         &phone,
         &phone_lxmf,
         &phone_spk,
         "Redmi",
+        &phone_secret,
     ));
     let on_phone = pq_bundle_session::bind_verified_intro_card(
         &intro_carrier::parse_link(&pc_link).unwrap(),

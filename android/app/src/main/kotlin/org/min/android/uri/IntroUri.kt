@@ -16,7 +16,7 @@ import java.util.Base64
  *
  * **Why it exists when there is already a QR.** The QR card ([org.min.android.qr.IntroQr])
  * carries the same card, but as a sequence of frames for a camera nearby. A card is
- * 7058 B + up to 64 B of name (`INTRO_CARD_FIXED_LEN`,
+ * 7090 B + up to 64 B of name (`INTRO_CARD_FIXED_LEN`,
  * `crates/min-node/src/pq_bundle_session.rs:622`), over the 2953 B ceiling of one
  * QR v40 in binary/L. Base64url inflates it to ~9.5k characters, which is fine for
  * "copy and send" to someone who is not nearby.

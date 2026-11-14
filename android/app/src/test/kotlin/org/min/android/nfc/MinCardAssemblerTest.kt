@@ -17,7 +17,7 @@ import org.junit.Test
 class MinCardAssemblerTest {
 
     private companion object {
-        const val CARD_FIXED_LEN = 7058
+        const val CARD_FIXED_LEN = 7090
     }
 
     private fun payload(size: Int): ByteArray =

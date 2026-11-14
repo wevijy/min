@@ -30,9 +30,9 @@ class IntroUriTest {
 
     @Test
     fun round_trip_over_a_corpus_of_lengths() {
-        // 1..64 covers all three residues mod 3 many times over; 7058 and 7122
+        // 1..64 covers all three residues mod 3 many times over; 7090 and 7154
         // are the real card bounds (INTRO_CARD_FIXED_LEN, and that plus the name).
-        val lengths = (1..64).toList() + listOf(1963, 5003, 7058, 7122)
+        val lengths = (1..64).toList() + listOf(1963, 5003, 7090, 7154)
         var checked = 0
         for (n in lengths) {
             val original = card(n)
@@ -47,7 +47,7 @@ class IntroUriTest {
 
     @Test
     fun built_link_has_the_family_shape_and_needs_no_escaping() {
-        val link = IntroUri.build(card(7058))
+        val link = IntroUri.build(card(7090))
         assertTrue(link.startsWith("min://intro?c="))
         val payload = link.removePrefix("min://intro?c=")
         // The whole base64url alphabet is legal in a query ⇒ not a single `%`, `+`, `/`
@@ -55,7 +55,7 @@ class IntroUriTest {
         // percent-encoding.
         assertTrue(payload.all { it.isLetterOrDigit() || it == '-' || it == '_' })
         // The order of magnitude of the link — the reason the QR was rejected.
-        assertEquals(9411, payload.length)
+        assertEquals(9454, payload.length)
     }
 
     @Test

@@ -33,6 +33,11 @@ pub struct RendezvousSecrets {
 
 type Row = (Vec<u8>, Option<Vec<u8>>);
 
+/// TASK-595: how many own cards nobody has used are held at once (our
+/// decision 2026-11-14). A card handed out past it retires the oldest:
+/// every unused card is an address the node answers on.
+pub const CARD_SECRETS_MAX: usize = 64;
+
 impl Store {
     /// Set the secret of `peer`, replacing any previous one and dropping a
     /// pending candidate.
@@ -139,7 +144,8 @@ impl Store {
     }
 
     /// TASK-595: hold `secret` as the secret of an own card nobody has used
-    /// yet. A secret already held is not held twice.
+    /// yet. A secret already held is not held twice. Only the newest
+    /// [`CARD_SECRETS_MAX`] cards are kept.
     pub fn card_secret_add(&self, secret: &[u8; RENDEZVOUS_SECRET_LEN], now_ms: i64) -> Result<()> {
         if self.card_secret_row(secret)?.is_some() {
             return Ok(());
@@ -148,6 +154,11 @@ impl Store {
         self.conn.execute(
             "INSERT INTO card_secrets (secret, created_at_ms) VALUES (?1, ?2)",
             params![sealed, now_ms],
+        )?;
+        self.conn.execute(
+            "DELETE FROM card_secrets WHERE id NOT IN
+                 (SELECT id FROM card_secrets ORDER BY id DESC LIMIT ?1)",
+            params![CARD_SECRETS_MAX as i64],
         )?;
         Ok(())
     }
@@ -165,6 +176,12 @@ impl Store {
     /// of the pair with `peer` and stops being a card's, in one transaction.
     /// `false` when no card holds `secret` — it was used or revoked — and
     /// nothing is written.
+    ///
+    /// A pair that already has another secret keeps it: the two exchanged
+    /// cards, each seeks the other with the card it took, and neither knows
+    /// which of the two the other will dial first. The card's secret is then
+    /// held beside the pair's as the candidate — listened on, for `peer`
+    /// alone — so both directions stay open whichever side writes first.
     pub fn card_secret_adopt(
         &mut self,
         secret: &[u8; RENDEZVOUS_SECRET_LEN],
@@ -174,17 +191,32 @@ impl Store {
         let Some(id) = self.card_secret_row(secret)? else {
             return Ok(false);
         };
-        let sealed = self.seal_col(cells::RENDEZVOUS_SECRET, secret)?;
+        let beside = self
+            .rendezvous_get(peer)?
+            .is_some_and(|held| *held.current != *secret);
+        let cell = if beside {
+            cells::RENDEZVOUS_CANDIDATE
+        } else {
+            cells::RENDEZVOUS_SECRET
+        };
+        let sealed = self.seal_col(cell, secret)?;
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM card_secrets WHERE id = ?1", params![id])?;
-        tx.execute(
-            "INSERT INTO rendezvous_secrets (peer, secret, candidate, created_at_ms)
-             VALUES (?1, ?2, NULL, ?3)
-             ON CONFLICT(peer) DO UPDATE SET
-                 secret = excluded.secret, candidate = NULL,
-                 created_at_ms = excluded.created_at_ms",
-            params![peer.as_slice(), sealed, now_ms],
-        )?;
+        if beside {
+            tx.execute(
+                "UPDATE rendezvous_secrets SET candidate = ?2 WHERE peer = ?1",
+                params![peer.as_slice(), sealed],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO rendezvous_secrets (peer, secret, candidate, created_at_ms)
+                 VALUES (?1, ?2, NULL, ?3)
+                 ON CONFLICT(peer) DO UPDATE SET
+                     secret = excluded.secret, candidate = NULL,
+                     created_at_ms = excluded.created_at_ms",
+                params![peer.as_slice(), sealed, now_ms],
+            )?;
+        }
         tx.commit()?;
         Ok(true)
     }
@@ -269,6 +301,31 @@ mod tests {
 
     /// TASK-595: a card's secret is adopted once. The pair gets it, the card
     /// is gone, and a second adoption of the same secret writes nothing.
+    /// TASK-595: a card handed out past the cap retires the oldest.
+    #[test]
+    fn only_the_newest_card_secrets_are_kept() {
+        let store = Store::open_in_memory().unwrap();
+        let card = |n: usize| {
+            let mut secret = [0u8; RENDEZVOUS_SECRET_LEN];
+            secret[..8].copy_from_slice(&(n as u64).to_be_bytes());
+            secret
+        };
+        for n in 0..CARD_SECRETS_MAX {
+            store.card_secret_add(&card(n), n as i64).unwrap();
+        }
+        let held = store.card_secrets_all().unwrap();
+        assert_eq!(held.len(), CARD_SECRETS_MAX, "control: the cap is not hit");
+        assert_eq!(*held[0], card(0));
+
+        store
+            .card_secret_add(&card(CARD_SECRETS_MAX), CARD_SECRETS_MAX as i64)
+            .unwrap();
+        let held = store.card_secrets_all().unwrap();
+        assert_eq!(held.len(), CARD_SECRETS_MAX);
+        assert_eq!(*held[0], card(1), "the oldest card was not retired");
+        assert_eq!(*held[CARD_SECRETS_MAX - 1], card(CARD_SECRETS_MAX));
+    }
+
     #[test]
     fn a_card_secret_is_adopted_once() {
         let mut s = store();
@@ -295,6 +352,26 @@ mod tests {
         assert!(!s.card_secret_revoke(&K2).unwrap());
         assert!(!s.card_secret_adopt(&K2, &OTHER, 6).unwrap());
         assert_eq!(held(&s), Vec::<[u8; RENDEZVOUS_SECRET_LEN]>::new());
+    }
+
+    /// TASK-595: two who exchanged cards. The pair already has the secret
+    /// of the card taken from `PEER`; `PEER` dialling the own card must not
+    /// replace it, or a dial from each side at once leaves the two with
+    /// each other's secrets swapped.
+    #[test]
+    fn an_own_card_used_by_a_paired_contact_is_held_beside_the_pairs_secret() {
+        let mut s = store();
+        s.rendezvous_set(&PEER, &K1, 1).unwrap();
+        s.card_secret_add(&K2, 2).unwrap();
+
+        assert!(s.card_secret_adopt(&K2, &PEER, 3).unwrap());
+        let held = s.rendezvous_get(&PEER).unwrap().expect("paired");
+        assert_eq!(*held.current, K1, "the pair's own secret was replaced");
+        assert_eq!(held.candidate.map(|c| *c), Some(K2));
+        assert!(
+            s.card_secrets_all().unwrap().is_empty(),
+            "the card is spent"
+        );
     }
 
     #[test]

@@ -28,9 +28,9 @@ import kotlin.random.Random
  * instrument is zxing reading the branded raster back, the way the camera
  * reads it off the other phone's screen.
  *
- * Pre-registered: every frame of the largest card (7058 B fixed + 64 B
- * name) reads back to itself at H within version 23 (TASK-414: 17 frames
- * of 420 B, was 15 of 500 B within 25); the same raster at
+ * Pre-registered: every frame of the largest card (7090 B fixed + 64 B
+ * name) reads back to itself at H within version 23 (TASK-414: frames
+ * of 420 B, 18 of them since TASK-595; was 15 of 500 B within 25); the same raster at
  * level L does not read — the logo really erases data, so H is what
  * carries it.
  *
@@ -43,7 +43,7 @@ class BrandedQrTest {
 
     private val size = 640
 
-    private fun largestCardFrames(): List<String> = IntroQr.frames(Random(8).nextBytes(7058 + 64))
+    private fun largestCardFrames(): List<String> = IntroQr.frames(Random(8).nextBytes(7090 + 64))
 
     /** A card whose last frame holds a 30 B tail: the frame most likely to want a smaller version. */
     private fun shortTailFrames(): List<String> = IntroQr.frames(Random(9).nextBytes(16 * IntroQr.CHUNK_BYTES + 30))
@@ -110,8 +110,10 @@ class BrandedQrTest {
     /**
      * TASK-524: a card assembles only from all of its frames, so one frame
      * the scanner cannot read off a clean raster is a card that never
-     * assembles. Seeds 18 and 34 of the largest card (7058 + 64 random
-     * bytes, `Random(seed)`) each have one: frame 16 and frame 3, at the
+     * assembles. Seeds 18 and 34 of 7058 + 64 random bytes (`Random(seed)`;
+     * the largest card when the search ran, before TASK-595 added 32 B —
+     * the scene is the frame, not the card's length, so it stays as found)
+     * each have one: frame 16 and frame 3, at the
      * encoder's own mask, out of a search over seeds 0..199 that found 18
      * such cards. The loop draws each frame read back and, failing that,
      * with another mask; every frame then reads, at the loop's one version
@@ -160,7 +162,7 @@ class BrandedQrTest {
     @Test
     fun a_frame_fits_version_23_at_level_h() {
         val frames = largestCardFrames()
-        assertEquals("frames of the largest card", 17, frames.size)
+        assertEquals("frames of the largest card", 18, frames.size)
         for (f in frames) {
             val v = Encoder.encode(f, ErrorCorrectionLevel.H).version.versionNumber
             assertTrue("version $v of ${f.length} characters", v <= 23)

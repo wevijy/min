@@ -770,3 +770,122 @@ async fn one_shot_card_dies_after_first_accept() {
         "an owner without the card's secret was reached: {control:?}"
     );
 }
+
+/// TASK-595. Two who exchanged cards (an NFC tap, each scanning the other's
+/// QR), one relay between them. Each holds the other's card as the pair's
+/// secret and its own card unused, as the two imports leave them. Both write
+/// at the same moment, twice. Returns the texts each end received.
+async fn mutual_round() -> ((u32, u32), Wire) {
+    const PEER: NodeId = NodeId(2);
+    const OWN: [[u8; 32]; 2] = [[0x1A; 32], [0x2B; 32]];
+    /// Long enough for the Links of the first exchange to be gone: the
+    /// second exchange has to find the contact again.
+    const AGAIN_MS: u64 = 20 * 60_000;
+    let send = |at_ms, who, to| ScheduledEvent {
+        at_ms,
+        action: ScheduledAction::Send {
+            who,
+            to,
+            payload_bytes: 64,
+        },
+    };
+    let scenario = Scenario {
+        seed: 7,
+        nodes: 3,
+        topology: Topology::Line,
+        default_link: LinkModel::preset_tcp_lan(),
+        link_overrides: Vec::new(),
+        schedule: vec![
+            send(SEND_AT_MS, SENDER, PEER),
+            send(SEND_AT_MS, PEER, SENDER),
+            send(SEND_AT_MS + AGAIN_MS, SENDER, PEER),
+            send(SEND_AT_MS + AGAIN_MS, PEER, SENDER),
+        ],
+        medium: None,
+        propagation: None,
+        known_peers: vec![
+            KnownPeer {
+                who: SENDER,
+                peer: PEER,
+            },
+            KnownPeer {
+                who: PEER,
+                peer: SENDER,
+            },
+        ],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let config_fn = move |id: NodeId| {
+        let mut c = Config::default();
+        c.announce.personal = false;
+        if ![SENDER, PEER].contains(&id) {
+            c.transport.mode = TransportMode::On;
+        }
+        c
+    };
+    let mut run = min_sim::spawn_scenario_unpaired(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn line");
+    run.net.tap_wire();
+    let ends = [SENDER, PEER].map(|id| {
+        let node = &run.nodes[id.0 as usize];
+        (node.dest_hash, node.identity_pub.clone())
+    });
+    for (me, other, own, taken) in [
+        (SENDER, PEER, OWN[0], OWN[1]),
+        (PEER, SENDER, OWN[1], OWN[0]),
+    ] {
+        let peer_hash = run.nodes[other.0 as usize].dest_hash;
+        let cmd = &run.nodes[me.0 as usize].cmd_tx;
+        cmd.send(NodeCommand::AddCardSecret {
+            secret: SecretBytes::from(own),
+        })
+        .await
+        .expect("AddCardSecret accepted");
+        cmd.send(NodeCommand::SetRendezvousSecret {
+            peer_hash,
+            secret: SecretBytes::from(taken),
+        })
+        .await
+        .expect("SetRendezvousSecret accepted");
+    }
+
+    let mut got = (0, 0);
+    let watch = async {
+        while let Some((node, _, ev)) = run.next_event().await {
+            if !matches!(ev, NodeEvent::LxmfReceived { .. }) {
+                continue;
+            }
+            if node == SENDER {
+                got.0 += 1;
+            } else if node == PEER {
+                got.1 += 1;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(WINDOW + Duration::from_millis(AGAIN_MS), watch).await;
+    let frames = run.net.tapped_wire();
+    run.shutdown().await;
+    (got, Wire { frames, ends })
+}
+
+/// TASK-595. Two who exchanged cards reach each other in both directions,
+/// now and after their first Links are gone, with neither permanent identity
+/// on the air. The scene does not force both first Links to be proved before
+/// either side dials again — that order is replayed step by step in
+/// `min_node::rendezvous::tests::exchanged_cards_survive_a_dial_from_each_side_at_once`.
+#[tokio::test(start_paused = true)]
+async fn exchanged_cards_survive_both_writing_at_once() {
+    let (got, wire) = mutual_round().await;
+    assert_eq!(got, (2, 2), "texts received by each end");
+    let found = leaks(&wire);
+    assert!(
+        found.is_empty(),
+        "permanent identity on the air: {found:#?}"
+    );
+}

@@ -24,8 +24,8 @@ import kotlin.random.Random
  */
 class IntroQrTest {
 
-    /** The largest card: fixed part 7058 B plus a 64 B name. */
-    private fun card(seed: Int, len: Int = 7058 + 64): ByteArray = Random(seed).nextBytes(len)
+    /** The largest card: fixed part 7090 B plus a 64 B name. */
+    private fun card(seed: Int, len: Int = 7090 + 64): ByteArray = Random(seed).nextBytes(len)
 
     private fun collect(assembler: IntroQrAssembler, frames: List<String>): IntroQrAssembler.Offer? {
         var last: IntroQrAssembler.Offer? = null
@@ -118,14 +118,15 @@ class IntroQrTest {
     }
 
     /**
-     * TASK-414: at 420 B the largest card takes 17 frames and leaves 18 B
-     * spare, so a card that grows by a kilobyte must still split and
+     * TASK-414: at 420 B the largest card takes 18 frames (17 before
+     * TASK-595 put a 32 B secret into it), so a card that grows by a
+     * kilobyte must still split and
      * assemble, not throw on the screen that shows it.
      */
     @Test
     fun a_card_a_kilobyte_larger_than_today_still_fits() {
-        assertEquals("frames of the largest card", 17, IntroQr.frames(card(12)).size)
-        val grown = card(13, 7058 + 64 + 1000)
+        assertEquals("frames of the largest card", 18, IntroQr.frames(card(12)).size)
+        val grown = card(13, 7090 + 64 + 1000)
         val frames = IntroQr.frames(grown)
         assertTrue("${frames.size} frames", frames.size <= IntroQr.MAX_FRAMES)
         val done = collect(IntroQrAssembler(), frames.shuffled(Random(14)))

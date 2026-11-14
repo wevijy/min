@@ -56,6 +56,7 @@
 
 use std::time::Duration;
 
+use min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN;
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_path::{PathEntry, PathTable};
 use min_ratchet::pair_secret::PAIR_CLOCK_SKEW_SECS;
@@ -975,7 +976,9 @@ pub const INTRO_CARD_MAGIC: u8 = 0xC5;
 
 /// Version of the contact-card container. `PREKEY-ROTATION` S2: 2 — the card embeds
 /// part B ver=3 (5003 B); a ver=1 card carries a retired part B and is refused.
-pub const INTRO_CARD_VER: u8 = 2;
+/// TASK-595: 3 — the card carries the secret of the first contact; a ver=2
+/// card has none and is refused.
+pub const INTRO_CARD_VER: u8 = 3;
 
 /// Cap on the display name in the card. The name is NOT part of the verifiable material
 /// (`name_hash` of parts A/B is a hash of the destination aspects, not of the name
@@ -983,13 +986,15 @@ pub const INTRO_CARD_VER: u8 = 2;
 /// The cap is needed so that the size of the card is bounded from above.
 pub const INTRO_CARD_NAME_MAX: usize = 64;
 
-/// Length of the card without the name tail: magic ‖ ver ‖ address ‖ core ‖ A ‖ B ‖ name_len.
+/// Length of the card without the name tail:
+/// magic ‖ ver ‖ address ‖ core ‖ A ‖ B ‖ secret ‖ name_len.
 pub const INTRO_CARD_FIXED_LEN: usize = 1
     + 1
     + ADDRESS_LEN
     + min_identity::CORE_PUBLIC_LEN
     + PQ_BUNDLE_PART_A_WIRE_LEN
     + PQ_BUNDLE_PART_B_WIRE_LEN
+    + RENDEZVOUS_SECRET_LEN
     + 1;
 
 /// Result of accepting a contact card.
@@ -999,6 +1004,9 @@ pub struct IntroCardBound {
     pub dest_hash: [u8; ADDRESS_LEN],
     /// Unverifiable UI label from the card (may be empty).
     pub display_name: String,
+    /// TASK-595: the card's secret became the pair's — the pair had none.
+    /// A running node must be told (`NodeCommand::SetRendezvousSecret`).
+    pub pair_secret_set: bool,
 }
 
 /// Why a contact card was not accepted.
@@ -1047,11 +1055,19 @@ pub enum IntroCardError {
 /// Freshness is drawn here. `PREKEY-ROTATION` S2: the signed prekey `spk` is
 /// the caller's current epoch ([`load_own_prekeys`]); it is no longer derived
 /// from the identity seed.
+///
+/// TASK-595: `secret` is the secret of the first contact, fresh for this
+/// card. Its holder finds the owner on the addresses derived from it and
+/// never on the owner's own address; the caller stores it
+/// (`Store::card_secret_add`) so that the node listens there. Unlike the rest
+/// of the card it is not public: whoever reads the card can seek the owner
+/// until the card is used or revoked.
 pub fn build_own_intro_card(
     me: &PrivateIdentity,
     my_dest: &Destination,
     spk: &PrekeyPublic,
     display_name: &str,
+    secret: &[u8; RENDEZVOUS_SECRET_LEN],
 ) -> Vec<u8> {
     let freshness = crate::handlers::generate_random_hash();
 
@@ -1072,6 +1088,7 @@ pub fn build_own_intro_card(
     out.extend_from_slice(&me.public().to_bytes());
     out.extend_from_slice(&build_own_part_a(me, my_dest));
     out.extend_from_slice(&build_own_part_b(me, my_dest, spk, freshness));
+    out.extend_from_slice(secret);
     out.push(name.len() as u8);
     out.extend_from_slice(name.as_bytes());
     out
@@ -1085,6 +1102,11 @@ pub fn build_own_intro_card(
 /// difference is only in
 /// the fact that the core keys are taken from the card itself, not from `path_table` —
 /// they cannot be substituted, the address is recomputed from them.
+///
+/// TASK-595: the card's secret becomes the secret of the pair with its owner
+/// when the pair has none. A pair that has one keeps it: the card's secret
+/// is signed by nobody, and a replayed or doctored card must not move a
+/// working pair onto addresses its owner does not listen on.
 pub fn bind_verified_intro_card(
     raw: &[u8],
     store: &min_store::Store,
@@ -1122,6 +1144,10 @@ pub fn bind_verified_intro_card(
     cur += PQ_BUNDLE_PART_A_WIRE_LEN;
     let part_b_raw = &raw[cur..cur + PQ_BUNDLE_PART_B_WIRE_LEN];
     cur += PQ_BUNDLE_PART_B_WIRE_LEN;
+
+    let mut secret = zeroize::Zeroizing::new([0u8; RENDEZVOUS_SECRET_LEN]);
+    secret.copy_from_slice(&raw[cur..cur + RENDEZVOUS_SECRET_LEN]);
+    cur += RENDEZVOUS_SECRET_LEN;
 
     let name_len = raw[cur] as usize;
     cur += 1;
@@ -1161,6 +1187,19 @@ pub fn bind_verified_intro_card(
         });
     }
 
+    // The secret before the contact: a contact written without it would be
+    // dialled on its own address, and a secret left without its contact
+    // only waits for the import to be repeated.
+    let pair_secret_set = store
+        .rendezvous_get(&dest_hash)
+        .map_err(|e| IntroCardError::Store(e.to_string()))?
+        .is_none();
+    if pair_secret_set {
+        store
+            .rendezvous_set(&dest_hash, &secret, now_ms)
+            .map_err(|e| IntroCardError::Store(e.to_string()))?;
+    }
+
     // One record, not two: both parts are verified before the write, so
     // an intermediate state "identity present, no pre-key" cannot occur here.
     // Existing next_hop/hops are kept — the card knows nothing about the route.
@@ -1185,6 +1224,7 @@ pub fn bind_verified_intro_card(
     Ok(IntroCardBound {
         dest_hash,
         display_name,
+        pair_secret_set,
     })
 }
 

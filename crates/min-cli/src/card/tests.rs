@@ -118,7 +118,7 @@ fn card_add_refuses_a_foreign_text_and_a_forged_card() {
     }
 }
 
-/// The largest card — a 64-byte name — is 17 frames, and every one fits
+/// The largest card — a 64-byte name — is 18 frames, and every one fits
 /// version 14 at level L: 81 columns with the quiet zone.
 #[test]
 fn the_largest_cards_frames_fit_version_14() {
@@ -126,7 +126,7 @@ fn the_largest_cards_frames_fit_version_14() {
     let store = min_store::Store::open_in_memory().unwrap();
     let card = own_card(&pc, &store, &"Я".repeat(32), NOW_SECS).unwrap();
     let frames = intro_carrier::qr_frames(&card).unwrap();
-    assert_eq!(frames.len(), 17);
+    assert_eq!(frames.len(), 18);
     for frame in &frames {
         let code = qrcode::QrCode::with_error_correction_level(frame, qrcode::EcLevel::L).unwrap();
         assert!(

@@ -34,7 +34,10 @@ fn real_card(name: &str) -> (Vec<u8>, [u8; min_identity::ADDRESS_LEN]) {
     let me = PrivateIdentity::generate();
     let dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
     let spk = OfflinePrekeyStore::new(1_800_000_000).current();
-    (build_own_intro_card(&me, &dest, &spk, name), dest.hash)
+    (
+        build_own_intro_card(&me, &dest, &spk, name, &[0x5C; 32]),
+        dest.hash,
+    )
 }
 
 /// Base45 back to bytes — the reader's side, which only the phone runs.
@@ -86,7 +89,7 @@ fn qr_frames_match_the_shared_corpus() {
     assert_eq!(qr_frames(&v.card).unwrap(), v.frames);
 }
 
-/// The largest card — a 64-byte name — is the 17 frames the phone shows,
+/// The largest card — a 64-byte name — is the 18 frames the phone shows,
 /// and a real card goes round both carriers into the store the phone's
 /// `intro_card_import` writes.
 #[test]
@@ -94,7 +97,7 @@ fn a_real_card_goes_round_both_carriers_into_the_store() {
     let name = "Я".repeat(32);
     let (card, dest) = real_card(&name);
     let frames = qr_frames(&card).unwrap();
-    assert_eq!(frames.len(), 17);
+    assert_eq!(frames.len(), 18);
     for carried in [parse_link(&link(&card)).unwrap(), assemble(&frames)] {
         let store = min_store::Store::open_in_memory().unwrap();
         let bound = bind_verified_intro_card(&carried, &store, 9_000).unwrap();

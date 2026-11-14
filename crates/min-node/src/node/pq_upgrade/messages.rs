@@ -438,7 +438,9 @@ pub(super) async fn on_m3<T: Transport>(
 /// does not make its holder the contact. On the address of an own card the
 /// first proved peer becomes the contact: the card's secret turns into the
 /// pair's, on disk first, and the card is spent — whoever dials it next
-/// holds a secret that is no card's and is refused here.
+/// holds a secret that is no card's and is refused here. A contact the node
+/// already has a pair secret with (the two exchanged cards) keeps that one
+/// for seeking; the card's is listened on beside it.
 fn pair_admits(
     link_id: [u8; 16],
     peer: [u8; ADDRESS_LEN],
@@ -467,7 +469,15 @@ fn pair_admits(
             return false;
         }
     }
-    state.rendezvous.adopt_card(&pair.secret, peer);
+    match state.store.rendezvous_get(&peer) {
+        Ok(Some(held)) => state.rendezvous.adopt_card(&pair.secret, peer, held),
+        // Adopted on disk and unreadable now: the next read of the store
+        // brings it; this Link is not let through on a guess.
+        Ok(None) | Err(_) => {
+            warn!("TASK-595: the adopted secret not read back");
+            return false;
+        }
+    }
     state.link_registry.set_pair(
         &link_id,
         crate::link::state::PairLink {

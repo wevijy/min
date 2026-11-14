@@ -19,8 +19,8 @@ class MinCardExchangeTest {
     private fun payload(size: Int, seed: Int): ByteArray =
         ByteArray(size) { ((it * 31 + seed) and 0xFF).toByte() }
 
-    private val mine = payload(7058 + 20, seed = 3)
-    private val theirs = payload(7058 + 64, seed = 9)
+    private val mine = payload(7090 + 20, seed = 3)
+    private val theirs = payload(7090 + 64, seed = 9)
 
     private class Peer(card: ByteArray?) {
         val received = mutableListOf<ByteArray>()

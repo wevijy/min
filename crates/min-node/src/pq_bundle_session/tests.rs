@@ -1051,10 +1051,38 @@ fn a_second_loader_on_an_empty_sidecar_adopts_the_first_loaders_epoch() {
 
 // -- ONBOARD-1-NFC ------------------------------------------------------
 
+/// TASK-595: the secret every card of [`Peer::card`] carries.
+const CARD_SECRET: [u8; RENDEZVOUS_SECRET_LEN] = [0x5C; RENDEZVOUS_SECRET_LEN];
+
 impl Peer {
     fn card(&self, name: &str) -> Vec<u8> {
-        build_own_intro_card(&self.priv_id, &self.dest, &self.spk, name)
+        self.card_with(name, &CARD_SECRET)
     }
+
+    fn card_with(&self, name: &str, secret: &[u8; RENDEZVOUS_SECRET_LEN]) -> Vec<u8> {
+        build_own_intro_card(&self.priv_id, &self.dest, &self.spk, name, secret)
+    }
+}
+
+/// TASK-595: the card's secret becomes the pair's, and a pair that has one
+/// keeps it — a later card of the same owner, replayed or doctored, does not
+/// move the pair.
+#[test]
+fn intro_card_secret_becomes_the_pairs_and_is_not_replaced() {
+    let store = min_store::Store::open_in_memory().unwrap();
+    let p = peer();
+    assert_eq!(store.rendezvous_get(&p.dest.hash).unwrap(), None, "scene");
+
+    let first = bind_verified_intro_card(&p.card(""), &store, 9_000).unwrap();
+    assert!(first.pair_secret_set);
+    let held = store.rendezvous_get(&p.dest.hash).unwrap().expect("set");
+    assert_eq!(*held.current, CARD_SECRET);
+
+    let other = [0x77; RENDEZVOUS_SECRET_LEN];
+    let again = bind_verified_intro_card(&p.card_with("", &other), &store, 9_500).unwrap();
+    assert!(!again.pair_secret_set);
+    let held = store.rendezvous_get(&p.dest.hash).unwrap().expect("kept");
+    assert_eq!(*held.current, CARD_SECRET, "a later card moved the pair");
 }
 
 /// A card introduces from ZERO: the peer is in neither the store nor the path-table, and after

@@ -18,8 +18,8 @@ class MinCardSessionTest {
     private fun payload(size: Int, seed: Int = 1): ByteArray =
         ByteArray(size) { ((it * 31 + seed) and 0xFF).toByte() }
 
-    private val mine = payload(7058 + 12, seed = 3)
-    private val theirs = payload(7058 + 40, seed = 5)
+    private val mine = payload(7090 + 12, seed = 3)
+    private val theirs = payload(7090 + 40, seed = 5)
 
     private class Recorder {
         val steps = mutableListOf<NfcStep>()

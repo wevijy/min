@@ -14,15 +14,15 @@ import org.junit.Test
  * checkable WITHOUT a second device — a peer-to-peer NFC emulator does not
  * reproduce it, and parsing frames from the hardware does not depend on it.
  *
- * The size of a real card is not taken from thin air: 7058 B fixed
+ * The size of a real card is not taken from thin air: 7090 B fixed
  * (`INTRO_CARD_FIXED_LEN` = magic 1 + ver 1 + address 24 + core 64 + part A
- * 1964 + part B 5003 + name_len 1) plus the tail of the name.
+ * 1964 + part B 5003 + secret 32 + name_len 1) plus the tail of the name.
  */
 class MinCardApduTest {
 
     private companion object {
         /** A card without a name — the minimal real size. */
-        const val CARD_FIXED_LEN = 7058
+        const val CARD_FIXED_LEN = 7090
     }
 
     private fun payload(size: Int): ByteArray =

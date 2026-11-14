@@ -180,7 +180,7 @@ private fun CardShowPanePreview() {
     MinPreviewSurface {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
             CardShowPane(
-                frames = IntroQr.frames(ByteArray(7122) { (it * 31).toByte() }),
+                frames = IntroQr.frames(ByteArray(7154) { (it * 31).toByte() }),
                 me = IdentityUi.Ready("Саша", "a3f9 1c27 8e40 5b6c 7d8e 9f00 1122 3344"),
                 notice = null,
                 onTap = {},
