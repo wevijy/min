@@ -300,6 +300,22 @@ const SITES: &[Site] = &[
         Some(21),
         "pair binding, `min-pair-bind-v1`",
     ),
+    // TASK-595: the layout of format 8 behind a prefix, so a part B served
+    // over the wire never verifies as a card's.
+    site(
+        "min-ratchet/src/pq_bundle.rs",
+        Sign,
+        "build_for_card",
+        Some(22),
+        "contact card part B, `min-intro-card-v1/`",
+    ),
+    site(
+        "min-ratchet/src/pq_bundle.rs",
+        MldsaSign,
+        "build_for_card",
+        Some(22),
+        "contact card part B, `min-intro-card-v1/`",
+    ),
     // Not formats of the identity key.
     site(
         "min-node/src/channel/card.rs",
@@ -426,15 +442,15 @@ const SITES: &[Site] = &[
 /// Ed25519 formats of the identity key (§3.3): 16 after the upgrade, 17 with
 /// the channel owner binding, 18 with the channel post,
 /// 19 and 20 with the channel invite and join, 21 with the pair binding
-/// (`plans/pq-pair-envelope.md` §3.1).
-const IDENTITY_ED25519_FORMATS: u8 = 21;
+/// (`plans/pq-pair-envelope.md` §3.1), 22 with the contact card's part B.
+const IDENTITY_ED25519_FORMATS: u8 = 22;
 /// Formats of the table no production call signs any more. 12, role
 /// certificates, left with C4; its label is not to be reused.
 const RETIRED_ED25519_FORMATS: [u8; 1] = [12];
 /// ML-DSA sites of the identity key (§3.3): 4 after the upgrade, 5 with the
 /// channel owner binding, 6 with the channel post, 8 with the channel invite
-/// and join.
-const IDENTITY_MLDSA_SITES: usize = 8;
+/// and join, 9 with the contact card's part B.
+const IDENTITY_MLDSA_SITES: usize = 9;
 
 // ─────────────────────────────────── scanner ──────────────────────────────────
 

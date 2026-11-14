@@ -122,7 +122,11 @@ pub fn rendezvous_link_psk(
 /// TASK-595: what a contact card's signed part carries in place of the
 /// secret: the card's owner signs it, so nobody can put another secret into
 /// a card of that owner. It tells nothing of the secret to one who lacks it.
-/// 80 bits: forging a card takes a second preimage, not a collision.
+/// 80 bits, which is enough only while the forger cannot choose the signed
+/// value: the owner signs it under the card's own domain
+/// (`PQ_BUNDLE_PART_B_CARD_DOMAIN`), where it signs nothing but its own
+/// cards, so forging takes a second preimage. In a field the forger can
+/// shape, a match would cost a collision, about 2^40.
 pub fn card_secret_commitment(secret: &[u8; RENDEZVOUS_SECRET_LEN]) -> [u8; CARD_COMMITMENT_LEN] {
     *derive_array::<CARD_COMMITMENT_LEN>(secret, None, CARD_COMMITMENT_LABEL)
 }

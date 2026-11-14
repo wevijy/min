@@ -233,6 +233,17 @@ pub const PQ_BUNDLE_PART_A_WIRE_LEN: usize = 1 + 1 + ML_DSA_65_PUB_LEN + NAME_HA
 /// so a `ver=2` signature cannot be glued onto the `ver=3` layout.
 pub const PQ_BUNDLE_PART_B_VER: u8 = 3;
 
+/// TASK-595: what a contact card's part B signs before the usual material.
+/// A part B served over the wire signs without it, so neither verifies as
+/// the other whatever its freshness field holds: a card's freshness commits
+/// to the card's secret, and a wire answer's is derived from a value the
+/// asker chose.
+pub const PQ_BUNDLE_PART_B_CARD_DOMAIN: &[u8] = b"min-intro-card-v1/";
+
+/// What a part B served over the wire signs before the usual material:
+/// nothing.
+const PQ_BUNDLE_PART_B_WIRE_DOMAIN: &[u8] = b"";
+
 /// `valid_until`: big-endian unix seconds at which the SPK stops being current.
 pub const VALID_UNTIL_LEN: usize = 8;
 
@@ -459,24 +470,50 @@ impl PqBundlePartB {
         spk: &PrekeyPublic,
         freshness: [u8; FRESHNESS_LEN],
     ) -> Self {
-        let signed = build_part_b_signed_data(
-            PQ_BUNDLE_PART_B_VER,
-            &my_dest.hash,
-            &me.mldsa_public_bytes(),
-            &my_dest.name_hash,
-            &freshness,
-            spk.valid_until,
-            &spk.x25519_pub,
-            &spk.mlkem_ek,
-        );
+        let signed = own_signed_data(PQ_BUNDLE_PART_B_WIRE_DOMAIN, me, my_dest, spk, &freshness);
+        Self::signed_with(
+            my_dest,
+            spk,
+            freshness,
+            me.sign(&signed),
+            me.mldsa_sign(&signed),
+        )
+    }
+
+    /// The part B of a contact card: the same layout, signed under
+    /// [`PQ_BUNDLE_PART_B_CARD_DOMAIN`]. Only [`Self::verify_card`] takes it.
+    /// A signature format of its own, so it signs in its own function.
+    pub fn build_for_card(
+        me: &PrivateIdentity,
+        my_dest: &Destination,
+        spk: &PrekeyPublic,
+        freshness: [u8; FRESHNESS_LEN],
+    ) -> Self {
+        let signed = own_signed_data(PQ_BUNDLE_PART_B_CARD_DOMAIN, me, my_dest, spk, &freshness);
+        Self::signed_with(
+            my_dest,
+            spk,
+            freshness,
+            me.sign(&signed),
+            me.mldsa_sign(&signed),
+        )
+    }
+
+    fn signed_with(
+        my_dest: &Destination,
+        spk: &PrekeyPublic,
+        freshness: [u8; FRESHNESS_LEN],
+        signature: [u8; SIGNATURE_LEN],
+        mldsa_signature: [u8; ML_DSA_65_SIG_LEN],
+    ) -> Self {
         Self {
             name_hash: my_dest.name_hash,
             freshness,
             valid_until: spk.valid_until,
             spk_x25519: spk.x25519_pub,
             spk_mlkem_ek: spk.mlkem_ek,
-            signature: me.sign(&signed),
-            mldsa_signature: me.mldsa_sign(&signed),
+            signature,
+            mldsa_signature,
         }
     }
 
@@ -553,6 +590,25 @@ impl PqBundlePartB {
         expected_dest_hash: &[u8; ADDRESS_LEN],
         bound: &PublicIdentity,
     ) -> Result<SignedPrekey, PqBundleError> {
+        self.verify_in(PQ_BUNDLE_PART_B_WIRE_DOMAIN, expected_dest_hash, bound)
+    }
+
+    /// Verify the part B of a contact card ([`Self::build_for_card`]). A part
+    /// served over the wire fails here on its signature.
+    pub fn verify_card(
+        &self,
+        expected_dest_hash: &[u8; ADDRESS_LEN],
+        bound: &PublicIdentity,
+    ) -> Result<SignedPrekey, PqBundleError> {
+        self.verify_in(PQ_BUNDLE_PART_B_CARD_DOMAIN, expected_dest_hash, bound)
+    }
+
+    fn verify_in(
+        &self,
+        domain: &[u8],
+        expected_dest_hash: &[u8; ADDRESS_LEN],
+        bound: &PublicIdentity,
+    ) -> Result<SignedPrekey, PqBundleError> {
         let mldsa_public = *bound.mldsa_public().ok_or(PqBundleError::PeerNotBound)?;
 
         let recomputed = compute_destination_hash_from_name_hash(&self.name_hash, &bound.hash());
@@ -561,6 +617,7 @@ impl PqBundlePartB {
         }
 
         let signed = build_part_b_signed_data(
+            domain,
             PQ_BUNDLE_PART_B_VER,
             expected_dest_hash,
             &mldsa_public,
@@ -738,13 +795,36 @@ pub fn decode_split_bundle_request(bytes: &[u8]) -> Result<PqBundleRequest, PqBu
     })
 }
 
+/// Signed material of the owner's own part B under `domain`.
+fn own_signed_data(
+    domain: &[u8],
+    me: &PrivateIdentity,
+    my_dest: &Destination,
+    spk: &PrekeyPublic,
+    freshness: &[u8; FRESHNESS_LEN],
+) -> Vec<u8> {
+    build_part_b_signed_data(
+        domain,
+        PQ_BUNDLE_PART_B_VER,
+        &my_dest.hash,
+        &me.mldsa_public_bytes(),
+        &my_dest.name_hash,
+        freshness,
+        spk.valid_until,
+        &spk.x25519_pub,
+        &spk.mlkem_ek,
+    )
+}
+
 /// Signed material of part B with an EXPLICIT version, in plan §4 order:
 /// `ver ‖ dest_hash ‖ mldsa_public ‖ name_hash ‖ freshness ‖ valid_until ‖
 /// spk_x25519 ‖ spk_mlkem_ek`. The version is the first byte, so a signature of
 /// another version (the monolith `ver=1`, the static-prekey split `ver=2`) does
-/// not verify as `ver=3`.
+/// not verify as `ver=3`. `domain` goes before all of it and is empty for a
+/// part served over the wire.
 #[allow(clippy::too_many_arguments)]
 fn build_part_b_signed_data(
+    domain: &[u8],
     ver: u8,
     destination_hash: &[u8; ADDRESS_LEN],
     mldsa_public: &[u8; ML_DSA_65_PUB_LEN],
@@ -755,7 +835,9 @@ fn build_part_b_signed_data(
     spk_mlkem_ek: &[u8; MLKEM1024_EK_LEN],
 ) -> Vec<u8> {
     let mut signed = Vec::with_capacity(
-        1 + ADDRESS_LEN
+        domain.len()
+            + 1
+            + ADDRESS_LEN
             + ML_DSA_65_PUB_LEN
             + NAME_HASH_LEN
             + FRESHNESS_LEN
@@ -763,6 +845,7 @@ fn build_part_b_signed_data(
             + SPK_X25519_LEN
             + MLKEM1024_EK_LEN,
     );
+    signed.extend_from_slice(domain);
     signed.push(ver);
     signed.extend_from_slice(destination_hash);
     signed.extend_from_slice(mldsa_public);

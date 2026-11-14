@@ -1087,18 +1087,19 @@ fn intro_card_with_a_swapped_secret_is_rejected() {
     assert!(bind_verified_intro_card(&p.card(""), &store, 9_000).is_ok());
 }
 
-/// TASK-595: a part B pulled over the wire makes no card. The asker picks
-/// its challenge to be the commitment of a secret of its own; the owner
-/// signs for it, and the card spliced from that part and that secret must
-/// still be refused.
+/// TASK-595: a part B served over the wire makes no card, even when its
+/// freshness field equals the commitment of a secret the attacker holds.
+/// The field is 80 bits and the attacker shapes both the secret and the
+/// challenge, so such a match costs a collision search, not a preimage; the
+/// scene takes the match as given by signing the commitment directly.
 #[test]
 fn a_part_b_pulled_for_a_chosen_challenge_makes_no_card() {
     let store = min_store::Store::open_in_memory().unwrap();
     let p = peer();
     let own_secret = [0x66; RENDEZVOUS_SECRET_LEN];
-    let challenge = min_crypto::rendezvous::card_secret_commitment(&own_secret);
-    let mut slots = OfflinePrekeyStore::new(T0);
-    let pulled = serve_own_part_b(&p.priv_id, &p.dest, &mut slots, &store, T0, challenge);
+    let colliding = min_crypto::rendezvous::card_secret_commitment(&own_secret);
+    let slots = OfflinePrekeyStore::new(T0);
+    let pulled = build_own_part_b(&p.priv_id, &p.dest, &slots.current(), colliding);
     assert_eq!(pulled.len(), PQ_BUNDLE_PART_B_WIRE_LEN, "scene");
 
     let mut forged = p.card("");
@@ -1108,7 +1109,7 @@ fn a_part_b_pulled_for_a_chosen_challenge_makes_no_card() {
     forged[secret_at..secret_at + RENDEZVOUS_SECRET_LEN].copy_from_slice(&own_secret);
     assert!(matches!(
         bind_verified_intro_card(&forged, &store, T0 as i64 * 1000),
-        Err(IntroCardError::Malformed(_))
+        Err(IntroCardError::Verify(PqBundleError::BadSignature))
     ));
     assert_eq!(store.rendezvous_get(&p.dest.hash).unwrap(), None);
 

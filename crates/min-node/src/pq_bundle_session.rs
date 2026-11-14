@@ -1084,7 +1084,8 @@ pub enum IntroCardError {
 /// of the card it is not public: whoever reads the card can seek the owner
 /// until the card is used or revoked. Part B signs a commitment to it (in
 /// the freshness field, which a card has no other use for), so a card of
-/// this owner with another secret does not verify.
+/// this owner with another secret does not verify; it signs under the
+/// card's own domain, so a part B served over the wire cannot stand in.
 pub fn build_own_intro_card(
     me: &PrivateIdentity,
     my_dest: &Destination,
@@ -1110,7 +1111,7 @@ pub fn build_own_intro_card(
     out.extend_from_slice(&my_dest.hash);
     out.extend_from_slice(&me.public().to_bytes());
     out.extend_from_slice(&build_own_part_a(me, my_dest));
-    out.extend_from_slice(&build_own_part_b(me, my_dest, spk, freshness));
+    out.extend_from_slice(&PqBundlePartB::build_for_card(me, my_dest, spk, freshness).to_bytes());
     out.extend_from_slice(secret);
     out.push(name.len() as u8);
     out.extend_from_slice(name.as_bytes());
@@ -1191,8 +1192,10 @@ pub fn bind_verified_intro_card(
         .map_err(IntroCardError::Verify)?;
 
     let part_b = PqBundlePartB::from_bytes(part_b_raw).map_err(IntroCardError::Verify)?;
+    // The card's own signing domain: a part B the owner served over the
+    // wire, for a challenge an asker shaped, is not a card's.
     let prekey = part_b
-        .verify(&dest_hash, &bound)
+        .verify_card(&dest_hash, &bound)
         .map_err(IntroCardError::Verify)?;
 
     // TASK-595: the secret is the one the owner put into this card. Without

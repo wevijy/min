@@ -93,6 +93,30 @@ fn part_a_with_swapped_key_fails_on_address() {
     );
 }
 
+/// TASK-595: a card's part B and a wire part B are told apart by what was
+/// signed, with every field equal — the freshness field included. Each
+/// verifies only where it was made for.
+#[test]
+fn a_card_part_b_and_a_wire_part_b_do_not_stand_in_for_each_other() {
+    let p = peer();
+    let freshness = [0x5A; FRESHNESS_LEN];
+    let wire = p.part_b();
+    let card = PqBundlePartB::build_for_card(&p.priv_id, &p.dest, &p.spk, freshness);
+    assert_eq!(wire.freshness, card.freshness, "scene: the same fields");
+    assert_eq!(wire.to_bytes().len(), card.to_bytes().len(), "scene");
+
+    assert!(wire.verify(&p.dest.hash, &p.bound()).is_ok());
+    assert!(card.verify_card(&p.dest.hash, &p.bound()).is_ok());
+    assert_eq!(
+        wire.verify_card(&p.dest.hash, &p.bound()).err(),
+        Some(PqBundleError::BadSignature)
+    );
+    assert_eq!(
+        card.verify(&p.dest.hash, &p.bound()).err(),
+        Some(PqBundleError::BadSignature)
+    );
+}
+
 #[test]
 fn part_b_roundtrip_yields_prekey_under_and_gate() {
     let p = peer();
@@ -188,6 +212,7 @@ fn signature_over_ver2_material_is_not_a_valid_ver3_part_b() {
     let freshness = [0x5A; FRESHNESS_LEN];
     for older in [1u8, PQ_BUNDLE_SPLIT_VER] {
         let signed_older = build_part_b_signed_data(
+            PQ_BUNDLE_PART_B_WIRE_DOMAIN,
             older,
             &p.dest.hash,
             &p.priv_id.mldsa_public_bytes(),

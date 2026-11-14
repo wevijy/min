@@ -267,8 +267,10 @@ entry has no call.
 | 18 | Channel post (`"min-channel-post-v1/"`) | Ed25519 and ML-DSA-65 |
 | 19 | Channel invite (`"min-channel-member-v1/"`) | Ed25519 and ML-DSA-65 |
 | 20 | Channel join (`"min-channel-member-v1/"`) | Ed25519 and ML-DSA-65 |
+| 21 | Pair binding (`"min-pair-bind-v1"`) | Ed25519 |
+| 22 | Contact card part B (`"min-intro-card-v1/"`, then the material of format 8) | Ed25519 and ML-DSA-65 |
 
-That is 20 Ed25519 formats (one retired) and 8 ML-DSA sites. Signatures by
+That is 22 Ed25519 formats (one retired) and 9 ML-DSA sites. Signatures by
 other keys are not in the list: a channel's own key, ephemeral BLE keys,
 IFAC, TLS self-signed certificates, and the raw identity primitives.
 
