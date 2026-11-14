@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.contacts
 
-import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -124,7 +123,7 @@ internal fun CardShowPane(
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
     }
-    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    val context = LocalContext.current
     val feedback = rememberCopyFeedback()
     // Keyed by the notice, not the text: a second tap builds an equal link
     // and must be confirmed again.
@@ -132,10 +131,10 @@ internal fun CardShowPane(
     LaunchedEffect(ready) {
         if (ready != null) {
             // TASK-595: the link carries the secret of the first contact, so
-            // the clip is marked sensitive (no preview, no keyboard history).
-            // It is not cleared on a timer: the link is copied to be pasted
-            // into another app, at the user's pace.
-            clipboard.setPrimaryClip(SensitiveClipboard.clip(ready.link))
+            // the clip is marked sensitive (no preview, no keyboard history)
+            // and leaves the clipboard after `SensitiveClipboard.CLEAR_AFTER`,
+            // like the recovery phrase.
+            SensitiveClipboard.copy(context, ready.link)
             feedback.copied()
         }
     }

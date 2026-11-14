@@ -3,6 +3,7 @@ package org.min.android.ui.components
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.TextButton
@@ -22,6 +23,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -34,7 +36,9 @@ import org.min.android.ui.nfc.NfcNotice
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowToast
+import java.time.Duration
 
 /**
  * TASK-391: a copy of the phrase or of the intro link is confirmed on the
@@ -99,6 +103,32 @@ class CopyFeedbackTest {
             app.getString(R.string.card_link_copied),
         )
         assertEquals(link, cm.primaryClip!!.getItemAt(0).text.toString())
+    }
+
+    @Test
+    fun the_copied_link_leaves_the_clipboard_after_the_timeout() {
+        // TASK-595: the link carries the first-contact secret, so it is
+        // short-lived on the clipboard like the recovery phrase.
+        val link = "min://intro/abc"
+        compose.setContent {
+            MinTheme {
+                Column {
+                    CardShowPane(
+                        frames = null, me = null, notice = NfcNotice.LinkReady(link),
+                        onTap = {}, onLink = {},
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        val clip = cm.primaryClip!!
+        assertEquals(link, clip.getItemAt(0).text.toString())
+        assertTrue(clip.description.extras.getBoolean(SensitiveClipboard.EXTRA_IS_SENSITIVE))
+
+        shadowOf(Looper.getMainLooper()).idleFor(SensitiveClipboard.CLEAR_AFTER.minusSeconds(1))
+        assertTrue("cleared too early", cm.hasPrimaryClip())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+        assertFalse("the link is still on the clipboard", cm.hasPrimaryClip())
     }
 
     // --- TASK-416: a repeated tap is confirmed too -------------------------

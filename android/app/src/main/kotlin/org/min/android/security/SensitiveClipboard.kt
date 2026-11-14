@@ -10,8 +10,8 @@ import android.os.PersistableBundle
 import java.time.Duration
 
 /**
- * Copies a secret (the recovery phrase) to the clipboard marked sensitive and
- * clears it after [CLEAR_AFTER] (TASK-193).
+ * Copies a secret (the recovery phrase, a contact-card link) to the clipboard
+ * marked sensitive and clears it after [CLEAR_AFTER] (TASK-193, TASK-595).
  *
  * The mark is set on every API level: the platform constant exists from API 33,
  * but the extra key is a plain string that keyboards and clipboard sync read
@@ -38,7 +38,7 @@ object SensitiveClipboard {
      * Puts [secret] on the clipboard and schedules its removal. A newer clip
      * the user copied meanwhile is left alone; when the clipboard is not
      * readable (another app has focus) the clip is cleared anyway, because a
-     * lost clip costs less than a leaked phrase.
+     * lost clip costs less than a leaked secret.
      */
     fun copy(context: Context, secret: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
