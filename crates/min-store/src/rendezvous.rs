@@ -131,11 +131,21 @@ impl Store {
     }
 
     /// TASK-595: the owner of the card this pair's secret came from said
-    /// somebody else used it. `true` when the mark is new; `false` when the
-    /// pair was marked already or has no secret.
-    pub fn rendezvous_mark_taken(&self, peer: &[u8; ADDRESS_LEN], now_ms: i64) -> Result<bool> {
-        if self.locked {
-            return Err(StoreError::Locked);
+    /// somebody else used it. `secret` is the one the refused Link was
+    /// dialled with: a pair that has got another secret since is not
+    /// marked. `true` when the mark is new; `false` when the pair was marked
+    /// already, holds another secret, or has none.
+    pub fn rendezvous_mark_taken(
+        &self,
+        peer: &[u8; ADDRESS_LEN],
+        secret: &[u8; RENDEZVOUS_SECRET_LEN],
+        now_ms: i64,
+    ) -> Result<bool> {
+        let dialled_with_current = self
+            .rendezvous_get(peer)?
+            .is_some_and(|held| *held.current == *secret);
+        if !dialled_with_current {
+            return Ok(false);
         }
         let rows = self.conn.execute(
             "UPDATE rendezvous_secrets SET taken_at_ms = ?2
@@ -206,8 +216,11 @@ impl Store {
 
     /// The first verified contact on a card: its secret becomes the secret
     /// of the pair with `peer` and stops being a card's, in one transaction.
-    /// `false` when no card holds `secret` — it was used or revoked — and
-    /// nothing is written.
+    /// `false` when no card holds `secret` — it was used by another peer
+    /// or revoked — and nothing is written. `true` again for the peer that
+    /// took it: a contact may open a second Link on the card's address
+    /// before the first one's upgrade adopts the card, and it is the
+    /// contact on both.
     ///
     /// A pair that already has another secret keeps it: the two exchanged
     /// cards, each seeks the other with the card it took, and neither knows
@@ -221,7 +234,9 @@ impl Store {
         now_ms: i64,
     ) -> Result<bool> {
         let Some(id) = self.card_secret_row(secret)? else {
-            return Ok(false);
+            return Ok(self.rendezvous_get(peer)?.is_some_and(|held| {
+                *held.current == *secret || held.candidate.is_some_and(|c| *c == *secret)
+            }));
         };
         let beside = self
             .rendezvous_get(peer)?
@@ -335,33 +350,33 @@ mod tests {
     /// gets a secret anew; a peer without a secret cannot be marked.
     #[test]
     fn a_taken_mark_lives_until_the_pair_gets_a_new_secret() {
+        const FIRST: [u8; RENDEZVOUS_SECRET_LEN] = [0x41; RENDEZVOUS_SECRET_LEN];
+        const NEXT: [u8; RENDEZVOUS_SECRET_LEN] = [0x42; RENDEZVOUS_SECRET_LEN];
         let store = Store::open_in_memory().unwrap();
         let peer = [0x31; ADDRESS_LEN];
-        assert!(!store.rendezvous_mark_taken(&peer, 5).unwrap(), "no row");
-        assert!(!store.rendezvous_is_taken(&peer).unwrap());
+        let mark = |secret, at| store.rendezvous_mark_taken(&peer, secret, at).unwrap();
+        let taken = || store.rendezvous_is_taken(&peer).unwrap();
+        assert!(!mark(&FIRST, 5), "no row");
+        assert!(!taken());
 
-        store
-            .rendezvous_set(&peer, &[0x41; RENDEZVOUS_SECRET_LEN], 10)
-            .unwrap();
-        assert!(!store.rendezvous_is_taken(&peer).unwrap(), "scene");
-        assert!(store.rendezvous_mark_taken(&peer, 20).unwrap());
-        assert!(
-            !store.rendezvous_mark_taken(&peer, 30).unwrap(),
-            "marked twice"
-        );
-        assert!(store.rendezvous_is_taken(&peer).unwrap());
+        store.rendezvous_set(&peer, &FIRST, 10).unwrap();
+        assert!(!taken(), "scene");
+        assert!(mark(&FIRST, 20));
+        assert!(!mark(&FIRST, 30), "marked twice");
+        assert!(taken());
         let held = store.rendezvous_get(&peer).unwrap().expect("kept");
-        assert_eq!(
-            *held.current, [0x41; RENDEZVOUS_SECRET_LEN],
-            "the mark ate the secret"
-        );
+        assert_eq!(*held.current, FIRST, "the mark ate the secret");
 
-        store
-            .rendezvous_set(&peer, &[0x42; RENDEZVOUS_SECRET_LEN], 40)
-            .unwrap();
+        store.rendezvous_set(&peer, &NEXT, 40).unwrap();
+        assert!(!taken(), "a new secret kept the mark");
+
+        // A refusal that answers a Link dialled with the secret the pair
+        // no longer holds says nothing about the one it holds now.
+        assert!(!mark(&FIRST, 50));
+        assert!(!taken(), "a stale refusal marked the pair");
         assert!(
-            !store.rendezvous_is_taken(&peer).unwrap(),
-            "a new secret kept the mark"
+            mark(&NEXT, 60),
+            "control: the current secret is still markable"
         );
     }
 
@@ -411,6 +426,12 @@ mod tests {
 
         assert!(!s.card_secret_adopt(&K1, &OTHER, 5).unwrap());
         assert_eq!(current(&s, &OTHER), None);
+
+        // The peer that took the card is the contact on a second Link too
+        // (opened before the first one's upgrade adopted the card).
+        assert!(s.card_secret_adopt(&K1, &PEER, 5).unwrap());
+        assert_eq!(current(&s, &PEER), Some(K1));
+        assert_eq!(held(&s), vec![K2], "a repeated adoption ate a card");
 
         assert!(s.card_secret_revoke(&K2).unwrap());
         assert!(!s.card_secret_revoke(&K2).unwrap());

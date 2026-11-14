@@ -1147,7 +1147,9 @@ fn a_refused_pair_takes_the_secret_of_the_next_card() {
     let store = min_store::Store::open_in_memory().unwrap();
     let p = peer();
     bind_verified_intro_card(&p.card(""), &store, 9_000).unwrap();
-    assert!(store.rendezvous_mark_taken(&p.dest.hash, 9_100).unwrap());
+    assert!(store
+        .rendezvous_mark_taken(&p.dest.hash, &CARD_SECRET, 9_100)
+        .unwrap());
 
     let other = [0x77; RENDEZVOUS_SECRET_LEN];
     let again = bind_verified_intro_card(&p.card_with("", &other), &store, 9_500).unwrap();

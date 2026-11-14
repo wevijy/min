@@ -1167,17 +1167,19 @@ fn on_refused(
     if reason != lu::REFUSAL_CARD_TAKEN {
         return;
     }
-    let Some(peer) = state
+    let Some((peer, secret)) = state
         .link_registry
         .get(&link_id)
         .and_then(|s| s.pq.pair.as_ref())
-        .and_then(|pair| pair.peer)
+        .and_then(|pair| Some((pair.peer?, pair.secret.clone())))
     else {
         return;
     };
+    // The secret this Link was dialled with: the pair may hold another by
+    // now, and the refusal says nothing about that one.
     match state
         .store
-        .rendezvous_mark_taken(&peer, clock.unix_ms_i64())
+        .rendezvous_mark_taken(&peer, &secret, clock.unix_ms_i64())
     {
         Ok(true) => {
             info!(
