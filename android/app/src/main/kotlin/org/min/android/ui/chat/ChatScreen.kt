@@ -129,7 +129,9 @@ fun ChatScreen(
     // the previous value stays on screen until the new one arrives.
     var pqBinding by remember(peerHashHex) { mutableStateOf<uniffi.min_ffi.PqBinding?>(null) }
     val pqBound = peerHashHex in ui.pqBoundPeers
-    LaunchedEffect(peerHashHex, ui.nearby, isSaved, pqBound) {
+    // TASK-595: the peer said its card was used by somebody else — re-read.
+    val cardTaken = peerHashHex in ui.cardTakenPeers
+    LaunchedEffect(peerHashHex, ui.nearby, isSaved, pqBound, cardTaken) {
         pqBinding = if (isSaved) null else nodeVm.contacts.pqBinding(peerHashHex)
     }
     // UI-REDESIGN M2: labels of the date-pill separators.

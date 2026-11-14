@@ -250,6 +250,8 @@ data class NodeUiState(
      * so an open chat drops "key still arriving" without being reopened.
      */
     val pqBoundPeers: Set<String> = emptySet(),
+    /** TASK-595: peers that said their contact card was used by somebody else; a chat re-reads its binding on it. */
+    val cardTakenPeers: Set<String> = emptySet(),
     /**
      * SCRSEC-2 A: peer_hash_hex values of counterparts who asked not to screenshot our
      * chat (their toggle A, `min:noss`). ChatScreen sets FLAG_SECURE on the screen of

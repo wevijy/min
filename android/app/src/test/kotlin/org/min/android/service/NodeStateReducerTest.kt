@@ -80,6 +80,12 @@ class NodeStateReducerTest {
     }
 
     @Test
+    fun contact_card_taken_marks_the_peer() {
+        val next = NodeStateReducer.reduce(NodeUiState(), NodeEvent.ContactCardTaken(PEER), NOW)
+        assertEquals(setOf(PEER), next.cardTakenPeers)
+    }
+
+    @Test
     fun resource_receive_progress_clears_entry_on_complete() {
         val start = NodeUiState(receiveProgress = mapOf("rh" to 0.4f))
         val mid = NodeStateReducer.reduce(start, NodeEvent.ResourceReceiveProgress("rh", 0.7f), NOW)

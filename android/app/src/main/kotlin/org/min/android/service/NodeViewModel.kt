@@ -918,6 +918,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             is NodeEvent.PqBundleBound -> {
                 _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             }
+            is NodeEvent.ContactCardTaken -> {
+                _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
+            }
             is NodeEvent.SecureSessionFailed -> {
                 Timber.w("secure session with %s failed: %s", ev.destHex.take(8), ev.reason)
                 _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }

@@ -75,6 +75,9 @@ object NodeStateReducer {
             is NodeEvent.PqBundleBound ->
                 state.copy(pqBoundPeers = state.pqBoundPeers + event.destHex)
 
+            is NodeEvent.ContactCardTaken ->
+                state.copy(cardTakenPeers = state.cardTakenPeers + event.destHex)
+
             // TASK-545, field 2026-11-01: only a session the person asked for
             // is reported; the node's own retries for a queued message fail
             // quietly, or an offline contact repeats the error every 10–20 s.

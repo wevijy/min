@@ -86,6 +86,43 @@ fn core_only_peer_reads_as_core_only() {
     );
 }
 
+/// TASK-595: a peer whose card was used by somebody else reads as such
+/// even with its key bound, and as bound again once the pair has a new
+/// secret.
+#[test]
+fn a_peer_whose_card_was_taken_reads_as_card_taken() {
+    let dir = temp_dir("taken");
+    let api = api_with_identity(&dir);
+    let peer = seed_peer(&dir, "alice", true);
+    let path = dir.join("alice").join("messages.db");
+    {
+        let store = Store::open(&path, Some(DEK)).unwrap();
+        store.rendezvous_set(&peer, &[0x51; 32], 1).unwrap();
+        assert_eq!(
+            api.pq_binding("alice".into(), hex::encode(peer)).unwrap(),
+            PqBinding::Bound,
+            "scene: a pair with a secret is bound"
+        );
+        assert!(store.rendezvous_mark_taken(&peer, &[0x51; 32], 2).unwrap());
+    }
+    assert_eq!(
+        api.pq_binding("alice".into(), hex::encode(peer)).unwrap(),
+        PqBinding::CardTaken
+    );
+    assert_eq!(
+        api.pq_bindings("alice".into(), vec![hex::encode(peer)])
+            .unwrap(),
+        vec![PqBinding::CardTaken]
+    );
+
+    let store = Store::open(&path, Some(DEK)).unwrap();
+    store.rendezvous_set(&peer, &[0x52; 32], 3).unwrap();
+    assert_eq!(
+        api.pq_binding("alice".into(), hex::encode(peer)).unwrap(),
+        PqBinding::Bound
+    );
+}
+
 #[test]
 fn absent_peer_reads_as_unknown() {
     let dir = temp_dir("unknown");

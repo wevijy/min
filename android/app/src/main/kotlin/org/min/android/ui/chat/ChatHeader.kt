@@ -197,11 +197,14 @@ internal fun ChatHeader(
                 // two cases, namely at this fork the person decides
                 // whether to wait or to introduce themselves again.
                 Text(
+                    // TASK-595: CARD_TAKEN is the third — "waiting will not
+                    // help, ask for a new link"; the peer itself said that
+                    // somebody else used the one this device holds.
                     text = stringResource(
-                        if (pqBinding == uniffi.min_ffi.PqBinding.CORE_ONLY) {
-                            R.string.pq_core_only
-                        } else {
-                            R.string.pq_unknown
+                        when (pqBinding) {
+                            uniffi.min_ffi.PqBinding.CORE_ONLY -> R.string.pq_core_only
+                            uniffi.min_ffi.PqBinding.CARD_TAKEN -> R.string.pq_card_taken
+                            else -> R.string.pq_unknown
                         },
                     ),
                     color = MaterialTheme.minColors.text2,

@@ -422,6 +422,12 @@ pub enum PqBinding {
     /// There is no record of the peer at all. It differs from [`Self::CoreOnly`] in that
     /// there is nothing to wait for — no announce from it has reached us.
     Unknown,
+    /// TASK-595: the contact card this device took the peer from was used
+    /// by somebody else first, and the peer said so. Nothing sent reaches
+    /// it and waiting does not help: the person has to ask the peer for a
+    /// new card. It outranks the other three — the key may be bound and
+    /// the peer still not reachable.
+    CardTaken,
 }
 
 /// Mirror of [`min_node::GroupCopy`]: the state of one member's copy of
@@ -1168,6 +1174,9 @@ fn binding_of(
     store: &min_store::Store,
     peer_hash: [u8; ADDRESS_LEN],
 ) -> Result<PqBinding, min_store::StoreError> {
+    if store.rendezvous_is_taken(&peer_hash)? {
+        return Ok(PqBinding::CardTaken);
+    }
     Ok(match store.known_dest_get(peer_hash)? {
         Some(kd) if kd.is_pq_bound() => PqBinding::Bound,
         Some(_) => PqBinding::CoreOnly,
