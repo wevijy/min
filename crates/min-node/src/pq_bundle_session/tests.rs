@@ -331,7 +331,7 @@ fn a_cache_answer_moves_part_b_forward_unless_the_owner_answers() {
     let err = bind(&older, [0x5A; FRESHNESS_LEN]).unwrap_err();
     assert!(matches!(err, BundleBindError::Rollback { .. }), "{err:?}");
     assert!(
-        bind(&older, challenge).unwrap().from_owner,
+        bind(&older, pull_freshness(&challenge)).unwrap().from_owner,
         "the owner answered"
     );
     assert_eq!(held_prekey(&store, &p), Some(stored(&older)));
@@ -350,7 +350,10 @@ fn part_b_with_the_pull_challenge_replaces_a_later_one() {
     let older = OfflinePrekeyStore::new(T0).current();
     let challenge = [0x77; FRESHNESS_LEN];
 
-    for (spk, freshness) in [(&newer, [0x5A; FRESHNESS_LEN]), (&older, challenge)] {
+    for (spk, freshness) in [
+        (&newer, [0x5A; FRESHNESS_LEN]),
+        (&older, pull_freshness(&challenge)),
+    ] {
         bind_verified_part_b(
             &part_b_of(&p, spk, freshness),
             p.dest.hash,
@@ -1082,6 +1085,37 @@ fn intro_card_with_a_swapped_secret_is_rejected() {
     assert!(store.known_dest_get(p.dest.hash).unwrap().is_none());
 
     assert!(bind_verified_intro_card(&p.card(""), &store, 9_000).is_ok());
+}
+
+/// TASK-595: a part B pulled over the wire makes no card. The asker picks
+/// its challenge to be the commitment of a secret of its own; the owner
+/// signs for it, and the card spliced from that part and that secret must
+/// still be refused.
+#[test]
+fn a_part_b_pulled_for_a_chosen_challenge_makes_no_card() {
+    let store = min_store::Store::open_in_memory().unwrap();
+    let p = peer();
+    let own_secret = [0x66; RENDEZVOUS_SECRET_LEN];
+    let challenge = min_crypto::rendezvous::card_secret_commitment(&own_secret);
+    let mut slots = OfflinePrekeyStore::new(T0);
+    let pulled = serve_own_part_b(&p.priv_id, &p.dest, &mut slots, &store, T0, challenge);
+    assert_eq!(pulled.len(), PQ_BUNDLE_PART_B_WIRE_LEN, "scene");
+
+    let mut forged = p.card("");
+    let secret_at = forged.len() - 1 - RENDEZVOUS_SECRET_LEN;
+    let part_b_at = secret_at - PQ_BUNDLE_PART_B_WIRE_LEN;
+    forged[part_b_at..secret_at].copy_from_slice(&pulled);
+    forged[secret_at..secret_at + RENDEZVOUS_SECRET_LEN].copy_from_slice(&own_secret);
+    assert!(matches!(
+        bind_verified_intro_card(&forged, &store, T0 as i64 * 1000),
+        Err(IntroCardError::Malformed(_))
+    ));
+    assert_eq!(store.rendezvous_get(&p.dest.hash).unwrap(), None);
+
+    // Control: the splice itself is sound — the owner's own card with that
+    // secret, built the same way, is taken.
+    let genuine = p.card_with("", &own_secret);
+    assert!(bind_verified_intro_card(&genuine, &store, T0 as i64 * 1000).is_ok());
 }
 
 /// TASK-595: the card's secret becomes the pair's, and a pair that has one

@@ -418,7 +418,23 @@ pub fn serves_prekey(peer: &[u8; ADDRESS_LEN], proved: &PublicIdentity) -> bool 
     crate::propagation::peer::propagation_dest_of(proved).as_ref() != Some(peer)
 }
 
+/// HKDF info of [`pull_freshness`].
+const PULL_FRESHNESS_LABEL: &[u8] = b"min/pq-bundle/pull-freshness/v1";
+
+/// The `freshness` of a part B served for a pull with `challenge`.
+///
+/// Not the challenge itself: the asker chooses the challenge, and a part B
+/// signed over a value of the asker's choice would be signed over a contact
+/// card's commitment as readily (TASK-595: `card_secret_commitment` sits in
+/// the same field), letting anyone who can reach the owner mint its cards.
+/// Through the keyed hash the asker still recognises its own pull and can
+/// aim the field at nothing.
+pub fn pull_freshness(challenge: &[u8; FRESHNESS_LEN]) -> [u8; FRESHNESS_LEN] {
+    *min_crypto::hkdf_kdf::derive_array::<FRESHNESS_LEN>(challenge, None, PULL_FRESHNESS_LABEL)
+}
+
 /// Build part B ABOUT ITSELF. The caller provides `freshness` — as with the monolith.
+/// A value an outsider chose goes through [`pull_freshness`] first.
 ///
 /// `PREKEY-ROTATION` S2: part B carries the signed prekey `spk` (normally
 /// [`OfflinePrekeyStore::current`]), not a key derived from the identity seed.
@@ -625,16 +641,17 @@ pub fn rotate_own_prekeys_on_tick(
 /// Serve part B about ourselves: rotate first if the current epoch is due, then
 /// sign the current epoch's key. Part B is the only way a sender learns the
 /// key, so it must never carry an epoch that has already been retired.
+/// `challenge` is the asker's; the part carries [`pull_freshness`] of it.
 pub fn serve_own_part_b(
     me: &PrivateIdentity,
     my_dest: &Destination,
     own: &mut OfflinePrekeyStore,
     store: &min_store::Store,
     now_secs: u64,
-    freshness: [u8; FRESHNESS_LEN],
+    challenge: [u8; FRESHNESS_LEN],
 ) -> Vec<u8> {
     rotate_own_prekeys(own, store, now_secs);
-    build_own_part_b(me, my_dest, &own.current(), freshness)
+    build_own_part_b(me, my_dest, &own.current(), pull_freshness(&challenge))
 }
 
 /// TASK-170 §3.0: this node's own bundle as a cache answer (`0xC9`), so an
@@ -646,13 +663,13 @@ pub fn serve_own_cached(
     own: &mut OfflinePrekeyStore,
     store: &min_store::Store,
     now_secs: u64,
-    freshness: [u8; FRESHNESS_LEN],
+    challenge: [u8; FRESHNESS_LEN],
 ) -> Vec<u8> {
     rotate_own_prekeys(own, store, now_secs);
     PqBundleCached {
         core_pub: me.public().to_bytes(),
         part_a: PqBundlePartA::build(me, my_dest),
-        part_b: PqBundlePartB::build(me, my_dest, &own.current(), freshness),
+        part_b: PqBundlePartB::build(me, my_dest, &own.current(), pull_freshness(&challenge)),
     }
     .to_bytes()
 }
@@ -833,7 +850,7 @@ pub fn bind_verified_part_b(
     let checked = PartBBound {
         identity: bound.clone(),
         valid_until: prekey.valid_until,
-        from_owner: part_b.freshness == *challenge,
+        from_owner: part_b.freshness == pull_freshness(challenge),
     };
     let held = row
         .as_ref()

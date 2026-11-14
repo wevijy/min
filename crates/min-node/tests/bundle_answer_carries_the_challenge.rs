@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! TASK-170 §3.0: the owner answering a bundle request about **its own**
-//! address puts the asker's challenge into part B's `freshness`.
+//! address puts the asker's challenge into part B's `freshness` — through
+//! `pull_freshness`, never raw: a field the asker could set to any value
+//! would sign a contact card's commitment for it (TASK-595).
 //!
 //! That is what lets the asker accept such a part B past the forward-only
 //! rule: the hybrid signature covers `freshness`, so a part B carrying the
@@ -113,8 +115,13 @@ async fn owner_answers_about_itself_with_the_askers_challenge() {
             }
         };
         assert_eq!(
+            part_b.freshness,
+            min_node::pq_bundle_session::pull_freshness(&challenge),
+            "{want:?}: the owner answering about itself must answer the asker's challenge"
+        );
+        assert_ne!(
             part_b.freshness, challenge,
-            "{want:?}: the owner answering about itself must echo the asker's challenge"
+            "{want:?}: the asker set the signed field to a value of its choice"
         );
     }
 
