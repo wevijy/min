@@ -29,9 +29,24 @@ pub struct RendezvousSecrets {
     /// A replacement not yet confirmed by both sides; the node listens on
     /// its addresses too.
     pub candidate: Option<RendezvousSecret>,
+    /// TASK-595: the replacement this side derived on a Link of the pair
+    /// and offered; listened on until the other side is known to hold it.
+    pub pending: Option<RendezvousSecret>,
+    /// TASK-595: `current` came from a contact card and was not replaced
+    /// yet: everyone who saw the card can derive the pair's addresses.
+    pub card_born: bool,
 }
 
-type Row = (Vec<u8>, Option<Vec<u8>>);
+type Row = (Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>, bool);
+
+/// The columns of a [`Row`], in its order.
+const ROW_COLUMNS: &str = "secret, candidate, pending, card_born";
+
+/// TASK-595: how long the secret a pair moved off is still listened on. A
+/// side restored from a backup taken before the move finds the pair on it,
+/// and a second holder of the card is still told the card was taken. A
+/// working value (executor's assumption, the user is asked).
+pub const REPLACED_SECRET_GRACE_MS: i64 = 30 * 24 * 3600 * 1000;
 
 /// TASK-595: how many own cards nobody has used are held at once (our
 /// decision 2026-11-14). A card handed out past it retires the oldest:
@@ -47,16 +62,135 @@ impl Store {
         secret: &[u8; RENDEZVOUS_SECRET_LEN],
         now_ms: i64,
     ) -> Result<()> {
+        self.rendezvous_put(peer, secret, false, now_ms)
+    }
+
+    /// TASK-595: [`Self::rendezvous_set`] for a secret taken from a contact
+    /// card: the pair replaces it on its next Link.
+    pub fn rendezvous_set_from_card(
+        &self,
+        peer: &[u8; ADDRESS_LEN],
+        secret: &[u8; RENDEZVOUS_SECRET_LEN],
+        now_ms: i64,
+    ) -> Result<()> {
+        self.rendezvous_put(peer, secret, true, now_ms)
+    }
+
+    fn rendezvous_put(
+        &self,
+        peer: &[u8; ADDRESS_LEN],
+        secret: &[u8; RENDEZVOUS_SECRET_LEN],
+        card_born: bool,
+        now_ms: i64,
+    ) -> Result<()> {
         let sealed = self.seal_col(cells::RENDEZVOUS_SECRET, secret)?;
         self.conn.execute(
-            "INSERT INTO rendezvous_secrets (peer, secret, candidate, created_at_ms)
-             VALUES (?1, ?2, NULL, ?3)
+            "INSERT INTO rendezvous_secrets (peer, secret, candidate, created_at_ms, card_born)
+             VALUES (?1, ?2, NULL, ?3, ?4)
              ON CONFLICT(peer) DO UPDATE SET
                  secret = excluded.secret, candidate = NULL,
-                 created_at_ms = excluded.created_at_ms, taken_at_ms = NULL",
-            params![peer.as_slice(), sealed, now_ms],
+                 created_at_ms = excluded.created_at_ms, taken_at_ms = NULL,
+                 card_born = excluded.card_born, pending = NULL,
+                 candidate_until_ms = NULL",
+            params![peer.as_slice(), sealed, now_ms, card_born],
         )?;
         Ok(())
+    }
+
+    /// TASK-595: hold `pending` as the replacement this side offered for
+    /// the secret of `peer`. `false` when the peer has no secret.
+    pub fn rendezvous_rekey_offer(
+        &self,
+        peer: &[u8; ADDRESS_LEN],
+        pending: &[u8; RENDEZVOUS_SECRET_LEN],
+    ) -> Result<bool> {
+        let sealed = self.seal_col(cells::RENDEZVOUS_PENDING, pending)?;
+        let rows = self.conn.execute(
+            "UPDATE rendezvous_secrets SET pending = ?2 WHERE peer = ?1",
+            params![peer.as_slice(), sealed],
+        )?;
+        Ok(rows > 0)
+    }
+
+    /// TASK-595: the other side offered `next`, derived on a Link opened
+    /// with `link_secret`. The pair moves to it at once — the offerer
+    /// listens on it already — and `link_secret` stays listened on for
+    /// [`REPLACED_SECRET_GRACE_MS`]. An offer of this side's own is dropped:
+    /// the other side's won. `false`, and nothing written, when the pair
+    /// does not hold `link_secret`.
+    pub fn rendezvous_rekey_accept(
+        &self,
+        peer: &[u8; ADDRESS_LEN],
+        link_secret: &[u8; RENDEZVOUS_SECRET_LEN],
+        next: &[u8; RENDEZVOUS_SECRET_LEN],
+        now_ms: i64,
+    ) -> Result<bool> {
+        let holds = self.rendezvous_get(peer)?.is_some_and(|held| {
+            *held.current == *link_secret || held.candidate.is_some_and(|c| *c == *link_secret)
+        });
+        if !holds {
+            return Ok(false);
+        }
+        self.rendezvous_move(peer, next, link_secret, now_ms)?;
+        Ok(true)
+    }
+
+    /// TASK-595: the other side holds the replacement this side offered: it
+    /// becomes the secret of `peer`, and the one it replaces stays listened
+    /// on for [`REPLACED_SECRET_GRACE_MS`]. `false`, and nothing written,
+    /// when `offered` is not what the pair holds as pending — the offer was
+    /// overtaken by the other side's.
+    pub fn rendezvous_rekey_done(
+        &self,
+        peer: &[u8; ADDRESS_LEN],
+        offered: &[u8; RENDEZVOUS_SECRET_LEN],
+        now_ms: i64,
+    ) -> Result<bool> {
+        let Some(held) = self.rendezvous_get(peer)? else {
+            return Ok(false);
+        };
+        if !held.pending.is_some_and(|p| *p == *offered) {
+            return Ok(false);
+        }
+        self.rendezvous_move(peer, offered, &held.current, now_ms)?;
+        Ok(true)
+    }
+
+    fn rendezvous_move(
+        &self,
+        peer: &[u8; ADDRESS_LEN],
+        next: &[u8; RENDEZVOUS_SECRET_LEN],
+        replaced: &[u8; RENDEZVOUS_SECRET_LEN],
+        now_ms: i64,
+    ) -> Result<()> {
+        let next = self.seal_col(cells::RENDEZVOUS_SECRET, next)?;
+        let replaced = self.seal_col(cells::RENDEZVOUS_CANDIDATE, replaced)?;
+        self.conn.execute(
+            "UPDATE rendezvous_secrets SET
+                 secret = ?2, candidate = ?3, candidate_until_ms = ?4,
+                 pending = NULL, card_born = 0, taken_at_ms = NULL
+             WHERE peer = ?1",
+            params![
+                peer.as_slice(),
+                next,
+                replaced,
+                now_ms.saturating_add(REPLACED_SECRET_GRACE_MS)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// TASK-595: stop listening on the secrets pairs moved off more than
+    /// [`REPLACED_SECRET_GRACE_MS`] ago. Returns how many were dropped.
+    pub fn rendezvous_expire_replaced(&self, now_ms: i64) -> Result<usize> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        Ok(self.conn.execute(
+            "UPDATE rendezvous_secrets SET candidate = NULL, candidate_until_ms = NULL
+             WHERE candidate_until_ms IS NOT NULL AND candidate_until_ms <= ?1",
+            params![now_ms],
+        )?)
     }
 
     /// Hold `candidate` beside the current secret of `peer`. `false` when
@@ -97,9 +231,9 @@ impl Store {
         let row: Option<Row> = self
             .conn
             .query_row(
-                "SELECT secret, candidate FROM rendezvous_secrets WHERE peer = ?1",
+                &format!("SELECT {ROW_COLUMNS} FROM rendezvous_secrets WHERE peer = ?1"),
                 params![peer.as_slice()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
         row.map(|row| self.rendezvous_open(row)).transpose()
@@ -111,12 +245,15 @@ impl Store {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        let mut stmt = self
-            .conn
-            .prepare("SELECT peer, secret, candidate FROM rendezvous_secrets ORDER BY peer")?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT peer, {ROW_COLUMNS} FROM rendezvous_secrets ORDER BY peer"
+        ))?;
         let rows = stmt
             .query_map([], |row| {
-                Ok((row.get::<_, Vec<u8>>(0)?, (row.get(1)?, row.get(2)?)))
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    (row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?),
+                ))
             })?
             .collect::<rusqlite::Result<Vec<(Vec<u8>, Row)>>>()?;
         rows.into_iter()
@@ -251,16 +388,18 @@ impl Store {
         tx.execute("DELETE FROM card_secrets WHERE id = ?1", params![id])?;
         if beside {
             tx.execute(
-                "UPDATE rendezvous_secrets SET candidate = ?2 WHERE peer = ?1",
+                "UPDATE rendezvous_secrets SET candidate = ?2, candidate_until_ms = NULL
+                 WHERE peer = ?1",
                 params![peer.as_slice(), sealed],
             )?;
         } else {
             tx.execute(
-                "INSERT INTO rendezvous_secrets (peer, secret, candidate, created_at_ms)
-                 VALUES (?1, ?2, NULL, ?3)
+                "INSERT INTO rendezvous_secrets (peer, secret, candidate, created_at_ms, card_born)
+                 VALUES (?1, ?2, NULL, ?3, 1)
                  ON CONFLICT(peer) DO UPDATE SET
                      secret = excluded.secret, candidate = NULL,
-                     created_at_ms = excluded.created_at_ms",
+                     created_at_ms = excluded.created_at_ms, card_born = 1,
+                     pending = NULL, candidate_until_ms = NULL",
                 params![peer.as_slice(), sealed, now_ms],
             )?;
         }
@@ -304,7 +443,10 @@ impl Store {
             .map(|(id, _)| id))
     }
 
-    fn rendezvous_open(&self, (secret, candidate): Row) -> Result<RendezvousSecrets> {
+    fn rendezvous_open(
+        &self,
+        (secret, candidate, pending, card_born): Row,
+    ) -> Result<RendezvousSecrets> {
         let current = fixed(self.open_col(cells::RENDEZVOUS_SECRET, &secret)?)?;
         let candidate = candidate
             .map(|c| {
@@ -312,7 +454,15 @@ impl Store {
                     .and_then(fixed)
             })
             .transpose()?;
-        Ok(RendezvousSecrets { current, candidate })
+        let pending = pending
+            .map(|p| self.open_col(cells::RENDEZVOUS_PENDING, &p).and_then(fixed))
+            .transpose()?;
+        Ok(RendezvousSecrets {
+            current,
+            candidate,
+            pending,
+            card_born,
+        })
     }
 }
 
@@ -335,6 +485,7 @@ mod tests {
     const DEK: [u8; 32] = [7; 32];
     const K1: [u8; RENDEZVOUS_SECRET_LEN] = [0x51; RENDEZVOUS_SECRET_LEN];
     const K2: [u8; RENDEZVOUS_SECRET_LEN] = [0x52; RENDEZVOUS_SECRET_LEN];
+    const K3: [u8; RENDEZVOUS_SECRET_LEN] = [0x53; RENDEZVOUS_SECRET_LEN];
 
     fn store() -> Store {
         let mut s = Store::open_in_memory().unwrap();
@@ -457,6 +608,94 @@ mod tests {
             s.card_secrets_all().unwrap().is_empty(),
             "the card is spent"
         );
+    }
+
+    /// TASK-595: the offering side. Its replacement is only listened on
+    /// until the other side is known to hold it; then the pair moves and
+    /// the replaced secret is listened on for the grace time.
+    #[test]
+    fn an_offered_replacement_becomes_the_secret_when_the_other_side_holds_it() {
+        let s = store();
+        assert!(!s.rendezvous_rekey_offer(&PEER, &K2).unwrap(), "no pair");
+        s.rendezvous_set_from_card(&PEER, &K1, 1).unwrap();
+        assert!(s.rendezvous_get(&PEER).unwrap().unwrap().card_born, "scene");
+
+        assert!(s.rendezvous_rekey_offer(&PEER, &K2).unwrap());
+        let held = s.rendezvous_get(&PEER).unwrap().unwrap();
+        assert_eq!(*held.current, K1, "an offer moved the pair");
+        assert_eq!(held.pending.map(|p| *p), Some(K2));
+        assert!(held.card_born);
+
+        assert!(
+            !s.rendezvous_rekey_done(&PEER, &K3, 5).unwrap(),
+            "an answer to another offer moved the pair"
+        );
+        assert_eq!(current(&s, &PEER), Some(K1));
+
+        assert!(s.rendezvous_rekey_done(&PEER, &K2, 5).unwrap());
+        let held = s.rendezvous_get(&PEER).unwrap().unwrap();
+        assert_eq!(*held.current, K2);
+        assert_eq!(
+            held.candidate.map(|c| *c),
+            Some(K1),
+            "the replaced secret is not listened on"
+        );
+        assert_eq!(held.pending, None);
+        assert!(!held.card_born);
+        assert!(!s.rendezvous_rekey_done(&PEER, &K2, 6).unwrap(), "twice");
+
+        assert_eq!(
+            s.rendezvous_expire_replaced(5 + REPLACED_SECRET_GRACE_MS - 1)
+                .unwrap(),
+            0,
+            "dropped before its time"
+        );
+        assert_eq!(
+            s.rendezvous_expire_replaced(5 + REPLACED_SECRET_GRACE_MS)
+                .unwrap(),
+            1
+        );
+        let held = s.rendezvous_get(&PEER).unwrap().unwrap();
+        assert_eq!(*held.current, K2);
+        assert_eq!(held.candidate, None);
+    }
+
+    /// TASK-595: the accepting side moves at once and drops an offer of its
+    /// own; an offer on a secret the pair does not hold moves nothing.
+    #[test]
+    fn an_accepted_replacement_moves_the_pair_and_keeps_the_link_secret_heard() {
+        let mut s = store();
+        s.card_secret_add(&K1, 1).unwrap();
+        assert!(s.card_secret_adopt(&K1, &PEER, 2).unwrap());
+        assert!(s.rendezvous_get(&PEER).unwrap().unwrap().card_born, "scene");
+        assert!(s.rendezvous_rekey_offer(&PEER, &K3).unwrap());
+
+        assert!(
+            !s.rendezvous_rekey_accept(&PEER, &K2, &K3, 3).unwrap(),
+            "a Link on a secret the pair lacks moved it"
+        );
+        assert!(!s.rendezvous_rekey_accept(&OTHER, &K1, &K2, 3).unwrap());
+        assert_eq!(current(&s, &PEER), Some(K1));
+
+        assert!(s.rendezvous_rekey_accept(&PEER, &K1, &K2, 3).unwrap());
+        let held = s.rendezvous_get(&PEER).unwrap().unwrap();
+        assert_eq!(*held.current, K2);
+        assert_eq!(held.candidate.map(|c| *c), Some(K1));
+        assert_eq!(held.pending, None, "the own offer outlived the other's");
+        assert!(!held.card_born);
+        assert!(!s.rendezvous_is_taken(&PEER).unwrap());
+
+        // An adopted card held beside the pair's secret does not expire: it
+        // is not a replaced secret.
+        let mut s = store();
+        s.rendezvous_set(&PEER, &K1, 1).unwrap();
+        s.card_secret_add(&K2, 2).unwrap();
+        assert!(s.card_secret_adopt(&K2, &PEER, 3).unwrap());
+        assert_eq!(s.rendezvous_expire_replaced(i64::MAX).unwrap(), 0);
+        // A Link on it is the pair's, and an offer there is accepted.
+        assert!(s.rendezvous_rekey_accept(&PEER, &K2, &K3, 4).unwrap());
+        let held = s.rendezvous_get(&PEER).unwrap().unwrap();
+        assert_eq!((*held.current, held.candidate.map(|c| *c)), (K3, Some(K2)));
     }
 
     #[test]

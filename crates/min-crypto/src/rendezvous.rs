@@ -48,6 +48,9 @@ pub type RendezvousSecret = Zeroizing<[u8; RENDEZVOUS_SECRET_LEN]>;
 /// Domain of [`rendezvous_link_psk`].
 const LINK_PSK_LABEL: &[u8] = b"min/rendezvous/link-psk/v1";
 
+/// HKDF info prefix of [`rendezvous_rekey`].
+const REKEY_LABEL: &[u8] = b"min/rendezvous/rekey/v1";
+
 /// HKDF info of [`card_secret_commitment`].
 const CARD_COMMITMENT_LABEL: &[u8] = b"min/rendezvous/card-commit/v1";
 
@@ -117,6 +120,24 @@ pub fn rendezvous_link_psk(
     period: u64,
 ) -> RendezvousLinkPsk {
     derive_array::<RENDEZVOUS_LINK_PSK_LEN>(secret, None, &info(LINK_PSK_LABEL, listener, period))
+}
+
+/// TASK-595: the secret a pair moves to from `secret`, on a Link whose
+/// upgraded key is `link_key`. A card's secret is known to everyone who saw
+/// the card; the Link's key only to its two proved ends, so the result is
+/// theirs alone and never travels. `initiator` and `responder` are the
+/// identity addresses of the Link's ends.
+pub fn rendezvous_rekey(
+    secret: &[u8; RENDEZVOUS_SECRET_LEN],
+    link_key: &[u8],
+    initiator: &[u8; ADDRESS_LEN],
+    responder: &[u8; ADDRESS_LEN],
+) -> RendezvousSecret {
+    let mut info = Vec::with_capacity(REKEY_LABEL.len() + 2 * ADDRESS_LEN);
+    info.extend_from_slice(REKEY_LABEL);
+    info.extend_from_slice(initiator);
+    info.extend_from_slice(responder);
+    derive_array::<RENDEZVOUS_SECRET_LEN>(secret, Some(link_key), &info)
 }
 
 /// TASK-595: what a contact card's signed part carries in place of the
@@ -246,6 +267,21 @@ mod tests {
         let seed = rendezvous_key_seed(&k, &ALICE, 491_520);
         assert_ne!(psk[..], seed[..RENDEZVOUS_LINK_PSK_LEN]);
         assert_ne!(psk[..], seed[RENDEZVOUS_LINK_PSK_LEN..]);
+    }
+
+    #[test]
+    fn a_rekeyed_secret_is_one_per_secret_link_and_direction() {
+        let (a, b) = ([0x0a; ADDRESS_LEN], [0x0b; ADDRESS_LEN]);
+        let link = [0x33u8; 64];
+        let next = rendezvous_rekey(&secret(), &link, &a, &b);
+        assert_eq!(next, rendezvous_rekey(&secret(), &link, &a, &b));
+        assert_ne!(*next, secret(), "the pair moves off the card's secret");
+        let mut other_secret = secret();
+        other_secret[0] ^= 1;
+        assert_ne!(next, rendezvous_rekey(&other_secret, &link, &a, &b));
+        // The point of it: the card's secret alone does not give the result.
+        assert_ne!(next, rendezvous_rekey(&secret(), &[0x34u8; 64], &a, &b));
+        assert_ne!(next, rendezvous_rekey(&secret(), &link, &b, &a));
     }
 
     #[test]

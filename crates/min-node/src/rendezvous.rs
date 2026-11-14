@@ -194,6 +194,8 @@ impl Rendezvous {
             RendezvousSecrets {
                 current: secret,
                 candidate: None,
+                pending: None,
+                card_born: false,
             },
         );
         self.rebuild();
@@ -485,7 +487,10 @@ impl Rendezvous {
             }
         }
         for (peer, secrets) in &self.secrets {
-            for secret in std::iter::once(&secrets.current).chain(secrets.candidate.as_ref()) {
+            let heard = std::iter::once(&secrets.current)
+                .chain(secrets.candidate.as_ref())
+                .chain(secrets.pending.as_ref());
+            for secret in heard {
                 for period in listened_periods(unix_secs) {
                     self.listened.insert(
                         rendezvous_addr(secret, &self.me, period),
@@ -704,11 +709,19 @@ mod tests {
         store.unlock([7; 32]);
         store.rendezvous_set(&BOB, &[7; 32], 1).unwrap();
         store.rendezvous_propose(&BOB, &[8; 32]).unwrap();
+        // TASK-595: a replacement this side offered is heard before the
+        // other side is known to hold it.
+        assert!(store.rendezvous_rekey_offer(&BOB, &[9; 32]).unwrap());
         let mut alice = Rendezvous::new(ALICE, clock());
         alice.load(&store);
         let t = rendezvous_period(T0);
         assert!(alice.listens(&rendezvous_addr(&secret(7), &ALICE, t)));
         assert!(alice.listens(&rendezvous_addr(&secret(8), &ALICE, t)));
+        assert!(alice.listens(&rendezvous_addr(&secret(9), &ALICE, t)));
+        assert!(
+            !alice.listens(&rendezvous_addr(&secret(10), &ALICE, t)),
+            "control: not every address is heard"
+        );
 
         store.lock();
         alice.load(&store);
