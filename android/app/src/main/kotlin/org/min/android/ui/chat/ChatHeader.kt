@@ -43,6 +43,8 @@ import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.nearby.Presence
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.minColors
 import kotlinx.coroutines.launch
 
@@ -209,7 +211,9 @@ internal fun ChatHeader(
                     ),
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
+                    // Two lines: what to do sits at the end of the sentence,
+                    // and one line cuts it at font scale 1.3 (360 dp wide).
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             } else {
@@ -369,4 +373,20 @@ private fun ephemeralLabel(secs: Int?): Int = when (secs) {
     null -> R.string.chat_ephemeral_off
     3600 -> R.string.chat_ephemeral_1h
     else -> R.string.chat_ephemeral_1d
+}
+
+/** TASK-595: the header of a contact whose link somebody else used first. */
+@MinPreviews
+@Composable
+private fun ChatHeaderCardTakenPreview() {
+    MinPreviewSurface {
+        ChatHeader(
+            peerName = "Boris", peerPhoto = null, isSaved = false, peerStatus = null, verified = false,
+            conn = ConnStatus.OFFLINE, presence = Presence.Away(0L), isPeerTyping = false,
+            pqBinding = uniffi.min_ffi.PqBinding.CARD_TAKEN, ttlSel = null, ttlMenuOpen = false,
+            onTtlMenuOpen = {}, onTtlSelect = {}, muted = false, onMutedToggle = {},
+            secureEstablished = false, securePending = false, searchOpen = false, onSearchToggle = {},
+            onBack = {}, onVerify = {}, onEstablishSecure = {}, onAskBugReport = { null }, onOpenProfile = {},
+        )
+    }
 }
