@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.contacts
 
+import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,19 +30,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.qr.IntroQr
+import org.min.android.security.SensitiveClipboard
 import org.min.android.ui.components.AnimatedQr
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.copyPulse
@@ -123,15 +124,18 @@ internal fun CardShowPane(
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
     }
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     val feedback = rememberCopyFeedback()
     // Keyed by the notice, not the text: a second tap builds an equal link
     // and must be confirmed again.
     val ready = notice as? NfcNotice.LinkReady
     LaunchedEffect(ready) {
         if (ready != null) {
-            // The link is public material (TASK-391): it stays on the clipboard.
-            clipboard.setText(AnnotatedString(ready.link))
+            // TASK-595: the link carries the secret of the first contact, so
+            // the clip is marked sensitive (no preview, no keyboard history).
+            // It is not cleared on a timer: the link is copied to be pasted
+            // into another app, at the user's pace.
+            clipboard.setPrimaryClip(SensitiveClipboard.clip(ready.link))
             feedback.copied()
         }
     }

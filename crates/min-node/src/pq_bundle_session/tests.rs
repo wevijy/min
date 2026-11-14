@@ -1064,6 +1064,26 @@ impl Peer {
     }
 }
 
+/// TASK-595: the secret is bound to the owner's signature — a card of the
+/// owner carrying anyone else's secret is refused and pairs nothing.
+#[test]
+fn intro_card_with_a_swapped_secret_is_rejected() {
+    let store = min_store::Store::open_in_memory().unwrap();
+    let p = peer();
+    let mut forged = p.card("");
+    let at = forged.len() - 1 - RENDEZVOUS_SECRET_LEN;
+    assert_eq!(forged[at..at + RENDEZVOUS_SECRET_LEN], CARD_SECRET, "scene");
+    forged[at] ^= 1;
+    assert!(matches!(
+        bind_verified_intro_card(&forged, &store, 9_000),
+        Err(IntroCardError::Malformed(_))
+    ));
+    assert_eq!(store.rendezvous_get(&p.dest.hash).unwrap(), None);
+    assert!(store.known_dest_get(p.dest.hash).unwrap().is_none());
+
+    assert!(bind_verified_intro_card(&p.card(""), &store, 9_000).is_ok());
+}
+
 /// TASK-595: the card's secret becomes the pair's, and a pair that has one
 /// keeps it — a later card of the same owner, replayed or doctored, does not
 /// move the pair.

@@ -56,7 +56,7 @@
 
 use std::time::Duration;
 
-use min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN;
+use min_crypto::rendezvous::{card_secret_commitment, CARD_COMMITMENT_LEN, RENDEZVOUS_SECRET_LEN};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_path::{PathEntry, PathTable};
 use min_ratchet::pair_secret::PAIR_CLOCK_SKEW_SECS;
@@ -997,6 +997,10 @@ pub const INTRO_CARD_FIXED_LEN: usize = 1
     + RENDEZVOUS_SECRET_LEN
     + 1;
 
+// The card's part B carries the commitment to the card's secret in its
+// freshness field.
+const _: () = assert!(CARD_COMMITMENT_LEN == FRESHNESS_LEN);
+
 /// Result of accepting a contact card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntroCardBound {
@@ -1061,7 +1065,9 @@ pub enum IntroCardError {
 /// never on the owner's own address; the caller stores it
 /// (`Store::card_secret_add`) so that the node listens there. Unlike the rest
 /// of the card it is not public: whoever reads the card can seek the owner
-/// until the card is used or revoked.
+/// until the card is used or revoked. Part B signs a commitment to it (in
+/// the freshness field, which a card has no other use for), so a card of
+/// this owner with another secret does not verify.
 pub fn build_own_intro_card(
     me: &PrivateIdentity,
     my_dest: &Destination,
@@ -1069,7 +1075,7 @@ pub fn build_own_intro_card(
     display_name: &str,
     secret: &[u8; RENDEZVOUS_SECRET_LEN],
 ) -> Vec<u8> {
-    let freshness = crate::handlers::generate_random_hash();
+    let freshness = card_secret_commitment(secret);
 
     // The name is cut at a CHARACTER boundary, not a byte: a cut inside a UTF-8
     // sequence would make the card unparseable on reception.
@@ -1104,9 +1110,11 @@ pub fn build_own_intro_card(
 /// they cannot be substituted, the address is recomputed from them.
 ///
 /// TASK-595: the card's secret becomes the secret of the pair with its owner
-/// when the pair has none. A pair that has one keeps it: the card's secret
-/// is signed by nobody, and a replayed or doctored card must not move a
-/// working pair onto addresses its owner does not listen on.
+/// when the pair has none. The secret must be the one the owner signed a
+/// commitment to, so only a card the owner made carries it. A pair that has
+/// a secret keeps it: a card the owner once made can be replayed after it
+/// was used, and must not move a working pair onto addresses the owner no
+/// longer listens on.
 pub fn bind_verified_intro_card(
     raw: &[u8],
     store: &min_store::Store,
@@ -1169,6 +1177,15 @@ pub fn bind_verified_intro_card(
     let prekey = part_b
         .verify(&dest_hash, &bound)
         .map_err(IntroCardError::Verify)?;
+
+    // TASK-595: the secret is the one the owner put into this card. Without
+    // the check anyone holding the owner's public parts could hand out its
+    // card with a secret of their own and watch who seeks the owner on it.
+    if part_b.freshness != card_secret_commitment(&secret) {
+        return Err(IntroCardError::Malformed(
+            "the card's secret is not the one its owner signed".to_string(),
+        ));
+    }
 
     // `ONBOARD-1`: a card is an offline medium, read days or weeks
     // after issue ("showed the QR, left, writing"), unlike a live wire,

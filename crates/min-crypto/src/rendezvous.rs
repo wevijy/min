@@ -48,6 +48,13 @@ pub type RendezvousSecret = Zeroizing<[u8; RENDEZVOUS_SECRET_LEN]>;
 /// Domain of [`rendezvous_link_psk`].
 const LINK_PSK_LABEL: &[u8] = b"min/rendezvous/link-psk/v1";
 
+/// HKDF info of [`card_secret_commitment`].
+const CARD_COMMITMENT_LABEL: &[u8] = b"min/rendezvous/card-commit/v1";
+
+/// Width of [`card_secret_commitment`]: the freshness field of a contact
+/// card's signed part B.
+pub const CARD_COMMITMENT_LEN: usize = 10;
+
 /// Width of [`rendezvous_link_psk`].
 pub const RENDEZVOUS_LINK_PSK_LEN: usize = 32;
 
@@ -110,6 +117,14 @@ pub fn rendezvous_link_psk(
     period: u64,
 ) -> RendezvousLinkPsk {
     derive_array::<RENDEZVOUS_LINK_PSK_LEN>(secret, None, &info(LINK_PSK_LABEL, listener, period))
+}
+
+/// TASK-595: what a contact card's signed part carries in place of the
+/// secret: the card's owner signs it, so nobody can put another secret into
+/// a card of that owner. It tells nothing of the secret to one who lacks it.
+/// 80 bits: forging a card takes a second preimage, not a collision.
+pub fn card_secret_commitment(secret: &[u8; RENDEZVOUS_SECRET_LEN]) -> [u8; CARD_COMMITMENT_LEN] {
+    *derive_array::<CARD_COMMITMENT_LEN>(secret, None, CARD_COMMITMENT_LABEL)
 }
 
 /// The tag under which mail for `listener` from this pair waits on a
