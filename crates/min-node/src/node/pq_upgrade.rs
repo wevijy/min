@@ -474,9 +474,13 @@ pub(super) async fn intercept<T: Transport>(
             if is_resource_context(data.context) {
                 return false;
             }
-            let (consumed, first) = on_upgraded_packet(data, link_id, clock, events_tx, state);
+            let (consumed, first, rekey) =
+                on_upgraded_packet(data, link_id, clock, events_tx, state);
             if first {
                 reack_after_switch(link_id, clock, transport, events_tx, state).await;
+            }
+            if let Some(message) = rekey {
+                on_pair_rekey(message, link_id, clock, transport, state).await;
             }
             consumed
         }
@@ -568,40 +572,176 @@ fn is_m4(plain: &[u8]) -> bool {
 }
 
 /// After the switch (§5.3 item 4, §3.2 item 6): whether the packet is
-/// consumed, and whether it was I's first under `base'` at R.
+/// consumed, whether it was I's first under `base'` at R, and the pair-rekey
+/// message it carried (TASK-595).
 fn on_upgraded_packet(
     data: &DataPacket,
     link_id: [u8; 16],
     clock: Clock,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
-) -> (bool, bool) {
+) -> (bool, bool, Option<lu::PairRekey>) {
     let Some((key, rx_dir, role)) = link_keys(state, &link_id) else {
-        return (false, false);
+        return (false, false, None);
     };
     if data.context == CTX {
         if !fresh_nonce(data, clock, state) {
-            return (true, false);
+            return (true, false, None);
         }
         let Some(plain) = open(&key, &link_id, rx_dir, data) else {
             note(events_tx, LinkPqCounter::UnopenedAfterSwitch);
-            return (true, false);
+            return (true, false, None);
         };
         record_nonce(data, clock, state);
         state.link_registry.note_inbound(&link_id, clock.now());
         let first = note_peer_packet(&link_id, state);
-        // I: R's M4 resend that came after the switch. R: silent — I sends
-        // no `0x13` after `Upgraded` (I1).
+        // I: R's M4 resend that came after the switch. R: the only `0x13`
+        // I sends after `Upgraded` is the offer of a pair secret.
         if role == crate::link::state::LinkRole::Initiator && is_m4(&plain) {
             note(events_tx, LinkPqCounter::StaleDuplicate);
         }
-        return (true, first);
+        // An offer goes I→R and its answer R→I; either the other way round
+        // is nobody's message.
+        let rekey = lu::parse_pair_rekey(&plain).filter(|message| {
+            let offered_to_r = role == crate::link::state::LinkRole::Responder;
+            (*message == lu::PairRekey::Offer) == offered_to_r
+        });
+        return (true, first, rekey);
     }
     if open(&key, &link_id, rx_dir, data).is_some() {
-        return (false, note_peer_packet(&link_id, state));
+        return (false, note_peer_packet(&link_id, state), None);
     }
     note(events_tx, LinkPqCounter::UnopenedAfterSwitch);
-    (true, false)
+    (true, false, None)
+}
+
+/// The proved contact of the pair Link `link_id`, the secret the Link was
+/// opened with and the Link's key; `None` on a Link that is no pair's or
+/// not upgraded.
+fn pair_of_upgraded_link(
+    link_id: &[u8; 16],
+    state: &NodeLoopState,
+) -> Option<(
+    [u8; ADDRESS_LEN],
+    min_crypto::rendezvous::RendezvousSecret,
+    Zeroizing<[u8; 64]>,
+)> {
+    let peer = state.link_registry.verified_peer(link_id)?.address;
+    let session = state.link_registry.get(link_id)?;
+    let pair = session.pq.pair.as_ref()?;
+    (pair.peer == Some(peer)).then(|| {
+        (
+            peer,
+            pair.secret.clone(),
+            Zeroizing::new(*session.derived_key),
+        )
+    })
+}
+
+/// TASK-595, I after the switch: a pair still living on the secret of a
+/// contact card moves to a secret of its own. Everyone who saw the card
+/// knows the card's secret; the Link's upgraded key only its two proved
+/// ends, and the new secret is derived from both, so it never travels. It
+/// is listened on from now; the pair moves when R answers
+/// ([`on_pair_rekey`]) or comes on one of its addresses (`pair_admits`).
+async fn offer_pair_rekey<T: Transport>(
+    link_id: [u8; 16],
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let Some((peer, secret, key)) = pair_of_upgraded_link(&link_id, state) else {
+        return;
+    };
+    let born_of_card = matches!(
+        state.store.rendezvous_get(&peer),
+        Ok(Some(held)) if held.card_born && *held.current == *secret
+    );
+    if !born_of_card {
+        return;
+    }
+    let me = state.rendezvous.me();
+    let next = min_crypto::rendezvous::rendezvous_rekey(&secret, &key[..], &me, &peer);
+    match state.store.rendezvous_rekey_offer(&peer, &next) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            warn!(error = %e, "TASK-595: the offered pair secret not stored");
+            return;
+        }
+    }
+    state.rendezvous.load(&state.store);
+    state
+        .link_pq
+        .rekeys
+        .insert(peer, crate::link::pq::PairRekeyOffer { link_id, next });
+    let offer = lu::encode_pair_rekey(lu::LINK_PQ_UPGRADE_V1, lu::PairRekey::Offer);
+    send_0x13(transport, link_id, &offer, state).await;
+    debug!(peer = %hex::encode(peer), "TASK-595: a pair secret of its own offered");
+}
+
+/// TASK-595: a pair-rekey message on an upgraded pair Link.
+///
+/// R on an offer moves the pair at once — I listens on the new secret
+/// already — and answers. Two offers that cross (each end dialled the
+/// other) would leave the ends on different secrets: the end with the
+/// lower address keeps its own offer and ignores the other's, the end with
+/// the higher address accepts and drops its own.
+///
+/// I on the answer moves too. A lost answer costs nothing: R reaches I on
+/// the new secret, which I listens on, and I moves then.
+async fn on_pair_rekey<T: Transport>(
+    message: lu::PairRekey,
+    link_id: [u8; 16],
+    clock: Clock,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let Some((peer, secret, key)) = pair_of_upgraded_link(&link_id, state) else {
+        return;
+    };
+    let me = state.rendezvous.me();
+    let now_ms = clock.unix_ms_i64();
+    let moved = match message {
+        lu::PairRekey::Offer => {
+            if state.link_pq.rekeys.contains_key(&peer) && me < peer {
+                debug!(peer = %hex::encode(peer), "TASK-595: crossed offers, the own one stands");
+                return;
+            }
+            let next = min_crypto::rendezvous::rendezvous_rekey(&secret, &key[..], &peer, &me);
+            state
+                .store
+                .rendezvous_rekey_accept(&peer, &secret, &next, now_ms)
+        }
+        lu::PairRekey::Ack => {
+            let Some(offer) = state.link_pq.rekeys.get(&peer) else {
+                return;
+            };
+            if offer.link_id != link_id {
+                return;
+            }
+            state
+                .store
+                .rendezvous_rekey_done(&peer, &offer.next, now_ms)
+        }
+    };
+    match moved {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            warn!(error = %e, "TASK-595: the pair's new secret not stored");
+            return;
+        }
+    }
+    state.link_pq.rekeys.remove(&peer);
+    state.rendezvous.load(&state.store);
+    info!(
+        peer = %hex::encode(peer),
+        "TASK-595: the pair moved off the secret of its card"
+    );
+    if message == lu::PairRekey::Offer {
+        let ack = lu::encode_pair_rekey(lu::LINK_PQ_UPGRADE_V1, lu::PairRekey::Ack);
+        send_0x13(transport, link_id, &ack, state).await;
+    }
 }
 
 /// R: I's first packet under `base'` ends the M4 resends (§6.2). `true`
@@ -899,6 +1039,7 @@ async fn on_await_done<T: Transport>(
                 // open there now.
                 super::recv_pair::reack_on_link(link_id, peer, clock, transport, events_tx, state)
                     .await;
+                offer_pair_rekey(link_id, transport, state).await;
             }
             Ok(lu::DoneStep::NotM4(done)) => {
                 flight.stage = Stage::AwaitDone { done };

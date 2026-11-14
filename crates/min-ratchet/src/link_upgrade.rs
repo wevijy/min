@@ -117,6 +117,15 @@ pub const MSG_ANNOUNCE_ACK: u8 = 0x05;
 /// M4 (TASK-595): R proved itself and will not keep this Link.
 pub const MSG_UPG_REFUSED: u8 = 0x06;
 
+/// Message type `PAIR_REKEY` (TASK-595): after the switch, I→R, header
+/// only. I offers the pair a secret of its own, derived from the Link's
+/// key; the message carries nothing, both ends derive.
+pub const MSG_PAIR_REKEY: u8 = 0x07;
+
+/// Message type `PAIR_REKEY_ACK` (TASK-595): R→I, header only. R moved the
+/// pair to the offered secret.
+pub const MSG_PAIR_REKEY_ACK: u8 = 0x08;
+
 /// Reason of an `UPG_REFUSED`: the Link was opened with the secret of a
 /// contact card somebody else has already used.
 pub const REFUSAL_CARD_TAKEN: u8 = 0x01;
@@ -937,6 +946,41 @@ pub fn encode_refused(version: u8, reason: u8) -> Vec<u8> {
     let mut out = encode_header(version, MSG_UPG_REFUSED).to_vec();
     out.push(reason);
     out
+}
+
+/// A `0x13` message of an upgraded Link (TASK-595).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairRekey {
+    /// `PAIR_REKEY`: the initiator offers the pair its own secret.
+    Offer,
+    /// `PAIR_REKEY_ACK`: the responder moved to it.
+    Ack,
+}
+
+/// Plaintext of `message` in `version`; the node seals it under the Link's
+/// upgraded key.
+pub fn encode_pair_rekey(version: u8, message: PairRekey) -> Vec<u8> {
+    let msg_type = match message {
+        PairRekey::Offer => MSG_PAIR_REKEY,
+        PairRekey::Ack => MSG_PAIR_REKEY_ACK,
+    };
+    encode_header(version, msg_type).to_vec()
+}
+
+/// Which pair-rekey message `plain` is: a header of a version this codec
+/// knows and nothing after it. Anything else is `None`.
+pub fn parse_pair_rekey(plain: &[u8]) -> Option<PairRekey> {
+    let [magic, version, msg_type] = *plain else {
+        return None;
+    };
+    if magic != LINK_PQ_UPGRADE_MAGIC || version != LINK_PQ_UPGRADE_V1 {
+        return None;
+    }
+    match msg_type {
+        MSG_PAIR_REKEY => Some(PairRekey::Offer),
+        MSG_PAIR_REKEY_ACK => Some(PairRekey::Ack),
+        _ => None,
+    }
 }
 
 /// The reason of an `UPG_REFUSED` of `version`. A reason this codec does not

@@ -54,19 +54,28 @@ pub(super) fn forget(
     );
 }
 
-/// [`NodeCommand::SetRendezvousSecret`].
+/// [`NodeCommand::SetRendezvousSecret`] and, with `from_card`,
+/// [`NodeCommand::SetRendezvousSecretFromCard`].
 pub(super) fn set_rendezvous_secret(
     state: &mut NodeLoopState,
     clock: Clock,
     peer_hash: [u8; ADDRESS_LEN],
     secret: SecretBytes,
+    from_card: bool,
 ) {
     // The store first: a secret the disk refused would be listened on until
     // the restart and gone after it.
-    if let Err(e) = state
-        .store
-        .rendezvous_set(&peer_hash, secret.expose(), clock.unix_ms_i64())
-    {
+    let now_ms = clock.unix_ms_i64();
+    let stored = if from_card {
+        state
+            .store
+            .rendezvous_set_from_card(&peer_hash, secret.expose(), now_ms)
+    } else {
+        state
+            .store
+            .rendezvous_set(&peer_hash, secret.expose(), now_ms)
+    };
+    if let Err(e) = stored {
         warn!(peer = %hex::encode(peer_hash), error = %e, "rendezvous secret not stored");
         return;
     }

@@ -361,6 +361,15 @@ pub enum NodeCommand {
         /// The secret both sides hold.
         secret: SecretBytes,
     },
+    /// TASK-595: [`NodeCommand::SetRendezvousSecret`] for a secret taken
+    /// from a contact card. Everyone who saw the card knows it, so the pair
+    /// replaces it with a secret of its own on its first Link.
+    SetRendezvousSecretFromCard {
+        /// The contact's identity address (`lxmf.delivery`).
+        peer_hash: [u8; ADDRESS_LEN],
+        /// The secret the card carried.
+        secret: SecretBytes,
+    },
     /// TASK-595: an own contact card carrying `secret` was handed out
     /// (`plans/unlinkable-addresses.md` §3.6). The node stores the secret
     /// and listens for the card's first holder on the addresses derived

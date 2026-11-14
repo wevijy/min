@@ -258,7 +258,7 @@ impl NodeApi {
                 .rendezvous_get(&bound.dest_hash)
                 .map_err(|e| FfiError::Store(e.to_string()))?
                 .ok_or_else(|| FfiError::Store("pair secret not held".to_string()))?;
-            running.send_command(CoreCommand::SetRendezvousSecret {
+            running.send_command(CoreCommand::SetRendezvousSecretFromCard {
                 peer_hash: bound.dest_hash,
                 secret: (*held.current).into(),
             })?;

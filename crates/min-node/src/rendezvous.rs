@@ -32,6 +32,16 @@ use zeroize::Zeroizing;
 use crate::clock::Clock;
 use crate::link::state::PairLink;
 
+/// The address `listener` answers on at `unix_secs` for the pair holding
+/// `secret`. For instruments that look for a pair's addresses on the air.
+pub fn pair_address(
+    secret: &[u8; min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN],
+    listener: &[u8; ADDRESS_LEN],
+    unix_secs: u64,
+) -> [u8; ADDRESS_LEN] {
+    rendezvous_addr(secret, listener, rendezvous_period(unix_secs))
+}
+
 /// Width of the core public key an address answers with.
 pub const RENDEZVOUS_KEY_LEN: usize = 64;
 
@@ -138,6 +148,11 @@ impl Rendezvous {
     /// Read every pair's secret from `store`. A locked store leaves the set
     /// as it is: the node reads again once it is unlocked.
     pub fn load(&mut self, store: &min_store::Store) {
+        // TASK-595: a secret a pair moved off long enough ago is heard no
+        // more. A locked store says so again at the read below.
+        if let Err(e) = store.rendezvous_expire_replaced(self.clock.unix_ms_i64()) {
+            tracing::debug!(error = %e, "rendezvous: replaced secrets not expired");
+        }
         match store.rendezvous_all() {
             Ok(rows) => {
                 let forgotten = &self.forgotten;
@@ -256,6 +271,11 @@ impl Rendezvous {
         self.forgotten.insert(*peer);
         self.listened.retain(|_, l| l.peer != Some(*peer));
         self.sought.retain(|_, s| s.peer != *peer);
+    }
+
+    /// This node's delivery address.
+    pub fn me(&self) -> [u8; ADDRESS_LEN] {
+        self.me
     }
 
     /// Whether `peer` is reached by rendezvous address.

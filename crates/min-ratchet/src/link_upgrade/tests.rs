@@ -957,6 +957,29 @@ fn a_refusal_in_place_of_m4_ends_the_run_with_its_reason() {
     ));
 }
 
+/// TASK-595: the two pair-rekey messages are headers and nothing else; no
+/// upgrade message, other version or longer plaintext reads as one.
+#[test]
+fn a_pair_rekey_message_is_a_bare_header_of_its_type() {
+    for message in [PairRekey::Offer, PairRekey::Ack] {
+        let plain = encode_pair_rekey(LINK_PQ_UPGRADE_V1, message);
+        assert_eq!(plain.len(), HEADER_LEN);
+        assert_eq!(parse_pair_rekey(&plain), Some(message));
+        assert_eq!(parse_pair_rekey(&longer(&plain)), None);
+        assert_eq!(parse_pair_rekey(shorter(&plain)), None);
+        assert_eq!(
+            parse_pair_rekey(&with_byte(&plain, HEADER_VER_AT, V2)),
+            None
+        );
+        assert_eq!(parse_pair_rekey(&with_byte(&plain, 0, 0x00)), None);
+    }
+    assert_eq!(parse_pair_rekey(&encode_m4(LINK_PQ_UPGRADE_V1)), None);
+    assert_eq!(
+        parse_pair_rekey(&encode_refused(LINK_PQ_UPGRADE_V1, REFUSAL_CARD_TAKEN)),
+        None
+    );
+}
+
 // ───────────────────────────── U11 ────────────────────────────
 
 #[test]

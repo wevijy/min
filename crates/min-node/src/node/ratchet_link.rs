@@ -152,6 +152,9 @@ pub(super) fn forget_link_satellites(
     // `LINK-PQ-UPGRADE` §5.3 item 6: the stage crypto of an upgrade lives in
     // the engine's map, a satellite like the others. A Link that dies
     // mid-upgrade fails it; after the switch only M4 resends were left.
+    // TASK-595: an offer of a pair secret is answered on its Link or not
+    // at all; the next Link of the pair offers anew.
+    link_pq.rekeys.retain(|_, offer| offer.link_id != *link_id);
     if let Some(flight) = link_pq.flights.remove(link_id) {
         if !flight.is_done() {
             pq_upgrade::report_failure(

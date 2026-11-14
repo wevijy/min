@@ -1240,7 +1240,7 @@ pub fn bind_verified_intro_card(
             .map_err(|e| IntroCardError::Store(e.to_string()))?;
     if pair_secret_set {
         store
-            .rendezvous_set(&dest_hash, &secret, now_ms)
+            .rendezvous_set_from_card(&dest_hash, &secret, now_ms)
             .map_err(|e| IntroCardError::Store(e.to_string()))?;
     }
 

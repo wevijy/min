@@ -625,8 +625,10 @@ struct CardRound {
 /// holders know the owner's identity and the card's secret, as an import of
 /// the card leaves them; the owner knows neither of them and, with
 /// `owner_listens`, holds the card's secret. The first holder writes, the
-/// owner answers (when it listens), then the second holder writes.
-async fn card_round(owner_listens: bool) -> (CardRound, Wire) {
+/// owner answers (when it listens), then the second holder writes. With
+/// `from_card` the holders know their secret came from a card, as the import
+/// tells them; without it the pair stays on the card's secret.
+async fn card_round(owner_listens: bool, from_card: bool) -> (CardRound, Wire) {
     const OWNER: NodeId = NodeId(2);
     const SECOND: NodeId = NodeId(4);
     let send = |at_ms, who, to| ScheduledEvent {
@@ -701,14 +703,17 @@ async fn card_round(owner_listens: bool) -> (CardRound, Wire) {
             .expect("AddCardSecret accepted");
     }
     for holder in [SENDER, SECOND] {
+        let (peer_hash, secret) = (owner_addr, SecretBytes::from(SECRET));
+        let command = if from_card {
+            NodeCommand::SetRendezvousSecretFromCard { peer_hash, secret }
+        } else {
+            NodeCommand::SetRendezvousSecret { peer_hash, secret }
+        };
         run.nodes[holder.0 as usize]
             .cmd_tx
-            .send(NodeCommand::SetRendezvousSecret {
-                peer_hash: owner_addr,
-                secret: SecretBytes::from(SECRET),
-            })
+            .send(command)
             .await
-            .expect("SetRendezvousSecret accepted");
+            .expect("the pair's secret accepted");
     }
 
     let (mut from_first, mut from_second, mut answered) = (0, 0, false);
@@ -763,7 +768,7 @@ async fn card_round(owner_listens: bool) -> (CardRound, Wire) {
 /// hears nobody — the card's address is the only way in.
 #[tokio::test(start_paused = true)]
 async fn one_shot_card_dies_after_first_accept() {
-    let (round, wire) = card_round(true).await;
+    let (round, wire) = card_round(true, false).await;
     assert_eq!(round.from_first, 1, "the first holder's text: {round:?}");
     assert!(round.answered, "the owner's answer: {round:?}");
     assert_eq!(round.from_second, 0, "the second holder got in: {round:?}");
@@ -784,11 +789,64 @@ async fn one_shot_card_dies_after_first_accept() {
         "permanent identity on the air: {found:#?}"
     );
 
-    let (control, _) = card_round(false).await;
+    let (control, _) = card_round(false, false).await;
     assert_eq!(
         (control.from_first, control.from_second),
         (0, 0),
         "an owner without the card's secret was reached: {control:?}"
+    );
+}
+
+/// Whether the first holder of the card scene was sought on an address
+/// derived from the card's secret: what the owner's answer names while the
+/// pair lives on that secret.
+fn holder_sought_on_the_cards_secret(wire: &Wire) -> bool {
+    let holder = wire.ends[0].0;
+    let start = min_sim::SIM_WALL_EPOCH_MS / 1000;
+    // The scene is minutes long; the hour before and after covers every
+    // period a node of it may name.
+    [start - 3600, start, start + 3600].iter().any(|at| {
+        let addr = min_node::rendezvous::pair_address(&SECRET, &holder, *at);
+        wire.frames.iter().any(|(_, frame)| contains(frame, &addr))
+    })
+}
+
+/// TASK-595. A card's secret is known to everyone who saw the card, and a
+/// pair living on it can be followed by them. On its first Link the pair
+/// moves to a secret derived from the Link's key: the owner's answer finds
+/// the holder on an address the card does not give, and the second holder
+/// of the card is still told the card was taken.
+#[tokio::test(start_paused = true)]
+async fn a_pair_born_of_a_card_moves_to_its_own_secret() {
+    let (round, wire) = card_round(true, true).await;
+    assert_eq!(round.from_first, 1, "the first holder's text: {round:?}");
+    assert!(
+        round.answered,
+        "the owner's answer on the pair's own secret: {round:?}"
+    );
+    assert!(
+        !holder_sought_on_the_cards_secret(&wire),
+        "the owner sought the holder on the card's secret"
+    );
+    assert_eq!(round.from_second, 0, "the second holder got in: {round:?}");
+    assert_eq!(
+        round.told,
+        (0, 1),
+        "who heard the card was taken: {round:?}"
+    );
+    let found = leaks(&wire);
+    assert!(
+        found.is_empty(),
+        "permanent identity on the air: {found:#?}"
+    );
+
+    // Control: a pair that does not move is sought on the card's secret,
+    // and the instrument sees it.
+    let (stays, wire) = card_round(true, false).await;
+    assert!(stays.answered, "scene: {stays:?}");
+    assert!(
+        holder_sought_on_the_cards_secret(&wire),
+        "the instrument does not see a pair's address on the air"
     );
 }
 

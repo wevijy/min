@@ -522,6 +522,14 @@ pub struct PendingPqLink {
     pub lp_wait: Duration,
 }
 
+/// TASK-595: a pair secret this node offered on `link_id`.
+pub struct PairRekeyOffer {
+    /// The Link the offer went on.
+    pub link_id: [u8; 16],
+    /// The offered secret.
+    pub next: min_crypto::rendezvous::RendezvousSecret,
+}
+
 /// The node's upgrade state that does not live in a `LinkSession`: the
 /// initiator's pending requests, each Link's stage crypto, and R's budgets.
 /// `forget_link_satellites` clears a Link's flight (§5.3 item 6).
@@ -532,6 +540,9 @@ pub struct LinkPqEngine {
     pub pending: HashMap<[u8; 16], PendingPqLink>,
     /// Each Link's upgrade in progress or in its M4 resends, by `link_id`.
     pub flights: HashMap<[u8; 16], Flight>,
+    /// TASK-595, I: the pair secrets it offered and has no answer for yet,
+    /// by contact. Gone with the Link the offer went on.
+    pub rekeys: HashMap<[u8; ADDRESS_LEN], PairRekeyOffer>,
     anon: SlidingBudget<AnonKey>,
     anon_global: SlidingBudget<()>,
     peer: SlidingBudget<[u8; ADDRESS_LEN]>,
@@ -550,6 +561,7 @@ impl LinkPqEngine {
             settings,
             pending: HashMap::new(),
             flights: HashMap::new(),
+            rekeys: HashMap::new(),
             anon: SlidingBudget::new(LINK_PQ_ANON_BUDGET_PER_WINDOW, LINK_PQ_ANON_BUDGET_WINDOW),
             anon_global: SlidingBudget::new(
                 LINK_PQ_ANON_GLOBAL_PER_WINDOW,

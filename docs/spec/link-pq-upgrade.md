@@ -83,7 +83,7 @@ Every upgrade message starts with a 3-byte header:
 |---|---|---|
 | magic | 1 | `0xC7` |
 | ver | 1 | see below |
-| type | 1 | `0x00` ANNOUNCE, `0x01` UPG_INIT, `0x02` UPG_RESP, `0x03` UPG_FIN, `0x04` UPG_DONE, `0x05` ANNOUNCE_ACK, `0x06` UPG_REFUSED |
+| type | 1 | `0x00` ANNOUNCE, `0x01` UPG_INIT, `0x02` UPG_RESP, `0x03` UPG_FIN, `0x04` UPG_DONE, `0x05` ANNOUNCE_ACK, `0x06` UPG_REFUSED, `0x07` PAIR_REKEY, `0x08` PAIR_REKEY_ACK |
 
 `ANNOUNCE`, `ANNOUNCE_ACK` and M1 always carry the negotiation version `1`.
 M2, M3 and M4 carry the version R selected.
@@ -184,6 +184,40 @@ and closes the Link. A refusal with an unknown reason, another length or
 another version is not recognised: I drops it like any other packet that is
 not an M4. On a pair Link, reason `0x01` marks the pair's secret as refused:
 the next verified card of that contact replaces it.
+
+### 3.7.2 `PAIR_REKEY` and `PAIR_REKEY_ACK` (version 1, 3 bytes each)
+
+The 3-byte header alone, Link packets with context `0x13` under the upgraded
+key, on a Link opened on a rendezvous address of a contact pair. They are the
+only `0x13` messages of an upgraded Link besides M4 resends.
+
+A pair whose rendezvous secret came from a contact card is known to everyone
+who saw the card. On such a Link I, once upgraded, offers the pair a secret
+of its own:
+
+`next = HKDF-SHA256(ikm = secret, salt = base', info = "min/rendezvous/rekey/v1" ‖ addr_I ‖ addr_R)`
+
+where `secret` is the rendezvous secret the Link was opened with and `addr_*`
+are the identity addresses of the two ends. Nothing but the header travels:
+both ends derive `next`.
+
+- I stores `next` as pending, listens on its addresses, and sends
+  `PAIR_REKEY` (I→R). It offers only while its current secret for the pair is
+  the Link's and came from a card.
+- R, on `PAIR_REKEY` for a pair that holds the Link's secret, moves to `next`
+  at once and answers `PAIR_REKEY_ACK` (R→I). The replaced secret stays
+  listened on for 30 days.
+- I moves on `PAIR_REKEY_ACK`, or when R is proved on a Link opened on an
+  address derived from the pending secret. The replaced secret stays listened
+  on for 30 days.
+- Crossed offers (each end dialled the other): the end with the lower
+  identity address ignores the other's offer while its own is unanswered; the
+  other end accepts and drops its own.
+
+Either message may be lost: each end sends on a secret the other is known to
+listen on, and the next Link of a pair still on a card's secret offers anew.
+A message in the wrong direction, of another length or version, or on a Link
+that is no pair's is ignored.
 
 ### 3.8 Part A
 
@@ -775,7 +809,7 @@ are not relayed (see [../memo-pq-link-unwired.md](../memo-pq-link-unwired.md)).
 | Packet context `0x13` | `min_ratchet::link_upgrade::CONTEXT_LINK_PQ_UPGRADE` |
 | Magic `0xC7` | `min_ratchet::link_upgrade::LINK_PQ_UPGRADE_MAGIC` |
 | Versions | `LINK_PQ_NEGOTIATION_VER`, `LINK_PQ_UPGRADE_V1`, `LINK_PQ_MAX_VERSION`, `LINK_PQ_KNOWN_VERSIONS`, `select_version` |
-| Message types | `MSG_ANNOUNCE`, `MSG_UPG_INIT`, `MSG_UPG_RESP`, `MSG_UPG_FIN`, `MSG_UPG_DONE`, `MSG_ANNOUNCE_ACK`, `MSG_UPG_REFUSED` (`REFUSAL_CARD_TAKEN`, `REFUSED_V1_LEN`) |
+| Message types | `MSG_ANNOUNCE`, `MSG_UPG_INIT`, `MSG_UPG_RESP`, `MSG_UPG_FIN`, `MSG_UPG_DONE`, `MSG_ANNOUNCE_ACK`, `MSG_UPG_REFUSED` (`REFUSAL_CARD_TAKEN`, `REFUSED_V1_LEN`), `MSG_PAIR_REKEY`, `MSG_PAIR_REKEY_ACK` |
 | Lengths | `HEADER_LEN`, `ANNOUNCE_LEN`, `ANNOUNCE_ACK_LEN`, `M1_LEN`, `M1_WITH_CLAIM_LEN`, `M1_WITH_TICKET_LEN`, `LANE_TICKET_LEN`, `M2_V1_LEN`, `M2_V1_WITH_PART_A_LEN`, `M3_V1_LEN`, `M4_V1_LEN`, `is_m1_len` |
 | Flags | `M1_FLAG_WANT_RESPONDER_PART_A`, `M1_FLAG_PEER_CLAIM`, `M1_FLAG_LANE_TICKET`, `M2_FLAG_PART_A_ATTACHED`, `FLAGS_CRITICAL_MASK` |
 | Labels and infos | `LABEL`, `LABEL_RESPONDER`, `LABEL_INITIATOR`, `LABEL_PEER_CLAIM`, `SIGNED_MESSAGE_LEN`, `HS_INITIATOR_INFO`, `LINK_BASE_INFO`, `LANE_TICKET_INFO`, `K_HS_LEN` |

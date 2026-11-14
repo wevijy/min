@@ -478,11 +478,27 @@ fn pair_admits(
         return PairAdmission::Admitted;
     };
     if let Some(contact) = pair.peer {
-        return if contact == peer {
-            PairAdmission::Admitted
-        } else {
-            PairAdmission::Taken
-        };
+        if contact != peer {
+            return PairAdmission::Taken;
+        }
+        // The contact came on the secret this node offered the pair: it
+        // holds it, whatever became of its answer.
+        match state
+            .store
+            .rendezvous_rekey_done(&peer, &pair.secret, clock.unix_ms_i64())
+        {
+            Ok(true) => {
+                state.link_pq.rekeys.remove(&peer);
+                state.rendezvous.load(&state.store);
+                info!(
+                    peer = %hex::encode(peer),
+                    "TASK-595: the contact came on the offered secret — the pair moved"
+                );
+            }
+            Ok(false) => {}
+            Err(e) => warn!(error = %e, "TASK-595: the pair's offered secret not confirmed"),
+        }
+        return PairAdmission::Admitted;
     }
     match state
         .store
