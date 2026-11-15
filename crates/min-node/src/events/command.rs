@@ -379,8 +379,16 @@ pub enum NodeCommand {
         /// The secret the card carries.
         secret: SecretBytes,
     },
-    /// TASK-595: revoke an own card nobody has used: its addresses are no
-    /// longer answered.
+    /// TASK-595: `secret` is the secret of the public contact card from now
+    /// on: every holder proved on its addresses becomes a contact, until
+    /// the card is revoked ([`NodeCommand::RevokeCardSecret`]). A public
+    /// card held before is revoked.
+    SetPublicCardSecret {
+        /// The secret the card carries.
+        secret: SecretBytes,
+    },
+    /// TASK-595: revoke an own card, a one-shot one nobody has used or the
+    /// public one: its addresses are no longer answered.
     RevokeCardSecret {
         /// The secret the card carries.
         secret: SecretBytes,

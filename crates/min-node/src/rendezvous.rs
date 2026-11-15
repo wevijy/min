@@ -113,6 +113,10 @@ pub struct Rendezvous {
     /// answers on their addresses as on a pair's; the first contact proved
     /// there takes the secret as the pair's ([`Rendezvous::adopt_card`]).
     cards: Vec<RendezvousSecret>,
+    /// TASK-595: the secret of the public card, one every holder may use
+    /// until it is revoked: its addresses stay the card's whatever pairs
+    /// were born on them.
+    public_card: Option<RendezvousSecret>,
     /// Cards revoked while the store may still hold their secret (it refused
     /// the erase, locked): [`Rendezvous::load`] must not bring them back and
     /// erases their rows once the store lets it.
@@ -142,6 +146,7 @@ impl Rendezvous {
             clock,
             secrets: HashMap::new(),
             cards: Vec::new(),
+            public_card: None,
             revoked_cards: Vec::new(),
             built_for: None,
             listened: HashMap::new(),
@@ -160,6 +165,16 @@ impl Rendezvous {
         if let Err(e) = store.rendezvous_expire_replaced(self.clock.unix_ms_i64()) {
             tracing::debug!(error = %e, "rendezvous: replaced secrets not expired");
         }
+        // A card revoked while the store refused: its secret dies at the
+        // first read the store allows, and is not listened on in between.
+        // Before the pairs are read: revoking the public card changes what
+        // its pairs hold.
+        self.revoked_cards.retain(|secret| {
+            store
+                .card_secret_revoke(secret)
+                .inspect_err(|e| tracing::debug!(error = %e, "rendezvous: revoked card not erased"))
+                .is_err()
+        });
         match store.rendezvous_all() {
             Ok(rows) => {
                 let forgotten = &self.forgotten;
@@ -178,17 +193,6 @@ impl Rendezvous {
                         )
                         .is_err()
                 });
-                // A card revoked while the store refused: its secret dies at
-                // the first read the store allows, and is not listened on
-                // in between.
-                self.revoked_cards.retain(|secret| {
-                    store
-                        .card_secret_revoke(secret)
-                        .inspect_err(
-                            |e| tracing::warn!(error = %e, "rendezvous: revoked card not erased"),
-                        )
-                        .is_err()
-                });
                 match store.card_secrets_all() {
                     Ok(cards) => {
                         let revoked = &self.revoked_cards;
@@ -198,6 +202,13 @@ impl Rendezvous {
                             .collect();
                     }
                     Err(e) => tracing::warn!(error = %e, "rendezvous: card secrets unreadable"),
+                }
+                match store.public_card_secret() {
+                    Ok(public) => {
+                        self.public_card =
+                            public.filter(|secret| !self.revoked_cards.contains(secret));
+                    }
+                    Err(e) => tracing::warn!(error = %e, "rendezvous: public card unreadable"),
                 }
                 self.rebuild();
             }
@@ -218,6 +229,7 @@ impl Rendezvous {
                 candidate: None,
                 pending: None,
                 card_born: false,
+                muted: false,
             },
         );
         self.rebuild();
@@ -236,6 +248,15 @@ impl Rendezvous {
         }
     }
 
+    /// TASK-595: the public card carries `secret` from now on: listen for
+    /// every holder of it. The caller revokes the public card held before.
+    pub fn set_public_card(&mut self, secret: RendezvousSecret) {
+        self.revoked_cards.retain(|held| *held != secret);
+        self.cards.retain(|held| *held != secret);
+        self.public_card = Some(secret);
+        self.rebuild();
+    }
+
     /// TASK-595: the card with `secret` is revoked: nobody is listened for
     /// on it, and no later [`Rendezvous::load`] brings it back. The caller
     /// erases the store's row and reports it with
@@ -243,6 +264,19 @@ impl Rendezvous {
     /// here.
     pub fn revoke_card(&mut self, secret: RendezvousSecret) {
         self.cards.retain(|held| *held != secret);
+        if self.public_card.as_ref() == Some(&secret) {
+            self.public_card = None;
+            // What its pairs kept of it is no longer heard either; the
+            // store says the same once it is read (`card_secret_revoke`).
+            for held in self.secrets.values_mut() {
+                if held.candidate.as_ref() == Some(&secret) {
+                    held.candidate = None;
+                }
+                if held.current == secret {
+                    held.muted = true;
+                }
+            }
+        }
         if !self.revoked_cards.contains(&secret) {
             self.revoked_cards.push(secret);
         }
@@ -578,7 +612,11 @@ impl Rendezvous {
             }
         }
         for (peer, secrets) in &self.secrets {
-            let heard = std::iter::once(&secrets.current)
+            // A muted secret is a revoked public card's: sought with, not
+            // answered on.
+            let heard = (!secrets.muted)
+                .then_some(&secrets.current)
+                .into_iter()
                 .chain(secrets.candidate.as_ref())
                 .chain(secrets.pending.as_ref());
             for secret in heard {
@@ -592,6 +630,20 @@ impl Rendezvous {
                         },
                     );
                 }
+            }
+        }
+        // The public card last: its addresses are for whoever holds the
+        // card, the pairs born on it included.
+        if let Some(secret) = &self.public_card {
+            for period in listened_periods(unix_secs) {
+                self.listened.insert(
+                    rendezvous_addr(secret, &self.me, period),
+                    Listened {
+                        peer: None,
+                        secret: secret.clone(),
+                        period,
+                    },
+                );
             }
         }
         self.built_for = Some(rendezvous_period(unix_secs));
@@ -615,6 +667,7 @@ mod tests {
 
     const ALICE: [u8; ADDRESS_LEN] = [0xA1; ADDRESS_LEN];
     const BOB: [u8; ADDRESS_LEN] = [0xB2; ADDRESS_LEN];
+    const CAROL: [u8; ADDRESS_LEN] = [0xC3; ADDRESS_LEN];
     const T0: u64 = RENDEZVOUS_PERIOD_SECS * 1000 + 17;
 
     fn clock() -> Clock {
@@ -947,5 +1000,39 @@ mod tests {
             store.card_secrets_all().unwrap().is_empty(),
             "the row survived"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_revoked_public_card_is_silent_and_its_pairs_live() {
+        let dek = [7u8; 32];
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        store.unlock(dek);
+        store.public_card_set(&secret(1), 1).unwrap();
+        let mut alice = Rendezvous::new(ALICE, clock());
+        alice.load(&store);
+        let addr = rendezvous_addr(&secret(1), &ALICE, rendezvous_period(clock().unix_secs()));
+
+        // Two holders are proved on it; the card stays everybody's.
+        for peer in [BOB, CAROL] {
+            assert!(store.card_secret_adopt(&secret(1), &peer, 2).unwrap());
+            let held = store.rendezvous_get(&peer).unwrap().expect("paired");
+            alice.adopt_card(&secret(1), peer, held);
+            let pair = alice.pair_listening(&addr).expect("still listened on");
+            assert_eq!(pair.peer, None, "the public card became one pair's");
+        }
+
+        // Revoked under a locked store: silent at once, and the read after
+        // the unlock does not bring it back through the pairs born on it.
+        store.lock();
+        alice.revoke_card(secret(1));
+        assert!(!alice.listens(&addr), "the revoked card is answered");
+        store.unlock(dek);
+        alice.load(&store);
+        assert!(!alice.listens(&addr), "the read brought the card back");
+        assert_eq!(store.public_card_secret().unwrap(), None);
+        // The pairs are still sought with what they hold.
+        for peer in [BOB, CAROL] {
+            assert!(alice.dial(&peer).is_some(), "the pair was lost");
+        }
     }
 }

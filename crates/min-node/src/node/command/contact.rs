@@ -99,6 +99,23 @@ pub(super) fn add_card_secret(state: &mut NodeLoopState, clock: Clock, secret: S
         .add_card(zeroize::Zeroizing::new(*secret.expose()));
 }
 
+/// [`NodeCommand::SetPublicCardSecret`].
+pub(super) fn set_public_card_secret(state: &mut NodeLoopState, clock: Clock, secret: SecretBytes) {
+    // The store first, as for a pair's secret; it revokes the public card
+    // held before, and the read below takes that over.
+    if let Err(e) = state
+        .store
+        .public_card_set(secret.expose(), clock.unix_ms_i64())
+    {
+        warn!(error = %e, "public card secret not stored");
+        return;
+    }
+    state
+        .rendezvous
+        .set_public_card(zeroize::Zeroizing::new(*secret.expose()));
+    state.rendezvous.load(&state.store);
+}
+
 /// [`NodeCommand::RevokeCardSecret`].
 pub(super) fn revoke_card_secret(state: &mut NodeLoopState, secret: SecretBytes) {
     // Memory first: the addresses stop being ours whatever the store says,

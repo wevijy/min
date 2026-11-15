@@ -35,12 +35,15 @@ pub struct RendezvousSecrets {
     /// TASK-595: `current` came from a contact card and was not replaced
     /// yet: everyone who saw the card can derive the pair's addresses.
     pub card_born: bool,
+    /// TASK-595: `current` is the secret of a public card revoked since:
+    /// the contact is still sought with it, nobody is answered on it.
+    pub muted: bool,
 }
 
-type Row = (Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>, bool);
+type Row = (Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>, bool, bool);
 
 /// The columns of a [`Row`], in its order.
-const ROW_COLUMNS: &str = "secret, candidate, pending, card_born";
+const ROW_COLUMNS: &str = "secret, candidate, pending, card_born, muted";
 
 /// TASK-595: how long the secret a pair moved off is still listened on. A
 /// side restored from a backup taken before the move finds the pair on it,
@@ -91,7 +94,7 @@ impl Store {
                  secret = excluded.secret, candidate = NULL,
                  created_at_ms = excluded.created_at_ms, taken_at_ms = NULL,
                  card_born = excluded.card_born, pending = NULL,
-                 candidate_until_ms = NULL",
+                 candidate_until_ms = NULL, muted = 0",
             params![peer.as_slice(), sealed, now_ms, card_born],
         )?;
         Ok(())
@@ -166,9 +169,13 @@ impl Store {
         let next = self.seal_col(cells::RENDEZVOUS_SECRET, next)?;
         let replaced = self.seal_col(cells::RENDEZVOUS_CANDIDATE, replaced)?;
         self.conn.execute(
+            // A pair moving off a revoked public card's secret keeps nothing
+            // of it: the card must find nobody.
             "UPDATE rendezvous_secrets SET
-                 secret = ?2, candidate = ?3, candidate_until_ms = ?4,
-                 pending = NULL, card_born = 0, taken_at_ms = NULL
+                 secret = ?2,
+                 candidate = CASE WHEN muted THEN NULL ELSE ?3 END,
+                 candidate_until_ms = CASE WHEN muted THEN NULL ELSE ?4 END,
+                 pending = NULL, card_born = 0, taken_at_ms = NULL, muted = 0
              WHERE peer = ?1",
             params![
                 peer.as_slice(),
@@ -233,7 +240,15 @@ impl Store {
             .query_row(
                 &format!("SELECT {ROW_COLUMNS} FROM rendezvous_secrets WHERE peer = ?1"),
                 params![peer.as_slice()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional()?;
         row.map(|row| self.rendezvous_open(row)).transpose()
@@ -252,7 +267,13 @@ impl Store {
             .query_map([], |row| {
                 Ok((
                     row.get::<_, Vec<u8>>(0)?,
-                    (row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?),
+                    (
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ),
                 ))
             })?
             .collect::<rusqlite::Result<Vec<(Vec<u8>, Row)>>>()?;
@@ -335,19 +356,55 @@ impl Store {
             params![sealed, now_ms],
         )?;
         self.conn.execute(
-            "DELETE FROM card_secrets WHERE id NOT IN
-                 (SELECT id FROM card_secrets ORDER BY id DESC LIMIT ?1)",
+            "DELETE FROM card_secrets WHERE public = 0 AND id NOT IN
+                 (SELECT id FROM card_secrets WHERE public = 0 ORDER BY id DESC LIMIT ?1)",
             params![CARD_SECRETS_MAX as i64],
         )?;
         Ok(())
     }
 
-    /// The secrets of every own card nobody has used yet, oldest first.
+    /// TASK-595: hold `secret` as the secret of the public card: one that
+    /// every holder may use until it is revoked. There is one public card
+    /// at a time; another one held before is revoked
+    /// ([`Self::card_secret_revoke`]). Not counted in [`CARD_SECRETS_MAX`].
+    pub fn public_card_set(&self, secret: &[u8; RENDEZVOUS_SECRET_LEN], now_ms: i64) -> Result<()> {
+        match self.public_card_secret()? {
+            Some(held) if *held == *secret => return Ok(()),
+            Some(held) => {
+                self.card_secret_revoke(&held)?;
+            }
+            None => {}
+        }
+        // A one-shot card with the same secret becomes the public one.
+        if let Some(id) = self.card_secret_row(secret)? {
+            self.conn
+                .execute("DELETE FROM card_secrets WHERE id = ?1", params![id.0])?;
+        }
+        let sealed = self.seal_col(cells::CARD_SECRET, secret)?;
+        self.conn.execute(
+            "INSERT INTO card_secrets (secret, created_at_ms, public) VALUES (?1, ?2, 1)",
+            params![sealed, now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// TASK-595: the secret of the public card, when there is one.
+    pub fn public_card_secret(&self) -> Result<Option<RendezvousSecret>> {
+        Ok(self
+            .card_secret_rows()?
+            .into_iter()
+            .find(|(_, _, public)| *public)
+            .map(|(_, secret, _)| secret))
+    }
+
+    /// The secrets of every own one-shot card nobody has used yet, oldest
+    /// first. The public card is [`Self::public_card_secret`].
     pub fn card_secrets_all(&self) -> Result<Vec<RendezvousSecret>> {
         Ok(self
             .card_secret_rows()?
             .into_iter()
-            .map(|(_, secret)| secret)
+            .filter(|(_, _, public)| !*public)
+            .map(|(_, secret, _)| secret)
             .collect())
     }
 
@@ -364,17 +421,27 @@ impl Store {
     /// which of the two the other will dial first. The card's secret is then
     /// held beside the pair's as the candidate — listened on, for `peer`
     /// alone — so both directions stay open whichever side writes first.
+    ///
+    /// The public card is not spent: every peer proved on it is its contact.
+    /// One without a pair gets the card's secret as the pair's; one with a
+    /// pair keeps what it has, the card listens for it as for anyone.
     pub fn card_secret_adopt(
         &mut self,
         secret: &[u8; RENDEZVOUS_SECRET_LEN],
         peer: &[u8; ADDRESS_LEN],
         now_ms: i64,
     ) -> Result<bool> {
-        let Some(id) = self.card_secret_row(secret)? else {
+        let Some((id, public)) = self.card_secret_row(secret)? else {
             return Ok(self.rendezvous_get(peer)?.is_some_and(|held| {
                 *held.current == *secret || held.candidate.is_some_and(|c| *c == *secret)
             }));
         };
+        if public {
+            if self.rendezvous_get(peer)?.is_none() {
+                self.rendezvous_set_from_card(peer, secret, now_ms)?;
+            }
+            return Ok(true);
+        }
         let beside = self
             .rendezvous_get(peer)?
             .is_some_and(|held| *held.current != *secret);
@@ -409,43 +476,75 @@ impl Store {
 
     /// Revoke an own card: nobody is listened for on `secret` any more.
     /// `true` when a card held it.
+    ///
+    /// The public card's secret is also what its pairs were born with. A
+    /// pair that moved off it and still hears it for its grace stops; a pair
+    /// that never moved keeps it to seek its contact with and is muted —
+    /// this node answers nobody on it.
     pub fn card_secret_revoke(&self, secret: &[u8; RENDEZVOUS_SECRET_LEN]) -> Result<bool> {
-        let Some(id) = self.card_secret_row(secret)? else {
+        let Some((id, public)) = self.card_secret_row(secret)? else {
             return Ok(false);
         };
-        self.conn
-            .execute("DELETE FROM card_secrets WHERE id = ?1", params![id])?;
+        let pairs = if public {
+            self.rendezvous_all()?
+        } else {
+            Vec::new()
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM card_secrets WHERE id = ?1", params![id])?;
+        for (peer, held) in pairs {
+            if held.candidate.is_some_and(|kept| *kept == *secret) {
+                tx.execute(
+                    "UPDATE rendezvous_secrets SET candidate = NULL, candidate_until_ms = NULL
+                     WHERE peer = ?1",
+                    params![peer.as_slice()],
+                )?;
+            }
+            if *held.current == *secret {
+                tx.execute(
+                    "UPDATE rendezvous_secrets SET muted = 1 WHERE peer = ?1",
+                    params![peer.as_slice()],
+                )?;
+            }
+        }
+        tx.commit()?;
         Ok(true)
     }
 
-    fn card_secret_rows(&self) -> Result<Vec<(i64, RendezvousSecret)>> {
+    fn card_secret_rows(&self) -> Result<Vec<(i64, RendezvousSecret, bool)>> {
         if self.locked {
             return Err(StoreError::Locked);
         }
         let mut stmt = self
             .conn
-            .prepare("SELECT id, secret FROM card_secrets ORDER BY id")?;
+            .prepare("SELECT id, secret, public FROM card_secrets ORDER BY id")?;
         let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<Vec<(i64, Vec<u8>)>>>()?;
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, Vec<u8>, bool)>>>()?;
         rows.into_iter()
-            .map(|(id, sealed)| Ok((id, fixed(self.open_col(cells::CARD_SECRET, &sealed)?)?)))
+            .map(|(id, sealed, public)| {
+                Ok((
+                    id,
+                    fixed(self.open_col(cells::CARD_SECRET, &sealed)?)?,
+                    public,
+                ))
+            })
             .collect()
     }
 
     /// The row holding `secret`. The cells are sealed with a random nonce,
     /// so the match is on the opened value; the table is a handful of rows.
-    fn card_secret_row(&self, secret: &[u8; RENDEZVOUS_SECRET_LEN]) -> Result<Option<i64>> {
+    fn card_secret_row(&self, secret: &[u8; RENDEZVOUS_SECRET_LEN]) -> Result<Option<(i64, bool)>> {
         Ok(self
             .card_secret_rows()?
             .into_iter()
-            .find(|(_, held)| **held == *secret)
-            .map(|(id, _)| id))
+            .find(|(_, held, _)| **held == *secret)
+            .map(|(id, _, public)| (id, public)))
     }
 
     fn rendezvous_open(
         &self,
-        (secret, candidate, pending, card_born): Row,
+        (secret, candidate, pending, card_born, muted): Row,
     ) -> Result<RendezvousSecrets> {
         let current = fixed(self.open_col(cells::RENDEZVOUS_SECRET, &secret)?)?;
         let candidate = candidate
@@ -462,6 +561,7 @@ impl Store {
             candidate,
             pending,
             card_born,
+            muted,
         })
     }
 }
@@ -554,6 +654,67 @@ mod tests {
         assert_eq!(held.len(), CARD_SECRETS_MAX);
         assert_eq!(*held[0], card(1), "the oldest card was not retired");
         assert_eq!(*held[CARD_SECRETS_MAX - 1], card(CARD_SECRETS_MAX));
+    }
+
+    /// TASK-595: the public card is not spent by its holders, is one at a
+    /// time and is not counted among the one-shot cards.
+    #[test]
+    fn the_public_card_serves_every_holder_until_revoked() {
+        let mut s = store();
+        s.public_card_set(&K1, 1).unwrap();
+        s.public_card_set(&K1, 2).unwrap();
+        assert_eq!(s.public_card_secret().unwrap().as_deref(), Some(&K1));
+        assert!(s.card_secrets_all().unwrap().is_empty(), "not a one-shot");
+
+        assert!(s.card_secret_adopt(&K1, &PEER, 3).unwrap());
+        assert!(
+            s.card_secret_adopt(&K1, &OTHER, 4).unwrap(),
+            "a second holder"
+        );
+        for peer in [PEER, OTHER] {
+            let held = s.rendezvous_get(&peer).unwrap().unwrap();
+            assert_eq!((*held.current, held.card_born), (K1, true));
+        }
+        assert_eq!(s.public_card_secret().unwrap().as_deref(), Some(&K1));
+
+        // One pair moves off the card's secret, the other never does.
+        assert!(s.rendezvous_rekey_accept(&PEER, &K1, &K2, 5).unwrap());
+        assert_eq!(
+            s.rendezvous_get(&PEER)
+                .unwrap()
+                .unwrap()
+                .candidate
+                .as_deref(),
+            Some(&K1)
+        );
+
+        assert!(s.card_secret_revoke(&K1).unwrap());
+        assert_eq!(s.public_card_secret().unwrap(), None);
+        let moved = s.rendezvous_get(&PEER).unwrap().unwrap();
+        assert_eq!(
+            (*moved.current, moved.candidate, moved.muted),
+            (K2, None, false)
+        );
+        let stayed = s.rendezvous_get(&OTHER).unwrap().unwrap();
+        assert_eq!((*stayed.current, stayed.muted), (K1, true));
+        assert!(
+            !s.card_secret_adopt(&K1, &[0xEE; ADDRESS_LEN], 6).unwrap(),
+            "a revoked card admits nobody new"
+        );
+
+        // The muted pair moves at last and keeps nothing of the card.
+        assert!(s.rendezvous_rekey_accept(&OTHER, &K1, &K3, 7).unwrap());
+        let late = s.rendezvous_get(&OTHER).unwrap().unwrap();
+        assert_eq!(
+            (*late.current, late.candidate, late.muted),
+            (K3, None, false)
+        );
+
+        // A new public card replaces the one held.
+        s.public_card_set(&K2, 8).unwrap();
+        s.public_card_set(&K3, 9).unwrap();
+        assert_eq!(s.public_card_secret().unwrap().as_deref(), Some(&K3));
+        assert!(!s.card_secret_adopt(&K2, &[0xEE; ADDRESS_LEN], 10).unwrap());
     }
 
     #[test]

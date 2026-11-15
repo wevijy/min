@@ -232,6 +232,16 @@ the replaced secret is that secret's: I offers on it as above.
 A message in the wrong direction, of another length or version, or on a Link
 that is no pair's is ignored.
 
+A public card is one secret every holder may use until its owner revokes it.
+Each initiator proved on a Link to one of its addresses becomes a pair on the
+card's secret, born of a card, and moves off it as above; an initiator that
+already has a pair keeps what it holds. The card's addresses stay the card's:
+nobody is refused on them. Once revoked, the owner answers nothing on any
+address derived from the card's secret — no path answer, no `LinkProof`, no
+`UPG_REFUSED` — whether a pair kept that secret beside its own or still has
+it as current; such a pair is still sought with the secret, and moves at the
+first Link the owner raises.
+
 ### 3.8 Part A
 
 `0xC3 ‖ 0x02 ‖ mldsa_public(1952) ‖ name_hash(10)`, 1964 bytes. It is checked

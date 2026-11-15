@@ -772,6 +772,9 @@ pub(super) async fn handle_command<T: Transport>(
             contact::set_rendezvous_secret(state, clock, peer_hash, secret, true)
         }
         NodeCommand::AddCardSecret { secret } => contact::add_card_secret(state, clock, secret),
+        NodeCommand::SetPublicCardSecret { secret } => {
+            contact::set_public_card_secret(state, clock, secret)
+        }
         NodeCommand::RevokeCardSecret { secret } => contact::revoke_card_secret(state, secret),
         NodeCommand::ResetRatchet { peer_credential_pk } => {
             contact::reset_ratchet(state, peer_credential_pk)

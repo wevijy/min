@@ -1329,3 +1329,166 @@ async fn a_lost_answer_to_the_offer_does_not_part_the_pair() {
     );
     assert_eq!(got, (2, 2), "texts received by the holder and the owner");
 }
+
+/// What one run of the public card scene saw.
+#[derive(Debug, Default)]
+struct PublicRound {
+    /// Texts the owner received from the first holder and from the second.
+    received: (u32, u32),
+    /// The first holder received the owner's answer.
+    answered: bool,
+    /// Times a holder heard that the card was used by somebody else.
+    told: u32,
+    /// Pair Links the owner closed because they proved somebody else.
+    refused: u64,
+}
+
+/// TASK-595 AC#2. The line of [`card_round`], the card public: every holder
+/// may use it. The first holder writes and the owner answers; with `revoke`
+/// the owner then revokes the card. The second holder writes after that, and
+/// the first holder once more.
+async fn public_round(revoke: bool) -> PublicRound {
+    const OWNER: NodeId = NodeId(2);
+    const SECOND: NodeId = NodeId(4);
+    let send = |at_ms, who, to| ScheduledEvent {
+        at_ms,
+        action: ScheduledAction::Send {
+            who,
+            to,
+            payload_bytes: 64,
+        },
+    };
+    let revoke_at_ms = SEND_AT_MS + 2 * TEXT_GAP_MS;
+    let scenario = Scenario {
+        seed: 7,
+        nodes: 5,
+        topology: Topology::Line,
+        default_link: LinkModel::preset_tcp_lan(),
+        link_overrides: Vec::new(),
+        schedule: vec![
+            send(SEND_AT_MS, SENDER, OWNER),
+            send(SEND_AT_MS + TEXT_GAP_MS, OWNER, SENDER),
+            send(revoke_at_ms + TEXT_GAP_MS, SECOND, OWNER),
+            send(revoke_at_ms + 2 * TEXT_GAP_MS, SENDER, OWNER),
+        ],
+        medium: None,
+        propagation: None,
+        known_peers: vec![
+            KnownPeer {
+                who: SENDER,
+                peer: OWNER,
+            },
+            KnownPeer {
+                who: SECOND,
+                peer: OWNER,
+            },
+        ],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let config_fn = move |id: NodeId| {
+        let mut c = Config::default();
+        c.announce.personal = false;
+        if ![SENDER, OWNER, SECOND].contains(&id) {
+            c.transport.mode = TransportMode::On;
+        }
+        c
+    };
+    let mut run = min_sim::spawn_scenario_unpaired(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn line");
+    let address = |id: NodeId| run.nodes[id.0 as usize].dest_hash;
+    let (first_addr, owner_addr, second_addr) = (address(SENDER), address(OWNER), address(SECOND));
+    run.nodes[OWNER.0 as usize]
+        .cmd_tx
+        .send(NodeCommand::SetPublicCardSecret {
+            secret: SecretBytes::from(SECRET),
+        })
+        .await
+        .expect("SetPublicCardSecret accepted");
+    for holder in [SENDER, SECOND] {
+        run.nodes[holder.0 as usize]
+            .cmd_tx
+            .send(NodeCommand::SetRendezvousSecretFromCard {
+                peer_hash: owner_addr,
+                secret: SecretBytes::from(SECRET),
+            })
+            .await
+            .expect("the pair's secret accepted");
+    }
+
+    let mut round = PublicRound::default();
+    let phases = [
+        Duration::from_millis(revoke_at_ms),
+        WINDOW + Duration::from_millis(2 * TEXT_GAP_MS),
+    ];
+    for (phase, window) in phases.into_iter().enumerate() {
+        if phase == 1 && revoke {
+            run.nodes[OWNER.0 as usize]
+                .cmd_tx
+                .send(NodeCommand::RevokeCardSecret {
+                    secret: SecretBytes::from(SECRET),
+                })
+                .await
+                .expect("RevokeCardSecret accepted");
+        }
+        let watch = async {
+            while let Some((node, _, ev)) = run.next_event().await {
+                match ev {
+                    NodeEvent::ContactCardTaken { .. } => round.told += 1,
+                    NodeEvent::LxmfReceived { source_hash, .. } => {
+                        if node == OWNER && source_hash == first_addr {
+                            round.received.0 += 1;
+                        } else if node == OWNER && source_hash == second_addr {
+                            round.received.1 += 1;
+                        } else if node == SENDER && source_hash == owner_addr {
+                            round.answered = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        };
+        let _ = tokio::time::timeout(window, watch).await;
+    }
+    round.refused = run.nodes[OWNER.0 as usize]
+        .metrics
+        .snapshot()
+        .link_pq_pair_peer_mismatch;
+    run.shutdown().await;
+    round
+}
+
+/// TASK-595 AC#2. A public card lets every holder in, and a pair born on it
+/// outlives it. Once the owner revokes the card, a holder that comes later
+/// finds nobody: no delivery, no refusal, no word that the card was taken —
+/// the owner's node is silent on the card's addresses.
+#[tokio::test(start_paused = true)]
+async fn revoked_public_card_finds_nobody() {
+    // Control: the card not revoked, both holders get in.
+    let open = public_round(false).await;
+    assert_eq!(open.received, (2, 1), "a public card admits all: {open:?}");
+    assert!(open.answered, "the owner's answer: {open:?}");
+    assert_eq!(
+        (open.told, open.refused),
+        (0, 0),
+        "nobody is refused: {open:?}"
+    );
+
+    let revoked = public_round(true).await;
+    assert_eq!(
+        revoked.received,
+        (2, 0),
+        "the first holder's pair lives, the late holder finds nobody: {revoked:?}"
+    );
+    assert!(revoked.answered, "the owner's answer: {revoked:?}");
+    assert_eq!(
+        (revoked.told, revoked.refused),
+        (0, 0),
+        "a revoked card answers nothing: {revoked:?}"
+    );
+}
