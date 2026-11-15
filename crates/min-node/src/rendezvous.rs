@@ -422,7 +422,8 @@ impl Rendezvous {
     ///
     /// TASK-595: after a Link nobody answered ([`Rendezvous::unanswered`])
     /// a pair that keeps a secret beside its current one is asked on that
-    /// one, and back, in turn.
+    /// one, and back, in turn, until a Link proves the contact
+    /// ([`Rendezvous::answered`]).
     pub fn seek(&mut self, peer: &[u8; ADDRESS_LEN], in_flight: Duration) -> Option<Seek> {
         let now = Instant::now();
         let secrets = self.secrets.get(peer)?;
@@ -475,8 +476,9 @@ impl Rendezvous {
         }
     }
 
-    /// TASK-595: `peer` answered a Link: it is sought on the pair's current
-    /// secret again.
+    /// TASK-595: a Link's upgrade proved `peer` at its other end: it is
+    /// sought on the pair's current secret again. Not on a `LinkProof`: the
+    /// key of an address of a card's secret is known to all who saw the card.
     pub fn answered(&mut self, peer: &[u8; ADDRESS_LEN]) {
         self.beside_next.remove(peer);
     }

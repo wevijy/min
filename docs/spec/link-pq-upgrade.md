@@ -225,7 +225,9 @@ a path answer — a relay gives one from its table — so the verdict is the
 Link: when a `LinkRequest` on an address of the current secret gets no
 `LinkProof`, the next path request and `LinkRequest` for that contact go to
 the address of the replaced secret, and after another silence back, in turn.
-A `LinkProof` returns the seeker to the current secret. The Link raised on
+A Link whose upgrade proves the contact returns the seeker to the current
+secret; a `LinkProof` alone does not, since the key of an address of a card's
+secret is known to everyone who saw the card. The Link raised on
 the replaced secret is that secret's: I offers on it as above.
 A message in the wrong direction, of another length or version, or on a Link
 that is no pair's is ignored.

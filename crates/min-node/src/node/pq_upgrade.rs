@@ -652,6 +652,9 @@ async fn offer_pair_rekey<T: Transport>(
     let Some((peer, secret, key)) = pair_of_upgraded_link(&link_id, state) else {
         return;
     };
+    // The upgrade proved the pair's contact at the other end. A `LinkProof`
+    // alone does not: on a card's secret anyone who saw the card signs one.
+    state.rendezvous.answered(&peer);
     // A Link on the secret kept beside the current one: the contact was
     // found there and nowhere else — it holds no later secret (restored
     // from a backup taken before the pair moved), and the pair moves anew.
