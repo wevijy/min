@@ -84,13 +84,16 @@ sealed interface NfcNotice {
     /** Own card could not be assembled (no identity / FFI error). */
     class ExportFailed(val message: String) : NfcNotice
 
+    /** TASK-595: the public link is still out: its revocation did not go through. */
+    data object PublicRevokeFailed : NfcNotice
+
     /**
      * ONBOARD-1: our own card is assembled and wrapped in a link — what remains is to
      * copy it. A separate outcome, not a state field: copying is a user
      * action, and the button for it sits with the other
      * outcomes.
      */
-    class LinkReady(val link: String) : NfcNotice
+    class LinkReady(val link: String, val public: Boolean = false) : NfcNotice
 }
 
 data class NfcExchangeUi(
@@ -104,6 +107,8 @@ data class NfcExchangeUi(
     val qrFrames: List<String>? = null,
     /** TASK-396: frames of a card being filmed; `null` — none read yet. */
     val scan: CardScan? = null,
+    /** TASK-595: a public link is out and not revoked. */
+    val publicLink: Boolean = false,
 )
 
 /** TASK-396: how far the camera got with a card: [received] of [total] frames. */
@@ -346,6 +351,56 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * TASK-595: the public link — one card every holder may use until it is
+     * revoked. The same link from call to call; the person was warned before
+     * this is called ([org.min.android.ui.contacts.PublicLinkBlock]).
+     */
+    fun exportPublicLink() {
+        val app = getApplication<MinApp>()
+        val identity = app.activeIdentity ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { app.nodeRepository.publicCardExport(identity, identity) }
+            }.onSuccess { card ->
+                _state.update {
+                    it.copy(publicLink = true, notice = NfcNotice.LinkReady(IntroUri.build(card), public = true))
+                }
+            }.onFailure { e ->
+                Timber.w(e, "public card could not be assembled")
+                _state.update { it.copy(notice = NfcNotice.ExportFailed(e.message ?: "export")) }
+            }
+        }
+    }
+
+    /**
+     * TASK-595: revoke the public link. The row stays until the node took
+     * the revocation: a failure must not read as "revoked".
+     */
+    fun revokePublicLink() {
+        val app = getApplication<MinApp>()
+        val identity = app.activeIdentity ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { app.nodeRepository.publicCardRevoke(identity) }
+            }.onSuccess {
+                _state.update { it.copy(publicLink = false, notice = null) }
+            }.onFailure { e ->
+                Timber.w(e, "public card not revoked")
+                _state.update { it.copy(notice = NfcNotice.PublicRevokeFailed) }
+            }
+        }
+    }
+
+    private suspend fun readPublicLink() {
+        val app = getApplication<MinApp>()
+        val identity = app.activeIdentity ?: return
+        val active = withContext(Dispatchers.IO) {
+            runCatching { app.nodeRepository.publicCardActive(identity) }.getOrDefault(false)
+        }
+        _state.update { it.copy(publicLink = active) }
+    }
+
+    /**
      * ONBOARD-1: accept a card from a pasted link.
      *
      * From here on it is exactly the same [importCard] as for the tap: parsing the link
@@ -365,6 +420,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
     /** Show our card as a loop of QR frames: the carrier that needs no network and no NFC. */
     fun showQr() {
         viewModelScope.launch {
+            readPublicLink()
             val card = ownCard() ?: return@launch
             _state.value = _state.value.copy(qrFrames = IntroQr.frames(card))
         }

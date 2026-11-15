@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,6 +44,7 @@ import org.min.android.R
 import org.min.android.qr.IntroQr
 import org.min.android.security.SensitiveClipboard
 import org.min.android.ui.components.AnimatedQr
+import org.min.android.ui.components.CopyFeedback
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.copyPulse
 import org.min.android.ui.components.rememberCopyFeedback
@@ -67,6 +69,9 @@ internal fun CardShowPane(
     notice: NfcNotice?,
     onTap: () -> Unit,
     onLink: () -> Unit,
+    publicLink: Boolean = false,
+    onPublicLink: () -> Unit = {},
+    onRevokePublic: () -> Unit = {},
 ) {
     var shown by remember(frames) { mutableIntStateOf(0) }
     Box(
@@ -125,6 +130,7 @@ internal fun CardShowPane(
     }
     val context = LocalContext.current
     val feedback = rememberCopyFeedback()
+    val publicFeedback = rememberCopyFeedback()
     // Keyed by the notice, not the text: a second tap builds an equal link
     // and must be confirmed again.
     val ready = notice as? NfcNotice.LinkReady
@@ -135,7 +141,7 @@ internal fun CardShowPane(
             // and leaves the clipboard after `SensitiveClipboard.CLEAR_AFTER`,
             // like the recovery phrase.
             SensitiveClipboard.copy(context, ready.link)
-            feedback.copied()
+            if (ready.public) publicFeedback.copied() else feedback.copied()
         }
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -146,6 +152,116 @@ internal fun CardShowPane(
             onLink,
             Modifier.weight(1f).copyPulse(feedback).semantics { liveRegion = LiveRegionMode.Polite },
         )
+    }
+    PublicLinkBlock(
+        active = publicLink,
+        copied = publicFeedback,
+        revokeFailed = notice is NfcNotice.PublicRevokeFailed,
+        onLink = onPublicLink,
+        onRevoke = onRevokePublic,
+    )
+}
+
+/** What [PublicLinkBlock] is asking the person to confirm. */
+private enum class PublicAsk { CREATE, REVOKE }
+
+/**
+ * TASK-595: the public link — one that works for everyone who has it until
+ * it is revoked. Creating it is confirmed under a plain warning of what its
+ * holders can do (AC#3); once it is out the button copies it and a second
+ * action revokes it. The questions are asked in place: the sheet is already
+ * a window over the screen.
+ */
+@Composable
+internal fun PublicLinkBlock(
+    active: Boolean,
+    copied: CopyFeedback,
+    revokeFailed: Boolean,
+    onLink: () -> Unit,
+    onRevoke: () -> Unit,
+) {
+    var ask by remember { mutableStateOf<PublicAsk?>(null) }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        when (ask) {
+            null -> {
+                CardButton(
+                    icon = null,
+                    label = stringResource(
+                        when {
+                            copied.shown -> R.string.card_public_copied
+                            active -> R.string.card_public_copy
+                            else -> R.string.card_public
+                        },
+                    ),
+                    onClick = { if (active) onLink() else ask = PublicAsk.CREATE },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .copyPulse(copied)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                if (revokeFailed) {
+                    Text(
+                        stringResource(R.string.card_public_revoke_failed),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+                if (active) {
+                    Text(
+                        stringResource(R.string.card_public_revoke),
+                        color = MaterialTheme.minColors.text2,
+                        style = MaterialTheme.typography.labelLarge,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .clip(MinShapes.button)
+                            .clickable(role = Role.Button) { ask = PublicAsk.REVOKE }
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                    )
+                }
+            }
+            PublicAsk.CREATE -> PublicQuestion(
+                text = stringResource(R.string.card_public_warn),
+                confirm = stringResource(R.string.card_public_create),
+                onConfirm = {
+                    ask = null
+                    onLink()
+                },
+                onCancel = { ask = null },
+            )
+            PublicAsk.REVOKE -> PublicQuestion(
+                text = stringResource(R.string.card_public_revoke_warn),
+                confirm = stringResource(R.string.card_public_revoke_confirm),
+                onConfirm = {
+                    ask = null
+                    onRevoke()
+                },
+                onCancel = { ask = null },
+            )
+        }
+    }
+}
+
+/** The warning and its two answers. */
+@Composable
+private fun PublicQuestion(text: String, confirm: String, onConfirm: () -> Unit, onCancel: () -> Unit) {
+    Text(
+        text,
+        color = MaterialTheme.colorScheme.onSurface,
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier
+            .widthIn(max = CARD_TEXT)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+    )
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        CardButton(null, stringResource(R.string.card_public_cancel), onCancel, Modifier.weight(1f))
+        CardButton(null, confirm, onConfirm, Modifier.weight(1f))
     }
 }
 
@@ -188,7 +304,27 @@ private fun CardShowPanePreview() {
                 notice = null,
                 onTap = {},
                 onLink = {},
+                publicLink = true,
             )
+        }
+    }
+}
+
+@MinPreviews
+@Composable
+private fun PublicLinkBlockPreview() {
+    MinPreviewSurface {
+        Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            PublicLinkBlock(false, rememberCopyFeedback(), revokeFailed = false, onLink = {}, onRevoke = {})
+            PublicLinkBlock(true, rememberCopyFeedback(), revokeFailed = true, onLink = {}, onRevoke = {})
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                PublicQuestion(
+                    stringResource(R.string.card_public_warn),
+                    stringResource(R.string.card_public_create),
+                    onConfirm = {},
+                    onCancel = {},
+                )
+            }
         }
     }
 }

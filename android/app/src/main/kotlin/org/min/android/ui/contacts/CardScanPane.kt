@@ -88,7 +88,7 @@ internal fun CardScanPane(
     val camera = when {
         linked -> null
         link is CardLink.Refused && notice == link.reason -> null
-        notice is NfcNotice.LinkReady -> null
+        notice is NfcNotice.LinkReady || notice is NfcNotice.PublicRevokeFailed -> null
         notice is NfcNotice.Added && notice.source != CardSource.CAMERA -> null
         else -> notice
     }

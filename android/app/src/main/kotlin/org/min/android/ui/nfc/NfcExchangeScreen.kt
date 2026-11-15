@@ -110,7 +110,7 @@ private fun NfcUnavailable(message: String, action: Pair<String, () -> Unit>?) {
 private fun TapNotice(notice: NfcNotice) {
     when (notice) {
         // The contact is on the panel; a link is not this page's business.
-        is NfcNotice.Added, is NfcNotice.LinkReady -> Unit
+        is NfcNotice.Added, is NfcNotice.LinkReady, is NfcNotice.PublicRevokeFailed -> Unit
         is NfcNotice.NotArmed -> NoticeText(stringResource(R.string.nfc_err_not_armed))
         is NfcNotice.NotOurCard -> NoticeText(stringResource(R.string.nfc_err_not_ours))
         is NfcNotice.Interrupted -> NoticeText(stringResource(R.string.nfc_err_interrupted))

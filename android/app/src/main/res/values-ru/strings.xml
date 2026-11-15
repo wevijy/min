@@ -1041,6 +1041,17 @@
     <string name="card_tap">Касание</string>
     <string name="card_link">Ссылка</string>
     <string name="card_link_copied">Ссылка скопирована</string>
+    <!-- TASK-595: the public link on "Show" — works for everyone who has it until revoked. -->
+    <string name="card_public">Публичная ссылка</string>
+    <string name="card_public_copy">Скопировать публичную ссылку</string>
+    <string name="card_public_copied">Публичная ссылка скопирована</string>
+    <string name="card_public_warn">Публичная ссылка работает у всех, у кого она есть, сколько угодно раз. Пока вы её не отзовёте, каждый, у кого она есть, может написать вам и видеть, в сети ли вы. Старые копии ссылки перестают работать через 2–3 недели — берите свежую здесь.</string>
+    <string name="card_public_create">Создать ссылку</string>
+    <string name="card_public_cancel">Отмена</string>
+    <string name="card_public_revoke">Отозвать публичную ссылку</string>
+    <string name="card_public_revoke_warn">Новые люди больше не найдут вас по этой ссылке. Все, кто уже добавил вас, останутся в контактах.</string>
+    <string name="card_public_revoke_confirm">Отозвать</string>
+    <string name="card_public_revoke_failed">Не удалось отозвать ссылку — она ещё работает. Попробуйте снова.</string>
     <!-- TASK-414: поле для ссылки-визитки друга на «Сканировать». -->
     <string name="card_link_label">Или вставьте ссылку-визитку друга</string>
     <string name="card_link_paste">Вставить</string>

@@ -163,6 +163,9 @@ private fun CardTabs(
             notice = ui.notice,
             onTap = { dispatch(CardSheetEvent.OpenTap) },
             onLink = vm::exportLink,
+            publicLink = ui.publicLink,
+            onPublicLink = vm::exportPublicLink,
+            onRevokePublic = vm::revokePublicLink,
         )
         CardSheetMode.SCAN -> CardScanPane(
             scan = ui.scan,
@@ -185,7 +188,7 @@ private fun CardTabs(
 
 /** What the import of a pasted link said, as a sheet event; `null` — nothing yet. */
 private fun linkAnswer(notice: NfcNotice?): CardSheetEvent? = when (notice) {
-    null, is NfcNotice.LinkReady -> null
+    null, is NfcNotice.LinkReady, is NfcNotice.PublicRevokeFailed -> null
     is NfcNotice.Added ->
         if (notice.source == CardSource.LINK) {
             CardSheetEvent.LinkRead(notice.name.ifBlank { notice.hashHex.take(8) }, notice.hashHex)
