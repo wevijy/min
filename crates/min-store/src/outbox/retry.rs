@@ -385,6 +385,18 @@ impl Store {
         Ok(n)
     }
 
+    /// TASK-610: [`Store::outbox_redrive_retried`] for every peer at once — a
+    /// new neighbour may be the way to any of them. The ACK window stays
+    /// inviolable and `attempts` untouched, for the reasons given there.
+    pub fn outbox_redrive_retried_all(&self, now_ms: i64) -> Result<usize> {
+        let n = self.conn.execute(
+            "UPDATE outbox SET next_attempt_at_ms = ?1 \
+             WHERE status = 'in_flight' AND next_attempt_at_ms > ?1 AND attempts > 1",
+            params![now_ms],
+        )?;
+        Ok(n)
+    }
+
     /// MSGR-DELIVERY: `in_flight` rows whose ACK deadline has expired. Lite query
     /// (plain columns only) ⇒ works with locked-Store, unlike
     /// [`Store::outbox_claim_due`]. The caller decides: retry with backoff or

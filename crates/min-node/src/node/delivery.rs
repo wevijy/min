@@ -996,6 +996,45 @@ pub(super) fn redrive_delivery_queue(
     }
 }
 
+/// TASK-610: the least pause between two pulls of the queue by a new
+/// neighbour. The first rung of the queue's own ladder
+/// ([`min_store::retry::BASE`]): a neighbour whose connection flaps makes
+/// this node ask no more often than a fresh message would.
+pub(super) const NEIGHBOUR_REDRIVE_MIN_GAP: Duration = min_store::retry::BASE;
+
+/// TASK-610: a new direct neighbour ⇒ the rows that wait on the backoff
+/// ladder become due now, whoever they are for. A contact no longer announces
+/// itself, so its return is learned only by asking for a path to the pair's
+/// address; the ladder asks once an hour at its top, and a neighbour that
+/// just appeared may be the contact or the way to it. The delivery tick does
+/// the rest: a due row with no session starts the seek.
+///
+/// The ACK window is untouched (the narrow arm of
+/// [`redrive_delivery_queue`]); [`RedriveOnAnnounce::Off`] switches this off
+/// as well.
+///
+/// [`RedriveOnAnnounce::Off`]: crate::config::RedriveOnAnnounce::Off
+pub(super) fn redrive_for_new_neighbour(
+    store: &min_store::Store,
+    last: &mut Option<tokio::time::Instant>,
+    now_ms: i64,
+    policy: DeliveryPolicy,
+) {
+    if policy.redrive_on_announce == crate::config::RedriveOnAnnounce::Off {
+        return;
+    }
+    let now = tokio::time::Instant::now();
+    if last.is_some_and(|at| now.duration_since(at) < NEIGHBOUR_REDRIVE_MIN_GAP) {
+        return;
+    }
+    *last = Some(now);
+    match store.outbox_redrive_retried_all(now_ms) {
+        Ok(0) => {}
+        Ok(rows) => debug!(rows, "TASK-610: new neighbour — queue pulled up"),
+        Err(e) => warn!(error = %e, "TASK-610: queue re-drive failed"),
+    }
+}
+
 /// TASK-385: whether a peer's announce says it is back, so its queue is worth
 /// pulling forward. An announce from a peer heard within
 /// [`PEER_AWAY_AFTER_ANNOUNCE_PERIODS`] of our own periods is no news: the

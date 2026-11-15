@@ -1492,3 +1492,104 @@ async fn revoked_public_card_finds_nobody() {
         "a revoked card answers nothing: {revoked:?}"
     );
 }
+
+/// How long the target of [`delay_after_return`] stays away: long enough for
+/// the sender's queue to climb its backoff ladder (30 s → … → 1 h) to a rung
+/// of minutes.
+const AWAY_UNTIL_MS: u64 = 600_000;
+
+/// A text sent while the target is off the air; the target returns at
+/// [`AWAY_UNTIL_MS`]. How long after that the text arrives — `None` if it
+/// has not within an hour.
+async fn delay_after_return(nodes: u32) -> Option<Duration> {
+    let target = NodeId(nodes - 1);
+    let scenario = Scenario {
+        seed: 7,
+        nodes,
+        topology: Topology::Line,
+        default_link: LinkModel::preset_tcp_lan(),
+        link_overrides: Vec::new(),
+        schedule: vec![
+            ScheduledEvent {
+                at_ms: 1_000,
+                action: ScheduledAction::NodeOffline { id: target },
+            },
+            ScheduledEvent {
+                at_ms: SEND_AT_MS,
+                action: ScheduledAction::Send {
+                    who: SENDER,
+                    to: target,
+                    payload_bytes: 64,
+                },
+            },
+            ScheduledEvent {
+                at_ms: AWAY_UNTIL_MS,
+                action: ScheduledAction::NodeOnline { id: target },
+            },
+        ],
+        medium: None,
+        propagation: None,
+        known_peers: vec![
+            KnownPeer {
+                who: SENDER,
+                peer: target,
+            },
+            KnownPeer {
+                who: target,
+                peer: SENDER,
+            },
+        ],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let config_fn = move |id: NodeId| {
+        let mut c = Config::default();
+        c.announce.personal = false;
+        if id != SENDER && id != target {
+            c.transport.mode = TransportMode::On;
+        }
+        c
+    };
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn line");
+    let address = |id: NodeId| run.nodes[id.0 as usize].dest_hash;
+    for (who, peer_hash) in [(SENDER, address(target)), (target, address(SENDER))] {
+        run.nodes[who.0 as usize]
+            .cmd_tx
+            .send(NodeCommand::SetRendezvousSecret {
+                peer_hash,
+                secret: SecretBytes::from(SECRET),
+            })
+            .await
+            .expect("SetRendezvousSecret accepted");
+    }
+    let end_ms = AWAY_UNTIL_MS + 3_600_000;
+    let mut arrived_ms = None;
+    while run.net.now_ms() < end_ms && arrived_ms.is_none() {
+        let next = tokio::time::timeout(Duration::from_secs(1), run.next_event()).await;
+        if let Ok(Some((node, _, NodeEvent::LxmfReceived { .. }))) = next {
+            if node == target {
+                arrived_ms = Some(run.net.now_ms());
+            }
+        }
+    }
+    run.shutdown().await;
+    arrived_ms.map(|at| Duration::from_millis(at.saturating_sub(AWAY_UNTIL_MS)))
+}
+
+/// TASK-610. The contact comes back as a direct neighbour after ten minutes
+/// away: the text that waited leaves on that event, not on the next rung of
+/// the queue's backoff (measured before: 390 s after the return).
+#[tokio::test(start_paused = true)]
+async fn a_waiting_text_leaves_when_the_contact_becomes_a_neighbour() {
+    let delay = delay_after_return(2).await;
+    assert!(
+        delay.is_some_and(|d| d <= Duration::from_secs(30)),
+        "a new neighbour did not start the seek: {delay:?}"
+    );
+}

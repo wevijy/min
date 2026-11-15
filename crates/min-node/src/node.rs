@@ -1251,6 +1251,7 @@ pub async fn node_loop<T: Transport>(
             wire_clock: Default::default(),
             read_receipts_owed: HashMap::new(),
             heard_receipts_owed: HashMap::new(),
+            neighbour_redrive_at: None,
         },
         device: DeviceState {
             background_delivery,
@@ -1567,6 +1568,12 @@ pub async fn node_loop<T: Transport>(
                         .await;
                     }
                     request_node_path_at_start(&env, &transport, &mut state).await;
+                    delivery::redrive_for_new_neighbour(
+                        &state.store,
+                        &mut state.delivery.neighbour_redrive_at,
+                        env.clock.unix_ms_i64(),
+                        env.delivery_policy,
+                    );
                 }
                 TransportEvent::PeerDisconnected(addr) => {
                     info!(?addr, "peer disconnected");

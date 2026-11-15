@@ -227,6 +227,7 @@ mod queue1_blocked_send_drops {
                 wire_clock: Default::default(),
                 read_receipts_owed: HashMap::new(),
                 heard_receipts_owed: HashMap::new(),
+                neighbour_redrive_at: None,
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -1109,6 +1110,7 @@ mod node_helper_tests {
                 wire_clock: Default::default(),
                 read_receipts_owed: std::collections::HashMap::new(),
                 heard_receipts_owed: std::collections::HashMap::new(),
+                neighbour_redrive_at: None,
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -5415,6 +5417,7 @@ mod delivery_tick_establish_tests {
                 wire_clock: Default::default(),
                 read_receipts_owed: std::collections::HashMap::new(),
                 heard_receipts_owed: std::collections::HashMap::new(),
+                neighbour_redrive_at: None,
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -5900,6 +5903,7 @@ mod prekey_rotation_tick_tests {
                 wire_clock: Default::default(),
                 read_receipts_owed: std::collections::HashMap::new(),
                 heard_receipts_owed: std::collections::HashMap::new(),
+                neighbour_redrive_at: None,
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -6313,6 +6317,7 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
                 wire_clock: Default::default(),
                 read_receipts_owed: HashMap::new(),
                 heard_receipts_owed: HashMap::new(),
+                neighbour_redrive_at: None,
             },
             device: crate::node::DeviceState {
                 background_delivery: false,

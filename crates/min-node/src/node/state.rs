@@ -167,6 +167,9 @@ pub(super) struct DeliveryState {
     /// heard, until the peer's next announce — as [`Self::read_receipts_owed`],
     /// but a list: each voice is named, none covers another.
     pub(super) heard_receipts_owed: HashMap<[u8; ADDRESS_LEN], Vec<f64>>,
+    /// TASK-610: when a new neighbour last pulled the waiting rows forward
+    /// ([`super::delivery::redrive_for_new_neighbour`]).
+    pub(super) neighbour_redrive_at: Option<tokio::time::Instant>,
 }
 
 /// TASK-379: one step of [`WireClock`], the clock's own resolution.

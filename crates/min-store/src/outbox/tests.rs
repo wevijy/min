@@ -2093,3 +2093,38 @@ fn resend_clears_the_waiting_mark() {
     assert_eq!(row.status, Status::InFlight);
     assert_eq!(row.waiting_peer_since_ms, None);
 }
+
+/// TASK-610: a new neighbour pulls the backed-off rows of every peer, and
+/// leaves a row whose ACK window is still open where it is.
+#[test]
+fn redrive_for_a_new_neighbour_takes_backed_off_rows_of_every_peer() {
+    let store = Store::open_in_memory().unwrap();
+    let fresh = store.outbox_insert([1; ADDRESS_LEN], b"a", 1000).unwrap();
+    let waiting: Vec<i64> = [[1; ADDRESS_LEN], [2; ADDRESS_LEN]]
+        .into_iter()
+        .map(|peer| store.outbox_insert(peer, b"b", 1000).unwrap())
+        .collect();
+    for id in waiting.iter().copied().chain([fresh]) {
+        store
+            .outbox_promote_to_in_flight_until(id, 3_600_000)
+            .unwrap();
+    }
+    for id in &waiting {
+        store.outbox_reschedule_unacked(*id, 3_600_000).unwrap();
+    }
+
+    assert_eq!(store.outbox_redrive_retried_all(50_000).unwrap(), 2);
+    let mut due: Vec<i64> = store
+        .outbox_due_unacked(50_000, 10)
+        .unwrap()
+        .iter()
+        .map(|row| row.id)
+        .collect();
+    due.sort_unstable();
+    assert_eq!(due, waiting, "the row in its ACK window stays");
+    assert_eq!(
+        store.outbox_redrive_retried_all(50_000).unwrap(),
+        0,
+        "nothing is left to pull"
+    );
+}
