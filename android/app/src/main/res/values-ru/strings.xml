@@ -799,6 +799,7 @@
     <string name="pq_core_only">Ключ ещё подтягивается — напишет, когда сойдёмся</string>
     <string name="pq_unknown">Пока не знаем этот адрес — ждём, когда он появится в сети</string>
     <string name="pq_card_taken">Нужна новая ссылка</string>
+    <string name="chat_card_taken_note">Ссылкой, по которой вы добавили %1$s, уже воспользовался кто-то другой, и ваши сообщения не дойдут. Попросите новую ссылку и добавьте её — переписка продолжится здесь.</string>
     <!-- CHANNEL-S4: поиск каналов. -->
     <string name="channels_find">Найти каналы</string>
     <string name="channels_find_hint">Кого слышно рядом, каталог узла, ссылка</string>

@@ -421,6 +421,8 @@ fun ChatScreen(
             ChatTrustBanner(collision = collision, onVerify = onVerify)
         }
 
+        if (pqBinding == uniffi.min_ffi.PqBinding.CARD_TAKEN) CardTakenNote(peerName)
+
         // TASK-564: the list area also holds the "N new" pill and the Undo snackbar.
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
         val mode = when {

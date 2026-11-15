@@ -787,6 +787,7 @@
     <string name="pq_core_only">Key still arriving — will work once we meet</string>
     <string name="pq_unknown">This address is unknown yet — waiting for it to show up on the network</string>
     <string name="pq_card_taken">Needs a new link</string>
+    <string name="chat_card_taken_note">The link you used to add %1$s has already been used by someone else, so your messages will not arrive. Ask for a new link and add it — the chat continues here.</string>
     <!-- CHANNEL-S4: channel discovery. -->
     <string name="channels_find">Find channels</string>
     <string name="channels_find_hint">Heard nearby, a node catalog, a link</string>
