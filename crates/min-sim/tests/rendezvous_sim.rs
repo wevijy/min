@@ -853,8 +853,11 @@ async fn a_pair_born_of_a_card_moves_to_its_own_secret() {
 /// TASK-595. Two who exchanged cards (an NFC tap, each scanning the other's
 /// QR), one relay between them. Each holds the other's card as the pair's
 /// secret and its own card unused, as the two imports leave them. Both write
-/// at the same moment, twice. Returns the texts each end received.
-async fn mutual_round() -> ((u32, u32), Wire) {
+/// at the same moment, twice. With `from_card` each knows the other's secret
+/// came from a card, as the import tells it, and each offers the pair a
+/// secret of its own on the Link it raised. Returns the texts each end
+/// received.
+async fn mutual_round(from_card: bool) -> ((u32, u32), Wire) {
     const PEER: NodeId = NodeId(2);
     const OWN: [[u8; 32]; 2] = [[0x1A; 32], [0x2B; 32]];
     /// Long enough for the Links of the first exchange to be gone: the
@@ -926,12 +929,14 @@ async fn mutual_round() -> ((u32, u32), Wire) {
         })
         .await
         .expect("AddCardSecret accepted");
-        cmd.send(NodeCommand::SetRendezvousSecret {
-            peer_hash,
-            secret: SecretBytes::from(taken),
+        let secret = SecretBytes::from(taken);
+        cmd.send(if from_card {
+            NodeCommand::SetRendezvousSecretFromCard { peer_hash, secret }
+        } else {
+            NodeCommand::SetRendezvousSecret { peer_hash, secret }
         })
         .await
-        .expect("SetRendezvousSecret accepted");
+        .expect("the pair's secret accepted");
     }
 
     let mut got = (0, 0);
@@ -960,7 +965,23 @@ async fn mutual_round() -> ((u32, u32), Wire) {
 /// `min_node::rendezvous::tests::exchanged_cards_survive_a_dial_from_each_side_at_once`.
 #[tokio::test(start_paused = true)]
 async fn exchanged_cards_survive_both_writing_at_once() {
-    let (got, wire) = mutual_round().await;
+    let (got, wire) = mutual_round(false).await;
+    assert_eq!(got, (2, 2), "texts received by each end");
+    let found = leaks(&wire);
+    assert!(
+        found.is_empty(),
+        "permanent identity on the air: {found:#?}"
+    );
+}
+
+/// TASK-595. The same two, each knowing the other's secret came from a card:
+/// each raises a Link at the same moment and offers the pair a secret of its
+/// own on it. Whatever order the offers land in, the two must end on one
+/// secret: the second exchange, after the first Links are gone, finds each
+/// end from the other.
+#[tokio::test(start_paused = true)]
+async fn exchanged_cards_survive_offers_from_both_ends() {
+    let (got, wire) = mutual_round(true).await;
     assert_eq!(got, (2, 2), "texts received by each end");
     let found = leaks(&wire);
     assert!(
@@ -1125,4 +1146,186 @@ async fn a_restored_end_finds_its_contact_again() {
             "texts the holder and the owner received after the restore, {after:?}"
         );
     }
+}
+
+/// What [`late_short_upgrade_word`] does with the frames it picks.
+static LOSE_THE_ANSWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How many short upgrade words each Link carried from the watched node.
+static BARE_WORDS: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// A frame carrying a short word of the Link upgrade — a header with little
+/// or nothing after it — past the second such word of its Link. A responder
+/// on a clean line sends three: the answer to the announce, M4, and the
+/// answer to a pair-secret offer; the last looks like M4 on the air, so it
+/// is told by its place. Counts every word in [`BARE_WORDS`]; `true`, losing
+/// the frame, only under [`LOSE_THE_ANSWER`].
+fn late_short_upgrade_word(wire: &[u8]) -> bool {
+    /// A sealed header with a few bytes is far below this; M1–M3 far above.
+    const BARE_WORD_MAX: usize = 64;
+    /// The announce's answer and M4.
+    const BEFORE_THE_ANSWER: u32 = 2;
+    let Ok(packet) = min_packet::DataPacket::from_bytes(wire) else {
+        return false;
+    };
+    if packet.context != min_ratchet::link_upgrade::CONTEXT_LINK_PQ_UPGRADE
+        || packet.encrypted_token.len() > BARE_WORD_MAX
+    {
+        return false;
+    }
+    let link = format!("{:?}", packet.target);
+    let mut words = BARE_WORDS.lock().expect("counter");
+    let nth = match words.iter_mut().find(|(seen, _)| *seen == link) {
+        Some((_, count)) => {
+            *count += 1;
+            *count
+        }
+        None => {
+            words.push((link, 1));
+            1
+        }
+    };
+    nth > BEFORE_THE_ANSWER && LOSE_THE_ANSWER.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// TASK-595. A holder of a card, a relay, the card's owner; four texts, one
+/// way then the other, twice, each after the Links before it are gone. With
+/// `lose_answer` every answer of the owner to a pair-secret offer is lost.
+/// Returns the texts the holder and the owner received and how many short
+/// upgrade words the owner sent on each of its Links.
+async fn lost_answer_round(lose_answer: bool) -> ((u32, u32), Vec<u32>) {
+    const OWNER: NodeId = NodeId(2);
+    /// Long enough for the Links of the text before to be gone.
+    const AGAIN_MS: u64 = 20 * 60_000;
+    let send = |nth: u64, who, to| ScheduledEvent {
+        at_ms: SEND_AT_MS + nth * AGAIN_MS,
+        action: ScheduledAction::Send {
+            who,
+            to,
+            payload_bytes: 64,
+        },
+    };
+    let scenario = Scenario {
+        seed: 7,
+        nodes: 3,
+        topology: Topology::Line,
+        default_link: LinkModel::preset_tcp_lan(),
+        link_overrides: Vec::new(),
+        // The holder is away between the texts: no Link outlives the
+        // absence, and every text has to find its contact anew.
+        schedule: [
+            send(0, SENDER, OWNER),
+            send(1, OWNER, SENDER),
+            send(2, SENDER, OWNER),
+            send(3, OWNER, SENDER),
+        ]
+        .into_iter()
+        .chain((0..3).flat_map(|nth| {
+            let after = SEND_AT_MS + nth * AGAIN_MS;
+            [
+                ScheduledEvent {
+                    at_ms: after + 2 * TEXT_GAP_MS,
+                    action: ScheduledAction::NodeOffline { id: SENDER },
+                },
+                ScheduledEvent {
+                    at_ms: after + AGAIN_MS - TEXT_GAP_MS,
+                    action: ScheduledAction::NodeOnline { id: SENDER },
+                },
+            ]
+        }))
+        .collect(),
+        medium: None,
+        propagation: None,
+        known_peers: vec![KnownPeer {
+            who: SENDER,
+            peer: OWNER,
+        }],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let config_fn = move |id: NodeId| {
+        let mut c = Config::default();
+        c.announce.personal = false;
+        if ![SENDER, OWNER].contains(&id) {
+            c.transport.mode = TransportMode::On;
+        }
+        c
+    };
+    let mut run = min_sim::spawn_scenario_unpaired(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn line");
+    BARE_WORDS.lock().expect("counter").clear();
+    LOSE_THE_ANSWER.store(lose_answer, std::sync::atomic::Ordering::SeqCst);
+    run.net
+        .drop_pkts_from_matching(OWNER, late_short_upgrade_word);
+    let owner_addr = run.nodes[OWNER.0 as usize].dest_hash;
+    run.nodes[OWNER.0 as usize]
+        .cmd_tx
+        .send(NodeCommand::AddCardSecret {
+            secret: SecretBytes::from(SECRET),
+        })
+        .await
+        .expect("AddCardSecret accepted");
+    run.nodes[SENDER.0 as usize]
+        .cmd_tx
+        .send(NodeCommand::SetRendezvousSecretFromCard {
+            peer_hash: owner_addr,
+            secret: SecretBytes::from(SECRET),
+        })
+        .await
+        .expect("the pair's secret accepted");
+
+    let mut got = (0, 0);
+    let watch = async {
+        while let Some((node, _, ev)) = run.next_event().await {
+            if !matches!(ev, NodeEvent::LxmfReceived { .. }) {
+                continue;
+            }
+            if node == SENDER {
+                got.0 += 1;
+            } else if node == OWNER {
+                got.1 += 1;
+            }
+        }
+    };
+    let window = 4 * WINDOW + Duration::from_millis(3 * AGAIN_MS);
+    let _ = tokio::time::timeout(window, watch).await;
+    run.shutdown().await;
+    LOSE_THE_ANSWER.store(false, std::sync::atomic::Ordering::SeqCst);
+    let words = BARE_WORDS
+        .lock()
+        .expect("counter")
+        .iter()
+        .map(|(_, count)| *count)
+        .collect();
+    (got, words)
+}
+
+/// TASK-595. The owner's answer to the holder's offer of a pair secret is
+/// lost, every time. The owner has moved, the holder has not: it still
+/// listens on what it offered, so the owner finds it there, and the holder
+/// moves when the owner is proved on that address.
+#[tokio::test(start_paused = true)]
+async fn a_lost_answer_to_the_offer_does_not_part_the_pair() {
+    // Control: on a clean line the owner's first Link carries three short
+    // words, the answer to the offer last — the third is what the scene
+    // loses.
+    let (clean, words) = lost_answer_round(false).await;
+    assert_eq!(clean, (2, 2), "scene: texts on a clean line");
+    assert_eq!(
+        words.first(),
+        Some(&3),
+        "scene: the short words of the owner's first Link: {words:?}"
+    );
+
+    let (got, words) = lost_answer_round(true).await;
+    assert!(
+        words.first().is_some_and(|count| *count >= 3),
+        "the answer was never sent, nothing was lost: {words:?}"
+    );
+    assert_eq!(got, (2, 2), "texts received by the holder and the owner");
 }
