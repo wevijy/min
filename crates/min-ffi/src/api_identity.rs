@@ -192,6 +192,73 @@ impl NodeApi {
         identity: String,
         display_name: String,
     ) -> Result<Vec<u8>, FfiError> {
+        self.card_export(identity, display_name, false)
+    }
+
+    /// TASK-595: the public contact card — one that every holder may use
+    /// until [`Self::public_card_revoke`]. Every call returns a card with
+    /// the same secret (and the current pre-key), minting the secret at the
+    /// first call and after a revocation. Whoever holds the card can tell
+    /// whether this node is reachable, for as long as the card lives: the
+    /// UI warns before it calls this.
+    ///
+    /// Synchronous, as [`Self::intro_card_export`] is. A call that overtakes
+    /// a revocation still queued in a running node reads the secret being
+    /// revoked and brings it back: the UI revokes and exports in turn.
+    pub fn public_card_export(
+        &self,
+        identity: String,
+        display_name: String,
+    ) -> Result<Vec<u8>, FfiError> {
+        self.card_export(identity, display_name, true)
+    }
+
+    /// TASK-595: whether a public contact card is held.
+    pub fn public_card_active(&self, identity: String) -> Result<bool, FfiError> {
+        let store = self.open_store(&identity)?;
+        store
+            .public_card_secret()
+            .map(|held| held.is_some())
+            .map_err(|e| FfiError::Store(e.to_string()))
+    }
+
+    /// TASK-595: revoke the public contact card: this node answers nobody
+    /// on its addresses from now on, and the next
+    /// [`Self::public_card_export`] mints another. Contacts made through
+    /// the card stay. `false` when there was no public card.
+    ///
+    /// Synchronous, as [`Self::intro_card_export`] is.
+    pub fn public_card_revoke(&self, identity: String) -> Result<bool, FfiError> {
+        let store = self.open_store(&identity)?;
+        let guard = self.state.blocking_lock();
+        let Some(secret) = store
+            .public_card_secret()
+            .map_err(|e| FfiError::Store(e.to_string()))?
+        else {
+            return Ok(false);
+        };
+        match guard.as_ref() {
+            Some(running) => running.send_command(CoreCommand::RevokeCardSecret {
+                secret: (*secret).into(),
+            })?,
+            None => {
+                store
+                    .card_secret_revoke(&secret)
+                    .map_err(|e| FfiError::Store(e.to_string()))?;
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl NodeApi {
+    /// [`Self::intro_card_export`] and [`Self::public_card_export`].
+    fn card_export(
+        &self,
+        identity: String,
+        display_name: String,
+        public: bool,
+    ) -> Result<Vec<u8>, FfiError> {
         let path = self.identity_path(&identity)?;
         if !path.exists() {
             return Err(FfiError::NotFound(identity));
@@ -204,16 +271,29 @@ impl NodeApi {
         let spk = min_node::pq_bundle_session::load_own_prekeys(&store, now_secs)
             .map_err(|e| FfiError::Store(e.to_string()))?
             .current();
-        let secret = zeroize::Zeroizing::new(rand::random::<[u8; 32]>());
         // Held through the store write: a start in between would miss the
         // card the write is about to add.
         let guard = self.state.blocking_lock();
-        match guard.as_ref() {
-            Some(running) => running.send_command(CoreCommand::AddCardSecret {
+        let held = if public {
+            store
+                .public_card_secret()
+                .map_err(|e| FfiError::Store(e.to_string()))?
+        } else {
+            None
+        };
+        let secret = held.unwrap_or_else(|| zeroize::Zeroizing::new(rand::random::<[u8; 32]>()));
+        match (guard.as_ref(), public) {
+            (Some(running), false) => running.send_command(CoreCommand::AddCardSecret {
                 secret: (*secret).into(),
             })?,
-            None => store
+            (Some(running), true) => running.send_command(CoreCommand::SetPublicCardSecret {
+                secret: (*secret).into(),
+            })?,
+            (None, false) => store
                 .card_secret_add(&secret, current_time_ms())
+                .map_err(|e| FfiError::Store(e.to_string()))?,
+            (None, true) => store
+                .public_card_set(&secret, current_time_ms())
                 .map_err(|e| FfiError::Store(e.to_string()))?,
         }
         drop(guard);
@@ -225,7 +305,10 @@ impl NodeApi {
             &secret,
         ))
     }
+}
 
+#[uniffi::export]
+impl NodeApi {
     /// ONBOARD-1-NFC: accept a peer's card — verify it and put it into
     /// `known_destinations` together with the offline pre-key.
     ///

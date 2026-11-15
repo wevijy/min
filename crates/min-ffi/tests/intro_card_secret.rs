@@ -119,3 +119,84 @@ fn a_running_node_takes_the_secret_of_a_card_handed_out() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// TASK-595: the public card keeps one secret from call to call, stays out
+/// of the one-shot cards, and a revocation ends it: the next card carries
+/// another secret.
+#[test]
+fn the_public_card_keeps_its_secret_until_revoked() {
+    let dir = temp_dir("public");
+    let alice = api(&dir, "alice");
+    assert!(!alice.public_card_active("alice".into()).unwrap());
+    assert!(!alice.public_card_revoke("alice".into()).unwrap());
+
+    let first = alice
+        .public_card_export("alice".into(), LABEL.into())
+        .unwrap();
+    let again = alice
+        .public_card_export("alice".into(), LABEL.into())
+        .unwrap();
+    assert_eq!(secret_of(&first), secret_of(&again), "one public card");
+    assert!(alice.public_card_active("alice".into()).unwrap());
+    assert_eq!(
+        store(&dir, "alice")
+            .public_card_secret()
+            .unwrap()
+            .map(|s| *s),
+        Some(secret_of(&first))
+    );
+    assert!(held_cards(&dir, "alice").is_empty(), "counted as one-shot");
+
+    assert!(alice.public_card_revoke("alice".into()).unwrap());
+    assert!(!alice.public_card_active("alice".into()).unwrap());
+    let next = alice
+        .public_card_export("alice".into(), LABEL.into())
+        .unwrap();
+    assert_ne!(
+        secret_of(&first),
+        secret_of(&next),
+        "the revoked secret came back"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With a node running the public card goes through the node, and so does
+/// its revocation.
+#[test]
+fn a_running_node_takes_and_revokes_the_public_card() {
+    let dir = temp_dir("public-running");
+    let alice = api(&dir, "alice");
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    let pause =
+        || rt.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(300)).await });
+    rt.block_on(async {
+        alice
+            .start_listen("alice".into(), "127.0.0.1:0".into(), "delivery".into())
+            .await
+            .unwrap();
+    });
+
+    let card = alice
+        .public_card_export("alice".into(), LABEL.into())
+        .unwrap();
+    pause();
+    let again = alice
+        .public_card_export("alice".into(), LABEL.into())
+        .unwrap();
+    assert_eq!(
+        secret_of(&card),
+        secret_of(&again),
+        "the node did not hold it"
+    );
+    assert!(alice.public_card_revoke("alice".into()).unwrap());
+    pause();
+    assert!(!alice.public_card_active("alice".into()).unwrap());
+
+    rt.block_on(async { alice.stop().await.unwrap() });
+    let _ = std::fs::remove_dir_all(&dir);
+}

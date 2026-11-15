@@ -136,7 +136,15 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// `file_upload_cancel`. Every caller holds the `state` lock a start takes
 /// through the write and opens the store only when no node runs, so no
 /// `NodeLoopState` exists to cross; with a node each stays a command.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 54;
+///
+/// 2026-11-15, TASK-595: +2, `public_card_active` and `public_card_revoke`.
+/// Both read the public card's row; the loop mirrors it
+/// (`Rendezvous::public_card`) and writes every change through, so the read
+/// sees the last change the loop finished. The revoke writes only when no
+/// node runs, under the `state` lock a start takes; with a node it is the
+/// `RevokeCardSecret` command. `public_card_export` shares the site of
+/// `intro_card_export`.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 56;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {
