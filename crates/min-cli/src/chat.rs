@@ -36,6 +36,14 @@ type FileId = [u8; min_lxmf::FILE_REF_ID_LEN];
 /// every file call; SQLite WAL lets both write.
 pub(crate) type StoreOpener = Arc<dyn Fn() -> Result<min_store::Store> + Send + Sync>;
 
+/// Mints this node's contact card over its store: the card and the secret
+/// of the first contact it carries ([`crate::card::mint_card`]).
+pub(crate) type CardMaker = Arc<
+    dyn Fn(&min_store::Store) -> Result<(Vec<u8>, min_crypto::rendezvous::RendezvousSecret)>
+        + Send
+        + Sync,
+>;
+
 /// What `/help` prints.
 const HELP: &str = "\
 text            send to the current peer
@@ -43,6 +51,8 @@ text            send to the current peer
 /file <path>    send a file (the peer pulls it; video of any size)
 /voice <path>   send a voice note (an .ogg Opus file, as the phone records)
 /get <file id>  download a file that was offered, not taken at once
+/card           print a link to this node's contact card (one use)
+/add <link>     take a contact card link in and talk to its owner
 /help           this list";
 
 /// A contact's file up to this size is downloaded without `/get`: the
@@ -124,6 +134,8 @@ pub(crate) struct Chat {
     /// Pulls of this node's file by a peer.
     served: HashMap<(FileId, [u8; ADDRESS_LEN]), Meter>,
     sent: u64,
+    /// `/card`; `None` — this chat hands out no card.
+    card: Option<CardMaker>,
 }
 
 impl Chat {
@@ -143,7 +155,73 @@ impl Chat {
             pulls: HashMap::new(),
             served: HashMap::new(),
             sent: 0,
+            card: None,
         }
+    }
+
+    /// This chat hands out the node's card on `/card`.
+    pub(crate) fn with_card(mut self, card: CardMaker) -> Self {
+        self.card = Some(card);
+        self
+    }
+
+    /// `/card`: a fresh card, its secret handed to the running node — which
+    /// stores it and listens for the first holder at once. `card-show` in
+    /// another process writes the store behind the node's back, and the
+    /// node hears nobody on that card until it restarts (TASK-595).
+    async fn card(&self) -> Result<Vec<String>> {
+        let make = self.card.clone().context("this chat hands out no card")?;
+        let open = self.open_store.clone();
+        let (card, secret) = tokio::task::spawn_blocking(move || make(&open()?))
+            .await
+            .context("card task")??;
+        self.command(NodeCommand::AddCardSecret {
+            secret: (*secret).into(),
+        })
+        .await?;
+        Ok(vec![
+            "card link (one use; whoever reads it can reach this node):".to_owned(),
+            min_node::intro_carrier::link(&card),
+        ])
+    }
+
+    /// `/add`: take a card link in as `card-add` does, and tell the running
+    /// node the pair's secret, so the first message already seeks the
+    /// card's owner on the pair's address.
+    async fn add(&mut self, link: &str) -> Result<Vec<String>> {
+        let (open, contacts, link) = (
+            self.open_store.clone(),
+            self.contacts.clone(),
+            link.to_owned(),
+        );
+        let (bound, secret) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let store = open()?;
+            let bound = crate::card::add_card(&store, &link, min_store::now_ms())?;
+            crate::contacts::remember(&contacts, &bound.dest_hash)?;
+            let secret = if bound.pair_secret_set {
+                store
+                    .rendezvous_get(&bound.dest_hash)?
+                    .map(|held| held.current)
+            } else {
+                None
+            };
+            Ok((bound, secret))
+        })
+        .await
+        .context("card task")??;
+        if let Some(secret) = secret {
+            self.command(NodeCommand::SetRendezvousSecretFromCard {
+                peer_hash: bound.dest_hash,
+                secret: (*secret).into(),
+            })
+            .await?;
+        }
+        self.peer = Some(bound.dest_hash);
+        Ok(vec![format!(
+            "added {} ({}, unverified label); talking to it",
+            hex::encode(bound.dest_hash),
+            printable(&bound.display_name)
+        )])
     }
 
     /// Hand the node this peer's file limits; queued before the node runs.
@@ -238,6 +316,8 @@ impl Chat {
             "/file" => self.send_file(Path::new(arg)).await,
             "/get" => self.get(parse_file_id(arg)?).await,
             "/voice" => self.send_voice(Path::new(arg)).await,
+            "/card" => self.card().await,
+            "/add" => self.add(arg).await,
             v if v.starts_with('/') => anyhow::bail!("unknown command {v}; /help lists them"),
             _ => {
                 let recipient_hash = self.peer()?;

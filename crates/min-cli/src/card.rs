@@ -22,24 +22,37 @@ use min_node::propagation::peer::{DELIVERY_ASPECT, LXMF_APP_NAME};
 /// node rotates its own).
 ///
 /// TASK-595: every card carries a fresh secret of the first contact, held in
-/// the store before the card leaves; a node reads it when it starts.
+/// the store before the card leaves; a node reads it when it starts. Beside
+/// a running node the store is the node's: `/card` in its chat hands the
+/// secret to the node instead ([`mint_card`]).
 pub(crate) fn own_card(
     me: &PrivateIdentity,
     store: &min_store::Store,
     label: &str,
     now_secs: u64,
 ) -> Result<Vec<u8>> {
+    let (card, secret) = mint_card(me, store, label, now_secs)?;
+    store
+        .card_secret_add(&secret, min_store::now_ms())
+        .context("card secret")?;
+    Ok(card)
+}
+
+/// A card and the secret of the first contact it carries. The secret is
+/// held by nobody yet: the caller hands it to the store or to the node.
+pub(crate) fn mint_card(
+    me: &PrivateIdentity,
+    store: &min_store::Store,
+    label: &str,
+    now_secs: u64,
+) -> Result<(Vec<u8>, min_crypto::rendezvous::RendezvousSecret)> {
     let dest = Destination::single_input(&me.public(), LXMF_APP_NAME, &[DELIVERY_ASPECT])?;
     let spk = pq_bundle_session::load_own_prekeys(store, now_secs)
         .context("own prekey slots")?
         .current();
     let secret = min_crypto::rendezvous::RendezvousSecret::new(rand::random());
-    store
-        .card_secret_add(&secret, min_store::now_ms())
-        .context("card secret")?;
-    Ok(pq_bundle_session::build_own_intro_card(
-        me, &dest, &spk, label, &secret,
-    ))
+    let card = pq_bundle_session::build_own_intro_card(me, &dest, &spk, label, &secret);
+    Ok((card, secret))
 }
 
 /// Take a peer's card link in, as `intro_card_import` does: verified
@@ -84,6 +97,12 @@ pub(crate) async fn show(
 ) -> Result<()> {
     let now_secs = u64::try_from(min_store::now_ms() / 1000).unwrap_or(0);
     let card = own_card(me, store, label, now_secs)?;
+    // TASK-595: the secret went to the store, which a node reads only when
+    // it starts.
+    eprintln!(
+        "note: a `min run` already running does not hear this card until it restarts; \
+         type /card in its chat instead"
+    );
     if link_only {
         println!("{}", intro_carrier::link(&card));
         return Ok(());

@@ -528,7 +528,13 @@ async fn run_node_with_chat(
     let identity = ctx.identity_name.clone();
     let contacts = contacts::path_for(&identity_path(&identity)?);
     let open: chat::StoreOpener = std::sync::Arc::new(move || open_node_store(&identity));
-    let chat = chat::Chat::new(commands_tx, open, files_dir, contacts);
+    let me = load_identity(&identity_path(&ctx.identity_name)?)?;
+    let label = ctx.identity_name.clone();
+    let card: chat::CardMaker = std::sync::Arc::new(move |store| {
+        let now_secs = u64::try_from(min_store::now_ms() / 1000).unwrap_or(0);
+        card::mint_card(&me, store, &label, now_secs)
+    });
+    let chat = chat::Chat::new(commands_tx, open, files_dir, contacts).with_card(card);
     chat.start().await?;
     println!("chat: type a line to send it, /help for commands");
     let chat = tokio::spawn(chat::run(chat, events_rx, chat::stdin_lines(), |line| {

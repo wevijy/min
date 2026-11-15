@@ -604,3 +604,71 @@ async fn the_cli_and_a_phone_swap_cards_then_text_and_files() {
         ("desk-video.mp4", "video/mp4")
     );
 }
+
+/// TASK-595: beside a running node a card goes through the node. `/card`
+/// hands the card's secret to the node and leaves the store alone — the
+/// node writes it and listens at once; `/add` tells the node the secret of
+/// the pair the import made, and its owner becomes the peer.
+#[tokio::test]
+async fn cards_of_a_running_chat_go_through_the_node() {
+    let dir = scratch_dir("cards");
+    let db = dir.join("desk.db");
+    let contacts = dir.join("desk.contacts");
+    let now_secs = u64::try_from(min_store::now_ms() / 1000).unwrap();
+    let (tx, mut rx) = mpsc::channel(4);
+    let open_db = db.clone();
+    let open: StoreOpener = Arc::new(move || Ok(Store::open(&open_db, None)?));
+    let me = PrivateIdentity::generate();
+    let maker: CardMaker =
+        Arc::new(move |store| crate::card::mint_card(&me, store, "desk", now_secs));
+    let mut chat =
+        Chat::new(tx, open.clone(), dir.join("received"), contacts.clone()).with_card(maker);
+
+    let lines = chat.input("/card").await.unwrap();
+    let card = intro_carrier::parse_link(lines.last().unwrap()).expect("a card link");
+    let end = card.len() - 1 - "desk".len();
+    let in_card: [u8; 32] = card[end - 32..end].try_into().unwrap();
+    match rx.try_recv() {
+        Ok(NodeCommand::AddCardSecret { secret }) => assert_eq!(*secret.expose(), in_card),
+        other => panic!("the node was not handed the card's secret: {other:?}"),
+    }
+    assert!(
+        open().unwrap().card_secrets_all().unwrap().is_empty(),
+        "the chat wrote the node's store itself"
+    );
+
+    // A phone's card, as `intro_card_export` builds it.
+    let phone = PrivateIdentity::generate();
+    let phone_lxmf = Destination::single_input(&phone.public(), "lxmf", &["delivery"]).unwrap();
+    let phone_store = Store::open_in_memory().unwrap();
+    let spk = pq_bundle_session::load_own_prekeys(&phone_store, now_secs)
+        .unwrap()
+        .current();
+    let phone_secret = [0x5C; 32];
+    let link = intro_carrier::link(&pq_bundle_session::build_own_intro_card(
+        &phone,
+        &phone_lxmf,
+        &spk,
+        "Redmi",
+        &phone_secret,
+    ));
+    chat.input(&format!("/add {link}")).await.unwrap();
+    match rx.try_recv() {
+        Ok(NodeCommand::SetRendezvousSecretFromCard { peer_hash, secret }) => {
+            assert_eq!(peer_hash, phone_lxmf.hash);
+            assert_eq!(*secret.expose(), phone_secret);
+        }
+        other => panic!("the node was not told the pair's secret: {other:?}"),
+    }
+    assert!(crate::contacts::load(&contacts)
+        .unwrap()
+        .contains(&phone_lxmf.hash));
+    // The owner is the peer now: a line goes to it.
+    chat.input("hello").await.unwrap();
+    match rx.try_recv() {
+        Ok(NodeCommand::SendLxmf { recipient_hash, .. }) => {
+            assert_eq!(recipient_hash, phone_lxmf.hash)
+        }
+        other => panic!("no message to the card's owner: {other:?}"),
+    }
+}
