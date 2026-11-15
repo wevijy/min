@@ -749,6 +749,7 @@
     <string name="nfc_err_rejected">The card failed verification. Tap the phones together again.</string>
     <string name="nfc_err_import">Couldn\'t save the contact on this phone. Try again.</string>
     <string name="nfc_err_expired">This card is out of date — its key has already been replaced. Ask your friend for a fresh one.</string>
+    <string name="nfc_err_own">This is your own card. Send it to a friend, and add theirs here.</string>
     <string name="nfc_err_export">Could not build your card. Restart Min and try again.</string>
     <!-- ONBOARD-1: the card link — a second carrier for the same material. -->
     <string name="intro_link_confirm">Add %1$s to contacts?</string>

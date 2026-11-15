@@ -216,3 +216,33 @@ fn a_running_node_takes_and_revokes_the_public_card() {
     rt.block_on(async { alice.stop().await.unwrap() });
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A card of our own pasted back (a link copied and then read on the same
+/// phone) is refused by its own variant and leaves no pair behind; the same
+/// card is taken in by somebody else.
+#[test]
+fn an_own_card_is_refused_and_pairs_nothing() {
+    let (alice_dir, bob_dir) = (temp_dir("own-alice"), temp_dir("own-bob"));
+    let alice = api(&alice_dir, "alice");
+    let bob = api(&bob_dir, "bob");
+    let card = alice
+        .intro_card_export("alice".into(), LABEL.into())
+        .unwrap();
+
+    let own = alice.intro_card_import("alice".into(), card.clone());
+    assert!(
+        matches!(own, Err(min_ffi::FfiError::IntroCardOwn)),
+        "{own:?}"
+    );
+    assert!(
+        store(&alice_dir, "alice")
+            .rendezvous_all()
+            .unwrap()
+            .is_empty(),
+        "an own card made a pair"
+    );
+
+    // Control: the card itself is good.
+    bob.intro_card_import("bob".into(), card).unwrap();
+    assert_eq!(store(&bob_dir, "bob").rendezvous_all().unwrap().len(), 1);
+}

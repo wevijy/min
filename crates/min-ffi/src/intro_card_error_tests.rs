@@ -27,3 +27,10 @@ fn local_store_failure_is_not_a_card_rejection() {
     let mapped = intro_card_error_to_ffi(IntroCardError::Store("disk".into()));
     assert!(matches!(mapped, FfiError::Store(_)), "{mapped:?}");
 }
+
+/// A card of our own is not a broken card: the UI says so by the variant.
+#[test]
+fn own_intro_card_gets_its_own_variant() {
+    let mapped = intro_card_error_to_ffi(IntroCardError::Own);
+    assert!(matches!(mapped, FfiError::IntroCardOwn), "{mapped:?}");
+}

@@ -1063,6 +1063,9 @@ pub enum IntroCardError {
         /// The local clock at the check, in Unix seconds.
         now: u64,
     },
+    /// The card is this node's own: there is nobody to add.
+    #[error("card rejected: it is this node's own")]
+    Own,
 }
 
 /// Build OUR OWN contact card in full: address, core keys, part A and part B.
@@ -1116,6 +1119,23 @@ pub fn build_own_intro_card(
     out.push(name.len() as u8);
     out.extend_from_slice(name.as_bytes());
     out
+}
+
+/// [`bind_verified_intro_card`] for a caller that knows whose store this
+/// is: a card naming `own` is refused with [`IntroCardError::Own`] before
+/// anything is checked or written. Taken in, it made the node's own address
+/// a known destination and a "pair" with itself out of the card's secret,
+/// which every holder of that card knows.
+pub fn bind_intro_card_of_another(
+    raw: &[u8],
+    store: &min_store::Store,
+    now_ms: i64,
+    own: &[u8; ADDRESS_LEN],
+) -> Result<IntroCardBound, IntroCardError> {
+    if raw.get(2..2 + ADDRESS_LEN) == Some(own.as_slice()) {
+        return Err(IntroCardError::Own);
+    }
+    bind_verified_intro_card(raw, store, now_ms)
 }
 
 /// Verify the card and store the peer in `known_destinations` — together with

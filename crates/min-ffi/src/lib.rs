@@ -225,6 +225,11 @@ pub enum FfiError {
     /// instead of calling this one broken.
     #[error("intro card expired: {0}")]
     IntroCardExpired(String),
+    /// The intro card is this identity's own. Kept apart from
+    /// `InvalidArgument` so the UI can say so instead of calling the card
+    /// broken.
+    #[error("intro card is our own")]
+    IntroCardOwn,
 }
 
 /// `ONBOARD-1`: an expired pre-key gets its own variant, and a failed local
@@ -234,6 +239,7 @@ fn intro_card_error_to_ffi(err: min_node::pq_bundle_session::IntroCardError) -> 
     use min_node::pq_bundle_session::IntroCardError as E;
     match err {
         E::Expired { .. } => FfiError::IntroCardExpired(err.to_string()),
+        E::Own => FfiError::IntroCardOwn,
         E::Store(_) => FfiError::Store(err.to_string()),
         other => FfiError::InvalidArgument(other.to_string()),
     }

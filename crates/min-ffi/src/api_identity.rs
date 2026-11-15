@@ -331,7 +331,7 @@ impl NodeApi {
     /// `known_destinations` together with the offline pre-key.
     ///
     /// A refusal (`InvalidArgument`) means "these bytes are not a card of THIS address"
-    /// and writes nothing: both part A and part B are checked against the address BEFORE the write.
+    /// and writes nothing; the identity's own card is refused as `IntroCardOwn`: both part A and part B are checked against the address BEFORE the write.
     /// The record is visible to the live node at once — it reads `known_destinations` on
     /// demand, rather than caching it at startup.
     ///
@@ -347,13 +347,24 @@ impl NodeApi {
         identity: String,
         card: Vec<u8>,
     ) -> Result<IntroCardPeer, FfiError> {
+        let path = self.identity_path(&identity)?;
+        if !path.exists() {
+            return Err(FfiError::NotFound(identity));
+        }
+        let own =
+            Destination::single_input(&self.read_identity(&path)?.public(), LXMF_APP, LXMF_ASPECTS)
+                .map_err(|e| FfiError::Identity(format!("lxmf destination: {e}")))?;
         let store = self.open_store(&identity)?;
         // Held through the store write: a start in between would read the
         // store before the secret is in it and never be told.
         let guard = self.state.blocking_lock();
-        let bound =
-            min_node::pq_bundle_session::bind_verified_intro_card(&card, &store, current_time_ms())
-                .map_err(intro_card_error_to_ffi)?;
+        let bound = min_node::pq_bundle_session::bind_intro_card_of_another(
+            &card,
+            &store,
+            current_time_ms(),
+            &own.hash,
+        )
+        .map_err(intro_card_error_to_ffi)?;
         if let (true, Some(running)) = (bound.pair_secret_set, guard.as_ref()) {
             let held = store
                 .rendezvous_get(&bound.dest_hash)

@@ -24,6 +24,11 @@ class ImportFailureNoticeTest {
     }
 
     @Test
+    fun own_card_is_named_as_own() {
+        assertEquals(NfcNotice.OwnCard, importFailureNotice(FfiException.IntroCardOwn("own")))
+    }
+
+    @Test
     fun expired_card_asks_for_a_fresh_one() {
         assertEquals(NfcNotice.Expired, importFailureNotice(FfiException.IntroCardExpired("old")))
     }

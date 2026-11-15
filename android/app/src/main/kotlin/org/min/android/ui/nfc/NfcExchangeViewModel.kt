@@ -81,6 +81,9 @@ sealed interface NfcNotice {
      */
     data object Expired : NfcNotice
 
+    /** The card is the user's own: a link copied here and read back here. */
+    data object OwnCard : NfcNotice
+
     /** Own card could not be assembled (no identity / FFI error). */
     class ExportFailed(val message: String) : NfcNotice
 
@@ -529,6 +532,7 @@ internal fun introAddedName(hash: String, cardName: String, aliases: ContactStor
  */
 internal fun importFailureNotice(e: Throwable): NfcNotice = when (e) {
     is FfiException.IntroCardExpired -> NfcNotice.Expired
+    is FfiException.IntroCardOwn -> NfcNotice.OwnCard
     is FfiException.InvalidArgument -> NfcNotice.Rejected(e.message ?: "rejected")
     else -> NfcNotice.ImportFailed
 }

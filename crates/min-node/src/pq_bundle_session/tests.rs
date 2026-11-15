@@ -1119,6 +1119,24 @@ fn a_part_b_pulled_for_a_chosen_challenge_makes_no_card() {
     assert!(bind_verified_intro_card(&genuine, &store, T0 as i64 * 1000).is_ok());
 }
 
+/// A card of our own is refused before anything is written: taking it in
+/// made a "pair" of the node with itself out of a secret other people hold.
+#[test]
+fn an_own_intro_card_is_refused_and_writes_nothing() {
+    let store = min_store::Store::open_in_memory().unwrap();
+    let p = peer();
+    let card = p.card("me");
+
+    let own = bind_intro_card_of_another(&card, &store, 9_000, &p.dest.hash);
+    assert!(matches!(own, Err(IntroCardError::Own)), "{own:?}");
+    assert_eq!(store.rendezvous_get(&p.dest.hash).unwrap(), None);
+
+    // Control: the same card is taken in by anyone else.
+    let other = [0x5a; ADDRESS_LEN];
+    let bound = bind_intro_card_of_another(&card, &store, 9_000, &other).unwrap();
+    assert!(bound.pair_secret_set);
+}
+
 /// TASK-595: the card's secret becomes the pair's, and a pair that has one
 /// keeps it — a later card of the same owner, replayed or doctored, does not
 /// move the pair.

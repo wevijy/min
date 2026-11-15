@@ -170,6 +170,7 @@ private fun ScanProgress(scan: CardScan?) {
 internal fun ScanFailure(notice: NfcNotice, source: CardSource) {
     val text = when (notice) {
         is NfcNotice.Expired -> stringResource(R.string.nfc_err_expired)
+        is NfcNotice.OwnCard -> stringResource(R.string.nfc_err_own)
         is NfcNotice.ImportFailed -> stringResource(R.string.nfc_err_import)
         is NfcNotice.ExportFailed -> stringResource(R.string.nfc_err_export)
         is NfcNotice.NotOurCard -> stringResource(R.string.nfc_err_not_ours)
