@@ -24,6 +24,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.lazy.LazyListState
 import org.junit.Assert.assertEquals
+import android.os.Looper
+import java.time.Duration
+import org.robolectric.Shadows.shadowOf
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -123,6 +126,12 @@ class ChatSurfaceTest {
             "marked sensitive",
             clip?.description?.extras?.getBoolean(SensitiveClipboard.EXTRA_IS_SENSITIVE) == true,
         )
+        // Decision 2026-11-15: a copied message leaves like a secret.
+        val cm = app.getSystemService(ClipboardManager::class.java)
+        shadowOf(Looper.getMainLooper()).idleFor(SensitiveClipboard.CLEAR_AFTER.minusSeconds(1))
+        assertTrue("cleared too early", cm.hasPrimaryClip())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+        assertFalse("the message is still on the clipboard", cm.hasPrimaryClip())
     }
 
     @Test

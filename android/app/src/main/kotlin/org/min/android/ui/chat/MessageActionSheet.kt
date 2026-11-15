@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
-import android.os.PersistableBundle
 import android.widget.Toast
 import org.min.android.security.SensitiveClipboard
 import androidx.compose.foundation.clickable
@@ -114,19 +111,12 @@ internal fun MessageActionSheet(
 
 /**
  * TASK-564: puts a message's text on the clipboard, marked sensitive so the
- * system preview and clipboard sync keep it to themselves. Not cleared
- * later, unlike a secret: the user copies to paste it somewhere. Android
- * 13+ confirms the copy itself; older releases get a toast.
+ * system preview and clipboard sync keep it to themselves, and cleared after
+ * the delay chosen in Privacy like a secret (decision 2026-11-15).
+ * Android 13+ confirms the copy itself; older releases get a toast.
  */
 internal fun copyMessageText(context: Context, text: String) {
-    val cm = context.getSystemService(ClipboardManager::class.java) ?: return
-    cm.setPrimaryClip(
-        ClipData.newPlainText("min-message", text).apply {
-            description.extras = PersistableBundle().apply {
-                putBoolean(SensitiveClipboard.EXTRA_IS_SENSITIVE, true)
-            }
-        },
-    )
+    SensitiveClipboard.copy(context, text)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
         Toast.makeText(context, R.string.chat_copied, Toast.LENGTH_SHORT).show()
     }

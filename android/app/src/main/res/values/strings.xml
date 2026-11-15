@@ -172,6 +172,10 @@
     <string name="privacy_title">Privacy</string>
     <string name="recovery_backup_title">Recovery &amp; backup</string>
     <!-- SCRSEC-2: A (default ON) — ask peers; B (default OFF) — hide own screen -->
+    <!-- TASK-595: how long a copied message, contact link or recovery phrase stays on the clipboard -->
+    <string name="s_clip_clear">Clear copied text after</string>
+    <string name="s_clip_clear_30s">30 s</string>
+    <string name="s_clip_clear_1m">1 min</string>
     <string name="s_ask_noss">Protect chats from screenshots</string>
     <string name="s_ask_noss_sub">Ask peers (on Min) not to screenshot your chats. Does not protect against a camera or third-party clients</string>
     <string name="s_scrsec">Hide my screen</string>

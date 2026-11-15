@@ -172,6 +172,10 @@
     <string name="privacy_title">Приватность</string>
     <string name="recovery_backup_title">Восстановление и резервная копия</string>
     <!-- SCRSEC-2: A (default ON) — попросить собеседников; B (default OFF) — скрыть свой экран -->
+    <!-- TASK-595: сколько скопированное сообщение, ссылка-контакт или фраза восстановления лежит в буфере обмена -->
+    <string name="s_clip_clear">Стирать скопированное через</string>
+    <string name="s_clip_clear_30s">30 с</string>
+    <string name="s_clip_clear_1m">1 мин</string>
     <string name="s_ask_noss">Защита чатов от скриншотов</string>
     <string name="s_ask_noss_sub">Просить собеседников (в Min) не делать скриншоты ваших чатов. Не защищает от камеры и сторонних клиентов</string>
     <string name="s_scrsec">Скрывать мой экран</string>

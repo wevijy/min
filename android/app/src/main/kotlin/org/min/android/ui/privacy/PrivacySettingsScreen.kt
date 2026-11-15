@@ -32,12 +32,14 @@ import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.security.AppLockVault
+import org.min.android.security.SensitiveClipboard
 import org.min.android.service.NotificationContent
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.switchRow
 import org.min.android.ui.settings.SectionLabel
+import org.min.android.ui.settings.SegmentRow
 import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
@@ -69,6 +71,8 @@ fun PrivacySettingsScreen(
     var typingMarkers by remember { mutableStateOf(MinApp.from(ctx).sendTypingMarkers) }
     // FWD-POLICY (unit 15): "do not take my messages out of the chat" (default OFF).
     var askNoFwd by remember { mutableStateOf(MinApp.from(ctx).askNoForward) }
+    // TASK-595: how long a copied message, link or phrase stays on the clipboard.
+    var clipClear by remember { mutableStateOf(SensitiveClipboard.clearAfter(ctx)) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -94,6 +98,19 @@ fun PrivacySettingsScreen(
                     (ctx as? MainActivity)?.setScreenSecure(false)
                     selfScr = on
                 }
+                SegmentRow(
+                    title = stringResource(R.string.s_clip_clear),
+                    options = listOf(
+                        stringResource(R.string.s_clip_clear_30s),
+                        stringResource(R.string.s_clip_clear_1m),
+                    ),
+                    selected = SensitiveClipboard.CLEAR_AFTER_CHOICES.indexOf(clipClear),
+                    onSelect = { i ->
+                        val chosen = SensitiveClipboard.CLEAR_AFTER_CHOICES[i]
+                        MinApp.from(ctx).clipboardClearSeconds = chosen.seconds.toInt()
+                        clipClear = chosen
+                    },
+                )
             }
             SectionLabel(stringResource(R.string.privacy_sec_peers))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {

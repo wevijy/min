@@ -10,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.min.android.MinApp
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -39,6 +40,38 @@ class SensitiveClipboardTest {
 
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
         assertFalse("secret still on the clipboard", cm.hasPrimaryClip())
+    }
+
+    @Test
+    fun a_later_copy_is_not_cleared_by_the_timer_of_an_earlier_one() {
+        SensitiveClipboard.copy(ctx, "first")
+        shadowOf(Looper.getMainLooper()).idleFor(SensitiveClipboard.CLEAR_AFTER.minusSeconds(10))
+        SensitiveClipboard.copy(ctx, "second")
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(20))
+        assertEquals("second", cm.primaryClip?.getItemAt(0)?.text?.toString())
+
+        shadowOf(Looper.getMainLooper()).idleFor(SensitiveClipboard.CLEAR_AFTER)
+        assertFalse("the later copy still on the clipboard", cm.hasPrimaryClip())
+    }
+
+    @Test
+    fun the_delay_is_the_one_chosen_in_privacy() {
+        val app = ctx.applicationContext as MinApp
+        app.clipboardClearSeconds = 30
+        try {
+            SensitiveClipboard.copy(ctx, "alpha beta")
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(29))
+            assertTrue("cleared too early", cm.hasPrimaryClip())
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            assertFalse("still there after the chosen delay", cm.hasPrimaryClip())
+
+            // A value no choice names falls back to the default.
+            app.clipboardClearSeconds = 7
+            assertEquals(SensitiveClipboard.CLEAR_AFTER, SensitiveClipboard.clearAfter(ctx))
+        } finally {
+            app.clipboardClearSeconds = SensitiveClipboard.CLEAR_AFTER.seconds.toInt()
+        }
     }
 
     @Test

@@ -28,6 +28,7 @@ import org.min.android.recovery.RecoverySession
 import org.min.android.security.AppLockVault
 import org.min.android.security.DekHold
 import org.min.android.security.IdentityDek
+import org.min.android.security.SensitiveClipboard
 import org.min.android.security.sealedContactPrefs
 import org.min.android.service.ApkInstall
 import org.min.android.service.ConscryptTlsConnector
@@ -529,6 +530,14 @@ class MinApp : Application() {
         set(value) = prefs.edit().putBoolean(KEY_ASK_NOSS, value).apply()
 
     /**
+     * TASK-595: seconds a copied message, contact link or recovery phrase
+     * stays on the clipboard; one of `SensitiveClipboard.CLEAR_AFTER_CHOICES`.
+     */
+    var clipboardClearSeconds: Int
+        get() = prefs.getInt(KEY_CLIPBOARD_CLEAR_S, SensitiveClipboard.CLEAR_AFTER.seconds.toInt())
+        set(value) = prefs.edit().putInt(KEY_CLIPBOARD_CLEAR_S, value).apply()
+
+    /**
      * SCRSEC-2 B (self-block): the toggle "hide MY screen from screenshots and
      * recording" (local FLAG_SECURE, applied by [MainActivity.setScreenSecure]).
      * Default OFF (opt-in) — a separate thing from A: A protects the content from
@@ -810,6 +819,7 @@ class MinApp : Application() {
         const val KEY_LAST_NODE_EXPECT_ID = "last_node_expect_id_hex" // NET-RENDEZVOUS item 3
         const val KEY_PROP_NODE = "propagation_node_hex"
         const val KEY_ASK_NOSS = "ask_no_screenshot" // SCRSEC-2 A (default ON)
+        const val KEY_CLIPBOARD_CLEAR_S = "clipboard_clear_s" // TASK-595 (default 60)
         const val KEY_SELF_SCRSEC = "self_screen_security" // SCRSEC-2 B (default OFF)
         const val KEY_BACKGROUND_DELIVERY = "background_delivery" // FT-net4 (default ON)
         const val KEY_RELAY_FORWARDING = "relay_forwarding" // unit 10 (default OFF)
