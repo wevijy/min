@@ -323,12 +323,34 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             scanPrompt = stringResource(R.string.net_node_scan_prompt),
             onDismiss = { addNodeOpen = false },
             onConfirm = { v ->
-                nodes = nodes + v.trim()
-                app.nodeAddresses = nodes
+                nodes = addNode(
+                    nodes = nodes,
+                    entry = v,
+                    save = { app.nodeAddresses = it },
+                    connect = nodeVm.transport::connect,
+                )
                 addNodeOpen = false
             },
         )
     }
+}
+
+/**
+ * TASK-608: adding a node is the wish to connect to it, so the added
+ * [entry] is saved and then dialled the way a tap on its row dials it.
+ * Returns the saved list.
+ */
+internal fun addNode(
+    nodes: List<String>,
+    entry: String,
+    save: (List<String>) -> Unit,
+    connect: (String) -> Unit,
+): List<String> {
+    val added = entry.trim()
+    val saved = nodes + added
+    save(saved)
+    if (nodeEndpointOf(added) != null) connect(added)
+    return saved
 }
 
 /** Settings section caption; [count] on the right when given (shared by the settings screens). */
