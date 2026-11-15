@@ -968,3 +968,161 @@ async fn exchanged_cards_survive_both_writing_at_once() {
         "permanent identity on the air: {found:#?}"
     );
 }
+
+/// Who writes once a restored end is back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AfterRestore {
+    /// The restored end writes, then the other answers.
+    RestoredFirst,
+    /// The other end writes, then the restored one.
+    OtherFirst,
+    /// The other end writes and the restored one stays silent.
+    OtherOnly,
+}
+
+/// TASK-595. A holder of a card, a relay, the card's owner. The two exchange
+/// a text each way and the pair moves to a secret of its own. Then the holder
+/// is put back on the card's secret, as a restore from a backup taken before
+/// its first Link leaves it, and the Links of the first exchange are let
+/// die. Returns the texts the holder and the owner received after that.
+///
+/// The simulator restores the pair's secret only: a real restore also drops
+/// the 1:1 session (TASK-409), which this scene keeps.
+async fn restored_round(after: AfterRestore) -> (u32, u32) {
+    const OWNER: NodeId = NodeId(2);
+    /// Long enough for the Links of the first exchange to be gone.
+    const AGAIN_MS: u64 = 20 * 60_000;
+    const RESTORE_AT_MS: u64 = SEND_AT_MS + 2 * TEXT_GAP_MS;
+    let send = |at_ms, who, to| ScheduledEvent {
+        at_ms,
+        action: ScheduledAction::Send {
+            who,
+            to,
+            payload_bytes: 64,
+        },
+    };
+    let again = SEND_AT_MS + AGAIN_MS;
+    let later = match after {
+        AfterRestore::RestoredFirst => vec![
+            send(again, SENDER, OWNER),
+            send(again + TEXT_GAP_MS, OWNER, SENDER),
+        ],
+        AfterRestore::OtherFirst => vec![
+            send(again, OWNER, SENDER),
+            send(again + TEXT_GAP_MS, SENDER, OWNER),
+        ],
+        AfterRestore::OtherOnly => vec![send(again, OWNER, SENDER)],
+    };
+    let scenario = Scenario {
+        seed: 7,
+        nodes: 3,
+        topology: Topology::Line,
+        default_link: LinkModel::preset_tcp_lan(),
+        link_overrides: Vec::new(),
+        // The holder is away while it is restored: a restore is a new
+        // process, and no Link of the first exchange outlives the absence.
+        schedule: [
+            send(SEND_AT_MS, SENDER, OWNER),
+            send(SEND_AT_MS + TEXT_GAP_MS, OWNER, SENDER),
+            ScheduledEvent {
+                at_ms: RESTORE_AT_MS,
+                action: ScheduledAction::NodeOffline { id: SENDER },
+            },
+            ScheduledEvent {
+                at_ms: again - TEXT_GAP_MS,
+                action: ScheduledAction::NodeOnline { id: SENDER },
+            },
+        ]
+        .into_iter()
+        .chain(later)
+        .collect(),
+        medium: None,
+        propagation: None,
+        known_peers: vec![KnownPeer {
+            who: SENDER,
+            peer: OWNER,
+        }],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let config_fn = move |id: NodeId| {
+        let mut c = Config::default();
+        c.announce.personal = false;
+        if ![SENDER, OWNER].contains(&id) {
+            c.transport.mode = TransportMode::On;
+        }
+        c
+    };
+    let mut run = min_sim::spawn_scenario_unpaired(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn line");
+    let owner_addr = run.nodes[OWNER.0 as usize].dest_hash;
+    run.nodes[OWNER.0 as usize]
+        .cmd_tx
+        .send(NodeCommand::AddCardSecret {
+            secret: SecretBytes::from(SECRET),
+        })
+        .await
+        .expect("AddCardSecret accepted");
+    let from_card = || NodeCommand::SetRendezvousSecretFromCard {
+        peer_hash: owner_addr,
+        secret: SecretBytes::from(SECRET),
+    };
+    let holder = run.nodes[SENDER.0 as usize].cmd_tx.clone();
+    holder
+        .send(from_card())
+        .await
+        .expect("the pair's secret accepted");
+
+    let restore = async {
+        tokio::time::sleep(Duration::from_millis(RESTORE_AT_MS)).await;
+        holder.send(from_card()).await.expect("restore accepted");
+    };
+    let (mut before, mut got) = ((0, 0), (0, 0));
+    let started = tokio::time::Instant::now();
+    let watch = async {
+        while let Some((node, _, ev)) = run.next_event().await {
+            if !matches!(ev, NodeEvent::LxmfReceived { .. }) {
+                continue;
+            }
+            let restored = started.elapsed() >= Duration::from_millis(RESTORE_AT_MS);
+            let count = if restored { &mut got } else { &mut before };
+            if node == SENDER {
+                count.0 += 1;
+            } else if node == OWNER {
+                count.1 += 1;
+            }
+        }
+    };
+    // The other end tries the pair's own secret first, twice over (a
+    // restore request, then a plain one), before it turns to the card's.
+    let window = 4 * WINDOW + Duration::from_millis(AGAIN_MS + TEXT_GAP_MS);
+    let _ = tokio::join!(restore, tokio::time::timeout(window, watch));
+    run.shutdown().await;
+    assert_eq!(before, (1, 1), "scene: the first exchange, {after:?}");
+    got
+}
+
+/// TASK-595. An end restored from a backup taken before the pair moved off
+/// its card's secret holds that secret alone. The other end hears it for
+/// `REPLACED_SECRET_GRACE_MS`, so the restored end reaches it; and the other
+/// end, getting no answer to a Link on the pair's own secret, asks on the
+/// card's again, so it reaches a restored end that never writes.
+#[tokio::test(start_paused = true)]
+async fn a_restored_end_finds_its_contact_again() {
+    for (after, texts) in [
+        (AfterRestore::RestoredFirst, (1, 1)),
+        (AfterRestore::OtherFirst, (1, 1)),
+        (AfterRestore::OtherOnly, (1, 0)),
+    ] {
+        let got = restored_round(after).await;
+        assert_eq!(
+            got, texts,
+            "texts the holder and the owner received after the restore, {after:?}"
+        );
+    }
+}

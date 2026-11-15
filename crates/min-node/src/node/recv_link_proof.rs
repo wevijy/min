@@ -116,7 +116,8 @@ pub(super) async fn on_link_proof<T: Transport>(
                 let pair = prl
                     .via
                     .as_ref()
-                    .and_then(|found| state.rendezvous.pair_sought(&found.peer));
+                    .and_then(|found| state.rendezvous.pair_at(&found.peer, &found.addr));
+                state.rendezvous.answered(&prl.peer_dest_hash);
                 state.client_legs.hold(
                     link_id,
                     crate::client_channel::ClientLeg::Ratchet {

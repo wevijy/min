@@ -652,11 +652,15 @@ async fn offer_pair_rekey<T: Transport>(
     let Some((peer, secret, key)) = pair_of_upgraded_link(&link_id, state) else {
         return;
     };
-    let born_of_card = matches!(
+    // A Link on the secret kept beside the current one: the contact was
+    // found there and nowhere else — it holds no later secret (restored
+    // from a backup taken before the pair moved), and the pair moves anew.
+    let to_move = matches!(
         state.store.rendezvous_get(&peer),
-        Ok(Some(held)) if held.card_born && *held.current == *secret
+        Ok(Some(held)) if (held.card_born && *held.current == *secret)
+            || held.candidate.as_ref().is_some_and(|kept| **kept == *secret)
     );
-    if !born_of_card {
+    if !to_move {
         return;
     }
     let me = state.rendezvous.me();

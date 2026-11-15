@@ -438,6 +438,11 @@ pub(super) async fn on_path_retry<T: Transport>(
                 restore = prl.restore.is_some(),
                 "PKT-F16: LinkProof wait window expired"
             );
+            // TASK-595: a restore request and its vanilla repeat are one
+            // try of the address; the verdict falls on the last.
+            if let (Some(found), None) = (&prl.via, &prl.restore) {
+                state.rendezvous.unanswered(&found.peer, &found.addr);
+            }
             if prl.restore.is_some() {
                 // A-S1 S3c: the restore-LR did not get an LP — lost, or the
                 // responder predates the refusal LP (TASK-469) and dropped

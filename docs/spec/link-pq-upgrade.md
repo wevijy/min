@@ -202,8 +202,9 @@ are the identity addresses of the two ends. Nothing but the header travels:
 both ends derive `next`.
 
 - I stores `next` as pending, listens on its addresses, and sends
-  `PAIR_REKEY` (I→R). It offers only while its current secret for the pair is
-  the Link's and came from a card.
+  `PAIR_REKEY` (I→R). It offers while its current secret for the pair is the
+  Link's and came from a card, and on a Link opened with the secret it keeps
+  beside its current one (the restore case below).
 - R, on `PAIR_REKEY` for a pair that holds the Link's secret, moves to `next`
   at once and answers `PAIR_REKEY_ACK` (R→I). The replaced secret stays
   listened on for 30 days.
@@ -216,6 +217,16 @@ both ends derive `next`.
 
 Either message may be lost: each end sends on a secret the other is known to
 listen on, and the next Link of a pair still on a card's secret offers anew.
+
+An end restored from a backup taken before the pair moved holds the replaced
+secret alone. It reaches the other end on it for as long as that end listens
+(30 days), offers, and the pair moves anew. The other end learns nothing from
+a path answer — a relay gives one from its table — so the verdict is the
+Link: when a `LinkRequest` on an address of the current secret gets no
+`LinkProof`, the next path request and `LinkRequest` for that contact go to
+the address of the replaced secret, and after another silence back, in turn.
+A `LinkProof` returns the seeker to the current secret. The Link raised on
+the replaced secret is that secret's: I offers on it as above.
 A message in the wrong direction, of another length or version, or on a Link
 that is no pair's is ignored.
 

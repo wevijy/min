@@ -44,8 +44,8 @@ const ROW_COLUMNS: &str = "secret, candidate, pending, card_born";
 
 /// TASK-595: how long the secret a pair moved off is still listened on. A
 /// side restored from a backup taken before the move finds the pair on it,
-/// and a second holder of the card is still told the card was taken. A
-/// working value (executor's assumption, the user is asked).
+/// and a second holder of the card is still told the card was taken.
+/// Decision 2026-11-15.
 pub const REPLACED_SECRET_GRACE_MS: i64 = 30 * 24 * 3600 * 1000;
 
 /// TASK-595: how many own cards nobody has used are held at once (our

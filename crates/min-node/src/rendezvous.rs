@@ -61,6 +61,9 @@ struct Sought {
     /// A `LinkRequest` waits for the answer; `false` when only a packet
     /// outside a Link asked (TASK-602).
     for_link: bool,
+    /// TASK-595: the address is derived from the secret the pair keeps
+    /// beside its current one, not from the current.
+    beside: bool,
 }
 
 /// TASK-604: where a Link to a contact of a pair with a secret is asked.
@@ -126,6 +129,9 @@ pub struct Rendezvous {
     /// refused the wipe, locked): [`Rendezvous::load`] must not bring them
     /// back and erases their rows once the store lets it.
     forgotten: HashSet<[u8; ADDRESS_LEN]>,
+    /// TASK-595: contacts whose last Link on the pair's current secret got
+    /// no answer: the next one is asked on the secret kept beside it.
+    beside_next: HashSet<[u8; ADDRESS_LEN]>,
 }
 
 impl Rendezvous {
@@ -142,6 +148,7 @@ impl Rendezvous {
             sought: HashMap::new(),
             reached: HashMap::new(),
             forgotten: HashSet::new(),
+            beside_next: HashSet::new(),
         }
     }
 
@@ -271,6 +278,7 @@ impl Rendezvous {
         self.forgotten.insert(*peer);
         self.listened.retain(|_, l| l.peer != Some(*peer));
         self.sought.retain(|_, s| s.peer != *peer);
+        self.beside_next.remove(peer);
     }
 
     /// This node's delivery address.
@@ -329,11 +337,39 @@ impl Rendezvous {
         peer: &[u8; ADDRESS_LEN],
         addr: &[u8; ADDRESS_LEN],
     ) -> Option<RendezvousLinkPsk> {
-        let secret = &self.secrets.get(peer)?.current;
-        listened_periods(self.clock.unix_secs())
-            .into_iter()
-            .find(|period| rendezvous_addr(secret, peer, *period) == *addr)
-            .map(|period| rendezvous_link_psk(secret, peer, period))
+        let (secret, period) = self.secret_at(peer, addr)?;
+        Some(rendezvous_link_psk(secret, peer, period))
+    }
+
+    /// The secret of the pair with `peer` that gives `addr` as an address
+    /// `peer` listens on in a period near now, and that period. The current
+    /// secret first, then the one kept beside it.
+    fn secret_at(
+        &self,
+        peer: &[u8; ADDRESS_LEN],
+        addr: &[u8; ADDRESS_LEN],
+    ) -> Option<(&RendezvousSecret, u64)> {
+        let secrets = self.secrets.get(peer)?;
+        let periods = listened_periods(self.clock.unix_secs());
+        std::iter::once(&secrets.current)
+            .chain(secrets.candidate.as_ref())
+            .find_map(|secret| {
+                periods
+                    .into_iter()
+                    .find(|period| rendezvous_addr(secret, peer, *period) == *addr)
+                    .map(|period| (secret, period))
+            })
+    }
+
+    /// TASK-595: the pair a Link to `peer` asked on `addr` belongs to, with
+    /// the secret `addr` was derived from: the current one, or the one kept
+    /// beside it when the contact was sought there ([`Rendezvous::seek`]).
+    pub fn pair_at(&self, peer: &[u8; ADDRESS_LEN], addr: &[u8; ADDRESS_LEN]) -> Option<PairLink> {
+        let (secret, _) = self.secret_at(peer, addr)?;
+        Some(PairLink {
+            peer: Some(*peer),
+            secret: secret.clone(),
+        })
     }
 
     /// The pair whose address `addr` this node listens on, with the secret
@@ -343,14 +379,6 @@ impl Rendezvous {
         Some(PairLink {
             peer: listened.peer,
             secret: listened.secret.clone(),
-        })
-    }
-
-    /// The pair this node seeks `peer` with: its current secret.
-    pub fn pair_sought(&self, peer: &[u8; ADDRESS_LEN]) -> Option<PairLink> {
-        Some(PairLink {
-            peer: Some(*peer),
-            secret: self.secrets.get(peer)?.current.clone(),
         })
     }
 
@@ -391,9 +419,17 @@ impl Rendezvous {
 
     /// The address to find `peer` on now; `None` when the pair has no
     /// secret. A request younger than `in_flight` is not repeated.
+    ///
+    /// TASK-595: after a Link nobody answered ([`Rendezvous::unanswered`])
+    /// a pair that keeps a secret beside its current one is asked on that
+    /// one, and back, in turn.
     pub fn seek(&mut self, peer: &[u8; ADDRESS_LEN], in_flight: Duration) -> Option<Seek> {
         let now = Instant::now();
-        let secret = &self.secrets.get(peer)?.current;
+        let secrets = self.secrets.get(peer)?;
+        let (secret, beside) = match &secrets.candidate {
+            Some(kept) if self.beside_next.contains(peer) => (kept, true),
+            _ => (&secrets.current, false),
+        };
         let period = rendezvous_period(self.clock.unix_secs());
         let addr = rendezvous_addr(secret, peer, period);
         self.sought
@@ -413,9 +449,36 @@ impl Rendezvous {
                 period,
                 asked_at: now,
                 for_link: true,
+                beside,
             },
         );
         Some(Seek::Ask(addr))
+    }
+
+    /// TASK-595: a Link to `peer` asked on `addr` got no answer. A path
+    /// answer says nothing of the contact — a relay gives it from its table
+    /// — so only the Link tells that nobody listens there. A contact
+    /// restored from a backup taken before the pair moved holds the earlier
+    /// secret alone: the next [`Rendezvous::seek`] asks on the pair's other
+    /// secret, while the pair keeps one beside the current.
+    pub fn unanswered(&mut self, peer: &[u8; ADDRESS_LEN], addr: &[u8; ADDRESS_LEN]) {
+        let Some(secrets) = self.secrets.get(peer) else {
+            return;
+        };
+        let on_current = self
+            .secret_at(peer, addr)
+            .is_none_or(|(secret, _)| *secret == secrets.current);
+        if on_current && secrets.candidate.is_some() {
+            self.beside_next.insert(*peer);
+        } else {
+            self.beside_next.remove(peer);
+        }
+    }
+
+    /// TASK-595: `peer` answered a Link: it is sought on the pair's current
+    /// secret again.
+    pub fn answered(&mut self, peer: &[u8; ADDRESS_LEN]) {
+        self.beside_next.remove(peer);
     }
 
     /// TASK-602: the address to ask a path for before a packet outside a
@@ -444,6 +507,7 @@ impl Rendezvous {
                 period,
                 asked_at: now,
                 for_link: false,
+                beside: false,
             },
         );
         Some(addr)
@@ -486,7 +550,12 @@ impl Rendezvous {
     }
 
     fn expected_key(&self, sought: &Sought) -> Option<[u8; RENDEZVOUS_KEY_LEN]> {
-        let secret = &self.secrets.get(&sought.peer)?.current;
+        let secrets = self.secrets.get(&sought.peer)?;
+        let secret = if sought.beside {
+            secrets.candidate.as_ref()?
+        } else {
+            &secrets.current
+        };
         Some(key(secret, &sought.peer, sought.period).public_bytes())
     }
 
@@ -746,6 +815,57 @@ mod tests {
         store.lock();
         alice.load(&store);
         assert!(alice.has(&BOB), "a locked store does not empty the set");
+    }
+
+    /// TASK-595: a Link on the pair's current secret nobody answered turns
+    /// the next request to the secret kept beside it, and back; an answer
+    /// returns the seeker to the current one. A pair with nothing beside its
+    /// secret is asked on that secret whatever was unanswered.
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_link_turns_the_seek_to_the_kept_secret() {
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        store.unlock([7; 32]);
+        store.rendezvous_set(&BOB, &[7; 32], 1).unwrap();
+        store.rendezvous_propose(&BOB, &[8; 32]).unwrap();
+        let mut alice = Rendezvous::new(ALICE, clock());
+        alice.load(&store);
+        let t = rendezvous_period(T0);
+        let (on_current, on_kept) = (
+            rendezvous_addr(&secret(7), &BOB, t),
+            rendezvous_addr(&secret(8), &BOB, t),
+        );
+        let ask = |alice: &mut Rendezvous| match alice.seek(&BOB, Duration::ZERO) {
+            Some(Seek::Ask(addr)) => addr,
+            other => panic!("not asked: {other:?}"),
+        };
+
+        assert_eq!(ask(&mut alice), on_current);
+        alice.unanswered(&BOB, &on_current);
+        assert_eq!(ask(&mut alice), on_kept);
+        let kept_key = key(&secret(8), &BOB, t).public_bytes();
+        let found = alice.found(&on_kept, &kept_key).expect("the kept key");
+        assert_eq!(
+            alice.pair_at(&BOB, &found.addr).map(|pair| pair.secret),
+            Some(secret(8)),
+            "the Link belongs to the secret it was asked on"
+        );
+        assert!(alice.link_psk_to(&BOB, &on_kept).is_some());
+        alice.unanswered(&BOB, &on_kept);
+        assert_eq!(ask(&mut alice), on_current, "and back");
+
+        alice.unanswered(&BOB, &on_current);
+        alice.answered(&BOB);
+        assert_eq!(ask(&mut alice), on_current, "an answer ends the turn");
+
+        let (mut plain, _) = pair();
+        let to_bob = super::tests::ask(&mut plain, &BOB);
+        plain.unanswered(&BOB, &to_bob);
+        tokio::time::advance(IN_FLIGHT).await;
+        assert_eq!(
+            plain.seek(&BOB, IN_FLIGHT),
+            Some(Seek::Ask(to_bob)),
+            "control: nothing kept, nowhere to turn"
+        );
     }
 
     /// TASK-595: two who exchanged cards and dial each other at the same
