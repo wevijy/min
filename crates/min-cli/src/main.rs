@@ -497,7 +497,8 @@ fn card_add(identity_name: &str, link: String) -> Result<()> {
         link
     };
     let store = open_node_store(identity_name)?;
-    let bound = card::add_card(&store, &link, min_store::now_ms())?;
+    let me = load_identity(&identity_path(identity_name)?)?;
+    let bound = card::add_card(&store, &link, min_store::now_ms(), &card::own_address(&me)?)?;
     contacts::remember(
         &contacts::path_for(&identity_path(identity_name)?),
         &bound.dest_hash,
@@ -530,11 +531,12 @@ async fn run_node_with_chat(
     let open: chat::StoreOpener = std::sync::Arc::new(move || open_node_store(&identity));
     let me = load_identity(&identity_path(&ctx.identity_name)?)?;
     let label = ctx.identity_name.clone();
+    let own = card::own_address(&me)?;
     let card: chat::CardMaker = std::sync::Arc::new(move |store| {
         let now_secs = u64::try_from(min_store::now_ms() / 1000).unwrap_or(0);
         card::mint_card(&me, store, &label, now_secs)
     });
-    let chat = chat::Chat::new(commands_tx, open, files_dir, contacts).with_card(card);
+    let chat = chat::Chat::new(commands_tx, open, files_dir, contacts).with_card(card, own);
     chat.start().await?;
     println!("chat: type a line to send it, /help for commands");
     let chat = tokio::spawn(chat::run(chat, events_rx, chat::stdin_lines(), |line| {

@@ -51,7 +51,13 @@ fn the_card_hands_out_the_epoch_the_node_boots_with() {
         own_card(&pc, &store, "", NOW_SECS).unwrap()
     };
     let phone_store = min_store::Store::open_in_memory().unwrap();
-    add_card(&phone_store, &intro_carrier::link(&card), NOW_MS).unwrap();
+    add_card(
+        &phone_store,
+        &intro_carrier::link(&card),
+        NOW_MS,
+        &[0x5a; min_identity::ADDRESS_LEN],
+    )
+    .unwrap();
     let handed = phone_store
         .known_dest_get(lxmf_dest(&pc))
         .unwrap()
@@ -78,7 +84,7 @@ fn card_add_takes_the_phones_link() {
     .unwrap();
     let pc_store = min_store::Store::open_in_memory().unwrap();
     let link = format!("  {}\n", intro_carrier::link(&phone_card));
-    let bound = add_card(&pc_store, &link, NOW_MS).unwrap();
+    let bound = add_card(&pc_store, &link, NOW_MS, &[0x5a; min_identity::ADDRESS_LEN]).unwrap();
     assert_eq!(
         (bound.dest_hash, bound.display_name.as_str()),
         (lxmf_dest(&phone), "Redmi")
@@ -109,7 +115,10 @@ fn card_add_refuses_a_foreign_text_and_a_forged_card() {
         "min://contact?hash=00".to_string(),
         intro_carrier::link(&card),
     ] {
-        assert!(add_card(&pc_store, &bad, NOW_MS).is_err(), "{bad:.40}");
+        assert!(
+            add_card(&pc_store, &bad, NOW_MS, &[0x5a; min_identity::ADDRESS_LEN]).is_err(),
+            "{bad:.40}"
+        );
     }
     let mut forged = lxmf_dest(&phone);
     forged[0] ^= 1;
@@ -138,4 +147,20 @@ fn the_largest_cards_frames_fit_version_14() {
         let width = rendered.lines().map(|l| l.chars().count()).max().unwrap();
         assert!(width <= 81, "{width} columns");
     }
+}
+
+/// TASK-611: the node's own card, pasted back into it, is refused and makes
+/// no pair; the same card is taken in under any other address.
+#[test]
+fn cli_refuses_its_own_card() {
+    let pc = PrivateIdentity::generate();
+    let store = min_store::Store::open_in_memory().unwrap();
+    let link = intro_carrier::link(&own_card(&pc, &store, "", NOW_SECS).unwrap());
+
+    let own = add_card(&store, &link, NOW_MS, &own_address(&pc).unwrap());
+    assert!(own.is_err(), "an own card was taken in");
+    assert!(store.rendezvous_all().unwrap().is_empty());
+
+    let other = min_store::Store::open_in_memory().unwrap();
+    add_card(&other, &link, NOW_MS, &[0x5a; min_identity::ADDRESS_LEN]).unwrap();
 }

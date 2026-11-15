@@ -387,7 +387,7 @@ async fn the_cli_and_a_phone_swap_cards_then_text_and_files() {
     )
     .unwrap();
     assert_eq!(on_phone.dest_hash, pc_dest);
-    let on_pc = crate::card::add_card(&pc_store, &phone_link, now_ms).unwrap();
+    let on_pc = crate::card::add_card(&pc_store, &phone_link, now_ms, &pc_dest).unwrap();
     assert_eq!(on_pc.dest_hash, phone_dest);
     let contacts = dir.join("desk.contacts");
     crate::contacts::remember(&contacts, &on_pc.dest_hash).unwrap();
@@ -619,10 +619,11 @@ async fn cards_of_a_running_chat_go_through_the_node() {
     let open_db = db.clone();
     let open: StoreOpener = Arc::new(move || Ok(Store::open(&open_db, None)?));
     let me = PrivateIdentity::generate();
+    let own = crate::card::own_address(&me).unwrap();
     let maker: CardMaker =
         Arc::new(move |store| crate::card::mint_card(&me, store, "desk", now_secs));
     let mut chat =
-        Chat::new(tx, open.clone(), dir.join("received"), contacts.clone()).with_card(maker);
+        Chat::new(tx, open.clone(), dir.join("received"), contacts.clone()).with_card(maker, own);
 
     let lines = chat.input("/card").await.unwrap();
     let card = intro_carrier::parse_link(lines.last().unwrap()).expect("a card link");

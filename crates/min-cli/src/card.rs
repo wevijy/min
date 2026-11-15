@@ -57,17 +57,23 @@ pub(crate) fn mint_card(
 
 /// Take a peer's card link in, as `intro_card_import` does: verified
 /// against its own address, then written to `known_destinations`, where a
-/// running node finds it.
+/// running node finds it. A card of `own`, this node's address, is refused.
 pub(crate) fn add_card(
     store: &min_store::Store,
     link: &str,
     now_ms: i64,
+    own: &[u8; min_identity::ADDRESS_LEN],
 ) -> Result<IntroCardBound> {
     let card = intro_carrier::parse_link(link)
         .context("not a card link: expected min://intro?c=… as the phone copies it")?;
-    Ok(pq_bundle_session::bind_verified_intro_card(
-        &card, store, now_ms,
+    Ok(pq_bundle_session::bind_intro_card_of_another(
+        &card, store, now_ms, own,
     )?)
+}
+
+/// The address a card of `me` names.
+pub(crate) fn own_address(me: &PrivateIdentity) -> Result<[u8; min_identity::ADDRESS_LEN]> {
+    Ok(Destination::single_input(&me.public(), LXMF_APP_NAME, &[DELIVERY_ASPECT])?.hash)
 }
 
 /// One QR frame for the terminal. Level L keeps a 420-byte frame at

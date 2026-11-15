@@ -136,6 +136,8 @@ pub(crate) struct Chat {
     sent: u64,
     /// `/card`; `None` — this chat hands out no card.
     card: Option<CardMaker>,
+    /// This node's address: a card naming it is refused on `/add`.
+    own: Option<[u8; ADDRESS_LEN]>,
 }
 
 impl Chat {
@@ -156,12 +158,14 @@ impl Chat {
             served: HashMap::new(),
             sent: 0,
             card: None,
+            own: None,
         }
     }
 
     /// This chat hands out the node's card on `/card`.
-    pub(crate) fn with_card(mut self, card: CardMaker) -> Self {
+    pub(crate) fn with_card(mut self, card: CardMaker, own: [u8; ADDRESS_LEN]) -> Self {
         self.card = Some(card);
+        self.own = Some(own);
         self
     }
 
@@ -189,6 +193,7 @@ impl Chat {
     /// node the pair's secret, so the first message already seeks the
     /// card's owner on the pair's address.
     async fn add(&mut self, link: &str) -> Result<Vec<String>> {
+        let own = self.own.context("this chat takes no card in")?;
         let (open, contacts, link) = (
             self.open_store.clone(),
             self.contacts.clone(),
@@ -196,7 +201,7 @@ impl Chat {
         );
         let (bound, secret) = tokio::task::spawn_blocking(move || -> Result<_> {
             let store = open()?;
-            let bound = crate::card::add_card(&store, &link, min_store::now_ms())?;
+            let bound = crate::card::add_card(&store, &link, min_store::now_ms(), &own)?;
             crate::contacts::remember(&contacts, &bound.dest_hash)?;
             let secret = if bound.pair_secret_set {
                 store
