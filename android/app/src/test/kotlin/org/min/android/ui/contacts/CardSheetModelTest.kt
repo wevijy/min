@@ -81,6 +81,21 @@ class CardSheetModelTest {
         assertEquals("added once, on the confirm", listOf(CardSheetEffect.AddContact(bob)), confirmed)
     }
 
+    /**
+     * TASK-612: the link of a saved contact asked "Add …?" again, as if the
+     * person were a stranger.
+     */
+    @Test
+    fun a_link_of_a_saved_contact_asks_nothing() {
+        val (state, effects) = run(
+            CardSheetState(CardSheetMode.SCAN),
+            CardSheetEvent.Paste(link),
+            CardSheetEvent.LinkRead("Bob", bob, known = true),
+        )
+        assertEquals(CardLink.Added(link, "Bob", bob), state.link)
+        assertEquals("nothing is added a second time", listOf(CardSheetEffect.ImportLink(link)), effects)
+    }
+
     @Test
     fun a_pasted_link_gets_no_chat_row_before_the_confirm() {
         val (asking, imported) = run(

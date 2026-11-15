@@ -45,6 +45,7 @@ class NewConversationFlowTest {
                     onNewChannel = {},
                     onCardImported = { _, _ -> },
                     onAddContact = {},
+                    isContact = { false },
                 )
             }
         }

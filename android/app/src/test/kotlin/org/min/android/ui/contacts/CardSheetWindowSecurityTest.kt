@@ -50,6 +50,7 @@ class CardSheetWindowSecurityTest {
                     onOpenChat = { _, _ -> },
                     onCardImported = { _, _ -> },
                     onAddContact = {},
+                    isContact = { false },
                 )
             }
         }

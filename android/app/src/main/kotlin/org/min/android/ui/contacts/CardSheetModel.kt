@@ -54,7 +54,8 @@ internal sealed interface CardSheetEvent {
     data object OpenTap : CardSheetEvent
     data object Back : CardSheetEvent
     data class Paste(val raw: String) : CardSheetEvent
-    data class LinkRead(val name: String, val hash: String) : CardSheetEvent
+    /** The link's card is good; [known] — its owner is a saved contact already. */
+    data class LinkRead(val name: String, val hash: String, val known: Boolean = false) : CardSheetEvent
     data class LinkRefused(val reason: NfcNotice) : CardSheetEvent
     data object ClearLink : CardSheetEvent
     data object ConfirmLink : CardSheetEvent
@@ -96,7 +97,12 @@ internal fun reduce(state: CardSheetState, event: CardSheetEvent): CardSheetStep
             }
         is CardSheetEvent.LinkRead ->
             if (link is CardLink.Reading) {
-                CardSheetStep(state.copy(link = CardLink.Confirm(link.text, event.name, event.hash)))
+                val read = if (event.known) {
+                    CardLink.Added(link.text, event.name, event.hash)
+                } else {
+                    CardLink.Confirm(link.text, event.name, event.hash)
+                }
+                CardSheetStep(state.copy(link = read))
             } else {
                 CardSheetStep(state)
             }

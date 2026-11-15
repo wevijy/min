@@ -150,6 +150,7 @@ fun NearbyScreen(
                 },
                 onCardImported = nodeVm.contacts::addIntroducedChat,
                 onAddContact = nodeVm.contacts::addContact,
+                isContact = nodeVm.contacts::isContact,
             )
         }
     }

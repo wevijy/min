@@ -58,7 +58,8 @@ enum class CardSheetMode { SHOW, SCAN }
  *
  * [onCardImported] gets the address and how the card came (the host decides
  * what that may write). A pasted [link] (or one opened as `min://intro`)
- * reaches the chat list and the contact list only after "Add …?".
+ * reaches the chat list and the contact list only after "Add …?"; the link
+ * of somebody [isContact] already knows asks nothing.
  */
 @Composable
 internal fun ContactCardSheet(
@@ -67,6 +68,7 @@ internal fun ContactCardSheet(
     onOpenChat: (hash: String, name: String) -> Unit,
     onCardImported: (hash: String, source: CardSource) -> Unit,
     onAddContact: (hash: String) -> Unit,
+    isContact: (hash: String) -> Boolean,
     link: String? = null,
     vm: NfcExchangeViewModel = viewModel(),
     identityVm: IdentityViewModel = viewModel(),
@@ -100,7 +102,7 @@ internal fun ContactCardSheet(
     }
     // A pasted link is answered through the same notice as every carrier.
     LaunchedEffect(ui.notice) {
-        if (nav.link is CardLink.Reading) linkAnswer(ui.notice)?.let(dispatch)
+        if (nav.link is CardLink.Reading) linkAnswer(ui.notice, isContact)?.let(dispatch)
     }
     LaunchedEffect(nav.tab, nav.tap) {
         vm.resetScan()
@@ -187,11 +189,15 @@ private fun CardTabs(
 }
 
 /** What the import of a pasted link said, as a sheet event; `null` — nothing yet. */
-private fun linkAnswer(notice: NfcNotice?): CardSheetEvent? = when (notice) {
+private fun linkAnswer(notice: NfcNotice?, isContact: (String) -> Boolean): CardSheetEvent? = when (notice) {
     null, is NfcNotice.LinkReady, is NfcNotice.PublicRevokeFailed -> null
     is NfcNotice.Added ->
         if (notice.source == CardSource.LINK) {
-            CardSheetEvent.LinkRead(notice.name.ifBlank { notice.hashHex.take(8) }, notice.hashHex)
+            CardSheetEvent.LinkRead(
+                notice.name.ifBlank { notice.hashHex.take(8) },
+                notice.hashHex,
+                known = isContact(notice.hashHex),
+            )
         } else {
             null
         }

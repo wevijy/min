@@ -58,6 +58,7 @@ internal fun NewConversationFlow(
     onNewChannel: () -> Unit,
     onCardImported: (hash: String, source: CardSource) -> Unit,
     onAddContact: (hash: String) -> Unit,
+    isContact: (hash: String) -> Boolean,
 ) {
     var adding by remember { mutableStateOf(false) }
     if (adding) {
@@ -67,6 +68,7 @@ internal fun NewConversationFlow(
             onOpenChat = onOpenChat,
             onCardImported = onCardImported,
             onAddContact = onAddContact,
+            isContact = isContact,
         )
     } else {
         NewConversationSheet(
