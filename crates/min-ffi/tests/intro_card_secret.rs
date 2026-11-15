@@ -193,6 +193,22 @@ fn a_running_node_takes_and_revokes_the_public_card() {
         secret_of(&again),
         "the node did not hold it"
     );
+    // An export right behind the revocation, before the node has drained
+    // it, does not bring the revoked secret back.
+    assert!(alice.public_card_revoke("alice".into()).unwrap());
+    let next = alice
+        .public_card_export("alice".into(), LABEL.into())
+        .unwrap();
+    assert_ne!(secret_of(&card), secret_of(&next), "the revoked secret");
+    pause();
+    assert_eq!(
+        store(&dir, "alice")
+            .public_card_secret()
+            .unwrap()
+            .map(|s| *s),
+        Some(secret_of(&next)),
+        "what the node holds after both commands"
+    );
     assert!(alice.public_card_revoke("alice".into()).unwrap());
     pause();
     assert!(!alice.public_card_active("alice".into()).unwrap());

@@ -14,6 +14,7 @@ pub(super) fn bare_api() -> NodeApi {
         receipts_rx: Mutex::new(None),
         ble_inbound: Mutex::new(None),
         ble_outbound: Mutex::new(None),
+        revoked_public_cards: std::sync::Mutex::new(Vec::new()),
         metrics: Arc::new(Metrics::default()),
         config_fallback: std::sync::Mutex::new(None),
         propagation_node_hex: std::sync::Mutex::new(None),

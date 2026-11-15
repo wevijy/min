@@ -202,9 +202,9 @@ impl NodeApi {
     /// whether this node is reachable, for as long as the card lives: the
     /// UI warns before it calls this.
     ///
-    /// Synchronous, as [`Self::intro_card_export`] is. A call that overtakes
-    /// a revocation still queued in a running node reads the secret being
-    /// revoked and brings it back: the UI revokes and exports in turn.
+    /// Synchronous, as [`Self::intro_card_export`] is. A secret revoked in
+    /// this process is never handed out again, whether or not a running
+    /// node has erased it yet.
     pub fn public_card_export(
         &self,
         identity: String,
@@ -237,6 +237,17 @@ impl NodeApi {
         else {
             return Ok(false);
         };
+        // Before the command: an export that follows must mint anew even
+        // while the node has not erased this one.
+        let mut revoked = self
+            .revoked_public_cards
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if revoked.contains(&secret) {
+            return Ok(false);
+        }
+        revoked.push(secret.clone());
+        drop(revoked);
         match guard.as_ref() {
             Some(running) => running.send_command(CoreCommand::RevokeCardSecret {
                 secret: (*secret).into(),
@@ -275,9 +286,14 @@ impl NodeApi {
         // card the write is about to add.
         let guard = self.state.blocking_lock();
         let held = if public {
+            let revoked = self
+                .revoked_public_cards
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             store
                 .public_card_secret()
                 .map_err(|e| FfiError::Store(e.to_string()))?
+                .filter(|held| !revoked.contains(held))
         } else {
             None
         };

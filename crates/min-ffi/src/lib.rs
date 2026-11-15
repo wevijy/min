@@ -610,6 +610,11 @@ pub struct NodeApi {
     /// by a getter, as [`Self::config_fallback`]: the event channel exists only
     /// once the node runs, and the reason must reach the person either way.
     refused_tcp_peers: std::sync::Mutex<Vec<TcpPeer>>,
+    /// TASK-595: secrets of public cards revoked in this process. A running
+    /// node erases a revoked card when it drains the command, so the store
+    /// still shows the card for a moment; an export in that moment must
+    /// not hand the revoked secret out again.
+    revoked_public_cards: std::sync::Mutex<Vec<zeroize::Zeroizing<[u8; 32]>>>,
 }
 
 /// `FFI-CONFIG-ERRORS-SWALLOWED`: the reason why the node runs on a different
@@ -776,6 +781,7 @@ impl NodeApi {
             receipts_rx: Mutex::new(None),
             ble_inbound: Mutex::new(None),
             ble_outbound: Mutex::new(None),
+            revoked_public_cards: std::sync::Mutex::new(Vec::new()),
             metrics: Arc::new(Metrics::default()),
             config_fallback: std::sync::Mutex::new(None),
             propagation_node_hex: std::sync::Mutex::new(None),
@@ -1476,6 +1482,11 @@ mod ble_inbound_drop_tests;
 
 #[cfg(test)]
 mod event_channel_closed_tests;
+
+/// TASK-595: a public card revoked while the node has not drained the
+/// command is not handed out again.
+#[cfg(test)]
+mod public_card_revoke_tests;
 
 /// `FFI-OPENS-STORE-BEHIND-NODE`: the guard on the number of direct openings of `min_store::Store`
 /// in this file, bypassing `node_loop`/`NodeLoopState`.
