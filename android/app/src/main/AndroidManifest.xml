@@ -86,6 +86,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:launchMode="singleTask"
             android:exported="true"
             android:theme="@style/Theme.Min"
             android:windowSoftInputMode="adjustResize">

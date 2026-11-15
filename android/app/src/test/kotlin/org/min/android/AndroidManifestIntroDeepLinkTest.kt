@@ -68,6 +68,26 @@ class AndroidManifestIntroDeepLinkTest {
         )
     }
 
+    /**
+     * A link tapped while Min runs must reach the running activity
+     * (`onNewIntent`), not start a second one. Two instances share one
+     * service binder: the first, stopping, cleared it under the second, and
+     * every send failed with "Service is connecting" (emulator round
+     * 2026-11-15, two `MainActivity` records in one task).
+     */
+    @Test
+    fun a_link_opens_the_running_activity_not_a_second_one() {
+        val text = manifestText()
+        val activityStart = text.indexOf("""android:name=".MainActivity"""")
+        assertTrue("no <activity android:name=\".MainActivity\"> in the manifest", activityStart >= 0)
+        val tagEnd = text.indexOf(">", activityStart)
+        assertTrue("the MainActivity tag is not closed", tagEnd > activityStart)
+        assertTrue(
+            "MainActivity must be singleTask: a second instance takes the service binder away",
+            text.substring(activityStart, tagEnd).contains("""android:launchMode="singleTask""""),
+        )
+    }
+
     @Test
     fun only_intro_gained_a_data_element() {
         // ONBOARD-1 — only intro; contact / invite / node are out of scope (Surgical
