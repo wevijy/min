@@ -238,15 +238,17 @@ impl NodeApi {
             return Ok(false);
         };
         // Before the command: an export that follows must mint anew even
-        // while the node has not erased this one.
+        // while the node has not erased this one. The list only keeps the
+        // export off the secret; the revocation below runs every time, so
+        // one that failed (a full queue, a locked store) is done by the
+        // next call.
         let mut revoked = self
             .revoked_public_cards
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if revoked.contains(&secret) {
-            return Ok(false);
+        if !revoked.contains(&secret) {
+            revoked.push(secret.clone());
         }
-        revoked.push(secret.clone());
         drop(revoked);
         match guard.as_ref() {
             Some(running) => running.send_command(CoreCommand::RevokeCardSecret {
