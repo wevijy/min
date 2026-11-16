@@ -53,6 +53,9 @@ pub enum ClientLeg {
         node: [u8; ADDRESS_LEN],
         /// How long the sync waits for the node's answer.
         response_wait: Duration,
+        /// TASK-594: the Link is raised under a throwaway identity, and the
+        /// sync asks only what needs no name: the pairs' mailboxes.
+        unnamed: bool,
     },
     /// `P3-C.2`: one version-3 envelope onto the storage node. The transfer
     /// is tracked, because the node answers it with a verdict of its own and
@@ -405,6 +408,7 @@ mod tests {
             my_dest: [0x11; ADDRESS_LEN],
             node: [0x22; ADDRESS_LEN],
             response_wait: Duration::from_secs(30),
+            unnamed: false,
         }
     }
 

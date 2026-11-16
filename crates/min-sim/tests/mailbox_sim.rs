@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-594: mail of a contact pair lies on the storage node in the pair's
+//! mailbox, and the recipient collects it without naming itself.
+//!
+//! Scene: A(0) sender, C(1) storage node, B(2) recipient, on a line 0—1—2
+//! where C is not a relay, so nothing reaches B but through C. Nobody but C
+//! announces itself or answers on its permanent address, as in the app. B
+//! leaves after its start-of-session sync, A sends, the message waits out
+//! the establish window and goes to C; B comes back and collects.
+//!
+//! Instruments, all on C's side — what the node itself holds and learns:
+//! the rows of its queue while B is away (address field and bytes), read
+//! from its store, and the peers its Link upgrades proved
+//! (`LinkPqUpgraded`). The control arm is the same scene with the contact
+//! made by a bare address and B answering by name: there the row names B and
+//! B proves itself to C, so both instruments are shown to see it.
+
+use std::time::Duration;
+
+use min_identity::ADDRESS_LEN;
+use min_node::config::Config;
+use min_node::NodeEvent;
+use min_sim::{
+    spawn_scenario, spawn_scenario_by_bare_address, KnownPeer, LinkModel, LossModel, MtuPolicy,
+    NodeId, PropagationRoles, Scenario, ScheduledAction, ScheduledEvent, SpawnArgs, Topology,
+    Workload,
+};
+
+const A: NodeId = NodeId(0);
+const C: NodeId = NodeId(1);
+const B: NodeId = NodeId(2);
+
+/// B leaves after its start-of-session sync, so the path to C is known
+/// when it returns.
+const LEAVE_AT_MS: u64 = 4_000;
+const SEND_AT_MS: u64 = 10_000;
+/// The message is on C by then: the establish window is 30 s.
+const LOOK_AT: Duration = Duration::from_secs(120);
+const BACK_AT_MS: u64 = 300_000;
+/// Virtual time watched after B is back: collected, with room to spare.
+const AFTER_BACK: Duration = Duration::from_secs(300);
+/// One mailbox period (`min_crypto::rendezvous::MAILBOX_PERIOD_SECS`).
+const DAY_MS: u64 = 86_400_000;
+
+/// The storage node's announce interval in the scenes of minutes.
+const ANNOUNCE_SECS: u64 = 2;
+/// And in the scene of days, where a 2 s announce is most of the run.
+const ANNOUNCE_SECS_LONG: u64 = 120;
+
+fn named(id: NodeId, announce_secs: u64) -> Config {
+    let mut c = Config::default();
+    c.announce.self_interval_secs = announce_secs;
+    if id == C {
+        c.propagation.file_disk_reserve_bytes = 0;
+    }
+    c
+}
+
+/// The app's node: no name on the air, no answer on the permanent address.
+fn hidden(id: NodeId, announce_secs: u64) -> Config {
+    let mut c = named(id, announce_secs);
+    if id != C {
+        c.announce.personal = false;
+        c.announce.answers_permanent = false;
+    }
+    c
+}
+
+fn wired_link() -> LinkModel {
+    LinkModel {
+        latency_ms: 10,
+        bandwidth_bps: 10_000_000,
+        loss: LossModel::Uniform { p: 0.0 },
+        dup_p: 0.0,
+        reorder_p: 0.0,
+        mtu: 65_536,
+        mtu_policy: MtuPolicy::Drop,
+    }
+}
+
+/// What C held and learned, and whether B got its mail.
+#[derive(Debug, Default)]
+struct Outcome {
+    b_addr: [u8; ADDRESS_LEN],
+    a_addr: [u8; ADDRESS_LEN],
+    /// B's permanent public keys, in 32-byte pieces.
+    b_keys: Vec<Vec<u8>>,
+    /// Address field of each mailbox row on C while B was away.
+    mailbox_rows: Vec<Vec<u8>>,
+    /// Rows on C under B's own address while B was away.
+    rows_naming_b: usize,
+    /// Bytes of every row C held while B was away.
+    held: Vec<Vec<u8>>,
+    /// The peers C's Link upgrades proved.
+    proved_to_c: Vec<[u8; ADDRESS_LEN]>,
+    /// Rows in B's inbox at the end.
+    at_b: usize,
+    /// Rows left on C at the end.
+    left_on_c: usize,
+}
+
+impl Outcome {
+    fn held_bytes_contain(&self, needle: &[u8]) -> bool {
+        self.held
+            .iter()
+            .any(|row| row.windows(needle.len()).any(|w| w == needle))
+    }
+}
+
+/// Watch the run for `span`, noting the peers C's Link upgrades prove.
+async fn watch(run: &mut min_sim::SimRun, span: Duration, proved: &mut Vec<[u8; ADDRESS_LEN]>) {
+    let events = async {
+        while let Some((at_node, _, ev)) = run.next_event().await {
+            if let (true, NodeEvent::LinkPqUpgraded { peer, .. }) = (at_node == C, ev) {
+                proved.push(peer);
+            }
+        }
+    };
+    let _ = tokio::time::timeout(span, events).await;
+}
+
+async fn run_scene(pair_hides: bool, back_at_ms: u64, announce_secs: u64) -> Outcome {
+    if pair_hides {
+        run_scene_with(true, back_at_ms, &|id| hidden(id, announce_secs)).await
+    } else {
+        run_scene_with(false, back_at_ms, &|id| named(id, announce_secs)).await
+    }
+}
+
+/// `by_card`: the contact is made through a card, so the pair holds a
+/// meeting secret; otherwise by a bare address.
+async fn run_scene_with(
+    by_card: bool,
+    back_at_ms: u64,
+    config_fn: &dyn Fn(NodeId) -> Config,
+) -> Outcome {
+    let at = |at_ms, action| ScheduledEvent { at_ms, action };
+    let never_ms = back_at_ms + AFTER_BACK.as_millis() as u64 + DAY_MS;
+    let scenario = Scenario {
+        seed: 594,
+        nodes: 3,
+        topology: Topology::Line,
+        default_link: wired_link(),
+        link_overrides: Vec::new(),
+        schedule: vec![
+            at(LEAVE_AT_MS, ScheduledAction::NodeOffline { id: B }),
+            at(
+                SEND_AT_MS,
+                ScheduledAction::Send {
+                    who: A,
+                    to: B,
+                    payload_bytes: 128,
+                },
+            ),
+            at(back_at_ms, ScheduledAction::NodeOnline { id: B }),
+            // Never reached: naming a node in a lock gives it a store on
+            // disk, which the instruments read.
+            at(never_ms, ScheduledAction::NodeLock { id: C }),
+            at(never_ms, ScheduledAction::NodeLock { id: B }),
+        ],
+        medium: None,
+        propagation: Some(PropagationRoles::single(C, vec![A, B])),
+        known_peers: vec![KnownPeer { who: A, peer: B }, KnownPeer { who: B, peer: A }],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let args = SpawnArgs {
+        scenario: &scenario,
+        config_fn,
+    };
+    let mut run = if by_card {
+        spawn_scenario(args)
+    } else {
+        spawn_scenario_by_bare_address(args, 0)
+    }
+    .expect("spawn");
+    let node = |id: NodeId| &run.nodes[id.0 as usize];
+    let mut outcome = Outcome {
+        b_addr: node(B).dest_hash,
+        a_addr: node(A).dest_hash,
+        b_keys: node(B)
+            .identity_pub
+            .chunks_exact(32)
+            .map(<[u8]>::to_vec)
+            .collect(),
+        ..Outcome::default()
+    };
+    assert!(
+        outcome.b_keys.len() >= 2,
+        "B has a signing and an agreement key"
+    );
+
+    let mut proved = Vec::new();
+    watch(&mut run, LOOK_AT, &mut proved).await;
+    {
+        let store = run.open_store(C).expect("durable").expect("open");
+        let page = store
+            .propagation_mailbox_page(0, ADDRESS_LEN, 100)
+            .expect("mailbox rows");
+        for mailbox in &page.prefixes {
+            let addr: [u8; ADDRESS_LEN] = mailbox.as_slice().try_into().expect("whole address");
+            for (tid, _) in store
+                .propagation_index_for_mailbox(&addr, 16, 0)
+                .expect("mailbox index")
+            {
+                let row = store.propagation_get_for_mailbox(&tid, &addr).expect("row");
+                outcome.held.push(row.expect("listed row is there"));
+            }
+        }
+        outcome.mailbox_rows = page.prefixes;
+        let named = store
+            .propagation_index_for_dest(&outcome.b_addr, 16, 0)
+            .expect("addressed index");
+        outcome.rows_naming_b = named.entries.len();
+        for (tid, _) in named.entries {
+            let row = store
+                .propagation_get_for_dest(&tid, &outcome.b_addr)
+                .expect("row");
+            outcome.held.push(row.expect("listed row is there"));
+        }
+    }
+    let rest = Duration::from_millis(back_at_ms) + AFTER_BACK - LOOK_AT;
+    watch(&mut run, rest, &mut proved).await;
+    outcome.proved_to_c = proved;
+
+    let store = run.open_store(B).expect("durable").expect("open");
+    outcome.at_b = store.inbox_list(100).expect("inbox").len();
+    drop(store);
+    let store = run.open_store(C).expect("durable").expect("open");
+    outcome.left_on_c = store.propagation_stats().expect("stats").rows as usize;
+    drop(store);
+    run.shutdown().await;
+    outcome
+}
+
+/// AC#1: the node holds the pair's mail under an address that is not the
+/// recipient's, with neither the recipient's address nor its keys in the
+/// bytes, and the recipient collects it without proving who it is.
+#[tokio::test(start_paused = true)]
+async fn storage_node_sees_no_recipient_identity() {
+    let o = run_scene(true, BACK_AT_MS, ANNOUNCE_SECS).await;
+    assert_eq!(o.mailbox_rows.len(), 1, "the one message lies in a mailbox");
+    assert_eq!(o.rows_naming_b, 0, "no row is filed under B's address");
+    assert_ne!(
+        o.mailbox_rows[0], o.b_addr,
+        "the mailbox is not B's address"
+    );
+    assert!(
+        !o.held_bytes_contain(&o.b_addr),
+        "the row carries B's address"
+    );
+    for key in &o.b_keys {
+        assert!(!o.held_bytes_contain(key), "the row carries a key of B");
+    }
+    assert_eq!(o.at_b, 1, "B collected its mail");
+    assert_eq!(o.left_on_c, 0, "the collected row is gone from C");
+    assert!(
+        o.proved_to_c.contains(&o.a_addr),
+        "the instrument sees who proves itself to C: the uploader does"
+    );
+    assert!(
+        !o.proved_to_c.contains(&o.b_addr),
+        "B proved itself to C: {:?}",
+        o.proved_to_c
+    );
+}
+
+/// The control of AC#1: with the contact made by a bare address and B
+/// answering by name, the same instruments see B — the row names it, and it
+/// proves itself to C to collect.
+#[tokio::test(start_paused = true)]
+async fn a_bare_address_contact_is_named_to_the_storage_node() {
+    let o = run_scene(false, BACK_AT_MS, ANNOUNCE_SECS).await;
+    assert_eq!(o.mailbox_rows.len(), 0, "{o:?}");
+    assert_eq!(o.rows_naming_b, 1, "the row is filed under B's address");
+    assert!(o.held_bytes_contain(&o.b_addr));
+    assert_eq!(o.at_b, 1, "B got its mail");
+    assert!(o.proved_to_c.contains(&o.b_addr), "{:?}", o.proved_to_c);
+}
+
+/// The price of collecting unnamed: mail filed under the permanent address
+/// of a node that hides is accepted by the storage node and stays there —
+/// the node that hides does not ask for it.
+#[tokio::test(start_paused = true)]
+async fn mail_under_the_permanent_address_of_a_hidden_node_is_not_collected() {
+    let at = |id| hidden(id, ANNOUNCE_SECS);
+    let o = run_scene_with(false, BACK_AT_MS, &at).await;
+    assert_eq!(o.rows_naming_b, 1, "the row is filed under B's address");
+    assert_eq!(o.at_b, 0, "B does not ask for mail under its name: {o:?}");
+    assert!(!o.proved_to_c.contains(&o.b_addr), "{:?}", o.proved_to_c);
+}
+
+/// AC#2: the mailbox address changes every day; mail filed before the change
+/// is still found by a recipient that was away across it. A day and more
+/// away crosses a change wherever in the day the run starts.
+#[tokio::test(start_paused = true)]
+async fn mailbox_tag_survives_period_change() {
+    let o = run_scene(true, DAY_MS + BACK_AT_MS, ANNOUNCE_SECS_LONG).await;
+    assert_eq!(o.mailbox_rows.len(), 1, "the one message lies in a mailbox");
+    assert_eq!(o.at_b, 1, "B collected mail filed a period ago");
+    assert_eq!(o.left_on_c, 0, "the collected row is gone from C");
+}

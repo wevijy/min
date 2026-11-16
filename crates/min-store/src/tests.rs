@@ -823,8 +823,8 @@ fn migration_backfills_payload_kind_like_the_retired_sniff() {
     use crate::outbox::PayloadKind;
     use min_crypto::propagation::{
         parse_envelope_outer, ENVELOPE_STAMP_LEN, PROPAGATION_ENVELOPE_HEADER_LEN,
-        PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_PQ,
-        PROPAGATION_ENVELOPE_VER_PQ_STAMPED,
+        PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED,
+        PROPAGATION_ENVELOPE_VER_PQ, PROPAGATION_ENVELOPE_VER_PQ_STAMPED,
     };
 
     fn retired_sniff(dest: &[u8; ADDRESS_LEN], payload: &[u8]) -> PayloadKind {
@@ -896,7 +896,7 @@ fn migration_backfills_payload_kind_like_the_retired_sniff() {
         (
             "envelope-unknown-version",
             dest,
-            envelope(PROPAGATION_ENVELOPE_VER_PQ_STAMPED + 1, &dest, stamped),
+            envelope(PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED + 1, &dest, stamped),
             PayloadKind::DataPacket,
         ),
         (

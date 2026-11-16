@@ -3,8 +3,8 @@
 //! §3.1, §3.5; TASK-590).
 //!
 //! Two contacts share a rendezvous secret. From it each derives, per period,
-//! the address the other listens on and the mailbox tag the other collects
-//! by. Without the secret the outputs of different periods, directions and
+//! the address the other listens on and the mailbox address the other
+//! collects by. Without the secret the outputs of different periods, directions and
 //! pairs are unrelated, and none is derivable from a contact card.
 //!
 //! The derivation is HKDF-SHA256 only, so the hybrid baseline holds: the
@@ -24,17 +24,24 @@ pub const RENDEZVOUS_SECRET_LEN: usize = 32;
 /// the address on the wire (TASK-591).
 pub const RENDEZVOUS_PERIOD_SECS: u64 = 3600;
 
-/// How long one mailbox tag lives, seconds.
+/// How long one mailbox address lives, seconds.
 pub const MAILBOX_PERIOD_SECS: u64 = 86_400;
 
-/// Width of a mailbox tag.
-pub const MAILBOX_TAG_LEN: usize = 16;
+/// Width of a mailbox address: that of the recipient field of a propagation
+/// envelope, which it fills (TASK-594).
+pub const MAILBOX_ADDR_LEN: usize = ADDRESS_LEN;
+
+/// How much of a mailbox address a propagation node shows to whoever asks
+/// what arrived. The rest stays between the pair and the node: taking an
+/// envelope needs the whole address, so a visitor that only read the list
+/// can neither take nor delete another's mail.
+pub const MAILBOX_PREFIX_LEN: usize = 8;
 
 /// HKDF info prefix of a rendezvous address.
 const ADDR_LABEL: &[u8] = b"min/rendezvous/addr/v1";
 
-/// HKDF info prefix of a mailbox tag.
-const MAILBOX_LABEL: &[u8] = b"min/rendezvous/mailbox/v1";
+/// HKDF info prefix of a mailbox address.
+const MAILBOX_LABEL: &[u8] = b"min/rendezvous/mailbox/v2";
 
 /// HKDF info prefix of the key a rendezvous address answers with.
 const KEY_LABEL: &[u8] = b"min/rendezvous/key/v1";
@@ -152,14 +159,23 @@ pub fn card_secret_commitment(secret: &[u8; RENDEZVOUS_SECRET_LEN]) -> [u8; CARD
     *derive_array::<CARD_COMMITMENT_LEN>(secret, None, CARD_COMMITMENT_LABEL)
 }
 
-/// The tag under which mail for `listener` from this pair waits on a
-/// propagation node during mailbox period `period`.
-pub fn mailbox_tag(
+/// The address under which mail for `listener` from this pair waits on a
+/// propagation node during mailbox period `period`. It stands in the
+/// envelope where the recipient's address stood, so the node files and hands
+/// out the envelope without learning whose it is.
+pub fn mailbox_addr(
     secret: &[u8; RENDEZVOUS_SECRET_LEN],
     listener: &[u8; ADDRESS_LEN],
     period: u64,
-) -> [u8; MAILBOX_TAG_LEN] {
-    *derive_array::<MAILBOX_TAG_LEN>(secret, None, &info(MAILBOX_LABEL, listener, period))
+) -> [u8; MAILBOX_ADDR_LEN] {
+    *derive_array::<MAILBOX_ADDR_LEN>(secret, None, &info(MAILBOX_LABEL, listener, period))
+}
+
+/// The part of `addr` a node lists ([`MAILBOX_PREFIX_LEN`]).
+pub fn mailbox_prefix(addr: &[u8; MAILBOX_ADDR_LEN]) -> [u8; MAILBOX_PREFIX_LEN] {
+    let mut prefix = [0u8; MAILBOX_PREFIX_LEN];
+    prefix.copy_from_slice(&addr[..MAILBOX_PREFIX_LEN]);
+    prefix
 }
 
 /// `label ‖ listener ‖ period`: both tails are fixed-width, so no two
@@ -227,8 +243,8 @@ mod tests {
             "282dfa640146d36c04f1d8c1ab50dde77acd11320fab5f83"
         );
         assert_eq!(
-            hex::encode(mailbox_tag(&k, &ALICE, 20_480)),
-            "4fa10e6cad98f3369519302bd6a2567b"
+            hex::encode(mailbox_addr(&k, &ALICE, 20_480)),
+            "4c0e947b2382afe473cf750a6c95899c251943c3df80630a"
         );
     }
 
@@ -285,11 +301,18 @@ mod tests {
     }
 
     #[test]
-    fn a_mailbox_tag_is_not_a_prefix_of_the_address() {
+    fn a_mailbox_address_is_one_per_pair_listener_and_day() {
         let k = secret();
-        let addr = rendezvous_addr(&k, &ALICE, 7);
-        let tag = mailbox_tag(&k, &ALICE, 7);
-        assert_ne!(&addr[..MAILBOX_TAG_LEN], &tag[..]);
+        let mailbox = mailbox_addr(&k, &ALICE, 7);
+        assert_eq!(mailbox, mailbox_addr(&k, &ALICE, 7));
+        assert_ne!(mailbox, mailbox_addr(&k, &ALICE, 8));
+        assert_ne!(mailbox, mailbox_addr(&k, &BOB, 7));
+        let mut other_pair = secret();
+        other_pair[0] ^= 1;
+        assert_ne!(mailbox, mailbox_addr(&other_pair, &ALICE, 7));
+        // Nor is it the address the pair meets on.
+        assert_ne!(mailbox, rendezvous_addr(&k, &ALICE, 7));
+        assert_eq!(mailbox_prefix(&mailbox), mailbox[..MAILBOX_PREFIX_LEN]);
     }
 
     #[test]

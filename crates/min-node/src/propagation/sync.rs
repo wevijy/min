@@ -44,6 +44,20 @@
 //! WANT:    [26..28] u16 BE   count ≤ MAX_SYNC_IDS
 //!          then count × 16B transient_id
 //! ```
+//! TASK-594, mailboxes: `op` `0x04` (list) and `0x05` (want) have the layout
+//! of `0x01` and `0x02` with a pair's mailbox address in `dest_hash`; the node
+//! asks no identity for them. `op` `0x03` asks what arrived:
+//! ```text
+//! [2..10]  epoch             the numbering the client's cursor belongs to
+//! [10..18] u64 BE after      the client's cursor in it
+//! ```
+//! and is answered, when OK, with
+//! ```text
+//! [3..11]  epoch             the node's numbering
+//! [11..19] u64 BE through    the cursor after this page
+//! [19]     more              0x01 = mailbox envelopes remain after `through`
+//! [20..22] u16 BE count ≤ MAX_MAILBOX_PREFIXES, then count × 8B address prefix
+//! ```
 //!
 //! RESPONSE `response` (bin inside `min_packet::request::Response`):
 //! ```text
@@ -136,6 +150,22 @@ pub const MAX_SYNC_IDS: usize = 16;
 /// how much mail is taken.
 pub const MAX_SYNC_ROUNDS: u32 = 8;
 
+/// TASK-594: the ceiling of address prefixes in one answer to [`SyncOp::New`].
+/// The same packet arithmetic as [`MAX_SYNC_IDS`]: 22 B of header and
+/// 40 × 8 B of prefixes are 342 B of the ≈ 384 B a response has.
+pub const MAX_MAILBOX_PREFIXES: usize = 40;
+
+/// TASK-594: the ceiling of [`SyncOp::New`] pages one sync reads. A node
+/// cannot keep a client reading for ever; a queue deeper than this is read
+/// on by the continuation sync, as with [`MAX_SYNC_ROUNDS`].
+pub const MAX_NEW_ROUNDS: u32 = 64;
+
+/// Width of the name of a node's numbering.
+pub const EPOCH_LEN: usize = min_store::propagation::MAILBOX_EPOCH_LEN;
+
+/// Width of the listed part of a mailbox address.
+pub const PREFIX_LEN: usize = min_crypto::rendezvous::MAILBOX_PREFIX_LEN;
+
 /// What the client asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncOp {
@@ -143,6 +173,13 @@ pub enum SyncOp {
     List,
     /// "Send these" — the answer is a counter; the bodies travel as a Resource.
     Want,
+    /// TASK-594: "which mailboxes got mail after my cursor?" — the answer is
+    /// a page of mailbox address prefixes. Asks no identity.
+    New,
+    /// TASK-594: [`SyncOp::List`] of a mailbox, opened by naming its address.
+    MailboxList,
+    /// TASK-594: [`SyncOp::Want`] from a mailbox.
+    MailboxWant,
 }
 
 impl SyncOp {
@@ -150,13 +187,34 @@ impl SyncOp {
         match self {
             SyncOp::List => 0x01,
             SyncOp::Want => 0x02,
+            SyncOp::New => 0x03,
+            SyncOp::MailboxList => 0x04,
+            SyncOp::MailboxWant => 0x05,
         }
+    }
+
+    /// The op lists a queue: an addressed one or a mailbox.
+    pub fn is_list(self) -> bool {
+        matches!(self, SyncOp::List | SyncOp::MailboxList)
+    }
+
+    /// The op asks for bodies.
+    pub fn is_want(self) -> bool {
+        matches!(self, SyncOp::Want | SyncOp::MailboxWant)
+    }
+
+    /// The op is answered by knowledge of a mailbox address, not by identity.
+    pub fn is_mailbox(self) -> bool {
+        matches!(self, SyncOp::MailboxList | SyncOp::MailboxWant)
     }
 
     fn from_byte(b: u8) -> Option<Self> {
         match b {
             0x01 => Some(SyncOp::List),
             0x02 => Some(SyncOp::Want),
+            0x03 => Some(SyncOp::New),
+            0x04 => Some(SyncOp::MailboxList),
+            0x05 => Some(SyncOp::MailboxWant),
             _ => None,
         }
     }
@@ -272,29 +330,75 @@ pub struct SyncRequest {
     pub dest_hash: [u8; ADDRESS_LEN],
     /// The requested envelopes ([`SyncOp::Want`]); for [`SyncOp::List`] it is empty.
     pub want: Vec<[u8; TRANSIENT_ID_LEN]>,
+    /// [`SyncOp::New`]: the numbering `after` belongs to; zero otherwise.
+    pub epoch: [u8; EPOCH_LEN],
+    /// [`SyncOp::New`]: the client's cursor; zero otherwise.
+    pub after: u64,
 }
 
 impl SyncRequest {
     /// A request for the list "what is there for me".
     pub fn list(dest_hash: [u8; ADDRESS_LEN]) -> Self {
+        Self::of(SyncOp::List, dest_hash, Vec::new())
+    }
+
+    fn of(op: SyncOp, dest_hash: [u8; ADDRESS_LEN], want: Vec<[u8; TRANSIENT_ID_LEN]>) -> Self {
+        let mut want = want;
+        want.truncate(MAX_SYNC_IDS);
         Self {
-            op: SyncOp::List,
+            op,
             dest_hash,
-            want: Vec::new(),
+            want,
+            epoch: [0; EPOCH_LEN],
+            after: 0,
         }
+    }
+
+    /// TASK-594: what arrived in mailboxes after cursor `after` of numbering
+    /// `epoch`. A client that never asked this node sends zeros.
+    pub fn new_since(epoch: [u8; EPOCH_LEN], after: u64) -> Self {
+        Self {
+            epoch,
+            after,
+            ..Self::of(SyncOp::New, [0; ADDRESS_LEN], Vec::new())
+        }
+    }
+
+    /// TASK-594: the list of mailbox `mailbox`.
+    pub fn mailbox_list(mailbox: [u8; ADDRESS_LEN]) -> Self {
+        Self::of(SyncOp::MailboxList, mailbox, Vec::new())
+    }
+
+    /// TASK-594: bodies from mailbox `mailbox`.
+    pub fn mailbox_want(mailbox: [u8; ADDRESS_LEN], want: Vec<[u8; TRANSIENT_ID_LEN]>) -> Self {
+        Self::of(SyncOp::MailboxWant, mailbox, want)
+    }
+
+    /// The same question about the same queue as `self` asks, as a list.
+    pub fn list_again(&self) -> Self {
+        let op = if self.op.is_mailbox() {
+            SyncOp::MailboxList
+        } else {
+            SyncOp::List
+        };
+        Self::of(op, self.dest_hash, Vec::new())
+    }
+
+    /// Bodies `want` from the queue `self` listed.
+    pub fn want_from(&self, want: Vec<[u8; TRANSIENT_ID_LEN]>) -> Self {
+        let op = if self.op.is_mailbox() {
+            SyncOp::MailboxWant
+        } else {
+            SyncOp::Want
+        };
+        Self::of(op, self.dest_hash, want)
     }
 
     /// A request for bodies. `want` is truncated to [`MAX_SYNC_IDS`] — the packet ceiling
     /// is cut HERE, not in the caller: otherwise each caller would count
     /// it anew and would one day count it differently.
     pub fn want(dest_hash: [u8; ADDRESS_LEN], want: Vec<[u8; TRANSIENT_ID_LEN]>) -> Self {
-        let mut want = want;
-        want.truncate(MAX_SYNC_IDS);
-        Self {
-            op: SyncOp::Want,
-            dest_hash,
-            want,
-        }
+        Self::of(SyncOp::Want, dest_hash, want)
     }
 
     /// Serialize to the wire payload; `want` is written only for [`SyncOp::Want`],
@@ -303,8 +407,13 @@ impl SyncRequest {
         let mut out = Vec::with_capacity(2 + ADDRESS_LEN + 2 + self.want.len() * TRANSIENT_ID_LEN);
         out.push(PROP_SYNC_V1);
         out.push(self.op.to_byte());
+        if self.op == SyncOp::New {
+            out.extend_from_slice(&self.epoch);
+            out.extend_from_slice(&self.after.to_be_bytes());
+            return out;
+        }
         out.extend_from_slice(&self.dest_hash);
-        if self.op == SyncOp::Want {
+        if self.op.is_want() {
             let n = self.want.len().min(MAX_SYNC_IDS);
             out.extend_from_slice(&(n as u16).to_be_bytes());
             for tid in &self.want[..n] {
@@ -333,9 +442,15 @@ impl SyncRequest {
         cur.expect_version()?;
         let op = SyncOp::from_byte(cur.byte()?)
             .ok_or_else(|| SyncCodecError::Decode("unknown op".into()))?;
+        if op == SyncOp::New {
+            let epoch = cur.epoch()?;
+            let after = cur.u64()?;
+            cur.expect_eof()?;
+            return Ok(Self::new_since(epoch, after));
+        }
         let dest_hash = cur.address()?;
         let mut want = Vec::new();
-        if op == SyncOp::Want {
+        if op.is_want() {
             let n = cur.u16()? as usize;
             if n > MAX_SYNC_IDS {
                 return Err(SyncCodecError::Decode(format!(
@@ -347,11 +462,7 @@ impl SyncRequest {
             }
         }
         cur.expect_eof()?;
-        Ok(Self {
-            op,
-            dest_hash,
-            want,
-        })
+        Ok(Self::of(op, dest_hash, want))
     }
 }
 
@@ -368,6 +479,21 @@ pub struct SyncResponse {
     pub entries: Vec<SyncEntry>,
     /// [`SyncOp::Want`]: how many envelopes the node will send as a Resource.
     pub accepted: u16,
+    /// [`SyncOp::New`]: the page of mailbox prefixes; `None` otherwise.
+    pub news: Option<MailboxNews>,
+}
+
+/// TASK-594: the node's answer to [`SyncOp::New`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailboxNews {
+    /// The node's numbering.
+    pub epoch: [u8; EPOCH_LEN],
+    /// The cursor after this page.
+    pub through: u64,
+    /// Mailbox envelopes remain after `through`.
+    pub more: bool,
+    /// The listed part of the mailbox address of each envelope on the page.
+    pub prefixes: Vec<[u8; PREFIX_LEN]>,
 }
 
 impl SyncResponse {
@@ -378,6 +504,34 @@ impl SyncResponse {
             status,
             entries: Vec::new(),
             accepted: 0,
+            news: None,
+        }
+    }
+
+    /// TASK-594: the answer to [`SyncOp::New`]; `prefixes` is cut to
+    /// [`MAX_MAILBOX_PREFIXES`].
+    pub fn news(news: MailboxNews) -> Self {
+        let mut news = news;
+        news.prefixes.truncate(MAX_MAILBOX_PREFIXES);
+        Self {
+            news: Some(news),
+            ..Self::error(SyncOp::New, SyncStatus::Ok)
+        }
+    }
+
+    /// The answer to a list of either kind, named by the request's `op`.
+    pub fn list_for(op: SyncOp, entries: Vec<SyncEntry>) -> Self {
+        Self {
+            op,
+            ..Self::list(entries)
+        }
+    }
+
+    /// The answer to a want of either kind, named by the request's `op`.
+    pub fn accepted_for(op: SyncOp, n: u16) -> Self {
+        Self {
+            op,
+            ..Self::accepted(n)
         }
     }
 
@@ -391,6 +545,7 @@ impl SyncResponse {
             status: SyncStatus::Ok,
             entries,
             accepted: 0,
+            news: None,
         }
     }
 
@@ -401,6 +556,7 @@ impl SyncResponse {
             status: SyncStatus::Ok,
             entries: Vec::new(),
             accepted: n,
+            news: None,
         }
     }
 
@@ -414,7 +570,7 @@ impl SyncResponse {
             return out;
         }
         match self.op {
-            SyncOp::List => {
+            SyncOp::List | SyncOp::MailboxList => {
                 let n = self.entries.len().min(MAX_SYNC_IDS);
                 out.extend_from_slice(&(n as u16).to_be_bytes());
                 for e in &self.entries[..n] {
@@ -422,7 +578,26 @@ impl SyncResponse {
                     out.extend_from_slice(&e.size.to_be_bytes());
                 }
             }
-            SyncOp::Want => out.extend_from_slice(&self.accepted.to_be_bytes()),
+            SyncOp::Want | SyncOp::MailboxWant => {
+                out.extend_from_slice(&self.accepted.to_be_bytes())
+            }
+            SyncOp::New => {
+                let empty = MailboxNews {
+                    epoch: [0; EPOCH_LEN],
+                    through: 0,
+                    more: false,
+                    prefixes: Vec::new(),
+                };
+                let news = self.news.as_ref().unwrap_or(&empty);
+                out.extend_from_slice(&news.epoch);
+                out.extend_from_slice(&news.through.to_be_bytes());
+                out.push(u8::from(news.more));
+                let n = news.prefixes.len().min(MAX_MAILBOX_PREFIXES);
+                out.extend_from_slice(&(n as u16).to_be_bytes());
+                for prefix in &news.prefixes[..n] {
+                    out.extend_from_slice(prefix);
+                }
+            }
         }
         out
     }
@@ -441,8 +616,34 @@ impl SyncResponse {
         }
         let mut entries = Vec::new();
         let mut accepted = 0u16;
+        let mut news = None;
         match op {
-            SyncOp::List => {
+            SyncOp::New => {
+                let epoch = cur.epoch()?;
+                let through = cur.u64()?;
+                let more = match cur.byte()? {
+                    0x00 => false,
+                    0x01 => true,
+                    b => return Err(SyncCodecError::Decode(format!("more flag 0x{b:02X}"))),
+                };
+                let n = cur.u16()? as usize;
+                if n > MAX_MAILBOX_PREFIXES {
+                    return Err(SyncCodecError::Decode(format!(
+                        "prefix count {n} > cap {MAX_MAILBOX_PREFIXES}"
+                    )));
+                }
+                let mut prefixes = Vec::with_capacity(n);
+                for _ in 0..n {
+                    prefixes.push(cur.prefix()?);
+                }
+                news = Some(MailboxNews {
+                    epoch,
+                    through,
+                    more,
+                    prefixes,
+                });
+            }
+            SyncOp::List | SyncOp::MailboxList => {
                 let n = cur.u16()? as usize;
                 if n > MAX_SYNC_IDS {
                     return Err(SyncCodecError::Decode(format!(
@@ -455,7 +656,7 @@ impl SyncResponse {
                     entries.push(SyncEntry { transient_id, size });
                 }
             }
-            SyncOp::Want => accepted = cur.u16()?,
+            SyncOp::Want | SyncOp::MailboxWant => accepted = cur.u16()?,
         }
         cur.expect_eof()?;
         Ok(Self {
@@ -463,6 +664,7 @@ impl SyncResponse {
             status,
             entries,
             accepted,
+            news,
         })
     }
 }
@@ -518,6 +720,27 @@ impl<'a> Cursor<'a> {
     fn u32(&mut self) -> Result<u32, SyncCodecError> {
         let b = self.take(4)?;
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn u64(&mut self) -> Result<u64, SyncCodecError> {
+        let b = self.take(8)?;
+        let mut out = [0u8; 8];
+        out.copy_from_slice(b);
+        Ok(u64::from_be_bytes(out))
+    }
+
+    fn epoch(&mut self) -> Result<[u8; EPOCH_LEN], SyncCodecError> {
+        let b = self.take(EPOCH_LEN)?;
+        let mut out = [0u8; EPOCH_LEN];
+        out.copy_from_slice(b);
+        Ok(out)
+    }
+
+    fn prefix(&mut self) -> Result<[u8; PREFIX_LEN], SyncCodecError> {
+        let b = self.take(PREFIX_LEN)?;
+        let mut out = [0u8; PREFIX_LEN];
+        out.copy_from_slice(b);
+        Ok(out)
     }
 
     fn address(&mut self) -> Result<[u8; ADDRESS_LEN], SyncCodecError> {
@@ -734,5 +957,83 @@ mod tests {
             "full want {} B does not fit the packet budget {budget} B",
             wire.len()
         );
+    }
+
+    /// TASK-594: the three mailbox ops survive the wire, and the list and
+    /// want of a mailbox differ from the addressed ones by the op alone.
+    #[test]
+    fn mailbox_ops_round_trip() {
+        let since = SyncRequest::new_since([0xE1; EPOCH_LEN], 0x0102_0304_0506_0708);
+        let wire = since.encode();
+        assert_eq!(wire.len(), 2 + EPOCH_LEN + 8);
+        assert_eq!(SyncRequest::decode(&wire).unwrap(), since);
+
+        let mailbox = [0x5A; ADDRESS_LEN];
+        let list = SyncRequest::mailbox_list(mailbox);
+        assert_eq!(SyncRequest::decode(&list.encode()).unwrap(), list);
+        assert_eq!(list.encode()[2..], SyncRequest::list(mailbox).encode()[2..]);
+        let want = list.want_from(vec![[7; 16], [8; 16]]);
+        assert_eq!(want.op, SyncOp::MailboxWant);
+        assert_eq!(SyncRequest::decode(&want.encode()).unwrap(), want);
+        assert_eq!(want.list_again(), list);
+        assert_eq!(
+            SyncRequest::list(mailbox).want_from(vec![[7; 16]]).op,
+            SyncOp::Want
+        );
+
+        let news = SyncResponse::news(MailboxNews {
+            epoch: [0xE1; EPOCH_LEN],
+            through: 77,
+            more: true,
+            prefixes: vec![[1; PREFIX_LEN], [2; PREFIX_LEN]],
+        });
+        assert_eq!(SyncResponse::decode(&news.encode()).unwrap(), news);
+        let listed = SyncResponse::list_for(
+            SyncOp::MailboxList,
+            vec![SyncEntry {
+                transient_id: [3; 16],
+                size: 9,
+            }],
+        );
+        assert_eq!(SyncResponse::decode(&listed.encode()).unwrap(), listed);
+        let accepted = SyncResponse::accepted_for(SyncOp::MailboxWant, 2);
+        assert_eq!(SyncResponse::decode(&accepted.encode()).unwrap(), accepted);
+    }
+
+    /// A full page of prefixes fits one packet, and a longer one is refused
+    /// rather than allocated.
+    #[test]
+    fn a_full_page_of_prefixes_fits_one_link_packet() {
+        let news = MailboxNews {
+            epoch: [0xE1; EPOCH_LEN],
+            through: u64::MAX,
+            more: true,
+            prefixes: vec![[0xAB; PREFIX_LEN]; MAX_MAILBOX_PREFIXES + 5],
+        };
+        let payload = SyncResponse::news(news).encode();
+        assert_eq!(
+            SyncResponse::decode(&payload)
+                .unwrap()
+                .news
+                .unwrap()
+                .prefixes
+                .len(),
+            MAX_MAILBOX_PREFIXES
+        );
+        let wire = min_packet::request::Response {
+            request_id: [0; 16],
+            response: Some(payload.clone()),
+        }
+        .pack();
+        let budget = min_packet::mtu::ORIGINATOR_WIRE_MAX
+            - min_packet::mtu::HEADER_MINSIZE_LINK
+            - min_packet::mtu::AEAD_WIRE_OVERHEAD;
+        assert!(wire.len() <= budget, "{} B > {budget} B", wire.len());
+
+        let mut over = payload;
+        let count_at = 3 + EPOCH_LEN + 8 + 1;
+        over[count_at..count_at + 2]
+            .copy_from_slice(&((MAX_MAILBOX_PREFIXES + 1) as u16).to_be_bytes());
+        assert!(SyncResponse::decode(&over).is_err());
     }
 }

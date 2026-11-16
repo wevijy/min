@@ -167,7 +167,11 @@ pub(super) async fn on_m2<T: Transport>(
     else {
         return;
     };
-    let me = Arc::clone(me);
+    // TASK-594: M3 is signed by the identity M1 was started as.
+    let me = match state.link_pq.masks.get(&link_id) {
+        Some(mask) => Arc::clone(mask),
+        None => Arc::clone(me),
+    };
     let finished =
         tokio::task::spawn_blocking(move || lu::initiator_on_m2(resp, &m2, &me, &base_classic))
             .await;

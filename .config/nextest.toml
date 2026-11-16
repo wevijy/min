@@ -10,5 +10,6 @@ binary(file_pull_sim) | binary(group_store_forward_sim) | binary(pair_acceptance
 | binary(file_holder_sim) | binary(file_pull_memory) | binary(random_graph_invariants)
 | binary(capacity_gate) | binary(secure_resource_refused_e2e)
 | binary(group_roles_are_state) | binary(prop_offer_2node_e2e)
+| binary(mailbox_sim)
 """
 priority = 100

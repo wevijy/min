@@ -21,8 +21,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use min_crypto::rendezvous::{
-    listened_periods, rendezvous_addr, rendezvous_key_seed, rendezvous_link_psk, rendezvous_period,
-    RendezvousLinkPsk, RendezvousSecret,
+    listened_periods, mailbox_addr, mailbox_period, rendezvous_addr, rendezvous_key_seed,
+    rendezvous_link_psk, rendezvous_period, RendezvousLinkPsk, RendezvousSecret,
 };
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
 use min_store::rendezvous::{RendezvousSecrets, CARD_SECRETS_MAX};
@@ -31,6 +31,16 @@ use zeroize::Zeroizing;
 
 use crate::clock::Clock;
 use crate::link::state::PairLink;
+
+/// TASK-594: how many mailbox periods back a recipient still collects from.
+/// A propagation node holds an envelope for 30 days
+/// (`crate::propagation::PROP_TTL_MS`); one more day covers a sender whose
+/// clock ran behind when it sealed.
+pub const MAILBOX_PERIODS_BACK: u64 = 31;
+
+/// TASK-594: how many mailbox periods ahead a recipient collects from: a
+/// sender whose clock ran ahead.
+pub const MAILBOX_PERIODS_AHEAD: u64 = 1;
 
 /// The address `listener` answers on at `unix_secs` for the pair holding
 /// `secret`. For instruments that look for a pair's addresses on the air.
@@ -423,6 +433,42 @@ impl Rendezvous {
         let secret = &self.secrets.get(peer)?.current;
         let period = rendezvous_period(self.clock.unix_secs());
         Some(rendezvous_addr(secret, peer, period))
+    }
+
+    /// TASK-594: the mailbox address mail for `peer` is filed under on a
+    /// propagation node today: the node learns neither who it is for nor
+    /// that two days' mail is for one person. `None` when the pair has no
+    /// secret, and the envelope names the contact's own address.
+    pub fn mailbox_to(&self, peer: &[u8; ADDRESS_LEN]) -> Option<[u8; ADDRESS_LEN]> {
+        let secret = &self.secrets.get(peer)?.current;
+        let period = mailbox_period(self.clock.unix_secs());
+        Some(mailbox_addr(secret, peer, period))
+    }
+
+    /// TASK-594: every mailbox address mail for this node may lie under
+    /// now: each secret it is listened for with (the same set as the
+    /// rendezvous addresses, see [`Self::rebuild`]) in each period an
+    /// envelope may still be held from.
+    pub fn own_mailboxes(&self) -> Vec<[u8; ADDRESS_LEN]> {
+        let today = mailbox_period(self.clock.unix_secs());
+        let periods = today.saturating_sub(MAILBOX_PERIODS_BACK)..=today + MAILBOX_PERIODS_AHEAD;
+        let pairs = self.secrets.values().flat_map(|secrets| {
+            (!secrets.muted)
+                .then_some(&secrets.current)
+                .into_iter()
+                .chain(secrets.candidate.as_ref())
+                .chain(secrets.pending.as_ref())
+        });
+        self.cards
+            .iter()
+            .chain(pairs)
+            .chain(self.public_card.as_ref())
+            .flat_map(|secret| {
+                periods
+                    .clone()
+                    .map(move |period| mailbox_addr(secret, &self.me, period))
+            })
+            .collect()
     }
 
     /// TASK-604: the address and the key a Link to `peer` is asked on: what

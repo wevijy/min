@@ -151,25 +151,32 @@ improving on the analysis is:
   already erased, undoing the forward secrecy of pairs; elsewhere the
   sidecar shares the database's lack of an anchor
   (`PAIR-SIDECAR-NO-ROLLBACK-ANCHOR`).
-- **Whoever knows your permanent address can still write to you through a
-  storage node.** The app and the command-line client no longer send the
+- **A storage node learns less about the recipient, not nothing.** The app and the command-line client no longer send the
   announce with the permanent address and the display name unasked, and no
   longer answer on that address: a path request, a Link request and a
   single packet sent there get nothing back
   (`UNLINK-4-NO-PERSONAL-ANNOUNCE`). A sensor near a doorway that only
   listens does not recognise a person by it, and a former contact who
   holds the address cannot knock on it to learn that the person is near.
-  What stays: a storage node files mail under the permanent address, so it
-  sees that address when the phone collects its mail, and anyone who knows
-  the address can leave a message there; the only filter is the block
-  list, and it hides messages after they are decrypted. A contact of a
-  pair can tell that the person is in reach on the pair's addresses until
-  the contact is deleted. A listening server node and a storage node
-  announce themselves and answer as before. A changing address for
-  strangers (`ADDRESS-ROTATION-FOR-STRANGERS`), mailbox tags on the storage
-  node (`UNLINK-6-MAILBOX-TAGS-ON-STORAGE-NODE`) and consent before a
-  stranger's message is shown (`MESSAGE-REQUESTS-FOR-STRANGERS`) are open.
-  This change has had no full review pass.
+  Mail between contacts made through a card lies on a storage node under
+  a per-pair mailbox address that changes daily, and the phone collects it
+  over a Link raised under a throwaway identity
+  (`UNLINK-6-MAILBOX-TAGS-ON-STORAGE-NODE`): the node sees neither the
+  recipient's address nor its keys. What stays: the node sees which
+  envelopes one visitor took in one visit, so that they belong to one
+  person; the sender still proves its identity to the node when it leaves
+  an envelope; over a direct TCP connection the node sees the connection's
+  address. A node that announces itself and answers on its permanent
+  address (a server, a node run from the library defaults) still collects
+  by name. Mail filed under the permanent address — from someone who holds
+  only the bare address — is accepted by the node but is not collected by
+  the app, which no longer asks for it. A contact of a pair can tell that
+  the person is in reach on the pair's addresses until the contact is
+  deleted. A listening server node and a storage node announce themselves
+  and answer as before. A changing address for strangers
+  (`ADDRESS-ROTATION-FOR-STRANGERS`) and consent before a stranger's
+  message is shown (`MESSAGE-REQUESTS-FOR-STRANGERS`) are open. This
+  change has had no full review pass.
 - **Key material crossing the Kotlin/Rust FFI boundary as a `String` cannot be
   zeroed.** Several FFI entry points take or return sensitive material as
   `String` — the recovery mnemonic, wrap/unwrap passphrases, backup export and

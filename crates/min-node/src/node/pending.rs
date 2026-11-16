@@ -238,6 +238,79 @@ pub(super) struct SyncLinkState {
     /// not a repeated refusal from a node that already knows us — a second
     /// `NoIdentity` after the retry ends the sync as `Failed`, as before.
     pub(super) identify_retried: bool,
+    /// TASK-594: the pairs' mailboxes on this node, walked after the
+    /// addressed queue.
+    pub(super) walk: MailboxWalk,
+}
+
+/// TASK-594: where a sync stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WalkStage {
+    /// The queue under this node's own address ([`SyncLinkState::my_dest`]).
+    Addressed,
+    /// Pages of what arrived in mailboxes since the cursor.
+    News,
+    /// The mailbox in [`SyncLinkState::my_dest`].
+    Mailbox,
+}
+
+/// TASK-594: a sync's walk over the pairs' mailboxes of one storage node.
+///
+/// The node lists a prefix of the mailbox address of every envelope that
+/// arrived after the client's cursor; the client picks its own and asks for
+/// each by the whole address. The node learns neither the client's address
+/// nor how many contacts it has.
+pub(super) struct MailboxWalk {
+    /// The storage node, the key of the cursor.
+    pub(super) node: [u8; ADDRESS_LEN],
+    pub(super) stage: WalkStage,
+    /// This node's mailbox addresses by their listed part.
+    pub(super) own: HashMap<[u8; crate::propagation::sync::PREFIX_LEN], Vec<[u8; ADDRESS_LEN]>>,
+    /// The node's numbering and how far its news were read.
+    pub(super) epoch: [u8; crate::propagation::sync::EPOCH_LEN],
+    pub(super) through: u64,
+    /// Pages of news read, against [`crate::propagation::sync::MAX_NEW_ROUNDS`].
+    pub(super) rounds: u32,
+    /// The node had more news when the reading stopped.
+    pub(super) more: bool,
+    /// Mailboxes with news, yet to be asked.
+    pub(super) queue: std::collections::VecDeque<[u8; ADDRESS_LEN]>,
+    pub(super) queued: HashSet<[u8; ADDRESS_LEN]>,
+    /// A mailbox had mail in it. Its bodies are on their way and nothing on
+    /// this Link says that they arrived, so the cursor stays: the next sync
+    /// reads the same news, finds the mailbox empty and only then moves on.
+    /// An envelope whose transfer broke is still on the node and is found
+    /// again the same way.
+    pub(super) had_mail: bool,
+}
+
+impl MailboxWalk {
+    /// A walk that starts at `stage` with the mailboxes `own`.
+    pub(super) fn new(
+        node: [u8; ADDRESS_LEN],
+        stage: WalkStage,
+        own: Vec<[u8; ADDRESS_LEN]>,
+    ) -> Self {
+        let mut by_prefix: HashMap<_, Vec<_>> = HashMap::new();
+        for mailbox in own {
+            by_prefix
+                .entry(min_crypto::rendezvous::mailbox_prefix(&mailbox))
+                .or_default()
+                .push(mailbox);
+        }
+        Self {
+            node,
+            stage,
+            own: by_prefix,
+            epoch: [0; crate::propagation::sync::EPOCH_LEN],
+            through: 0,
+            rounds: 0,
+            more: false,
+            queue: std::collections::VecDeque::new(),
+            queued: HashSet::new(),
+            had_mail: false,
+        }
+    }
 }
 
 /// R4b-integ: the **floor** of the wait window for `LinkProof` for an initiated Link.

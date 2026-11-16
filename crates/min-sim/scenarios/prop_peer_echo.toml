@@ -62,6 +62,11 @@ peers = [1, 2]
 [node_config]
 self_announce_interval_secs = 2
 known_peers = [[0, 4], [4, 0]]
+# TASK-594: the node pushes this mail when the addressee announces, which it
+# can do only for mail filed under the addressee's own address: the contact
+# is made by a bare address. Mail of a pair with a meeting secret lies in a
+# mailbox and is collected by the addressee (`propagation_sim`).
+meeting_secrets = false
 
 # Echo edge C–B: appears when delivery has already happened.
 [[schedule]]

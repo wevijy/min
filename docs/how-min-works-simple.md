@@ -165,15 +165,17 @@ This is worth knowing before you turn Bluetooth on in a crowded place.
 - **Your contacts can see that you are in reach.** A person you share a
   secret with can find you at the meeting addresses — until you delete the
   contact.
-- **They can write to you through a storage node.** Someone who knows your
-  address can leave a message there. You can block them.
+- **A storage node does not learn whose mail it holds.** Mail from your
+  contacts waits there in a box that only the two of you can name, and your
+  phone collects it without saying who it is. The node does see that
+  several envelopes were taken by one visitor.
 
 People you add by a card or a link find you at meeting addresses that only
 the two of you can work out and that change every hour. Because of this the
 Nearby screen is empty for now: it no longer lists strangers, and the
 "nearby" mark for contacts is still in progress. For the same reason groups
 do not work for now, and messages to people added by a bare address without
-a card do not go through directly. Asking for your consent before a
+a card do not go through. Asking for your consent before a
 stranger's message is shown is under discussion.
 
 What neighbours do not get: Min does not send your location, and the app

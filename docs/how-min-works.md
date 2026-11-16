@@ -888,11 +888,22 @@ Measure on the side where the mechanism lives.
   storage node announce themselves and answer as before. Contacts made
   through a card meet on per-pair addresses (§5.1). **What this breaks
   until it is rebuilt:** a contact added by a bare address is not reached
-  directly (mail left for it on a storage node is still pulled), the
+  at all — neither directly nor through a storage node, since such a node
+  no longer asks for mail filed under its permanent address — the
   Nearby list is empty, and groups do not find their members
   (`plans/unlinkable-addresses.md`). A contact of the pair can still tell
   that the person is in reach, on the pair's addresses, until the contact
   is deleted.
+- **A storage node is not told whose mail it holds.** Mail of a pair made
+  through a card is filed under a per-pair mailbox address that changes
+  daily (TASK-594). The node lists the first 8 bytes of the mailbox
+  addresses of what arrived after the visitor's mark; the visitor picks its
+  own and names each whole address to take the envelope. A node silent on
+  its permanent address raises this Link under a throwaway identity and
+  asks for mailboxes only. The node still learns which envelopes one
+  visitor took, and who uploaded each envelope. Mail is pulled when a
+  neighbour connects, not pushed on the recipient's announce; a node that
+  announces itself is still pushed mail filed under its address.
 - **No NAT traversal.** Over the internet a node reaches another only through
   a node with a reachable address (a TCP server it is configured with).
   There is no hole punching, STUN, relay discovery or DHT; a rendezvous

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::Store;
+use min_identity::ADDRESS_LEN;
 
 const D1: &[u8] = &[0xA1; 16];
 const D2: &[u8] = &[0xB2; 16];
@@ -993,4 +994,126 @@ fn total_bytes_read_error_is_an_error_not_zero() {
     assert_eq!(s.propagation_total_bytes().unwrap(), 0);
     s.conn.execute("DROP TABLE propagation_queue", []).unwrap();
     assert!(s.propagation_total_bytes().is_err());
+}
+
+// ───────────────────────────── TASK-594: mailboxes ─────────────────────────────
+
+fn mailbox(byte: u8) -> [u8; ADDRESS_LEN] {
+    let mut addr = [byte; ADDRESS_LEN];
+    addr[ADDRESS_LEN - 1] = 0xEE;
+    addr
+}
+
+/// A page lists mailbox rows only, in receipt order, by a prefix, and says
+/// where it stopped and whether more lie after.
+#[test]
+fn a_mailbox_page_lists_prefixes_after_the_cursor() {
+    let store = Store::open_in_memory().unwrap();
+    let person = [0x11u8; ADDRESS_LEN];
+    store
+        .propagation_store(b"tid-addr-0000001", &person, b"a", 1, None)
+        .unwrap();
+    for i in 0..5u8 {
+        let tid = [i; 16];
+        store
+            .propagation_store_mailbox(&tid, &mailbox(0x40 + i), b"m", 2, None)
+            .unwrap();
+    }
+    store
+        .propagation_store(b"tid-addr-0000002", &person, b"a", 3, None)
+        .unwrap();
+
+    let first = store.propagation_mailbox_page(0, 8, 3).unwrap();
+    assert_eq!(
+        first.prefixes,
+        vec![vec![0x40; 8], vec![0x41; 8], vec![0x42; 8]]
+    );
+    assert!(first.more);
+    assert_eq!(first.through_seq, 4, "the addressed row took number 1");
+
+    let rest = store
+        .propagation_mailbox_page(first.through_seq, 8, 3)
+        .unwrap();
+    assert_eq!(rest.prefixes, vec![vec![0x43; 8], vec![0x44; 8]]);
+    assert!(!rest.more);
+    assert_eq!(
+        rest.through_seq, 7,
+        "a finished page has seen the whole queue"
+    );
+
+    let none = store
+        .propagation_mailbox_page(rest.through_seq, 8, 3)
+        .unwrap();
+    assert!(none.prefixes.is_empty() && !none.more);
+    assert_eq!(none.through_seq, 7);
+}
+
+/// A cursor from another numbering — past the counter — reads from the start.
+#[test]
+fn a_cursor_past_the_counter_reads_from_the_start() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .propagation_store_mailbox(&[1; 16], &mailbox(0x40), b"m", 1, None)
+        .unwrap();
+    let page = store.propagation_mailbox_page(1_000, 8, 10).unwrap();
+    assert_eq!(page.prefixes, vec![vec![0x40; 8]]);
+    assert_eq!(page.through_seq, 1);
+}
+
+/// Knowing an address opens a mailbox and nothing else: a mailbox envelope
+/// filed under a person's real address does not hand that person's
+/// addressed mail to whoever names the address.
+#[test]
+fn naming_an_address_opens_only_its_mailbox_rows() {
+    let store = Store::open_in_memory().unwrap();
+    let person = [0x11u8; ADDRESS_LEN];
+    let addressed = [0xA0u8; 16];
+    let planted = [0xB0u8; 16];
+    store
+        .propagation_store(&addressed, &person, b"private", 1, None)
+        .unwrap();
+    store
+        .propagation_store_mailbox(&planted, &person, b"planted", 2, None)
+        .unwrap();
+
+    let index = store.propagation_index_for_mailbox(&person, 16, 0).unwrap();
+    assert_eq!(index, vec![(planted.to_vec(), 7)]);
+    assert_eq!(
+        store
+            .propagation_get_for_mailbox(&addressed, &person)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .propagation_get_for_mailbox(&planted, &person)
+            .unwrap()
+            .as_deref(),
+        Some(&b"planted"[..])
+    );
+    // Control: the owner's own queries still see the addressed row.
+    assert_eq!(
+        store
+            .propagation_get_for_dest(&addressed, &person)
+            .unwrap()
+            .as_deref(),
+        Some(&b"private"[..])
+    );
+}
+
+/// Each database names its numbering, and the client's cursor is kept with
+/// that name.
+#[test]
+fn the_epoch_names_a_database_and_the_cursor_keeps_it() {
+    let a = Store::open_in_memory().unwrap();
+    let b = Store::open_in_memory().unwrap();
+    let epoch = a.propagation_epoch().unwrap();
+    assert_eq!(epoch, a.propagation_epoch().unwrap());
+    assert_ne!(epoch, b.propagation_epoch().unwrap());
+
+    let node = [0x77u8; ADDRESS_LEN];
+    assert_eq!(a.mailbox_cursor(&node).unwrap(), None);
+    a.mailbox_cursor_set(&node, &epoch, 41).unwrap();
+    a.mailbox_cursor_set(&node, &epoch, 42).unwrap();
+    assert_eq!(a.mailbox_cursor(&node).unwrap(), Some((epoch, 42)));
 }

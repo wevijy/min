@@ -173,6 +173,7 @@ pub(super) async fn open_pq_link<T: Transport>(
     clock: Clock,
     my_lxmf_dest: &Destination,
     my_propagation_dest: &Option<Destination>,
+    mask: Option<Arc<PrivateIdentity>>,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -198,7 +199,17 @@ pub(super) async fn open_pq_link<T: Transport>(
                 return Err(refuse(LinkPqFailure::Codec));
             }
         },
-        PqLeg::Client | PqLeg::Delivery => (my_lxmf_dest.clone(), false),
+        PqLeg::Client | PqLeg::Delivery => match &mask {
+            // TASK-594: the Link is upgraded as the throwaway identity.
+            Some(mask) => match Destination::single_input(&mask.public(), "lxmf", &["delivery"]) {
+                Ok(dest) => (dest, false),
+                Err(e) => {
+                    error!(error = %e, "TASK-594: no address for the throwaway identity");
+                    return Err(refuse(LinkPqFailure::Codec));
+                }
+            },
+            None => (my_lxmf_dest.clone(), false),
+        },
     };
     let ResponderFacts { key, lp_wait } = match facts {
         Ok(facts) => facts,
@@ -211,6 +222,16 @@ pub(super) async fn open_pq_link<T: Transport>(
     let built = crate::link::initiator::build_direct_link_request(dest_hash, core);
     let link_id = built.pending.expected_link_id;
     transport.broadcast(built.lr.to_bytes()).await;
+    if let Some(mask) = mask {
+        // A mask outlives its upgrade by nothing: the ones whose Link is
+        // neither asked nor in flight are dropped here.
+        let engine = &mut state.link_pq;
+        let (pending, flights) = (&engine.pending, &engine.flights);
+        engine
+            .masks
+            .retain(|id, _| pending.contains_key(id) || flights.contains_key(id));
+        engine.masks.insert(link_id, mask);
+    }
     state.link_pq.pending.insert(
         link_id,
         PendingPqLink {
@@ -339,9 +360,15 @@ pub(super) async fn start_on_proved_link<T: Transport>(
     let ticket = match &pair_secret {
         Some(secret) => Some(lu::pair_lane_ticket(secret, &link_id)),
         None if claim => None,
+        // TASK-594: a ticket this node earned under its own name would name
+        // it on a Link opened under a throwaway one.
+        None if state.link_pq.masks.contains_key(&link_id) => None,
         None => state.link_pq.held.get(&dest, now).copied(),
     };
-    let me = Arc::clone(me);
+    let me = match state.link_pq.masks.get(&link_id) {
+        Some(mask) => Arc::clone(mask),
+        None => Arc::clone(me),
+    };
     let started = tokio::task::spawn_blocking(move || {
         let resp = match ticket {
             Some(ticket) => {
@@ -1230,7 +1257,11 @@ fn switch(
         .link_registry
         .get(&link_id)
         .is_some_and(|s| s.pq.pair.is_some());
+    // TASK-594: nor does a Link opened under a throwaway identity: its
+    // ticket, shown later under this node's own name, would tie the two.
+    let masked = state.link_pq.masks.remove(&link_id).is_some();
     if !on_pair_link
+        && !masked
         && (role == crate::link::state::LinkRole::Initiator
             || related(&peer_addr, peer_node, state))
     {

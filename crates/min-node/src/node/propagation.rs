@@ -411,7 +411,19 @@ pub(super) async fn upload_offline_wire<T: Transport>(
     let recipient_x25519_pub = &recipient_prekey.x25519_pub;
     let recipient_mlkem_ek = &recipient_prekey.mlkem_ek;
     let stamped_upload = propagation_cfg.upload_auth == crate::config::UploadAuth::Stamp;
-    let sealed = if stamped_upload {
+    // TASK-594: a contact that shares a meeting secret gets its mail filed
+    // under the pair's mailbox address of today, so the node does not learn
+    // whose mail it holds. Without a secret the envelope still names the
+    // recipient.
+    let sealed = if let Some(mailbox) = state.rendezvous.mailbox_to(&recipient) {
+        min_ratchet::offline_envelope::seal_mailbox_envelope(
+            &mailbox,
+            recipient_x25519_pub,
+            recipient_mlkem_ek,
+            lxmf_wire,
+            stamped_upload,
+        )
+    } else if stamped_upload {
         min_ratchet::offline_envelope::seal_offline_envelope_stamped_body(
             &recipient,
             recipient_x25519_pub,
@@ -963,6 +975,7 @@ pub(super) async fn begin_propagation_sync<T: Transport>(
         my_dest: my_lxmf_dest.hash,
         node: node_dest,
         response_wait,
+        unnamed: state.link_pq.settings.collects_unnamed,
     };
     match client_channel::open(
         node_dest,
@@ -1122,7 +1135,8 @@ pub(super) async fn serve_sync_request<T: Transport>(
     // act at all.
     let throttle = &mut state.propagation.propagation_throttle;
     use crate::propagation::sync::{
-        SyncEntry, SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS, TRANSIENT_ID_LEN,
+        MailboxNews, SyncEntry, SyncOp, SyncRequest, SyncResponse, SyncStatus,
+        MAX_MAILBOX_PREFIXES, MAX_SYNC_IDS, PREFIX_LEN, TRANSIENT_ID_LEN,
     };
 
     let (Some(dk), Some(session)) = (
@@ -1178,7 +1192,16 @@ pub(super) async fn serve_sync_request<T: Transport>(
         return;
     }
 
-    let auth = authorize_sync_dest(parsed.dest_hash, vi, peer_address, path_table, store, gate);
+    // TASK-594: a mailbox is opened by naming its whole address, and what
+    // arrived is listed by prefixes to anyone: neither asks who is asking,
+    // and a node that admits only listed uploaders still hands mailboxes out
+    // — it cannot tell a listed collector from another.
+    let by_address = parsed.op == SyncOp::New || parsed.op.is_mailbox();
+    let auth = if by_address {
+        SyncStatus::Ok
+    } else {
+        authorize_sync_dest(parsed.dest_hash, vi, peer_address, path_table, store, gate)
+    };
     if auth != SyncStatus::Ok {
         warn!(
             link_id = %hex::encode(link_id),
@@ -1194,7 +1217,34 @@ pub(super) async fn serve_sync_request<T: Transport>(
     }
 
     match parsed.op {
-        SyncOp::List => {
+        SyncOp::New => {
+            let after = i64::try_from(parsed.after).unwrap_or(i64::MAX);
+            let page = store.propagation_epoch().and_then(|epoch| {
+                // A cursor of another numbering starts from the beginning.
+                let after = if epoch == parsed.epoch { after } else { 0 };
+                let page =
+                    store.propagation_mailbox_page(after, PREFIX_LEN, MAX_MAILBOX_PREFIXES)?;
+                Ok((epoch, page))
+            });
+            let resp = match page {
+                Ok((epoch, page)) => SyncResponse::news(MailboxNews {
+                    epoch,
+                    through: u64::try_from(page.through_seq).unwrap_or(0),
+                    more: page.more,
+                    prefixes: page
+                        .prefixes
+                        .iter()
+                        .filter_map(|p| <[u8; PREFIX_LEN]>::try_from(p.as_slice()).ok())
+                        .collect(),
+                }),
+                Err(e) => {
+                    warn!(error = %e, "TASK-594: mailbox page unreadable");
+                    SyncResponse::error(SyncOp::New, SyncStatus::InvalidData)
+                }
+            };
+            transport.broadcast(respond(resp).to_bytes()).await;
+        }
+        SyncOp::List | SyncOp::MailboxList => {
             // `PKT-F10d-G1-SYNC-CAP`: what is already flying over this Link does not get into the
             // next page. Only the proof removes the row, and the list is sorted by size. Without
             // this filter a repeated `List` would return the SAME 16 records, and the continuation
@@ -1206,17 +1256,23 @@ pub(super) async fn serve_sync_request<T: Transport>(
             // Ask for more `in_flight`: only they can be filtered out, and then a full page will
             // still be filled if the queue is deeper.
             let fetch_limit = MAX_SYNC_IDS.saturating_add(in_flight.len());
-            let index = match store.propagation_index_for_dest(
-                &parsed.dest_hash,
-                TRANSIENT_ID_LEN,
-                fetch_limit,
-            ) {
+            let index = if parsed.op.is_mailbox() {
+                store
+                    .propagation_index_for_mailbox(&parsed.dest_hash, TRANSIENT_ID_LEN, fetch_limit)
+                    .map(|entries| min_store::propagation::PropagationIndex {
+                        entries,
+                        skipped_foreign_width: 0,
+                    })
+            } else {
+                store.propagation_index_for_dest(&parsed.dest_hash, TRANSIENT_ID_LEN, fetch_limit)
+            };
+            let index = match index {
                 Ok(i) => i,
                 Err(e) => {
                     warn!(error = %e, "PKT-F10d G1: propagation_index_for_dest failed");
                     transport
                         .broadcast(
-                            respond(SyncResponse::error(SyncOp::List, SyncStatus::InvalidData))
+                            respond(SyncResponse::error(parsed.op, SyncStatus::InvalidData))
                                 .to_bytes(),
                         )
                         .await;
@@ -1253,10 +1309,10 @@ pub(super) async fn serve_sync_request<T: Transport>(
                 "PKT-F10d G1: /get list handed to the client"
             );
             transport
-                .broadcast(respond(SyncResponse::list(entries)).to_bytes())
+                .broadcast(respond(SyncResponse::list_for(parsed.op, entries)).to_bytes())
                 .await;
         }
-        SyncOp::Want => {
+        SyncOp::Want | SyncOp::MailboxWant => {
             // `PROP-SYNC-WANT-RESTARTS-BODIES`: a mirror of the filter from the `List` arm, which
             // was
             // missing here. The stored row is removed only by the proof, so the envelope stays
@@ -1285,7 +1341,12 @@ pub(super) async fn serve_sync_request<T: Transport>(
                     );
                     continue;
                 }
-                match store.propagation_get_for_dest(tid, &parsed.dest_hash) {
+                let envelope = if parsed.op.is_mailbox() {
+                    store.propagation_get_for_mailbox(tid, &parsed.dest_hash)
+                } else {
+                    store.propagation_get_for_dest(tid, &parsed.dest_hash)
+                };
+                match envelope {
                     Ok(Some(envelope)) => to_send.push((tid.to_vec(), envelope)),
                     Ok(None) => tracing::debug!(
                         tid = %hex::encode(tid),
@@ -1297,7 +1358,9 @@ pub(super) async fn serve_sync_request<T: Transport>(
             // The response goes out BEFORE the bodies: the client needs to know how long to wait,
             // and the Resource ADVs after it are already the transfer itself.
             transport
-                .broadcast(respond(SyncResponse::accepted(to_send.len() as u16)).to_bytes())
+                .broadcast(
+                    respond(SyncResponse::accepted_for(parsed.op, to_send.len() as u16)).to_bytes(),
+                )
                 .await;
 
             let rctx = resource_links
@@ -1330,6 +1393,98 @@ pub(super) async fn serve_sync_request<T: Transport>(
     }
 }
 
+/// TASK-594: the queue a sync stood in is done; go to the next one. After
+/// the addressed queue come the news of the mailboxes, then each mailbox
+/// that has news, and then the sync is finished.
+pub(super) async fn next_sync_stage<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    clock: Clock,
+    state: &mut NodeLoopState,
+) {
+    use crate::propagation::sync::SyncRequest;
+
+    let (req, node) = {
+        let Some(sync_state) = state.propagation.sync_links.get_mut(&link_id) else {
+            return;
+        };
+        let node = sync_state.walk.node;
+        let req = if sync_state.walk.stage == WalkStage::Addressed {
+            sync_state.walk.stage = WalkStage::News;
+            None
+        } else {
+            sync_state.walk.queue.pop_front().map(|mailbox| {
+                sync_state.walk.stage = WalkStage::Mailbox;
+                sync_state.my_dest = mailbox;
+                sync_state.list_rounds = 0;
+                sync_state.more_expected = false;
+                SyncRequest::mailbox_list(mailbox)
+            })
+        };
+        (req, node)
+    };
+    // Nobody to hear from: a node without contacts or cards asks no news,
+    // and the node is not told that somebody came to look.
+    let asks_news = state.propagation.sync_links.get(&link_id).is_some_and(|s| {
+        s.walk.stage == WalkStage::News && s.walk.rounds == 0 && !s.walk.own.is_empty()
+    });
+    let req = match req {
+        Some(req) => Some(req),
+        None if asks_news => {
+            let (epoch, after) = state
+                .store
+                .mailbox_cursor(&node)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            Some(SyncRequest::new_since(
+                epoch,
+                u64::try_from(after).unwrap_or(0),
+            ))
+        }
+        None => None,
+    };
+    if let Some(req) = req {
+        if !send_sync_request(link_id, &req, transport, clock, state).await {
+            state.propagation.sync_links.remove(&link_id);
+            emit(
+                events_tx,
+                NodeEvent::PropagationSyncState {
+                    status: crate::events::PropagationSyncStatus::Failed {
+                        reason: "Link vanished before the mailbox request".into(),
+                    },
+                },
+            );
+        }
+        return;
+    }
+    // Every queue is done.
+    let Some(sync_state) = state.propagation.sync_links.remove(&link_id) else {
+        return;
+    };
+    let walk = sync_state.walk;
+    if walk.rounds > 0 && !walk.had_mail {
+        let through = i64::try_from(walk.through).unwrap_or(i64::MAX);
+        if let Err(e) = state
+            .store
+            .mailbox_cursor_set(&walk.node, &walk.epoch, through)
+        {
+            warn!(error = %e, "TASK-594: mailbox cursor not saved");
+        }
+    }
+    if walk.more {
+        // The news were cut by the page ceiling: the rest is read by the
+        // continuation.
+        state
+            .propagation
+            .sync_debt
+            .cut_by_cap(tokio::time::Instant::now());
+    } else {
+        state.propagation.sync_debt.finished();
+    }
+}
+
 /// Client: advance the sync from the RESPONSE that arrived.
 pub(super) async fn advance_sync_response<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
@@ -1342,7 +1497,8 @@ pub(super) async fn advance_sync_response<T: Transport>(
 ) {
     use crate::events::PropagationSyncStatus;
     use crate::propagation::sync::{
-        SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS, MAX_SYNC_ROUNDS,
+        SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_NEW_ROUNDS, MAX_SYNC_IDS,
+        MAX_SYNC_ROUNDS,
     };
 
     let Some(sync_state) = state.propagation.sync_links.get(&link_id) else {
@@ -1362,6 +1518,12 @@ pub(super) async fn advance_sync_response<T: Transport>(
     // above.
     let identify_retried = sync_state.identify_retried;
     let last_request = sync_state.last_request.clone();
+    let in_mailbox = sync_state.walk.stage == WalkStage::Mailbox;
+    // The queue the walk stands in: the next request about it is built from
+    // the one that went out, so a mailbox is asked as a mailbox.
+    let this_queue = last_request
+        .clone()
+        .unwrap_or_else(|| SyncRequest::list(my_dest));
     let fail = |reason: String| NodeEvent::PropagationSyncState {
         status: PropagationSyncStatus::Failed { reason },
     };
@@ -1424,7 +1586,47 @@ pub(super) async fn advance_sync_response<T: Transport>(
     }
 
     match parsed.op {
-        SyncOp::List => {
+        SyncOp::New => {
+            let Some(news) = parsed.news else {
+                state.propagation.sync_links.remove(&link_id);
+                emit(events_tx, fail("node sent no page of news".into()));
+                return;
+            };
+            let next_page = {
+                let Some(sync_state) = state.propagation.sync_links.get_mut(&link_id) else {
+                    return;
+                };
+                let walk = &mut sync_state.walk;
+                // A page that does not move the cursor would be read for
+                // ever; the node's numbering only grows.
+                let moved = walk.rounds == 0 || news.through > walk.through;
+                for prefix in &news.prefixes {
+                    for mailbox in walk.own.get(prefix).into_iter().flatten() {
+                        if walk.queued.insert(*mailbox) {
+                            walk.queue.push_back(*mailbox);
+                        }
+                    }
+                }
+                walk.epoch = news.epoch;
+                walk.through = walk.through.max(news.through);
+                walk.rounds = walk.rounds.saturating_add(1);
+                walk.more = news.more;
+                (news.more && moved && walk.rounds < MAX_NEW_ROUNDS)
+                    .then(|| SyncRequest::new_since(walk.epoch, walk.through))
+            };
+            if let Some(req) = next_page {
+                if !send_sync_request(link_id, &req, transport, clock, state).await {
+                    state.propagation.sync_links.remove(&link_id);
+                    emit(
+                        events_tx,
+                        fail("Link vanished before the next page of news".into()),
+                    );
+                }
+                return;
+            }
+            next_sync_stage(link_id, transport, events_tx, clock, state).await;
+        }
+        SyncOp::List | SyncOp::MailboxList => {
             let available = parsed.entries.len() as u32;
             // A FULL page is the only signal of "possibly there is more": the wire has no field
             // for "how many are left" (see `MAX_SYNC_ROUNDS`).
@@ -1444,32 +1646,37 @@ pub(super) async fn advance_sync_response<T: Transport>(
                     sync_state.list_rounds > 0,
                 )
             };
+            if in_mailbox && !is_continuation && available > 0 {
+                if let Some(sync_state) = state.propagation.sync_links.get_mut(&link_id) {
+                    sync_state.walk.had_mail = true;
+                }
+            }
             if want.is_empty() {
                 // Either the queue is empty, or the node repeated a page already requested (an old
                 // node does not exclude what is in flight). In both cases there is nothing to ask
-                // for, and the sync is finished at this point.
-                state.propagation.sync_links.remove(&link_id);
-                state.propagation.sync_debt.finished();
+                // for, and this queue is finished at this point.
+                //
                 // An empty CONTINUATION page is an artifact of the protocol, not news: it arrives
                 // exactly when the queue depth is a multiple of the page ceiling, and "0 available"
                 // would appear in the UI right after the mail was collected successfully. The FIRST
-                // page with the same zero is genuine news ("nothing for you").
-                if is_continuation && available == 0 {
-                    return;
-                }
-                emit(
-                    events_tx,
-                    NodeEvent::PropagationSyncState {
-                        status: PropagationSyncStatus::Offered {
-                            available,
-                            wanted: 0,
+                // page with the same zero is genuine news ("nothing for you"). An empty mailbox is
+                // not news either: its mail was collected by the sync before.
+                if !(in_mailbox || is_continuation && available == 0) {
+                    emit(
+                        events_tx,
+                        NodeEvent::PropagationSyncState {
+                            status: PropagationSyncStatus::Offered {
+                                available,
+                                wanted: 0,
+                            },
                         },
-                    },
-                );
+                    );
+                }
+                next_sync_stage(link_id, transport, events_tx, clock, state).await;
                 return;
             }
             let wanted = want.len() as u32;
-            let req = SyncRequest::want(my_dest, want);
+            let req = this_queue.want_from(want);
             if !send_sync_request(link_id, &req, transport, clock, state).await {
                 state.propagation.sync_links.remove(&link_id);
                 emit(
@@ -1507,7 +1714,7 @@ pub(super) async fn advance_sync_response<T: Transport>(
                 },
             );
         }
-        SyncOp::Want => {
+        SyncOp::Want | SyncOp::MailboxWant => {
             info!(
                 accepted = parsed.accepted,
                 "PKT-F10d G1: node accepted the body request — waiting for Resource"
@@ -1536,8 +1743,7 @@ pub(super) async fn advance_sync_response<T: Transport>(
                 None => return,
             };
             if !more {
-                state.propagation.sync_links.remove(&link_id);
-                state.propagation.sync_debt.finished();
+                next_sync_stage(link_id, transport, events_tx, clock, state).await;
                 return;
             }
             if rounds >= MAX_SYNC_ROUNDS {
@@ -1564,7 +1770,7 @@ pub(super) async fn advance_sync_response<T: Transport>(
             if let Some(sync_state) = state.propagation.sync_links.get_mut(&link_id) {
                 sync_state.list_rounds = sync_state.list_rounds.saturating_add(1);
             }
-            let req = SyncRequest::list(my_dest);
+            let req = this_queue.list_again();
             if !send_sync_request(link_id, &req, transport, clock, state).await {
                 state.propagation.sync_links.remove(&link_id);
                 emit(

@@ -14,7 +14,7 @@
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 
-use crate::{cells, Result, Store};
+use crate::{cells, Result, Store, StoreError};
 
 /// `PROP-NODE-STATS-ABSENT`: a snapshot of the forwarding queue for the operator.
 ///
@@ -50,6 +50,22 @@ pub struct PropagationEntry {
     pub msg_size: i64,
     /// Stamp-PoW value; `None` if the stamp is absent (SEC-2: always stored).
     pub stamp_value: Option<i64>,
+}
+
+/// Width of the name of a node's `ingest_seq` numbering
+/// ([`Store::propagation_epoch`]).
+pub const MAILBOX_EPOCH_LEN: usize = 8;
+
+/// TASK-594: result of [`Store::propagation_mailbox_page`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailboxPage {
+    /// The leading bytes of each listed envelope's mailbox address, in
+    /// receipt order; one entry per envelope.
+    pub prefixes: Vec<Vec<u8>>,
+    /// The queue was read through this `ingest_seq`.
+    pub through_seq: i64,
+    /// Mailbox rows remain after `through_seq`.
+    pub more: bool,
 }
 
 /// `PKT-F10d` G1: result of [`Store::propagation_index_for_dest`].
@@ -101,6 +117,45 @@ impl Store {
         received_at_ms: i64,
         stamp_value: Option<i64>,
     ) -> Result<bool> {
+        self.propagation_file(
+            transient_id,
+            dest_hash,
+            payload,
+            received_at_ms,
+            stamp_value,
+            false,
+        )
+    }
+
+    /// TASK-594: [`Self::propagation_store`] for an envelope filed under a
+    /// pair's mailbox address (`mailbox`) rather than a recipient's.
+    pub fn propagation_store_mailbox(
+        &self,
+        transient_id: &[u8],
+        mailbox: &[u8; ADDRESS_LEN],
+        payload: &[u8],
+        received_at_ms: i64,
+        stamp_value: Option<i64>,
+    ) -> Result<bool> {
+        self.propagation_file(
+            transient_id,
+            mailbox,
+            payload,
+            received_at_ms,
+            stamp_value,
+            true,
+        )
+    }
+
+    fn propagation_file(
+        &self,
+        transient_id: &[u8],
+        dest_hash: &[u8],
+        payload: &[u8],
+        received_at_ms: i64,
+        stamp_value: Option<i64>,
+        mailbox: bool,
+    ) -> Result<bool> {
         let sealed_payload = self.seal_propagation_payload(payload)?;
         // `PROP-PEER-CURSOR`: a new row takes the next number of the receipt
         // counter, and the counter moves in the same transaction — a crash in
@@ -113,9 +168,10 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         let n = tx.execute(
             "INSERT INTO propagation_queue \
-             (transient_id, dest_hash, payload, received_at_ms, msg_size, stamp_value, ingest_seq) \
+             (transient_id, dest_hash, payload, received_at_ms, msg_size, stamp_value, \
+              ingest_seq, mailbox) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, \
-                     (SELECT last_seq + 1 FROM propagation_ingest_counter WHERE id = 1)) \
+                     (SELECT last_seq + 1 FROM propagation_ingest_counter WHERE id = 1), ?7) \
              ON CONFLICT(transient_id) DO NOTHING",
             rusqlite::params![
                 transient_id,
@@ -124,6 +180,7 @@ impl Store {
                 received_at_ms,
                 payload.len() as i64,
                 stamp_value,
+                mailbox,
             ],
         )?;
         if n > 0 {
@@ -163,6 +220,152 @@ impl Store {
             Ok((r.get(0)?, r.get(1)?))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// TASK-594: what names this node's numbering of `ingest_seq`; see
+    /// migration `0069`.
+    pub fn propagation_epoch(&self) -> Result<[u8; MAILBOX_EPOCH_LEN]> {
+        let epoch: Vec<u8> = self.conn.query_row(
+            "SELECT epoch FROM propagation_ingest_counter WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        epoch
+            .as_slice()
+            .try_into()
+            .map_err(|_| StoreError::CorruptRow {
+                table: "propagation_ingest_counter",
+                detail: format!("epoch of {} bytes", epoch.len()),
+            })
+    }
+
+    /// TASK-594: the mailbox envelopes received after `after_seq`, in
+    /// receipt order, at most `limit`: the first `prefix_len` bytes of each
+    /// one's mailbox address. Returns them with the number through which the
+    /// queue was read and whether more mailbox rows lie after it.
+    ///
+    /// An `after_seq` beyond the counter is read as zero: it belongs to
+    /// another numbering, and the caller sees that by the epoch.
+    pub fn propagation_mailbox_page(
+        &self,
+        after_seq: i64,
+        prefix_len: usize,
+        limit: usize,
+    ) -> Result<MailboxPage> {
+        let last_seq: i64 = self.conn.query_row(
+            "SELECT last_seq FROM propagation_ingest_counter WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        let after_seq = if (0..=last_seq).contains(&after_seq) {
+            after_seq
+        } else {
+            0
+        };
+        let sql_limit: i64 = limit.saturating_add(1).try_into().unwrap_or(i64::MAX);
+        let mut stmt = self.conn.prepare(
+            "SELECT ingest_seq, substr(dest_hash, 1, ?3) FROM propagation_queue \
+             WHERE mailbox = 1 AND ingest_seq > ?1 ORDER BY ingest_seq ASC LIMIT ?2",
+        )?;
+        let mut rows: Vec<(i64, Vec<u8>)> = stmt
+            .query_map(
+                rusqlite::params![after_seq, sql_limit, prefix_len as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        // A page that reached the end has seen the whole queue, addressed
+        // rows included: the next one starts after the counter.
+        let through_seq = match (more, rows.last()) {
+            (true, Some((seq, _))) => *seq,
+            _ => last_seq,
+        };
+        Ok(MailboxPage {
+            prefixes: rows.into_iter().map(|(_, prefix)| prefix).collect(),
+            through_seq,
+            more,
+        })
+    }
+
+    /// TASK-594: [`Self::propagation_index_for_dest`] over mailbox rows
+    /// only. The caller has proved nothing but knowledge of `mailbox`, and
+    /// that opens a mailbox, never an addressed queue: a mailbox envelope
+    /// filed under somebody's real address must not unlock that address.
+    pub fn propagation_index_for_mailbox(
+        &self,
+        mailbox: &[u8; ADDRESS_LEN],
+        transient_id_len: usize,
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, i64)>> {
+        let sql_limit = if limit == 0 { -1 } else { limit as i64 };
+        let mut stmt = self.conn.prepare(
+            "SELECT transient_id, msg_size FROM propagation_queue \
+             WHERE dest_hash = ?1 AND mailbox = 1 AND length(transient_id) = ?2 \
+             ORDER BY msg_size ASC, transient_id ASC LIMIT ?3",
+        )?;
+        let entries = stmt
+            .query_map(
+                params![&mailbox[..], transient_id_len as i64, sql_limit],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(entries)
+    }
+
+    /// TASK-594: [`Self::propagation_get_for_dest`] over mailbox rows only,
+    /// for the reason given at [`Self::propagation_index_for_mailbox`].
+    pub fn propagation_get_for_mailbox(
+        &self,
+        transient_id: &[u8],
+        mailbox: &[u8; ADDRESS_LEN],
+    ) -> Result<Option<Vec<u8>>> {
+        let stored: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT payload FROM propagation_queue \
+                 WHERE transient_id = ?1 AND dest_hash = ?2 AND mailbox = 1",
+                rusqlite::params![transient_id, &mailbox[..]],
+                |r| r.get(0),
+            )
+            .optional()?;
+        stored
+            .map(|blob| self.open_propagation_payload(&blob))
+            .transpose()
+    }
+
+    /// TASK-594, client side: the epoch and the number through which the
+    /// mailboxes of storage node `node` were seen drained; `None` for a node
+    /// never collected from.
+    pub fn mailbox_cursor(
+        &self,
+        node: &[u8; ADDRESS_LEN],
+    ) -> Result<Option<([u8; MAILBOX_EPOCH_LEN], i64)>> {
+        let row: Option<(Vec<u8>, i64)> = self
+            .conn
+            .query_row(
+                "SELECT epoch, through_seq FROM mailbox_cursor WHERE node = ?1",
+                [&node[..]],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(epoch, seq)| Some((epoch.as_slice().try_into().ok()?, seq))))
+    }
+
+    /// TASK-594, client side: remember [`Self::mailbox_cursor`] of `node`.
+    pub fn mailbox_cursor_set(
+        &self,
+        node: &[u8; ADDRESS_LEN],
+        epoch: &[u8; MAILBOX_EPOCH_LEN],
+        through_seq: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO mailbox_cursor (node, epoch, through_seq) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(node) DO UPDATE SET epoch = excluded.epoch, \
+                                             through_seq = excluded.through_seq",
+            rusqlite::params![&node[..], &epoch[..], through_seq],
+        )?;
+        Ok(())
     }
 
     /// `PROP-PEER-CURSOR`: the highest `ingest_seq` already dealt with for

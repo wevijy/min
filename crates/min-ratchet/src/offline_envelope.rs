@@ -23,7 +23,8 @@
 
 use min_crypto::aead::{self, AeadError, AEAD_MIN_WIRE_LEN};
 use min_crypto::propagation::{
-    ENVELOPE_STAMP_LEN, PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_PQ,
+    ENVELOPE_STAMP_LEN, PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_MAILBOX,
+    PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED, PROPAGATION_ENVELOPE_VER_PQ,
     PROPAGATION_ENVELOPE_VER_PQ_STAMPED,
 };
 use min_crypto::suite::CryptoSuite;
@@ -42,12 +43,38 @@ pub const OFFLINE_ENVELOPE_VER: u8 = PROPAGATION_ENVELOPE_VER_PQ;
 /// The same body + a 32-byte stamp PoW in the tail (`PKT-F10b`).
 pub const OFFLINE_ENVELOPE_VER_STAMPED: u8 = PROPAGATION_ENVELOPE_VER_PQ_STAMPED;
 
+/// TASK-594: the same body filed under a pair's mailbox address
+/// (`min_crypto::rendezvous::mailbox_addr`) instead of the recipient's.
+pub const OFFLINE_ENVELOPE_VER_MAILBOX: u8 = PROPAGATION_ENVELOPE_VER_MAILBOX;
+/// [`OFFLINE_ENVELOPE_VER_MAILBOX`] with a stamp in the tail.
+pub const OFFLINE_ENVELOPE_VER_MAILBOX_STAMPED: u8 = PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED;
+
 /// The version byte belongs to the live offline envelope (`3` without a stamp or `4`
-/// with a stamp). A cheap check BEFORE [`open_offline_envelope`] — it lives
+/// with a stamp, and their mailbox twins `5` and `6`). A cheap check BEFORE [`open_offline_envelope`] — it lives
 /// here so that "which versions are alive" does not multiply across call sites: exactly
 /// this is where `PKT-F18` broke (burnt `1`/`2` lived in three places).
 pub fn is_offline_envelope_version(ver: u8) -> bool {
-    ver == OFFLINE_ENVELOPE_VER || ver == OFFLINE_ENVELOPE_VER_STAMPED
+    matches!(
+        ver,
+        OFFLINE_ENVELOPE_VER
+            | OFFLINE_ENVELOPE_VER_STAMPED
+            | OFFLINE_ENVELOPE_VER_MAILBOX
+            | OFFLINE_ENVELOPE_VER_MAILBOX_STAMPED
+    )
+}
+
+/// TASK-594: `ver` is an envelope whose address field holds a pair's mailbox
+/// address, not the recipient's.
+pub fn is_mailbox_version(ver: u8) -> bool {
+    matches!(
+        ver,
+        OFFLINE_ENVELOPE_VER_MAILBOX | OFFLINE_ENVELOPE_VER_MAILBOX_STAMPED
+    )
+}
+
+/// The version carries a stamp in its tail.
+fn is_stamped_version(ver: u8) -> bool {
+    ver == OFFLINE_ENVELOPE_VER_STAMPED || ver == OFFLINE_ENVELOPE_VER_MAILBOX_STAMPED
 }
 
 /// Width of `dest_hash` in the offline envelope = the width of the address
@@ -114,20 +141,51 @@ pub fn seal_offline_envelope_stamped_body(
     )
 }
 
+/// TASK-594: seal `body` under the recipient's prekey and file it under
+/// `mailbox`, a pair's mailbox address, so the storage node does not learn
+/// whose it is. `stamped` gives the body of the stamped version, as
+/// [`seal_offline_envelope_stamped_body`] does for an addressed one. The
+/// recipient opens it as any other envelope: the field only enters the key
+/// derivation, whatever it names.
+pub fn seal_mailbox_envelope(
+    mailbox: &[u8; DEST_HASH_LEN],
+    recipient_x25519_pub: &[u8; EPH_PUB_LEN],
+    recipient_mlkem_ek: &[u8; MLKEM1024_EK_LEN],
+    body: &[u8],
+    stamped: bool,
+) -> Result<Vec<u8>, RatchetError> {
+    let version = if stamped {
+        OFFLINE_ENVELOPE_VER_MAILBOX_STAMPED
+    } else {
+        OFFLINE_ENVELOPE_VER_MAILBOX
+    };
+    seal_with_version(
+        version,
+        mailbox,
+        recipient_x25519_pub,
+        recipient_mlkem_ek,
+        body,
+    )
+}
+
 /// TASK-170 §3.1: the stamped body (`ver=4`) of an envelope already sealed
 /// as `ver=3`, so it can go to a storage node that charges a stamp without
 /// being sealed again. The version byte is outside the AEAD (the AAD is the
 /// ephemeral key and the ML-KEM ciphertext), so the recipient opens the
-/// result as it would the original. `None` for anything but a `ver=3`
+/// result as it would the original. A mailbox envelope (`ver=5`) becomes
+/// its own stamped twin (`ver=6`). `None` for anything but an unstamped
 /// envelope.
 pub fn stamped_body_of(envelope: &[u8]) -> Option<Vec<u8>> {
-    if envelope.first() != Some(&PROPAGATION_ENVELOPE_PREFIX)
-        || envelope.get(1) != Some(&OFFLINE_ENVELOPE_VER)
-    {
+    if envelope.first() != Some(&PROPAGATION_ENVELOPE_PREFIX) {
         return None;
     }
+    let stamped = match *envelope.get(1)? {
+        OFFLINE_ENVELOPE_VER => OFFLINE_ENVELOPE_VER_STAMPED,
+        OFFLINE_ENVELOPE_VER_MAILBOX => OFFLINE_ENVELOPE_VER_MAILBOX_STAMPED,
+        _ => return None,
+    };
     let mut body = envelope.to_vec();
-    body[1] = OFFLINE_ENVELOPE_VER_STAMPED;
+    body[1] = stamped;
     Some(body)
 }
 
@@ -178,7 +236,7 @@ pub struct OfflineEnvelopeOuter<'a> {
 /// trailing 32 bytes of the stamp: the recipient does not need the stamp (the node checked it),
 /// but it cannot be eaten into the AEAD tail — the tag would not match.
 pub fn parse_offline_envelope(bytes: &[u8]) -> Result<OfflineEnvelopeOuter<'_>, RatchetError> {
-    let stamped = bytes.get(1) == Some(&OFFLINE_ENVELOPE_VER_STAMPED);
+    let stamped = bytes.get(1).copied().is_some_and(is_stamped_version);
     let stamp_tail = if stamped { ENVELOPE_STAMP_LEN } else { 0 };
     if bytes.len() < OFFLINE_ENVELOPE_MIN_LEN + stamp_tail {
         return Err(RatchetError::OfflineEnvelope(format!(
@@ -193,7 +251,7 @@ pub fn parse_offline_envelope(bytes: &[u8]) -> Result<OfflineEnvelopeOuter<'_>, 
             bytes[0]
         )));
     }
-    if bytes[1] != OFFLINE_ENVELOPE_VER && !stamped {
+    if !is_offline_envelope_version(bytes[1]) {
         return Err(RatchetError::OfflineEnvelope(format!(
             "unsupported version {} (expected {} or {})",
             bytes[1], OFFLINE_ENVELOPE_VER, OFFLINE_ENVELOPE_VER_STAMPED
@@ -296,6 +354,34 @@ mod tests {
         let (dk, ek) = derive_static_mlkem_from_seed(&seed);
         let x_pub = id.public().encryption_pub_bytes();
         (id, dk, ek, x_pub, [0xAB; ADDRESS_LEN])
+    }
+
+    /// TASK-594: an envelope filed under a mailbox address opens for the
+    /// recipient like an addressed one, stamped or not, and its stamped twin
+    /// is the same body under the next version.
+    #[test]
+    fn a_mailbox_envelope_opens_for_the_recipient() {
+        let (id, dk, ek, x_pub, _) = recipient();
+        let mailbox = [0x7C; ADDRESS_LEN];
+        for stamped in [false, true] {
+            let mut env =
+                seal_mailbox_envelope(&mailbox, &x_pub, &ek, b"in a mailbox", stamped).unwrap();
+            if stamped {
+                env.extend_from_slice(&[0xEE; ENVELOPE_STAMP_LEN]);
+            }
+            let outer = min_crypto::propagation::parse_envelope_outer(&env).unwrap();
+            assert!(outer.mailbox);
+            assert_eq!(outer.dest_hash, mailbox);
+            assert!(is_offline_envelope_version(env[1]));
+            let (filed_under, plain) = open_offline_envelope(&id, &dk, &env).expect("open");
+            assert_eq!(filed_under, mailbox);
+            assert_eq!(plain, b"in a mailbox");
+        }
+        let plain = seal_mailbox_envelope(&mailbox, &x_pub, &ek, b"x", false).unwrap();
+        let twin = stamped_body_of(&plain).expect("a mailbox envelope has a stamped twin");
+        assert_eq!(twin[1], OFFLINE_ENVELOPE_VER_MAILBOX_STAMPED);
+        assert_eq!(twin[2..], plain[2..]);
+        assert!(stamped_body_of(&twin).is_none());
     }
 
     #[test]

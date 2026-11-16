@@ -1112,8 +1112,18 @@ pub(super) async fn on_resource_data<T: Transport>(
                     &state.store,
                     clock.unix_secs(),
                 ) {
-                    EnvelopeOpen::Opened(opened, eph) => {
+                    EnvelopeOpen::Opened(mut opened, eph) => {
                         opened_envelope = Some(eph);
+                        // TASK-594: a mailbox envelope names the pair's
+                        // mailbox where an addressed one names us. What it
+                        // carries is for this node all the same: only its
+                        // prekey opened it.
+                        if raw
+                            .get(1)
+                            .is_some_and(|v| min_ratchet::offline_envelope::is_mailbox_version(*v))
+                        {
+                            opened.dest_hash = my_lxmf_dest_hash(me);
+                        }
                         tracing::info!(
                             body_len = opened.body.len(),
                             epoch = opened.epoch,

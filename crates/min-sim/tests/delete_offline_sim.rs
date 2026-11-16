@@ -19,8 +19,8 @@ use min_node::config::Config;
 use min_node::events::SendStatus;
 use min_node::NodeEvent;
 use min_sim::{
-    spawn_scenario, KnownPeer, LinkModel, LossModel, MtuPolicy, NodeId, PropagationRoles, Scenario,
-    ScheduledAction, ScheduledEvent, SpawnArgs, Topology, Workload,
+    spawn_scenario_by_bare_address, KnownPeer, LinkModel, LossModel, MtuPolicy, NodeId,
+    PropagationRoles, Scenario, ScheduledAction, ScheduledEvent, SpawnArgs, Topology, Workload,
 };
 
 const A: NodeId = NodeId(0);
@@ -120,10 +120,17 @@ async fn run_scene(delete: Option<bool>) -> Outcome {
         duration_ms: 0,
         workload: Workload::None,
     };
-    let mut run = spawn_scenario(SpawnArgs {
-        scenario: &scenario,
-        config_fn: &config,
-    })
+    // TASK-594: the node hands this mail over when the recipient announces,
+    // which it can do only for mail filed under the recipient's address:
+    // the contact is made by a bare address. Mail of a pair with a meeting
+    // secret lies in a mailbox and is collected (`propagation_sim`).
+    let mut run = spawn_scenario_by_bare_address(
+        SpawnArgs {
+            scenario: &scenario,
+            config_fn: &config,
+        },
+        0,
+    )
     .expect("spawn");
     let mut outcome = Outcome::default();
     let watch = async {

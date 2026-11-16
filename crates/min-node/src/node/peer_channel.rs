@@ -64,6 +64,7 @@ pub(super) async fn acquire<T: Transport>(
         clock,
         my_lxmf_dest,
         my_propagation_dest,
+        None,
         transport,
         events_tx,
         state,

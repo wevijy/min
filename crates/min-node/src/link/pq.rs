@@ -191,6 +191,12 @@ pub struct LinkPqSettings {
     /// R: the client's own propagation node (`propagation.node_dest_hex`),
     /// one of the relations a lane ticket needs (TASK-153).
     pub own_node: Option<[u8; ADDRESS_LEN]>,
+    /// TASK-594, I: this node collects its mail under a throwaway identity
+    /// made for the one Link, so the storage node is not shown who came. Set
+    /// for a node that does not answer on its permanent address
+    /// (`announce.answers_permanent`): one that hides from its neighbours
+    /// hides from its storage node too.
+    pub collects_unnamed: bool,
 }
 
 impl LinkPqSettings {
@@ -200,6 +206,7 @@ impl LinkPqSettings {
             accepted: config.link_pq.versions(),
             separate_peer_budget: config.link_pq.separate_peer_budget,
             own_node: config.propagation.node_dest(),
+            collects_unnamed: !config.announce.answers_permanent,
         }
     }
 }
@@ -540,6 +547,11 @@ pub struct LinkPqEngine {
     pub pending: HashMap<[u8; 16], PendingPqLink>,
     /// Each Link's upgrade in progress or in its M4 resends, by `link_id`.
     pub flights: HashMap<[u8; 16], Flight>,
+    /// TASK-594, I: the Links this node upgrades under a throwaway identity
+    /// instead of its own, by `link_id`. Such a Link shows no lane ticket
+    /// and keeps none: a ticket would tie it to the Links this node opened
+    /// under its own name.
+    pub masks: HashMap<[u8; 16], std::sync::Arc<min_identity::PrivateIdentity>>,
     /// TASK-595, I: the pair secrets it offered and has no answer for yet,
     /// by contact. Gone with the Link the offer went on.
     pub rekeys: HashMap<[u8; ADDRESS_LEN], PairRekeyOffer>,
@@ -561,6 +573,7 @@ impl LinkPqEngine {
             settings,
             pending: HashMap::new(),
             flights: HashMap::new(),
+            masks: HashMap::new(),
             rekeys: HashMap::new(),
             anon: SlidingBudget::new(LINK_PQ_ANON_BUDGET_PER_WINDOW, LINK_PQ_ANON_BUDGET_WINDOW),
             anon_global: SlidingBudget::new(
@@ -666,6 +679,7 @@ mod tests {
             accepted: min_ratchet::link_upgrade::LINK_PQ_KNOWN_VERSIONS,
             separate_peer_budget: true,
             own_node: None,
+            collects_unnamed: false,
         })
     }
 

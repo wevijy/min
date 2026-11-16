@@ -36,6 +36,15 @@ pub const PROPAGATION_ENVELOPE_VER_PQ: u8 = 3;
 /// cannot be parsed without knowing about the stamp. Both versions are live — `3` is sent to
 /// whoever admits us without payment, `4` to an unknown node (see `propagation.upload_auth`).
 pub const PROPAGATION_ENVELOPE_VER_PQ_STAMPED: u8 = 4;
+/// TASK-594: the body of `ver=3` filed under a **mailbox address** of a
+/// contact pair (`crate::rendezvous::mailbox_addr`) in place of the
+/// recipient's address. A version of its own because the node treats the
+/// field differently: it lists a prefix of it to any visitor and hands the
+/// envelope to whoever names it whole, where an addressed envelope goes only
+/// to the address's proved owner.
+pub const PROPAGATION_ENVELOPE_VER_MAILBOX: u8 = 5;
+/// [`PROPAGATION_ENVELOPE_VER_MAILBOX`] with the PoW stamp of `ver=4` at the tail.
+pub const PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED: u8 = 6;
 /// Stamp width = SHA-256 width (`LXStamper.STAMP_SIZE`).
 pub const ENVELOPE_STAMP_LEN: usize = 32;
 
@@ -82,8 +91,11 @@ pub struct PropagationEnvelopeOuter<'a> {
     /// Envelope version: [`PROPAGATION_ENVELOPE_VER_PQ`] or
     /// [`PROPAGATION_ENVELOPE_VER_PQ_STAMPED`].
     pub version: u8,
-    /// Address of the recipient the node routes the envelope to.
+    /// Address of the recipient the node routes the envelope to; a mailbox
+    /// address when [`Self::mailbox`].
     pub dest_hash: [u8; DEST_HASH_LEN],
+    /// TASK-594: `dest_hash` is a pair's mailbox address, not a person's.
+    pub mailbox: bool,
     /// The sender's ephemeral X25519 public key, read by the recipient side.
     pub eph_pub: [u8; EPH_PUB_LEN],
     /// The envelope tail (for `ver=3` — `mlkem_ct ‖ aead_wire`) WITHOUT the stamp.
@@ -114,9 +126,11 @@ pub fn parse_envelope_outer(
         return Err(PropagationEnvelopeError::WrongPrefix { got: bytes[0] });
     }
     let version = bytes[1];
-    let stamped = match version {
-        PROPAGATION_ENVELOPE_VER_PQ => false,
-        PROPAGATION_ENVELOPE_VER_PQ_STAMPED => true,
+    let (stamped, mailbox) = match version {
+        PROPAGATION_ENVELOPE_VER_PQ => (false, false),
+        PROPAGATION_ENVELOPE_VER_PQ_STAMPED => (true, false),
+        PROPAGATION_ENVELOPE_VER_MAILBOX => (false, true),
+        PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED => (true, true),
         got => {
             return Err(PropagationEnvelopeError::WrongVersion {
                 got,
@@ -140,6 +154,7 @@ pub fn parse_envelope_outer(
     Ok(PropagationEnvelopeOuter {
         version,
         dest_hash,
+        mailbox,
         eph_pub,
         token_bytes: &bytes[PROPAGATION_ENVELOPE_HEADER_LEN..split],
         stamp: stamped.then(|| &bytes[split..]),
@@ -208,6 +223,33 @@ mod tests {
         // The material covers the prefix, the version and dest_hash ⇒ the stamp cannot be
         // moved to another envelope.
         assert_eq!(outer.stamp_material[1], PROPAGATION_ENVELOPE_VER_PQ_STAMPED);
+    }
+
+    /// TASK-594: the mailbox versions parse as their addressed twins and say
+    /// that the field is a mailbox address.
+    #[test]
+    fn mailbox_versions_are_marked_and_split_like_their_twins() {
+        let dh = dest_hash(0x5A);
+        let plain = outer_bytes(PROPAGATION_ENVELOPE_VER_MAILBOX, dh, 48);
+        let outer = parse_envelope_outer(&plain).unwrap();
+        assert!(outer.mailbox);
+        assert_eq!(outer.dest_hash, dh);
+        assert!(outer.stamp.is_none());
+        assert_eq!(outer.token_bytes.len(), 48);
+
+        let stamped = outer_bytes(PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED, dh, 48 + 32);
+        let outer = parse_envelope_outer(&stamped).unwrap();
+        assert!(outer.mailbox);
+        assert_eq!(outer.stamp.map(<[u8]>::len), Some(ENVELOPE_STAMP_LEN));
+        assert_eq!(outer.token_bytes.len(), 48);
+
+        for ver in [
+            PROPAGATION_ENVELOPE_VER_PQ,
+            PROPAGATION_ENVELOPE_VER_PQ_STAMPED,
+        ] {
+            let bytes = outer_bytes(ver, dh, 48 + 32);
+            assert!(!parse_envelope_outer(&bytes).unwrap().mailbox);
+        }
     }
 
     #[test]

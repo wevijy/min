@@ -31,6 +31,11 @@ packager would care about.
   their permanent address and name unasked and do not answer on that
   address; contacts added by a bare address, the Nearby list and groups
   do not work until they move to per-pair addresses (see Known issues).
+- Mail between contacts made through a card waits on a storage node under
+  a per-pair mailbox address that changes daily, and the app collects it
+  under a throwaway identity: the node is not shown the recipient's address
+  or keys. The app no longer collects mail filed under its permanent
+  address.
 - Contact card links are one-shot; a second holder of a used link is told to
   ask for a new one. The owner can also make one public link that works for
   every holder until it is revoked.

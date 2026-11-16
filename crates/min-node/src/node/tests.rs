@@ -3369,6 +3369,11 @@ mod node_helper_tests {
                 more_expected: true,
                 last_request: None,
                 identify_retried: false,
+                walk: crate::node::pending::MailboxWalk::new(
+                    [0; ADDRESS_LEN],
+                    crate::node::pending::WalkStage::Addressed,
+                    Vec::new(),
+                ),
             },
         );
 
@@ -5196,7 +5201,7 @@ mod outbox_replay_resource_tests {
             &lxmf_raw,
         )
         .expect("seal ver=3 envelope");
-        envelope[1] = min_crypto::propagation::PROPAGATION_ENVELOPE_VER_PQ_STAMPED + 1;
+        envelope[1] = min_crypto::propagation::PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED + 1;
         // Scene: neither sniff rule recognises it, and it hashes as a packet —
         // so the sniff would have broadcast it.
         assert!(min_crypto::propagation::parse_envelope_outer(&envelope).is_err());
@@ -10443,6 +10448,7 @@ mod pair_carry_direct_tests {
                     my_dest: scene.alice_dest.hash,
                     node,
                     response_wait: std::time::Duration::from_secs(30),
+                    unnamed: false,
                 },
             );
         };

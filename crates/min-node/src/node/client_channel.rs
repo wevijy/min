@@ -54,7 +54,15 @@ pub(super) async fn open<T: Transport>(
     state: &mut NodeLoopState,
 ) -> Result<[u8; min_packet::LINK_ID_LEN], LinkPqFailure> {
     let name = leg.name();
-    if let Some(link_id) = idle_link(&node_dest, state) {
+    // TASK-594: a sync that shows no name rides no Link this node raised
+    // under its own, and is raised under an identity made for it alone.
+    let mask = matches!(leg, ClientLeg::Sync { unnamed: true, .. })
+        .then(|| Arc::new(PrivateIdentity::generate()));
+    let idle = match mask {
+        Some(_) => None,
+        None => idle_link(&node_dest, state),
+    };
+    if let Some(link_id) = idle {
         state.client_legs.hold_ready(link_id, leg);
         if let Some(sink) = events_tx {
             sink.note_client_link_reused();
@@ -79,6 +87,7 @@ pub(super) async fn open<T: Transport>(
         // read it, and a caller that has none (the announce arm) should not
         // have to invent one.
         &None,
+        mask.clone(),
         transport,
         events_tx,
         state,
@@ -87,7 +96,11 @@ pub(super) async fn open<T: Transport>(
     {
         Ok(link_id) => {
             state.client_legs.hold(link_id, leg);
-            state.client_legs.note_raised(node_dest, link_id);
+            // Nor does a later leg ride it: that leg would speak for this
+            // node on a Link that does not name it.
+            if mask.is_none() {
+                state.client_legs.note_raised(node_dest, link_id);
+            }
             info!(
                 node = %hex::encode(node_dest),
                 link_id = %hex::encode(link_id),
@@ -176,11 +189,13 @@ pub(super) async fn on_upgraded<T: Transport>(
             my_dest,
             node,
             response_wait,
+            unnamed,
         } => {
             start_sync(
                 link_id,
                 my_dest,
                 node,
+                unnamed,
                 response_wait,
                 clock,
                 transport,
@@ -559,6 +574,7 @@ async fn start_sync<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     my_dest: [u8; ADDRESS_LEN],
     node: [u8; ADDRESS_LEN],
+    unnamed: bool,
     response_wait: std::time::Duration,
     clock: Clock,
     transport: &T,
@@ -579,8 +595,40 @@ async fn start_sync<T: Transport>(
             // No `LINKIDENTIFY` was sent and none will be: on this leg the
             // node knows us from M3.
             identify_retried: true,
+            walk: super::pending::MailboxWalk::new(
+                node,
+                super::pending::WalkStage::Addressed,
+                state.rendezvous.own_mailboxes(),
+            ),
         },
     );
+    if unnamed {
+        // TASK-594: the node knows a stranger on this Link. The queue under
+        // this node's address is not asked — the question would name it —
+        // and its own bundle is not pushed: the bundle is its name.
+        info!(
+            link_id = %hex::encode(link_id),
+            "TASK-594: sync leg upgraded under a throwaway identity → mailboxes asked"
+        );
+        emit(
+            events_tx,
+            NodeEvent::PropagationSyncState {
+                status: crate::events::PropagationSyncStatus::Requested,
+            },
+        );
+        super::propagation::next_sync_stage(link_id, transport, events_tx, clock, state).await;
+        if state.propagation.sync_links.contains_key(&link_id) {
+            state.bundles.bundle_relay.sync_link = Some(link_id);
+            super::bundle_relay::ask_storage_node(
+                tokio::time::Instant::now(),
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
+        }
+        return;
+    }
     let req = crate::propagation::sync::SyncRequest::list(my_dest);
     if send_sync_request(link_id, &req, transport, clock, state).await {
         info!(

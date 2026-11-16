@@ -76,6 +76,8 @@ fn offline_recipient_is_served_by_propagation_node() {
 fn run_without_personal_announce() -> WorkloadReport {
     run_scene(|loaded| {
         loaded.personal_announce = Some(false);
+        // The pair holds a meeting secret, so the mail lies in its mailbox.
+        loaded.meeting_secrets = None;
         loaded
             .scenario
             .propagation
