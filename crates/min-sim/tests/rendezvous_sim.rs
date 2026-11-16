@@ -1500,8 +1500,14 @@ const AWAY_UNTIL_MS: u64 = 600_000;
 
 /// A text sent while the target is off the air; the target returns at
 /// [`AWAY_UNTIL_MS`]. How long after that the text arrives — `None` if it
-/// has not within an hour.
+/// has not within two hours.
 async fn delay_after_return(nodes: u32) -> Option<Duration> {
+    delay_after_return_at(nodes, AWAY_UNTIL_MS).await
+}
+
+/// [`delay_after_return`] with the target back at `away_until_ms`; the text
+/// is watched for two hours past that.
+async fn delay_after_return_at(nodes: u32, away_until_ms: u64) -> Option<Duration> {
     let target = NodeId(nodes - 1);
     let scenario = Scenario {
         seed: 7,
@@ -1523,7 +1529,7 @@ async fn delay_after_return(nodes: u32) -> Option<Duration> {
                 },
             },
             ScheduledEvent {
-                at_ms: AWAY_UNTIL_MS,
+                at_ms: away_until_ms,
                 action: ScheduledAction::NodeOnline { id: target },
             },
         ],
@@ -1568,7 +1574,7 @@ async fn delay_after_return(nodes: u32) -> Option<Duration> {
             .await
             .expect("SetRendezvousSecret accepted");
     }
-    let end_ms = AWAY_UNTIL_MS + 3_600_000;
+    let end_ms = away_until_ms + 7_200_000;
     let mut arrived_ms = None;
     while run.net.now_ms() < end_ms && arrived_ms.is_none() {
         let next = tokio::time::timeout(Duration::from_secs(1), run.next_event()).await;
@@ -1579,7 +1585,7 @@ async fn delay_after_return(nodes: u32) -> Option<Duration> {
         }
     }
     run.shutdown().await;
-    arrived_ms.map(|at| Duration::from_millis(at.saturating_sub(AWAY_UNTIL_MS)))
+    arrived_ms.map(|at| Duration::from_millis(at.saturating_sub(away_until_ms)))
 }
 
 /// TASK-610. The contact comes back as a direct neighbour after ten minutes
@@ -1605,5 +1611,21 @@ async fn a_waiting_text_leaves_when_the_contact_returns_behind_relays() {
             delay.is_some_and(|d| d <= Duration::from_secs(30)),
             "{nodes} nodes: the relay did not retell the request: {delay:?}"
         );
+    }
+}
+
+/// TASK-614, a measurement, not a check: how long a waiting text takes once
+/// the contact is back behind one relay, by how long the contact was away.
+/// Past the relay's memory of the request the delay is what is left of the
+/// sender's current backoff rung, so it depends on where the return falls.
+/// Run: `cargo nextest run -p min-sim --test rendezvous_sim --run-ignored
+/// ignored-only --no-capture measure_delay_after_a_long_absence`.
+#[tokio::test(start_paused = true)]
+#[ignore = "measurement for TASK-614, prints instead of asserting"]
+#[allow(clippy::print_stderr)]
+async fn measure_delay_after_a_long_absence() {
+    for away_s in [960u64, 1_800, 1_950, 2_400, 3_900, 5_400, 7_200] {
+        let delay = delay_after_return_at(3, away_s * 1_000).await;
+        eprintln!("MEASURE away_s={away_s} delay={delay:?}");
     }
 }
