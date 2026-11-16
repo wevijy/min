@@ -855,6 +855,8 @@ pub async fn node_loop<T: Transport>(
         mut path_retry_tick,
         mut secure_flush_tick,
     } = LoopTimers::start(&config).await;
+    // TASK-610: when the next retold path request may leave.
+    let mut retell_at = tokio::time::Instant::now();
     // TASK-395: the start check of `neighbour_announce`.
     let start_hello_at = tokio::time::Instant::now() + neighbour_announce::START_HELLO_AFTER;
 
@@ -1525,6 +1527,13 @@ pub async fn node_loop<T: Transport>(
             on_files_gc(clock, &events_tx, &mut state).await;
         }
 
+        // TASK-610: the rest of a retelling, one request per interval. The
+        // guard keeps a node with nothing to retell asleep.
+        _ = tokio::time::sleep_until(retell_at), if !state.relay.retell.is_empty() => {
+            retell_at = tokio::time::Instant::now() + crate::relay::DISCOVERY_RETELL_INTERVAL;
+            relay_forward::send_next_retell(&env, &transport, &mut state).await;
+        }
+
         // `PROP-PEER-SYNC-DRIVER`: side A's own driver. The guard keeps a node
         // without peers asleep — it has nobody to sync with, and an arm that
         // fires anyway would cost a wake-up per interval on a phone.
@@ -1574,6 +1583,11 @@ pub async fn node_loop<T: Transport>(
                         env.clock.unix_ms_i64(),
                         env.delivery_policy,
                     );
+                    // TASK-610: what others seek through us is retold to
+                    // the newcomer; the first request leaves now.
+                    state.relay.retell_to(addr, clock.now());
+                    relay_forward::send_next_retell(&env, &transport, &mut state).await;
+                    retell_at = tokio::time::Instant::now() + crate::relay::DISCOVERY_RETELL_INTERVAL;
                 }
                 TransportEvent::PeerDisconnected(addr) => {
                     info!(?addr, "peer disconnected");

@@ -752,9 +752,10 @@ async fn answer_waiting_path_request<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let now = clock.now();
-    let Some(via) = state.relay.discovery.take(&target, now) else {
+    let askers = state.relay.discovery.take(&target, now);
+    if askers.is_empty() {
         return;
-    };
+    }
     let answer = crate::relay::path_answer_from_table(
         &min_packet::PathRequest {
             target_hash: target,
@@ -771,22 +772,26 @@ async fn answer_waiting_path_request<T: Transport>(
         return;
     };
     let bytes = wire.len() as u64;
-    if !state.announce.announce_limiter.can_send(now, bytes) {
-        if let Some(sink) = events_tx {
-            sink.note_announce_tx_capped();
+    // TASK-610: an answer is not relayed, so every neighbour that asked
+    // gets its own copy, each paid for from the same budget.
+    for via in askers {
+        if !state.announce.announce_limiter.can_send(now, bytes) {
+            if let Some(sink) = events_tx {
+                sink.note_announce_tx_capped();
+            }
+            tracing::debug!(target = %hex::encode(target),
+                "TASK-376: the waiting path request's answer was eaten by the rate cap");
+            return;
         }
-        tracing::debug!(target = %hex::encode(target),
-            "TASK-376: the waiting path request's answer was eaten by the rate cap");
-        return;
-    }
-    match transport.send_to(via, wire).await {
-        Ok(()) => {
-            state.announce.announce_limiter.record_sent(now, bytes);
-            tracing::debug!(target = %hex::encode(target), ?via,
-                "TASK-376: answered a waiting path request");
+        match transport.send_to(via, wire.clone()).await {
+            Ok(()) => {
+                state.announce.announce_limiter.record_sent(now, bytes);
+                tracing::debug!(target = %hex::encode(target), ?via,
+                    "TASK-376: answered a waiting path request");
+            }
+            Err(e) => tracing::debug!(?via, error = %e,
+                "TASK-376: waiting path request answer send failed"),
         }
-        Err(e) => tracing::debug!(?via, error = %e,
-            "TASK-376: waiting path request answer send failed"),
     }
 }
 

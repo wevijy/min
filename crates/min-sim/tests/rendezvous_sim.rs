@@ -1593,3 +1593,17 @@ async fn a_waiting_text_leaves_when_the_contact_becomes_a_neighbour() {
         "a new neighbour did not start the seek: {delay:?}"
     );
 }
+
+/// TASK-610. The contact comes back behind one relay and behind two: the
+/// sender sees no new neighbour, so the relay next to the contact retells
+/// the request it remembers (measured before: 380 s after the return).
+#[tokio::test(start_paused = true)]
+async fn a_waiting_text_leaves_when_the_contact_returns_behind_relays() {
+    for nodes in [3, 4] {
+        let delay = delay_after_return(nodes).await;
+        assert!(
+            delay.is_some_and(|d| d <= Duration::from_secs(30)),
+            "{nodes} nodes: the relay did not retell the request: {delay:?}"
+        );
+    }
+}

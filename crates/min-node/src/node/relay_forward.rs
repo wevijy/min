@@ -153,6 +153,32 @@ async fn fan_out<T: Transport>(
     }
 }
 
+/// TASK-610: send the next retold path request, if one waits. The relay
+/// gate is asked at the moment of sending, as for any relayed packet: a
+/// node that does not relay now (mode, power) drops it.
+pub(super) async fn send_next_retell<T: Transport>(
+    env: &LoopEnv<'_>,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let Some((to, wire)) = state.relay.next_retell() else {
+        return;
+    };
+    let egress = crate::power::relay_egress(
+        env.config.transport.mode,
+        &state.device.power_state,
+        Duration::from_secs(env.config.power.stale_after_mins * 60),
+        env.clock.now(),
+    );
+    if egress_refused(egress, &to, RelayHopKind::PathRequest) {
+        return;
+    }
+    match transport.send_to(to, wire).await {
+        Ok(()) => tracing::debug!(?to, "TASK-610: retold a waiting path request"),
+        Err(e) => tracing::debug!(?to, error = %e, "TASK-610: retelling failed"),
+    }
+}
+
 /// TASK-435: a unicast relay leaves by `via`'s interface, so the gate is asked
 /// about that one interface. `true` = refused, already logged.
 fn egress_refused(egress: InterfaceSet, via: &TransportAddr, kind: RelayHopKind) -> bool {
@@ -366,8 +392,11 @@ pub(super) async fn relay_packet<T: Transport>(
                     // TASK-376: with no card of the target to answer from, we
                     // remember who asked; the card that comes back goes to it
                     // (`recv_announce::answer_waiting_path_request`).
-                    relay.discovery.record(pr.target_hash, from, now);
-                    let n = fan_out(transport, from, r.to_bytes(), egress).await;
+                    let wire = r.to_bytes();
+                    relay
+                        .discovery
+                        .record(pr.target_hash, from, wire.clone(), now);
+                    let n = fan_out(transport, from, wire, egress).await;
                     tracing::debug!(
                         ?from, target = %hex::encode(pr.target_hash),
                         hops = r.hops, recipients = n,

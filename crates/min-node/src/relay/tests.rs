@@ -1724,25 +1724,37 @@ fn source_map_is_capped() {
 
 const T1: [u8; ADDRESS_LEN] = [0xB1; ADDRESS_LEN];
 
+/// A request as a relay keeps it: the bytes stand for the target here.
+fn wire_of(n: u8) -> Vec<u8> {
+    vec![n; 4]
+}
+
 /// The card for the target goes to the neighbour that asked, once.
 #[test]
 fn a_waiting_path_request_is_answered_once() {
     let mut d: DiscoveryPathRequests<u8> = DiscoveryPathRequests::new();
     let t0 = Instant::now();
-    d.record(T1, 10, t0);
-    assert_eq!(d.take(&T1, t0 + Duration::from_millis(50)), Some(10));
-    assert_eq!(d.take(&T1, t0 + Duration::from_millis(60)), None);
+    d.record(T1, 10, wire_of(1), t0);
+    assert_eq!(d.take(&T1, t0 + Duration::from_millis(50)), vec![10]);
+    assert!(d.take(&T1, t0 + Duration::from_millis(60)).is_empty());
 }
 
-/// A second request for the same target keeps the first requester while
-/// the entry lives, as RNS does.
+/// TASK-610: an answer is not relayed, so every neighbour that asked for
+/// the target waits for it, the first of them first, up to
+/// [`DISCOVERY_ASKERS_PER_TARGET`]; one that asks twice waits once.
 #[test]
-fn a_waiting_path_request_keeps_its_first_requester() {
+fn every_neighbour_that_asked_waits_for_the_answer() {
     let mut d: DiscoveryPathRequests<u8> = DiscoveryPathRequests::new();
     let t0 = Instant::now();
-    d.record(T1, 10, t0);
-    d.record(T1, 20, t0 + Duration::from_secs(1));
-    assert_eq!(d.take(&T1, t0 + Duration::from_secs(2)), Some(10));
+    d.record(T1, 10, wire_of(1), t0);
+    d.record(T1, 20, wire_of(1), t0 + Duration::from_secs(1));
+    d.record(T1, 10, wire_of(1), t0 + Duration::from_secs(2));
+    for extra in 0..DISCOVERY_ASKERS_PER_TARGET as u8 {
+        d.record(T1, 30 + extra, wire_of(1), t0 + Duration::from_secs(3));
+    }
+    let waiting = d.take(&T1, t0 + Duration::from_secs(4));
+    assert_eq!(waiting.len(), DISCOVERY_ASKERS_PER_TARGET);
+    assert_eq!(waiting[..2], [10, 20]);
 }
 
 /// Past [`DISCOVERY_PATH_REQUEST_TTL`] nobody waits any more.
@@ -1750,32 +1762,128 @@ fn a_waiting_path_request_keeps_its_first_requester() {
 fn a_waiting_path_request_expires() {
     let mut d: DiscoveryPathRequests<u8> = DiscoveryPathRequests::new();
     let t0 = Instant::now();
-    d.record(T1, 10, t0);
+    d.record(T1, 10, wire_of(1), t0);
     let late = t0 + DISCOVERY_PATH_REQUEST_TTL + Duration::from_millis(1);
-    assert_eq!(d.take(&T1, late), None);
+    assert!(d.take(&T1, late).is_empty());
+}
+
+/// TASK-610: a seeker that asks again keeps its request alive at the relay,
+/// and the relay retells the newest request it passed on.
+#[test]
+fn a_repeated_path_request_renews_its_term() {
+    let mut d: DiscoveryPathRequests<u8> = DiscoveryPathRequests::new();
+    let t0 = Instant::now();
+    d.record(T1, 10, wire_of(1), t0);
+    let again = t0 + DISCOVERY_PATH_REQUEST_TTL - Duration::from_secs(1);
+    d.record(T1, 10, wire_of(2), again);
+    let later = t0 + DISCOVERY_PATH_REQUEST_TTL + Duration::from_secs(1);
+    assert_eq!(d.live_for(&99, later, 8), vec![wire_of(2)]);
+    assert_eq!(d.take(&T1, later), vec![10]);
 }
 
 /// A flood of requests for made-up targets stays under the cap, and the
 /// oldest entry is the one that goes.
 #[test]
 fn waiting_path_requests_are_bounded_by_cap() {
+    let cap = DISCOVERY_PATH_REQUEST_CAP;
+    let mut d: DiscoveryPathRequests<u8> = DiscoveryPathRequests::with_caps(cap, cap);
+    let t0 = Instant::now();
+    for i in 0..(cap + 100) {
+        d.record(
+            nth_target(i),
+            1,
+            wire_of(0),
+            t0 + Duration::from_micros(i as u64),
+        );
+    }
+    assert_eq!(d.len(), cap);
+    let now = t0 + Duration::from_secs(1);
+    assert!(d.take(&nth_target(0), now).is_empty(), "the oldest went");
+    assert_eq!(d.take(&nth_target(cap + 99), now), vec![1]);
+}
+
+fn nth_target(i: usize) -> [u8; ADDRESS_LEN] {
+    let mut key = [0u8; ADDRESS_LEN];
+    key[..8].copy_from_slice(&(i as u64).to_be_bytes());
+    key
+}
+
+/// TASK-610: a neighbour that asks for more targets than its share pushes
+/// out its own oldest request, not another neighbour's.
+#[test]
+fn one_neighbour_cannot_push_out_the_requests_of_another() {
     let mut d: DiscoveryPathRequests<u8> = DiscoveryPathRequests::new();
     let t0 = Instant::now();
-    let target = |i: usize| {
-        let mut key = [0u8; ADDRESS_LEN];
-        key[..8].copy_from_slice(&(i as u64).to_be_bytes());
-        key
-    };
-    for i in 0..(DISCOVERY_PATH_REQUEST_CAP + 100) {
-        d.record(target(i), 1, t0 + Duration::from_micros(i as u64));
+    d.record(T1, 10, wire_of(1), t0);
+    for i in 0..(DISCOVERY_PER_NEIGHBOUR_CAP + 50) {
+        let at = t0 + Duration::from_millis(1 + i as u64);
+        d.record(nth_target(i), 66, wire_of(0), at);
     }
-    assert_eq!(d.len(), DISCOVERY_PATH_REQUEST_CAP);
-    let now = t0 + Duration::from_secs(1);
-    assert_eq!(d.take(&target(0), now), None, "the oldest went");
-    assert_eq!(
-        d.take(&target(DISCOVERY_PATH_REQUEST_CAP + 99), now),
-        Some(1)
+    assert_eq!(d.len(), DISCOVERY_PER_NEIGHBOUR_CAP + 1);
+    let now = t0 + Duration::from_secs(5);
+    assert!(
+        d.take(&nth_target(0), now).is_empty(),
+        "its own oldest went"
     );
+    assert_eq!(d.take(&T1, now), vec![10], "the other neighbour's stays");
+    // A slot freed by an answer is the neighbour's again.
+    d.record(nth_target(9_000), 66, wire_of(0), now);
+    assert_eq!(d.len(), DISCOVERY_PER_NEIGHBOUR_CAP);
+}
+
+/// TASK-610: a neighbour that connects is told the live requests, the
+/// freshest first and no more than the limit; not its own, not expired ones.
+#[test]
+fn a_new_neighbour_is_told_the_live_requests() {
+    let mut d: DiscoveryPathRequests<u8> = DiscoveryPathRequests::new();
+    let t0 = Instant::now();
+    let expired = [0xC0; ADDRESS_LEN];
+    d.record(expired, 10, wire_of(9), t0);
+    let t1 = t0 + DISCOVERY_PATH_REQUEST_TTL;
+    for n in 1..=4u8 {
+        d.record(
+            [n; ADDRESS_LEN],
+            10,
+            wire_of(n),
+            t1 + Duration::from_secs(n.into()),
+        );
+    }
+    d.record(
+        [5; ADDRESS_LEN],
+        77,
+        wire_of(5),
+        t1 + Duration::from_secs(5),
+    );
+    let now = t1 + Duration::from_secs(6);
+    assert_eq!(
+        d.live_for(&77, now, 3),
+        vec![wire_of(4), wire_of(3), wire_of(2)]
+    );
+    assert_eq!(d.live_for(&10, now, 8), vec![wire_of(5)]);
+}
+
+/// TASK-610: the retelling is queued once per neighbour, bounded per
+/// connection, and a neighbour that is gone is told nothing.
+#[test]
+fn a_retelling_is_bounded_and_follows_the_neighbour() {
+    let mut r: RelayState<u8> = RelayState::new([0x55; ADDRESS_LEN]);
+    let t0 = Instant::now();
+    for i in 0..(DISCOVERY_RETELL_PER_CONNECTION + 8) {
+        r.discovery.record(nth_target(i), 10, wire_of(0), t0);
+    }
+    r.retell_to(20, t0);
+    assert_eq!(r.retell.len(), DISCOVERY_RETELL_PER_CONNECTION);
+    r.retell_to(20, t0);
+    assert_eq!(r.retell.len(), DISCOVERY_RETELL_PER_CONNECTION, "a flap");
+    r.retell_to(10, t0);
+    assert_eq!(
+        r.retell.len(),
+        DISCOVERY_RETELL_PER_CONNECTION,
+        "the asker is not told its own requests"
+    );
+    assert_eq!(r.next_retell().map(|(to, _)| to), Some(20));
+    r.forget_neighbour(&20);
+    assert!(r.next_retell().is_none());
 }
 
 /// TASK-487: what this node is the end of, as a fixed set.
@@ -1973,7 +2081,7 @@ fn link_path_survives_or_drops_on_ble_relabel() {
         t0,
     );
     let target = [0x33; ADDRESS_LEN];
-    r.discovery.record(target, GONE, t0);
+    r.discovery.record(target, GONE, Vec::new(), t0);
 
     r.forget_neighbour(&GONE);
 
@@ -1988,7 +2096,7 @@ fn link_path_survives_or_drops_on_ble_relabel() {
         "a proof would go to the gone label"
     );
     assert!(
-        r.discovery.take(&target, t0).is_none(),
+        r.discovery.take(&target, t0).is_empty(),
         "a path answer would go to the gone label"
     );
     assert!(

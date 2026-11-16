@@ -861,16 +861,61 @@ pub fn prepare_relayed_path_request(
 /// (TASK-376): it reaches one hop only.
 pub const PATH_REQUEST_GRACE: Duration = Duration::from_millis(400);
 
-/// TASK-376: how long a relay keeps a path request it passed on without a
-/// path of its own. RNS `PATH_REQUEST_TIMEOUT = 15` (`Transport.py:79`),
-/// the same lifetime as its `discovery_path_requests` entry (`:3021`).
-pub const DISCOVERY_PATH_REQUEST_TTL: Duration = Duration::from_secs(15);
+/// How long a relay keeps a path request it passed on without a path of its
+/// own (TASK-376), and for that long retells it to every neighbour that
+/// connects (TASK-610).
+///
+/// RNS keeps it `PATH_REQUEST_TIMEOUT = 15` s (`Transport.py:79`, `:3021`):
+/// there the target announces itself, and a request only shortens the wait.
+/// A Min contact does not announce its rendezvous addresses, so the request
+/// is the only way it is found, and it must outlive the gap until the
+/// contact's next connection. Decision 2026-11-16: ten minutes. The
+/// cost is that "someone seeks this address" stays in a relay's memory that
+/// long.
+pub const DISCOVERY_PATH_REQUEST_TTL: Duration = Duration::from_secs(600);
 
 /// TASK-376: cap on waiting path requests. The target is chosen by the
 /// request's unsigned sender, so a flood of requests for made-up targets
 /// must not grow the table: past the cap the oldest entry goes. The same
 /// ceiling as [`REVERSE_PATH_CAP`], and for the same reason.
 pub const DISCOVERY_PATH_REQUEST_CAP: usize = REVERSE_PATH_CAP;
+
+/// TASK-610: how many of the waiting requests one neighbour may have been
+/// the first to ask. Under the burst detector a neighbour passes up to
+/// [`PATH_REQUEST_BURST_FREQ_HZ`] requests a second — more than
+/// [`DISCOVERY_PATH_REQUEST_CAP`] within [`DISCOVERY_PATH_REQUEST_TTL`], so
+/// without a share of its own one neighbour would push out everyone else's
+/// requests. Past the share its own oldest request goes.
+pub const DISCOVERY_PER_NEIGHBOUR_CAP: usize = DISCOVERY_PATH_REQUEST_CAP / 8;
+
+/// TASK-610: neighbours remembered as waiting for one target. An answer is
+/// not relayed, so each of them is answered by us or by nobody; the bound
+/// keeps one entry's size out of the sender's hands.
+pub const DISCOVERY_ASKERS_PER_TARGET: usize = 4;
+
+/// TASK-610: waiting requests retold to one neighbour that connects — the
+/// freshest first. Decision 2026-11-16: 32, about 2 KB at 67 bytes a
+/// request, which is what a BLE connection can take at its start.
+pub const DISCOVERY_RETELL_PER_CONNECTION: usize = 32;
+
+/// TASK-610: the gap between two retold requests. Four a second stays under
+/// the neighbour's burst detector ([`PATH_REQUEST_BURST_FREQ_HZ`]), which
+/// would otherwise drop the retelling as a storm.
+pub const DISCOVERY_RETELL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// TASK-610: cap on retold requests not yet sent, over all neighbours: a
+/// row of connections must not grow the queue. Past it the new ones are
+/// not queued; the seeker's next request brings them back.
+pub const DISCOVERY_RETELL_QUEUE_CAP: usize = 8 * DISCOVERY_RETELL_PER_CONNECTION;
+
+/// One target somebody waits for.
+struct WaitingPathRequest<A> {
+    /// The neighbours that asked, the first of them first.
+    askers: Vec<A>,
+    /// The request as we passed it on, for retelling.
+    wire: Vec<u8>,
+    deadline: Instant,
+}
 
 /// TASK-376: path requests a relay passed on while it knew no path, by
 /// target — the analogue of RNS `discovery_path_requests`
@@ -883,52 +928,130 @@ pub const DISCOVERY_PATH_REQUEST_CAP: usize = REVERSE_PATH_CAP;
 /// itself. RNS closes this here: the relay remembers who asked, and the
 /// card that arrives for the target is sent on to that neighbour at once
 /// (`Transport.py:1969-1995`). Each relay on the way back does the same.
+///
+/// TASK-610: the same memory is what a relay retells to a neighbour that
+/// connects ([`Self::live_for`]): a contact that returns behind a relay is
+/// found on that event, not on the seeker's next timer.
 pub struct DiscoveryPathRequests<A> {
-    /// `target → (the neighbour that asked, the deadline)`.
-    entries: HashMap<[u8; ADDRESS_LEN], (A, Instant)>,
+    entries: HashMap<[u8; ADDRESS_LEN], WaitingPathRequest<A>>,
+    /// How many entries each neighbour was the first to ask.
+    owned: HashMap<A, usize>,
     cap: usize,
+    per_neighbour: usize,
 }
 
-impl<A> DiscoveryPathRequests<A> {
-    /// Empty table, capped at [`DISCOVERY_PATH_REQUEST_CAP`].
+impl<A: Copy + Eq + std::hash::Hash> DiscoveryPathRequests<A> {
+    /// Empty table, capped at [`DISCOVERY_PATH_REQUEST_CAP`], with
+    /// [`DISCOVERY_PER_NEIGHBOUR_CAP`] to a neighbour.
     pub fn new() -> Self {
+        Self::with_caps(DISCOVERY_PATH_REQUEST_CAP, DISCOVERY_PER_NEIGHBOUR_CAP)
+    }
+
+    /// Table with non-standard caps — for tests.
+    pub fn with_caps(cap: usize, per_neighbour: usize) -> Self {
         Self {
             entries: HashMap::new(),
-            cap: DISCOVERY_PATH_REQUEST_CAP,
+            owned: HashMap::new(),
+            cap,
+            per_neighbour,
         }
     }
 
-    /// Remember that `via` waits for a path to `target`. A live entry keeps
-    /// its first requester, as RNS does ("already a waiting path request").
-    pub fn record(&mut self, target: [u8; ADDRESS_LEN], via: A, now: Instant) {
-        if self
-            .entries
-            .get(&target)
-            .is_some_and(|(_, deadline)| now <= *deadline)
-        {
-            return;
+    /// Remember that `via` waits for a path to `target`, and `wire`, the
+    /// request as we passed it on. A repeat while the entry lives renews its
+    /// term and its request, and adds `via` to those waiting.
+    pub fn record(&mut self, target: [u8; ADDRESS_LEN], via: A, wire: Vec<u8>, now: Instant) {
+        let deadline = now + DISCOVERY_PATH_REQUEST_TTL;
+        if let Some(entry) = self.entries.get_mut(&target) {
+            if now <= entry.deadline {
+                if !entry.askers.contains(&via) && entry.askers.len() < DISCOVERY_ASKERS_PER_TARGET
+                {
+                    entry.askers.push(via);
+                }
+                entry.wire = wire;
+                entry.deadline = deadline;
+                return;
+            }
+            self.remove(&target);
+        }
+        if self.owned.get(&via).copied().unwrap_or(0) >= self.per_neighbour {
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(_, e)| e.askers.first() == Some(&via))
+                .min_by_key(|(_, e)| e.deadline)
+                .map(|(k, _)| *k);
+            if let Some(oldest) = oldest {
+                self.remove(&oldest);
+            }
         }
         // Both full passes only at the cap, not per request
         // (`RELAY-DEDUP-FULL-SCAN-PER-PACKET`).
-        if !self.entries.contains_key(&target) && self.entries.len() >= self.cap {
-            self.entries.retain(|_, (_, deadline)| now <= *deadline);
+        if self.entries.len() >= self.cap {
+            let dead: Vec<_> = self
+                .entries
+                .iter()
+                .filter(|(_, e)| now > e.deadline)
+                .map(|(k, _)| *k)
+                .collect();
+            for key in dead {
+                self.remove(&key);
+            }
             if self.entries.len() >= self.cap {
-                evict_oldest(&mut self.entries, |(_, deadline)| *deadline);
+                let oldest = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, e)| e.deadline)
+                    .map(|(k, _)| *k);
+                if let Some(oldest) = oldest {
+                    self.remove(&oldest);
+                }
             }
         }
-        self.entries
-            .insert(target, (via, now + DISCOVERY_PATH_REQUEST_TTL));
+        *self.owned.entry(via).or_insert(0) += 1;
+        self.entries.insert(
+            target,
+            WaitingPathRequest {
+                askers: vec![via],
+                wire,
+                deadline,
+            },
+        );
     }
 
-    /// The neighbour waiting for `target`, once: the entry goes either way.
-    pub fn take(&mut self, target: &[u8; ADDRESS_LEN], now: Instant) -> Option<A> {
-        let (via, deadline) = self.entries.remove(target)?;
-        (now <= deadline).then_some(via)
+    /// The neighbours waiting for `target`, once: the entry goes either way.
+    pub fn take(&mut self, target: &[u8; ADDRESS_LEN], now: Instant) -> Vec<A> {
+        match self.remove(target) {
+            Some(entry) if now <= entry.deadline => entry.askers,
+            _ => Vec::new(),
+        }
     }
 
-    /// TASK-488: keep only the requests whose neighbour `keep` accepts.
+    /// TASK-610: the live requests to retell to `neighbour`, which has just
+    /// connected — the freshest first, at most `limit`, and none it asked
+    /// itself.
+    pub fn live_for(&self, neighbour: &A, now: Instant, limit: usize) -> Vec<Vec<u8>> {
+        let mut live: Vec<_> = self
+            .entries
+            .values()
+            .filter(|e| now <= e.deadline && !e.askers.contains(neighbour))
+            .collect();
+        live.sort_by_key(|e| std::cmp::Reverse(e.deadline));
+        live.truncate(limit);
+        live.into_iter().map(|e| e.wire.clone()).collect()
+    }
+
+    /// TASK-488: keep only the neighbours `keep` accepts; a request nobody
+    /// waits for any more goes.
     pub fn retain(&mut self, mut keep: impl FnMut(&A) -> bool) {
-        self.entries.retain(|_, (via, _)| keep(via));
+        self.entries.retain(|_, e| {
+            e.askers.retain(|a| keep(a));
+            !e.askers.is_empty()
+        });
+        self.owned.clear();
+        for e in self.entries.values() {
+            *self.owned.entry(e.askers[0]).or_insert(0) += 1;
+        }
     }
 
     /// Number of waiting requests, expired ones included until the cap clears them.
@@ -940,9 +1063,22 @@ impl<A> DiscoveryPathRequests<A> {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    fn remove(&mut self, target: &[u8; ADDRESS_LEN]) -> Option<WaitingPathRequest<A>> {
+        let entry = self.entries.remove(target)?;
+        if let Some(owner) = entry.askers.first() {
+            if let Some(n) = self.owned.get_mut(owner) {
+                *n -= 1;
+                if *n == 0 {
+                    self.owned.remove(owner);
+                }
+            }
+        }
+        Some(entry)
+    }
 }
 
-impl<A> Default for DiscoveryPathRequests<A> {
+impl<A: Copy + Eq + std::hash::Hash> Default for DiscoveryPathRequests<A> {
     fn default() -> Self {
         Self::new()
     }
@@ -1605,6 +1741,9 @@ pub struct RelayState<A> {
     pub reverse_table: ReversePathTable<ProofTransit<A>>,
     /// Path requests passed on without a path of our own (TASK-376).
     pub discovery: DiscoveryPathRequests<A>,
+    /// TASK-610: waiting requests still to retell to a neighbour that
+    /// connected, in the order they go out ([`Self::retell_to`]).
+    pub retell: std::collections::VecDeque<(A, Vec<u8>)>,
     /// This node's address, substituted as transport_id of the relayed packet.
     pub our_transport_id: [u8; ADDRESS_LEN],
 }
@@ -1623,6 +1762,7 @@ impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
             link_paths: LinkPathTable::new(LINK_PATH_TTL),
             reverse_table: ReversePathTable::new(REVERSE_PATH_TTL),
             discovery: DiscoveryPathRequests::new(),
+            retell: std::collections::VecDeque::new(),
             our_transport_id,
         }
     }
@@ -1671,7 +1811,7 @@ impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
     }
 }
 
-impl<A: PartialEq + Clone> RelayState<A> {
+impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
     /// TASK-488: forget neighbour `via`: its side of the Link paths through
     /// it, and the answers (LinkProof, Proof, path) waiting to go to it.
     /// For an address that never comes back — a BLE label names one
@@ -1686,6 +1826,25 @@ impl<A: PartialEq + Clone> RelayState<A> {
         self.link_table.retain(|t| t.via != *via);
         self.reverse_table.retain(|t| t.via != *via);
         self.discovery.retain(|asked| asked != via);
+        self.retell.retain(|(to, _)| to != via);
+    }
+
+    /// TASK-610: `neighbour` has connected — queue for it the requests
+    /// somebody still waits on ([`DiscoveryPathRequests::live_for`]). They
+    /// leave one per [`DISCOVERY_RETELL_INTERVAL`] ([`Self::next_retell`]).
+    pub fn retell_to(&mut self, neighbour: A, now: Instant) {
+        // A neighbour that flaps is queued once, with the fresh set.
+        self.retell.retain(|(to, _)| *to != neighbour);
+        let room = DISCOVERY_RETELL_QUEUE_CAP.saturating_sub(self.retell.len());
+        let limit = DISCOVERY_RETELL_PER_CONNECTION.min(room);
+        for wire in self.discovery.live_for(&neighbour, now, limit) {
+            self.retell.push_back((neighbour, wire));
+        }
+    }
+
+    /// TASK-610: the next retold request and the neighbour it goes to.
+    pub fn next_retell(&mut self) -> Option<(A, Vec<u8>)> {
+        self.retell.pop_front()
     }
 }
 
