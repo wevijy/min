@@ -30,7 +30,6 @@ pub const SYNC_RETRY_MAX: Duration = Duration::from_secs(15 * 60);
 /// clear the Link.
 pub const SYNC_CONTINUE_AFTER_CAP: Duration = Duration::from_secs(5);
 
-/// The owed-sync state of one node.
 /// TASK-594: how long after a neighbour connects the mailbox is pulled.
 /// Neighbours that come together share one pull.
 pub const NEIGHBOUR_PULL_DELAY: Duration = Duration::from_secs(2);
@@ -40,6 +39,7 @@ pub const NEIGHBOUR_PULL_DELAY: Duration = Duration::from_secs(2);
 /// each time; the pull is put off, not dropped.
 pub const NEIGHBOUR_PULL_MIN_GAP: Duration = Duration::from_secs(60);
 
+/// The owed-sync state of one node.
 #[derive(Debug)]
 pub struct SyncDebt {
     owed: bool,
