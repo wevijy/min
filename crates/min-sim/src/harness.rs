@@ -168,17 +168,43 @@ pub fn spawn_scenario_staggered(
     args: SpawnArgs<'_>,
     start_jitter_ms: u64,
 ) -> anyhow::Result<SimRun> {
-    spawn(args, start_jitter_ms, true)
+    spawn(args, start_jitter_ms, Acquaintance::Card)
+}
+
+/// TASK-592: [`spawn_scenario_staggered`] whose acquaintances were made by
+/// a bare address: they hold each other's identity and a pair, but no
+/// meeting secret, so they look for each other on the permanent address.
+pub fn spawn_scenario_by_bare_address(
+    args: SpawnArgs<'_>,
+    start_jitter_ms: u64,
+) -> anyhow::Result<SimRun> {
+    spawn(args, start_jitter_ms, Acquaintance::BareAddress)
+}
+
+/// What a scene's acquaintances ([`crate::scenario::KnownPeer`]) hold of
+/// each other at the start, beside the identity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Acquaintance {
+    /// A pair and the meeting secret, as after an exchange of contact cards.
+    Card,
+    /// A pair only.
+    BareAddress,
+    /// Neither: the first send has to transfer a pair.
+    Unpaired,
 }
 
 /// TASK-604: [`spawn_scenario`] whose acquaintances hold each other's
 /// identity but no pair yet: the first send to one has to transfer a pair,
 /// which is what raises the carrying Link.
 pub fn spawn_scenario_unpaired(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
-    spawn(args, 0, false)
+    spawn(args, 0, Acquaintance::Unpaired)
 }
 
-fn spawn(args: SpawnArgs<'_>, start_jitter_ms: u64, paired: bool) -> anyhow::Result<SimRun> {
+fn spawn(
+    args: SpawnArgs<'_>,
+    start_jitter_ms: u64,
+    acquaintance: Acquaintance,
+) -> anyhow::Result<SimRun> {
     let scenario = args.scenario.clone();
     let (net, ifaces) = scenario.build()?;
     let (agg_tx, agg_rx) = mpsc::unbounded_channel();
@@ -193,7 +219,7 @@ fn spawn(args: SpawnArgs<'_>, start_jitter_ms: u64, paired: bool) -> anyhow::Res
     // in its clients' config, and the address book of "prior acquaintances" goes into the store
     // before the node starts (`warm_up_path_table` reads it at boot).
     let (secrets, cards) = make_cards(&scenario, ifaces.len())?;
-    let pairs = if paired {
+    let pairs = if acquaintance != Acquaintance::Unpaired {
         known_peer_pairs(&scenario, &cards)
     } else {
         cards.iter().map(|_| PairRegistry::default()).collect()
@@ -219,6 +245,9 @@ fn spawn(args: SpawnArgs<'_>, start_jitter_ms: u64, paired: bool) -> anyhow::Res
         }
         .map_err(|e| anyhow::anyhow!("store node {i}: {e:?}"))?;
         seed_known_peers(&store, &scenario, id, &cards)?;
+        if acquaintance == Acquaintance::Card {
+            seed_meeting_secrets(&store, &scenario, id, &cards)?;
+        }
         store
             .pair_secrets_save(&pairs[i].to_bytes())
             .map_err(|e| anyhow::anyhow!("pair secrets node {i}: {e:?}"))?;
@@ -697,6 +726,45 @@ fn seed_known_peers(
     }
     Ok(())
 }
+
+/// TASK-592: the meeting secret of each acquaintance of `id`, at both ends,
+/// as an exchange of contact cards leaves it. With it the two look for each
+/// other on the addresses of their pair, not on the permanent ones. The
+/// bytes are derived from the two addresses, the same whichever end names
+/// the other — a simulator fixture, not a secret.
+fn seed_meeting_secrets(
+    store: &Store,
+    scenario: &Scenario,
+    id: NodeId,
+    cards: &[NodeCard],
+) -> anyhow::Result<()> {
+    for kp in &scenario.known_peers {
+        let other = match (kp.who == id, kp.peer == id) {
+            (true, false) => kp.peer,
+            (false, true) => kp.who,
+            _ => continue,
+        };
+        let mine = cards[id.0 as usize].lxmf_dest.hash;
+        let theirs = cards[other.0 as usize].lxmf_dest.hash;
+        let (low, high) = if mine <= theirs {
+            (mine, theirs)
+        } else {
+            (theirs, mine)
+        };
+        let mut secret = [MEETING_SECRET_FILL; 32];
+        for (i, byte) in low.iter().chain(high.iter()).take(32).enumerate() {
+            secret[i] ^= byte;
+        }
+        store
+            .rendezvous_set(&theirs, &secret, SIM_WALL_EPOCH_MS as i64)
+            .map_err(|e| anyhow::anyhow!("meeting secret {id:?}↔{other:?}: {e:?}"))?;
+    }
+    Ok(())
+}
+
+/// Keeps a seeded meeting secret apart from the seed of the same pair
+/// ([`known_peer_pairs`]), which is the two addresses as they are.
+const MEETING_SECRET_FILL: u8 = 0xA5;
 
 /// TASK-170 step 6: the pairs of the scene's acquaintances. A send reaches a
 /// peer only under a pair (§8), and a record of epoch 0 carries none, so a

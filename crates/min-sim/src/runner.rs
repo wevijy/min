@@ -15,7 +15,7 @@
 //! tests have but the library itself does not; if the library built its own runtime, `cargo
 //! build -p min-sim` would stop compiling.
 
-use crate::harness::{spawn_scenario_staggered, SpawnArgs};
+use crate::harness::{spawn_scenario_by_bare_address, spawn_scenario_staggered, SpawnArgs};
 use crate::net::NodeId;
 use crate::scenario_file::LoadedScenario;
 #[cfg(test)]
@@ -140,7 +140,14 @@ pub async fn run_once(args: RunOnceArgs<'_>) -> anyhow::Result<RunOnce> {
 
     let config_fn = |id: NodeId| node_config(loaded, id);
 
-    let mut run = spawn_scenario_staggered(
+    // TASK-592: `--set node_config.meeting_secrets=false` is the arm
+    // "acquainted by a bare address".
+    let spawn = if loaded.meeting_secrets == Some(false) {
+        spawn_scenario_by_bare_address
+    } else {
+        spawn_scenario_staggered
+    };
+    let mut run = spawn(
         SpawnArgs {
             scenario: &loaded.scenario,
             config_fn: &config_fn,
@@ -365,8 +372,8 @@ personal_announce = false
     }
 
     /// TASK-592: two neighbours, and the sender already holds the other's
-    /// card, so it asks for no path: it sends a `LinkRequest` or a single
-    /// packet straight to the permanent address.
+    /// identity but no meeting secret, so it asks for no path: it sends a
+    /// `LinkRequest` or a single packet straight to the permanent address.
     const KNOWN_NEIGHBOUR: &str = r#"
 schema_version = 1
 name = "runner_known_neighbour"
@@ -390,6 +397,7 @@ fixed = [[0, 1]]
 
 [node_config]
 known_peers = [[0, 1]]
+meeting_secrets = false
 personal_announce = false
 "#;
 

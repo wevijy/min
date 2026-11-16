@@ -20,8 +20,8 @@ use min_node::events::SecretBytes;
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::trace::PktCtx;
 use min_sim::{
-    spawn_scenario, KnownPeer, LinkModel, NodeId, Scenario, ScheduledAction, ScheduledEvent,
-    SpawnArgs, Topology, Workload,
+    KnownPeer, LinkModel, NodeId, Scenario, ScheduledAction, ScheduledEvent, SpawnArgs, Topology,
+    Workload,
 };
 
 const SENDER: NodeId = NodeId(0);
@@ -157,7 +157,8 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32, extra: Extra) -> (Round,
     let mut run = if extra == Extra::Unpaired {
         min_sim::spawn_scenario_unpaired(args)
     } else {
-        spawn_scenario(args)
+        // The arm decides who holds the secret; the harness seeds none.
+        min_sim::spawn_scenario_by_bare_address(args, 0)
     }
     .expect("spawn line");
     run.net.tap_wire();
@@ -1571,10 +1572,13 @@ async fn delay_after_return_at(nodes: u32, away_until_ms: u64) -> Option<Duratio
         }
         c
     };
-    let mut run = spawn_scenario(SpawnArgs {
-        scenario: &scenario,
-        config_fn: &config_fn,
-    })
+    let mut run = min_sim::spawn_scenario_by_bare_address(
+        SpawnArgs {
+            scenario: &scenario,
+            config_fn: &config_fn,
+        },
+        0,
+    )
     .expect("spawn line");
     let address = |id: NodeId| run.nodes[id.0 as usize].dest_hash;
     for (who, peer_hash) in [(SENDER, address(target)), (target, address(SENDER))] {
@@ -1738,10 +1742,13 @@ async fn second_text_after_a_move() -> Option<Duration> {
         }
         c
     };
-    let mut run = spawn_scenario(SpawnArgs {
-        scenario: &scenario,
-        config_fn: &config_fn,
-    })
+    let mut run = min_sim::spawn_scenario_by_bare_address(
+        SpawnArgs {
+            scenario: &scenario,
+            config_fn: &config_fn,
+        },
+        0,
+    )
     .expect("spawn graph");
     let address = |id: NodeId| run.nodes[id.0 as usize].dest_hash;
     for (who, peer_hash) in [(SENDER, address(LISTENER)), (LISTENER, address(SENDER))] {

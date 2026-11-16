@@ -64,3 +64,6 @@ fixed = [[0, 1]]
 self_announce_interval_secs = 5
 # See the header: asymmetric seeding — node 1 must request node 0's bundle.
 known_peers = [[0, 1]]
+# TASK-592: the measured counts are those of a contact made by a bare
+# address; with a meeting secret at both ends the timing moves.
+meeting_secrets = false

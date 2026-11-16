@@ -23,8 +23,8 @@ use min_node::config::Config;
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::trace::{PktCtx, PktOutcome, TraceEvent, TraceRecord};
 use min_sim::{
-    spawn_scenario, KnownPeer, LinkModel, LossModel, MtuPolicy, NodeId, Scenario, ScheduledAction,
-    ScheduledEvent, SimRun, SpawnArgs, Topology, Workload,
+    KnownPeer, LinkModel, LossModel, MtuPolicy, NodeId, Scenario, ScheduledAction, ScheduledEvent,
+    SimRun, SpawnArgs, Topology, Workload,
 };
 
 const WRITER: NodeId = NodeId(0);
@@ -183,10 +183,14 @@ async fn receipt_ms(arm: Arm) -> Option<u64> {
 async fn receipt_ms_over(arm: Arm, wire_arm: Wire) -> (Option<u64>, u64) {
     let scenario = scenario(arm);
     let config_fn = move |_: NodeId| config(wire_arm);
-    let mut run = spawn_scenario(SpawnArgs {
-        scenario: &scenario,
-        config_fn: &config_fn,
-    })
+    // The arm decides who holds the secret; the harness seeds none.
+    let mut run = min_sim::spawn_scenario_by_bare_address(
+        SpawnArgs {
+            scenario: &scenario,
+            config_fn: &config_fn,
+        },
+        0,
+    )
     .expect("spawn");
     if wire_arm == Wire::Rendezvous {
         for (who, peer) in [(WRITER, READER), (READER, WRITER)] {
