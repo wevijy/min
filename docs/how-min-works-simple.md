@@ -167,8 +167,11 @@ This is worth knowing before you turn Bluetooth on in a crowded place.
 
 What is being done about it: it is decided to remove the name from what
 strangers hear — instead of a name they will see "Someone nearby" and a short
-code. That is in progress. Changing the address for strangers, and asking for
-your consent before a stranger's message is shown, are under discussion.
+code. That is in progress. One part already works: people you add by a card
+or a link find you at meeting addresses that only the two of you can work
+out and that change every hour. What your phone tells strangers nearby has not
+changed yet. Asking for your consent before a stranger's message is shown is
+under discussion.
 
 What neighbours do not get: Min does not send your location, and the app
 itself does not show the distance to a person. Your phone number, your email

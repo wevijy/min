@@ -793,6 +793,20 @@ every carrier (`bind_verified_intro_card`). The carriers
 - an NFC tap, which exchanges both cards in one session;
 - in the CLI, `card-show` and `card-add`.
 
+Since card format 3 a card also carries a 32-byte secret of the first
+contact (TASK-595). The importer makes it the pair's secret, and the two
+sides look for each other on addresses derived from it
+(`min_crypto::rendezvous`), which change hourly
+(`RENDEZVOUS_PERIOD_SECS`), instead of on the permanent
+address. On their first PQ-upgraded Link the pair moves to a secret derived
+from the card's secret and that Link's key, so someone who only saw the link
+cannot follow. A card is one-shot: the owner's node gives it to the first
+initiator its Link proves and tells a second holder that the card was taken.
+The owner can also make one public card that every holder may use until it
+is revoked; its holders can tell whether the owner is online. A card link is
+therefore not public material, and a copied one leaves the clipboard on a
+timer.
+
 "Verified" is a local flag on the phone, not a cryptographic state. A camera
 scan and an NFC tap set it; a link never does; it can also be set by hand
 after comparing a safety number (`ui/verify/VerifyScreen.kt`). It shows a
@@ -867,9 +881,10 @@ Measure on the side where the mechanism lives.
 - **A neighbour learns who you are.** The announce carries the permanent
   address and the display name in the clear, to every direct neighbour.
   A sensor in radio range can recognise a person at every meeting, and
-  anyone who hears the announce can write to them. Removing the name is
-  decided and not built (TASK-495); a changing address for strangers is
-  open (TASK-519).
+  anyone who hears the announce can write to them. Contacts made through a
+  card already meet on per-pair addresses (§5.1), but the announce itself is
+  unchanged: stopping it is designed and not built (TASK-592,
+  `plans/unlinkable-addresses.md`).
 - **No NAT traversal.** Over the internet a node reaches another only through
   a node with a reachable address (a TCP server it is configured with).
   There is no hole punching, STUN, relay discovery or DHT; a rendezvous

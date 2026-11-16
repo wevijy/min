@@ -24,6 +24,19 @@ packager would care about.
 - A user-facing transport-mode toggle: relaying other people's traffic is
   off by default.
 - `README`, `CONTRIBUTING`, `SECURITY`, and a bilingual `ROADMAP`.
+- Per-pair meeting addresses for contacts made through a contact card: the
+  two sides look for each other on addresses derived from a shared secret
+  that change hourly, not on the permanent address, and the secret is erased
+  with the contact. A node still announces its permanent address and name to
+  direct neighbours (see Known issues).
+- Contact card links are one-shot; a second holder of a used link is told to
+  ask for a new one. The owner can also make one public link that works for
+  every holder until it is revoked.
+- A copied contact link and copied message text leave the clipboard on a
+  timer, as the recovery phrase does.
+- A network node added or removed in Settings joins or leaves the running
+  node; the other connections stay up.
+- RustSec advisories are checked against `Cargo.lock` in the Rust gate.
 - `.gitleaks.toml`, verified to distinguish a real secret from the project's
   golden-byte test vectors.
 
@@ -31,8 +44,8 @@ packager would care about.
 - **License changed from proprietary to Apache-2.0.**
 - The post-quantum hybrid (X25519 ∧ ML-KEM-1024, Ed25519 ∧ ML-DSA-65 under an
   XChaCha20-Poly1305 AEAD suite) is now stated as the cryptographic baseline
-  rather than a migration in progress. The classic RNS suite remains only for
-  interoperability.
+  rather than a migration in progress. The classic RNS suite is not on the
+  wire: the decoder names it only to reject it.
 - Backup passphrase policy tightened from an OR-gate to an AND-gate.
 - Local profile photos are stored as bytes rather than a content URI, which
   also fixed the photo being lost on restart.
@@ -52,6 +65,15 @@ packager would care about.
   the UI said it would be delivered later; it is now queued as
   `awaiting_transport` and survives a restart.
 
+- A message waiting for a contact who was away left up to an hour after the
+  contact came back behind a relay. A relay now remembers a search for ten
+  minutes and retells it to a node that connects, and the sender keeps its
+  search alive; in the simulator the message leaves a quarter of a second
+  after the return.
+
 ### Known issues
+- A direct neighbour learns the permanent address and the display name from
+  the announce, so a sensor in radio range can recognise a person at every
+  meeting. The fix is partly built (`ROADMAP.md`, update of 2026-11-16).
 - Group traffic is distinguishable from one-to-one traffic by the frame class
   in byte `[0]`, not by length (`GROUP-META-SIZE-CLASS-VISIBLE`).

@@ -16,8 +16,8 @@ import java.util.Base64
  *
  * **Why it exists when there is already a QR.** The QR card ([org.min.android.qr.IntroQr])
  * carries the same card, but as a sequence of frames for a camera nearby. A card is
- * 7090 B + up to 64 B of name (`INTRO_CARD_FIXED_LEN`,
- * `crates/min-node/src/pq_bundle_session.rs:622`), over the 2953 B ceiling of one
+ * a little over 7 kB plus the name (`INTRO_CARD_FIXED_LEN` in
+ * `crates/min-node/src/pq_bundle_session.rs`), over the 2953 B ceiling of one
  * QR v40 in binary/L. Base64url inflates it to ~9.5k characters, which is fine for
  * "copy and send" to someone who is not nearby.
  *
@@ -25,13 +25,14 @@ import java.util.Base64
  * and back. The magic, the version, the lengths, both signatures, and the fact that the
  * address is recomputed
  * from the keys are checked by `intro_card_import` → `bind_verified_intro_card`
- * (`crates/min-node/src/pq_bundle_session.rs:554`). Duplicating these
+ * (`crates/min-node/src/pq_bundle_session.rs`). Duplicating these
  * constants here would give the card format a second owner,
  * who would silently drift apart from the first.
  *
- * The material in the link is public — exactly what already goes out with the announce —
- * so the clipboard here is not the same thing as the recovery phrase
- * (`KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE` is about that one, not this).
+ * The link is not public material (TASK-595): since card format 3 it carries the
+ * secret of the first contact, and whoever reads it can compute the addresses the
+ * two sides meet on. A copied link leaves the clipboard on the same timer as the
+ * recovery phrase.
  *
  * Invalid (any part) ⇒ `null`, with no exception outwards.
  */

@@ -50,6 +50,17 @@ packet size alone") was wrong, and it is corrected rather than quietly
 dropped: 189-byte and 388-byte frames fall in the same class, so length is not
 the discriminator and padding alone would never have closed it.
 
+**Update 2026-11-16 — unlinkable addresses, in progress.** A sensor in radio
+range can recognise a person by the permanent address and name a node
+announces, and a former contact can do the same. The design that removes this
+(`plans/unlinkable-addresses.md`) is partly built: contacts made through a
+card look for each other on per-pair addresses that change hourly; the Links
+and the single packets between them name those addresses and are proved with
+keys derived from the pair's secret; the secret is erased with the contact.
+**Not built yet, so the limitation stands:** a node still announces its name
+and permanent address to its direct neighbours, storage nodes still file mail
+under the permanent address, and group members are still addressed by it.
+
 ## Milestones
 
 **Sequencing decision (2026-08-19):** publication comes *after* basic quality
@@ -104,9 +115,11 @@ other people. This is the milestone that gates publication.*
 - **Supply-chain checks locally** — partly done. `deny.toml` is in place and
   `scripts/gate.sh deny` / `supply` run `cargo deny` and the Maven CVE check;
   the secret scan runs on every commit, and `.gitleaks.toml` is verified to
-  distinguish a real secret from the project's own test vectors. One gap
-  remains: there is no `cargo audit` step at all. `deny` and `supply` are
-  wired into `pre-push`.
+  distinguish a real secret from the project's own test vectors. RustSec
+  advisories are checked against `Cargo.lock` on every `scripts/gate.sh rust`
+  run (`cargo deny check advisories`, since 2026-11-13); the advisories judged
+  not to apply are listed with their reasons in `deny.toml`. `deny` and
+  `supply` are wired into `pre-push`.
 - **Depth of the protocol** — the reliability layer stops being shallower than
   the reference:
   - ~~**`PKT-F2`**~~ — port `cache_request`: **closed as not applicable**
@@ -180,6 +193,10 @@ other people. This is the milestone that gates publication.*
 - ~~**`ONBOARD-1`**~~ — **done**: an intro card (`min://intro`, by NFC or a
   shared link) carries the prekey bundle, so "show, walk away, write later"
   works. The plain contact QR still carries only an address and a name.
+  Since card format 3 (2026-11) a card also carries a secret of the first
+  contact: the two sides find each other on addresses derived from it instead
+  of on the permanent address. A card link is one-shot — its first user takes
+  it — and the owner can also make one public link that works until revoked.
 - **`ONBOARD-1-NFC`** — exchange by tapping phones. Code-complete since
   2026-08-05, waiting on two devices with NFC hardware to verify.
 - ~~**`ONBOARD-2`**~~ — **withdrawn as a task** by decision. Meeting

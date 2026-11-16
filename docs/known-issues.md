@@ -5,33 +5,36 @@
 > cannot hold. Closed a bug → close the issue, and leave an entry here with a pin,
 > so that a year later it is still visible what was actually observed.
 
-## Open: first look on phones (2026-10-18)
+## First look on phones (2026-10-18)
 
 Release APK, build `9b663875`, several phones. Phone models and Android versions
-were not recorded with the report. Status lives in the named tasks.
+were not recorded with the report. Status lives in the named tasks; as of
+2026-11-16 four of the five are closed in code and one is open. None of the
+closures has been re-checked on a phone.
 
 - **[FT-12]** (P2) The launcher icon is the old greenish one, not the dark-orange
   brand, while the app inside has the new design. **Hypothesis:** confirmed by
-  reading — the adaptive icon still carries the old light palette. TASK-389.
+  reading — the adaptive icon still carries the old light palette. TASK-389,
+  closed `e75c8ec8`.
 - **[FT-13]** (P3) Copying the recovery phrase or the contact link gives no
   "copied" notice; unclear whether the phrase leaves the clipboard after a minute.
   **Hypothesis:** no toast in the code; the 60 s clear is an in-memory timer and
-  does not survive process death. TASK-391.
+  does not survive process death. TASK-391, closed `b74fb85e`.
 - **[FT-14]** (P2) Showing and scanning the QR card both work, a new contact
   appears at the bottom of the screen, but it is in neither the chat list nor
   contacts. **Hypothesis:** the card import stores keys only; a chat row is born
-  from an announce or a message. TASK-392.
+  from an announce or a message. TASK-392, closed `6341dae4`.
 - **[FT-15]** (P3) Changing the colour: it changes on the Account screen, but on
   the Settings tab it stays the old one. **Hypothesis:** two candidates (avatar
   colour drawn only in Account; accent not applied to `minColors.accent`), which
-  one was seen is unknown. TASK-394.
+  one was seen is unknown. TASK-394, closed `176ea4f4`.
 - **[FT-16]** (P1) On Nearby the second phone was found neither over Wi-Fi nor
   over BLE, even after toggling them off and on. **Hypothesis:** the first
   self-announce leaves within 2 s of node start, before a neighbour is known, the
   next one only after ~4 min, and toggling restarts the node; on Android 10–11 BLE
   permissions are never requested. Not measured. **How to reproduce:** two phones,
   same Wi-Fi, open Nearby, wait 5 min; record models, API, and `min-report.txt`
-  from both. TASK-395.
+  from both. TASK-395, **open**: the fix is merged and waits for two phones.
 
 ## How to file a new one
 
