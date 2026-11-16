@@ -1629,3 +1629,131 @@ async fn measure_delay_after_a_long_absence() {
         eprintln!("MEASURE away_s={away_s} delay={delay:?}");
     }
 }
+
+/// When the listener of [`second_text_after_a_move`] changes sides.
+const MOVE_AT_MS: u64 = 60_000;
+/// When the second text of [`second_text_after_a_move`] is sent.
+const SEND_AFTER_MOVE_MS: u64 = 120_000;
+
+/// TASK-615. The sender has one relay, and behind it two more; the listener
+/// sits behind the first of those, takes one text there, then moves behind
+/// the second. The sender's relay keeps the way it learned. A second text is
+/// sent a minute later. How long it takes — `None` if it has not come within
+/// two hours, or if the first one never did.
+async fn second_text_after_a_move() -> Option<Duration> {
+    const ENTRY_RELAY: NodeId = NodeId(1);
+    const FIRST_RELAY: NodeId = NodeId(2);
+    const SECOND_RELAY: NodeId = NodeId(3);
+    const LISTENER: NodeId = NodeId(4);
+    let send = |at_ms| ScheduledEvent {
+        at_ms,
+        action: ScheduledAction::Send {
+            who: SENDER,
+            to: LISTENER,
+            payload_bytes: 64,
+        },
+    };
+    let scenario = Scenario {
+        seed: 7,
+        nodes: 5,
+        topology: Topology::Graph {
+            edges: vec![
+                (SENDER, ENTRY_RELAY),
+                (ENTRY_RELAY, FIRST_RELAY),
+                (ENTRY_RELAY, SECOND_RELAY),
+                (FIRST_RELAY, LISTENER),
+            ],
+        },
+        default_link: LinkModel::preset_tcp_lan(),
+        link_overrides: Vec::new(),
+        schedule: vec![
+            send(SEND_AT_MS),
+            ScheduledEvent {
+                at_ms: MOVE_AT_MS,
+                action: ScheduledAction::LinkDown {
+                    a: FIRST_RELAY,
+                    b: LISTENER,
+                },
+            },
+            ScheduledEvent {
+                at_ms: MOVE_AT_MS + 1_000,
+                action: ScheduledAction::LinkUp {
+                    a: SECOND_RELAY,
+                    b: LISTENER,
+                    link: LinkModel::preset_tcp_lan(),
+                },
+            },
+            send(SEND_AFTER_MOVE_MS),
+        ],
+        medium: None,
+        propagation: None,
+        known_peers: vec![
+            KnownPeer {
+                who: SENDER,
+                peer: LISTENER,
+            },
+            KnownPeer {
+                who: LISTENER,
+                peer: SENDER,
+            },
+        ],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let config_fn = |id: NodeId| {
+        let mut c = Config::default();
+        c.announce.personal = false;
+        if id != SENDER && id != LISTENER {
+            c.transport.mode = TransportMode::On;
+        }
+        c
+    };
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn graph");
+    let address = |id: NodeId| run.nodes[id.0 as usize].dest_hash;
+    for (who, peer_hash) in [(SENDER, address(LISTENER)), (LISTENER, address(SENDER))] {
+        run.nodes[who.0 as usize]
+            .cmd_tx
+            .send(NodeCommand::SetRendezvousSecret {
+                peer_hash,
+                secret: SecretBytes::from(SECRET),
+            })
+            .await
+            .expect("SetRendezvousSecret accepted");
+    }
+    let end_ms = SEND_AFTER_MOVE_MS + 7_200_000;
+    let mut arrivals = Vec::new();
+    while run.net.now_ms() < end_ms && arrivals.len() < 2 {
+        let next = tokio::time::timeout(Duration::from_secs(1), run.next_event()).await;
+        if let Ok(Some((node, _, NodeEvent::LxmfReceived { .. }))) = next {
+            if node == LISTENER {
+                arrivals.push(run.net.now_ms());
+            }
+        }
+    }
+    run.shutdown().await;
+    (arrivals.first().is_some_and(|at| *at < MOVE_AT_MS))
+        .then(|| arrivals.get(1).copied())
+        .flatten()
+        .map(|at| Duration::from_millis(at.saturating_sub(SEND_AFTER_MOVE_MS)))
+}
+
+/// TASK-615. A relay that once learned the way to a pair's address must not
+/// keep the sender from finding the listener where it is now. The relay does
+/// answer the path request from its table and does not pass it on; the text
+/// arrives because a Link request is flooded, not sent along that path. It
+/// waits one rung of the queue (30 s): the first attempt goes into the Link
+/// that died with the move.
+#[tokio::test(start_paused = true)]
+async fn a_moved_listener_is_found_despite_a_stale_path() {
+    let delay = second_text_after_a_move().await;
+    assert!(
+        delay.is_some_and(|d| d <= Duration::from_secs(60)),
+        "the text sent after the move: {delay:?}"
+    );
+}
