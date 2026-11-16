@@ -241,6 +241,19 @@ pub(super) async fn send_channel_post<T: Transport>(
     );
 }
 
+/// TASK-592: a receipt is about to go live to `peer_hash`. Only one that has
+/// a path goes at all (`push_read_receipt`, `push_heard_receipt`).
+fn note_live_receipt(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_LEN]) {
+    if state.paths.path_table.get(&peer_hash).is_some() {
+        state
+            .delivery
+            .receipt_sent_live_at
+            .insert(peer_hash, tokio::time::Instant::now());
+    } else {
+        state.delivery.receipt_sent_live_at.remove(&peer_hash);
+    }
+}
+
 /// [`NodeCommand::SendReadReceipt`].
 pub(super) async fn send_read_receipt<T: Transport>(
     cx: CommandCtx<'_, T>,
@@ -261,6 +274,7 @@ pub(super) async fn send_read_receipt<T: Transport>(
         .delivery
         .read_receipts_owed
         .insert(peer_hash, read_to_f64);
+    note_live_receipt(state, peer_hash);
     push_read_receipt(
         clock,
         me,
@@ -352,6 +366,7 @@ pub(super) async fn send_heard_receipt<T: Transport>(
     if !owed.contains(&voice_ts_f64) {
         owed.push(voice_ts_f64);
     }
+    note_live_receipt(state, peer_hash);
     push_heard_receipt(
         clock,
         me,

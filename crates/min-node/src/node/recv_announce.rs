@@ -79,7 +79,9 @@ fn admit_rendezvous_answer(
 /// TASK-592: the contact `peer` answered on the pair's rendezvous address:
 /// what its announce said before — it is in reach — and the read cursor and
 /// "heard" stamps owed to it go now (TASK-418, TASK-426). The debt is
-/// cleared by it, as by the announce.
+/// cleared by it, as by the announce. A peer that answers right after a
+/// live receipt was in reach for it and is sent nothing again, as a peer
+/// heard all along is not on its announce.
 async fn send_owed_receipts<T: Transport>(
     peer: [u8; ADDRESS_LEN],
     clock: Clock,
@@ -88,6 +90,16 @@ async fn send_owed_receipts<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let in_reach = state
+        .delivery
+        .receipt_sent_live_at
+        .remove(&peer)
+        .is_some_and(|at| at.elapsed() < super::state::OWED_RECEIPT_REACH_WINDOW);
+    if in_reach {
+        state.delivery.read_receipts_owed.remove(&peer);
+        state.delivery.heard_receipts_owed.remove(&peer);
+        return;
+    }
     if let Some(read_to_f64) = state.delivery.read_receipts_owed.remove(&peer) {
         super::command::push_read_receipt(
             clock,

@@ -486,7 +486,10 @@ pub(super) async fn on_packet<T: Transport>(
                     .await;
                 }
             } else if !config.announce.answers_permanent
-                && data.target.as_single() == Some(&my_lxmf_dest.hash)
+                && data.target.as_single().is_some_and(|dest| {
+                    OwnDests::of(my_lxmf_dest, my_propagation_dest.as_ref()).kind(dest)
+                        == Some(OwnKind::Delivery)
+                })
             {
                 // TASK-592: a proof of this packet would tell its sender
                 // that the owner of the permanent address is in reach.

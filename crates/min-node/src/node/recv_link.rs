@@ -252,7 +252,9 @@ pub(super) async fn on_link_request<T: Transport>(
         .is_some();
     // TASK-592: a `LinkProof` on the permanent address would tell whoever
     // holds the address and the key that their owner is in reach.
-    let silent = !config.announce.answers_permanent && lr.destination_hash == my_lxmf_dest.hash;
+    let silent = !config.announce.answers_permanent
+        && OwnDests::of(my_lxmf_dest, my_propagation_dest.as_ref()).kind(&lr.destination_hash)
+            == Some(OwnKind::Delivery);
     if !addressed_to_us || silent {
         tracing::debug!(?from,
                                     target_hash = %hex::encode(

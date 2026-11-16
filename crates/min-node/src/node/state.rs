@@ -170,10 +170,22 @@ pub(super) struct DeliveryState {
     /// TASK-610: when a new neighbour last pulled the waiting rows forward
     /// ([`super::delivery::redrive_for_new_neighbour`]).
     pub(super) neighbour_redrive_at: Option<tokio::time::Instant>,
-    /// TASK-592: when the contacts owed a receipt were last asked for
+    /// TASK-592: the neighbour arrival ([`Self::neighbour_redrive_at`]) the
+    /// contacts owed a receipt were last asked after
     /// ([`super::ticks::seek_owed_receipts`]).
     pub(super) owed_receipts_asked_at: Option<tokio::time::Instant>,
+    /// TASK-592: when a receipt last went live to each peer on a path this
+    /// node held. A rendezvous answer of the peer inside
+    /// [`OWED_RECEIPT_REACH_WINDOW`] of it says the peer was in reach for
+    /// that packet, and what is owed is not sent again.
+    pub(super) receipt_sent_live_at: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
 }
+
+/// TASK-592: how soon after a live receipt a rendezvous answer of its peer
+/// counts as "in reach when it went" rather than "back from away". The
+/// receipt's own path request is answered inside it; a peer that returns
+/// inside it after missing the packet loses that receipt until the next.
+pub(super) const OWED_RECEIPT_REACH_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// TASK-379: one step of [`WireClock`], the clock's own resolution.
 const WIRE_TS_STEP_SECS: f64 = 0.001;

@@ -1268,6 +1268,7 @@ pub async fn node_loop<T: Transport>(
             heard_receipts_owed: HashMap::new(),
             neighbour_redrive_at: None,
             owed_receipts_asked_at: None,
+            receipt_sent_live_at: HashMap::new(),
         },
         device: DeviceState {
             background_delivery,

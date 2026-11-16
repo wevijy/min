@@ -172,6 +172,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
             heard_receipts_owed: HashMap::new(),
             neighbour_redrive_at: None,
             owed_receipts_asked_at: None,
+            receipt_sent_live_at: HashMap::new(),
         },
         device: crate::node::DeviceState {
             background_delivery: false,

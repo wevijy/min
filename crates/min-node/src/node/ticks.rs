@@ -685,11 +685,11 @@ pub(super) async fn seek_owed_receipts<T: Transport>(transport: &T, state: &mut 
     if delivery.read_receipts_owed.is_empty() && delivery.heard_receipts_owed.is_empty() {
         return;
     }
-    let new_neighbour = delivery.neighbour_redrive_at.is_some_and(|came| {
-        delivery
-            .owed_receipts_asked_at
-            .is_none_or(|asked| came > asked)
-    });
+    // The arrival itself is compared, not its time against the time of the
+    // last pass: a neighbour that connects in the instant of a pass is
+    // neither missed nor served twice, whichever the loop takes first.
+    let came = delivery.neighbour_redrive_at;
+    let new_neighbour = came.is_some() && came != delivery.owed_receipts_asked_at;
     // A request sent before the neighbour came never reached it. The
     // neighbour's arrival is itself paced
     // ([`super::delivery::NEIGHBOUR_REDRIVE_MIN_GAP`]), so a flapping
@@ -707,7 +707,7 @@ pub(super) async fn seek_owed_receipts<T: Transport>(transport: &T, state: &mut 
         .collect();
     peers.sort_unstable();
     peers.dedup();
-    state.delivery.owed_receipts_asked_at = Some(tokio::time::Instant::now());
+    state.delivery.owed_receipts_asked_at = came;
     let mut asked = 0usize;
     for peer in peers {
         if asked >= super::RENDEZVOUS_SEEK_REFRESH_PEERS {
