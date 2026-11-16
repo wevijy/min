@@ -1872,18 +1872,55 @@ fn a_retelling_is_bounded_and_follows_the_neighbour() {
         r.discovery.record(nth_target(i), 10, wire_of(0), t0);
     }
     r.retell_to(20, t0);
-    assert_eq!(r.retell.len(), DISCOVERY_RETELL_PER_CONNECTION);
+    assert_eq!(r.retell_pending(), DISCOVERY_RETELL_PER_CONNECTION);
     r.retell_to(20, t0);
-    assert_eq!(r.retell.len(), DISCOVERY_RETELL_PER_CONNECTION, "a flap");
+    assert_eq!(
+        r.retell_pending(),
+        DISCOVERY_RETELL_PER_CONNECTION,
+        "a flap"
+    );
     r.retell_to(10, t0);
     assert_eq!(
-        r.retell.len(),
+        r.retell_pending(),
         DISCOVERY_RETELL_PER_CONNECTION,
         "the asker is not told its own requests"
     );
     assert_eq!(r.next_retell().map(|(to, _)| to), Some(20));
     r.forget_neighbour(&20);
     assert!(r.next_retell().is_none());
+}
+
+/// TASK-610: neighbours take turns, freshest request first for each, so a
+/// row of connections cannot hold another neighbour's retelling back; past
+/// [`DISCOVERY_RETELL_NEIGHBOURS`] a newcomer is not queued.
+#[test]
+fn retellings_take_turns_between_neighbours() {
+    let mut r: RelayState<u8> = RelayState::new([0x55; ADDRESS_LEN]);
+    let t0 = Instant::now();
+    r.discovery.record([1; ADDRESS_LEN], 10, wire_of(1), t0);
+    r.discovery.record(
+        [2; ADDRESS_LEN],
+        10,
+        wire_of(2),
+        t0 + Duration::from_secs(1),
+    );
+    let now = t0 + Duration::from_secs(2);
+    r.retell_to(20, now);
+    r.retell_to(21, now);
+    let order: Vec<_> = std::iter::from_fn(|| r.next_retell()).collect();
+    assert_eq!(
+        order,
+        vec![
+            (20, wire_of(2)),
+            (21, wire_of(2)),
+            (20, wire_of(1)),
+            (21, wire_of(1))
+        ]
+    );
+    for n in 0..(DISCOVERY_RETELL_NEIGHBOURS as u8 + 3) {
+        r.retell_to(100 + n, now);
+    }
+    assert_eq!(r.retell_pending(), 2 * DISCOVERY_RETELL_NEIGHBOURS);
 }
 
 /// TASK-487: what this node is the end of, as a fixed set.

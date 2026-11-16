@@ -1529,7 +1529,7 @@ pub async fn node_loop<T: Transport>(
 
         // TASK-610: the rest of a retelling, one request per interval. The
         // guard keeps a node with nothing to retell asleep.
-        _ = tokio::time::sleep_until(retell_at), if !state.relay.retell.is_empty() => {
+        _ = tokio::time::sleep_until(retell_at), if state.relay.retell_pending() > 0 => {
             retell_at = tokio::time::Instant::now() + crate::relay::DISCOVERY_RETELL_INTERVAL;
             relay_forward::send_next_retell(&env, &transport, &mut state).await;
         }
@@ -1584,10 +1584,15 @@ pub async fn node_loop<T: Transport>(
                         env.delivery_policy,
                     );
                     // TASK-610: what others seek through us is retold to
-                    // the newcomer; the first request leaves now.
+                    // the newcomer. The first request leaves now only if
+                    // the interval since the last one has passed: a row
+                    // of connections must not outrun the pace.
                     state.relay.retell_to(addr, clock.now());
-                    relay_forward::send_next_retell(&env, &transport, &mut state).await;
-                    retell_at = tokio::time::Instant::now() + crate::relay::DISCOVERY_RETELL_INTERVAL;
+                    if retell_at <= tokio::time::Instant::now() {
+                        retell_at = tokio::time::Instant::now()
+                            + crate::relay::DISCOVERY_RETELL_INTERVAL;
+                        relay_forward::send_next_retell(&env, &transport, &mut state).await;
+                    }
                 }
                 TransportEvent::PeerDisconnected(addr) => {
                     info!(?addr, "peer disconnected");

@@ -903,10 +903,10 @@ pub const DISCOVERY_RETELL_PER_CONNECTION: usize = 32;
 /// would otherwise drop the retelling as a storm.
 pub const DISCOVERY_RETELL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// TASK-610: cap on retold requests not yet sent, over all neighbours: a
-/// row of connections must not grow the queue. Past it the new ones are
-/// not queued; the seeker's next request brings them back.
-pub const DISCOVERY_RETELL_QUEUE_CAP: usize = 8 * DISCOVERY_RETELL_PER_CONNECTION;
+/// TASK-610: neighbours with a retelling not yet finished: a row of
+/// connections must not grow the queue. Past it a newcomer is not queued;
+/// the seeker's next request reaches it.
+pub const DISCOVERY_RETELL_NEIGHBOURS: usize = 8;
 
 /// One target somebody waits for.
 struct WaitingPathRequest<A> {
@@ -1742,8 +1742,9 @@ pub struct RelayState<A> {
     /// Path requests passed on without a path of our own (TASK-376).
     pub discovery: DiscoveryPathRequests<A>,
     /// TASK-610: waiting requests still to retell to a neighbour that
-    /// connected, in the order they go out ([`Self::retell_to`]).
-    pub retell: std::collections::VecDeque<(A, Vec<u8>)>,
+    /// connected, by neighbour; the neighbours take turns
+    /// ([`Self::next_retell`]).
+    retell: std::collections::VecDeque<(A, Vec<Vec<u8>>)>,
     /// This node's address, substituted as transport_id of the relayed packet.
     pub our_transport_id: [u8; ADDRESS_LEN],
 }
@@ -1835,16 +1836,35 @@ impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
     pub fn retell_to(&mut self, neighbour: A, now: Instant) {
         // A neighbour that flaps is queued once, with the fresh set.
         self.retell.retain(|(to, _)| *to != neighbour);
-        let room = DISCOVERY_RETELL_QUEUE_CAP.saturating_sub(self.retell.len());
-        let limit = DISCOVERY_RETELL_PER_CONNECTION.min(room);
-        for wire in self.discovery.live_for(&neighbour, now, limit) {
-            self.retell.push_back((neighbour, wire));
+        if self.retell.len() >= DISCOVERY_RETELL_NEIGHBOURS {
+            return;
         }
+        // Stored last first: `next_retell` pops from the end.
+        let mut wires = self
+            .discovery
+            .live_for(&neighbour, now, DISCOVERY_RETELL_PER_CONNECTION);
+        if wires.is_empty() {
+            return;
+        }
+        wires.reverse();
+        self.retell.push_back((neighbour, wires));
     }
 
-    /// TASK-610: the next retold request and the neighbour it goes to.
+    /// TASK-610: the next retold request and the neighbour it goes to. The
+    /// neighbours take turns, so a row of connections delays another
+    /// neighbour's retelling by one interval each and no more.
     pub fn next_retell(&mut self) -> Option<(A, Vec<u8>)> {
-        self.retell.pop_front()
+        let (to, mut wires) = self.retell.pop_front()?;
+        let wire = wires.pop()?;
+        if !wires.is_empty() {
+            self.retell.push_back((to, wires));
+        }
+        Some((to, wire))
+    }
+
+    /// TASK-610: retold requests not yet sent.
+    pub fn retell_pending(&self) -> usize {
+        self.retell.iter().map(|(_, wires)| wires.len()).sum()
     }
 }
 
