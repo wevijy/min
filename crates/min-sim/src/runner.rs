@@ -106,6 +106,11 @@ pub fn node_config(loaded: &LoadedScenario, id: NodeId) -> Config {
     if let Some(personal) = loaded.personal_announce {
         config.announce.personal = personal;
     }
+    // TASK-592: `--set node_config.answers_permanent=false` is the arm "the
+    // permanent address is not answered for".
+    if let Some(answers) = loaded.answers_permanent {
+        config.announce.answers_permanent = answers;
+    }
     // // `COLD-START-STALL-UNDER-LOSS`: counterfactual arm —
     // // `--set node_config.handshake_fail_fast=false` restores the previous
     // // behaviour (the stage gave up after 7 s, the record lives up to 30 s).
@@ -330,6 +335,102 @@ personal_announce = false
             "nobody answered: {e2e:?} {tx:?}"
         );
         assert_eq!(e2e.delivered, e2e.sent, "tx_by_ctx: {tx:?}");
+    }
+
+    /// TASK-592: the same line, and the nodes do not answer a path request
+    /// for their permanent address either. The sender asks, nobody answers,
+    /// nothing is delivered: the permanent address is not a way to learn
+    /// that its owner is in reach. The arm above is the control.
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_does_not_answer_for_its_permanent_address_is_not_found_by_it() {
+        let scene = LINE_NO_PERSONAL_ANNOUNCE.replace(
+            "personal_announce = false",
+            "personal_announce = false\nanswers_permanent = false",
+        );
+        let loaded = load_scenario_str(&scene).unwrap();
+        assert!(!node_config(&loaded, NodeId(0)).announce.answers_permanent);
+        let out = run_once(RunOnceArgs {
+            loaded: &loaded,
+            trace: TraceLevel::Events,
+        })
+        .await
+        .unwrap();
+        let tx = &out.summary.transport.tx_by_ctx;
+        let count = |ctx: PktCtx| tx.get(&ctx).copied().unwrap_or(0);
+        let e2e = out.summary.e2e.expect("workload set");
+        assert!(e2e.sent > 0, "workload must send");
+        assert!(count(PktCtx::PathRequest) > 0, "nobody asked: {tx:?}");
+        assert_eq!(count(PktCtx::PathResponse), 0, "somebody answered: {tx:?}");
+        assert_eq!(e2e.delivered, 0, "tx_by_ctx: {tx:?}");
+    }
+
+    /// TASK-592: two neighbours, and the sender already holds the other's
+    /// card, so it asks for no path: it sends a `LinkRequest` or a single
+    /// packet straight to the permanent address.
+    const KNOWN_NEIGHBOUR: &str = r#"
+schema_version = 1
+name = "runner_known_neighbour"
+seed = 11
+nodes = 2
+duration_ms = 30000
+
+[topology]
+kind = "direct"
+
+[link]
+preset = "tcp_lan"
+
+[workload]
+kind = "uniform"
+warmup_ms = 3000
+period_ms = 5000
+payload_bytes = 32
+pairs = "fixed"
+fixed = [[0, 1]]
+
+[node_config]
+known_peers = [[0, 1]]
+personal_announce = false
+"#;
+
+    /// What a holder of the address and the key gets back from the node:
+    /// proofs of a Link and of a packet, and deliveries.
+    async fn answers_to_a_known_neighbour(scene: &str) -> (u64, u64, u64) {
+        let loaded = load_scenario_str(scene).unwrap();
+        let out = run_once(RunOnceArgs {
+            loaded: &loaded,
+            trace: TraceLevel::Events,
+        })
+        .await
+        .unwrap();
+        let tx = &out.summary.transport.tx_by_ctx;
+        let count = |ctx: PktCtx| tx.get(&ctx).copied().unwrap_or(0);
+        let e2e = out.summary.e2e.expect("workload set");
+        assert!(e2e.sent > 0, "workload must send");
+        assert!(
+            count(PktCtx::LinkRequest) + count(PktCtx::Lxmf) > 0,
+            "the sender did not knock: {tx:?}"
+        );
+        (
+            count(PktCtx::LinkProof),
+            count(PktCtx::ProofPacket) + count(PktCtx::ProofLxmf),
+            e2e.delivered,
+        )
+    }
+
+    /// TASK-592: a node that does not answer on its permanent address proves
+    /// neither a Link nor a packet sent there, so the holder of its card
+    /// does not learn that it is in reach. The first arm is the control: the
+    /// same knock is answered while the knob is on.
+    #[tokio::test(start_paused = true)]
+    async fn a_knock_on_the_permanent_address_gets_no_proof() {
+        let (link_proofs, _, delivered) = answers_to_a_known_neighbour(KNOWN_NEIGHBOUR).await;
+        assert!(link_proofs > 0 && delivered > 0, "control arm is dead");
+        let silent = KNOWN_NEIGHBOUR.replace(
+            "personal_announce = false",
+            "personal_announce = false\nanswers_permanent = false",
+        );
+        assert_eq!(answers_to_a_known_neighbour(&silent).await, (0, 0, 0));
     }
 
     /// The knob is a counterfactual arm: a scene that does not name it keeps

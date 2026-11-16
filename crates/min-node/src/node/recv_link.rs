@@ -221,6 +221,7 @@ pub(super) async fn on_link_request<T: Transport>(
 ) {
     let LoopEnv {
         clock,
+        config,
         me,
         my_lxmf_dest,
         my_propagation_dest,
@@ -249,7 +250,10 @@ pub(super) async fn on_link_request<T: Transport>(
             state.channels.hosts(d)
         })
         .is_some();
-    if !addressed_to_us {
+    // TASK-592: a `LinkProof` on the permanent address would tell whoever
+    // holds the address and the key that their owner is in reach.
+    let silent = !config.announce.answers_permanent && lr.destination_hash == my_lxmf_dest.hash;
+    if !addressed_to_us || silent {
         tracing::debug!(?from,
                                     target_hash = %hex::encode(
                                         lr.destination_hash),

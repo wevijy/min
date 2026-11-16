@@ -106,6 +106,9 @@ impl NodeApi {
         config.announce.personal = self
             .personal_announce
             .load(std::sync::atomic::Ordering::Relaxed);
+        // Nor does it answer a path request for that address: the answer is
+        // the same card, given to whoever holds the address.
+        config.announce.answers_permanent = config.announce.personal;
         config
     }
 }

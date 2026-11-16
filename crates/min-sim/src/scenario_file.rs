@@ -135,6 +135,9 @@ pub struct LoadedScenario {
     /// `UNLINK-1` (TASK-589): `false` = no node sends a personal announce or
     /// a neighbour card; a destination is found by path request alone.
     pub personal_announce: Option<bool>,
+    /// TASK-592: `false` = no node answers a path request for its permanent
+    /// delivery address.
+    pub answers_permanent: Option<bool>,
     /// `PROP-DELIVERY-FANOUT-UNCAPPED`: `[propagation]
     /// max_concurrent_deliveries` of the node. `0` = the counterfactual arm "no ceiling",
     /// that is, the behaviour before the line: N envelopes = N simultaneous `LinkRequest`s.
@@ -760,6 +763,9 @@ struct NodeConfigRepr {
     /// `UNLINK-1` (TASK-589): `false` switches off the personal announce and
     /// the neighbour card of every node (default `true`).
     personal_announce: Option<bool>,
+    /// TASK-592: `false` = a path request for a node's permanent address
+    /// gets no answer (default `true`).
+    answers_permanent: Option<bool>,
     /// `PROP-DELIVERY-FANOUT-UNCAPPED`: how many delivery envelopes the node runs
     /// simultaneously. `0` = the counterfactual "no ceiling".
     prop_max_concurrent_deliveries: Option<usize>,
@@ -1123,6 +1129,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         prop_max_concurrent_deliveries: repr.node_config.prop_max_concurrent_deliveries,
         redrive_on_announce: repr.node_config.redrive_on_announce,
         personal_announce: repr.node_config.personal_announce,
+        answers_permanent: repr.node_config.answers_permanent,
         handshake_fail_fast: repr.node_config.handshake_fail_fast,
         handshake_stage_grace_secs: repr.node_config.handshake_stage_grace_secs,
         bundle_serve: repr.node_config.bundle_serve,

@@ -57,6 +57,9 @@ fn start_combined_expect_id_matching_dest_connects() {
     let bob_dir = temp_dir("bob-match");
     write_slow_announce_config(&bob_dir);
     let bob = NodeApi::new(bob_dir.to_string_lossy().into_owned(), None).unwrap();
+    // TASK-592: Bob is the listening node Alice verifies, a service: it
+    // answers for its permanent address. A person's node does not.
+    bob.set_personal_announce(true);
     bob.identity_create("bob".to_string(), false).unwrap();
 
     let alice_dir = temp_dir("alice-match");

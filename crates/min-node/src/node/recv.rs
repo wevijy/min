@@ -75,6 +75,12 @@ pub(super) async fn on_path_request<T: Transport>(
     state.rendezvous.refresh();
     let own = OwnDests::of(my_lxmf_dest, my_propagation_dest.as_ref())
         .kind_listening(&pr.target_hash, &state.rendezvous);
+    if own == Some(OwnKind::Delivery) && !config.announce.answers_permanent {
+        // TASK-592: the answer would be our card. Whoever holds the address
+        // would learn that its owner is in reach.
+        tracing::debug!(?from, "PathRequest for the permanent address → silent");
+        return;
+    }
     let for_delivery = own == Some(OwnKind::Delivery);
     let for_propagation = own == Some(OwnKind::Propagation);
     // TASK-598: a contact looks for us on the address of our pair. The
@@ -478,6 +484,14 @@ pub(super) async fn on_packet<T: Transport>(
                         state,
                     )
                     .await;
+                }
+            } else if !config.announce.answers_permanent
+                && data.target.as_single() == Some(&my_lxmf_dest.hash)
+            {
+                // TASK-592: a proof of this packet would tell its sender
+                // that the owner of the permanent address is in reach.
+                if let Some(sink) = &events_tx {
+                    sink.note_data_dropped_not_our_dest();
                 }
             } else {
                 on_nonlink_data(

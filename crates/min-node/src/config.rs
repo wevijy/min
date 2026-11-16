@@ -481,6 +481,15 @@ pub struct AnnounceConfig {
     /// never read from `config.toml`.
     #[serde(skip, default = "personal_announce_default")]
     pub personal: bool,
+    /// TASK-592: whether the node answers on its permanent delivery address:
+    /// a path request (the answer is the node's card), a `LinkRequest` and a
+    /// single packet (both are answered with a proof). Any of the three
+    /// tells whoever holds the address that its owner is in reach. `false`
+    /// leaves the node reachable on the addresses of its pairs and cards
+    /// only; its storage-node address is not touched. Set
+    /// by the products and the simulator, never read from `config.toml`.
+    #[serde(skip, default = "personal_announce_default")]
+    pub answers_permanent: bool,
 }
 
 fn personal_announce_default() -> bool {
@@ -497,6 +506,7 @@ impl Default for AnnounceConfig {
             endpoint: None,
             jitter_seed: None,
             personal: true,
+            answers_permanent: true,
         }
     }
 }

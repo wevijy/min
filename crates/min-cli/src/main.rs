@@ -362,6 +362,7 @@ async fn main() -> Result<()> {
     // TASK-592: only a service announces its address unasked — a storage
     // node here, a listening node below. A person's node stays silent.
     cfg.announce.personal = cfg.propagation.enabled;
+    cfg.announce.answers_permanent = cfg.announce.personal;
     tracing::debug!(
         transport_mode = ?cfg.transport.mode,
         self_announce_interval = cfg.announce.self_interval_secs,
@@ -433,6 +434,7 @@ async fn main() -> Result<()> {
                 let mut cfg = cfg.clone();
                 cfg.announce.endpoint = endpoint_hint(wrap.as_ref(), public_endpoint)?;
                 cfg.announce.personal = true;
+                cfg.announce.answers_permanent = true;
                 run_server(identity, l, aspect, seconds, cfg, wrap, files_dir).await
             }
             (None, None, true, false) => {
