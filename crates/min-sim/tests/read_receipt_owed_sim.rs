@@ -67,12 +67,26 @@ fn wire() -> LinkModel {
     }
 }
 
-fn config() -> Config {
+fn config(wire: Wire) -> Config {
     let mut c = Config::default();
     c.announce.self_interval_secs = ANNOUNCE_SECS;
+    c.announce.personal = wire == Wire::Announced;
     c.outbox.tick_interval_secs = 1;
     c
 }
+
+/// How the two find each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wire {
+    /// Each announces its personal address, the pair holds no secret.
+    Announced,
+    /// TASK-592: nobody announces; the pair holds a rendezvous secret and
+    /// asks for a path to its address.
+    Rendezvous,
+}
+
+/// The pair's rendezvous secret, the same bytes at both ends.
+const SECRET: [u8; 32] = [0x5A; 32];
 
 fn scenario(arm: Arm) -> Scenario {
     let mut schedule = vec![ScheduledEvent {
@@ -162,13 +176,31 @@ fn forget_path(run: &SimRun) {
 /// writer's return) to the writer's `ReadReceiptApplied`; `None` when it
 /// never came.
 async fn receipt_ms(arm: Arm) -> Option<u64> {
+    receipt_ms_over(arm, Wire::Announced).await.0
+}
+
+/// As [`receipt_ms`], with the receipts that reached the writer.
+async fn receipt_ms_over(arm: Arm, wire_arm: Wire) -> (Option<u64>, u64) {
     let scenario = scenario(arm);
-    let config_fn = |_: NodeId| config();
+    let config_fn = move |_: NodeId| config(wire_arm);
     let mut run = spawn_scenario(SpawnArgs {
         scenario: &scenario,
         config_fn: &config_fn,
     })
     .expect("spawn");
+    if wire_arm == Wire::Rendezvous {
+        for (who, peer) in [(WRITER, READER), (READER, WRITER)] {
+            let peer_hash = run.nodes[peer.0 as usize].dest_hash;
+            run.nodes[who.0 as usize]
+                .cmd_tx
+                .send(NodeCommand::SetRendezvousSecret {
+                    peer_hash,
+                    secret: min_node::events::SecretBytes::from(SECRET),
+                })
+                .await
+                .expect("SetRendezvousSecret accepted");
+        }
+    }
     let (_, read_to_f64) = wait_for(&mut run, READ_AT_MS, |node, ev| match ev {
         NodeEvent::LxmfReceived { timestamp, .. } if node == READER => Some(*timestamp),
         _ => None,
@@ -226,16 +258,19 @@ async fn receipt_ms(arm: Arm) -> Option<u64> {
     }
     run.shutdown().await;
     let receipts_delivered = receipts_on_the_wire(&mut trace_rx);
-    applied.map(|(at_ms, count)| {
+    let ms = applied.map(|(at_ms, count)| {
         assert_eq!(count, 1, "{arm:?}: the receipt marked the writer's text");
         // Exactly 1: the receipt that was applied is one of them (the
         // instrument sees it), and a second one is the receipt going twice.
-        assert_eq!(
-            receipts_delivered, 1,
-            "{arm:?}: LXMF packets from the reader that reached the writer"
-        );
+        if wire_arm == Wire::Announced {
+            assert_eq!(
+                receipts_delivered, 1,
+                "{arm:?}: LXMF packets from the reader that reached the writer"
+            );
+        }
         at_ms - from_ms
-    })
+    });
+    (ms, receipts_delivered)
 }
 
 /// LXMF packets from the reader that reached the writer, from the trace.
@@ -265,6 +300,31 @@ async fn a_read_receipt_reaches_a_peer_that_was_out_of_reach() {
     for arm in arms {
         let ms = receipt_ms(arm).await;
         println!("{arm:?}: receipt applied after {ms:?} ms");
+        if ms.is_none_or(|ms| ms > RECEIPT_WITHIN_MS) {
+            late.push((arm, ms));
+        }
+    }
+    assert!(
+        late.is_empty(),
+        "receipts late or lost (ms after it could arrive): {late:?}, of {} arms",
+        arms.len()
+    );
+}
+
+/// TASK-592: the same with no personal announce — the pair holds a
+/// rendezvous secret, and the reader asks for the writer's path instead of
+/// waiting for its card. The no-path arm is the announce's own (a row
+/// without a path) and has no counterpart here.
+///
+/// The cost is printed, not asserted: a path answer does not say whether
+/// the writer got the first copy, so the cursor may go twice.
+#[tokio::test(start_paused = true)]
+async fn an_owed_read_receipt_goes_without_announce() {
+    let arms = [Arm::Control, Arm::Away];
+    let mut late = Vec::new();
+    for arm in arms {
+        let (ms, copies) = receipt_ms_over(arm, Wire::Rendezvous).await;
+        println!("{arm:?}: receipt applied after {ms:?} ms, {copies} on the wire");
         if ms.is_none_or(|ms| ms > RECEIPT_WITHIN_MS) {
             late.push((arm, ms));
         }

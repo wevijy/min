@@ -76,6 +76,36 @@ fn admit_rendezvous_answer(
     }
 }
 
+/// TASK-592: the contact `peer` answered on the pair's rendezvous address:
+/// what its announce said before — it is in reach — and the read cursor and
+/// "heard" stamps owed to it go now (TASK-418, TASK-426). The debt is
+/// cleared by it, as by the announce.
+async fn send_owed_receipts<T: Transport>(
+    peer: [u8; ADDRESS_LEN],
+    clock: Clock,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    if let Some(read_to_f64) = state.delivery.read_receipts_owed.remove(&peer) {
+        super::command::push_read_receipt(
+            clock,
+            me,
+            transport,
+            events_tx,
+            state,
+            peer,
+            read_to_f64,
+        )
+        .await;
+    }
+    if let Some(heard) = state.delivery.heard_receipts_owed.remove(&peer) {
+        super::command::push_heard_receipt(clock, me, transport, events_tx, state, peer, &heard)
+            .await;
+    }
+}
+
 /// `IncomingPacket::Announce`: records the path, resumes the sends and secure sessions that waited
 /// for it, re-drives the delivery queue, and starts propagation sync when the announce opens the
 /// path to our propagation node.
@@ -143,6 +173,7 @@ pub(super) async fn on_announce<T: Transport>(
                 super::secure_establish::rendezvous_found(found, me, transport, events_tx, state)
                     .await;
             }
+            send_owed_receipts(found.peer, clock, me, transport, events_tx, state).await;
             return;
         }
         state.pairs.proofs.note_announce(

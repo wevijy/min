@@ -272,6 +272,11 @@ pub(super) async fn resolve<T: Transport>(
         events_tx,
         ..
     } = cx;
+    // TASK-592: a contact of a pair with a rendezvous secret came with its
+    // card, which carries its identity, and is found on the pair's address:
+    // announcing our own address to every neighbour and asking for its
+    // permanent one would name both ends for nothing.
+    let by_card = state.rendezvous.has(&dest_hash);
     // FT-1: bootstrap of the identity exchange at QR-add. (1) self-announce —
     // the peer learns our pub-key (verify on the incoming one); (2) PathRequest —
     // we learn the path/identity of the peer (it will answer with a self-announce
@@ -286,7 +291,9 @@ pub(super) async fn resolve<T: Transport>(
         "resolve-contact",
     );
     let bytes = raw.len() as u64;
-    let n_ann = if state.announce.announce_limiter.can_send(now_rc, bytes) {
+    let n_ann = if by_card {
+        0
+    } else if state.announce.announce_limiter.can_send(now_rc, bytes) {
         let n = transport.broadcast(raw).await;
         state.announce.announce_limiter.record_sent(now_rc, bytes);
         n
@@ -298,7 +305,7 @@ pub(super) async fn resolve<T: Transport>(
         0
     };
     let had_path = state.paths.path_table.get(&dest_hash).is_some();
-    if !had_path {
+    if !had_path && !by_card {
         broadcast_path_request(
             dest_hash,
             transport,

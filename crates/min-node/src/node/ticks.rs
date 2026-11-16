@@ -667,6 +667,63 @@ async fn refresh_rendezvous_seeks<T: Transport>(transport: &T, state: &mut NodeL
             );
         }
     }
+    seek_owed_receipts(transport, state).await;
+}
+
+/// TASK-592: ask for the contacts a read or "heard" receipt is owed to. The
+/// receipt has no ACK and no retry, and a contact that was away no longer
+/// says by an announce that it is back: the verified answer to this request
+/// is that news, and sends what is owed (`recv_announce::on_announce`).
+///
+/// Each owed contact is asked once per [`super::RENDEZVOUS_SEEK_REFRESH`],
+/// and at once after a new direct neighbour connected — it may be the
+/// contact or the way to it. At most
+/// [`super::RENDEZVOUS_SEEK_REFRESH_PEERS`] a pass. A pair with no secret is
+/// left to its contact's announce, as before.
+pub(super) async fn seek_owed_receipts<T: Transport>(transport: &T, state: &mut NodeLoopState) {
+    let delivery = &state.delivery;
+    if delivery.read_receipts_owed.is_empty() && delivery.heard_receipts_owed.is_empty() {
+        return;
+    }
+    let new_neighbour = delivery.neighbour_redrive_at.is_some_and(|came| {
+        delivery
+            .owed_receipts_asked_at
+            .is_none_or(|asked| came > asked)
+    });
+    // A request sent before the neighbour came never reached it. The
+    // neighbour's arrival is itself paced
+    // ([`super::delivery::NEIGHBOUR_REDRIVE_MIN_GAP`]), so a flapping
+    // connection does not turn this into a flood.
+    let in_flight = if new_neighbour {
+        Duration::ZERO
+    } else {
+        super::RENDEZVOUS_SEEK_REFRESH
+    };
+    let mut peers: Vec<[u8; ADDRESS_LEN]> = delivery
+        .read_receipts_owed
+        .keys()
+        .chain(delivery.heard_receipts_owed.keys())
+        .copied()
+        .collect();
+    peers.sort_unstable();
+    peers.dedup();
+    state.delivery.owed_receipts_asked_at = Some(tokio::time::Instant::now());
+    let mut asked = 0usize;
+    for peer in peers {
+        if asked >= super::RENDEZVOUS_SEEK_REFRESH_PEERS {
+            break;
+        }
+        let Some(addr) = state.rendezvous.seek_for_news(&peer, in_flight) else {
+            continue;
+        };
+        asked += 1;
+        super::broadcast_path_request(addr, transport, &mut state.announce.neighbour_announces)
+            .await;
+        tracing::debug!(
+            peer = %hex::encode(peer),
+            "TASK-592: path request for a contact owed a receipt"
+        );
+    }
 }
 
 /// `secure_flush_tick`: drains deferred secure 1-1 sends to Established peers and expires the rest.

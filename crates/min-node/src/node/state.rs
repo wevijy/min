@@ -170,6 +170,9 @@ pub(super) struct DeliveryState {
     /// TASK-610: when a new neighbour last pulled the waiting rows forward
     /// ([`super::delivery::redrive_for_new_neighbour`]).
     pub(super) neighbour_redrive_at: Option<tokio::time::Instant>,
+    /// TASK-592: when the contacts owed a receipt were last asked for
+    /// ([`super::ticks::seek_owed_receipts`]).
+    pub(super) owed_receipts_asked_at: Option<tokio::time::Instant>,
 }
 
 /// TASK-379: one step of [`WireClock`], the clock's own resolution.

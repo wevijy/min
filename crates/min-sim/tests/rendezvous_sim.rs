@@ -100,6 +100,8 @@ enum Extra {
     /// As [`Extra::ServiceLinks`], between ends that hold no pair yet: the
     /// "typing" has to transfer one, in an envelope a Link carries.
     Unpaired,
+    /// The sender's app resolves the target as a contact added by hand.
+    Resolve,
 }
 
 /// A run with `texts` texts from the sender, [`TEXT_GAP_MS`] apart;
@@ -232,6 +234,17 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32, extra: Extra) -> (Round,
                 }
             }
         };
+        let _ = tokio::time::timeout(CHATTER_WINDOW, settle).await;
+    }
+    if extra == Extra::Resolve {
+        run.nodes[SENDER.0 as usize]
+            .cmd_tx
+            .send(NodeCommand::ResolveContact {
+                dest_hash: target_addr,
+            })
+            .await
+            .expect("ResolveContact accepted");
+        let settle = async { while run.next_event().await.is_some() {} };
         let _ = tokio::time::timeout(CHATTER_WINDOW, settle).await;
     }
     let mut bundle_bound = false;
@@ -1770,5 +1783,28 @@ async fn a_moved_listener_is_found_despite_a_stale_path() {
     assert!(
         delay.is_some_and(|d| d <= Duration::from_secs(60)),
         "the text sent after the move: {delay:?}"
+    );
+}
+
+/// TASK-592. Resolving a contact the pair has a secret with puts nothing of
+/// either end on the air: no announce of the sender's own address, no path
+/// request for the target's permanent one. The control is the pair without
+/// a secret, where the resolve does both.
+#[tokio::test(start_paused = true)]
+async fn resolving_a_contact_with_a_secret_names_nobody() {
+    let (round, wire) = round_tapped(2, Arm::Both, 0, Extra::Resolve).await;
+    assert_eq!(round.announces, 0, "{round:?}");
+    let found = leaks(&wire);
+    assert!(
+        found.is_empty(),
+        "permanent identity on the air: {found:#?}"
+    );
+
+    let (control, wire) = round_tapped(2, Arm::Neither, 0, Extra::Resolve).await;
+    assert!(control.announces > 0, "control: {control:?}");
+    let seen = leaks(&wire);
+    assert!(
+        seen.keys().any(|(_, leak)| *leak == Leak::Address),
+        "the instrument is blind to the resolve: {seen:#?}"
     );
 }

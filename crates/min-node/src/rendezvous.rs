@@ -549,6 +549,42 @@ impl Rendezvous {
         Some(addr)
     }
 
+    /// TASK-592: the address to ask a path for when something is owed to
+    /// `peer` that nothing else sends — a read or "heard" receipt — and the
+    /// contact no longer says by an announce that it is back. The verified
+    /// answer is the news ([`Rendezvous::found`]). Unlike
+    /// [`Rendezvous::seek_for_packet`] an address answered for in this
+    /// period is asked again: the answer told where the contact was, not
+    /// that it still is. `None` when the pair has no secret or a request
+    /// younger than `in_flight` is out.
+    pub fn seek_for_news(
+        &mut self,
+        peer: &[u8; ADDRESS_LEN],
+        in_flight: Duration,
+    ) -> Option<[u8; ADDRESS_LEN]> {
+        let now = Instant::now();
+        let secret = &self.secrets.get(peer)?.current;
+        let period = rendezvous_period(self.clock.unix_secs());
+        let addr = rendezvous_addr(secret, peer, period);
+        let for_link = match self.sought.get(&addr) {
+            Some(sought) if now.duration_since(sought.asked_at) < in_flight => return None,
+            // A Link's request that got no answer keeps its claim on one.
+            Some(sought) => sought.for_link,
+            None => false,
+        };
+        self.sought.insert(
+            addr,
+            Sought {
+                peer: *peer,
+                period,
+                asked_at: now,
+                for_link,
+                beside: false,
+            },
+        );
+        Some(addr)
+    }
+
     /// A path answer for `addr` carrying `public_key`: the contact it finds,
     /// when this node asked for that address and the key is the pair's. The
     /// request is spent by it.
