@@ -57,9 +57,13 @@ announces, and a former contact can do the same. The design that removes this
 card look for each other on per-pair addresses that change hourly; the Links
 and the single packets between them name those addresses and are proved with
 keys derived from the pair's secret; the secret is erased with the contact.
-**Not built yet, so the limitation stands:** a node still announces its name
-and permanent address to its direct neighbours, storage nodes still file mail
-under the permanent address, and group members are still addressed by it.
+The app and the command-line client no longer announce their name and
+permanent address unasked, and a phone pulls its mail from a storage node
+when a neighbour connects instead of waiting to be pushed.
+**Not built yet, so the limitation stands:** a node still answers a path
+request for its permanent address, storage nodes still file mail under the
+permanent address, and group members are still addressed by it — groups do
+not find their members without the announce.
 
 ## Milestones
 

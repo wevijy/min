@@ -878,13 +878,17 @@ Measure on the side where the mechanism lives.
   content key on removal and weekly, not per post.
 - **Relaying is opt-in.** By default a node does not relay. A mesh needs
   some nodes with transport on.
-- **A neighbour learns who you are.** The announce carries the permanent
-  address and the display name in the clear, to every direct neighbour.
-  A sensor in radio range can recognise a person at every meeting, and
-  anyone who hears the announce can write to them. Contacts made through a
-  card already meet on per-pair addresses (§5.1), but the announce itself is
-  unchanged: stopping it is designed and not built (TASK-592,
-  `plans/unlinkable-addresses.md`).
+- **Whoever knows your address can still ask for you.** The app and the
+  command-line client no longer announce the permanent address and the
+  display name unasked (TASK-592): a sensor in radio range that only
+  listens does not learn who passes. A node still answers a path request
+  for its permanent address, and the answer carries the name, so someone
+  who already holds the address can check whether the person is within
+  reach. A listening server node and a storage node announce themselves as
+  before. Contacts made through a card meet on per-pair addresses (§5.1);
+  contacts added by a bare address, the Nearby list and groups relied on
+  the announce and do not find each other without it
+  (`plans/unlinkable-addresses.md`).
 - **No NAT traversal.** Over the internet a node reaches another only through
   a node with a reachable address (a TCP server it is configured with).
   There is no hole punching, STUN, relay discovery or DHT; a rendezvous

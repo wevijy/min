@@ -158,20 +158,21 @@ This is worth knowing before you turn Bluetooth on in a crowded place.
 
 - **That you have Min.** Min's Bluetooth signal differs from others, and any
   device nearby can see that.
-- **Your name and address.** Today Min tells the nearest neighbours the name
-  you entered at first launch and your permanent address in the network. The
-  address does not change, so someone who put a receiver by a door can
-  recognise you every time you pass.
-- **They can write to you.** Someone who was nearby and heard your address
-  can send you a message. You can block them.
+- **Your name and address — only to someone who asks by the address.** The
+  phone no longer sends its name and permanent address to neighbours by
+  itself: a receiver by a door that only listens does not recognise you by
+  them. But someone who already knows your permanent address — a former
+  contact, for example — can ask the network, and your phone answers with
+  the name. That is a way to check that you are near.
+- **They can write to you.** Someone who knows your address can send you a
+  message. You can block them.
 
-What is being done about it: it is decided to remove the name from what
-strangers hear — instead of a name they will see "Someone nearby" and a short
-code. That is in progress. One part already works: people you add by a card
-or a link find you at meeting addresses that only the two of you can work
-out and that change every hour. What your phone tells strangers nearby has not
-changed yet. Asking for your consent before a stranger's message is shown is
-under discussion.
+People you add by a card or a link find you at meeting addresses that only
+the two of you can work out and that change every hour. Because of this the
+Nearby screen is empty for now: it no longer lists strangers, and the
+"nearby" mark for contacts is still in progress. Not answering a request for
+the permanent address, and asking for your consent before a stranger's
+message is shown, are under discussion.
 
 What neighbours do not get: Min does not send your location, and the app
 itself does not show the distance to a person. Your phone number, your email
@@ -181,8 +182,9 @@ and your contact list are not in what neighbours hear.
 
 - **There has been no independent review.** The code was checked by its own
   developers. Outside security specialists have not looked at it yet.
-- **Stealth.** Min protects *what* you write. *That you use it* and *who you
-  are* is visible to people nearby today (section 9).
+- **Stealth.** Min protects *what* you write. *That you use it* is visible
+  to people nearby, and *who you are* to someone who knows your address
+  (section 9).
 - **Protection against a compromised phone.** If the phone runs malware with
   full rights, it sees what you see.
 - **A connection always and everywhere.** Without the internet a message

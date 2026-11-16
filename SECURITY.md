@@ -151,19 +151,21 @@ improving on the analysis is:
   already erased, undoing the forward secrecy of pairs; elsewhere the
   sidecar shares the database's lack of an anchor
   (`PAIR-SIDECAR-NO-ROLLBACK-ANCHOR`).
-- **A neighbour in radio range learns who you are, and can write to you.**
-  The periodic announce carries the permanent address and the display name
-  in the clear, and it is also sent to every newly connected neighbour,
-  Bluetooth included. The Bluetooth link itself is anonymous (a rotating
-  address, one-time keys), but the announce that follows ties it to a
-  permanent identity: a sensor near a doorway can recognise a person at
-  every meeting. There is no setting that hides a node from its neighbours
-  short of turning the local transports off. Anyone who hears the announce
-  can also send a message; the only filter is the block list, and it hides
-  messages after they are decrypted. Removing the name from the announce is
-  decided and not built (`BLE-CONNECT-HANDS-OUT-CARD`); a changing address
-  for strangers (`ADDRESS-ROTATION-FOR-STRANGERS`) and consent before a
-  stranger's message is shown (`MESSAGE-REQUESTS-FOR-STRANGERS`) are open.
+- **Whoever knows your permanent address can check that you are within
+  reach, and can write to you.** The app and the command-line client no
+  longer send the announce with the permanent address and the display name
+  unasked (`UNLINK-4-NO-PERSONAL-ANNOUNCE`), so a sensor near a doorway
+  that only listens does not recognise a person by it. A node still answers
+  a path request for its permanent address, and the answer carries the
+  display name in the clear: anyone who holds the address — a former
+  contact, someone who recorded an earlier announce — can ask and learn
+  that the person is near. A listening server node and a storage node
+  announce themselves as before. Anyone who knows the address can also
+  send a message; the only filter is the block list, and it hides messages
+  after they are decrypted. A changing address for strangers
+  (`ADDRESS-ROTATION-FOR-STRANGERS`) and consent before a stranger's
+  message is shown (`MESSAGE-REQUESTS-FOR-STRANGERS`) are open. This change
+  has had no full review pass.
 - **Key material crossing the Kotlin/Rust FFI boundary as a `String` cannot be
   zeroed.** Several FFI entry points take or return sensitive material as
   `String` — the recovery mnemonic, wrap/unwrap passphrases, backup export and
