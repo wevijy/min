@@ -1614,6 +1614,21 @@ async fn a_waiting_text_leaves_when_the_contact_returns_behind_relays() {
     }
 }
 
+/// TASK-614. The contact comes back behind a relay after an absence longer
+/// than the relay remembers a request (10 minutes): the sender keeps its
+/// request alive there, so the text does not wait for the rest of a backoff
+/// rung (measured before: 160 s after 30 minutes away, 2090 s after 90).
+#[tokio::test(start_paused = true)]
+async fn a_waiting_text_leaves_after_a_long_absence() {
+    for away_s in [1_800u64, 5_400] {
+        let delay = delay_after_return_at(3, away_s * 1_000).await;
+        assert!(
+            delay.is_some_and(|d| d <= Duration::from_secs(5)),
+            "away {away_s} s: the request did not outlive the relay's memory: {delay:?}"
+        );
+    }
+}
+
 /// TASK-614, a measurement, not a check: how long a waiting text takes once
 /// the contact is back behind one relay, by how long the contact was away.
 /// Past the relay's memory of the request the delay is what is left of the

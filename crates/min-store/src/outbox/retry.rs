@@ -397,6 +397,24 @@ impl Store {
         Ok(n)
     }
 
+    /// TASK-614: the peers that have a row waiting on the backoff ladder
+    /// (one attempt went unanswered), at most `limit` of them. The node keeps
+    /// its search for such a peer alive between the rungs. Plain columns ⇒
+    /// works with locked-Store.
+    pub fn outbox_waiting_peers(&self, limit: usize) -> Result<Vec<[u8; ADDRESS_LEN]>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT dest_hash FROM outbox \
+             WHERE status = 'in_flight' AND attempts > 1 LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit as i64], |row| row.get::<_, Vec<u8>>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|blob| blob.try_into().ok())
+            .collect())
+    }
+
     /// MSGR-DELIVERY: `in_flight` rows whose ACK deadline has expired. Lite query
     /// (plain columns only) ⇒ works with locked-Store, unlike
     /// [`Store::outbox_claim_due`]. The caller decides: retry with backoff or

@@ -382,6 +382,19 @@ impl DeliveryPolicy {
 /// `SecureSessionFailed`. A mirror of the pathfinder's PATH_REQUEST semantics.
 const RATCHET_ESTABLISH_PATH_TTL: Duration = Duration::from_secs(15);
 
+/// TASK-614: how old the last path request for a waiting contact's rendezvous
+/// address may get before the delivery tick repeats it. A relay forgets a
+/// request after [`crate::relay::DISCOVERY_PATH_REQUEST_TTL`], and the rungs
+/// of the queue's backoff grow to an hour; repeated a minute before that
+/// memory runs out, the request is always there for the relay to retell to
+/// the contact when it returns.
+const RENDEZVOUS_SEEK_REFRESH: Duration =
+    Duration::from_secs(crate::relay::DISCOVERY_PATH_REQUEST_TTL.as_secs() - 60);
+
+/// TASK-614: how many waiting contacts one delivery tick keeps the search
+/// alive for.
+const RENDEZVOUS_SEEK_REFRESH_PEERS: usize = 64;
+
 /// PQ-BODY-1 P1b: the flush-tick period of the `pending_secure_send` queue. Short
 /// (250ms) ⇒ the flush is practically instant after Established, but it does not load the CPU
 /// with idle wake-ups. The tick looks for dests that became `is_established`, drains

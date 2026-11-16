@@ -624,6 +624,49 @@ pub(super) async fn on_outbox_tick<T: Transport>(
         )
         .await;
     }
+    refresh_rendezvous_seeks(transport, state).await;
+}
+
+/// TASK-614: keep the search for each waiting contact alive at the relays.
+/// The queue asks for a path only on a rung of its backoff, and past the
+/// first quarter of an hour the rungs are longer than a relay remembers a
+/// request, so a contact that came back behind a relay was told of nobody
+/// looking for it until the next rung (measured: up to 35 minutes). A path
+/// request is one packet and raises no Link by itself; its answer does
+/// (`rendezvous_found`).
+async fn refresh_rendezvous_seeks<T: Transport>(transport: &T, state: &mut NodeLoopState) {
+    if state.store.is_locked() && !state.device.background_resend {
+        return;
+    }
+    let peers = match state
+        .store
+        .outbox_waiting_peers(super::RENDEZVOUS_SEEK_REFRESH_PEERS)
+    {
+        Ok(peers) => peers,
+        Err(e) => {
+            warn!(error = %e, "TASK-614: fetch of waiting peers failed");
+            return;
+        }
+    };
+    for peer in peers {
+        let busy = state.ratchet_registry.is_established(&peer)
+            || state
+                .pending_ratchet_links
+                .values()
+                .any(|p| p.peer_dest_hash == peer);
+        if busy || !state.rendezvous.has(&peer) {
+            continue;
+        }
+        let seek = state.rendezvous.seek(&peer, super::RENDEZVOUS_SEEK_REFRESH);
+        if let Some(crate::rendezvous::Seek::Ask(addr)) = seek {
+            super::broadcast_path_request(addr, transport, &mut state.announce.neighbour_announces)
+                .await;
+            tracing::debug!(
+                peer = %hex::encode(peer),
+                "TASK-614: path request for a waiting contact repeated"
+            );
+        }
+    }
 }
 
 /// `secure_flush_tick`: drains deferred secure 1-1 sends to Established peers and expires the rest.

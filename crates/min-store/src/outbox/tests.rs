@@ -2094,6 +2094,27 @@ fn resend_clears_the_waiting_mark() {
     assert_eq!(row.waiting_peer_since_ms, None);
 }
 
+/// TASK-614: a peer waits once a row to it went unanswered; a row in its
+/// first ACK window does not make it one, and a peer is named once.
+#[test]
+fn waiting_peers_are_those_with_a_backed_off_row() {
+    let store = Store::open_in_memory().unwrap();
+    let fresh = store.outbox_insert([1; ADDRESS_LEN], b"a", 1000).unwrap();
+    let waiting: Vec<i64> = (0..2)
+        .map(|_| store.outbox_insert([2; ADDRESS_LEN], b"b", 1000).unwrap())
+        .collect();
+    for id in waiting.iter().copied().chain([fresh]) {
+        store
+            .outbox_promote_to_in_flight_until(id, 3_600_000)
+            .unwrap();
+    }
+    assert!(store.outbox_waiting_peers(8).unwrap().is_empty());
+    for id in &waiting {
+        store.outbox_reschedule_unacked(*id, 3_600_000).unwrap();
+    }
+    assert_eq!(store.outbox_waiting_peers(8).unwrap(), [[2; ADDRESS_LEN]]);
+}
+
 /// TASK-610: a new neighbour pulls the backed-off rows of every peer, and
 /// leaves a row whose ACK window is still open where it is.
 #[test]
