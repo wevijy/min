@@ -323,3 +323,86 @@ fn the_last_interface_off_keeps_the_node_running() {
     });
     std::fs::remove_dir_all(&dir).ok();
 }
+
+fn tcp_peer(addr: std::net::SocketAddr) -> TcpPeer {
+    TcpPeer {
+        addr: addr.to_string(),
+        expect_id_hex: None,
+        wrapper: None,
+        pin: None,
+        sni: None,
+    }
+}
+
+/// TASK-613 AC#1: a second TCP node joins the running node, with the key
+/// locked: the first node's link and the BLE peer see no drop, and no start
+/// is made. Before the export the only way was a stop and a start.
+#[test]
+fn adding_a_tcp_node_keeps_the_node_running() {
+    let dir = temp_dir("tcp-add");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x11u8; 32])).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
+
+    runtime().block_on(async {
+        assert!(
+            matches!(api.add_tcp_peers(vec![]).await, Err(FfiError::NotRunning)),
+            "no node: nothing to add to"
+        );
+        let mut first = serve("127.0.0.1:0", None).await.expect("serve");
+        let mut second = serve("127.0.0.1:0", None).await.expect("serve");
+        api.start_combined(
+            "alice".into(),
+            vec![tcp_peer(first.local_addr)],
+            false,
+            true,
+            None,
+            "delivery".into(),
+        )
+        .await
+        .expect("start_combined");
+        wait_for(&api, |e| is_up(e, "tcp://")).await;
+        api.ble_peer_connected(PEER.to_vec(), MTU)
+            .await
+            .expect("ble peer up");
+        wait_for(&api, |e| is_up(e, &ble_addr())).await;
+        api.lock_dek().await.expect("lock");
+
+        let refused = api
+            .add_tcp_peers(vec![tcp_peer(second.local_addr)])
+            .await
+            .expect("a TCP node added with the key locked");
+        assert!(refused.is_empty(), "{refused:?}");
+        let joined = timeout(WAIT, async {
+            loop {
+                match second.events.recv().await {
+                    Some(ServerEvent::PeerConnected { .. }) => return,
+                    Some(_) => {}
+                    None => panic!("the second node ended"),
+                }
+            }
+        })
+        .await;
+        assert!(joined.is_ok(), "the added node saw no connection");
+
+        let after = drain(&api).await;
+        assert_eq!(downs(&after, "tcp://"), 0, "a TCP link dropped: {after:?}");
+        assert_eq!(
+            downs(&after, "ble://"),
+            0,
+            "the BLE peer dropped: {after:?}"
+        );
+        let mut first_saw = Vec::new();
+        while let Ok(Some(ev)) = timeout(QUIET, first.events.recv()).await {
+            first_saw.push(ev);
+        }
+        assert!(
+            !first_saw
+                .iter()
+                .any(|e| matches!(e, ServerEvent::PeerDisconnected { .. })),
+            "the first node lost its link: {first_saw:?}"
+        );
+
+        api.stop().await.expect("stop");
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}

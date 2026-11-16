@@ -384,8 +384,8 @@ class MinService : Service() {
         // TASK-464: what was asked and what came up, for the bug report.
         Timber.i("transport apply wifi=%b ble=%b tcp=%d device=%b", wifi, ble, tcpNodes.size, device != null)
         val target = TransportSet(wifi && device != null, ble, tcpNodes)
-        if (switchesHot(runningTransport(), identity, target) && switchTransport(identity, target, device)) {
-            return@withLock emptyList()
+        if (switchesHot(runningTransport(), identity, target)) {
+            switchTransport(identity, target, device)?.let { return@withLock it }
         }
         // 1. bare-stop of the current (any) mode. NotRunning = already stopped → ok.
         runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
@@ -478,16 +478,22 @@ class MinService : Service() {
      * interface (and the FGS keeps only `dataSync`, as a Wi-Fi-only node),
      * until a later switch or "Stop".
      *
-     * @return `false` if the node turned out not to be running: the caller
-     *   starts it.
+     * TASK-613: TCP nodes [target] adds are connected to the running node
+     * (`addTcpPeers`), so the links through the nodes it already has, Wi-Fi
+     * and BLE stay up.
+     *
+     * @return the added TCP nodes the core refused (TASK-517), or `null` if
+     *   the node turned out not to be running: the caller starts it.
      */
-    private suspend fun switchTransport(identity: String, target: TransportSet, device: String?): Boolean {
-        val was = applied?.set ?: return false
-        try {
+    private suspend fun switchTransport(identity: String, target: TransportSet, device: String?): List<String>? {
+        val was = applied?.set ?: return null
+        val added = addedTcpNodes(was, target)
+        val refused = try {
             nodeApi.setLocalTransports(target.wifi, target.ble, device)
+            if (added.isEmpty()) emptyList() else refusedNodes(added, nodeApi.addTcpPeers(tcpPeersOf(added)))
         } catch (e: FfiException.NotRunning) {
             Timber.w("transport switch: the node is not running — starting it")
-            return false
+            return null
         }
         if (was.ble && !target.ble) {
             runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
@@ -496,12 +502,12 @@ class MinService : Service() {
         }
         if (target.ble && !was.ble) nodeUrl?.let(::spawnBleRadio)
         if (target.wifi) acquireMulticast() else releaseMulticast()
-        applied = AppliedTransport(identity, target)
-        Timber.i("transport switched wifi=%b ble=%b", target.wifi, target.ble)
+        applied = AppliedTransport(identity, target.copy(tcpNodes = target.tcpNodes - refused.toSet()))
+        Timber.i("transport switched wifi=%b ble=%b tcp added=%d", target.wifi, target.ble, added.size)
         // PROD-ANDROID-FGS: the FGS type follows BLE.
         updateForegroundType(target.ble)
         updateNotification()
-        return true
+        return refused
     }
 
     /**
