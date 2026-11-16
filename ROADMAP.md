@@ -60,10 +60,12 @@ keys derived from the pair's secret; the secret is erased with the contact.
 The app and the command-line client no longer announce their name and
 permanent address unasked, and a phone pulls its mail from a storage node
 when a neighbour connects instead of waiting to be pushed.
-**Not built yet, so the limitation stands:** a node still answers a path
-request for its permanent address, storage nodes still file mail under the
-permanent address, and group members are still addressed by it — groups do
-not find their members without the announce.
+The app and the client do not answer on the permanent address either: a path
+request, a Link request and a single packet sent there get nothing back.
+**Not built yet, so the limitation stands:** storage nodes still file mail
+under the permanent address, and group members and contacts added by a bare
+address are still addressed by it — they are not reached directly until they
+move to per-pair addresses.
 
 ## Milestones
 

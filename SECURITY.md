@@ -151,21 +151,25 @@ improving on the analysis is:
   already erased, undoing the forward secrecy of pairs; elsewhere the
   sidecar shares the database's lack of an anchor
   (`PAIR-SIDECAR-NO-ROLLBACK-ANCHOR`).
-- **Whoever knows your permanent address can check that you are within
-  reach, and can write to you.** The app and the command-line client no
-  longer send the announce with the permanent address and the display name
-  unasked (`UNLINK-4-NO-PERSONAL-ANNOUNCE`), so a sensor near a doorway
-  that only listens does not recognise a person by it. A node still answers
-  a path request for its permanent address, and the answer carries the
-  display name in the clear: anyone who holds the address — a former
-  contact, someone who recorded an earlier announce — can ask and learn
-  that the person is near. A listening server node and a storage node
-  announce themselves as before. Anyone who knows the address can also
-  send a message; the only filter is the block list, and it hides messages
-  after they are decrypted. A changing address for strangers
-  (`ADDRESS-ROTATION-FOR-STRANGERS`) and consent before a stranger's
-  message is shown (`MESSAGE-REQUESTS-FOR-STRANGERS`) are open. This change
-  has had no full review pass.
+- **Whoever knows your permanent address can still write to you through a
+  storage node.** The app and the command-line client no longer send the
+  announce with the permanent address and the display name unasked, and no
+  longer answer on that address: a path request, a Link request and a
+  single packet sent there get nothing back
+  (`UNLINK-4-NO-PERSONAL-ANNOUNCE`). A sensor near a doorway that only
+  listens does not recognise a person by it, and a former contact who
+  holds the address cannot knock on it to learn that the person is near.
+  What stays: a storage node files mail under the permanent address, so it
+  sees that address when the phone collects its mail, and anyone who knows
+  the address can leave a message there; the only filter is the block
+  list, and it hides messages after they are decrypted. A contact of a
+  pair can tell that the person is in reach on the pair's addresses until
+  the contact is deleted. A listening server node and a storage node
+  announce themselves and answer as before. A changing address for
+  strangers (`ADDRESS-ROTATION-FOR-STRANGERS`), mailbox tags on the storage
+  node (`UNLINK-6-MAILBOX-TAGS-ON-STORAGE-NODE`) and consent before a
+  stranger's message is shown (`MESSAGE-REQUESTS-FOR-STRANGERS`) are open.
+  This change has had no full review pass.
 - **Key material crossing the Kotlin/Rust FFI boundary as a `String` cannot be
   zeroed.** Several FFI entry points take or return sensitive material as
   `String` — the recovery mnemonic, wrap/unwrap passphrases, backup export and

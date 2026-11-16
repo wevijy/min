@@ -878,17 +878,21 @@ Measure on the side where the mechanism lives.
   content key on removal and weekly, not per post.
 - **Relaying is opt-in.** By default a node does not relay. A mesh needs
   some nodes with transport on.
-- **Whoever knows your address can still ask for you.** The app and the
-  command-line client no longer announce the permanent address and the
-  display name unasked (TASK-592): a sensor in radio range that only
-  listens does not learn who passes. A node still answers a path request
-  for its permanent address, and the answer carries the name, so someone
-  who already holds the address can check whether the person is within
-  reach. A listening server node and a storage node announce themselves as
-  before. Contacts made through a card meet on per-pair addresses (§5.1);
-  contacts added by a bare address, the Nearby list and groups relied on
-  the announce and do not find each other without it
-  (`plans/unlinkable-addresses.md`).
+- **A person's node is silent on its permanent address.** The app and the
+  command-line client do not announce the permanent address and the
+  display name unasked, and do not answer there either: a path request, a
+  Link request and a single packet to the permanent address get nothing
+  back (TASK-592). A sensor in radio range that only listens does not
+  learn who passes, and someone who holds the address cannot knock to
+  check that the person is within reach. A listening server node and a
+  storage node announce themselves and answer as before. Contacts made
+  through a card meet on per-pair addresses (§5.1). **What this breaks
+  until it is rebuilt:** a contact added by a bare address is not reached
+  directly (mail left for it on a storage node is still pulled), the
+  Nearby list is empty, and groups do not find their members
+  (`plans/unlinkable-addresses.md`). A contact of the pair can still tell
+  that the person is in reach, on the pair's addresses, until the contact
+  is deleted.
 - **No NAT traversal.** Over the internet a node reaches another only through
   a node with a reachable address (a TCP server it is configured with).
   There is no hole punching, STUN, relay discovery or DHT; a rendezvous

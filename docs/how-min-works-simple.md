@@ -158,21 +158,23 @@ This is worth knowing before you turn Bluetooth on in a crowded place.
 
 - **That you have Min.** Min's Bluetooth signal differs from others, and any
   device nearby can see that.
-- **Your name and address — only to someone who asks by the address.** The
-  phone no longer sends its name and permanent address to neighbours by
-  itself: a receiver by a door that only listens does not recognise you by
-  them. But someone who already knows your permanent address — a former
-  contact, for example — can ask the network, and your phone answers with
-  the name. That is a way to check that you are near.
-- **They can write to you.** Someone who knows your address can send you a
-  message. You can block them.
+- **Your name and permanent address — to nobody.** The phone does not send
+  them to neighbours and does not respond when someone knocks on the
+  permanent address: a receiver by a door does not recognise you by them,
+  and a former contact who kept the address cannot check that you are near.
+- **Your contacts can see that you are in reach.** A person you share a
+  secret with can find you at the meeting addresses — until you delete the
+  contact.
+- **They can write to you through a storage node.** Someone who knows your
+  address can leave a message there. You can block them.
 
 People you add by a card or a link find you at meeting addresses that only
 the two of you can work out and that change every hour. Because of this the
 Nearby screen is empty for now: it no longer lists strangers, and the
-"nearby" mark for contacts is still in progress. Not answering a request for
-the permanent address, and asking for your consent before a stranger's
-message is shown, are under discussion.
+"nearby" mark for contacts is still in progress. For the same reason groups
+do not work for now, and messages to people added by a bare address without
+a card do not go through directly. Asking for your consent before a
+stranger's message is shown is under discussion.
 
 What neighbours do not get: Min does not send your location, and the app
 itself does not show the distance to a person. Your phone number, your email

@@ -28,8 +28,9 @@ packager would care about.
   two sides look for each other on addresses derived from a shared secret
   that change hourly, not on the permanent address, and the secret is erased
   with the contact. The app and the command-line client do not announce
-  their permanent address and name unasked; a node still answers a path
-  request for its permanent address (see Known issues).
+  their permanent address and name unasked and do not answer on that
+  address; contacts added by a bare address, the Nearby list and groups
+  do not work until they move to per-pair addresses (see Known issues).
 - Contact card links are one-shot; a second holder of a used link is told to
   ask for a new one. The owner can also make one public link that works for
   every holder until it is revoked.
