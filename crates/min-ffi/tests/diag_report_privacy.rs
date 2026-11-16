@@ -128,6 +128,12 @@ fn the_journal_of_a_real_exchange_holds_nothing_personal() {
         .identity_load("Tolkien".into())
         .unwrap()
         .destination_hash_hex;
+    // TASK-592: nobody announces itself; bob knows alice by her card.
+    let card = alice
+        .intro_card_export("Liddell".into(), "Liddell".into())
+        .expect("alice's card");
+    bob.intro_card_import("Tolkien".into(), card)
+        .expect("bob takes the card");
     let text = format!("встретимся у фонтана {}", rand::random::<u32>());
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -142,12 +148,6 @@ fn the_journal_of_a_real_exchange_holds_nothing_personal() {
         bob.start_client("Tolkien".into(), addr, "delivery".into())
             .await
             .expect("bob connects");
-        let heard = wait_for(&bob, |ev| {
-            matches!(ev, NodeEvent::AnnounceReceived { destination_hash_hex, .. }
-                if *destination_hash_hex == alice_dest)
-        })
-        .await;
-        assert!(heard, "bob did not hear alice — scene not assembled");
         bob.send_lxmf(
             None,
             alice_dest.clone(),

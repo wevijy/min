@@ -358,7 +358,10 @@ async fn main() -> Result<()> {
     ));
 
     let cfg_path = xdg_config_path().context("resolve config path")?;
-    let cfg = Config::load_or_default(&cfg_path).context("load config")?;
+    let mut cfg = Config::load_or_default(&cfg_path).context("load config")?;
+    // TASK-592: only a service announces its address unasked — a storage
+    // node here, a listening node below. A person's node stays silent.
+    cfg.announce.personal = cfg.propagation.enabled;
     tracing::debug!(
         transport_mode = ?cfg.transport.mode,
         self_announce_interval = cfg.announce.self_interval_secs,
@@ -429,6 +432,7 @@ async fn main() -> Result<()> {
                 };
                 let mut cfg = cfg.clone();
                 cfg.announce.endpoint = endpoint_hint(wrap.as_ref(), public_endpoint)?;
+                cfg.announce.personal = true;
                 run_server(identity, l, aspect, seconds, cfg, wrap, files_dir).await
             }
             (None, None, true, false) => {

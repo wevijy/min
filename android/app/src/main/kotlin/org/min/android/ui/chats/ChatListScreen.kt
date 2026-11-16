@@ -972,15 +972,20 @@ private fun DirectRowLongContentPreview(@PreviewParameter(LongTextProvider::clas
  * transport peers: otherwise it would read "1 nearby" with an empty Nearby.
  * TASK-556: contacts heard through the network (a node over TCP) mean the
  * app is online — the chip no longer says "No network" while they answer.
+ * TASK-592: phones no longer announce themselves, so a silent neighbour is
+ * counted by its link, and a link to a network node is "online" by itself.
  */
 @Composable
 internal fun ChatsStatusChip(ui: NodeUiState, onClick: () -> Unit) {
     StatusChip(
-        peerCount = ui.nearby.size,
+        peerCount = maxOf(ui.nearby.size, ui.peers.count { !it.startsWith(TCP_LINK) }),
         onClick = onClick,
-        online = ui.farContacts.isNotEmpty(),
+        online = ui.farContacts.isNotEmpty() || ui.peers.any { it.startsWith(TCP_LINK) },
     )
 }
+
+/** The address prefix of a link to a network node (`min_transport` TCP). */
+private const val TCP_LINK = "tcp://"
 
 /**
  * TASK-565: a folder's badge is what waits to be read in it — the sum of

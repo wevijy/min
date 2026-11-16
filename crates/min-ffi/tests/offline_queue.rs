@@ -264,9 +264,16 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
         .unwrap()
         .destination_hash_hex;
 
+    // TASK-592: nobody announces itself; bob knows alice by her card.
+    let card = alice
+        .intro_card_export("alice".to_string(), "alice".to_string())
+        .expect("alice's card");
+    bob.intro_card_import("bob".to_string(), card)
+        .expect("bob takes the card");
+
     let test_rt = rt();
     test_rt.block_on(async {
-        // 1. Transport enabled, alice's card heard → the path is remembered on disk.
+        // 1. Transport enabled: bob's node has run once before it stops.
         let addr = alice
             .start_listen(
                 "alice".to_string(),
@@ -278,22 +285,6 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
         bob.start_client("bob".to_string(), addr.clone(), "delivery".to_string())
             .await
             .expect("bob client");
-
-        let mut heard = false;
-        for _ in 0..20 {
-            match tokio::time::timeout(Duration::from_secs(3), bob.recv_event()).await {
-                Ok(Ok(Some(NodeEvent::AnnounceReceived {
-                    ref destination_hash_hex,
-                    ..
-                }))) if *destination_hash_hex == alice_dest => {
-                    heard = true;
-                    break;
-                }
-                Ok(Ok(Some(_))) => continue,
-                _ => break,
-            }
-        }
-        assert!(heard, "bob did not hear alice's card — scene not assembled");
 
         // 2. The user switches off all transports: the node stops.
         bob.stop().await.expect("bob stop");

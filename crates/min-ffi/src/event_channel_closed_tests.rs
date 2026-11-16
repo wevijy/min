@@ -18,6 +18,7 @@ pub(super) fn bare_api() -> NodeApi {
         metrics: Arc::new(Metrics::default()),
         config_fallback: std::sync::Mutex::new(None),
         propagation_node_hex: std::sync::Mutex::new(None),
+        personal_announce: std::sync::atomic::AtomicBool::new(false),
         refused_tcp_peers: std::sync::Mutex::new(Vec::new()),
     }
 }

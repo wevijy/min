@@ -615,6 +615,10 @@ pub struct NodeApi {
     /// sealed in prefs instead of the plaintext file; `None` = no override,
     /// the file decides (CLI).
     propagation_node_hex: std::sync::Mutex<Option<String>>,
+    /// TASK-592: whether this node announces its name and permanent
+    /// address unasked. `false` for the app; see
+    /// [`NodeApi::set_personal_announce`].
+    personal_announce: std::sync::atomic::AtomicBool,
     /// TASK-517: the TCP nodes the last [`NodeApi::start_combined`] refused —
     /// they answered but did not confirm the `id=` of their link. A field read
     /// by a getter, as [`Self::config_fallback`]: the event channel exists only
@@ -795,6 +799,7 @@ impl NodeApi {
             metrics: Arc::new(Metrics::default()),
             config_fallback: std::sync::Mutex::new(None),
             propagation_node_hex: std::sync::Mutex::new(None),
+            personal_announce: std::sync::atomic::AtomicBool::new(false),
             refused_tcp_peers: std::sync::Mutex::new(Vec::new()),
         });
         // `FFI-CONFIG-ERRORS-SWALLOWED`: read the config IMMEDIATELY, rather than waiting for

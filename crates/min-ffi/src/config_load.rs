@@ -79,6 +79,14 @@ impl NodeApi {
         }
     }
 
+    /// TASK-592: switch the unasked personal announce on. Not exported to
+    /// the app, which never announces: groups still find their members by
+    /// announce (TASK-596), and their tests ask for it here.
+    pub fn set_personal_announce(&self, on: bool) {
+        self.personal_announce
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// META-1: lay the app-held settings over the loaded `config.toml`.
     pub(super) fn with_app_overrides(
         &self,
@@ -92,6 +100,12 @@ impl NodeApi {
             let hex = hex.trim();
             config.propagation.node_dest_hex = (!hex.is_empty()).then(|| hex.to_string());
         }
+        // TASK-592: a person's phone does not put its name and permanent
+        // address on the air unasked. Contacts made by card meet on the
+        // pair's addresses; the mailbox is pulled, not pushed.
+        config.announce.personal = self
+            .personal_announce
+            .load(std::sync::atomic::Ordering::Relaxed);
         config
     }
 }

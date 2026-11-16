@@ -494,6 +494,10 @@ fn drained_group_post_with_an_accepted_member_is_one_history_row() {
     }
     let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None).unwrap();
     let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None).unwrap();
+    // A group still finds its members by their announce (TASK-596), which
+    // the app's node no longer sends (TASK-592).
+    alice.set_personal_announce(true);
+    bob.set_personal_announce(true);
     let alice_dest = alice
         .identity_create("alice".to_string(), false)
         .unwrap()

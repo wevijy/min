@@ -431,13 +431,9 @@ fn restart_does_not_replay_old_events() {
 // ---------------------------------------------------------------------------
 
 /// Two NodeApi in one process: alice listens, bob is a client → to alice.
-/// Bob must receive AnnounceReceived from alice (self-announce every 10s
-/// by default; the test compresses the interval to 1s via config.toml — otherwise
-/// under heavy cargo test parallelism the 2s recv timeout may not wait for the
-/// first announce, which arrives right at startup, while the second — only
-/// after 10s).
-#[test]
-fn start_client_connects_and_receives_announce_from_listener() {
+/// Whether bob hears alice's personal announce within 6 s. The interval is
+/// compressed to 1 s via config.toml, so six periods pass in the window.
+fn bob_hears_the_listeners_announce(alice_announces: bool) -> bool {
     let dir_a = temp_dir("client-alice");
     let dir_b = temp_dir("client-bob");
     write_fast_announce_config(&dir_a);
@@ -446,6 +442,7 @@ fn start_client_connects_and_receives_announce_from_listener() {
     let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None).unwrap();
     alice.identity_create("alice".to_string(), false).unwrap();
     bob.identity_create("bob".to_string(), false).unwrap();
+    alice.set_personal_announce(alice_announces);
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -453,7 +450,7 @@ fn start_client_connects_and_receives_announce_from_listener() {
         .build()
         .unwrap();
 
-    test_rt.block_on(async {
+    let heard = test_rt.block_on(async {
         let alice_addr = alice
             .start_listen(
                 "alice".to_string(),
@@ -477,28 +474,53 @@ fn start_client_connects_and_receives_announce_from_listener() {
             "resolved peer must == alice's listen addr"
         );
 
-        // Bob must receive (a) PeerConnected (we have just connected)
-        // and (b) AnnounceReceived from alice (alice sends a self-announce every
-        // 10s by default, but also a first tick right away). Give up to 15s.
+        let mut connected = false;
         let mut got_announce = false;
-        for _ in 0..10 {
-            let ev = recv_with_timeout(&bob, Duration::from_secs(2))
-                .await
-                .expect("bob recv_event timeout");
-            if let NodeEvent::AnnounceReceived { ref app_data, .. } = ev {
-                assert_eq!(app_data, "alice");
-                got_announce = true;
-                break;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while tokio::time::Instant::now() < deadline {
+            match recv_with_timeout(&bob, Duration::from_millis(500)).await {
+                Some(NodeEvent::AnnounceReceived { ref app_data, .. }) => {
+                    assert_eq!(app_data, "alice");
+                    got_announce = true;
+                    break;
+                }
+                Some(NodeEvent::PeerConnected { .. }) => connected = true,
+                _ => {}
             }
         }
-        assert!(got_announce, "bob did not receive announce from alice");
+        assert!(
+            connected || got_announce,
+            "bob never connected to alice — scene not assembled"
+        );
 
         bob.stop().await.expect("bob stop");
         alice.stop().await.expect("alice stop");
+        got_announce
     });
 
     std::fs::remove_dir_all(&dir_a).ok();
     std::fs::remove_dir_all(&dir_b).ok();
+    heard
+}
+
+/// A node asked to announce itself is heard by its neighbour: the control
+/// arm of [`an_app_node_sends_no_personal_announce`].
+#[test]
+fn start_client_connects_and_receives_announce_from_listener() {
+    assert!(
+        bob_hears_the_listeners_announce(true),
+        "bob did not receive announce from alice"
+    );
+}
+
+/// TASK-592: the app's node does not put its name and permanent address on
+/// the air unasked, neither at the start nor on its periodic tick.
+#[test]
+fn an_app_node_sends_no_personal_announce() {
+    assert!(
+        !bob_hears_the_listeners_announce(false),
+        "the app's node announced its name and address unasked"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -519,6 +541,13 @@ fn send_lxmf_to_known_peer_emits_receipts() {
     let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None).unwrap();
     let alice_info = alice.identity_create("alice".to_string(), false).unwrap();
     bob.identity_create("bob".to_string(), false).unwrap();
+    // 1) Bob knows alice by her contact card, as in the app: nobody
+    //    announces itself (TASK-592).
+    let card = alice
+        .intro_card_export("alice".to_string(), "alice".to_string())
+        .expect("alice's card");
+    bob.intro_card_import("bob".to_string(), card)
+        .expect("bob takes the card");
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -544,28 +573,6 @@ fn send_lxmf_to_known_peer_emits_receipts() {
             )
             .await
             .expect("bob start_client");
-
-        // 1) Bob waits for an announce from alice → PathTable gets filled.
-        let mut bob_saw_alice_announce = false;
-        for _ in 0..10 {
-            let ev = recv_with_timeout(&bob, Duration::from_secs(2))
-                .await
-                .expect("bob recv timeout (announce)");
-            if let NodeEvent::AnnounceReceived {
-                ref destination_hash_hex,
-                ..
-            } = ev
-            {
-                if *destination_hash_hex == alice_info.destination_hash_hex {
-                    bob_saw_alice_announce = true;
-                    break;
-                }
-            }
-        }
-        assert!(
-            bob_saw_alice_announce,
-            "bob did not receive alice's announce in 10 events"
-        );
 
         // 2) Bob sends the LXMF. send_lxmf does not block — it returns send_id.
         let send_id = bob

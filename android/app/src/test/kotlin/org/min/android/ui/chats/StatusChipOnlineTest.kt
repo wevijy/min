@@ -41,4 +41,17 @@ class StatusChipOnlineTest {
         compose.waitForIdle()
         assertTrue(shown(app.getString(R.string.status_offline)))
     }
+
+    /** TASK-592: nobody announces itself, the links alone tell the state. */
+    @Test
+    fun statusChipCountsSilentLinks() {
+        val ui = mutableStateOf(NodeUiState(peers = setOf("tcp://203.0.113.7:4242")))
+        compose.setContent { MinTheme { ChatsStatusChip(ui = ui.value, onClick = {}) } }
+        compose.waitForIdle()
+        assertTrue("a network node is up", shown(app.getString(R.string.status_online, 0)))
+
+        ui.value = NodeUiState(peers = setOf("ble://aa:bb:cc:dd:ee:ff", "udp://[fe80::1%3]:29716"))
+        compose.waitForIdle()
+        assertTrue("two silent neighbours", shown(app.getString(R.string.status_local, 2)))
+    }
 }
