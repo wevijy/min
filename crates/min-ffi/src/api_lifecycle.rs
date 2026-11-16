@@ -199,9 +199,13 @@ impl NodeApi {
 
         // TASK-517: a node that does not confirm its `id=` refuses only itself.
         let mut refused: Vec<(TcpPeer, FfiError)> = Vec::new();
+        let mut tcp_up = std::collections::HashMap::new();
         for peer in &tcp_peers {
             match connect_tcp_peer(peer, &config).await? {
-                TcpPeerStart::Up(client) => ifaces.push(Iface::Client(client)),
+                TcpPeerStart::Up(client) => {
+                    tcp_up.insert(peer.addr.clone(), client.peer_addr());
+                    ifaces.push(Iface::Client(client));
+                }
                 TcpPeerStart::Skipped => {}
                 TcpPeerStart::Refused(e) => refused.push((peer.clone(), e)),
             }
@@ -244,6 +248,9 @@ impl NodeApi {
             ble_port,
         )
         .await?;
+        if let Some(local) = guard.as_mut().and_then(|run| run.local.as_mut()) {
+            local.tcp = tcp_up;
+        }
         Ok(format!("ble://{own_id_hex}"))
     }
 
@@ -343,28 +350,37 @@ impl NodeApi {
     /// ([`connect_tcp_peer`]): one that is down is skipped or retried in the
     /// background, one that does not confirm the `id=` of its link is not
     /// connected and comes back in the returned list. `NotRunning` without
-    /// a node, or if it stopped meanwhile. The caller does not pass a node
-    /// the running node already has: it would be connected twice.
+    /// a node, or if it stopped meanwhile. A node the running node already
+    /// has is left as it is.
     pub async fn add_tcp_peers(&self, peers: Vec<TcpPeer>) -> Result<Vec<TcpPeer>, FfiError> {
         // The lock is not held over the connects: a node's `id=` probe
         // waits up to `NODE_ID_VERIFY_TIMEOUT`, and a stop must not wait
         // behind it. A node stopped meanwhile leaves a closed switch.
-        let (switch, config) = {
+        let (switch, config, have) = {
             let guard = self.state.lock().await;
             let local = guard
                 .as_ref()
                 .and_then(|run| run.local.as_ref())
                 .ok_or(FfiError::NotRunning)?;
-            (local.switch.clone(), local.config.clone())
+            let have: Vec<String> = local.tcp.keys().cloned().collect();
+            (local.switch.clone(), local.config.clone(), have)
         };
         let mut refused = Vec::new();
-        for peer in &peers {
+        for peer in peers.iter().filter(|peer| !have.contains(&peer.addr)) {
             match connect_tcp_peer(peer, &config).await? {
-                TcpPeerStart::Up(client) => switch
-                    .attach(Iface::Client(client))
-                    .wait()
-                    .await
-                    .map_err(|_| FfiError::NotRunning)?,
+                TcpPeerStart::Up(client) => {
+                    let resolved = client.peer_addr();
+                    switch
+                        .attach(Iface::Client(client))
+                        .wait()
+                        .await
+                        .map_err(|_| FfiError::NotRunning)?;
+                    // The same node still runs: its switch took the attach.
+                    let mut guard = self.state.lock().await;
+                    if let Some(local) = guard.as_mut().and_then(|run| run.local.as_mut()) {
+                        local.tcp.insert(peer.addr.clone(), resolved);
+                    }
+                }
                 TcpPeerStart::Skipped => {}
                 TcpPeerStart::Refused(_) => refused.push(peer.clone()),
             }
@@ -375,6 +391,38 @@ impl NodeApi {
             "TCP nodes added"
         );
         Ok(refused)
+    }
+
+    /// TASK-616: take TCP nodes away from the running node, without a stop
+    /// and a start: each one's connection closes and its peer is reported
+    /// down once; the other nodes, Wi-Fi and BLE and their links are not
+    /// touched. Reads no key. A node the running node does not have
+    /// (skipped or refused when it was asked for) changes nothing.
+    /// `NotRunning` without a node.
+    ///
+    /// The last node gone leaves the node running, with no interface if
+    /// Wi-Fi and BLE are off too, as [`Self::set_local_transports`] does.
+    pub async fn remove_tcp_peers(&self, peers: Vec<TcpPeer>) -> Result<(), FfiError> {
+        let mut guard = self.state.lock().await;
+        let local = guard
+            .as_mut()
+            .and_then(|run| run.local.as_mut())
+            .ok_or(FfiError::NotRunning)?;
+        let mut removed = 0usize;
+        for peer in &peers {
+            let Some(resolved) = local.tcp.remove(&peer.addr) else {
+                continue;
+            };
+            local
+                .switch
+                .detach_tcp_client(resolved)
+                .wait()
+                .await
+                .map_err(|_| FfiError::NotRunning)?;
+            removed += 1;
+        }
+        tracing::info!(asked = peers.len(), removed, "TCP nodes removed");
+        Ok(())
     }
 
     /// Step 6 S5 (D7): BLE battery profile from the config

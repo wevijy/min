@@ -42,21 +42,24 @@ class TransportSwitchTest {
     }
 
     @Test
-    fun a_node_not_running_another_identity_or_tcp_set_needs_a_start() {
+    fun a_node_not_running_or_another_identity_needs_a_start() {
         val target = TransportSet(wifi = true, ble = false, tcpNodes = nodes)
         assertTrue("scene", switchesHot(running, "alice", target))
         assertFalse("not running", switchesHot(null, "alice", target))
         assertFalse("another identity", switchesHot(running, "bob", target))
-        // TASK-613: a node added joins the running node; one taken away does not.
+        // TASK-613, TASK-616: a TCP node joins the running node and leaves it.
         val more = target.copy(tcpNodes = nodes + "10.0.0.2:4242")
         assertTrue("TCP node added", switchesHot(running, "alice", more))
         assertEquals(listOf("10.0.0.2:4242"), addedTcpNodes(running.set, more))
         assertEquals(emptyList<String>(), addedTcpNodes(running.set, target))
-        assertFalse(
-            "TCP node replaced",
-            switchesHot(running, "alice", target.copy(tcpNodes = listOf("10.0.0.2:4242"))),
-        )
-        assertFalse("TCP off", switchesHot(running, "alice", target.copy(tcpNodes = emptyList())))
+        assertEquals(emptyList<String>(), removedTcpNodes(running.set, more))
+        val other = target.copy(tcpNodes = listOf("10.0.0.2:4242"))
+        assertTrue("TCP node replaced", switchesHot(running, "alice", other))
+        assertEquals(nodes, removedTcpNodes(running.set, other))
+        assertEquals(listOf("10.0.0.2:4242"), addedTcpNodes(running.set, other))
+        val none = target.copy(tcpNodes = emptyList())
+        assertTrue("TCP off", switchesHot(running, "alice", none))
+        assertEquals(nodes, removedTcpNodes(running.set, none))
     }
 
     /**

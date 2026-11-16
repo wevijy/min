@@ -249,3 +249,77 @@ async fn no_interface_left_waits_for_an_attach() {
         TransportEvent::PeerConnected(TransportAddr::Ble(p)) if p == PEER
     ));
 }
+
+/// TASK-616: one TCP client of two goes by its address: its peer goes down
+/// once and its node sees the connection close; the other client's link is
+/// not touched. An address no client has changes nothing.
+#[tokio::test]
+async fn one_tcp_client_goes_and_the_other_stays() {
+    use crate::tcp_server::ServerEvent;
+
+    let mut kept_node = serve("127.0.0.1:0", None).await.expect("serve");
+    let mut gone_node = serve("127.0.0.1:0", None).await.expect("serve");
+    let (kept, gone) = (kept_node.local_addr, gone_node.local_addr);
+    let mut ifaces = Vec::new();
+    for addr in [kept, gone] {
+        let client = crate::connect_supervised_obfs(&addr.to_string(), None, None)
+            .await
+            .expect("client");
+        ifaces.push(Iface::Client(client));
+    }
+    let mut multi = MultiTransport::new(ifaces);
+    let switch = multi.switch();
+    let mut ups = 0;
+    while ups < 2 {
+        if matches!(next(&mut multi).await, TransportEvent::PeerConnected(_)) {
+            ups += 1;
+        }
+    }
+    assert_eq!(multi.broadcast(vec![0u8; 32]).await, 2, "scene: two links");
+
+    let nobody: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
+    let (detached, idle) = tokio::join!(
+        switch.detach_tcp_client(nobody).wait(),
+        timeout(QUIET, multi.recv())
+    );
+    detached.expect("detach of no client");
+    assert!(idle.is_err(), "no such client: nothing changes: {idle:?}");
+
+    let (detached, first) = tokio::join!(switch.detach_tcp_client(gone).wait(), next(&mut multi));
+    detached.expect("detach");
+    let mut after = vec![first];
+    after.extend(drain(&mut multi).await);
+    let downs: Vec<_> = after
+        .iter()
+        .filter_map(|e| match e {
+            TransportEvent::PeerDisconnected(addr) => Some(*addr),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(downs, vec![TransportAddr::Tcp(gone)], "{after:?}");
+    assert_eq!(multi.broadcast(vec![1u8; 32]).await, 1, "one link is left");
+
+    let closed = timeout(WAIT, async {
+        loop {
+            match gone_node.events.recv().await {
+                Some(ServerEvent::PeerDisconnected { .. }) | None => return,
+                Some(_) => {}
+            }
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "the removed node still holds the connection"
+    );
+    let mut kept_saw = Vec::new();
+    while let Ok(Some(ev)) = timeout(QUIET, kept_node.events.recv()).await {
+        kept_saw.push(ev);
+    }
+    assert!(
+        !kept_saw
+            .iter()
+            .any(|e| matches!(e, ServerEvent::PeerDisconnected { .. })),
+        "the kept node lost its link: {kept_saw:?}"
+    );
+}

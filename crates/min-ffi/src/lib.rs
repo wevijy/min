@@ -516,6 +516,10 @@ struct LocalTransports {
     /// The config the node started with: a Wi-Fi brought up later takes
     /// its peering group and IFAC from it, as one up from the start does.
     config: min_node::config::Config,
+    /// TASK-616: the TCP nodes connected, by the `host:port` they were
+    /// asked with, and the address each resolved to — the name its
+    /// interface goes by when one node is taken away.
+    tcp: std::collections::HashMap<String, std::net::SocketAddr>,
 }
 
 impl RunState {
@@ -941,6 +945,7 @@ impl NodeApi {
             wifi: transport.has_kind(InterfaceKind::Auto),
             ble: transport.has_kind(InterfaceKind::Ble),
             config: config.clone(),
+            tcp: std::collections::HashMap::new(),
         };
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);

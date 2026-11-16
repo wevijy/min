@@ -406,3 +406,101 @@ fn adding_a_tcp_node_keeps_the_node_running() {
     });
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// TASK-616 AC#1: one TCP node of two is taken away from the running node,
+/// with the key locked: its connection closes and its peer goes down once;
+/// the other node's link and the BLE peer see no drop. The same node comes
+/// back by an add, and a node the running node has is not dialled again.
+#[test]
+fn removing_a_tcp_node_keeps_the_node_running() {
+    let dir = temp_dir("tcp-remove");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x11u8; 32])).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
+
+    runtime().block_on(async {
+        assert!(
+            matches!(
+                api.remove_tcp_peers(vec![]).await,
+                Err(FfiError::NotRunning)
+            ),
+            "no node: nothing to remove from"
+        );
+        let mut kept = serve("127.0.0.1:0", None).await.expect("serve");
+        let mut gone = serve("127.0.0.1:0", None).await.expect("serve");
+        let (kept_addr, gone_addr) = (kept.local_addr, gone.local_addr);
+        api.start_combined(
+            "alice".into(),
+            vec![tcp_peer(kept_addr), tcp_peer(gone_addr)],
+            false,
+            true,
+            None,
+            "delivery".into(),
+        )
+        .await
+        .expect("start_combined");
+        let mut ups = 0;
+        while ups < 2 {
+            ups += wait_for(&api, |e| is_up(e, "tcp://"))
+                .await
+                .iter()
+                .filter(|e| is_up(e, "tcp://"))
+                .count();
+        }
+        api.ble_peer_connected(PEER.to_vec(), MTU)
+            .await
+            .expect("ble peer up");
+        wait_for(&api, |e| is_up(e, &ble_addr())).await;
+        api.lock_dek().await.expect("lock");
+
+        api.remove_tcp_peers(vec![tcp_peer(gone_addr)])
+            .await
+            .expect("a TCP node removed with the key locked");
+        let after = drain(&api).await;
+        assert_eq!(
+            downs(&after, &format!("tcp://{gone_addr}")),
+            1,
+            "the removed node goes down exactly once: {after:?}"
+        );
+        assert_eq!(downs(&after, "tcp://"), 1, "the other TCP link: {after:?}");
+        assert_eq!(
+            downs(&after, "ble://"),
+            0,
+            "the BLE peer dropped: {after:?}"
+        );
+        let mut kept_saw = Vec::new();
+        while let Ok(Some(ev)) = timeout(QUIET, kept.events.recv()).await {
+            kept_saw.push(ev);
+        }
+        assert!(
+            !kept_saw
+                .iter()
+                .any(|e| matches!(e, ServerEvent::PeerDisconnected { .. })),
+            "the kept node lost its link: {kept_saw:?}"
+        );
+        // Removed twice: nothing left to remove, nothing changes.
+        api.remove_tcp_peers(vec![tcp_peer(gone_addr)])
+            .await
+            .expect("a second removal");
+        assert_eq!(downs(&drain(&api).await, "tcp://"), 0);
+
+        // Back by an add; the node the running node has is not dialled again.
+        while timeout(QUIET, gone.events.recv()).await.is_ok() {}
+        api.add_tcp_peers(vec![tcp_peer(kept_addr), tcp_peer(gone_addr)])
+            .await
+            .expect("add");
+        wait_for(&api, |e| is_up(e, &format!("tcp://{gone_addr}"))).await;
+        let mut kept_again = Vec::new();
+        while let Ok(Some(ev)) = timeout(QUIET, kept.events.recv()).await {
+            kept_again.push(ev);
+        }
+        assert!(
+            !kept_again
+                .iter()
+                .any(|e| matches!(e, ServerEvent::PeerConnected { .. })),
+            "the kept node was dialled a second time: {kept_again:?}"
+        );
+
+        api.stop().await.expect("stop");
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}

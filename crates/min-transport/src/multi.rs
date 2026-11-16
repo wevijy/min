@@ -307,26 +307,33 @@ impl MultiTransport {
                 self.closed.push(false);
                 self.peers.push(HashSet::new());
             }
-            IfaceChange::Detach(kind) => {
-                let mut idx = 0;
-                while idx < self.ifaces.len() {
-                    if self.ifaces[idx].kind() != kind {
-                        idx += 1;
-                        continue;
-                    }
-                    drop(self.ifaces.remove(idx));
-                    self.closed.remove(idx);
-                    let gone = self.peers.remove(idx);
-                    self.pending
-                        .extend(gone.into_iter().map(TransportEvent::PeerDisconnected));
-                }
-                if self.next >= self.ifaces.len() {
-                    self.next = 0;
-                }
-            }
+            IfaceChange::Detach(kind) => self.remove_where(|iface| iface.kind() == kind),
+            IfaceChange::DetachTcpClient(peer) => self.remove_where(
+                |iface| matches!(iface, Iface::Client(client) if client.peer_addr() == peer),
+            ),
         }
         // The caller gave up waiting: the change stands all the same.
         let _ = request.applied.send(());
+    }
+
+    /// Drop every interface `gone` picks; each peer it had reported up and
+    /// not yet down is reported down once.
+    fn remove_where(&mut self, gone: impl Fn(&Iface) -> bool) {
+        let mut idx = 0;
+        while idx < self.ifaces.len() {
+            if !gone(&self.ifaces[idx]) {
+                idx += 1;
+                continue;
+            }
+            drop(self.ifaces.remove(idx));
+            self.closed.remove(idx);
+            let peers = self.peers.remove(idx);
+            self.pending
+                .extend(peers.into_iter().map(TransportEvent::PeerDisconnected));
+        }
+        if self.next >= self.ifaces.len() {
+            self.next = 0;
+        }
     }
 
     /// TASK-477: whether an interface of `kind` is in the set.

@@ -20,22 +20,24 @@ internal data class AppliedTransport(val identity: String, val set: TransportSet
  * needs the device key; the switch does not.
  *
  * Wi-Fi and BLE switch on a running node, and TCP nodes are added to it
- * (TASK-613, `addTcpPeers`). A node that is not running ([running] `null`),
- * another identity or a TCP node taken away still go through a stop (and a
- * start): the core removes TCP interfaces only all at once.
+ * and taken away one by one (TASK-613 `addTcpPeers`, TASK-616
+ * `removeTcpPeers`). Only a node that is not running ([running] `null`) or
+ * another identity go through a stop (and a start).
  *
  * TASK-479: so does nothing left to run on: the node keeps running with no
  * interface, and the last transport comes back by a switch too, with the
  * key locked. Only "Stop" stops it.
  */
 internal fun switchesHot(running: AppliedTransport?, identity: String, target: TransportSet): Boolean =
-    running != null &&
-        running.identity == identity &&
-        target.tcpNodes.containsAll(running.set.tcpNodes)
+    running != null && running.identity == identity
 
 /** TASK-613: the TCP nodes of [target] the [running] node does not have yet. */
 internal fun addedTcpNodes(running: TransportSet, target: TransportSet): List<String> =
     target.tcpNodes.filterNot { it in running.tcpNodes }
+
+/** TASK-616: the TCP nodes the [running] node has and [target] does not keep. */
+internal fun removedTcpNodes(running: TransportSet, target: TransportSet): List<String> =
+    running.tcpNodes.filterNot { it in target.tcpNodes }
 
 /**
  * TASK-517: the set to persist and to show once an apply of [asked] ended,

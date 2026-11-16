@@ -480,7 +480,8 @@ class MinService : Service() {
      *
      * TASK-613: TCP nodes [target] adds are connected to the running node
      * (`addTcpPeers`), so the links through the nodes it already has, Wi-Fi
-     * and BLE stay up.
+     * and BLE stay up; TASK-616: the ones it drops are taken away the same
+     * way (`removeTcpPeers`).
      *
      * @return the added TCP nodes the core refused (TASK-517), or `null` if
      *   the node turned out not to be running: the caller starts it.
@@ -488,8 +489,12 @@ class MinService : Service() {
     private suspend fun switchTransport(identity: String, target: TransportSet, device: String?): List<String>? {
         val was = applied?.set ?: return null
         val added = addedTcpNodes(was, target)
+        val removed = removedTcpNodes(was, target)
         val refused = try {
             nodeApi.setLocalTransports(target.wifi, target.ble, device)
+            // Taken away first: an entry edited in place is the same address
+            // under another link, and it must not be held as already connected.
+            if (removed.isNotEmpty()) nodeApi.removeTcpPeers(tcpPeersOf(removed))
             if (added.isEmpty()) emptyList() else refusedNodes(added, nodeApi.addTcpPeers(tcpPeersOf(added)))
         } catch (e: FfiException.NotRunning) {
             Timber.w("transport switch: the node is not running — starting it")
@@ -503,7 +508,7 @@ class MinService : Service() {
         if (target.ble && !was.ble) nodeUrl?.let(::spawnBleRadio)
         if (target.wifi) acquireMulticast() else releaseMulticast()
         applied = AppliedTransport(identity, target.copy(tcpNodes = target.tcpNodes - refused.toSet()))
-        Timber.i("transport switched wifi=%b ble=%b tcp added=%d", target.wifi, target.ble, added.size)
+        Timber.i("transport switched wifi=%b ble=%b tcp added=%d removed=%d", target.wifi, target.ble, added.size, removed.size)
         // PROD-ANDROID-FGS: the FGS type follows BLE.
         updateForegroundType(target.ble)
         updateNotification()

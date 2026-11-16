@@ -20,6 +20,8 @@ pub(super) enum IfaceChange {
     Attach(Box<Iface>),
     /// Remove every interface of this kind.
     Detach(InterfaceKind),
+    /// TASK-616: remove the outbound TCP client connected to this address.
+    DetachTcpClient(std::net::SocketAddr),
 }
 
 /// A change and the acknowledgement sent once it is applied.
@@ -74,6 +76,16 @@ impl IfaceSwitch {
     /// reported up and not yet down is reported down once.
     pub fn detach(&self, kind: InterfaceKind) -> Applied {
         self.request(IfaceChange::Detach(kind))
+    }
+
+    /// TASK-616: remove the outbound TCP client connected to `peer`
+    /// ([`TcpClientHandle::peer_addr`]); the other interfaces, the other TCP
+    /// clients among them, are not touched. Its peer, if reported up and
+    /// not yet down, is reported down once. No such client changes nothing.
+    ///
+    /// [`TcpClientHandle::peer_addr`]: crate::TcpClientHandle::peer_addr
+    pub fn detach_tcp_client(&self, peer: std::net::SocketAddr) -> Applied {
+        self.request(IfaceChange::DetachTcpClient(peer))
     }
 
     fn request(&self, change: IfaceChange) -> Applied {
