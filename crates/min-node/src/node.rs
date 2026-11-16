@@ -1591,6 +1591,22 @@ pub async fn node_loop<T: Transport>(
                         .await;
                     }
                     request_node_path_at_start(&env, &transport, &mut state).await;
+                    // TASK-594: a node that never announces itself is not
+                    // pushed its mail, so a neighbour is its cue to pull.
+                    // Only with a live path: without one the node's
+                    // announce opens it and starts the sync by itself.
+                    if env.config.propagation.node_dest().is_some_and(|node| {
+                        state
+                            .paths
+                            .path_table
+                            .get(&node)
+                            .is_some_and(|entry| entry.announce_wire.is_some())
+                    }) {
+                        state
+                            .propagation
+                            .sync_debt
+                            .neighbour_came(tokio::time::Instant::now());
+                    }
                     delivery::redrive_for_new_neighbour(
                         &state.store,
                         &mut state.delivery.neighbour_redrive_at,

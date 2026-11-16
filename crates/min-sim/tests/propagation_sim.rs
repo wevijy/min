@@ -69,6 +69,45 @@ fn offline_recipient_is_served_by_propagation_node() {
     );
 }
 
+/// TASK-594: the scene with nobody's personal announce on the air. The
+/// recipient is the node's client too and leaves at 4 s, after its
+/// start-of-session sync, so the path to the node is known when it returns
+/// and no announce of the node "opens" it again.
+fn run_without_personal_announce() -> WorkloadReport {
+    run_scene(|loaded| {
+        loaded.personal_announce = Some(false);
+        loaded
+            .scenario
+            .propagation
+            .as_mut()
+            .expect("scene with a node")
+            .nodes[0]
+            .clients
+            .push(NodeId(2));
+        let leaves = loaded
+            .scenario
+            .schedule
+            .iter_mut()
+            .find(|event| matches!(event.action, min_sim::ScheduledAction::NodeOffline { .. }))
+            .expect("the recipient leaves");
+        leaves.at_ms = 4_000;
+    })
+}
+
+/// TASK-594: a recipient that never announces itself takes its mail from
+/// the node when it comes back: the node cannot push to an address it has
+/// no path to, so the returning neighbour is the recipient's cue to pull.
+#[test]
+fn a_silent_recipient_pulls_its_mail_when_it_returns() {
+    let e2e = run_without_personal_announce();
+    assert_eq!(e2e.sent, 1, "the scene is built for exactly one send");
+    assert_eq!(
+        e2e.delivery_ratio, 1.0,
+        "the mail stayed on the node: delivered {}/{}",
+        e2e.delivered, e2e.sent
+    );
+}
+
 /// Main counterfactual: the same scene, the same seed, the same acquaintances — only the
 /// propagation role is missing. Without it the scene would measure nothing: the first version
 /// of any

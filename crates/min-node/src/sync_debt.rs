@@ -31,6 +31,15 @@ pub const SYNC_RETRY_MAX: Duration = Duration::from_secs(15 * 60);
 pub const SYNC_CONTINUE_AFTER_CAP: Duration = Duration::from_secs(5);
 
 /// The owed-sync state of one node.
+/// TASK-594: how long after a neighbour connects the mailbox is pulled.
+/// Neighbours that come together share one pull.
+pub const NEIGHBOUR_PULL_DELAY: Duration = Duration::from_secs(2);
+
+/// TASK-594: the least pause between two pulls owed to a new neighbour. A
+/// pull is a PQ Link to the node, so a flapping connection must not buy one
+/// each time; the pull is put off, not dropped.
+pub const NEIGHBOUR_PULL_MIN_GAP: Duration = Duration::from_secs(60);
+
 #[derive(Debug)]
 pub struct SyncDebt {
     owed: bool,
@@ -38,6 +47,8 @@ pub struct SyncDebt {
     /// has not been seen ending yet: the first idle poll schedules the retry.
     next_at: Option<Instant>,
     backoff: Duration,
+    /// When the last pull owed to a new neighbour was due.
+    neighbour_pull_at: Option<Instant>,
 }
 
 impl Default for SyncDebt {
@@ -46,6 +57,7 @@ impl Default for SyncDebt {
             owed: false,
             next_at: None,
             backoff: SYNC_RETRY_BASE,
+            neighbour_pull_at: None,
         }
     }
 }
@@ -59,7 +71,28 @@ impl SyncDebt {
 
     /// The node said there is nothing more: nothing is owed.
     pub fn finished(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            neighbour_pull_at: self.neighbour_pull_at,
+            ..Self::default()
+        };
+    }
+
+    /// TASK-594: a neighbour connected while the path to the node is live,
+    /// so no announce of the node will start a sync. The mailbox is owed a
+    /// pull [`NEIGHBOUR_PULL_DELAY`] from `now`, and no sooner than
+    /// [`NEIGHBOUR_PULL_MIN_GAP`] after the previous such pull. A sync that
+    /// is running or already owed is left as it is.
+    pub fn neighbour_came(&mut self, now: Instant) {
+        if self.owed {
+            return;
+        }
+        let mut at = now + NEIGHBOUR_PULL_DELAY;
+        if let Some(last) = self.neighbour_pull_at {
+            at = at.max(last + NEIGHBOUR_PULL_MIN_GAP);
+        }
+        self.owed = true;
+        self.next_at = Some(at);
+        self.neighbour_pull_at = Some(at);
     }
 
     /// The sync stopped at the round cap with mail left on the node.
@@ -135,6 +168,25 @@ mod tests {
             .map(|d| d.as_secs())
             .collect();
         assert_eq!(gaps, vec![30, 61, 121, 241, 481, 901, 901]);
+    }
+
+    #[test]
+    fn a_new_neighbour_owes_one_paced_pull() {
+        let start = Instant::now();
+        let mut debt = SyncDebt::default();
+        debt.neighbour_came(start);
+        // A second neighbour inside the delay shares the pull.
+        debt.neighbour_came(start + Duration::from_secs(1));
+        assert!(!debt.poll(start + Duration::from_secs(1), true));
+        assert!(debt.poll(start + NEIGHBOUR_PULL_DELAY, true));
+        debt.started();
+        debt.finished();
+        // The next neighbour waits out the gap since the previous pull.
+        let again = start + Duration::from_secs(10);
+        debt.neighbour_came(again);
+        let due = start + NEIGHBOUR_PULL_DELAY + NEIGHBOUR_PULL_MIN_GAP;
+        assert!(!debt.poll(due - Duration::from_secs(1), true));
+        assert!(debt.poll(due, true));
     }
 
     #[test]
