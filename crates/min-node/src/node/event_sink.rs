@@ -440,6 +440,13 @@ impl EventSink {
         field.fetch_add(by, Ordering::Relaxed);
     }
 
+    /// TASK-594: a sync with the own storage node went up unnamed.
+    pub(crate) fn note_unnamed_sync(&self) {
+        self.metrics
+            .prop_sync_unnamed
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// TASK-170 §3.0: one counter of the bundle relay.
     pub fn note_bundle_relay(&self, counter: crate::bundle_relay::RelayCounter) {
         use crate::bundle_relay::RelayCounter as C;

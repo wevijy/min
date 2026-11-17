@@ -667,6 +667,9 @@ pub struct Metrics {
     /// tick: zero here means "A never went", and this is told apart from
     /// "went and did not arrive" by the fields below.
     pub prop_peer_sync_started: AtomicU64,
+    /// TASK-594: syncs with the own storage node raised under a throwaway
+    /// identity. Zero with a sync expected says the node collected by name.
+    pub prop_sync_unnamed: AtomicU64,
     /// `PROP-PEER-SYNC-DRIVER` (**decision F1(b)**): the peer has something to give, but no
     /// card ever brought us its key. The node sends no route request — the path to a peer
     /// is taken only from its card — so an unreachable peer is visible ONLY here.
@@ -1122,6 +1125,7 @@ impl Metrics {
             ratchet_hs_exhausted: self.ratchet_hs_exhausted.load(Ordering::Relaxed),
             ratchet_stale_sender: self.ratchet_stale_sender.load(Ordering::Relaxed),
             prop_peer_sync_started: self.prop_peer_sync_started.load(Ordering::Relaxed),
+            prop_sync_unnamed: self.prop_sync_unnamed.load(Ordering::Relaxed),
             prop_peer_no_path: self.prop_peer_no_path.load(Ordering::Relaxed),
             prop_peer_link_failed: self.prop_peer_link_failed.load(Ordering::Relaxed),
             prop_peer_bodies_sent: self.prop_peer_bodies_sent.load(Ordering::Relaxed),
@@ -1565,6 +1569,8 @@ pub struct MetricsSnapshot {
     /// "the mechanism did not exist" only where the arm asserts that the path
     /// was executed.
     pub prop_peer_sync_started: u64,
+    /// See [`Metrics::prop_sync_unnamed`].
+    pub prop_sync_unnamed: u64,
     /// See [`Self::prop_peer_sync_started`].
     pub prop_peer_no_path: u64,
     /// See [`Self::prop_peer_sync_started`].

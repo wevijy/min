@@ -12395,6 +12395,62 @@ mod bundle_relay_node_tests {
         crate::pair::wait::WaitPayload::Wire(Arc::from(wire))
     }
 
+    /// TASK-594: a sync raised under a throwaway identity names none of the
+    /// contacts whose bundles wait, then or on a later tick: the set repeats
+    /// from visit to visit and would tie the unnamed visits together. The
+    /// named arm asks, so the arm without asking is not a scene that never
+    /// reached the question.
+    #[tokio::test]
+    async fn an_unnamed_sync_names_no_waiting_contact_to_the_storage_node() {
+        for unnamed in [false, true] {
+            let mut alice = Node::new(false);
+            let (_bob, bob_dest) = identity();
+            alice.link_as(
+                SYNC_LINK,
+                crate::link::state::LinkTargetKind::Propagation,
+                None,
+                crate::link::state::LinkRole::Initiator,
+            );
+            let now = tokio::time::Instant::now();
+            let alice_me = Arc::clone(&alice.me);
+            alice
+                .state
+                .pairs
+                .wait
+                .push(bob_dest.hash, message(&alice_me, &bob_dest), now)
+                .expect("scene: the send waits");
+            // A contact met through a card: Alice has mailboxes to walk, so
+            // the unnamed sync stays on its Link as in the app.
+            alice
+                .state
+                .rendezvous
+                .set(bob_dest.hash, zeroize::Zeroizing::new([7u8; 32]));
+            super::client_channel::start_sync(
+                SYNC_LINK,
+                alice.dest.hash,
+                [0x22; ADDRESS_LEN],
+                unnamed,
+                std::time::Duration::from_secs(30),
+                Clock::real(),
+                &alice.out,
+                &alice.sink,
+                &mut alice.state,
+            )
+            .await;
+            alice.tick(now).await;
+            assert_eq!(
+                alice.metrics.snapshot().bundle_cached_asked,
+                u64::from(!unnamed),
+                "unnamed = {unnamed}"
+            );
+            assert_eq!(
+                alice.metrics.snapshot().prop_sync_unnamed,
+                u64::from(unnamed),
+                "unnamed = {unnamed}: the arm ran its branch"
+            );
+        }
+    }
+
     /// §3.0 order item 2: a peer that waits for its bundle with no path is
     /// asked of the storage node over the sync Link, and the answer binds it
     /// and releases its wait. A peer with a path, whose direct pull runs,

@@ -570,7 +570,7 @@ async fn start_chat<T: Transport>(
 
 /// `PKT-F10d` G1 after the upgrade: remember the round and ask for the list.
 #[allow(clippy::too_many_arguments)]
-async fn start_sync<T: Transport>(
+pub(super) async fn start_sync<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     my_dest: [u8; ADDRESS_LEN],
     node: [u8; ADDRESS_LEN],
@@ -610,23 +610,19 @@ async fn start_sync<T: Transport>(
             link_id = %hex::encode(link_id),
             "TASK-594: sync leg upgraded under a throwaway identity → mailboxes asked"
         );
+        if let Some(sink) = events_tx {
+            sink.note_unnamed_sync();
+        }
         emit(
             events_tx,
             NodeEvent::PropagationSyncState {
                 status: crate::events::PropagationSyncStatus::Requested,
             },
         );
+        // Nor are the contacts whose bundles wait asked of the node here,
+        // now or later (`bundle_relay.sync_link` stays unset): their
+        // addresses would name this node's circle, the same set each visit.
         super::propagation::next_sync_stage(link_id, transport, events_tx, clock, state).await;
-        if state.propagation.sync_links.contains_key(&link_id) {
-            state.bundles.bundle_relay.sync_link = Some(link_id);
-            super::bundle_relay::ask_storage_node(
-                tokio::time::Instant::now(),
-                transport,
-                events_tx,
-                state,
-            )
-            .await;
-        }
         return;
     }
     let req = crate::propagation::sync::SyncRequest::list(my_dest);
