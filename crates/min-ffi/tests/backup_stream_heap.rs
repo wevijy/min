@@ -166,8 +166,13 @@ fn a_100_mib_file_goes_round_without_the_heap_growing_with_it() {
         "heap peak, 1 MiB file: export {small_export} B, import {small_import} B; \
          100 MiB file: export {big_export} B, import {big_import} B"
     );
-    // Live control: the instrument sees a file read whole.
-    let (_, whole) = peak_over(|| {
+    // A file 99 MiB larger moves the peak by less than one buffer's worth.
+    let slack = 512 * 1024;
+    // Live control: the instrument sees a file read whole, to within the
+    // same slack. The counter is shared by every thread of the binary, so
+    // what another one frees during the read comes off the peak: a bar at
+    // the file's exact size failed by 753 B once (TASK-621).
+    let (read, whole) = peak_over(|| {
         std::fs::read(
             std::fs::read_dir(files_dir_for(&big_dst.join(NAME).join("messages.db")))
                 .unwrap()
@@ -180,11 +185,13 @@ fn a_100_mib_file_goes_round_without_the_heap_growing_with_it() {
         .len()
     });
     assert!(
-        whole as u64 >= 100 * MIB,
-        "control: a whole read shows, {whole} B"
+        read as u64 > 100 * MIB,
+        "control: the file read is the big one, {read} B"
     );
-    // A file 99 MiB larger moves the peak by less than one buffer's worth.
-    let slack = 512 * 1024;
+    assert!(
+        whole + slack >= read,
+        "control: a whole read of {read} B shows only {whole} B"
+    );
     assert!(
         big_export < small_export + slack,
         "export peak grew with the file: {small_export} → {big_export}"
