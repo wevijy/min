@@ -223,6 +223,13 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             // (`NodeEvent.PropagationNodeAnnounced`), not manual hex input.
             // No automatic selection of the first element — selection only by a tap.
             SectionLabel(stringResource(R.string.net_propagation_label), count = ui.propagationNodes.size)
+            // TASK-588: what a mail node is for, in place of the jargon of its old name.
+            Text(
+                stringResource(R.string.net_propagation_note),
+                color = MaterialTheme.minColors.text3,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+            )
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                 if (ui.propagationNodes.isEmpty()) {
                     Text(

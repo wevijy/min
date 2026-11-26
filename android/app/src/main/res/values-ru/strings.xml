@@ -12,7 +12,7 @@
     <string name="onb_gen_keys">Создаём ваши ключи…</string>
     <string name="onb_err_create">Не удалось создать профиль. Попробуйте ещё раз.</string>
     <!-- IDEXPORT base-3 M4: обязательный показ backup-фразы при создании -->
-    <string name="onb_backup_title">Ваша секретная фраза</string>
+    <string name="onb_backup_title">Ваша фраза восстановления</string>
     <string name="onb_backup_hint">Это единственный способ восстановить аккаунт. Запишите слова офлайн по порядку и храните в надёжном месте.</string>
     <string name="onb_backup_saved">Я записал</string>
     <string name="onb_relay_title">Помогать сети?</string>
@@ -27,25 +27,25 @@
     <!-- identity -->
     <string name="id_title">Аккаунт и идентификатор</string>
     <string name="id_your_id">Ваш идентификатор</string>
-    <string name="id_backup_phrase">Секретная фраза</string>
+    <string name="id_backup_phrase">Фраза восстановления</string>
     <string name="id_show">Показать</string>
     <string name="id_copy">Скопировать</string>
     <string name="copied">Скопировано</string>
-    <string name="id_backup_warn">Не показывайте секретную фразу никому. У кого она есть, тот может выдать себя за вас.</string>
+    <string name="id_backup_warn">Не показывайте фразу восстановления никому. У кого она есть, тот может выдать себя за вас.</string>
     <string name="id_change_name">Изменить имя</string>
     <string name="id_name_hint">Имя профиля</string>
     <string name="id_err_no_profile">Профиль не найден. Перезапустите Min; если не поможет, восстановите его из резервной копии.</string>
     <string name="id_err_load">Не удалось загрузить профиль. Закройте экран и откройте его снова.</string>
     <string name="id_rename_failed">Не удалось сменить имя. Возможно, оно уже занято — попробуйте другое.</string>
     <string name="id_save">Сохранить</string>
-    <string name="id_backup_unavailable">Для этого аккаунта секретная фраза недоступна (создан в старой версии или импортирован).</string>
+    <string name="id_backup_unavailable">Для этого аккаунта фраза восстановления недоступна (создан в старой версии или импортирован).</string>
     <string name="id_backup_locked">Пока приложение заблокировано, фразу не показать. Разблокируйте и попробуйте снова.</string>
     <string name="id_backup_failed">Не удалось показать фразу. Попробуйте ещё раз.</string>
     <!-- U6 FT-3: gate перед показом backup-фразы при включённом app-lock -->
     <string name="id_gate_title">Подтвердите доступ</string>
-    <string name="id_gate_sub">Введите PIN, чтобы показать секретную фразу</string>
+    <string name="id_gate_sub">Введите PIN, чтобы показать фразу восстановления</string>
     <string name="id_gate_denied_title">Показ недоступен</string>
-    <string name="id_gate_denied_body">PIN был сброшен через «Забыли PIN?», то есть владение аккаунтом на этом устройстве не подтверждено. Секретную фразу мы больше не показываем — она у вас записана при создании аккаунта.</string>
+    <string name="id_gate_denied_body">PIN был сброшен через «Забыли PIN?», то есть владение аккаунтом на этом устройстве не подтверждено. Фразу восстановления мы больше не показываем — она у вас записана при создании аккаунта.</string>
     <!-- MSGR-PROFILE: локальный профиль (статус/акцент/фото) -->
     <string name="profile_status">Статус</string>
     <string name="profile_status_hint">Чем заняты?</string>
@@ -168,7 +168,7 @@
     <string name="s_privacy">Приватность</string>
     <string name="s_privacy_sub">Замок, что видят собеседники, уведомления, заблокированные</string>
     <string name="s_recovery_backup">Восстановление и резервная копия</string>
-    <string name="s_recovery_backup_sub">Пароль, секретная фраза, копия аккаунта</string>
+    <string name="s_recovery_backup_sub">Пароль, фраза восстановления, копия аккаунта</string>
     <string name="privacy_title">Приватность</string>
     <string name="recovery_backup_title">Восстановление и резервная копия</string>
     <!-- SCRSEC-2: A (default ON) — попросить собеседников; B (default OFF) — скрыть свой экран -->
@@ -196,7 +196,7 @@
 
     <!-- net settings -->
     <string name="net_title">Сеть</string>
-    <string name="net_transports">Транспорты</string>
+    <string name="net_transports">Связь</string>
     <string name="net_peer_label">Адрес узла</string>
     <string name="net_peer_hint">127.0.0.1:4242 или 192.168.1.5:4242</string>
     <string name="net_connect">Подключиться</string>
@@ -213,11 +213,11 @@
     <string name="net_relay_threshold_title">Порог заряда</string>
     <string name="net_relay_threshold_sub">Без зарядки передаёт, пока заряд выше %1$d %%</string>
     <string name="net_relay_threshold_sub_unused">Не нужен: телефон передаёт только на зарядке</string>
-    <string name="net_relay_tcp_metered_title">Через TCP-узел по мобильным данным</string>
+    <string name="net_relay_tcp_metered_title">Через интернет-узел по мобильным данным</string>
     <string name="net_relay_tcp_metered_sub_off">На интернет-узел — только по безлимитной сети, обычно Wi-Fi. Через Bluetooth и локальный Wi-Fi телефон передаёт и так</string>
     <string name="net_relay_tcp_metered_sub_on">На интернет-узел и по мобильным данным — расходует трафик</string>
 
-    <string name="net_nodes_label">Узлы подключения</string>
+    <string name="net_nodes_label">Узлы для связи через интернет</string>
     <string name="net_node_add">Добавить узел</string>
     <string name="net_node_connected">Подключён</string>
     <string name="net_node_local_saved">Локальный · сохранён</string>
@@ -239,7 +239,8 @@
     <string name="net_prop_saved">Сохранено</string>
 
     <!-- `PROP-ACK-MVP`: discoverable propagation-node list. -->
-    <string name="net_propagation_label">Узлы хранения почты</string>
+    <string name="net_propagation_label">Почтовые узлы</string>
+    <string name="net_propagation_note">Хранят сообщения, пока вы не в сети</string>
     <string name="net_propagation_empty">Пока не услышано ни одного узла</string>
     <string name="net_propagation_disabled_badge">не принимает почту сейчас</string>
 
@@ -301,10 +302,10 @@
          подмены по имени + диалог подтверждения перед 1-й отправкой. S8c: смена
          ключа = новый dest-hash = новый контакт, поэтому реальная угроза —
          подмена именем, а не «тот же контакт сменил ключ». -->
-    <string name="sec_unverified_banner">Личность не подтверждена — сверьте по QR</string>
+    <string name="sec_unverified_banner">Контакт не проверен — проверьте по QR при встрече</string>
     <string name="sec_impersonation_banner">⚠ Другой контакт использует это же имя — возможна подмена. Сверьте по QR</string>
-    <string name="sec_send_unverified_title">Контакт не подтверждён</string>
-    <string name="sec_send_unverified_body">Личность «%1$s» не подтверждена по QR. Отправить всё равно?</string>
+    <string name="sec_send_unverified_title">Контакт не проверен</string>
+    <string name="sec_send_unverified_body">Контакт «%1$s» не проверен по QR. Отправить всё равно?</string>
     <string name="sec_send_anyway">Отправить</string>
     <string name="sec_verify_now">Проверить</string>
     <string name="chat_empty">Сообщений пока нет</string>
@@ -370,7 +371,7 @@
     <string name="chat_pinned_cd">Закреплён</string>
     <string name="chat_block_contact">Заблокировать</string>
     <string name="chat_block_dialog_title">Заблокировать %1$s?</string>
-    <string name="chat_block_dialog_body">Этот человек больше не увидит, что вы рядом, и не найдёт ваш телефон в сети. Снять блокировку можно в настройках, в разделе «Приватность»; чтобы снова переписываться, обменяйтесь карточками заново.</string>
+    <string name="chat_block_dialog_body">Этот человек больше не увидит, что вы рядом, и не найдёт ваш телефон в сети. Снять блокировку можно в настройках, в разделе «Приватность»; чтобы снова переписываться, обменяйтесь визитками заново.</string>
     <string name="chat_rename_contact">Переименовать</string>
     <string name="chat_rename_dialog_title">Переименовать контакт</string>
     <string name="chat_rename_hint">Имя</string>
@@ -430,7 +431,7 @@
     <string name="applock_delete">Удалить</string>
     <string name="applock_digits_entered">Введено цифр: %1$d</string>
     <string name="applock_forgot">Забыли PIN?</string>
-    <string name="applock_forgot_body">PIN восстановить нельзя — это лишь защита от чужого доступа к разблокированному устройству. Сброс снимет замок. Ваши сообщения сохранятся (они зашифрованы отдельно).\n\nПосле сброса секретная фраза на этом устройстве больше не показывается: доказать владение будет нечем.</string>
+    <string name="applock_forgot_body">PIN восстановить нельзя — это лишь защита от чужого доступа к разблокированному устройству. Сброс снимет замок. Ваши сообщения сохранятся (они зашифрованы отдельно).\n\nПосле сброса фраза восстановления на этом устройстве больше не показывается: доказать владение будет нечем.</string>
     <string name="applock_forgot_confirm">Сбросить замок</string>
     <!-- MSGR-APPLOCK A4: настройки + биометрия -->
     <string name="s_applock">Блокировка приложения</string>
@@ -482,7 +483,7 @@
     <string name="recovery_logout_body">Приложение заблокируется. Войти обратно можно только этим паролем — восстановления пароля нет. Переписки сохранятся (зашифрованы отдельно).</string>
     <string name="recovery_logout_confirm">Выйти</string>
     <string name="recovery_gate_title">Введите пароль восстановления</string>
-    <string name="recovery_gate_hint">Это пароль восстановления — не PIN и не секретная фраза. Без него вход невозможен.</string>
+    <string name="recovery_gate_hint">Это пароль восстановления — не PIN и не фраза восстановления. Без него вход невозможен.</string>
     <string name="recovery_wrong">Неверный пароль</string>
     <string name="recovery_key_unavailable">Пароль не сохранён: не удалось прочитать ключ этого телефона.</string>
     <string name="recovery_wrap_failed">Пароль не сохранён: шифрование не удалось. Ничего не изменилось — попробуйте ещё раз.</string>
@@ -707,8 +708,8 @@
     </plurals>
     <string name="search_more">Искать дальше</string>
     <string name="new_conv_title">Новый разговор</string>
-    <string name="new_conv_add_contact_sub">Показать свою карточку, отсканировать чужую или приложить телефоны</string>
-    <string name="new_conv_no_contacts">Контактов пока нет. Добавьте первого: покажите свою карточку или отсканируйте чужую.</string>
+    <string name="new_conv_add_contact_sub">Показать свою визитку, отсканировать чужую или приложить телефоны</string>
+    <string name="new_conv_no_contacts">Контактов пока нет. Добавьте первого: покажите свою визитку или отсканируйте чужую.</string>
     <string name="new_conv_group_title">Новая группа</string>
     <string name="new_conv_group_sub">Приватная группа: пишут все, сквозное шифрование</string>
     <string name="new_conv_channel_title">Новый канал</string>
@@ -724,7 +725,7 @@
     <string name="nfc_running_title">Держите телефоны рядом</string>
     <string name="nfc_running_body">Контакты идут в обе стороны за одно касание. Экраны включены и разблокированы.</string>
     <string name="nfc_done_title">Вы в контактах друг у друга</string>
-    <string name="nfc_done_body">Ключи сверены, телефоны можно убрать. Напишите сразу или добавьте ещё кого-нибудь.</string>
+    <string name="nfc_done_body">Контакт проверен, телефоны можно убрать. Напишите сразу или добавьте ещё кого-нибудь.</string>
     <string name="nfc_ring_percent">%1$d%%</string>
     <string name="nfc_ring_stage">этап %1$d из %2$d</string>
     <string name="nfc_ring_done">готово</string>
@@ -792,7 +793,7 @@
     <string name="verify_loading">Загрузка…</string>
     <string name="verify_instruction">Сверьте это число с собеседником по доверенному каналу (личная встреча или звонок). Совпало — переписку читаете только вы двое.</string>
     <string name="verify_bad_hash">— не удалось получить число —</string>
-    <string name="verify_qr_hint">Ваша карточка — при встрече пусть собеседник откроет «Рядом» → «Добавить контакт» → «Сканировать» и подержит камеру, пока не соберутся все кадры (это подтвердит контакт автоматически):</string>
+    <string name="verify_qr_hint">Ваша визитка — при встрече пусть собеседник откроет «Контакты» → «Добавить контакт» → «Сканировать» и подержит камеру, пока не соберутся все кадры (контакт станет проверенным сам):</string>
     <string name="verify_mark_verified">Отметить проверенным</string>
     <string name="verify_mark_verified_sub">После успешной сверки числа вручную</string>
     <string name="verify_peer_address">Адрес контакта</string>
@@ -853,7 +854,7 @@
     <string name="channel_invite_failed">Не удалось вступить. Попробуйте ещё раз.</string>
     <string name="nav_back">Назад</string>
     <string name="chat_identity_verified">Идентичность подтверждена</string>
-    <string name="err_service_connecting">Сервис подключается, повторите</string>
+    <string name="err_service_connecting">Min ещё запускается, попробуйте через секунду</string>
     <string name="err_wifi_iface_missing">Wi-Fi выключен — включите его</string>
     <string name="err_node_connect">Не удалось подключиться к узлу. Проверьте адрес и сеть.</string>
     <string name="err_node_not_confirmed">Узел не подтвердил, что это он, — Min к нему не подключился. Проверьте ссылку на узел.</string>
@@ -1084,8 +1085,8 @@
     <string name="card_link_read_cd">Визитка прочитана из ссылки</string>
     <string name="card_frames_cd">Кадр %1$d из %2$d</string>
     <string name="card_scan_hint">Держите камеру на QR друга, пока не соберутся все кадры. Порядок не важен.</string>
-    <string name="card_scan_checking">Проверяем карточку…</string>
-    <string name="card_scan_done_cd">Карточка собрана</string>
+    <string name="card_scan_checking">Проверяем визитку…</string>
+    <string name="card_scan_done_cd">Визитка собрана</string>
     <string name="card_scan_in_contacts">%1$s · в контактах</string>
     <string name="card_scan_another">Ещё один</string>
     <string name="card_scan_camera_needed">Чтобы прочитать QR друга, Min нужна камера.</string>
@@ -1114,7 +1115,7 @@
     <string name="onb_check_wrong">Слово %1$d не совпадает. Сверьтесь с записью.</string>
     <string name="onb_check_ok">Проверить</string>
     <string name="onb_check_later">Проверю позже</string>
-    <string name="phrase_check_reminder">Проверьте секретную фразу</string>
+    <string name="phrase_check_reminder">Проверьте фразу восстановления</string>
     <string name="phrase_check_reminder_sub">Без неё аккаунт не восстановить на другом телефоне.</string>
     <string name="phrase_check_passed">Фраза проверена.</string>
     <string name="recovery_forgot">Забыли пароль?</string>
