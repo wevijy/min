@@ -94,9 +94,12 @@ pub(super) fn set_rendezvous_secret(
         warn!(peer = %hex::encode(peer_hash), error = %e, "rendezvous secret not stored");
         return;
     }
-    state
-        .rendezvous
-        .set(peer_hash, zeroize::Zeroizing::new(*secret.expose()));
+    let secret = zeroize::Zeroizing::new(*secret.expose());
+    if from_card {
+        state.rendezvous.set_from_card(peer_hash, secret);
+    } else {
+        state.rendezvous.set(peer_hash, secret);
+    }
 }
 
 /// [`NodeCommand::AddCardSecret`].

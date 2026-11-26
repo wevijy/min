@@ -411,6 +411,43 @@ mod tests {
         assert!(next.iter().all(|t| !first.contains(t)), "a tag repeated");
     }
 
+    /// A pair still on its card's secret is neither told nor listened for
+    /// nearby: anyone who saw the card — every holder of a public link —
+    /// holds that secret too and would recognise this node, or pass for the
+    /// contact. The control is the same pair on a secret only it knows.
+    #[test]
+    fn a_card_secret_is_neither_told_nor_trusted_nearby() {
+        let bob = [0xB0; ADDRESS_LEN];
+        let card = zeroize::Zeroizing::new([7u8; 32]);
+        let (a_nonce, v_nonce) = ([1u8; NEARBY_NONCE_LEN], [2u8; NEARBY_NONCE_LEN]);
+        // Someone who saw Alice's card holds its secret as a pair with her.
+        let mut viewer = crate::rendezvous::Rendezvous::new([0xC0; ADDRESS_LEN], Clock::real());
+        viewer.set([0xAA; ADDRESS_LEN], card.clone());
+        let recognised = |alice: &crate::rendezvous::Rendezvous| {
+            let theirs = expected(&viewer, &v_nonce, &a_nonce);
+            tag_set(alice, &v_nonce, &a_nonce)
+                .iter()
+                .filter(|t| theirs.contains_key(*t))
+                .count()
+        };
+
+        let mut on_card = crate::rendezvous::Rendezvous::new([0xAA; ADDRESS_LEN], Clock::real());
+        on_card.set_from_card(bob, card.clone());
+        assert_eq!(recognised(&on_card), 0, "a card's secret was told");
+        assert!(
+            on_card.nearby_listening().is_empty(),
+            "a card's secret listened for"
+        );
+
+        let own = rendezvous_with(&[(bob, 7)]);
+        assert_eq!(
+            recognised(&own),
+            1,
+            "control: the pair's own secret is told"
+        );
+        assert_eq!(own.nearby_listening().len(), 1, "control: and listened for");
+    }
+
     /// A tag shared by two contacts — a public card's secret not replaced
     /// yet — names neither.
     #[test]

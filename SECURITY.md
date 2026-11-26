@@ -177,7 +177,9 @@ improving on the analysis is:
   per-connection tags (`UNLINK-5-CONTACTS-SCREEN-AND-NEARBY-MARK`): a
   stranger sees a fixed-size set of random-looking tags, new on each
   connection. Recognition needs the pair's secret on both sides, so a
-  contact deleted or blocked on either side stops it both ways. A relay that carries the
+  contact deleted or blocked on either side stops it both ways. A pair still on the secret of the
+  card it met by is not marked until it moves to a secret of its own in its first session: anyone
+  who saw the card, every holder of a public link among them, knows that secret. A relay that carries the
   exchange between two distant phones would make them see each other as
   near. A changing address for strangers
   (`ADDRESS-ROTATION-FOR-STRANGERS`) and consent before a stranger's

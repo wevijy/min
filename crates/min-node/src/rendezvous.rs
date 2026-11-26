@@ -231,6 +231,16 @@ impl Rendezvous {
 
     /// `peer` got a secret: listen for it from now on.
     pub fn set(&mut self, peer: [u8; ADDRESS_LEN], secret: RendezvousSecret) {
+        self.insert(peer, secret, false);
+    }
+
+    /// `peer` got the secret of its contact card: listen for it from now
+    /// on. Everyone who saw the card knows it until the pair replaces it.
+    pub fn set_from_card(&mut self, peer: [u8; ADDRESS_LEN], secret: RendezvousSecret) {
+        self.insert(peer, secret, true);
+    }
+
+    fn insert(&mut self, peer: [u8; ADDRESS_LEN], secret: RendezvousSecret, card_born: bool) {
         self.forgotten.remove(&peer);
         self.secrets.insert(
             peer,
@@ -238,7 +248,7 @@ impl Rendezvous {
                 current: secret,
                 candidate: None,
                 pending: None,
-                card_born: false,
+                card_born,
                 muted: false,
             },
         );
@@ -446,28 +456,37 @@ impl Rendezvous {
     }
 
     /// TASK-593: the secrets this node tells a direct neighbour it holds:
-    /// each pair's current one. A pair still on a revoked public card's
-    /// secret is not told: nobody is answered on it.
+    /// each pair's current one, when only the pair knows it. A pair still on
+    /// its card's secret is not told — whoever saw the card, every holder of
+    /// a public link among them, would recognise this node by it; nor is
+    /// one on a revoked public card's secret, answered on by nobody.
     pub fn nearby_speaking(&self) -> Vec<&RendezvousSecret> {
         self.secrets
             .values()
-            .filter(|secrets| !secrets.muted)
-            .map(|secrets| &secrets.current)
+            .filter_map(Self::own_current)
             .collect()
     }
 
     /// TASK-593: each secret a contact may tell this node it holds, with
-    /// the contact: the current one, and the replacement agreed or offered.
+    /// the contact: the current one, when only the pair knows it, and the
+    /// replacement offered. A card's secret — the current one not replaced
+    /// yet, or the one kept beside it — is not listened for: anyone who saw
+    /// the card could pass for the contact.
     pub fn nearby_listening(&self) -> Vec<([u8; ADDRESS_LEN], &RendezvousSecret)> {
         self.secrets
             .iter()
             .flat_map(|(peer, secrets)| {
-                std::iter::once(&secrets.current)
-                    .chain(secrets.candidate.as_ref())
+                Self::own_current(secrets)
+                    .into_iter()
                     .chain(secrets.pending.as_ref())
                     .map(move |secret| (*peer, secret))
             })
             .collect()
+    }
+
+    /// The pair's current secret when nobody else can hold it.
+    fn own_current(secrets: &RendezvousSecrets) -> Option<&RendezvousSecret> {
+        (!secrets.muted && !secrets.card_born).then_some(&secrets.current)
     }
 
     /// TASK-594: every mailbox address mail for this node may lie under
