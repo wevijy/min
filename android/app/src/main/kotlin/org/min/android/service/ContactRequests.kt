@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.min.android.di.AppContainer
+import org.min.android.store.ContactStore
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import uniffi.min_ffi.NodeEvent
@@ -78,3 +80,16 @@ internal fun splitRequests(
         .map { it.second }
     return kept to rows
 }
+
+/**
+ * TASK-619: keep the profile [ev] brought for a contact or an open request
+ * ([ContactStore.keepProfile]); anyone else's is not written — what a
+ * stranger calls itself does not reach the disk (TASK-593). `true` when it
+ * was kept.
+ */
+internal fun keepPeerProfile(contacts: ContactStore, ev: NodeEvent.ProfileReceived): Boolean {
+    val peer = ev.peerHashHex
+    if (!contacts.isContact(peer) && !AppContainer.requests.isRequest(peer)) return false
+    return contacts.keepProfile(peer, ev.name, ev.status, ev.sentAtMs)
+}
+

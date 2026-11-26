@@ -50,6 +50,38 @@ class ContactRequestsTest {
     }
 
     /**
+     * TASK-619: a profile is kept for a contact or an open request, and
+     * never for a stranger (TASK-593: what a stranger calls itself is not
+     * written).
+     */
+    @Test
+    fun a_profile_is_kept_for_a_contact_or_a_request_only() {
+        val prefs = object : org.min.android.store.ContactPrefs {
+            val map = HashMap<String, String>()
+            override fun getString(key: String): String? = map[key]
+            override fun putString(key: String, value: String) {
+                map[key] = value
+            }
+            override fun remove(key: String) {
+                map.remove(key)
+            }
+        }
+        val contacts = org.min.android.store.ContactStore(prefs)
+        val vera = "c0c0".repeat(12)
+        contacts.addContact(anna.lowercase())
+        org.min.android.di.AppContainer.requests.onEvent(NodeEvent.ContactRequest(misha))
+        try {
+            fun profile(peer: String) = NodeEvent.ProfileReceived(peer, "Имя", "", 1_000)
+            assertTrue("a contact", keepPeerProfile(contacts, profile(anna.lowercase())))
+            assertTrue("an open request", keepPeerProfile(contacts, profile(misha)))
+            assertFalse("a stranger", keepPeerProfile(contacts, profile(vera)))
+            assertEquals(null, contacts.cachedName(vera))
+        } finally {
+            org.min.android.di.AppContainer.requests.settle(misha)
+        }
+    }
+
+    /**
      * AC (TASK-581): a request's chat stays out of Chats and shows under
      * "Want to add you" with the first thing it wrote; accepted, it is an
      * ordinary chat. A request that wrote nothing yet comes last, textless.

@@ -801,6 +801,9 @@ class MinService : Service() {
             // notification, only the count on the Contacts tab.
             AppContainer.requests.onEvent(ev)
             if (ev is NodeEvent.LxmfReceived) loadRequests()
+            // TASK-619: a profile is sent once per change and Link — kept here
+            // so it is not lost while no screen listens.
+            if (ev is NodeEvent.ProfileReceived) keepPeerProfile(contacts, ev)
             // LxmfReceived / BackgroundMessageSpooled (FT-net4 bug-2/7: DEK
             // locked, the content will arrive on drain after unlock) — per sender;
             // TASK-182 item 13: a group message and a channel post — per chat, with

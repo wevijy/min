@@ -37,6 +37,44 @@ private class FakePrefs : ContactPrefs {
 class ContactStoreTest {
 
     /**
+     * TASK-619 AC: a profile sent over the pair renames the contact and
+     * sets its status; an older one arriving late changes nothing; a blank
+     * name keeps the name there and a blank status clears it. The user's
+     * alias stays above the profile's name.
+     */
+    @Test
+    fun a_later_profile_renames_and_an_older_one_does_not() {
+        val s = ContactStore(FakePrefs())
+        assertTrue(s.keepProfile("h", "Миша", "в дороге", 2_000))
+        assertEquals("Миша", s.displayName("h"))
+        assertEquals("в дороге", s.cachedStatus("h"))
+
+        assertFalse("an older profile", s.keepProfile("h", "Михаил", "", 1_000))
+        assertFalse("the same profile again", s.keepProfile("h", "Михаил", "", 2_000))
+        assertEquals("Миша", s.displayName("h"))
+
+        assertTrue(s.keepProfile("h", "", "", 3_000))
+        assertEquals("a blank name keeps the name", "Миша", s.displayName("h"))
+        assertNull("a blank status clears it", s.cachedStatus("h"))
+
+        s.setName("h", "Брат")
+        assertTrue(s.keepProfile("h", "Михаил", "", 4_000))
+        assertEquals("the alias stays above", "Брат", s.displayName("h"))
+        assertEquals("Михаил", s.cachedName("h"))
+    }
+
+    /** TASK-619: an open request's name is not purged as a stranger's. */
+    @Test
+    fun a_requests_profile_name_survives_the_stranger_purge() {
+        val s = ContactStore(FakePrefs())
+        s.keepProfile("aa", "Миша", "", 1_000)
+        s.keepProfile("bb", "Чужой", "", 1_000)
+        s.purgeStrangerNames(keep = setOf("aa"))
+        assertEquals("Миша", s.cachedName("aa"))
+        assertNull("control: a stranger's name goes", s.cachedName("bb"))
+    }
+
+    /**
      * TASK-593: a name and status a stranger announced leave the disk; a
      * contact's stay, and so does the stranger's other state.
      */

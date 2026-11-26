@@ -38,6 +38,7 @@ class ContactStore(private val prefs: ContactPrefs) {
     private fun avatarKey(hash: String) = "contact.$hash.avatar_webp"
     private fun cachedStatusKey(hash: String) = "contact.$hash.cached_status"
     private fun unverifiedAckKey(hash: String) = "contact.$hash.unverified_ack"
+    private fun profileAtKey(hash: String) = "contact.$hash.profile_at"
 
     /** The stored alias, or `null` if not set. */
     fun nameFor(hash: String): String? = prefs.getString(key(hash))
@@ -96,6 +97,22 @@ class ContactStore(private val prefs: ContactPrefs) {
      */
     fun setCachedStatus(hash: String, status: String?) {
         setIfChanged(cachedStatusKey(hash), status?.trim())
+    }
+
+    /**
+     * TASK-619: the name and status [hash] sent over the pair, kept when
+     * they are later than the last kept by their signed send time
+     * ([sentAtMs]) — a profile can arrive after a newer one. A blank name
+     * keeps the one there; a blank status clears it. The user's alias stays
+     * above both ([displayName]). `true` when this one was kept.
+     */
+    fun keepProfile(hash: String, name: String, status: String, sentAtMs: Long): Boolean {
+        val last = prefs.getString(profileAtKey(hash))?.toLongOrNull()
+        if (last != null && last >= sentAtMs) return false
+        prefs.putString(profileAtKey(hash), sentAtMs.toString())
+        if (name.isNotBlank()) setCachedName(hash, name)
+        setCachedStatus(hash, status)
+        return true
     }
 
     /**
@@ -325,11 +342,12 @@ class ContactStore(private val prefs: ContactPrefs) {
      * written before, whose key names also listed the strangers' addresses
      * in `min_prefs.xml`. Returns how many entries went.
      */
-    fun purgeStrangerNames(): Int {
+    fun purgeStrangerNames(keep: Set<String> = emptySet()): Int {
         var gone = 0
         for (k in prefs.keys()) {
             val hash = STRANGER_HEARD.matchEntire(k)?.groupValues?.get(1) ?: continue
-            if (isContact(hash)) continue
+            // TASK-619: an open request's name came over its pair, not an announce.
+            if (isContact(hash) || hash in keep) continue
             prefs.remove(k)
             gone++
         }
@@ -355,6 +373,7 @@ class ContactStore(private val prefs: ContactPrefs) {
         prefs.remove(avatarKey(hash))
         prefs.remove(cachedStatusKey(hash))
         prefs.remove(unverifiedAckKey(hash))
+        prefs.remove(profileAtKey(hash))
         writeContacts(contacts() - hash)
     }
 
@@ -363,6 +382,6 @@ class ContactStore(private val prefs: ContactPrefs) {
         const val CONTACTS_SEP = ","
 
         /** The keys an announce wrote: [cachedNameKey] and [cachedStatusKey]. */
-        val STRANGER_HEARD = Regex("""contact\.([0-9a-f]+)\.(cached_name|cached_status)""")
+        val STRANGER_HEARD = Regex("""contact\.([0-9a-f]+)\.(cached_name|cached_status|profile_at)""")
     }
 }

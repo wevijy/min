@@ -681,13 +681,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             // TASK-396: an alias set before the contact list existed made a
             // contact; carry those onto the list (one write at most).
             if (only == null) contactStore.adoptAliased(items.asSequence().map { it.peerHashHex }.distinct().asIterable())
-            // TASK-593: names and statuses strangers announced before their
-            // writes stopped leave the disk once the list says who is a contact.
-            if (only == null) contactStore.purgeStrangerNames()
-            val stored = contactStore.contacts()
-            val blockedContacts = stored.filter { contactStore.isBlocked(it) }.toSet()
             // TASK-581: the open requests, before the chats are shown.
             AppContainer.requests.load { getApplication<MinApp>().nodeRepository.contactRequests(identity) }
+            // TASK-593: names and statuses strangers announced before their
+            // writes stopped leave the disk once the list says who is a contact.
+            // TASK-619: an open request keeps the name its profile brought.
+            if (only == null) contactStore.purgeStrangerNames(keep = AppContainer.requests.peers.value)
+            val stored = contactStore.contacts()
+            val blockedContacts = stored.filter { contactStore.isBlocked(it) }.toSet()
             withContext(Dispatchers.Main) {
             mergeHistory(
                 items, msgMap, chatMap, blockedPeers, ::nameFor,
@@ -1027,6 +1028,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                             st.noForwardPeers - peer
                         },
                     )
+                }
+            }
+            is NodeEvent.ProfileReceived -> {
+                // TASK-619: a contact's name and status over the pair (the
+                // service keeps them in the background too; the later wins).
+                val peer = ev.peerHashHex
+                if (keepPeerProfile(contactStore, ev)) {
+                    chatMap[peer]?.let { chatMap[peer] = it.copy(name = nameFor(peer)) }
+                    contacts.refreshContacts()
+                    publish()
                 }
             }
             is NodeEvent.AvatarReceived -> {
