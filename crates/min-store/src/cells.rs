@@ -87,6 +87,7 @@ cells! {
     FILES_PREVIEW = "files", "preview", STORE_BLOB_DOMAIN;
     DRAFT_TEXT = "drafts", "text", STORE_BLOB_DOMAIN;
     DRAFT_REPLY = "drafts", "reply", STORE_BLOB_DOMAIN;
+    ACCOUNT_STATE_VALUE = "account_state", "value", STORE_BLOB_DOMAIN;
     RENDEZVOUS_SECRET = "rendezvous_secrets", "secret", RENDEZVOUS_DOMAIN;
     RENDEZVOUS_CANDIDATE = "rendezvous_secrets", "candidate", RENDEZVOUS_DOMAIN;
     RENDEZVOUS_PENDING = "rendezvous_secrets", "pending", RENDEZVOUS_DOMAIN;

@@ -68,6 +68,7 @@ use zeroize::Zeroizing;
 
 uniffi::setup_scaffolding!();
 
+mod api_account_state;
 mod api_device;
 mod api_drafts;
 mod api_files;
@@ -90,6 +91,7 @@ mod identity_files;
 mod pending_drain;
 mod tcp_peer;
 mod tls;
+pub use api_account_state::account_state_read;
 pub use api_device::RelayPrefs;
 pub use api_files::{
     file_limits_default, ChatFilesUsage, FileLimits, FileMeta, FilePreview, FilePull,

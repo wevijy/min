@@ -60,6 +60,20 @@ class NodeRepository(private val api: NodeApiInterface) : NodeApiInterface by ap
         uniffi.min_ffi.backupImportApplyFd(configDir, content, force, fd)
     }
 
+    /**
+     * TASK-568: the snapshot under [key] in the restored store of [name],
+     * read with the backup's [deviceDek] right after the apply; `null` when
+     * the backup carries none.
+     */
+    suspend fun accountStateRead(
+        configDir: String,
+        name: String,
+        deviceDek: ByteArray,
+        key: String,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        uniffi.min_ffi.accountStateRead(configDir, name, deviceDek, key)
+    }
+
     suspend fun backupImportParse(
         blob: ByteArray,
         passphrase: String,

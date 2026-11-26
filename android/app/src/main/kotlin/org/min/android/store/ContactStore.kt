@@ -25,6 +25,9 @@ interface ContactPrefs {
  * advisor) — it survives a restart, so that chats are not shown as a hex
  * placeholder. An empty/`null` name deletes the record.
  */
+/** TASK-568: the key the address book's snapshot lives under in the store. */
+const val CONTACTS_SNAPSHOT_KEY = "android.contacts"
+
 class ContactStore(private val prefs: ContactPrefs) {
 
     private fun key(hash: String) = "contact.$hash"
@@ -377,9 +380,76 @@ class ContactStore(private val prefs: ContactPrefs) {
         writeContacts(contacts() - hash)
     }
 
+    /**
+     * TASK-568: everything this book keeps of the account — the list, and
+     * per address the alias, names, status, "verified", blocked, mutes —
+     * as bytes for the backup (`NodeApi.accountStateSet`, under
+     * [CONTACTS_SNAPSHOT_KEY]). Values as read, i.e. unsealed: the store seals the
+     * snapshot itself, and [restoreSnapshot] seals them again under this
+     * phone's key.
+     */
+    fun snapshot(): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        java.io.DataOutputStream(out).use { data ->
+            data.writeByte(SNAPSHOT_VERSION)
+            val keys = prefs.keys().filter(::isAccountKey).sorted()
+            val entries = keys.mapNotNull { k -> prefs.getString(k)?.let { k to it } }
+            data.writeInt(entries.size)
+            for ((k, v) in entries) {
+                writeText(data, k)
+                writeText(data, v)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * TASK-568: put back what [snapshot] took, after a restore: the book
+     * becomes the snapshot's — its records written, records of addresses
+     * it does not hold (an account restored over) removed. How many values
+     * were written; a snapshot of another version or a cut one changes
+     * nothing, and a key that is not this book's is skipped.
+     */
+    fun restoreSnapshot(bytes: ByteArray): Int {
+        val entries = runCatching {
+            java.io.DataInputStream(bytes.inputStream()).use { data ->
+                require(data.readByte().toInt() == SNAPSHOT_VERSION)
+                val n = data.readInt()
+                require(n in 0..SNAPSHOT_MAX_ENTRIES)
+                List(n) { readText(data) to readText(data) }.also { require(data.read() == -1) }
+            }
+        }.getOrElse { return 0 }
+        val ours = entries.filter { (k, _) -> isAccountKey(k) }
+        val kept = ours.mapTo(HashSet()) { it.first }
+        for (k in prefs.keys().filter(::isAccountKey)) if (k !in kept) prefs.remove(k)
+        for ((k, v) in ours) prefs.putString(k, v)
+        return ours.size
+    }
+
     private companion object {
         const val CONTACTS_KEY = "contacts.list"
         const val CONTACTS_SEP = ","
+
+        /** TASK-568: the layout of [snapshot]; another one is not read. */
+        const val SNAPSHOT_VERSION = 1
+
+        /** TASK-568: a cap against a corrupt count; far above any address book. */
+        const val SNAPSHOT_MAX_ENTRIES = 1_000_000
+
+        /** Whether [key] is this book's: the list, or a record of an address. */
+        fun isAccountKey(key: String): Boolean = key == CONTACTS_KEY || key.startsWith("contact.")
+
+        fun writeText(data: java.io.DataOutputStream, text: String) {
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            data.writeInt(bytes.size)
+            data.write(bytes)
+        }
+
+        fun readText(data: java.io.DataInputStream): String {
+            val n = data.readInt()
+            require(n in 0..data.available())
+            return ByteArray(n).also { data.readFully(it) }.toString(Charsets.UTF_8)
+        }
 
         /** The keys an announce wrote: [cachedNameKey] and [cachedStatusKey]. */
         val STRANGER_HEARD = Regex("""contact\.([0-9a-f]+)\.(cached_name|cached_status|profile_at)""")

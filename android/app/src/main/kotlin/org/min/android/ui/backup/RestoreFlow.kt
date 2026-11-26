@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.backup
 
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,6 +24,9 @@ import org.min.android.R
 import org.min.android.recovery.BackupRestore
 import org.min.android.security.AppLockVault
 import org.min.android.security.IdentityDek
+import org.min.android.security.sealedContactPrefs
+import org.min.android.store.CONTACTS_SNAPSHOT_KEY
+import org.min.android.store.ContactStore
 import timber.log.Timber
 import uniffi.min_ffi.BackupContent
 
@@ -141,8 +145,23 @@ internal fun rememberRestoreFlow(
                             true,
                             fd,
                         ).missing
+                        // TASK-568: the address book the backup carries, read while
+                        // the backup's key is still at hand. Not fatal: a backup made
+                        // before it has none, and the account is worth more.
+                        val book = runCatching {
+                            app.nodeRepository.accountStateRead(
+                                app.filesDir.absolutePath,
+                                content.name,
+                                content.dek,
+                                CONTACTS_SNAPSHOT_KEY,
+                            )
+                        }.onFailure { Timber.w(it, "restore: the contacts snapshot unreadable") }.getOrNull()
                         // E: point to the restored account (atomic).
                         BackupRestore.finalizeRestore(store, content.name)
+                        book?.let {
+                            ContactStore(sealedContactPrefs(app.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)))
+                                .restoreSnapshot(it)
+                        }
                     }.onSuccess {
                         BackupRestore.discardRestorePoint(point)
                     }.onFailure {

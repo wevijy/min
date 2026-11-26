@@ -2,6 +2,7 @@
 package org.min.android.ui.backup
 
 import android.content.ContentResolver
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -44,29 +45,32 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.min.android.recovery.BackupPasswordPolicy
-import org.min.android.recovery.BackupRestore
-import org.min.android.security.IdentityDek
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.recovery.BackupPasswordPolicy
+import org.min.android.recovery.BackupRestore
 import org.min.android.recovery.RecoverySession
 import org.min.android.security.AppLockVault
+import org.min.android.security.IdentityDek
+import org.min.android.security.sealedContactPrefs
+import org.min.android.store.CONTACTS_SNAPSHOT_KEY
+import org.min.android.store.ContactStore
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinRow
-import org.min.android.ui.settings.ToggleRow
 import org.min.android.ui.components.ScreenHeader
-import org.min.android.ui.theme.minColors
-import java.io.File
-import timber.log.Timber
+import org.min.android.ui.settings.ToggleRow
 import org.min.android.ui.takeWithoutSplitting
+import org.min.android.ui.theme.minColors
+import timber.log.Timber
 
 /**
  * `BACKUP-IMPORT-CAP-EXCEEDS-DEVICE-MEMORY` — the ceiling on a readable backup file
@@ -155,9 +159,19 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: synchronous FFI call, safe
         // to zero immediately afterwards.
         try {
+            val identity = app.activeIdentity ?: error("no active identity")
+            // TASK-568: the address book lives in prefs, outside the store the
+            // backup carries; its snapshot goes into the store first. A failure
+            // fails the export: a backup without the contacts is the bug.
+            app.nodeRepository.accountStateSet(
+                identity,
+                CONTACTS_SNAPSHOT_KEY,
+                ContactStore(sealedContactPrefs(app.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)))
+                    .snapshot(),
+            )
             app.nodeRepository.backupExportFd(
                 app.filesDir.absolutePath,
-                app.activeIdentity ?: error("no active identity"),
+                identity,
                 dek,
                 passphrase,
                 fd,

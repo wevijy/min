@@ -518,4 +518,45 @@ class ContactStoreTest {
         assertEquals(setOf(eve), s.contacts())
         assertFalse(s.isContact(bob))
     }
+
+    /**
+     * TASK-568: the book goes into a backup and comes back whole — the list,
+     * the alias, "verified", blocked — on a phone that kept nothing; a book
+     * restored over another account loses that account's records; a cut
+     * snapshot changes nothing.
+     */
+    @Test
+    fun the_book_goes_round_a_snapshot_and_replaces_what_was_there() {
+        val anna = "a1".repeat(16)
+        val bob = "b2".repeat(16)
+        val from = FakePrefs()
+        ContactStore(from).apply {
+            setName(anna, "Аня")
+            setVerified(anna, true)
+            setName(bob, "Боб")
+            setBlocked(bob, true)
+        }
+        from.map["wifi_on"] = "true"
+        val snapshot = ContactStore(from).snapshot()
+
+        val fresh = FakePrefs()
+        fresh.map["contacts.list"] = "c3".repeat(16)
+        fresh.map["contact.${"c3".repeat(16)}"] = "Старый"
+        fresh.map["wifi_on"] = "false"
+        val book = ContactStore(fresh)
+        assertTrue(book.restoreSnapshot(snapshot) > 0)
+        assertEquals("Аня", book.nameFor(anna))
+        assertTrue("verified", book.isVerified(anna))
+        assertTrue("blocked", book.isBlocked(bob))
+        assertEquals(ContactStore(from).contacts(), book.contacts())
+        assertTrue(anna in book.contacts())
+        assertNull("the account restored over", fresh.map["contact.${"c3".repeat(16)}"])
+        assertEquals("a phone setting is not the book's", "false", fresh.map["wifi_on"])
+
+        val cut = snapshot.copyOf(snapshot.size - 3)
+        val other = FakePrefs()
+        other.map["contacts.list"] = anna
+        assertEquals(0, ContactStore(other).restoreSnapshot(cut))
+        assertEquals(anna, other.map["contacts.list"])
+    }
 }

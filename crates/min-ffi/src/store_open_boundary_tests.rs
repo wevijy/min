@@ -156,7 +156,12 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// command. `contact_requests` only reads the mark, as `pq_binding` reads
 /// `known_destinations`: the node writes the row, nothing of its state is
 /// written from here.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 59;
+///
+/// 2026-11-27, TASK-568: +1, `account_state_read`. It reads the app's
+/// address-book snapshot from a store a restore has just written, before
+/// the restored node starts — no node runs on that store. The node never
+/// reads or writes `account_state`: no `NodeLoopState` field mirrors it.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 60;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {

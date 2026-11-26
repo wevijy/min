@@ -26,6 +26,7 @@ use rusqlite::Connection;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+pub mod account_state;
 pub mod bundle_cache;
 pub(crate) mod cells;
 pub mod channel_archive;
@@ -275,7 +276,7 @@ pub(crate) struct MemorySidecars {
 
 /// Last migration number. Tests check against it rather than a literal —
 /// otherwise every new migration would edit a dozen `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 71;
+pub const LATEST_SCHEMA_VERSION: i64 = 72;
 
 /// Address width that `0021_address_width_cutover.sql` was written for.
 ///
@@ -430,6 +431,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (69, include_str!("migrations/0069_mailbox.sql")),
     (70, include_str!("migrations/0070_contact_requests.sql")),
     (71, include_str!("migrations/0071_heard_reported.sql")),
+    (72, include_str!("migrations/0072_account_state.sql")),
 ];
 
 /// DB file permissions. `messages.db` without a DEK keeps message bodies
