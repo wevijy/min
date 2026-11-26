@@ -282,6 +282,20 @@ impl Store {
         Ok(Zeroizing::new(key))
     }
 
+    /// TASK-582: a file's plaintext size and chunk length — what serving a
+    /// segment needs — read with no key: both lie in the clear, so a locked
+    /// store answers too. `None` when the store holds no such file.
+    pub fn file_shape(&self, file_id: &[u8; FILE_ID_LEN]) -> Result<Option<(u64, u32)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT size, chunk_len FROM files WHERE file_id = ?1",
+                params![&file_id[..]],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, u32>(1)?)),
+            )
+            .optional()?)
+    }
+
     /// The file's row without its key; `Ok(None)` when there is none.
     pub fn file_info(&self, file_id: &[u8; FILE_ID_LEN]) -> Result<Option<FileInfo>> {
         let row = self

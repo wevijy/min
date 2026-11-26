@@ -50,6 +50,9 @@ const MIB: usize = 1 << 20;
 /// Bob's store key: a real DEK, so a lock has a key to drop.
 const BOB_DEK: [u8; 32] = [0x48; 32];
 
+/// TASK-582: Alice's store key, for the scene that locks the sender.
+const ALICE_DEK: [u8; 32] = [0x41; 32];
+
 /// What the segment in flight at the lock needs to arrive and be dropped.
 const SETTLE: Duration = Duration::from_secs(3);
 
@@ -111,6 +114,8 @@ struct Scene {
     db_b: PathBuf,
     evb_rx: mpsc::Receiver<NodeEvent>,
     cmdb_tx: mpsc::Sender<NodeCommand>,
+    /// Alice's commands: the scene that locks the sender.
+    cmda_tx: mpsc::Sender<NodeCommand>,
     requests: mpsc::UnboundedReceiver<u64>,
     /// Alice's `FileDownloadedByPeer` for the file: Bob's "downloaded".
     got: mpsc::UnboundedReceiver<()>,
@@ -127,6 +132,11 @@ impl Scene {
     /// returns once he wrote his first segment, with the bytes it covers;
     /// without, it waits for his tap, and this returns once he is asked (0).
     async fn start(background: bool, auto: bool) -> (Self, u64) {
+        Self::start_with(background, auto, None).await
+    }
+
+    /// [`Self::start`], Alice's store opened with `alice_dek` when given.
+    async fn start_with(background: bool, auto: bool, alice_dek: Option<[u8; 32]>) -> (Self, u64) {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
             .with_test_writer()
@@ -139,7 +149,7 @@ impl Scene {
         let bob_dest_hash = bob_lxmf.hash;
 
         let db_a = tmp_db("a");
-        let store_a = Store::open(&db_a, None).unwrap();
+        let store_a = Store::open(&db_a, alice_dek).unwrap();
         let plain = content(0x483, 3 * MIB + 12_345);
         let sent = import(&store_a, &plain, "big.bin");
 
@@ -282,6 +292,7 @@ impl Scene {
             db_b,
             evb_rx,
             cmdb_tx,
+            cmda_tx,
             requests,
             got,
             cancel_a,
@@ -344,6 +355,40 @@ fn read_back(store: &Store, sent: &SealedFile, len: usize) -> Vec<u8> {
         );
     }
     read
+}
+
+/// TASK-582: the sender's store locks after the first segment — the phone
+/// in a pocket. Serving a segment needs no key: the file on disk is sealed
+/// to its own key, which the recipient holds, and the size and chunk length
+/// lie in the clear. So the pull goes on to the end, and is never refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn file_pull_survives_locked_sender() {
+    let (mut scene, _first) = Scene::start_with(true, true, Some(ALICE_DEK)).await;
+    let sent_id = scene.sent.file_id;
+    scene.cmda_tx.send(NodeCommand::DekLock).await.unwrap();
+    let file = sent_id;
+    let refused = async {
+        loop {
+            match scene.evb_rx.recv().await {
+                Some(NodeEvent::FileTransfer { file_id, status }) if file_id == file => {
+                    match status {
+                        FileTransferStatus::Done => break false,
+                        FileTransferStatus::Refused { .. } => break true,
+                        _ => {}
+                    }
+                }
+                Some(_) => continue,
+                None => panic!("node-B events closed before the end"),
+            }
+        }
+    };
+    let refused = tokio::time::timeout(Duration::from_secs(120), refused)
+        .await
+        .expect("the pull ends while the sender is locked");
+    assert!(!refused, "the locked sender's file was refused");
+    let (bob_store, plain, sent) = scene.stop().await;
+    let read = read_back(&bob_store, &sent, plain.len());
+    assert!(read == plain, "the pulled file reads back as sent");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

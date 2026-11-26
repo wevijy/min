@@ -150,17 +150,22 @@ fn serve_job(
     if kind == Some(LinkTargetKind::Propagation) {
         return held_job(file_id, segment, asker, state);
     }
-    if !state.store.file_sent_to(&file_id, &asker).unwrap_or(false) {
+    // TASK-582: a store error is no answer about the file — `Busy`, which
+    // the asker retries, not `NotServed`, which ends its pull. And nothing
+    // here needs the key: a locked sender serves on.
+    if !state
+        .store
+        .file_sent_to(&file_id, &asker)
+        .map_err(|_| Refusal::Busy)?
+    {
         return Err(Refusal::NotServed);
     }
-    let info = state
+    let (size, chunk_len) = state
         .store
-        .file_info(&file_id)
-        .ok()
-        .flatten()
+        .file_shape(&file_id)
+        .map_err(|_| Refusal::Busy)?
         .ok_or(Refusal::NotServed)?;
-    let range =
-        fp::segment_bytes(info.size, info.chunk_len, segment.into()).ok_or(Refusal::NotServed)?;
+    let range = fp::segment_bytes(size, chunk_len, segment.into()).ok_or(Refusal::NotServed)?;
     let busy = state
         .resources
         .resource_links
@@ -176,8 +181,8 @@ fn serve_job(
         file_id,
         segment,
         asker,
-        asker_holds: fp::bytes_before(info.size, info.chunk_len, segment.into()),
-        size: info.size,
+        asker_holds: fp::bytes_before(size, chunk_len, segment.into()),
+        size,
         held_last: None,
     })
 }
@@ -193,8 +198,7 @@ fn held_job(
     let held = state
         .store
         .pn_file(&file_id)
-        .ok()
-        .flatten()
+        .map_err(|_| Refusal::Busy)?
         .filter(|h| h.complete && h.recipient == asker)
         .ok_or(Refusal::NotServed)?;
     let range =
@@ -224,10 +228,20 @@ async fn read_segment(job: ServeJob) -> Result<Vec<u8>, Refusal> {
         Ok::<_, std::io::Error>(answer)
     }))
     .await
-    .map_err(|e| {
-        warn!(error = %e, "TASK-333: sealed file unreadable — not served");
+    .map_err(read_refusal)
+}
+
+/// TASK-582: what a failed read of the sealed file answers. A file gone
+/// from the disk is not served; any other error may pass, and the asker
+/// retries a `Busy`.
+fn read_refusal(e: std::io::Error) -> Refusal {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        warn!(error = %e, "TASK-333: sealed file gone — not served");
         Refusal::NotServed
-    })
+    } else {
+        warn!(error = %e, "TASK-582: sealed file unreadable now — busy");
+        Refusal::Busy
+    }
 }
 
 /// Start `answer` as a Resource on `link_id`; `false` when it did not start.
@@ -1138,6 +1152,33 @@ mod request_tests {
         assert!(
             may_download(&tapped, None, 5, &None, &state),
             "a tap is never held"
+        );
+    }
+}
+
+#[cfg(test)]
+mod serve_refusal_tests {
+    use super::*;
+
+    /// TASK-582 AC#2: a read error that may pass answers `Busy`, which the
+    /// asker retries; only a file gone from the disk is `NotServed`. A
+    /// locked store's own refusal is covered by the scene
+    /// `file_pull_locked::file_pull_survives_locked_sender`.
+    #[test]
+    fn file_serve_transient_error_is_not_refusal() {
+        use std::io::{Error, ErrorKind};
+        for kind in [
+            ErrorKind::PermissionDenied,
+            ErrorKind::Interrupted,
+            ErrorKind::UnexpectedEof,
+            ErrorKind::Other,
+        ] {
+            assert_eq!(read_refusal(Error::from(kind)), Refusal::Busy, "{kind:?}");
+        }
+        assert_eq!(
+            read_refusal(Error::from(ErrorKind::NotFound)),
+            Refusal::NotServed,
+            "a file gone stays refused"
         );
     }
 }
