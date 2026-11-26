@@ -255,10 +255,12 @@ fn forget_unverified_card(dest: [u8; ADDRESS_LEN], state: &mut NodeLoopState) {
 
 /// R2: check M3, switch, M4 (§5.3 item 3), keep a claimed peer's identity
 /// (§6.4 item 6).
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn on_m3<T: Transport>(
     link_id: [u8; 16],
     m3: Vec<u8>,
     clock: Clock,
+    me: &PrivateIdentity,
     eager_prekey: bool,
     transport: &T,
     events_tx: &Option<EventSink>,
@@ -291,7 +293,7 @@ pub(super) async fn on_m3<T: Transport>(
         Ok(Ok((outcome, m4))) => {
             let peer = outcome.peer.address;
             let identity = outcome.peer.identity.clone();
-            let admission = pair_admits(link_id, peer, &identity, clock, events_tx, state);
+            let admission = pair_admits(link_id, peer, &identity, clock, me, events_tx, state);
             if admission != PairAdmission::Admitted {
                 note(events_tx, LinkPqCounter::PairPeerMismatch);
                 warn!(
@@ -472,6 +474,7 @@ fn pair_admits(
     peer: [u8; ADDRESS_LEN],
     identity: &min_identity::PublicIdentity,
     clock: Clock,
+    me: &PrivateIdentity,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) -> PairAdmission {
@@ -518,6 +521,9 @@ fn pair_admits(
             }
         }
         Ok(false) => return PairAdmission::Taken,
+        Err(min_store::StoreError::Locked) if state.device.background_delivery => {
+            return adopt_card_locked(link_id, peer, &pair.secret, identity, clock, me, state);
+        }
         Err(e) => {
             warn!(error = %e, "TASK-595: the card's secret not adopted");
             return PairAdmission::NotNow;
@@ -553,6 +559,63 @@ fn pair_admits(
     info!(
         peer = %hex::encode(peer),
         "TASK-595: first contact on an own card — its secret is the pair's now"
+    );
+    PairAdmission::Admitted
+}
+
+/// TASK-620: the first contact on an own card while the store is locked —
+/// the phone in a pocket. Refusing it would hold the holder's first message
+/// until the owner opens the app; instead the adoption rides the spool
+/// sealed to self, as a message would, and the node lets the Link in from
+/// what it holds in memory. The unlock writes the adoption before the
+/// messages spooled after it, and only then tells of the request
+/// (`drain_inbound_spool_sync`). A spool that refuses the row refuses the
+/// Link: an adoption nothing would write is not let through.
+fn adopt_card_locked(
+    link_id: [u8; 16],
+    peer: [u8; ADDRESS_LEN],
+    secret: &min_store::rendezvous::RendezvousSecret,
+    identity: &min_identity::PublicIdentity,
+    clock: Clock,
+    me: &PrivateIdentity,
+    state: &mut NodeLoopState,
+) -> PairAdmission {
+    if !state.rendezvous.card_takes(secret, &peer) {
+        return PairAdmission::Taken;
+    }
+    let received_at = clock.unix_ms_i64();
+    let record = crate::spool::CardAdoptSpoolRecord {
+        received_at,
+        secret: secret.clone(),
+        peer,
+    };
+    let spooled = crate::handlers::append_sealed_to_spool(&state.store, 0, received_at, || {
+        crate::spool::seal_card_adopt_to_self(me, &record)
+    });
+    if !spooled {
+        warn!("TASK-620: the card adopted while locked not spooled — Link refused for now");
+        return PairAdmission::NotNow;
+    }
+    state.rendezvous.adopt_card_locked(secret, peer);
+    state.link_registry.set_pair(
+        &link_id,
+        crate::link::state::PairLink {
+            peer: Some(peer),
+            secret: secret.clone(),
+        },
+    );
+    if let Err(e) = crate::pq_bundle_session::bind_proved_identity(
+        peer,
+        identity,
+        &mut state.paths.path_table,
+        &state.store,
+        received_at,
+    ) {
+        warn!(error = %e, "TASK-620: the new contact's identity not kept while locked");
+    }
+    info!(
+        peer = %hex::encode(peer),
+        "TASK-620: first contact on an own card while locked — adopted in memory, spooled"
     );
     PairAdmission::Admitted
 }

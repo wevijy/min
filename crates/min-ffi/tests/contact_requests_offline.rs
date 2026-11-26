@@ -37,7 +37,7 @@ fn contact_requests_are_listed_and_accepted_with_no_node() {
     api.identity_create("alice".to_string(), false).unwrap();
     std::fs::create_dir_all(dir.join("alice")).unwrap();
     {
-        let mut s = store(&dir);
+        let s = store(&dir);
         s.card_secret_add(&CARD, 1).unwrap();
         assert!(s.card_secret_adopt(&CARD, &STRANGER, 2).unwrap());
         // A contact paired before takes another card: no request.

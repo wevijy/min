@@ -82,8 +82,18 @@
 //! ```text
 //! 0x4D | received_at(i64 BE,8) | signed_lxmf: u32 BE len + bytes
 //! ```
+//!
+//! TASK-620: the first contact proved on an own card while the store was
+//! locked rides the spool as a [`CardAdoptSpoolRecord`] under
+//! [`SPOOL_CARD_ADOPT_VER`]: the node let it in from memory, and the
+//! unlock writes the adoption (`Store::card_secret_adopt`) before the rows
+//! after it are drained:
+//! ```text
+//! 0x43 | received_at(i64 BE,8) | secret(32) | peer(ADDRESS_LEN)
+//! ```
 
 use min_crypto::file_seal::{FILE_ID_LEN, FILE_KEY_LEN};
+use min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN;
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
 use min_ratchet::offline_envelope::{open_offline_envelope, seal_offline_envelope};
@@ -111,6 +121,8 @@ const STATE_FLAG_PRIOR_UNREAD: u8 = 0b10;
 const SPOOL_PREJOIN_VER: u8 = 0x50;
 /// TASK-498: the tag of a deferred meta message row ('M').
 const SPOOL_META_VER: u8 = 0x4D;
+/// TASK-620: the tag of a card adopted while locked ('C').
+const SPOOL_CARD_ADOPT_VER: u8 = 0x43;
 /// TASK-484: the tag of a file key copy ('K'); never a spool row, but kept
 /// apart from the row tags all the same.
 const SPOOL_FILE_KEY_VER: u8 = 0x4B;
@@ -480,6 +492,48 @@ impl MetaSpoolRecord {
     }
 }
 
+/// TASK-620: an own card a peer was proved on while the store was locked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardAdoptSpoolRecord {
+    pub received_at: i64,
+    pub secret: Zeroizing<[u8; RENDEZVOUS_SECRET_LEN]>,
+    pub peer: [u8; ADDRESS_LEN],
+}
+
+impl CardAdoptSpoolRecord {
+    /// Serialize as the card row of the module doc.
+    pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(Vec::with_capacity(
+            1 + 8 + RENDEZVOUS_SECRET_LEN + ADDRESS_LEN,
+        ));
+        out.push(SPOOL_CARD_ADOPT_VER);
+        out.extend_from_slice(&self.received_at.to_be_bytes());
+        out.extend_from_slice(self.secret.as_slice());
+        out.extend_from_slice(&self.peer);
+        out
+    }
+
+    /// Parse a card row back; loud on any cut or trailing byte.
+    pub fn decode(buf: &[u8]) -> Result<Self, SpoolError> {
+        let mut c = Cursor { buf, pos: 0 };
+        let ver = c.u8()?;
+        if ver != SPOOL_CARD_ADOPT_VER {
+            return Err(SpoolError::BadVersion(ver));
+        }
+        let received_at = i64::from_be_bytes(c.take(8)?.try_into().unwrap());
+        let secret = Zeroizing::new(c.take(RENDEZVOUS_SECRET_LEN)?.try_into().unwrap());
+        let peer = c.take(ADDRESS_LEN)?.try_into().unwrap();
+        if c.pos != buf.len() {
+            return Err(SpoolError::BadRecord("trailing bytes"));
+        }
+        Ok(CardAdoptSpoolRecord {
+            received_at,
+            secret,
+            peer,
+        })
+    }
+}
+
 /// One spool row, any kind.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpoolEntry {
@@ -488,6 +542,7 @@ pub enum SpoolEntry {
     GroupState(GroupStateSpoolRecord),
     Prejoin(PrejoinSpoolRecord),
     Meta(MetaSpoolRecord),
+    CardAdopt(CardAdoptSpoolRecord),
 }
 
 impl SpoolEntry {
@@ -500,6 +555,7 @@ impl SpoolEntry {
             }
             Some(&SPOOL_PREJOIN_VER) => PrejoinSpoolRecord::decode(buf).map(Self::Prejoin),
             Some(&SPOOL_META_VER) => MetaSpoolRecord::decode(buf).map(Self::Meta),
+            Some(&SPOOL_CARD_ADOPT_VER) => CardAdoptSpoolRecord::decode(buf).map(Self::CardAdopt),
             _ => SpoolRecord::decode(buf).map(Self::Lxmf),
         }
     }
@@ -539,6 +595,14 @@ pub fn seal_prejoin_to_self(
 pub fn seal_meta_to_self(
     me: &PrivateIdentity,
     rec: &MetaSpoolRecord,
+) -> Result<Vec<u8>, SpoolError> {
+    seal_encoded_to_self(me, &rec.encode())
+}
+
+/// [`seal_to_self`] for a card adopted while locked (TASK-620).
+pub fn seal_card_adopt_to_self(
+    me: &PrivateIdentity,
+    rec: &CardAdoptSpoolRecord,
 ) -> Result<Vec<u8>, SpoolError> {
     seal_encoded_to_self(me, &rec.encode())
 }
@@ -945,6 +1009,7 @@ mod tests {
             SPOOL_GROUP_STATE_VER,
             SPOOL_PREJOIN_VER,
             SPOOL_META_VER,
+            SPOOL_CARD_ADOPT_VER,
         ];
         for (i, a) in tags.iter().enumerate() {
             for b in &tags[i + 1..] {
@@ -972,6 +1037,31 @@ mod tests {
         let mut padded = bytes;
         padded.push(0);
         assert!(MetaSpoolRecord::decode(&padded).is_err());
+    }
+
+    #[test]
+    fn a_card_row_seals_opens_and_is_loud_on_cuts() {
+        let me = PrivateIdentity::generate();
+        let rec = CardAdoptSpoolRecord {
+            received_at: 1_700_000_000_321,
+            secret: Zeroizing::new([0x5A; RENDEZVOUS_SECRET_LEN]),
+            peer: [0xB2; ADDRESS_LEN],
+        };
+        let sealed = seal_card_adopt_to_self(&me, &rec).expect("seal");
+        assert_eq!(
+            unseal(&me, &sealed).expect("unseal"),
+            SpoolEntry::CardAdopt(rec.clone())
+        );
+        let bytes = rec.encode();
+        for cut in [1, 9, bytes.len() - 1] {
+            assert!(
+                CardAdoptSpoolRecord::decode(&bytes[..cut]).is_err(),
+                "cut {cut}"
+            );
+        }
+        let mut padded = bytes.to_vec();
+        padded.push(0);
+        assert!(CardAdoptSpoolRecord::decode(&padded).is_err());
     }
 
     #[test]

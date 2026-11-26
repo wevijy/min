@@ -634,6 +634,9 @@ struct CardRound {
     told: (u32, u32),
     /// TASK-581: who the owner was told asks for a conversation, in order.
     requests: Vec<[u8; 24]>,
+    /// TASK-620: the owner was told of the first holder's request before
+    /// any text of it.
+    request_before_text: bool,
     /// The first holder's address.
     first: [u8; 24],
 }
@@ -646,7 +649,11 @@ struct CardRound {
 /// owner answers (when it listens), then the second holder writes. With
 /// `from_card` the holders know their secret came from a card, as the import
 /// tells them; without it the pair stays on the card's secret.
-async fn card_round(owner_listens: bool, from_card: bool) -> (CardRound, Wire) {
+///
+/// TASK-620: with `owner_locked` the owner's store is locked from before
+/// the first holder writes until [`LOCKED_UNTIL_MS`], the phone in a pocket,
+/// and the second holder stays silent.
+async fn card_round(owner_listens: bool, from_card: bool, owner_locked: bool) -> (CardRound, Wire) {
     const OWNER: NodeId = NodeId(2);
     const SECOND: NodeId = NodeId(4);
     let send = |at_ms, who, to| ScheduledEvent {
@@ -669,7 +676,15 @@ async fn card_round(owner_listens: bool, from_card: bool) -> (CardRound, Wire) {
         schedule: [
             Some(send(SEND_AT_MS, SENDER, OWNER)),
             owner_listens.then(|| send(SEND_AT_MS + TEXT_GAP_MS, OWNER, SENDER)),
-            Some(send(SEND_AT_MS + 2 * TEXT_GAP_MS, SECOND, OWNER)),
+            (!owner_locked).then(|| send(SEND_AT_MS + 2 * TEXT_GAP_MS, SECOND, OWNER)),
+            owner_locked.then_some(ScheduledEvent {
+                at_ms: SEND_AT_MS / 2,
+                action: ScheduledAction::NodeLock { id: OWNER },
+            }),
+            owner_locked.then_some(ScheduledEvent {
+                at_ms: LOCKED_UNTIL_MS,
+                action: ScheduledAction::NodeUnlock { id: OWNER },
+            }),
         ]
         .into_iter()
         .flatten()
@@ -737,10 +752,14 @@ async fn card_round(owner_listens: bool, from_card: bool) -> (CardRound, Wire) {
     let (mut from_first, mut from_second, mut answered) = (0, 0, false);
     let mut told = (0, 0);
     let mut requests = Vec::new();
+    let mut request_before_text = false;
     let watch = async {
         while let Some((node, _, ev)) = run.next_event().await {
             if let NodeEvent::ContactRequest { peer } = ev {
                 assert_eq!(node, OWNER, "a request at a node that owns no card");
+                if peer == first_addr && from_first == 0 {
+                    request_before_text = true;
+                }
                 requests.push(peer);
                 continue;
             }
@@ -781,6 +800,7 @@ async fn card_round(owner_listens: bool, from_card: bool) -> (CardRound, Wire) {
             refused,
             told,
             requests,
+            request_before_text,
             first: first_addr,
         },
         Wire { frames, ends },
@@ -794,7 +814,7 @@ async fn card_round(owner_listens: bool, from_card: bool) -> (CardRound, Wire) {
 /// hears nobody — the card's address is the only way in.
 #[tokio::test(start_paused = true)]
 async fn one_shot_card_dies_after_first_accept() {
-    let (round, wire) = card_round(true, false).await;
+    let (round, wire) = card_round(true, false, false).await;
     assert_eq!(round.from_first, 1, "the first holder's text: {round:?}");
     assert!(round.answered, "the owner's answer: {round:?}");
     assert_eq!(round.from_second, 0, "the second holder got in: {round:?}");
@@ -822,12 +842,38 @@ async fn one_shot_card_dies_after_first_accept() {
         "permanent identity on the air: {found:#?}"
     );
 
-    let (control, _) = card_round(false, false).await;
+    let (control, _) = card_round(false, false, false).await;
     assert_eq!(
         (control.from_first, control.from_second),
         (0, 0),
         "an owner without the card's secret was reached: {control:?}"
     );
+}
+
+/// TASK-620: when the owner of the locked card scene opens its app — past
+/// the first holder's text and before the owner's answer is due.
+const LOCKED_UNTIL_MS: u64 = SEND_AT_MS + TEXT_GAP_MS / 2;
+
+/// TASK-620. The owner's phone is in a pocket — its store locked — when the
+/// first holder of its card writes. The Link is let in from memory instead
+/// of being closed until the owner opens the app; the adoption and the text
+/// wait sealed in the spool, and the unlock writes the pair, tells of the
+/// request, then of the text. The owner answers on the card's pair as if it
+/// had never been locked.
+#[tokio::test(start_paused = true)]
+async fn a_card_is_taken_while_the_owner_is_locked() {
+    let (round, _) = card_round(true, false, true).await;
+    assert_eq!(
+        round.refused, 0,
+        "the first holder's Link was closed while the owner was locked: {round:?}"
+    );
+    assert_eq!(round.from_first, 1, "the first holder's text: {round:?}");
+    assert_eq!(round.requests, vec![round.first], "the request: {round:?}");
+    assert!(
+        round.request_before_text,
+        "the text was told before its request: {round:?}"
+    );
+    assert!(round.answered, "the owner's answer: {round:?}");
 }
 
 /// Whether the first holder of the card scene was sought on an address
@@ -851,7 +897,7 @@ fn holder_sought_on_the_cards_secret(wire: &Wire) -> bool {
 /// of the card is still told the card was taken.
 #[tokio::test(start_paused = true)]
 async fn a_pair_born_of_a_card_moves_to_its_own_secret() {
-    let (round, wire) = card_round(true, true).await;
+    let (round, wire) = card_round(true, true, false).await;
     assert_eq!(round.from_first, 1, "the first holder's text: {round:?}");
     assert!(
         round.answered,
@@ -875,7 +921,7 @@ async fn a_pair_born_of_a_card_moves_to_its_own_secret() {
 
     // Control: a pair that does not move is sought on the card's secret,
     // and the instrument sees it.
-    let (stays, wire) = card_round(true, false).await;
+    let (stays, wire) = card_round(true, false, false).await;
     assert!(stays.answered, "scene: {stays:?}");
     assert!(
         holder_sought_on_the_cards_secret(&wire),

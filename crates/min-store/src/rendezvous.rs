@@ -472,7 +472,7 @@ impl Store {
     /// One without a pair gets the card's secret as the pair's; one with a
     /// pair keeps what it has, the card listens for it as for anyone.
     pub fn card_secret_adopt(
-        &mut self,
+        &self,
         secret: &[u8; RENDEZVOUS_SECRET_LEN],
         peer: &[u8; ADDRESS_LEN],
         now_ms: i64,
@@ -501,7 +501,7 @@ impl Store {
             cells::RENDEZVOUS_SECRET
         };
         let sealed = self.seal_col(cell, secret)?;
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM card_secrets WHERE id = ?1", params![id])?;
         if beside {
             tx.execute(
@@ -693,7 +693,7 @@ mod tests {
     fn a_card_taken_by_a_stranger_is_a_request_until_accepted() {
         const THIRD: [u8; ADDRESS_LEN] = [0x33; ADDRESS_LEN];
         const K4: [u8; RENDEZVOUS_SECRET_LEN] = [0x54; RENDEZVOUS_SECRET_LEN];
-        let mut s = store();
+        let s = store();
         s.card_secret_add(&K1, 1).unwrap();
         assert!(!s.is_contact_request(&PEER).unwrap(), "no row");
         assert!(s.card_secret_adopt(&K1, &PEER, 2).unwrap());
@@ -753,7 +753,7 @@ mod tests {
     /// time and is not counted among the one-shot cards.
     #[test]
     fn the_public_card_serves_every_holder_until_revoked() {
-        let mut s = store();
+        let s = store();
         s.public_card_set(&K1, 1).unwrap();
         s.public_card_set(&K1, 2).unwrap();
         assert_eq!(s.public_card_secret().unwrap().as_deref(), Some(&K1));
@@ -812,7 +812,7 @@ mod tests {
 
     #[test]
     fn a_card_secret_is_adopted_once() {
-        let mut s = store();
+        let s = store();
         s.card_secret_add(&K1, 1).unwrap();
         s.card_secret_add(&K1, 2).unwrap();
         s.card_secret_add(&K2, 3).unwrap();
@@ -850,7 +850,7 @@ mod tests {
     /// each other's secrets swapped.
     #[test]
     fn an_own_card_used_by_a_paired_contact_is_held_beside_the_pairs_secret() {
-        let mut s = store();
+        let s = store();
         s.rendezvous_set(&PEER, &K1, 1).unwrap();
         s.card_secret_add(&K2, 2).unwrap();
 
@@ -918,7 +918,7 @@ mod tests {
     /// own; an offer on a secret the pair does not hold moves nothing.
     #[test]
     fn an_accepted_replacement_moves_the_pair_and_keeps_the_link_secret_heard() {
-        let mut s = store();
+        let s = store();
         s.card_secret_add(&K1, 1).unwrap();
         assert!(s.card_secret_adopt(&K1, &PEER, 2).unwrap());
         assert!(s.rendezvous_get(&PEER).unwrap().unwrap().card_born, "scene");
@@ -941,7 +941,7 @@ mod tests {
 
         // An adopted card held beside the pair's secret does not expire: it
         // is not a replaced secret.
-        let mut s = store();
+        let s = store();
         s.rendezvous_set(&PEER, &K1, 1).unwrap();
         s.card_secret_add(&K2, 2).unwrap();
         assert!(s.card_secret_adopt(&K2, &PEER, 3).unwrap());

@@ -54,6 +54,7 @@ pub use link_request::{
     handle_incoming_link_request, handle_incoming_link_request_for, handle_incoming_proof,
     handle_incoming_restore_link_request, AnswerKey,
 };
+pub(crate) use spool::append_sealed_to_spool;
 pub(crate) use spool::spool_locked_group_message;
 use spool::*;
 

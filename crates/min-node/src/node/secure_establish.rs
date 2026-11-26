@@ -478,6 +478,12 @@ pub(super) fn drain_inbound_spool_sync(
             // TASK-498: applied after this drain (`take_spooled_meta`), so an
             // edit finds the message it edits among the rows just drained.
             Ok(crate::spool::SpoolEntry::Meta(_)) => continue,
+            // TASK-620: before the rows after it, so the request is known
+            // before its first message is told.
+            Ok(crate::spool::SpoolEntry::CardAdopt(card)) => {
+                drain_card_adopt(store, id, &card, &mut events);
+                continue;
+            }
             Err(e) => {
                 warn!(error = %e, spool_id = id,
                     "FT-net4: spool unseal/decode failed — deleting poison row");
@@ -621,6 +627,39 @@ pub(super) fn take_spooled_meta(
         }
     }
     out
+}
+
+/// TASK-620: write a card adopted while locked. A peer the store had no
+/// pair with is a request now, and told so. A card revoked in between finds
+/// no row (`Ok(false)`): the row is used up, the next read of the store
+/// takes the pair from memory. A failed write keeps the row.
+fn drain_card_adopt(
+    store: &min_store::Store,
+    id: i64,
+    card: &crate::spool::CardAdoptSpoolRecord,
+    events: &mut Vec<NodeEvent>,
+) {
+    let peer = card.peer;
+    let asked_before = matches!(store.is_contact_request(&peer), Ok(true));
+    match store.card_secret_adopt(&card.secret, &peer, card.received_at) {
+        Ok(true) => {
+            if !asked_before && matches!(store.is_contact_request(&peer), Ok(true)) {
+                info!(peer = %hex::encode(peer), "TASK-581: a stranger took an own card — a request");
+                events.push(NodeEvent::ContactRequest { peer });
+            }
+        }
+        Ok(false) => warn!(
+            peer = %hex::encode(peer),
+            "TASK-620: the card adopted while locked is no card's now"
+        ),
+        Err(e) => {
+            warn!(error = %e, spool_id = id, "TASK-620: the card adopted while locked not written — the row stays");
+            return;
+        }
+    }
+    if let Err(e) = store.spool_delete(id) {
+        warn!(error = %e, spool_id = id, "TASK-620: spool_delete (card) failed");
+    }
 }
 
 /// TASK-219: write a spooled group message into the history. Its event went

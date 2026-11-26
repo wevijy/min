@@ -215,7 +215,7 @@ pub(crate) fn spool_locked_group_message(
 
 /// The flood guard, the seal and the append both spool kinds share. The
 /// guard runs before `seal`: a doomed row buys no hybrid seal.
-pub(super) fn append_sealed_to_spool(
+pub(crate) fn append_sealed_to_spool(
     store: &min_store::Store,
     record_bytes: usize,
     received_at: i64,

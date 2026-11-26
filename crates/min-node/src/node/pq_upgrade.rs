@@ -1212,6 +1212,7 @@ pub(super) async fn on_resource_outcome<T: Transport>(
                 link_id,
                 message,
                 clock,
+                me,
                 eager_prekey,
                 transport,
                 events_tx,

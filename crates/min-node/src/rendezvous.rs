@@ -325,6 +325,43 @@ impl Rendezvous {
         self.rebuild();
     }
 
+    /// TASK-620: whether [`Self::adopt_card_locked`] lets `peer` in on
+    /// `secret`: an own card holds it, or `peer` is the one that took it.
+    pub fn card_takes(&self, secret: &RendezvousSecret, peer: &[u8; ADDRESS_LEN]) -> bool {
+        self.public_card.as_ref() == Some(secret)
+            || self.cards.contains(secret)
+            || self.secrets.get(peer).is_some_and(|held| {
+                held.current == *secret || held.candidate.as_ref() == Some(secret)
+            })
+    }
+
+    /// TASK-620: [`Self::adopt_card`] while the store is locked, from what
+    /// this node holds in memory, by the rules of `Store::card_secret_adopt`:
+    /// a one-shot card is spent and its secret becomes the pair's (or stands
+    /// beside the pair's a contact already has); the public card makes a
+    /// pair for a peer that has none and stays. Asked only after
+    /// [`Self::card_takes`]; the caller has the store write it at the unlock.
+    pub fn adopt_card_locked(&mut self, secret: &RendezvousSecret, peer: [u8; ADDRESS_LEN]) {
+        let has_pair = self.secrets.contains_key(&peer);
+        if self.public_card.as_ref() == Some(secret) {
+            if !has_pair {
+                self.insert(peer, secret.clone(), true);
+            }
+            return;
+        }
+        if !self.cards.contains(secret) {
+            return;
+        }
+        self.cards.retain(|card| card != secret);
+        match self.secrets.get_mut(&peer) {
+            Some(held) if held.current != *secret => {
+                held.candidate = Some(secret.clone());
+                self.rebuild();
+            }
+            _ => self.insert(peer, secret.clone(), true),
+        }
+    }
+
     /// `peer` is deleted or blocked: its addresses are no longer ours and no
     /// answer of its is waited for.
     pub fn forget(&mut self, peer: &[u8; ADDRESS_LEN]) {
@@ -971,6 +1008,57 @@ mod tests {
         assert!(alice.answer_key(&to_alice).is_none());
         assert_eq!(alice.found(&to_bob, &bob_answer), None);
         assert_eq!(alice.seek(&BOB, IN_FLIGHT), None);
+    }
+
+    /// TASK-620: what a locked node takes in from memory is what the store
+    /// writes at the unlock: a one-shot card spent on its first holder and
+    /// refused to the second, standing beside the pair a contact already
+    /// has; the public card making a pair for a stranger only. The control
+    /// is the store itself — the node reloaded after the writes holds the
+    /// same pairs and cards as the one that never read the store.
+    #[tokio::test(start_paused = true)]
+    async fn a_card_taken_while_locked_is_what_the_store_writes() {
+        const DAVE: [u8; ADDRESS_LEN] = [0xD4; ADDRESS_LEN];
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        store.unlock([7; 32]);
+        store.rendezvous_set(&DAVE, &[7; 32], 1).unwrap();
+        store.card_secret_add(&[0x31; 32], 2).unwrap();
+        store.card_secret_add(&[0x33; 32], 3).unwrap();
+        store.public_card_set(&[0x32; 32], 4).unwrap();
+        let mut locked = Rendezvous::new(ALICE, clock());
+        locked.load(&store);
+
+        let takes = [
+            (BOB, 0x31, true),
+            (CAROL, 0x31, false),
+            (BOB, 0x31, true),
+            (DAVE, 0x33, true),
+            (DAVE, 0x32, true),
+            (CAROL, 0x32, true),
+        ];
+        for (peer, card, admitted) in takes {
+            let in_memory = locked.card_takes(&secret(card), &peer);
+            if in_memory {
+                locked.adopt_card_locked(&secret(card), peer);
+            }
+            let written = store.card_secret_adopt(&[card; 32], &peer, 5).unwrap();
+            assert_eq!(
+                (in_memory, written),
+                (admitted, admitted),
+                "{peer:02x?} on {card:#x}"
+            );
+        }
+
+        let mut reloaded = Rendezvous::new(ALICE, clock());
+        reloaded.load(&store);
+        assert_eq!(locked.secrets, reloaded.secrets, "the pairs");
+        assert_eq!(locked.cards, reloaded.cards, "the one-shot cards left");
+        assert_eq!(locked.public_card, reloaded.public_card, "the public card");
+        assert_eq!(locked.secrets.len(), 3, "control: BOB, CAROL and DAVE");
+        assert!(
+            locked.cards.is_empty(),
+            "control: both one-shot cards spent"
+        );
     }
 
     #[tokio::test(start_paused = true)]
