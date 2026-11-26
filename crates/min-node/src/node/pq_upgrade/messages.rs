@@ -580,6 +580,13 @@ fn adopt_card_locked(
     me: &PrivateIdentity,
     state: &mut NodeLoopState,
 ) -> PairAdmission {
+    // A contact deleted or blocked under this lock: its old pair waits on
+    // disk for the unlock to wipe it. It is let in after that, as a
+    // stranger — a request — and not from memory now.
+    if state.rendezvous.forgot(&peer) {
+        info!(peer = %hex::encode(peer), "TASK-620: a forgotten contact on an own card — not until the unlock");
+        return PairAdmission::NotNow;
+    }
     if !state.rendezvous.card_takes(secret, &peer) {
         return PairAdmission::Taken;
     }

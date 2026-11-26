@@ -325,14 +325,25 @@ impl Rendezvous {
         self.rebuild();
     }
 
+    /// TASK-620: `peer` was deleted or blocked while the store refused
+    /// the wipe: its old pair is still on disk until the next
+    /// [`Self::load`].
+    pub fn forgot(&self, peer: &[u8; ADDRESS_LEN]) -> bool {
+        self.forgotten.contains(peer)
+    }
+
     /// TASK-620: whether [`Self::adopt_card_locked`] lets `peer` in on
     /// `secret`: an own card holds it, or `peer` is the one that took it.
+    /// Never a peer [`Self::forgot`]: taken in from memory it would come
+    /// back at the unlock as the contact it was, on the row the store has
+    /// not wiped yet, and not as a request.
     pub fn card_takes(&self, secret: &RendezvousSecret, peer: &[u8; ADDRESS_LEN]) -> bool {
-        self.public_card.as_ref() == Some(secret)
-            || self.cards.contains(secret)
-            || self.secrets.get(peer).is_some_and(|held| {
-                held.current == *secret || held.candidate.as_ref() == Some(secret)
-            })
+        !self.forgot(peer)
+            && (self.public_card.as_ref() == Some(secret)
+                || self.cards.contains(secret)
+                || self.secrets.get(peer).is_some_and(|held| {
+                    held.current == *secret || held.candidate.as_ref() == Some(secret)
+                }))
     }
 
     /// TASK-620: [`Self::adopt_card`] while the store is locked, from what
@@ -1058,6 +1069,41 @@ mod tests {
         assert!(
             locked.cards.is_empty(),
             "control: both one-shot cards spent"
+        );
+    }
+
+    /// TASK-620, security review: a contact deleted while the store was
+    /// locked keeps its pair on disk until the unlock. Taking a card from
+    /// memory then would bring it back as the contact it was; it is kept out
+    /// until the unlock, and after it the card makes it a request.
+    #[tokio::test(start_paused = true)]
+    async fn a_contact_deleted_under_the_lock_takes_no_card_until_the_unlock() {
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        store.unlock([7; 32]);
+        store.rendezvous_set(&BOB, &[7; 32], 1).unwrap();
+        store.card_secret_add(&[0x31; 32], 2).unwrap();
+        let mut alice = Rendezvous::new(ALICE, clock());
+        alice.load(&store);
+        assert!(
+            alice.card_takes(&secret(0x31), &BOB),
+            "control: a contact takes a card"
+        );
+
+        store.lock();
+        alice.forget(&BOB);
+        assert!(alice.forgot(&BOB));
+        assert!(
+            !alice.card_takes(&secret(0x31), &BOB),
+            "a forgotten contact let in from memory"
+        );
+
+        store.unlock([7; 32]);
+        alice.load(&store);
+        assert!(!alice.forgot(&BOB), "the unlock wiped the old pair");
+        assert!(store.card_secret_adopt(&[0x31; 32], &BOB, 3).unwrap());
+        assert!(
+            store.is_contact_request(&BOB).unwrap(),
+            "after the unlock the card makes it a request"
         );
     }
 
