@@ -466,6 +466,7 @@ pub(super) async fn on_files_gc(
             pn_now,
             crate::pn_files::PN_FILE_TTL.as_millis() as i64,
             crate::pn_files::PN_FILE_AFTER_SERVED.as_millis() as i64,
+            crate::pn_files::PN_FILE_STALLED.as_millis() as i64,
         );
         let kept = limits.keep_cutoff_ms(now).map(|cutoff| {
             store.files_drop(

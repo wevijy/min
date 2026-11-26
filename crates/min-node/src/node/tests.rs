@@ -4596,7 +4596,10 @@ mod node_helper_tests {
                 chunk_len: 64 * 1024,
                 sealed_len: 100,
             };
-            let got = state.store.pn_file_reserve(&req, u64::MAX, at_ms).unwrap();
+            let got = state
+                .store
+                .pn_file_reserve(&req, u64::MAX, u64::MAX, at_ms)
+                .unwrap();
             assert_eq!(got, PnReservation::Upload { next_segment: 0 });
         };
         reserve(0xF1, now);

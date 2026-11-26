@@ -28,6 +28,24 @@ pub const PN_FILE_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 /// (decision 2026-10-14).
 pub const PN_FILE_AFTER_SERVED: Duration = Duration::from_secs(3600);
 
+/// TASK-583: how long an unfinished upload keeps its place without writing
+/// a segment: an hour. A claim costs nothing, so a claim with no bytes
+/// behind it must not hold the quota for the week of [`PN_FILE_TTL`]. The
+/// sender loses no file by it — it keeps its copy and uploads again from
+/// the start. A starting value (decision 2026-11-26: constants are
+/// started and measured later).
+pub const PN_FILE_STALLED: Duration = Duration::from_secs(3600);
+
+/// TASK-583: the share of the quota one uploader's unfinished uploads may
+/// take, past its first one: a quarter.
+pub const PN_FILE_UPLOADER_SHARE: u64 = 4;
+
+/// TASK-583: the bytes `cfg`'s quota lets one uploader's unfinished
+/// uploads claim ([`PN_FILE_UPLOADER_SHARE`]).
+pub fn uploader_claims_bytes(cfg: &PropagationConfig) -> u64 {
+    cfg.file_quota_bytes / PN_FILE_UPLOADER_SHARE
+}
+
 /// Why a node will not take a file, before the quota is asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PnFileRefusal {

@@ -144,10 +144,17 @@ impl Store {
     /// is recorded only when the held bytes plus its sealed length stay
     /// within `quota_bytes`; an existing one resumes only for its own
     /// uploader with the same sizes.
+    ///
+    /// TASK-583: and only when the uploader's unfinished claims, this one
+    /// added, stay within `uploader_claims_bytes` — unless it has none: one
+    /// upload at a time is always let through, so a file of any admitted
+    /// size can go. Claims cost the claimant nothing, and without this one
+    /// identity took the whole quota with them.
     pub fn pn_file_reserve(
         &self,
         req: &PnFileRequest,
         quota_bytes: u64,
+        uploader_claims_bytes: u64,
         now_ms: i64,
     ) -> Result<PnReservation> {
         let tx = self.conn.unchecked_transaction()?;
@@ -167,6 +174,10 @@ impl Store {
         }
         let pn_files_bytes = self.pn_files_bytes()?;
         if pn_files_bytes.saturating_add(req.sealed_len) > quota_bytes {
+            return Ok(PnReservation::Full);
+        }
+        let claimed = self.pn_files_unfinished_bytes(&req.uploader)?;
+        if claimed > 0 && claimed.saturating_add(req.sealed_len) > uploader_claims_bytes {
             return Ok(PnReservation::Full);
         }
         self.conn.execute(
@@ -226,11 +237,17 @@ impl Store {
     }
 
     /// The upload of `file_id` has written every segment before
-    /// `next_segment`.
-    pub fn pn_file_advance(&self, file_id: &[u8; FILE_ID_LEN], next_segment: u64) -> Result<()> {
+    /// `next_segment`, at `now_ms` (TASK-583: the progress the stall window
+    /// is counted from).
+    pub fn pn_file_advance(
+        &self,
+        file_id: &[u8; FILE_ID_LEN],
+        next_segment: u64,
+        now_ms: i64,
+    ) -> Result<()> {
         self.conn.execute(
-            "UPDATE pn_files SET next_segment = ?2 WHERE file_id = ?1",
-            params![&file_id[..], next_segment as i64],
+            "UPDATE pn_files SET next_segment = ?2, progress_at_ms = ?3 WHERE file_id = ?1",
+            params![&file_id[..], next_segment as i64, now_ms],
         )?;
         Ok(())
     }
@@ -254,6 +271,17 @@ impl Store {
         Ok(())
     }
 
+    /// TASK-583: sealed bytes of `uploader`'s unfinished uploads.
+    fn pn_files_unfinished_bytes(&self, uploader: &[u8; ADDRESS_LEN]) -> Result<u64> {
+        let total: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(sealed_len), 0) FROM pn_files \
+             WHERE uploader = ?1 AND complete_at_ms IS NULL",
+            params![&uploader[..]],
+            |r| r.get(0),
+        )?;
+        Ok(total as u64)
+    }
+
     /// Sealed bytes every held row counts against the quota, whole or not.
     pub fn pn_files_bytes(&self) -> Result<u64> {
         let total: i64 = self.conn.query_row(
@@ -264,18 +292,32 @@ impl Store {
         Ok(total as u64)
     }
 
-    /// Delete the files held since `now_ms - ttl_ms` or before, and those
-    /// served at `now_ms - after_served_ms` or before, with their content;
-    /// then sweep directory entries no row names. Returns the rows deleted.
-    pub fn pn_files_gc(&self, now_ms: i64, ttl_ms: i64, after_served_ms: i64) -> Result<usize> {
+    /// Delete the files held since `now_ms - ttl_ms` or before, those
+    /// served at `now_ms - after_served_ms` or before, and (TASK-583) the
+    /// unfinished uploads with no progress since `now_ms - stalled_ms`,
+    /// with their content; then sweep directory entries no row names.
+    /// Returns the rows deleted.
+    pub fn pn_files_gc(
+        &self,
+        now_ms: i64,
+        ttl_ms: i64,
+        after_served_ms: i64,
+        stalled_ms: i64,
+    ) -> Result<usize> {
         let mut stmt = self.conn.prepare(
             "DELETE FROM pn_files WHERE created_at_ms <= ?1 OR served_at_ms <= ?2 \
+             OR (complete_at_ms IS NULL AND COALESCE(progress_at_ms, created_at_ms) <= ?3) \
              RETURNING file_id",
         )?;
         let gone = stmt
-            .query_map(params![now_ms - ttl_ms, now_ms - after_served_ms], |r| {
-                r.get::<_, Vec<u8>>(0)
-            })?
+            .query_map(
+                params![
+                    now_ms - ttl_ms,
+                    now_ms - after_served_ms,
+                    now_ms - stalled_ms
+                ],
+                |r| r.get::<_, Vec<u8>>(0),
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let Ok(dir) = self.pn_files_dir() else {
             return Ok(gone.len());

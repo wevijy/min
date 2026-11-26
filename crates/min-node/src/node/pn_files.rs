@@ -126,10 +126,12 @@ fn put_answer(
         chunk_len: req.chunk_len,
         sealed_len: sealed,
     };
-    let reservation =
-        state
-            .store
-            .pn_file_reserve(&request, config.file_quota_bytes, clock.unix_ms_i64());
+    let reservation = state.store.pn_file_reserve(
+        &request,
+        config.file_quota_bytes,
+        crate::pn_files::uploader_claims_bytes(config),
+        clock.unix_ms_i64(),
+    );
     match reservation {
         Ok(PnReservation::Upload { next_segment }) => match u32::try_from(next_segment) {
             Ok(segment) => {
@@ -229,7 +231,9 @@ pub(super) async fn on_segment(
     .await;
     let result = match written {
         Ok(Written::Segment { last }) => {
-            let advanced = state.store.pn_file_advance(&file_id, segment + 1);
+            let advanced = state
+                .store
+                .pn_file_advance(&file_id, segment + 1, clock.unix_ms_i64());
             let completed = if last {
                 info!(file_id = %hex::encode(file_id), "TASK-336: upload whole — served from now");
                 state.store.pn_file_complete(&file_id, clock.unix_ms_i64())
@@ -243,7 +247,9 @@ pub(super) async fn on_segment(
                 file_id = %hex::encode(file_id),
                 "TASK-336: partial upload shorter than its progress — starts over"
             );
-            state.store.pn_file_advance(&file_id, 0)
+            state
+                .store
+                .pn_file_advance(&file_id, 0, clock.unix_ms_i64())
         }
         Ok(Written::Wrong) => {
             warn!(
