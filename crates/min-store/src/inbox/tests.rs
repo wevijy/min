@@ -133,24 +133,74 @@ fn mark_heard_sets_once_per_voice_in_its_life() {
             .unwrap()
             .unwrap();
         assert!(
-            store.inbox_mark_heard(anya, 1.0, 10).unwrap(),
+            store.inbox_mark_heard(anya, 1.0, 10, true).unwrap(),
             "the first start"
         );
-        assert!(!store.inbox_mark_heard(anya, 1.0, 11).unwrap(), "a replay");
         assert!(
-            !store.inbox_mark_heard(anya, 2.0, 12).unwrap(),
+            !store.inbox_mark_heard(anya, 1.0, 11, true).unwrap(),
+            "a replay"
+        );
+        assert!(
+            !store.inbox_mark_heard(anya, 2.0, 12, true).unwrap(),
             "not a voice"
         );
         assert!(
-            !store.inbox_mark_heard([4; ADDRESS_LEN], 1.0, 13).unwrap(),
+            !store
+                .inbox_mark_heard([4; ADDRESS_LEN], 1.0, 13, true)
+                .unwrap(),
             "another peer"
         );
     }
     let store = Store::open(&path, None).unwrap();
     assert!(
-        !store.inbox_mark_heard(anya, 1.0, 20).unwrap(),
+        !store.inbox_mark_heard(anya, 1.0, 20, true).unwrap(),
         "a replay after a restart"
     );
+    let _ = std::fs::remove_file(&path);
+}
+
+/// TASK-415: a voice heard with read receipts off keeps its mark but no
+/// report; heard again with them on, it is reported once, also after the
+/// store is reopened.
+#[test]
+fn a_voice_heard_with_receipts_off_is_reported_when_heard_with_them_on() {
+    let path = tmpdb();
+    let anya = [3; ADDRESS_LEN];
+    {
+        let store = Store::open(&path, None).unwrap();
+        let voice = InboxInsertFull {
+            voice: true,
+            ..dedup_row(b"v", None)
+        };
+        store.inbox_insert_full(voice).unwrap().unwrap();
+        assert!(
+            !store.inbox_mark_heard(anya, 1.0, 10, false).unwrap(),
+            "receipts off: nothing to report"
+        );
+        let heard: Option<i64> = store
+            .conn
+            .query_row("SELECT heard_at_ms FROM inbox", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(heard, Some(10), "the mark is kept with receipts off");
+        assert!(
+            !store.inbox_mark_heard(anya, 1.0, 11, false).unwrap(),
+            "a replay with receipts off"
+        );
+    }
+    let store = Store::open(&path, None).unwrap();
+    assert!(
+        store.inbox_mark_heard(anya, 1.0, 20, true).unwrap(),
+        "heard with receipts on: reported now"
+    );
+    assert!(
+        !store.inbox_mark_heard(anya, 1.0, 21, true).unwrap(),
+        "reported once"
+    );
+    let heard: Option<i64> = store
+        .conn
+        .query_row("SELECT heard_at_ms FROM inbox", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(heard, Some(10), "the first hearing stays the mark");
     let _ = std::fs::remove_file(&path);
 }
 

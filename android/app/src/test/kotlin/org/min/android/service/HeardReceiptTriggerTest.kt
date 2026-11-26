@@ -50,12 +50,20 @@ class HeardReceiptTriggerTest {
         trigger.onVoiceStarted(ANYA, V2)
         assertEquals("receipts sent with the setting off", 0, receipts.size)
         assertEquals("marked with the setting off", listOf(ANYA to V1, ANYA to V2), marked)
-        // Turning the setting on reports no voice heard before.
+    }
+
+    /**
+     * TASK-415: a voice heard with the setting off, heard again in the same
+     * process with it on, is asked for with a receipt; the store decides
+     * whether it goes.
+     */
+    @Test
+    fun a_voice_heard_with_receipts_off_is_asked_again_with_them_on() {
+        enabled = false
+        trigger.onVoiceStarted(ANYA, V1)
         enabled = true
         trigger.onVoiceStarted(ANYA, V1)
-        assertEquals(0, receipts.size)
-        // Control: a voice first heard with the setting on is reported.
-        trigger.onVoiceStarted(MISHA, V1)
-        assertEquals(listOf(MISHA to V1), receipts)
+        trigger.onVoiceStarted(ANYA, V1)
+        assertEquals(listOf(ANYA to V1), receipts)
     }
 }

@@ -72,19 +72,22 @@ fn a_replay_after_a_restart_sends_no_second_receipt() {
     );
 }
 
-/// Heard with receipts off: turning them on later reports nothing for it.
+/// TASK-415: heard with receipts off, nothing goes; heard again once they
+/// are on, the receipt goes then, and only once.
 #[test]
-fn a_voice_first_heard_with_receipts_off_is_never_reported() {
+fn a_voice_heard_with_receipts_off_is_reported_once_heard_with_them_on() {
     let dir = scene_dir("off");
     receive_voice(&NodeApi::new(dir.to_string_lossy().into_owned(), None).expect("NodeApi"));
     let off = play(&dir, false);
     let on_later = play(&dir, true);
+    let again = play(&dir, true);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(off.is_ok(), "receipts off tried a receipt: {off:?}");
     assert!(
-        on_later.is_ok(),
-        "turning receipts on reported an old listen: {on_later:?}"
+        matches!(on_later, Err(FfiError::NotRunning)),
+        "heard with receipts on, no receipt tried: {on_later:?}"
     );
+    assert!(again.is_ok(), "a second receipt tried: {again:?}");
 }
 
 /// TASK-446: the history tells an incoming voice not heard yet from one

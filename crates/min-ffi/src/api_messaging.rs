@@ -735,13 +735,15 @@ impl NodeApi {
         // TASK-305: the open and the write run off the async worker.
         let first = tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)
-                .and_then(|store| store.inbox_mark_heard(peer_hash, voice_ts_f64, now_ms))
+                .and_then(|store| {
+                    store.inbox_mark_heard(peer_hash, voice_ts_f64, now_ms, send_receipt)
+                })
                 .map_err(|e| FfiError::Store(e.to_string()))
         })
         .await
         .map_err(|e| FfiError::Io(format!("mark_voice_heard join: {e}")))??;
-        if !(first && send_receipt) {
-            return Ok(()); // heard before, no such voice, or receipts off
+        if !first {
+            return Ok(()); // reported before, no such voice, or receipts off
         }
         self.dispatch_command(CoreCommand::SendHeardReceipt {
             peer_hash,
