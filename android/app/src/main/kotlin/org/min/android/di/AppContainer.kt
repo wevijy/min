@@ -41,6 +41,17 @@ object AppContainer {
     }
 
     /**
+     * TASK-576: the direct chat on screen, so the service takes its lines
+     * off the missed-messages notification (and only its).
+     */
+    private val _openChat = MutableStateFlow<String?>(null)
+    val openChat: StateFlow<String?> = _openChat.asStateFlow()
+
+    fun setOpenChat(peerHashHex: String?) {
+        _openChat.value = peerHashHex
+    }
+
+    /**
      * TASK-581: the open requests for a conversation, one set for the
      * service (it silences their notifications) and the screens.
      */

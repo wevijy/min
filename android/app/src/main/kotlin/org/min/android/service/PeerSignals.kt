@@ -119,6 +119,7 @@ class PeerSignals internal constructor(
      */
     fun onChatOpened(peerHashHex: String) {
         activeChatPeer = peerHashHex
+        AppContainer.setOpenChat(peerHashHex)
         policyResentSinceOpen = false
         // SCRSEC-2 fail-secure (advisor#1): pull the PERSISTENT policy of the peer
         // into the reactive set. History may not contain the peer (the policy
@@ -151,6 +152,7 @@ class PeerSignals internal constructor(
     /** SCRSEC-2 A: ChatScreen closed — clear the active peer. */
     fun onChatClosed(peerHashHex: String) {
         if (activeChatPeer == peerHashHex) activeChatPeer = null
+        if (AppContainer.openChat.value == peerHashHex) AppContainer.setOpenChat(null)
     }
 
     /**

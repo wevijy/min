@@ -15,6 +15,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -48,6 +49,35 @@ class SearchHeroTest {
 
     private fun pill(name: Int): SemanticsNodeInteraction =
         compose.onNode(hasContentDescription(str(name)) and isSwitch)
+
+    /**
+     * TASK-576 (decided 2026-11-26): on and off are told by the pill's fill, not
+     * written; "not working" is written. The state is spoken either way.
+     */
+    @Test
+    fun a_pill_writes_its_state_only_when_it_is_not_working() {
+        compose.setContent {
+            MinTheme {
+                NearbyPane(
+                    split = noone,
+                    hero = searchHero(wifiOn = false, bleOn = true, bleBlocker = BleBlocker.ADAPTER_OFF),
+                    onOpenChat = { _, _ -> },
+                    onOpenNet = {},
+                    onToggleWifi = {},
+                )
+            }
+        }
+        val sep = str(R.string.nearby_pill_separator)
+        val wifi = str(R.string.nearby_link_wifi)
+        val ble = str(R.string.nearby_link_ble)
+        val down = str(R.string.nearby_pill_down).replace(' ', '\u00A0')
+        compose.onNodeWithText(wifi, useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText(wifi + sep + str(R.string.nearby_pill_off), useUnmergedTree = true)
+            .assertDoesNotExist()
+        compose.onNodeWithText(ble + sep + down, useUnmergedTree = true).assertIsDisplayed()
+        pill(R.string.nearby_link_wifi).assertIsOff()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, str(R.string.nearby_pill_off)))
+    }
 
     @Test
     fun the_wifi_pill_turns_wifi_off_and_back_on() {

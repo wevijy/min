@@ -42,6 +42,14 @@ object ScreenSecurityPolicy {
      * @param secretShown on screen is the recovery phrase or a backup secret
      *   (TASK-194): the window is secure regardless of the toggles.
      */
+    /**
+     * TASK-576: the app lock alone hides the screen — below Android 13 it has
+     * no other way to keep the content out of Recents — so "Hide my screen"
+     * off does not show it, and Privacy says so under the toggle.
+     */
+    fun lockHidesScreen(appLockEnabled: Boolean, sdkInt: Int): Boolean =
+        appLockEnabled && sdkInt < Build.VERSION_CODES.TIRAMISU
+
     fun decide(
         selfBlock: Boolean,
         extraSecure: Boolean,
@@ -49,8 +57,7 @@ object ScreenSecurityPolicy {
         sdkInt: Int,
         secretShown: Boolean = false,
     ): ScreenSecurity {
-        val canBlankRecentsAlone = sdkInt >= Build.VERSION_CODES.TIRAMISU
-        val flagSecure = secretShown || selfBlock || extraSecure || (appLockEnabled && !canBlankRecentsAlone)
+        val flagSecure = secretShown || selfBlock || extraSecure || lockHidesScreen(appLockEnabled, sdkInt)
         return ScreenSecurity(
             flagSecure = flagSecure,
             // FLAG_SECURE also suppresses the snapshot itself; a separate lever is needed

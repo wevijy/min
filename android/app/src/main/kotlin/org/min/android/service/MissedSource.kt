@@ -16,6 +16,18 @@ import uniffi.min_ffi.NodeEvent
 object MissedSource {
 
     /**
+     * TASK-576 (decided 2026-11-26, "as in Telegram"): a direct chat's lines
+     * stay until that chat is opened; a group's and a channel's still go on
+     * the return to the foreground — their screens are hidden in v0.1, so
+     * nothing would open them.
+     */
+    fun clearsOnForeground(key: String): Boolean =
+        key.startsWith(FeedItem.groupKey("")) || key.startsWith(FeedItem.channelKey(""))
+
+    /** TASK-576: whether [key] is the direct chat [peerHashHex], now on screen. */
+    fun isChat(key: String, peerHashHex: String): Boolean = key.equals(peerHashHex, ignoreCase = true)
+
+    /**
      * Key to record, or `null` when the event raises nothing, is muted, or
      * is a direct message from a blocked contact. TASK-428: the block lives
      * only in Android (the core still delivers such messages), so this is

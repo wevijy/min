@@ -102,7 +102,7 @@
     <string name="s_account">Account &amp; identity</string>
     <string name="s_account_sub">Your ID, profile name</string>
     <string name="s_net">Network</string>
-    <string name="s_net_sub">Transports, node address, relay</string>
+    <string name="s_net_sub">Wi-Fi and Bluetooth, helping the network, nodes</string>
     <string name="s_data">Data and storage</string>
     <string name="s_data_sub">Storage, auto-download, file size limits</string>
     <string name="s_about">About</string>
@@ -166,7 +166,7 @@
     <string name="about_metric_ble_dropped">Lost Bluetooth chunks</string>
     <!-- U6 FT-9/FT-10: settings hubs -->
     <string name="s_privacy">Privacy</string>
-    <string name="s_privacy_sub">App lock, screen security, blocked</string>
+    <string name="s_privacy_sub">Lock, what others see, notifications, blocked</string>
     <string name="s_recovery_backup">Recovery &amp; backup</string>
     <string name="s_recovery_backup_sub">Password, backup phrase, account export</string>
     <string name="privacy_title">Privacy</string>
@@ -180,6 +180,8 @@
     <string name="s_ask_noss_sub">Ask peers (on Min) not to screenshot your chats. Does not protect against a camera or third-party clients</string>
     <string name="s_scrsec">Hide my screen</string>
     <string name="s_scrsec_sub">Block screenshots, screen recording and the recents preview for myself</string>
+    <!-- TASK-576: below Android 13 the lock hides the screen by itself (ScreenSecurityPolicy) -->
+    <string name="s_scrsec_lock_sub">While the app lock is on, the screen is always hidden</string>
     <string name="s_bg_delivery">Background delivery</string>
     <string name="s_bg_delivery_sub">Don\'t lose messages that arrive while the app is in the background — they are buffered encrypted and delivered when you return</string>
     <!-- MSGR-DELIVERY: outgoing half of background work + read receipts. -->
@@ -1115,7 +1117,7 @@
     <string name="recovery_forgot_restore">Restore from a backup</string>
     <string name="recovery_forgot_wipe">Erase and start over</string>
     <string name="wipe_all_title">Erase all Min data on this phone?</string>
-    <string name="wipe_all_body">Your account, messages and contacts on this phone will be deleted, and Min will close. This cannot be undone. Without a backup file the account cannot be brought back.</string>
+    <string name="wipe_all_body">Your account, messages and contacts on this phone will be deleted. This cannot be undone. Without a backup file the account cannot be brought back. Min will close — open it again to start over.</string>
     <string name="wipe_all_confirm">Erase everything</string>
     <string name="wipe_all_failed">Could not erase the data. Clear Min\'s storage in the system settings.</string>
     <string name="s_delete_all">Delete all data</string>

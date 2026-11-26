@@ -88,6 +88,22 @@ class MissedTracker {
         return true
     }
 
+    /**
+     * TASK-576: forget every chat whose key matches [chat] — opened, so its
+     * lines have served. `true` when one was counted.
+     */
+    @Synchronized
+    fun forgetChats(chat: (String) -> Boolean): Boolean {
+        val gone = perSender.keys.filter(chat)
+        for (key in gone) {
+            perSender.remove(key)
+            lastPreview.remove(key)
+            counted.remove(key)
+            previewTs.remove(key)
+        }
+        return gone.isNotEmpty()
+    }
+
     /** Reset on return to the foreground (the notification has served its purpose). */
     @Synchronized
     fun reset() {

@@ -112,4 +112,24 @@ class ScreenSecurityPolicyTest {
         )
         assertFalse(p.flagSecure)
     }
+
+    /**
+     * TASK-576: the caption under "Hide my screen" says the lock hides the
+     * screen exactly when the lock alone makes the window secure.
+     */
+    @Test
+    fun the_lock_hides_the_screen_below_android_13_only() {
+        var considered = 0
+        for (sdk in listOf(30, 31, 32, 33, 34, 35)) {
+            for (lock in listOf(false, true)) {
+                val window = ScreenSecurityPolicy.decide(
+                    selfBlock = false, extraSecure = false, appLockEnabled = lock, sdkInt = sdk,
+                ).flagSecure
+                assertEquals("sdk $sdk, lock $lock", window, ScreenSecurityPolicy.lockHidesScreen(lock, sdk))
+                considered++
+            }
+        }
+        assertEquals(12, considered)
+        assertTrue("the Android 11 case of the field round", ScreenSecurityPolicy.lockHidesScreen(true, 30))
+    }
 }

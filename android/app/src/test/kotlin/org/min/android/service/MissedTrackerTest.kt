@@ -156,4 +156,23 @@ class MissedTrackerTest {
         )
         assertNull(MissedSource.deletedOf(mine))
     }
+
+    /**
+     * TASK-576 (decided 2026-11-26, "as in Telegram"): coming back to the app
+     * leaves a direct chat's lines in the notification; opening that chat
+     * takes its lines, and only its. A group's lines still go on the return.
+     */
+    @Test
+    fun opening_a_chat_takes_its_lines_and_coming_back_takes_none() {
+        val t = MissedTracker()
+        t.record("aa01")
+        t.record("bb02")
+        t.record("bb02")
+        t.record("g:77")
+        assertTrue("the return", t.forgetChats { MissedSource.clearsOnForeground(it) })
+        assertEquals(mapOf("aa01" to 1, "bb02" to 2), t.bySender())
+        assertTrue("chat bb02 opened", t.forgetChats { MissedSource.isChat(it, "BB02") })
+        assertEquals(mapOf("aa01" to 1), t.bySender())
+        assertFalse("nothing left of bb02", t.forgetChats { MissedSource.isChat(it, "bb02") })
+    }
 }

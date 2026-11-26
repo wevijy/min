@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.privacy
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -32,6 +33,7 @@ import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.security.AppLockVault
+import org.min.android.security.ScreenSecurityPolicy
 import org.min.android.security.SensitiveClipboard
 import org.min.android.service.NotificationContent
 import org.min.android.ui.components.MinIcons
@@ -62,6 +64,13 @@ fun PrivacySettingsScreen(
     // screen, default OFF) — independent toggles.
     var askNoss by remember { mutableStateOf(MinApp.from(ctx).askNoScreenshot) }
     var selfScr by remember { mutableStateOf(MinApp.from(ctx).selfScreenSecurity) }
+    // TASK-576: below Android 13 the lock hides the screen whatever the toggle says.
+    val lockHides = remember {
+        ScreenSecurityPolicy.lockHidesScreen(
+            AppLockVault.real(MinApp.from(ctx).prefs).isEnabled(),
+            Build.VERSION.SDK_INT,
+        )
+    }
     // FT-net4 bug-2/7: "Delivery in background" (default ON).
     var bgDelivery by remember { mutableStateOf(MinApp.from(ctx).backgroundDelivery) }
     // MSGR-DELIVERY: "Resend in background" (outgoing) + "Read receipts".
@@ -90,7 +99,7 @@ fun PrivacySettingsScreen(
                     MinIcons.Eye,
                     MaterialTheme.minColors.ok,
                     R.string.s_scrsec,
-                    R.string.s_scrsec_sub,
+                    if (lockHides && !selfScr) R.string.s_scrsec_lock_sub else R.string.s_scrsec_sub,
                     selfScr,
                 ) { on ->
                     // B: the local FLAG_SECURE — applied at once (the window base).

@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -727,21 +728,23 @@ class MinService : Service() {
     }
 
     /**
-     * MSGR-NOTIFY: returning to the foreground (binder != null) means the "missed"
-     * notification has served its purpose → counter reset + notification dismissed.
-     * Idempotent (repeated non-null values are harmless). Boundary:
-     * `binder` ≈ UI visibility (MainActivity.onStop nulls it), not the exact
-     * visibility — `ProcessLifecycleOwner` is more precise, but it is a new dep
-     * (carry); for v1 a binder proxy is enough.
+     * MSGR-NOTIFY: the "missed" notification loses a chat's lines once they
+     * have served. TASK-576 (decided 2026-11-26, "as in Telegram"): a direct
+     * chat's when that chat is on screen with the app in the foreground
+     * ([AppContainer.openChat]), not on every return to the foreground; a
+     * group's and a channel's on the return ([MissedSource.clearsOnForeground]).
+     * Boundary: `binder` ≈ UI visibility (MainActivity.onStop nulls it).
      */
     private suspend fun observeForegroundClear() {
-        AppContainer.binder.collect { b ->
-            if (b != null) {
-                missed.reset()
-                getSystemService(NotificationManager::class.java).cancel(MSGR_NOTIF_ID)
+        combine(AppContainer.binder, AppContainer.openChat) { b, chat -> (b != null) to chat }
+            .collect { (shown, chat) ->
+                if (!shown) return@collect
+                val gone = missed.forgetChats {
+                    MissedSource.clearsOnForeground(it) || (chat != null && MissedSource.isChat(it, chat))
+                }
+                if (gone) postMissed(quiet = true)
                 fileDone.clear()
             }
-        }
     }
 
     /**

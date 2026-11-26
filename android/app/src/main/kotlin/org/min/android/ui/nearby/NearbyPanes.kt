@@ -393,7 +393,9 @@ private fun TransportPill(
             buildAnnotatedString {
                 append(label)
                 // The state never splits across lines ("not / working").
-                withStyle(stateStyle) { append(separator + shown.replace(' ', NO_BREAK_SPACE)) }
+                if (pillWritesState(state)) {
+                    withStyle(stateStyle) { append(separator + shown.replace(' ', NO_BREAK_SPACE)) }
+                }
             },
             color = ink,
             style = MaterialTheme.typography.labelLarge,

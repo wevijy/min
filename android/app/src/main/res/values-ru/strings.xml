@@ -102,7 +102,7 @@
     <string name="s_account">Аккаунт и идентификатор</string>
     <string name="s_account_sub">Ваш ID, имя профиля</string>
     <string name="s_net">Сеть</string>
-    <string name="s_net_sub">Транспорты, адрес узла, ретранслятор</string>
+    <string name="s_net_sub">Wi-Fi и Bluetooth, помощь сети, узлы</string>
     <string name="s_data">Данные и память</string>
     <string name="s_data_sub">Память, автозагрузка, пределы размера файлов</string>
     <string name="s_about">О приложении</string>
@@ -166,7 +166,7 @@
     <string name="about_metric_ble_dropped">Потеряно кусков Bluetooth</string>
     <!-- U6 FT-9/FT-10: хабы настроек -->
     <string name="s_privacy">Приватность</string>
-    <string name="s_privacy_sub">Блокировка, защита экрана, заблокированные</string>
+    <string name="s_privacy_sub">Замок, что видят собеседники, уведомления, заблокированные</string>
     <string name="s_recovery_backup">Восстановление и резервная копия</string>
     <string name="s_recovery_backup_sub">Пароль, секретная фраза, копия аккаунта</string>
     <string name="privacy_title">Приватность</string>
@@ -180,6 +180,8 @@
     <string name="s_ask_noss_sub">Просить собеседников (в Min) не делать скриншоты ваших чатов. Не защищает от камеры и сторонних клиентов</string>
     <string name="s_scrsec">Скрывать мой экран</string>
     <string name="s_scrsec_sub">Блокировать скриншоты, запись экрана и превью в «Недавних» для меня самого</string>
+    <!-- TASK-576: ниже Android 13 замок скрывает экран сам (ScreenSecurityPolicy) -->
+    <string name="s_scrsec_lock_sub">Пока стоит блокировка, экран скрыт всегда</string>
     <string name="s_bg_delivery">Доставка в фоне</string>
     <string name="s_bg_delivery_sub">Не терять сообщения, пришедшие пока приложение свёрнуто — они зашифрованно копятся и доезжают при возврате</string>
     <!-- MSGR-DELIVERY: исходящая половина фоновой работы + отметки о прочтении. -->
@@ -1093,8 +1095,8 @@
     <string name="onb_name_required">Введите имя: так вас увидят рядом.</string>
     <string name="form_name_required">Введите название.</string>
     <string name="form_saving">Сохраняется…</string>
-    <string name="form_discard_title">Отбросить введённое?</string>
-    <string name="form_discard">Отбросить</string>
+    <string name="form_discard_title">Сбросить введённое?</string>
+    <string name="form_discard">Сбросить</string>
     <string name="form_keep_editing">Продолжить ввод</string>
     <string name="net_node_field_label">Ссылка или адрес узла</string>
     <string name="net_node_required">Вставьте ссылку или адрес узла.</string>
@@ -1121,7 +1123,7 @@
     <string name="recovery_forgot_restore">Восстановить из резервной копии</string>
     <string name="recovery_forgot_wipe">Стереть и начать заново</string>
     <string name="wipe_all_title">Стереть все данные Min на этом телефоне?</string>
-    <string name="wipe_all_body">Аккаунт, сообщения и контакты на этом телефоне будут удалены, Min закроется. Отменить нельзя. Без файла резервной копии аккаунт не вернуть.</string>
+    <string name="wipe_all_body">Аккаунт, сообщения и контакты на этом телефоне будут удалены. Отменить нельзя. Без файла резервной копии аккаунт не вернуть. Min закроется — откройте его снова, чтобы начать заново.</string>
     <string name="wipe_all_confirm">Стереть всё</string>
     <string name="wipe_all_failed">Не удалось стереть данные. Очистите хранилище Min в настройках системы.</string>
     <string name="s_delete_all">Удалить все данные</string>
