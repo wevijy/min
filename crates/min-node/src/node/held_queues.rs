@@ -659,6 +659,7 @@ pub(super) fn mirror_held_send(
 
 /// TASK-542: at the lock, while the DEK still opens them, the mirror rows
 /// are resealed to our identity, so a restart under the lock opens them.
+/// TASK-552: the inbound mirror's rows too.
 pub(super) fn seal_held_mirror_to_self(me: &PrivateIdentity, store: &min_store::Store) {
     let sealed = store.blocked_send_seal_to_self(|dest, wire| {
         crate::spool::seal_held_send_to_self(me, dest, wire)
@@ -671,6 +672,22 @@ pub(super) fn seal_held_mirror_to_self(me: &PrivateIdentity, store: &min_store::
         Err(e) => warn!(
             error = %e,
             "TASK-542: held-sends mirror not sealed to self — a restart under the lock skips it"
+        ),
+    }
+    let sealed = store.held_inbound_seal_to_self(|sender, wire| {
+        crate::spool::seal_held_inbound_to_self(me, sender, wire)
+            .inspect_err(|e| warn!(error = %e, "TASK-552: held inbound not sealed to self"))
+            .ok()
+    });
+    match sealed {
+        Ok(0) => {}
+        Ok(n) => info!(
+            n,
+            "TASK-552: held-inbound mirror sealed to self at the lock"
+        ),
+        Err(e) => warn!(
+            error = %e,
+            "TASK-552: held-inbound mirror not sealed to self — a restart under the lock skips it"
         ),
     }
 }
@@ -693,6 +710,110 @@ pub(super) fn seal_held_mirror_under_dek(
             why,
             "TASK-542: held-sends mirror not resealed under the DEK — the next unlock tries again"
         ),
+    }
+    let resealed = store
+        .held_inbound_seal_under_dek(|sender, sealed| open_held_inbound_row(me, sender, sealed));
+    match resealed {
+        Ok(0) => {}
+        Ok(n) => info!(
+            n,
+            why, "TASK-552: held-inbound mirror resealed under the DEK"
+        ),
+        Err(e) => warn!(
+            error = %e,
+            why,
+            "TASK-552: held-inbound mirror not resealed under the DEK — the next unlock tries again"
+        ),
+    }
+}
+
+/// TASK-552: open an inbound mirror row sealed to our identity.
+pub(super) fn open_held_inbound_row(
+    me: &PrivateIdentity,
+    sender: &[u8; ADDRESS_LEN],
+    sealed: &[u8],
+) -> Option<Vec<u8>> {
+    crate::spool::unseal_held_inbound(me, sender, sealed)
+        .inspect_err(|e| warn!(source = %hex::encode(sender), error = %e, "TASK-552: held inbound row does not open"))
+        .ok()
+}
+
+/// TASK-552: at the unlock, the queues a locked start left on the disk —
+/// a peer with a DEK row is not loaded whole while the store is locked
+/// (`blocked_send_load_all_with`) — come up into memory, so the next
+/// release sends them and its clear, the store now unlocked, does not
+/// erase them unsent. The mirror holds every row the memory does, in its
+/// order; a row only memory holds (its mirror write failed) goes after.
+pub(super) fn take_up_held_mirror(
+    clock: Clock,
+    me: &PrivateIdentity,
+    store: &min_store::Store,
+    holds: &mut super::state::HoldState,
+) {
+    let now = tokio::time::Instant::now();
+    let now_ms = clock.unix_ms_i64();
+    match store.blocked_send_load_all_with(|dest, sealed| open_held_row(me, dest, sealed)) {
+        Ok(spooled) => {
+            for q in spooled {
+                let in_ram = holds.blocked_sends.get(&q.peer).map_or(0, Vec::len);
+                if q.wires.len() <= in_ram {
+                    continue;
+                }
+                let mut merged = q.wires;
+                for wire in holds.blocked_sends.remove(&q.peer).unwrap_or_default() {
+                    if !merged.contains(&wire) {
+                        merged.push(wire);
+                    }
+                }
+                merged.truncate(MAX_BLOCKED_SENDS_PER_PEER);
+                let since = wall_mark_as_instant(now, now_ms, q.since_ms);
+                let mark = holds.blocked_since.entry(q.peer).or_insert(since);
+                *mark = (*mark).min(since);
+                info!(
+                    dest_hash = %hex::encode(q.peer),
+                    n = merged.len(),
+                    "TASK-552: held sends a locked start left taken up at the unlock"
+                );
+                holds.blocked_sends.insert(q.peer, merged);
+            }
+        }
+        Err(e) => warn!(error = %e, "TASK-552: held-sends mirror not read at the unlock"),
+    }
+    match store.held_inbound_load_all_with(|s, sealed| open_held_inbound_row(me, s, sealed)) {
+        Ok(spooled) => {
+            for q in spooled {
+                let held = &mut holds.awaiting_sender_bundle;
+                let in_ram = held.count_for(&q.peer);
+                if q.wires.len() <= in_ram {
+                    continue;
+                }
+                let ram_since = held.since(&q.peer);
+                let on_disk = q.wires.len();
+                let mut merged = q.wires;
+                for wire in held.take(&q.peer) {
+                    if !merged.contains(&wire) {
+                        merged.push(wire);
+                    }
+                }
+                let since = wall_mark_as_instant(now, now_ms, q.since_ms);
+                let since = ram_since.map_or(since, |r| r.min(since));
+                let got = held.restore(q.peer, merged, since);
+                // As at the start: what did not fit is cut from the mirror's
+                // tail, so the two keep one prefix.
+                if got < on_disk {
+                    if let Err(e) = store.held_inbound_trim_sender(&q.peer, got) {
+                        warn!(source = %hex::encode(q.peer), error = %e,
+                            "TASK-552: inbound mirror not truncated — RAM and disk diverged");
+                    }
+                }
+                info!(
+                    source = %hex::encode(q.peer),
+                    got,
+                    "TASK-552: held inbound a locked start left taken up at the unlock"
+                );
+            }
+        }
+        Err(e) => warn!(error = %e, "TASK-552: held-inbound mirror not read at the unlock"),
     }
 }
 
@@ -791,7 +912,8 @@ pub(super) fn restore_held_queues(
         }
         Err(e) => warn!(error = %e, "A5-HOLD: held-sends mirror not read"),
     }
-    match store.held_inbound_load_all() {
+    // TASK-552: so does an inbound row.
+    match store.held_inbound_load_all_with(|s, sealed| open_held_inbound_row(me, s, sealed)) {
         Ok(spooled) => {
             let mut restored = 0usize;
             let mut refused = 0usize;
@@ -855,13 +977,30 @@ pub(super) fn wall_mark_as_instant(
 /// [`replay_held_inbound`]: there are two hold sites, and a second inline copy would diverge from
 /// the first silently. A failure of the mirror does not cancel the hold: the message will survive
 /// the wait for the card, but not a restart, and the log says exactly that rather than "lost".
+///
+/// TASK-552: a locked store has no DEK, and the row is sealed to our own
+/// identity, as a held send's is (`mirror_held_send`).
 pub(super) fn mirror_held_inbound(
+    me: &PrivateIdentity,
     store: &min_store::Store,
     sender: &[u8; ADDRESS_LEN],
     wire: &[u8],
     now_ms: i64,
 ) {
-    if let Err(e) = store.held_inbound_push(sender, wire, now_ms) {
+    let written = if store.is_locked() {
+        crate::spool::seal_held_inbound_to_self(me, sender, wire)
+            .map_err(|e| e.to_string())
+            .and_then(|sealed| {
+                store
+                    .held_inbound_push_sealed_to_self(sender, &sealed, now_ms)
+                    .map_err(|e| e.to_string())
+            })
+    } else {
+        store
+            .held_inbound_push(sender, wire, now_ms)
+            .map_err(|e| e.to_string())
+    };
+    if let Err(e) = written {
         warn!(
             source = %hex::encode(sender),
             error = %e,

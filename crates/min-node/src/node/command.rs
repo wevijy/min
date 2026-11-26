@@ -586,6 +586,8 @@ pub(super) async fn on_command<T: Transport>(
             super::file_pull::erase_key_copies(state, "unlock");
             // TASK-542: the held-sends mirror goes back under the DEK.
             super::seal_held_mirror_under_dek(me, &state.store, "unlock");
+            // TASK-552: and the queues a locked start left on the disk come up.
+            super::take_up_held_mirror(clock, me, &state.store, &mut state.holds);
             // TASK-417: the unlock erased the pending tombstones; the
             // requests a locked store could not queue go now.
             super::delete::send_delete_requests(clock, me, transport, events_tx, state).await;

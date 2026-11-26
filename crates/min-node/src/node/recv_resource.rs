@@ -1248,6 +1248,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                         );
                         if held == crate::held_inbound::HoldOutcome::Held {
                             mirror_held_inbound(
+                                me,
                                 &state.store,
                                 &lxmf.source_hash,
                                 &lxmf_bytes,

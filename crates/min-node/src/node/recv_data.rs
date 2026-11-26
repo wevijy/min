@@ -643,7 +643,7 @@ pub(super) async fn on_nonlink_data<T: Transport>(
                 known,
             );
             if held == crate::held_inbound::HoldOutcome::Held {
-                mirror_held_inbound(&state.store, &src, &mirror, clock.unix_ms_i64());
+                mirror_held_inbound(me, &state.store, &src, &mirror, clock.unix_ms_i64());
             }
             if held != crate::held_inbound::HoldOutcome::Held {
                 if let Some(sink) = &events_tx {

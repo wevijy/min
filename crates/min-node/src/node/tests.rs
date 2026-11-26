@@ -78,9 +78,10 @@ fn seal_under_scene_pair(
 #[cfg(test)]
 mod queue1_blocked_send_drops {
     use super::{
-        drive_blocked_sends, open_held_row, seal_held_mirror_to_self, seal_held_mirror_under_dek,
-        send_opportunistic, EventSink, MetaResourcePush, Metrics, OpportunisticSend,
-        MAX_BLOCKED_SENDS_PER_PEER, MAX_BLOCKED_SEND_PEERS,
+        drive_blocked_sends, mirror_held_inbound, mirror_held_send, open_held_row,
+        restore_held_queues, seal_held_mirror_to_self, seal_held_mirror_under_dek,
+        send_opportunistic, take_up_held_mirror, EventSink, MetaResourcePush, Metrics,
+        OpportunisticSend, MAX_BLOCKED_SENDS_PER_PEER, MAX_BLOCKED_SEND_PEERS,
     };
     use min_identity::{PrivateIdentity, PublicIdentity, ADDRESS_LEN};
     use min_path::PathTable;
@@ -356,6 +357,113 @@ mod queue1_blocked_send_drops {
         seal_held_mirror_to_self(test_me(), &store);
         store.lock();
         assert_eq!(by_self(&store), held, "relocked: sealed to self again");
+    }
+
+    /// A process restart: the queues in memory are gone, the store is not;
+    /// what `restore_held_queues` raises from it. Sends, then inbound.
+    fn restart(
+        store: &min_store::Store,
+    ) -> (
+        HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+        crate::held_inbound::HeldInbound,
+    ) {
+        let mut blocked = HashMap::new();
+        let mut since = HashMap::new();
+        let mut inbound = crate::held_inbound::HeldInbound::default();
+        restore_held_queues(
+            crate::clock::Clock::real(),
+            test_me(),
+            store,
+            &None,
+            &mut blocked,
+            &mut since,
+            &mut inbound,
+        );
+        (blocked, inbound)
+    }
+
+    /// TASK-552 AC#1: an inbound item held for its sender's card while the
+    /// store is locked is mirrored sealed to our identity, so a restart
+    /// still under the lock raises it.
+    #[tokio::test]
+    async fn a_held_inbound_survives_a_restart_under_lock() {
+        let mut store = min_store::Store::open(":memory:", Some([0x52; 32])).unwrap();
+        store.lock();
+        let sender = [0x5e; ADDRESS_LEN];
+        mirror_held_inbound(test_me(), &store, &sender, b"held letter", 0);
+        let (_, mut inbound) = restart(&store);
+        assert_eq!(inbound.take(&sender), vec![b"held letter".to_vec()]);
+    }
+
+    /// TASK-552 AC#2: a send held in a past life sits under the DEK; a start
+    /// under the lock cannot open it and leaves its peer out. A new send to
+    /// the same peer is held and then released under the lock: the release
+    /// clears what it sent, not the row no one loaded.
+    #[tokio::test]
+    async fn a_release_under_lock_keeps_the_unloaded_rows() {
+        const DEK: [u8; 32] = [0x53; 32];
+        let mut store = min_store::Store::open(":memory:", Some(DEK)).unwrap();
+        let dest = [0xd5; ADDRESS_LEN];
+        store.blocked_send_push(&dest, b"old", 0).unwrap();
+        store.lock();
+        let (mut blocked, _) = restart(&store);
+        assert!(
+            !blocked.contains_key(&dest),
+            "scene precondition: a locked start leaves the DEK row's peer out"
+        );
+        mirror_held_send(test_me(), &store, &dest, b"new", 1).unwrap();
+        blocked.entry(dest).or_default().push(b"new".to_vec());
+        // The release: the queue leaves memory, its mirror is cleared.
+        assert_eq!(blocked.remove(&dest), Some(vec![b"new".to_vec()]));
+        store.blocked_send_clear_peer(&dest).unwrap();
+        store.unlock(DEK);
+        let left: Vec<_> = store
+            .blocked_send_load_all()
+            .unwrap()
+            .into_iter()
+            .map(|q| (q.peer, q.wires))
+            .collect();
+        assert_eq!(left, vec![(dest, vec![b"old".to_vec()])]);
+    }
+
+    /// TASK-552: what a locked start left on the disk comes up at the
+    /// unlock, before what was held since, so the next release — the store
+    /// unlocked, its clear takes every row — sends it rather than erases it.
+    /// Sends and inbound alike.
+    #[tokio::test]
+    async fn an_unlock_takes_up_what_a_locked_start_left() {
+        const DEK: [u8; 32] = [0x54; 32];
+        let mut store = min_store::Store::open(":memory:", Some(DEK)).unwrap();
+        let dest = [0xd6; ADDRESS_LEN];
+        let sender = [0x5f; ADDRESS_LEN];
+        store.blocked_send_push(&dest, b"old", 0).unwrap();
+        store.held_inbound_push(&sender, b"old letter", 0).unwrap();
+        store.lock();
+        let (mut blocked_sends, mut awaiting_sender_bundle) = restart(&store);
+        assert!(blocked_sends.is_empty() && awaiting_sender_bundle.is_empty());
+        mirror_held_send(test_me(), &store, &dest, b"new", 1).unwrap();
+        blocked_sends.insert(dest, vec![b"new".to_vec()]);
+        mirror_held_inbound(test_me(), &store, &sender, b"new letter", 1);
+        let now = tokio::time::Instant::now();
+        awaiting_sender_bundle.restore(sender, vec![b"new letter".to_vec()], now);
+
+        store.unlock(DEK);
+        seal_held_mirror_under_dek(test_me(), &store, "test");
+        let mut holds = super::super::state::HoldState {
+            awaiting_sender_bundle,
+            held_driven_at: now,
+            blocked_sends,
+            blocked_since: HashMap::from([(dest, now)]),
+        };
+        take_up_held_mirror(crate::clock::Clock::real(), test_me(), &store, &mut holds);
+        assert_eq!(
+            holds.blocked_sends.get(&dest),
+            Some(&vec![b"old".to_vec(), b"new".to_vec()])
+        );
+        assert_eq!(
+            holds.awaiting_sender_bundle.take(&sender),
+            vec![b"old letter".to_vec(), b"new letter".to_vec()]
+        );
     }
 
     /// The ninth send vanished indistinguishably from the eighth: the same `debug!`, the

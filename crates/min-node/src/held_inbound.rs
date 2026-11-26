@@ -340,6 +340,11 @@ impl HeldInbound {
         n
     }
 
+    /// TASK-552: how many items of `sender` are held.
+    pub fn count_for(&self, sender: &[u8; ADDRESS_LEN]) -> usize {
+        self.by_sender.get(sender).map_or(0, |q| q.wires.len())
+    }
+
     /// Take everything held from `sender` in arrival order.
     pub fn take(&mut self, sender: &[u8; ADDRESS_LEN]) -> Vec<Vec<u8>> {
         self.by_sender

@@ -129,6 +129,9 @@ const SPOOL_FILE_KEY_VER: u8 = 0x4B;
 /// TASK-542: the tag of a held send's mirror row sealed to self ('H');
 /// never a spool row either.
 const SPOOL_HELD_SEND_VER: u8 = 0x48;
+/// TASK-552: the tag of a held inbound item's mirror row sealed to self
+/// ('I'); never a spool row either.
+const SPOOL_HELD_INBOUND_VER: u8 = 0x49;
 
 #[derive(Debug, Error)]
 pub enum SpoolError {
@@ -681,11 +684,7 @@ pub fn seal_held_send_to_self(
     dest: &[u8; ADDRESS_LEN],
     wire: &[u8],
 ) -> Result<Vec<u8>, SpoolError> {
-    let mut plain = Zeroizing::new(Vec::with_capacity(1 + ADDRESS_LEN + wire.len()));
-    plain.push(SPOOL_HELD_SEND_VER);
-    plain.extend_from_slice(dest);
-    plain.extend_from_slice(wire);
-    seal_encoded_to_self(me, &plain)
+    seal_held_row(SPOOL_HELD_SEND_VER, me, dest, wire)
 }
 
 /// TASK-542: open a row [`seal_held_send_to_self`] made for `dest`.
@@ -694,20 +693,62 @@ pub fn unseal_held_send(
     dest: &[u8; ADDRESS_LEN],
     sealed: &[u8],
 ) -> Result<Vec<u8>, SpoolError> {
+    unseal_held_row(SPOOL_HELD_SEND_VER, me, dest, sealed)
+}
+
+/// TASK-552: [`seal_held_send_to_self`] for an inbound item held for
+/// `sender`'s card, under its own tag, so a row of one mirror does not open
+/// as a row of the other: `SPOOL_HELD_INBOUND_VER | sender | wire`.
+pub fn seal_held_inbound_to_self(
+    me: &PrivateIdentity,
+    sender: &[u8; ADDRESS_LEN],
+    wire: &[u8],
+) -> Result<Vec<u8>, SpoolError> {
+    seal_held_row(SPOOL_HELD_INBOUND_VER, me, sender, wire)
+}
+
+/// TASK-552: open a row [`seal_held_inbound_to_self`] made for `sender`.
+pub fn unseal_held_inbound(
+    me: &PrivateIdentity,
+    sender: &[u8; ADDRESS_LEN],
+    sealed: &[u8],
+) -> Result<Vec<u8>, SpoolError> {
+    unseal_held_row(SPOOL_HELD_INBOUND_VER, me, sender, sealed)
+}
+
+fn seal_held_row(
+    tag: u8,
+    me: &PrivateIdentity,
+    peer: &[u8; ADDRESS_LEN],
+    wire: &[u8],
+) -> Result<Vec<u8>, SpoolError> {
+    let mut plain = Zeroizing::new(Vec::with_capacity(1 + ADDRESS_LEN + wire.len()));
+    plain.push(tag);
+    plain.extend_from_slice(peer);
+    plain.extend_from_slice(wire);
+    seal_encoded_to_self(me, &plain)
+}
+
+fn unseal_held_row(
+    tag: u8,
+    me: &PrivateIdentity,
+    peer: &[u8; ADDRESS_LEN],
+    sealed: &[u8],
+) -> Result<Vec<u8>, SpoolError> {
     let (mlkem_dk, _) = derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
     let (_, plain) = open_offline_envelope(me, &mlkem_dk, sealed).map_err(SpoolError::Decrypt)?;
     let plain = Zeroizing::new(plain);
     let Some((&ver, rest)) = plain.split_first() else {
-        return Err(SpoolError::BadRecord("held send row empty"));
+        return Err(SpoolError::BadRecord("held row empty"));
     };
-    if ver != SPOOL_HELD_SEND_VER {
+    if ver != tag {
         return Err(SpoolError::BadVersion(ver));
     }
     let Some((named, wire)) = rest.split_at_checked(ADDRESS_LEN) else {
-        return Err(SpoolError::BadRecord("held send row truncated"));
+        return Err(SpoolError::BadRecord("held row truncated"));
     };
-    if named != dest {
-        return Err(SpoolError::BadRecord("held send row names another peer"));
+    if named != peer {
+        return Err(SpoolError::BadRecord("held row names another peer"));
     }
     Ok(wire.to_vec())
 }
@@ -938,6 +979,32 @@ mod tests {
             unseal(&me, &sealed).is_err(),
             "not a spool row: the drain does not take it"
         );
+    }
+
+    /// TASK-552: a held inbound item's row opens only for its sender, and a
+    /// row of one mirror does not open as a row of the other.
+    #[test]
+    fn a_held_inbound_row_is_no_held_send_row() {
+        let me = PrivateIdentity::generate();
+        let peer = [0x3D; ADDRESS_LEN];
+        let inbound = seal_held_inbound_to_self(&me, &peer, b"letter").unwrap();
+        assert_eq!(
+            unseal_held_inbound(&me, &peer, &inbound).unwrap(),
+            b"letter"
+        );
+        assert!(matches!(
+            unseal_held_inbound(&me, &[0x4E; ADDRESS_LEN], &inbound),
+            Err(SpoolError::BadRecord(_))
+        ));
+        assert!(matches!(
+            unseal_held_send(&me, &peer, &inbound),
+            Err(SpoolError::BadVersion(SPOOL_HELD_INBOUND_VER))
+        ));
+        let send = seal_held_send_to_self(&me, &peer, b"letter").unwrap();
+        assert!(matches!(
+            unseal_held_inbound(&me, &peer, &send),
+            Err(SpoolError::BadVersion(SPOOL_HELD_SEND_VER))
+        ));
     }
 
     /// TASK-542: a held send's row opens only for its peer, with our identity,

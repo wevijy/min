@@ -20,7 +20,8 @@
 //! reads honestly return `Err(Locked)` instead of storing plaintext.
 //! TASK-542: an outbound row may instead hold the wire sealed by the node to
 //! its own identity (`sealed_to_self`, migration 0062), which a locked store
-//! writes and reads as an opaque blob; the store never opens it.
+//! writes and reads as an opaque blob; the store never opens it. TASK-552:
+//! so may an inbound row (migration 0073).
 //!
 //! Order is restored by `id`, not by time: two sends in the same
 //! millisecond must keep their order: a Welcome must be processed
@@ -70,8 +71,8 @@ fn group_rows(rows: Vec<([u8; ADDRESS_LEN], Vec<u8>, i64)>) -> Vec<SpooledQueue>
     out
 }
 
-/// TASK-542: one outbound mirror row as a reseal reads it: `(id, peer,
-/// stored wire)`.
+/// TASK-542: one mirror row as a reseal reads it: `(id, peer, stored
+/// wire)`.
 type MirrorRow = (i64, [u8; ADDRESS_LEN], Vec<u8>);
 
 /// Read `[u8; ADDRESS_LEN]` from a BLOB column.
@@ -83,6 +84,32 @@ fn addr_from_blob(blob: Vec<u8>) -> Option<[u8; ADDRESS_LEN]> {
     <[u8; ADDRESS_LEN]>::try_from(blob.as_slice()).ok()
 }
 
+/// TASK-552: one of the two mirrors — its table, the column naming the
+/// peer, the column of the mark, and the cell its DEK rows are sealed in.
+/// Both carry `sealed_to_self` (migrations 0062 and 0073) and are handled
+/// by the same code, so the two cannot drift apart.
+#[derive(Clone, Copy)]
+struct Mirror {
+    table: &'static str,
+    peer: &'static str,
+    mark: &'static str,
+    cell: cells::Cell,
+}
+
+const SENDS: Mirror = Mirror {
+    table: "blocked_sends_spool",
+    peer: "dest_hash",
+    mark: "queued_at",
+    cell: cells::BLOCKED_SEND_WIRE,
+};
+
+const INBOUND: Mirror = Mirror {
+    table: "held_inbound_spool",
+    peer: "sender",
+    mark: "held_at",
+    cell: cells::HELD_INBOUND_WIRE,
+};
+
 impl Store {
     /// Record an outbound send held until `dest_hash` is bound.
     pub fn blocked_send_push(
@@ -91,12 +118,7 @@ impl Store {
         wire: &[u8],
         now_ms: i64,
     ) -> Result<()> {
-        let sealed = self.seal_col(cells::BLOCKED_SEND_WIRE, wire)?;
-        self.conn.execute(
-            "INSERT INTO blocked_sends_spool (dest_hash, wire, queued_at) VALUES (?1, ?2, ?3)",
-            params![dest_hash.as_slice(), sealed, now_ms],
-        )?;
-        Ok(())
+        self.mirror_push(SENDS, dest_hash, wire, now_ms)
     }
 
     /// TASK-542: record a held send whose wire the node sealed to its own
@@ -108,12 +130,7 @@ impl Store {
         sealed: &[u8],
         now_ms: i64,
     ) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO blocked_sends_spool (dest_hash, wire, queued_at, sealed_to_self) \
-             VALUES (?1, ?2, ?3, 1)",
-            params![dest_hash.as_slice(), sealed, now_ms],
-        )?;
-        Ok(())
+        self.mirror_push_sealed_to_self(SENDS, dest_hash, sealed, now_ms)
     }
 
     /// All held outbound items, grouped by peer, for a mirror with no row
@@ -131,12 +148,188 @@ impl Store {
     /// released out of order.
     pub fn blocked_send_load_all_with(
         &self,
+        open_self: impl FnMut(&[u8; ADDRESS_LEN], &[u8]) -> Option<Vec<u8>>,
+    ) -> Result<Vec<SpooledQueue>> {
+        self.mirror_load_all_with(SENDS, open_self)
+    }
+
+    /// TASK-542: at the lock, while the DEK still opens them, reseal each
+    /// DEK row to the node's identity with `seal_self(peer, wire)`, in
+    /// place: its `id` (the order) and its mark stay. A row `seal_self`
+    /// refuses stays as it was. Returns the number resealed.
+    pub fn blocked_send_seal_to_self(
+        &self,
+        seal_self: impl FnMut(&[u8; ADDRESS_LEN], &[u8]) -> Option<Vec<u8>>,
+    ) -> Result<usize> {
+        self.mirror_seal_to_self(SENDS, seal_self)
+    }
+
+    /// TASK-542: where the store is unlocked, reseal each row sealed to the
+    /// identity under the DEK, in place; `open_self(peer, sealed)` opens it.
+    /// A row that does not open stays as it was. Returns the number resealed.
+    pub fn blocked_send_seal_under_dek(
+        &self,
+        open_self: impl FnMut(&[u8; ADDRESS_LEN], &[u8]) -> Option<Vec<u8>>,
+    ) -> Result<usize> {
+        self.mirror_seal_under_dek(SENDS, open_self)
+    }
+
+    /// Clear a peer's queue: on release, on expiry, and on path loss.
+    /// Returns the number of deleted rows.
+    ///
+    /// TASK-552: a locked store clears only the rows sealed to the identity.
+    /// Its DEK rows are the ones a locked start could not open, so they are
+    /// not in the queue being cleared: deleting them lost sends no one had
+    /// sent. They stay for the unlock, which takes them up.
+    pub fn blocked_send_clear_peer(&self, dest_hash: &[u8; ADDRESS_LEN]) -> Result<usize> {
+        self.mirror_clear_peer(SENDS, dest_hash)
+    }
+
+    /// Keep the FIRST `keep` entries by `id` in the peer's mirror, remove the rest.
+    ///
+    /// It is needed exactly at start-up: a queue from the mirror may not fit under the ceiling,
+    /// and then its beginning is loaded into RAM. The queue cannot be removed as a whole: the
+    /// survivors are NOT written back, and durability would be lost for exactly the queues the
+    /// mirror exists for. Re-appending the survivors is not allowed either: `*_push` sets the mark
+    /// to `now_ms`, which resets the age, so a truncated queue would get its full expiry again:
+    /// the very outcome that the mark carry-over was designed against.
+    ///
+    /// `keep = 0` removes everything; this is the regular case "the peer did not fit by
+    /// recipient count", not a degenerate one.
+    pub fn blocked_send_trim_peer(
+        &self,
+        dest_hash: &[u8; ADDRESS_LEN],
+        keep: usize,
+    ) -> Result<usize> {
+        self.mirror_trim_peer(SENDS, dest_hash, keep)
+    }
+
+    /// How many held outbound items there are in total. For observability and tests.
+    pub fn blocked_send_count(&self) -> Result<u64> {
+        self.mirror_count(SENDS)
+    }
+
+    /// Record an inbound item held until `sender` is bound.
+    pub fn held_inbound_push(
+        &self,
+        sender: &[u8; ADDRESS_LEN],
+        wire: &[u8],
+        now_ms: i64,
+    ) -> Result<()> {
+        self.mirror_push(INBOUND, sender, wire, now_ms)
+    }
+
+    /// TASK-552: [`Store::blocked_send_push_sealed_to_self`] for the inbound
+    /// mirror: a locked store writes the item the node sealed to itself.
+    pub fn held_inbound_push_sealed_to_self(
+        &self,
+        sender: &[u8; ADDRESS_LEN],
+        sealed: &[u8],
+        now_ms: i64,
+    ) -> Result<()> {
+        self.mirror_push_sealed_to_self(INBOUND, sender, sealed, now_ms)
+    }
+
+    /// All held inbound items, grouped by sender, for a mirror with no row
+    /// sealed to the identity.
+    pub fn held_inbound_load_all(&self) -> Result<Vec<SpooledQueue>> {
+        self.held_inbound_load_all_with(|_, _| None)
+    }
+
+    /// TASK-552: [`Store::blocked_send_load_all_with`] for the inbound mirror.
+    pub fn held_inbound_load_all_with(
+        &self,
+        open_self: impl FnMut(&[u8; ADDRESS_LEN], &[u8]) -> Option<Vec<u8>>,
+    ) -> Result<Vec<SpooledQueue>> {
+        self.mirror_load_all_with(INBOUND, open_self)
+    }
+
+    /// TASK-552: [`Store::blocked_send_seal_to_self`] for the inbound mirror.
+    pub fn held_inbound_seal_to_self(
+        &self,
+        seal_self: impl FnMut(&[u8; ADDRESS_LEN], &[u8]) -> Option<Vec<u8>>,
+    ) -> Result<usize> {
+        self.mirror_seal_to_self(INBOUND, seal_self)
+    }
+
+    /// TASK-552: [`Store::blocked_send_seal_under_dek`] for the inbound mirror.
+    pub fn held_inbound_seal_under_dek(
+        &self,
+        open_self: impl FnMut(&[u8; ADDRESS_LEN], &[u8]) -> Option<Vec<u8>>,
+    ) -> Result<usize> {
+        self.mirror_seal_under_dek(INBOUND, open_self)
+    }
+
+    /// Clear a held inbound item from a sender: on processing and on expiry.
+    /// TASK-552: a locked store keeps the DEK rows, as
+    /// [`Store::blocked_send_clear_peer`] does.
+    pub fn held_inbound_clear_sender(&self, sender: &[u8; ADDRESS_LEN]) -> Result<usize> {
+        self.mirror_clear_peer(INBOUND, sender)
+    }
+
+    /// Same for the inbound queue: see [`Store::blocked_send_trim_peer`].
+    ///
+    /// What survives in the inbound queue is also a PREFIX: `HeldInbound::restore` stops
+    /// at the first entry that does not fit instead of skipping it. Otherwise the kept
+    /// set would be a subset rather than a prefix, and deleting by `id` would have
+    /// nothing left to delete.
+    pub fn held_inbound_trim_sender(
+        &self,
+        sender: &[u8; ADDRESS_LEN],
+        keep: usize,
+    ) -> Result<usize> {
+        self.mirror_trim_peer(INBOUND, sender, keep)
+    }
+
+    /// How many held inbound items there are in total.
+    pub fn held_inbound_count(&self) -> Result<u64> {
+        self.mirror_count(INBOUND)
+    }
+
+    fn mirror_push(
+        &self,
+        m: Mirror,
+        peer: &[u8; ADDRESS_LEN],
+        wire: &[u8],
+        now_ms: i64,
+    ) -> Result<()> {
+        let sealed = self.seal_col(m.cell, wire)?;
+        self.conn.execute(
+            &format!(
+                "INSERT INTO {} ({}, wire, {}) VALUES (?1, ?2, ?3)",
+                m.table, m.peer, m.mark
+            ),
+            params![peer.as_slice(), sealed, now_ms],
+        )?;
+        Ok(())
+    }
+
+    fn mirror_push_sealed_to_self(
+        &self,
+        m: Mirror,
+        peer: &[u8; ADDRESS_LEN],
+        sealed: &[u8],
+        now_ms: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            &format!(
+                "INSERT INTO {} ({}, wire, {}, sealed_to_self) VALUES (?1, ?2, ?3, 1)",
+                m.table, m.peer, m.mark
+            ),
+            params![peer.as_slice(), sealed, now_ms],
+        )?;
+        Ok(())
+    }
+
+    fn mirror_load_all_with(
+        &self,
+        m: Mirror,
         mut open_self: impl FnMut(&[u8; ADDRESS_LEN], &[u8]) -> Option<Vec<u8>>,
     ) -> Result<Vec<SpooledQueue>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT dest_hash, wire, queued_at, sealed_to_self FROM blocked_sends_spool \
-             ORDER BY id ASC",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {}, wire, {}, sealed_to_self FROM {} ORDER BY id ASC",
+            m.peer, m.mark, m.table
+        ))?;
         let rows = stmt
             .query_map([], |row| {
                 Ok((
@@ -167,54 +360,49 @@ impl Store {
         let out = self.keep_readable(rows, |(addr, sealed, ts, to_self)| {
             let wire = match to_self {
                 true => open_self(&addr, &sealed).ok_or(crate::StoreError::Decrypt)?,
-                false => self.open_col(cells::BLOCKED_SEND_WIRE, &sealed)?,
+                false => self.open_col(m.cell, &sealed)?,
             };
             Ok((addr, wire, ts))
         })?;
         Ok(group_rows(out))
     }
 
-    /// TASK-542: at the lock, while the DEK still opens them, reseal each
-    /// DEK row to the node's identity with `seal_self(peer, wire)`, in
-    /// place: its `id` (the order) and its mark stay. A row `seal_self`
-    /// refuses stays as it was. Returns the number resealed.
-    pub fn blocked_send_seal_to_self(
+    fn mirror_seal_to_self(
         &self,
+        m: Mirror,
         mut seal_self: impl FnMut(&[u8; ADDRESS_LEN], &[u8]) -> Option<Vec<u8>>,
     ) -> Result<usize> {
         let mut resealed = 0;
-        for (id, peer, stored) in self.blocked_send_rows(false)? {
-            let wire = self.open_col(cells::BLOCKED_SEND_WIRE, &stored)?;
+        for (id, peer, stored) in self.mirror_rows(m, false)? {
+            let wire = self.open_col(m.cell, &stored)?;
             if let Some(sealed) = seal_self(&peer, &wire) {
-                resealed += self.blocked_send_rewrite(id, &sealed, true)?;
+                resealed += self.mirror_rewrite(m, id, &sealed, true)?;
             }
         }
         Ok(resealed)
     }
 
-    /// TASK-542: where the store is unlocked, reseal each row sealed to the
-    /// identity under the DEK, in place; `open_self(peer, sealed)` opens it.
-    /// A row that does not open stays as it was. Returns the number resealed.
-    pub fn blocked_send_seal_under_dek(
+    fn mirror_seal_under_dek(
         &self,
+        m: Mirror,
         mut open_self: impl FnMut(&[u8; ADDRESS_LEN], &[u8]) -> Option<Vec<u8>>,
     ) -> Result<usize> {
         let mut resealed = 0;
-        for (id, peer, stored) in self.blocked_send_rows(true)? {
+        for (id, peer, stored) in self.mirror_rows(m, true)? {
             if let Some(wire) = open_self(&peer, &stored) {
-                let sealed = self.seal_col(cells::BLOCKED_SEND_WIRE, &wire)?;
-                resealed += self.blocked_send_rewrite(id, &sealed, false)?;
+                let sealed = self.seal_col(m.cell, &wire)?;
+                resealed += self.mirror_rewrite(m, id, &sealed, false)?;
             }
         }
         Ok(resealed)
     }
 
     /// The mirror rows of one seal.
-    fn blocked_send_rows(&self, to_self: bool) -> Result<Vec<MirrorRow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, dest_hash, wire FROM blocked_sends_spool WHERE sealed_to_self = ?1 \
-             ORDER BY id ASC",
-        )?;
+    fn mirror_rows(&self, m: Mirror, to_self: bool) -> Result<Vec<MirrorRow>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT id, {}, wire FROM {} WHERE sealed_to_self = ?1 ORDER BY id ASC",
+            m.peer, m.table
+        ))?;
         let rows = stmt
             .query_map(params![to_self], |row| {
                 Ok((
@@ -230,132 +418,49 @@ impl Store {
             .collect())
     }
 
-    fn blocked_send_rewrite(&self, id: i64, stored: &[u8], to_self: bool) -> Result<usize> {
+    fn mirror_rewrite(&self, m: Mirror, id: i64, stored: &[u8], to_self: bool) -> Result<usize> {
         Ok(self.conn.execute(
-            "UPDATE blocked_sends_spool SET wire = ?2, sealed_to_self = ?3 WHERE id = ?1",
+            &format!(
+                "UPDATE {} SET wire = ?2, sealed_to_self = ?3 WHERE id = ?1",
+                m.table
+            ),
             params![id, stored, to_self],
         )?)
     }
 
-    /// Clear a peer's queue: on release, on expiry, and on path loss.
-    /// Returns the number of deleted rows.
-    pub fn blocked_send_clear_peer(&self, dest_hash: &[u8; ADDRESS_LEN]) -> Result<usize> {
+    fn mirror_clear_peer(&self, m: Mirror, peer: &[u8; ADDRESS_LEN]) -> Result<usize> {
+        let only_sealed_to_self = match self.locked {
+            true => " AND sealed_to_self = 1",
+            false => "",
+        };
         Ok(self.conn.execute(
-            "DELETE FROM blocked_sends_spool WHERE dest_hash = ?1",
-            params![dest_hash.as_slice()],
+            &format!(
+                "DELETE FROM {} WHERE {} = ?1{only_sealed_to_self}",
+                m.table, m.peer
+            ),
+            params![peer.as_slice()],
         )?)
     }
 
-    /// Keep the FIRST `keep` entries by `id` in the peer's mirror, remove the rest.
-    ///
-    /// It is needed exactly at start-up: a queue from the mirror may not fit under the ceiling,
-    /// and then its beginning is loaded into RAM. The queue cannot be removed as a whole: the
-    /// survivors are NOT written back, and durability would be lost for exactly the queues the
-    /// mirror exists for. Re-appending the survivors is not allowed either: `*_push` sets the mark
-    /// to `now_ms`, which resets the age, so a truncated queue would get its full expiry again:
-    /// the very outcome that the mark carry-over was designed against.
-    ///
-    /// `keep = 0` removes everything; this is the regular case "the peer did not fit by
-    /// recipient count", not a degenerate one.
-    pub fn blocked_send_trim_peer(
-        &self,
-        dest_hash: &[u8; ADDRESS_LEN],
-        keep: usize,
-    ) -> Result<usize> {
+    fn mirror_trim_peer(&self, m: Mirror, peer: &[u8; ADDRESS_LEN], keep: usize) -> Result<usize> {
         Ok(self.conn.execute(
-            "DELETE FROM blocked_sends_spool \
-             WHERE dest_hash = ?1 AND id NOT IN ( \
-                 SELECT id FROM blocked_sends_spool WHERE dest_hash = ?1 \
-                 ORDER BY id ASC LIMIT ?2)",
-            params![dest_hash.as_slice(), keep as i64],
+            &format!(
+                "DELETE FROM {t} WHERE {p} = ?1 AND id NOT IN ( \
+                 SELECT id FROM {t} WHERE {p} = ?1 ORDER BY id ASC LIMIT ?2)",
+                t = m.table,
+                p = m.peer
+            ),
+            params![peer.as_slice(), keep as i64],
         )?)
     }
 
-    /// How many held outbound items there are in total. For observability and tests.
-    pub fn blocked_send_count(&self) -> Result<u64> {
+    fn mirror_count(&self, m: Mirror) -> Result<u64> {
         // COUNT(*) is never negative; rusqlite 0.40 reads no u64 directly.
         let count: i64 =
             self.conn
-                .query_row("SELECT COUNT(*) FROM blocked_sends_spool", [], |r| r.get(0))?;
-        Ok(count as u64)
-    }
-
-    /// Record an inbound item held until `sender` is bound.
-    pub fn held_inbound_push(
-        &self,
-        sender: &[u8; ADDRESS_LEN],
-        wire: &[u8],
-        now_ms: i64,
-    ) -> Result<()> {
-        let sealed = self.seal_col(cells::HELD_INBOUND_WIRE, wire)?;
-        self.conn.execute(
-            "INSERT INTO held_inbound_spool (sender, wire, held_at) VALUES (?1, ?2, ?3)",
-            params![sender.as_slice(), sealed, now_ms],
-        )?;
-        Ok(())
-    }
-
-    /// All held inbound items, grouped by sender.
-    pub fn held_inbound_load_all(&self) -> Result<Vec<SpooledQueue>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT sender, wire, held_at FROM held_inbound_spool ORDER BY id ASC")?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, Vec<u8>>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let total = rows.len();
-        let rows: Vec<_> = rows
-            .into_iter()
-            .filter_map(|(addr, sealed, ts)| Some((addr_from_blob(addr)?, sealed, ts)))
-            .collect();
-        self.note_unreadable(total - rows.len());
-        // TASK-303: a row that does not decrypt is skipped ([`Store::keep_readable`]).
-        let out = self.keep_readable(rows, |(addr, sealed, ts)| {
-            Ok((addr, self.open_col(cells::HELD_INBOUND_WIRE, &sealed)?, ts))
-        })?;
-        Ok(group_rows(out))
-    }
-
-    /// Clear a held inbound item from a sender: on processing and on expiry.
-    pub fn held_inbound_clear_sender(&self, sender: &[u8; ADDRESS_LEN]) -> Result<usize> {
-        Ok(self.conn.execute(
-            "DELETE FROM held_inbound_spool WHERE sender = ?1",
-            params![sender.as_slice()],
-        )?)
-    }
-
-    /// Same for the inbound queue: see [`Store::blocked_send_trim_peer`].
-    ///
-    /// What survives in the inbound queue is also a PREFIX: `HeldInbound::restore` stops
-    /// at the first entry that does not fit instead of skipping it. Otherwise the kept
-    /// set would be a subset rather than a prefix, and deleting by `id` would have
-    /// nothing left to delete.
-    pub fn held_inbound_trim_sender(
-        &self,
-        sender: &[u8; ADDRESS_LEN],
-        keep: usize,
-    ) -> Result<usize> {
-        Ok(self.conn.execute(
-            "DELETE FROM held_inbound_spool \
-             WHERE sender = ?1 AND id NOT IN ( \
-                 SELECT id FROM held_inbound_spool WHERE sender = ?1 \
-                 ORDER BY id ASC LIMIT ?2)",
-            params![sender.as_slice(), keep as i64],
-        )?)
-    }
-
-    /// How many held inbound items there are in total.
-    pub fn held_inbound_count(&self) -> Result<u64> {
-        // COUNT(*) is never negative; rusqlite 0.40 reads no u64 directly.
-        let count: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM held_inbound_spool", [], |r| r.get(0))?;
+                .query_row(&format!("SELECT COUNT(*) FROM {}", m.table), [], |r| {
+                    r.get(0)
+                })?;
         Ok(count as u64)
     }
 }
