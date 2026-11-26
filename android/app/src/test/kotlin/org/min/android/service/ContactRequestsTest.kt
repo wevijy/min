@@ -29,6 +29,20 @@ class ContactRequestsTest {
         assertTrue(requests.isRequest(misha))
     }
 
+    /**
+     * Security review: another identity's requests do not survive the
+     * switch — the set empties and is read from the new store.
+     */
+    @Test
+    fun another_identity_starts_with_its_own_requests() {
+        val requests = ContactRequests()
+        requests.load { listOf(misha) }
+        requests.reset()
+        assertTrue(requests.peers.value.isEmpty())
+        requests.load { listOf(anna) }
+        assertEquals(setOf(anna.lowercase()), requests.peers.value)
+    }
+
     @Test
     fun a_read_that_failed_is_tried_again_and_a_good_one_is_not() {
         val requests = ContactRequests()
@@ -76,6 +90,12 @@ class ContactRequestsTest {
             assertTrue("an open request", keepPeerProfile(contacts, profile(misha)))
             assertFalse("a stranger", keepPeerProfile(contacts, profile(vera)))
             assertEquals(null, contacts.cachedName(vera))
+            contacts.setBlocked(anna.lowercase(), true)
+            assertFalse(
+                "a blocked contact",
+                keepPeerProfile(contacts, NodeEvent.ProfileReceived(anna.lowercase(), "Другое", "", 2_000)),
+            )
+            assertEquals("Имя", contacts.cachedName(anna.lowercase()))
         } finally {
             org.min.android.di.AppContainer.requests.settle(misha)
         }

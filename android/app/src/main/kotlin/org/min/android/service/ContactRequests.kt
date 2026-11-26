@@ -53,6 +53,15 @@ class ContactRequests {
     fun settle(hash: String) {
         _peers.update { it - hash.lowercase() }
     }
+
+    /**
+     * Another identity is active: the set was the previous one's. Emptied,
+     * and read from the new identity's store at the next [load].
+     */
+    fun reset() {
+        loaded = false
+        _peers.value = emptySet()
+    }
 }
 
 /**
@@ -84,11 +93,12 @@ internal fun splitRequests(
 /**
  * TASK-619: keep the profile [ev] brought for a contact or an open request
  * ([ContactStore.keepProfile]); anyone else's is not written — what a
- * stranger calls itself does not reach the disk (TASK-593). `true` when it
- * was kept.
+ * stranger calls itself does not reach the disk (TASK-593) — nor a blocked
+ * contact's. `true` when it was kept.
  */
 internal fun keepPeerProfile(contacts: ContactStore, ev: NodeEvent.ProfileReceived): Boolean {
     val peer = ev.peerHashHex
+    if (contacts.isBlocked(peer)) return false
     if (!contacts.isContact(peer) && !AppContainer.requests.isRequest(peer)) return false
     return contacts.keepProfile(peer, ev.name, ev.status, ev.sentAtMs)
 }

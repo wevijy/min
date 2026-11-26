@@ -440,7 +440,12 @@ class MinApp : Application() {
 
     var activeIdentity: String?
         get() = scalarPrefs.getString(KEY_ACTIVE_ID)
-        set(value) = putSealed(KEY_ACTIVE_ID, value)
+        set(value) {
+            // TASK-581/619 security review: the open requests are the
+            // active identity's; another one starts from its own store.
+            if (value != activeIdentity) AppContainer.requests.reset()
+            putSealed(KEY_ACTIVE_ID, value)
+        }
 
     var lastNodeAddress: String?
         get() = scalarPrefs.getString(KEY_LAST_ADDR)
