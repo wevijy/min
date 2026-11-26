@@ -19,7 +19,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.R
-import org.min.android.node.ConnStatus
 import org.min.android.ui.chat.ChatHeader
 import org.min.android.ui.nearby.Presence
 import org.min.android.ui.settings.SettingsScreen
@@ -100,7 +99,7 @@ class NormalStatesColorTest {
             ErrorIsMagenta {
                 ChatHeader(
                     peerName = "Boris", peerPhoto = null, isSaved = false, peerStatus = null, verified = false,
-                    conn = ConnStatus.OFFLINE, presence = Presence.Away(0L), isPeerTyping = false,
+                    presence = Presence.Away(0L), isPeerTyping = false,
                     pqBinding = null, ttlSel = null, ttlMenuOpen = false, onTtlMenuOpen = {}, onTtlSelect = {},
                     muted = false, onMutedToggle = {}, secureEstablished = true, securePending = false,
                     searchOpen = false, onSearchToggle = {}, onBack = {}, onVerify = {}, onEstablishSecure = {},

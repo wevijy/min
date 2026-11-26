@@ -1229,6 +1229,8 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
             (Band::Droppable, "LinkPqInboundUpgradeFailed")
         }
         NodeEvent::SecureSessionEstablished { .. } => (Band::Droppable, "SecureSessionEstablished"),
+        // TASK-574: a lost detach would leave the peer shown on a live Link.
+        NodeEvent::SecureSessionDetached { .. } => (Band::Reliable, "SecureSessionDetached"),
         NodeEvent::SecureSessionFailed { .. } => (Band::Droppable, "SecureSessionFailed"),
         NodeEvent::PqBundleBound { .. } => (Band::Droppable, "PqBundleBound"),
         NodeEvent::PqPrekeyBound { .. } => (Band::Droppable, "PqPrekeyBound"),

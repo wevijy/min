@@ -2,6 +2,7 @@
 package org.min.android.service
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.min_ffi.NodeEvent
@@ -193,6 +194,29 @@ class NearbyRosterTest {
      * TASK-593: a contact found by the exchange of tags sends no cards, so its
      * mark outlives the announce lifetime and leaves only with its link.
      */
+    /**
+     * TASK-574: a contact whose session rides a live Link is online through
+     * the network until the node says the Link died; nearby beats it, and
+     * the stop of the node forgets it.
+     */
+    @Test
+    fun a_contact_on_a_live_session_link_is_online_until_it_detaches() {
+        val roster = NearbyRoster()
+        assertTrue("a new session", roster.onSession(ANYA, up = true))
+        assertEquals(setOf(ANYA), roster.farKeys)
+        assertTrue(roster.isHeard(ANYA))
+        roster.onContactNearby(ANYA, "Аня", BLE, PeerLink.BLE, T0)
+        assertEquals("online while nearby", emptySet<String>(), roster.farKeys)
+        roster.onDisconnected(BLE)
+        assertEquals("online again once it walked away", setOf(ANYA), roster.farKeys)
+        assertTrue("the detach", roster.onSession(ANYA, up = false))
+        assertEquals(emptySet<String>(), roster.farKeys)
+        assertFalse("a second detach changes nothing", roster.onSession(ANYA, up = false))
+        roster.onSession(MISHA, up = true)
+        roster.clear()
+        assertEquals("kept past the stop", emptySet<String>(), roster.farKeys)
+    }
+
     @Test
     fun a_contact_found_by_tags_stays_until_its_link_goes() {
         val roster = NearbyRoster()

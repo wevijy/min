@@ -56,6 +56,7 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::LinkIdentified { .. }
         | CoreEvent::SendReceipt { .. }
         | CoreEvent::SecureSessionEstablished { .. }
+        | CoreEvent::SecureSessionDetached { .. }
         | CoreEvent::SecureSessionFailed { .. }
         | CoreEvent::PqBundleBound { .. }
         | CoreEvent::ContactCardTaken { .. }
@@ -368,6 +369,9 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
                 role: role.into(),
             }
         }
+        CoreEvent::SecureSessionDetached { dest_hash } => NodeEvent::SecureSessionDetached {
+            dest_hex: hex::encode(dest_hash),
+        },
         CoreEvent::SecureSessionFailed { dest_hash, reason } => NodeEvent::SecureSessionFailed {
             dest_hex: hex::encode(dest_hash),
             reason,

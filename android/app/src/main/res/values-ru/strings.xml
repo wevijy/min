@@ -293,8 +293,6 @@
     <string name="chat_typing">печатает…</string>
     <!-- SCRSEC-2 M3: сервис-строка о скриншоте собеседника -->
     <string name="chat_screenshot_taken">%1$s сделал(а) скриншот</string>
-    <string name="chat_conn_connecting">Подключение…</string>
-    <string name="chat_conn_offline">Нет сети · подключите узел</string>
     <string name="chat_send_hint">Будет отправлено через локальную сеть</string>
     <string name="chat_unverified">не проверено</string>
     <!-- SEC-15 TOFU: баннер над чатом (неверифицированный контакт) + детект

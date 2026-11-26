@@ -679,6 +679,12 @@ pub enum NodeEvent {
         /// `Initiator` = this node asked for the session; `Responder` = the peer did.
         role: LinkRole,
     },
+    /// TASK-574: the Link the session with the peer rode died; with
+    /// `SecureSessionEstablished` it says whether the peer is on a live Link.
+    SecureSessionDetached {
+        /// The peer's LXMF address, hex.
+        dest_hex: String,
+    },
     /// A-S4c2: the secure session was NOT established (timeout/identity-binding/
     /// MLS error/LP rejected). The UI removes "establishing…".
     SecureSessionFailed {

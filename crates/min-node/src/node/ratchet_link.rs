@@ -32,6 +32,7 @@ pub(super) fn note_ratchet_link_closed(
                 link_id = %hex::encode(link_id),
                 "A-S4c2: Link died — Established session unbound (resume via restore-LR)"
             );
+            emit(events_tx, NodeEvent::SecureSessionDetached { dest_hash });
         }
         None => {}
     }

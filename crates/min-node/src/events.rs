@@ -325,6 +325,13 @@ pub enum NodeEvent {
         /// Our side of the handshake.
         role: LinkRole,
     },
+    /// TASK-574: the Link an established session rode died; the session
+    /// waits for the next one. With [`Self::SecureSessionEstablished`] it
+    /// tells the app whether the peer is on a live Link now.
+    SecureSessionDetached {
+        /// The peer's LXMF delivery address.
+        dest_hash: [u8; ADDRESS_LEN],
+    },
     /// A-S4c2: the secure session was NOT established (timeout / identity binding /
     /// MLS join error / LP rejected). The UI must clear 'establishing…'
     /// and leave the shield grey. `reason` — a short diagnostic.

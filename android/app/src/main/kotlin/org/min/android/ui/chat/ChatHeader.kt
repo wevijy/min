@@ -33,7 +33,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
-import org.min.android.node.ConnStatus
 import org.min.android.R
 import org.min.android.ui.about.BugReportHost
 import org.min.android.ui.about.BugReportRequest
@@ -49,18 +48,15 @@ import org.min.android.ui.theme.minColors
 import kotlinx.coroutines.launch
 
 /**
- * TASK-410: the status line under the peer's name. A peer heard nearby or a
- * contact heard through the network says where it is; otherwise the line
- * says how this phone is connected.
+ * TASK-410: the status line under the peer's name — about the peer only
+ * (TASK-574, decision 2026-11-26: how this phone is connected is in
+ * Settings → Network). Nearby, or on a live Link through the network; a
+ * peer neither shows no line, `null`.
  */
-internal fun chatStatusRes(conn: ConnStatus, presence: Presence): Int = when (presence) {
+internal fun chatStatusRes(presence: Presence): Int? = when (presence) {
     is Presence.Near -> R.string.nearby_presence_near
-    Presence.Far -> R.string.nearby_presence_far
-    is Presence.Away -> when (conn) {
-        ConnStatus.CONNECTED -> R.string.chat_conn_online
-        ConnStatus.CONNECTING -> R.string.chat_conn_connecting
-        ConnStatus.OFFLINE -> R.string.chat_conn_offline
-    }
+    Presence.Far -> R.string.chat_conn_online
+    is Presence.Away -> null
 }
 
 /**
@@ -79,8 +75,7 @@ internal fun ChatHeader(
     isSaved: Boolean,
     peerStatus: String?,
     verified: Boolean,
-    conn: ConnStatus,
-    /** TASK-410: where the peer is heard; [Presence.Away] shows the link status. */
+    /** TASK-410: where the peer is heard; [Presence.Away] shows no line (TASK-574). */
     presence: Presence,
     isPeerTyping: Boolean,
     /// ONBOARD-PQ-BOUND-NOT-IN-UI: the peer acquaintance state.
@@ -217,27 +212,23 @@ internal fun ChatHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             } else {
-                val statusColor = when (if (presence is Presence.Away) conn else ConnStatus.CONNECTED) {
-                    ConnStatus.CONNECTED -> MaterialTheme.minColors.okInk
-                    ConnStatus.CONNECTING -> MaterialTheme.minColors.text2
-                    // TASK-559: a peer out of reach is normal in a mesh, not an error.
-                    ConnStatus.OFFLINE -> MaterialTheme.minColors.text2
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(statusColor),
-                    )
-                    Text(
-                        stringResource(chatStatusRes(conn, presence)),
-                        color = statusColor,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+                chatStatusRes(presence)?.let { status ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.minColors.okInk),
+                        )
+                        Text(
+                            stringResource(status),
+                            color = MaterialTheme.minColors.okInk,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
                 }
             }
         }
@@ -382,7 +373,7 @@ private fun ChatHeaderCardTakenPreview() {
     MinPreviewSurface {
         ChatHeader(
             peerName = "Boris", peerPhoto = null, isSaved = false, peerStatus = null, verified = false,
-            conn = ConnStatus.OFFLINE, presence = Presence.Away(0L), isPeerTyping = false,
+            presence = Presence.Away(0L), isPeerTyping = false,
             pqBinding = uniffi.min_ffi.PqBinding.CARD_TAKEN, ttlSel = null, ttlMenuOpen = false,
             onTtlMenuOpen = {}, onTtlSelect = {}, muted = false, onMutedToggle = {},
             secureEstablished = false, securePending = false, searchOpen = false, onSearchToggle = {},

@@ -293,8 +293,6 @@
     <string name="chat_typing">typing…</string>
     <!-- SCRSEC-2 M3: service line about the peer's screenshot -->
     <string name="chat_screenshot_taken">%1$s took a screenshot</string>
-    <string name="chat_conn_connecting">Connecting…</string>
-    <string name="chat_conn_offline">Offline · connect a node</string>
     <string name="chat_send_hint">Will be sent over local mesh</string>
     <string name="chat_unverified">unverified</string>
     <!-- SEC-15 TOFU: unverified banner + name-impersonation detect + confirm

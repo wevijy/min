@@ -96,11 +96,23 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
     /** The name a listed peer announced, `null` if it is not listed. */
     fun nameOf(hash: String): String? = heard[hash]?.name
 
-    /** TASK-410: contacts online through the network and not nearby now. */
-    val farKeys: Set<String> get() = far.keys - heard.keys
+    /** TASK-574: contacts whose secure session rides a live Link now. */
+    private val onLink = linkedSetOf<String>()
+
+    /**
+     * TASK-410: contacts online through the network and not nearby now —
+     * heard through it, or (TASK-574) on a live Link of their session.
+     */
+    val farKeys: Set<String> get() = (far.keys + onLink) - heard.keys
 
     /** Whether [hash] is nearby or a contact online through the network. */
-    fun isHeard(hash: String): Boolean = hash in heard || hash in far
+    fun isHeard(hash: String): Boolean = hash in heard || hash in far || hash in onLink
+
+    /**
+     * TASK-574: the secure session with [hash] bound to a live Link ([up])
+     * or lost it; `true` if that changed anything.
+     */
+    fun onSession(hash: String, up: Boolean): Boolean = if (up) onLink.add(hash) else onLink.remove(hash)
 
     /**
      * Lists or refreshes the announcer when this copy came straight from it;
@@ -140,11 +152,13 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
     fun remove(hash: String) {
         heard.remove(hash)
         far.remove(hash)
+        onLink.remove(hash)
     }
 
     fun clear() {
         heard.clear()
         far.clear()
+        onLink.clear()
     }
 
     /**

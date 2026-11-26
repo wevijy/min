@@ -66,7 +66,6 @@ import org.min.android.R
 import org.min.android.ui.draft.rememberDraft
 import org.min.android.ui.theme.MinMotion
 import uniffi.min_ffi.DraftChatKind
-import org.min.android.node.connStatusOf
 import org.min.android.policy.peerTypingVisible
 import org.min.android.media.readAtMost
 import org.min.android.service.MessageActions
@@ -356,7 +355,6 @@ fun ChatScreen(
             isSaved = isSaved,
             peerStatus = peerStatus,
             verified = verified,
-            conn = connStatusOf(ui.peers.size, ui.nodeRunning),
             presence = presenceOf(peerHashHex, ui.nearby, ui.farContacts, lastMs = 0L),
             // Unit 14: the "no-typing" toggle is mutual — when it is switched off,
             // the person does not see the other side's indicator either. It is read on every

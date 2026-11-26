@@ -33,7 +33,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.R
-import org.min.android.node.ConnStatus
 import org.min.android.security.SensitiveClipboard
 import org.min.android.ui.components.FollowNewest
 import org.min.android.ui.components.NewMessagesPill
@@ -172,7 +171,7 @@ class ChatSurfaceTest {
             MinTheme {
                 ChatHeader(
                     peerName = "Boris", peerPhoto = null, isSaved = false, peerStatus = null, verified = false,
-                    conn = ConnStatus.CONNECTED, presence = Presence.Away(0L), isPeerTyping = false,
+                    presence = Presence.Away(0L), isPeerTyping = false,
                     pqBinding = null, ttlSel = null, ttlMenuOpen = false, onTtlMenuOpen = {}, onTtlSelect = {},
                     muted = false, onMutedToggle = {}, secureEstablished = true, securePending = false,
                     searchOpen = false, onSearchToggle = {}, onBack = {}, onVerify = {}, onEstablishSecure = {},

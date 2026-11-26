@@ -254,7 +254,6 @@ fun ChatListScreen(
                     color = MaterialTheme.colorScheme.onBackground,
                     style = MaterialTheme.typography.displaySmall,
                 )
-                ChatsStatusChip(ui = ui, onClick = { onTab("nearby") })
             }
             IconButton(onClick = {
                 searchOpen = !searchOpen

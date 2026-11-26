@@ -943,6 +943,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             }
             is NodeEvent.SecureSessionEstablished -> {
                 _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
+                // TASK-574: the peer is on a live Link — "online" in its header.
+                if (nearbyRoster.onSession(ev.destHex, up = true)) publish()
+            }
+            is NodeEvent.SecureSessionDetached -> {
+                if (nearbyRoster.onSession(ev.destHex, up = false)) publish()
             }
             is NodeEvent.PqBundleBound -> {
                 _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
