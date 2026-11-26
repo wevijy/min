@@ -645,6 +645,8 @@ struct CardRound {
     /// TASK-619: the (name, status) the first holder heard the owner's
     /// profile with.
     owner_profiles_at_first: Vec<(String, String)>,
+    /// TASK-619: the owner's avatars the first holder received.
+    owner_avatars_at_first: u32,
     /// The first holder's address.
     first: [u8; 24],
 }
@@ -772,6 +774,7 @@ async fn card_round(
     let mut request_before_text = false;
     let (mut first_profiles_at_owner, mut owner_profiles_at_first) = (Vec::new(), Vec::new());
     let mut profile_after_request = false;
+    let mut owner_avatars_at_first = 0;
     let owner_cmd = run.nodes[OWNER.0 as usize].cmd_tx.clone();
     let watch = async {
         while let Some((node, _, ev)) = run.next_event().await {
@@ -785,6 +788,16 @@ async fn card_round(
                         .send(NodeCommand::AcceptContactRequest { peer_hash: peer })
                         .await
                         .expect("AcceptContactRequest accepted");
+                } else if peer == first_addr {
+                    // The chat of an open request opened: the app hands
+                    // the avatar over, and it must stay home.
+                    owner_cmd
+                        .send(NodeCommand::SendAvatar {
+                            peer_hash: peer,
+                            avatar: OWNER_AVATAR.to_vec(),
+                        })
+                        .await
+                        .expect("SendAvatar accepted");
                 }
                 requests.push(peer);
                 continue;
@@ -809,8 +822,21 @@ async fn card_round(
                             })
                             .await
                             .expect("SetProfileStatus accepted");
+                        owner_cmd
+                            .send(NodeCommand::SendAvatar {
+                                peer_hash: first_addr,
+                                avatar: OWNER_AVATAR.to_vec(),
+                            })
+                            .await
+                            .expect("SendAvatar accepted");
                     }
                     owner_profiles_at_first.push((name, status));
+                }
+                continue;
+            }
+            if let NodeEvent::AvatarReceived { peer_hash, .. } = ev {
+                if node == SENDER && peer_hash == owner_addr {
+                    owner_avatars_at_first += 1;
                 }
                 continue;
             }
@@ -855,6 +881,7 @@ async fn card_round(
             first_profiles_at_owner,
             profile_after_request,
             owner_profiles_at_first,
+            owner_avatars_at_first,
             first: first_addr,
         },
         Wire { frames, ends },
@@ -950,7 +977,7 @@ async fn a_card_is_taken_while_the_owner_is_locked() {
 /// TASK-619. Nobody announces, so names travel over the pair. The holder
 /// of the owner's card tells the owner its name when their Link comes up;
 /// the owner does not tell an open request its own (its card already named
-/// it), and does once it accepts the request.
+/// it), and does once it accepts the request. The owner's avatar likewise.
 #[tokio::test(start_paused = true)]
 async fn a_name_travels_over_the_pair_and_a_request_hears_none_until_accepted() {
     let (asked, _) = card_round(true, false, false, false).await;
@@ -964,6 +991,10 @@ async fn a_name_travels_over_the_pair_and_a_request_hears_none_until_accepted() 
     assert!(
         asked.owner_profiles_at_first.is_empty(),
         "an open request heard the owner's profile: {asked:?}"
+    );
+    assert_eq!(
+        asked.owner_avatars_at_first, 0,
+        "an open request got the owner's avatar: {asked:?}"
     );
 
     let (accepted, _) = card_round(true, false, false, true).await;
@@ -984,10 +1015,18 @@ async fn a_name_travels_over_the_pair_and_a_request_hears_none_until_accepted() 
         Some(&("sim-2".to_owned(), OWNER_STATUS.to_owned())),
         "the owner's new status did not reach its contact: {accepted:?}"
     );
+    assert_eq!(
+        accepted.owner_avatars_at_first, 1,
+        "the owner's avatar did not reach its contact: {accepted:?}"
+    );
 }
 
 /// TASK-619: the status the owner of the card scene sets once accepted.
 const OWNER_STATUS: &str = "в дороге";
+
+/// TASK-619: the avatar the owner sends with it: a few bytes stand for a
+/// picture, nobody decodes them on the way.
+const OWNER_AVATAR: [u8; 64] = [0x5A; 64];
 
 /// Whether the first holder of the card scene was sought on an address
 /// derived from the card's secret: what the owner's answer names while the

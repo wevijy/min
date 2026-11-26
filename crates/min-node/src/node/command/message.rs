@@ -618,6 +618,12 @@ pub(super) async fn send_avatar<T: Transport>(
         );
         return;
     }
+    // TASK-619: a contact of a pair is reached inside the pair's session
+    // on its Link; the avatar waits for it there (`profile_push`).
+    if state.rendezvous.has(&peer_hash) {
+        state.profile_push.avatar(peer_hash, avatar);
+        return;
+    }
     let path_entry = match state.paths.path_table.get(&peer_hash) {
         Some(p) => p,
         None => {

@@ -10,6 +10,11 @@
 //! contact is away: its next Link tells it, so only the latest profile
 //! ever goes. Who took this node's card and was not accepted is not told —
 //! the card already named this node, and the status is for contacts.
+//!
+//! The avatar goes the same way: the app hands it over when a chat opens
+//! (`NodeCommand::SendAvatar`), which is seldom when the pair's Link is up,
+//! so the latest one waits here for that Link. Before, it went by the path
+//! table, which no announce fills any more: it reached no contact of a pair.
 
 use super::*;
 
@@ -20,6 +25,8 @@ pub(super) struct ProfilePush {
     told: HashSet<[u8; ADDRESS_LEN]>,
     /// Contacts to tell at the next outbox tick.
     due: HashSet<[u8; ADDRESS_LEN]>,
+    /// The latest avatar for a contact of a pair, until its Link is up.
+    avatars: HashMap<[u8; ADDRESS_LEN], Vec<u8>>,
 }
 
 impl ProfilePush {
@@ -40,6 +47,65 @@ impl ProfilePush {
         self.told.remove(&peer);
         self.due.insert(peer);
     }
+
+    /// Send `peer` the avatar once its pair can carry it; a later one
+    /// replaces it.
+    pub(super) fn avatar(&mut self, peer: [u8; ADDRESS_LEN], avatar: Vec<u8>) {
+        self.avatars.insert(peer, avatar);
+    }
+}
+
+/// Whether `peer` is told: `Some(true)` a contact of a pair, `Some(false)`
+/// none — no pair, or an open request — and `None` when the store cannot
+/// say yet (locked).
+fn is_told(state: &NodeLoopState, peer: &[u8; ADDRESS_LEN]) -> Option<bool> {
+    if !state.rendezvous.has(peer) {
+        return Some(false);
+    }
+    state
+        .store
+        .is_contact_request(peer)
+        .ok()
+        .map(|request| !request)
+}
+
+/// Whether the pair's secure session with `peer` rides a live Link.
+/// SIM-FIND-8: a dead Link is found before `encrypt_app` advances the
+/// ratchet, as for any untracked secure send.
+fn session_ready(state: &NodeLoopState, peer: &[u8; ADDRESS_LEN]) -> bool {
+    state.ratchet_registry.is_established(peer)
+        && state
+            .ratchet_registry
+            .established_link_id(peer)
+            .is_some_and(|lid| state.link_registry.derived_key(&lid).is_some())
+}
+
+/// One meta-LXMF to `peer` inside the pair's secure session, untracked.
+async fn transmit<T: Transport>(
+    clock: Clock,
+    send_id: String,
+    peer: [u8; ADDRESS_LEN],
+    wire: Vec<u8>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let (store, registry) = transmit_secure_lxmf(
+        clock,
+        send_id,
+        peer,
+        wire,
+        false,
+        std::mem::take(&mut state.store),
+        std::mem::take(&mut state.ratchet_registry),
+        transport,
+        events_tx,
+        None,
+        state,
+    )
+    .await;
+    state.store = store;
+    state.ratchet_registry = registry;
 }
 
 /// Tell every due contact, inside the pair's secure session on its Link —
@@ -55,55 +121,54 @@ pub(super) async fn send_due<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    if state.profile_push.due.is_empty() {
-        return;
-    }
-    let profile = crate::profile::encode_for_pair(identity_name, &state.device.profile_status);
-    let due: Vec<_> = state.profile_push.due.drain().collect();
-    for peer in due {
-        if !state.rendezvous.has(&peer) {
-            continue;
-        }
-        match state.store.is_contact_request(&peer) {
-            Ok(false) => {}
-            Ok(true) => continue,
-            Err(_) => {
+    if !state.profile_push.due.is_empty() {
+        let profile = crate::profile::encode_for_pair(identity_name, &state.device.profile_status);
+        let due: Vec<_> = state.profile_push.due.drain().collect();
+        for peer in due {
+            match is_told(state, &peer) {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    state.profile_push.due.insert(peer);
+                    continue;
+                }
+            }
+            if !session_ready(state, &peer) {
                 state.profile_push.due.insert(peer);
                 continue;
             }
+            let wire = min_lxmf::build_profile(me, peer, clock.unix_secs_f64(), &profile);
+            let send_id = format!("{PROFILE_SEND_ID}{}", hex::encode(peer));
+            transmit(clock, send_id, peer, wire, transport, events_tx, state).await;
+            state.profile_push.told.insert(peer);
+            debug!(peer = %hex::encode(peer), "TASK-619: profile sent");
         }
-        // SIM-FIND-8: a dead Link is found before `encrypt_app` advances
-        // the ratchet, as for any untracked secure send.
-        let ready = state.ratchet_registry.is_established(&peer)
-            && state
-                .ratchet_registry
-                .established_link_id(&peer)
-                .is_some_and(|lid| state.link_registry.derived_key(&lid).is_some());
-        if !ready {
-            state.profile_push.due.insert(peer);
+    }
+    let waiting: Vec<_> = state.profile_push.avatars.keys().copied().collect();
+    for peer in waiting {
+        match is_told(state, &peer) {
+            Some(true) => {}
+            Some(false) => {
+                state.profile_push.avatars.remove(&peer);
+                continue;
+            }
+            None => continue,
+        }
+        if !session_ready(state, &peer) {
             continue;
         }
-        let wire = min_lxmf::build_profile(me, peer, clock.unix_secs_f64(), &profile);
-        let (store, registry) = transmit_secure_lxmf(
-            clock,
-            format!("{PROFILE_SEND_ID}{}", hex::encode(peer)),
-            peer,
-            wire,
-            false,
-            std::mem::take(&mut state.store),
-            std::mem::take(&mut state.ratchet_registry),
-            transport,
-            events_tx,
-            None,
-            state,
-        )
-        .await;
-        state.store = store;
-        state.ratchet_registry = registry;
-        state.profile_push.told.insert(peer);
-        debug!(peer = %hex::encode(peer), "TASK-619: profile sent");
+        let Some(avatar) = state.profile_push.avatars.remove(&peer) else {
+            continue;
+        };
+        let wire = min_lxmf::build_avatar(me, peer, clock.unix_secs_f64(), &avatar);
+        let send_id = format!("{AVATAR_SEND_ID}{}", hex::encode(peer));
+        transmit(clock, send_id, peer, wire, transport, events_tx, state).await;
+        debug!(peer = %hex::encode(peer), len = avatar.len(), "TASK-619: avatar sent");
     }
 }
 
 /// The send id of a profile send: its receipts name no message.
 const PROFILE_SEND_ID: &str = "profile-";
+
+/// The send id of an avatar send, likewise.
+const AVATAR_SEND_ID: &str = "avatar-";

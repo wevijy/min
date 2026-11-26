@@ -564,7 +564,9 @@ pub enum NodeCommand {
         peer_hash: [u8; ADDRESS_LEN],
     },
     /// MSGR-PROFILE (item 16): send the peer our micro avatar
-    /// (`min:avatar`). HIT-only opportunistic, like all meta: the avatar
+    /// (`min:avatar`). TASK-619: a contact of a pair gets it inside the
+    /// pair's session once its Link is up (the latest one waits; an open
+    /// request gets none); anyone else HIT-only opportunistic. The avatar
     /// is volatile (we send it again on the next chat open), so there is no point
     /// pushing it into propagation. A value longer than `min_lxmf::MAX_AVATAR_BYTES` is not
     /// a case we handle: the sending side must stay within the limit itself.
