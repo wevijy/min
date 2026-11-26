@@ -701,6 +701,15 @@ pub enum NodeEvent {
         /// The peer's LXMF address, hex.
         dest_hex: String,
     },
+    /// TASK-581: somebody who is no contact took one of this device's cards
+    /// and proved itself — a request for a conversation. Until
+    /// `accept_contact_request` its files wait for a tap; the app keeps its
+    /// messages out of the chat list, sends no read receipt and notifies
+    /// nobody. Raised once; `contact_requests` lists the open ones.
+    ContactRequest {
+        /// Who asks: its LXMF address, hex.
+        dest_hex: String,
+    },
     /// MSGR-ATTACH-progress: send progress of a large attachment
     /// (Resource-over-Link, sender-side). `progress ∈ [0.0..1.0]`. UI
     /// shows a LinearProgressIndicator in the sender's Bubble.

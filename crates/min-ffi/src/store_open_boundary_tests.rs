@@ -149,7 +149,14 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// secret (`rendezvous_forget`) only when no node runs, under the `state`
 /// lock a start takes, as `forget_contact` does; with a node it is the
 /// `BlockContact` command, which clears `Rendezvous` in the loop as well.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 57;
+///
+/// 2026-11-26, TASK-581: +2. `accept_contact_request` clears the request
+/// mark only when no node runs, under the `state` lock a start takes, as
+/// `block_contact` does; with a node it is the `AcceptContactRequest`
+/// command. `contact_requests` only reads the mark, as `pq_binding` reads
+/// `known_destinations`: the node writes the row, nothing of its state is
+/// written from here.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 59;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {

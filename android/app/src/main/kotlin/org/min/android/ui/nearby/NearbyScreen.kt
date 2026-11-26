@@ -89,6 +89,13 @@ fun NearbyScreen(
                 style = MaterialTheme.typography.displaySmall,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
             )
+            RequestsSection(
+                rows = ui.requests,
+                onAccept = nodeVm.contacts::acceptRequest,
+                onDecline = nodeVm.contacts::declineRequest,
+                onBlock = nodeVm.contacts::blockRequest,
+                modifier = Modifier.padding(bottom = 12.dp),
+            )
             MinSegmented(
                 options = listOf(
                     stringResource(R.string.nearby_pane_nearby, split.contacts.size),

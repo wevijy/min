@@ -12,19 +12,26 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import org.min.android.R
+import org.min.android.di.AppContainer
+import org.min.android.ui.chats.unreadBadge
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
@@ -43,7 +50,13 @@ enum class MinTab(val route: String, val icon: ImageVector, val labelRes: Int) {
  * — the component is rendered by three tab screens without changing their calls.
  */
 @Composable
-fun BottomTabBar(current: String, onTab: (String) -> Unit, modifier: Modifier = Modifier) {
+fun BottomTabBar(
+    current: String,
+    onTab: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    // TASK-581: the open requests for a conversation, on the Contacts tab.
+    contactsBadge: Int = AppContainer.requests.peers.collectAsState().value.size,
+) {
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -72,6 +85,7 @@ fun BottomTabBar(current: String, onTab: (String) -> Unit, modifier: Modifier = 
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
+                    val badge = if (tab == MinTab.Nearby) contactsBadge else 0
                     Box(
                         modifier = Modifier
                             .clip(MinShapes.tabPill)
@@ -87,6 +101,7 @@ fun BottomTabBar(current: String, onTab: (String) -> Unit, modifier: Modifier = 
                             tint = tint,
                             modifier = Modifier.size(22.dp),
                         )
+                        if (badge > 0) TabBadge(badge, Modifier.align(Alignment.TopEnd))
                     }
                     Text(
                         text = stringResource(tab.labelRes),
@@ -96,5 +111,24 @@ fun BottomTabBar(current: String, onTab: (String) -> Unit, modifier: Modifier = 
                 }
             }
         }
+    }
+}
+
+/** TASK-581: a count on a tab's icon, read out in words. */
+@Composable
+private fun TabBadge(count: Int, modifier: Modifier = Modifier) {
+    val description = pluralStringResource(R.plurals.tab_requests_cd, count, count)
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary)
+            .padding(horizontal = 5.dp)
+            .clearAndSetSemantics { contentDescription = description },
+    ) {
+        Text(
+            unreadBadge(count),
+            color = MaterialTheme.colorScheme.onPrimary,
+            style = MaterialTheme.typography.labelSmall,
+        )
     }
 }

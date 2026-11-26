@@ -69,6 +69,22 @@ pub(super) fn block(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_LEN]) {
     }
 }
 
+/// [`NodeCommand::AcceptContactRequest`].
+pub(super) fn accept_request(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_LEN]) {
+    match state.store.contact_request_accept(&peer_hash) {
+        Ok(accepted) => info!(
+            peer = %hex::encode(peer_hash),
+            accepted,
+            "TASK-581: contact request accepted"
+        ),
+        Err(e) => warn!(
+            peer = %hex::encode(peer_hash),
+            error = %e,
+            "TASK-581: contact request not accepted; it stays one"
+        ),
+    }
+}
+
 /// [`NodeCommand::SetRendezvousSecret`] and, with `from_card`,
 /// [`NodeCommand::SetRendezvousSecretFromCard`].
 pub(super) fn set_rendezvous_secret(

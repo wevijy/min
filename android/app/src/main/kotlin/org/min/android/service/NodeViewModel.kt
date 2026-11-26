@@ -315,6 +315,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 binder.events.collect { ev -> reduce(ev) }
             }
         }
+        // TASK-581: a request that came or was settled moves its chat.
+        viewModelScope.launch { AppContainer.requests.peers.collect { publish() } }
         // TASK-406: a neighbour whose link stays up but who went silent
         // leaves Nearby a lifetime after its last card. Main, as `reduce`.
         viewModelScope.launch {
@@ -684,6 +686,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             if (only == null) contactStore.purgeStrangerNames()
             val stored = contactStore.contacts()
             val blockedContacts = stored.filter { contactStore.isBlocked(it) }.toSet()
+            // TASK-581: the open requests, before the chats are shown.
+            AppContainer.requests.load { getApplication<MinApp>().nodeRepository.contactRequests(identity) }
             withContext(Dispatchers.Main) {
             mergeHistory(
                 items, msgMap, chatMap, blockedPeers, ::nameFor,
@@ -745,12 +749,15 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     private fun publish() {
+        // TASK-581: an open request's chat is under Contacts, not in Chats.
+        val (chats, requests) = splitRequests(chatMap.values, msgMap, AppContainer.requests.peers.value, ::nameFor)
         _state.update {
             it.copy(
                 nearby = nearbyRoster.peers(),
                 farContacts = nearbyRoster.farKeys,
-                chats = chatMap.values.sortedByDescending { c -> c.lastMs },
+                chats = chats.sortedByDescending { c -> c.lastMs },
                 messages = msgMap.mapValues { e -> e.value.toList() },
+                requests = requests,
             )
         }
     }

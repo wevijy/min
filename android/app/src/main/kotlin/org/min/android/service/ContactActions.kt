@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.di.AppContainer
 import org.min.android.store.ChatMuteStore
 import org.min.android.store.ChatPinStore
 import org.min.android.store.ContactStore
@@ -222,6 +223,45 @@ class ContactActions internal constructor(
             state.update { it.copy(blocked = it.blocked - hash) }
             loadHistory(hash) // back from the store (async, on IO)
         }
+    }
+
+    /**
+     * TASK-581: accept the request of [hash]: the core takes its mark off
+     * (its files follow the download policy from now on), it joins the
+     * contacts, and its chat moves into Chats with what it wrote. A refusal
+     * (a locked key) leaves the request where it is and says so.
+     */
+    fun acceptRequest(hash: String) {
+        val identity = app.activeIdentity
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                app.nodeRepository.acceptContactRequest(checkNotNull(identity) { "no identity" }, hash)
+            }.onSuccess {
+                withContext(Dispatchers.Main) {
+                    contactStore.addContact(hash)
+                    refreshContacts()
+                    AppContainer.requests.settle(hash)
+                }
+            }.onFailure { e ->
+                Timber.w(e, "acceptContactRequest failed")
+                state.update { it.copy(error = R.string.err_request_accept) }
+            }
+        }
+    }
+
+    /**
+     * TASK-581: decline the request of [hash], silently: the pair and what
+     * it wrote are erased, as [forgetContact] does; the asker is told nothing.
+     */
+    fun declineRequest(hash: String) {
+        AppContainer.requests.settle(hash)
+        forgetContact(hash)
+    }
+
+    /** TASK-581: block the asker of [hash]: as [setContactBlocked]. */
+    fun blockRequest(hash: String) {
+        AppContainer.requests.settle(hash)
+        setContactBlocked(hash, true)
     }
 
     /**

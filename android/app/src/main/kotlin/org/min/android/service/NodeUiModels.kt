@@ -19,6 +19,14 @@ import uniffi.min_ffi.FfiRosterPolicy
 import uniffi.min_ffi.PeerLink
 import uniffi.min_ffi.RosterInfo
 
+/**
+ * TASK-581: one request for a conversation as Contacts shows it: who asks
+ * ([name] — an alias or the short address; the card it took names this
+ * phone, not the asker) and the first thing it wrote.
+ */
+@Immutable
+data class RequestRow(val hash: String, val name: String, val firstText: String)
+
 @Immutable
 data class NearbyPeer(
     val hashHex: String,
@@ -258,6 +266,8 @@ data class NodeUiState(
     val pqBoundPeers: Set<String> = emptySet(),
     /** TASK-595: peers that said their contact card was used by somebody else; a chat re-reads its binding on it. */
     val cardTakenPeers: Set<String> = emptySet(),
+    /** TASK-581: the open requests for a conversation, oldest first; their chats are not in [chats]. */
+    val requests: List<RequestRow> = emptyList(),
     /**
      * SCRSEC-2 A: peer_hash_hex values of counterparts who asked not to screenshot our
      * chat (their toggle A, `min:noss`). ChatScreen sets FLAG_SECURE on the screen of

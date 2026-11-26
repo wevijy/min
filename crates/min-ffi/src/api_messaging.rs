@@ -489,6 +489,44 @@ impl NodeApi {
             .await
     }
 
+    /// TASK-581: the requests for a conversation not accepted yet, oldest
+    /// first, as LXMF addresses in hex (`NodeEvent::ContactRequest`).
+    /// Read-only: a store read, not a command to the node.
+    pub fn contact_requests(&self, identity: String) -> Result<Vec<String>, FfiError> {
+        let store = self.open_store(&identity)?;
+        store
+            .contact_requests()
+            .map(|peers| peers.iter().map(hex::encode).collect())
+            .map_err(|e| FfiError::Store(e.to_string()))
+    }
+
+    /// TASK-581: accept the request of `peer_hash_hex`: it is an ordinary
+    /// contact from now on, and its files follow the download policy.
+    /// Declining is `forget_contact`, blocking `block_contact`.
+    pub async fn accept_contact_request(
+        &self,
+        identity: String,
+        peer_hash_hex: String,
+    ) -> Result<(), FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let guard = self.state.lock().await;
+        if let Some(running) = guard.as_ref() {
+            return running.send_command(CoreCommand::AcceptContactRequest { peer_hash });
+        }
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
+        tokio::task::spawn_blocking(move || {
+            min_store::Store::open(&store_path, dek)
+                .and_then(|store| store.contact_request_accept(&peer_hash))
+                .map(drop)
+                .map_err(|e| FfiError::Store(e.to_string()))
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("accept_contact_request: {e}")))??;
+        drop(guard);
+        Ok(())
+    }
+
     /// TASK-593: block the contact `peer_hash_hex`: its meeting secret is
     /// erased, so it no longer finds this device on the pair's addresses, in
     /// the pair's mailbox or next to it. Hiding its messages stays with the

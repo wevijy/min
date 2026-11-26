@@ -111,7 +111,7 @@ class MinService : Service() {
             FILE_NOTIF_ID,
             level = { MinApp.from(this).notificationContent },
             lockOn = { appLock.isEnabled() },
-            silenced = { contacts.isMuted(it) || contacts.isBlocked(it) },
+            silenced = { contacts.isMuted(it) || isSilenced(it) },
             offers = sealedPrefs,
             nameOf = ::missedName,
         )
@@ -761,6 +761,19 @@ class MinService : Service() {
         }
     }
 
+    /** A blocked contact or (TASK-581) an open request: nothing is notified. */
+    private fun isSilenced(hash: String): Boolean =
+        contacts.isBlocked(hash) || AppContainer.requests.isRequest(hash)
+
+    /**
+     * TASK-581: the open requests from the store, once; a locked store is
+     * asked again at the next message.
+     */
+    private fun loadRequests() {
+        val identity = MinApp.from(this).activeIdentity ?: return
+        AppContainer.requests.load { nodeApi.contactRequests(identity) }
+    }
+
     /**
      * @return true — exit because of a terminal recvEvent failure (reconnect needed);
      *   false — a clean exit (shutdown / scope cancelled).
@@ -784,13 +797,17 @@ class MinService : Service() {
                 continue
             }
             peers.onEvent(ev)
+            // TASK-581: a request for a conversation is quiet — no
+            // notification, only the count on the Contacts tab.
+            AppContainer.requests.onEvent(ev)
+            if (ev is NodeEvent.LxmfReceived) loadRequests()
             // LxmfReceived / BackgroundMessageSpooled (FT-net4 bug-2/7: DEK
             // locked, the content will arrive on drain after unlock) — per sender;
             // TASK-182 item 13: a group message and a channel post — per chat, with
             // its own "Muted" label. Cleared on return to the foreground
             // (observeForegroundClear → cancel).
             if (AppContainer.binder.value == null) {
-                MissedSource.keyFor(ev, contacts::isMuted, contacts::isBlocked, chatMutes::isMuted)
+                MissedSource.keyFor(ev, contacts::isMuted, ::isSilenced, chatMutes::isMuted)
                     ?.let { notifyMissed(it, ev) }
             }
             // TASK-505: a message erased "for everyone" leaves the notification too;

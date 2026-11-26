@@ -330,6 +330,52 @@ impl Store {
         Ok(taken.flatten().is_some())
     }
 
+    /// TASK-581: whether the pair with `peer` is a request not accepted yet
+    /// (see [`Self::card_secret_adopt`]). `false` without a row.
+    pub fn is_contact_request(&self, peer: &[u8; ADDRESS_LEN]) -> Result<bool> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let request: Option<bool> = self
+            .conn
+            .query_row(
+                "SELECT request FROM rendezvous_secrets WHERE peer = ?1",
+                params![peer.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(request.unwrap_or(false))
+    }
+
+    /// TASK-581: every request not accepted yet, oldest first.
+    pub fn contact_requests(&self) -> Result<Vec<[u8; ADDRESS_LEN]>> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT peer FROM rendezvous_secrets WHERE request = 1
+             ORDER BY created_at_ms, peer",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+        let mut peers = Vec::new();
+        for row in rows {
+            if let Ok(peer) = <[u8; ADDRESS_LEN]>::try_from(row?.as_slice()) {
+                peers.push(peer);
+            }
+        }
+        Ok(peers)
+    }
+
+    /// TASK-581: the request of `peer` is accepted: the pair is an ordinary
+    /// contact's from now on. `false` when it was no request.
+    pub fn contact_request_accept(&self, peer: &[u8; ADDRESS_LEN]) -> Result<bool> {
+        let rows = self.conn.execute(
+            "UPDATE rendezvous_secrets SET request = 0 WHERE peer = ?1 AND request = 1",
+            params![peer.as_slice()],
+        )?;
+        Ok(rows > 0)
+    }
+
     /// Erase the secrets of `peer` — the block action. `true` when there
     /// was a row. A locked store refuses it like every write.
     pub fn rendezvous_forget(&self, peer: &[u8; ADDRESS_LEN]) -> Result<bool> {
@@ -439,6 +485,10 @@ impl Store {
         if public {
             if self.rendezvous_get(peer)?.is_none() {
                 self.rendezvous_set_from_card(peer, secret, now_ms)?;
+                self.conn.execute(
+                    "UPDATE rendezvous_secrets SET request = 1 WHERE peer = ?1",
+                    params![peer.as_slice()],
+                )?;
             }
             return Ok(true);
         }
@@ -460,9 +510,13 @@ impl Store {
                 params![peer.as_slice(), sealed],
             )?;
         } else {
+            // A peer with no row before is no contact of this side: the
+            // pair it makes is a request (TASK-581); a row it had keeps its
+            // mark.
             tx.execute(
-                "INSERT INTO rendezvous_secrets (peer, secret, candidate, created_at_ms, card_born)
-                 VALUES (?1, ?2, NULL, ?3, 1)
+                "INSERT INTO rendezvous_secrets
+                     (peer, secret, candidate, created_at_ms, card_born, request)
+                 VALUES (?1, ?2, NULL, ?3, 1, 1)
                  ON CONFLICT(peer) DO UPDATE SET
                      secret = excluded.secret, candidate = NULL,
                      created_at_ms = excluded.created_at_ms, card_born = 1,
@@ -629,6 +683,45 @@ mod tests {
             mark(&NEXT, 60),
             "control: the current secret is still markable"
         );
+    }
+
+    /// TASK-581: whoever took an own card without being a contact of this
+    /// side is a request until accepted — on a one-shot card and on the
+    /// public one. A contact already paired who takes a card is no request,
+    /// and the mark goes with the pair's row.
+    #[test]
+    fn a_card_taken_by_a_stranger_is_a_request_until_accepted() {
+        const THIRD: [u8; ADDRESS_LEN] = [0x33; ADDRESS_LEN];
+        const K4: [u8; RENDEZVOUS_SECRET_LEN] = [0x54; RENDEZVOUS_SECRET_LEN];
+        let mut s = store();
+        s.card_secret_add(&K1, 1).unwrap();
+        assert!(!s.is_contact_request(&PEER).unwrap(), "no row");
+        assert!(s.card_secret_adopt(&K1, &PEER, 2).unwrap());
+        assert!(s.is_contact_request(&PEER).unwrap(), "a stranger on a card");
+
+        // A contact paired before takes a card: no request.
+        s.rendezvous_set(&OTHER, &K2, 3).unwrap();
+        s.card_secret_add(&K3, 4).unwrap();
+        assert!(s.card_secret_adopt(&K3, &OTHER, 5).unwrap());
+        assert!(
+            !s.is_contact_request(&OTHER).unwrap(),
+            "a contact is no request"
+        );
+
+        // The public card's holder is one too.
+        s.public_card_set(&K4, 6).unwrap();
+        assert!(s.card_secret_adopt(&K4, &THIRD, 7).unwrap());
+        assert_eq!(s.contact_requests().unwrap(), vec![PEER, THIRD]);
+
+        assert!(s.contact_request_accept(&PEER).unwrap());
+        assert!(!s.contact_request_accept(&PEER).unwrap(), "accepted twice");
+        assert!(!s.is_contact_request(&PEER).unwrap());
+        // The secret the request came with stays the pair's.
+        assert_eq!(current(&s, &PEER), Some(K1));
+
+        // Declined or blocked: the row and its mark go together.
+        assert!(s.rendezvous_forget(&THIRD).unwrap());
+        assert!(s.contact_requests().unwrap().is_empty());
     }
 
     /// TASK-595: a card handed out past the cap retires the oldest.

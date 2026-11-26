@@ -306,14 +306,25 @@ fn may_download(
     state: &NodeLoopState,
 ) -> bool {
     let received = received_of(t, t.next_segment);
+    let tapped = t.state != TransferState::Offered;
     let query = FileQuery::Download {
         size: t.size,
         remaining: t.size - received,
         rate_bytes_per_sec: rate,
-        tapped: t.state != TransferState::Offered,
+        tapped,
         slow_accepted: t.slow_accepted,
     };
-    let (next, status) = match file_policy(query, &state.device.file_limits) {
+    let decision = match file_policy(query, &state.device.file_limits) {
+        // TASK-581: a request not accepted yet downloads nothing by itself,
+        // whatever the size; a store that cannot say holds it too.
+        FileDecision::Allow
+            if !tapped && !matches!(state.store.is_contact_request(&t.peer), Ok(false)) =>
+        {
+            FileDecision::AskToDownload
+        }
+        decision => decision,
+    };
+    let (next, status) = match decision {
         FileDecision::Allow => {
             if t.state == TransferState::Offered {
                 let _ =
@@ -1068,5 +1079,65 @@ pub(super) fn pause(
         }
         Ok(false) => {}
         Err(e) => warn!(error = %e, "TASK-334: download not paused"),
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    const DEK: [u8; 32] = [7; 32];
+    const PEER: [u8; ADDRESS_LEN] = [0x11; ADDRESS_LEN];
+    const CARD: [u8; min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN] = [0x51; 32];
+
+    fn offered(peer: [u8; ADDRESS_LEN]) -> FileTransfer {
+        FileTransfer {
+            file_id: [0x0F; FILE_ID_LEN],
+            peer,
+            state: TransferState::Offered,
+            next_segment: 0,
+            slow_accepted: false,
+            size: 1024,
+            chunk_len: 1024,
+            holder: None,
+        }
+    }
+
+    /// TASK-581: a small file from somebody who took this node's card and
+    /// is not accepted yet waits for a tap; once accepted, the same file
+    /// downloads by itself. The control is the file under the threshold
+    /// downloading at once from the accepted pair.
+    #[test]
+    fn a_request_downloads_no_file_until_accepted() {
+        let mut state = crate::node::tests::queue_rebuild_refuses_multi_file::minimal_state(
+            [0xAA; ADDRESS_LEN],
+        );
+        state.store.unlock(DEK);
+        state.store.card_secret_add(&CARD, 1).unwrap();
+        assert!(state.store.card_secret_adopt(&CARD, &PEER, 2).unwrap());
+        let file = offered(PEER);
+        assert!(
+            file.size <= state.device.file_limits.auto_download_bytes,
+            "scene: under the auto-download threshold"
+        );
+
+        assert!(
+            !may_download(&file, None, 3, &None, &state),
+            "a request downloaded"
+        );
+        assert!(state.store.contact_request_accept(&PEER).unwrap());
+        assert!(
+            may_download(&file, None, 4, &None, &state),
+            "control: accepted, it downloads"
+        );
+
+        let tapped = FileTransfer {
+            state: TransferState::Downloading,
+            ..offered([0x22; ADDRESS_LEN])
+        };
+        assert!(
+            may_download(&tapped, None, 5, &None, &state),
+            "a tap is never held"
+        );
     }
 }

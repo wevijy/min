@@ -1206,6 +1206,9 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         // Reliable (TASK-595): what the user has to act on, and once per
         // pair — the mark in the store keeps a repeated refusal silent.
         NodeEvent::ContactCardTaken { .. } => (Band::Reliable, "ContactCardTaken"),
+        // Reliable (TASK-581): once per request; lost, the app would learn
+        // of it only from its next read of the store.
+        NodeEvent::ContactRequest { .. } => (Band::Reliable, "ContactRequest"),
         // Droppable — on overflow of the lane they are lost; the UI will ask again
         // for the state itself or survive the skipped frame.
         NodeEvent::AnnounceReceived { .. } => (Band::Droppable, "AnnounceReceived"),

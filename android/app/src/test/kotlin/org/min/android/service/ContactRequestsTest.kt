@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.service
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.min.android.ui.chat.ChatMsg
+import org.min.android.ui.chat.ChatPreview
+import uniffi.min_ffi.NodeEvent
+
+/** TASK-581: the holder of the open requests for a conversation. */
+class ContactRequestsTest {
+
+    private val anna = "A0A0".repeat(12)
+    private val misha = "b0b0".repeat(12)
+
+    @Test
+    fun a_request_comes_by_event_or_store_and_leaves_when_settled() {
+        val requests = ContactRequests()
+        requests.onEvent(NodeEvent.ContactRequest(anna))
+        assertTrue("case of the event's hex", requests.isRequest(anna.lowercase()))
+
+        requests.load { listOf(misha) }
+        assertEquals(setOf(anna.lowercase(), misha), requests.peers.value)
+
+        requests.settle(anna)
+        assertFalse(requests.isRequest(anna))
+        assertTrue(requests.isRequest(misha))
+    }
+
+    @Test
+    fun a_read_that_failed_is_tried_again_and_a_good_one_is_not() {
+        val requests = ContactRequests()
+        var reads = 0
+        requests.load {
+            reads++
+            error("store locked")
+        }
+        requests.load {
+            reads++
+            listOf(misha)
+        }
+        requests.load {
+            reads++
+            listOf(anna)
+        }
+        assertEquals(2, reads)
+        assertEquals(setOf(misha), requests.peers.value)
+    }
+
+    /**
+     * AC (TASK-581): a request's chat stays out of Chats and shows under
+     * "Want to add you" with the first thing it wrote; accepted, it is an
+     * ordinary chat. A request that wrote nothing yet comes last, textless.
+     */
+    @Test
+    fun a_request_is_kept_out_of_chats_until_accepted() {
+        val vera = "c0c0".repeat(12)
+        val chats = listOf(
+            ChatPreview(anna.lowercase(), "Аня", "привет", 30, 0),
+            ChatPreview(misha, "a1b2c3d4", "ещё", 20, 2),
+        )
+        val messages = mapOf(
+            anna.lowercase() to listOf(ChatMsg("1", mine = false, text = "привет", timeMs = 30)),
+            misha to listOf(
+                ChatMsg("2", mine = false, text = "ещё", timeMs = 20),
+                ChatMsg("3", mine = false, text = "здравствуйте, я по ссылке", timeMs = 10),
+                ChatMsg("4", mine = true, text = "моё", timeMs = 5),
+            ),
+            vera to emptyList(),
+        )
+        val name = { h: String -> h.take(8) }
+
+        val (kept, rows) = splitRequests(chats, messages, setOf(misha, vera), name)
+        assertEquals(listOf(anna.lowercase()), kept.map { it.peerHashHex })
+        assertEquals(
+            listOf(
+                RequestRow(misha, "b0b0b0b0", "здравствуйте, я по ссылке"),
+                RequestRow(vera, "c0c0c0c0", ""),
+            ),
+            rows,
+        )
+
+        val (accepted, none) = splitRequests(chats, messages, emptySet(), name)
+        assertEquals("accepted: the chat is back", 2, accepted.size)
+        assertTrue(none.isEmpty())
+    }
+}

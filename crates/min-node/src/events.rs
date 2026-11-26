@@ -288,6 +288,15 @@ pub enum NodeEvent {
         /// The contact, by its identity address.
         peer: [u8; ADDRESS_LEN],
     },
+    /// TASK-581: `peer`, no contact of this node, took one of its cards and
+    /// proved itself: a request for a conversation. Until
+    /// `NodeCommand::AcceptContactRequest` the node downloads none of its
+    /// files without a tap; the app keeps its messages out of the chat list
+    /// and sends no read receipt. Raised once, when the pair is born.
+    ContactRequest {
+        /// Who asks, by its identity address.
+        peer: [u8; ADDRESS_LEN],
+    },
     /// `LINK-PQ-UPGRADE` (§9): an upgrade this node started failed, and the
     /// Link, if there was one, is closed. `link_id` is `None` when the attempt
     /// ended before a Link (`PeerUnknown`, no `LinkProof`).

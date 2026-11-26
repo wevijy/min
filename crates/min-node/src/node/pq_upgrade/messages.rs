@@ -291,7 +291,7 @@ pub(super) async fn on_m3<T: Transport>(
         Ok(Ok((outcome, m4))) => {
             let peer = outcome.peer.address;
             let identity = outcome.peer.identity.clone();
-            let admission = pair_admits(link_id, peer, &identity, clock, state);
+            let admission = pair_admits(link_id, peer, &identity, clock, events_tx, state);
             if admission != PairAdmission::Admitted {
                 note(events_tx, LinkPqCounter::PairPeerMismatch);
                 warn!(
@@ -472,6 +472,7 @@ fn pair_admits(
     peer: [u8; ADDRESS_LEN],
     identity: &min_identity::PublicIdentity,
     clock: Clock,
+    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) -> PairAdmission {
     let Some(pair) = state
@@ -504,11 +505,18 @@ fn pair_admits(
         }
         return PairAdmission::Admitted;
     }
+    // TASK-581: a pair the adoption makes a request is told once, when born.
+    let asked_before = matches!(state.store.is_contact_request(&peer), Ok(true));
     match state
         .store
         .card_secret_adopt(&pair.secret, &peer, clock.unix_ms_i64())
     {
-        Ok(true) => {}
+        Ok(true) => {
+            if !asked_before && matches!(state.store.is_contact_request(&peer), Ok(true)) {
+                info!(peer = %hex::encode(peer), "TASK-581: a stranger took an own card — a request");
+                emit(events_tx, NodeEvent::ContactRequest { peer });
+            }
+        }
         Ok(false) => return PairAdmission::Taken,
         Err(e) => {
             warn!(error = %e, "TASK-595: the card's secret not adopted");

@@ -488,7 +488,7 @@ private fun PeerRow(
 
 /** A 36 dp pill inside a 48 dp touch target: "Message" filled, "Add" outlined. */
 @Composable
-private fun PillAction(label: String, outlined: Boolean, onClick: () -> Unit) {
+internal fun PillAction(label: String, outlined: Boolean, onClick: () -> Unit) {
     val accent = MaterialTheme.minColors.accent
     Box(
         modifier = Modifier

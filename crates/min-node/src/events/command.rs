@@ -359,6 +359,14 @@ pub enum NodeCommand {
         /// The contact to block.
         peer_hash: [u8; ADDRESS_LEN],
     },
+    /// TASK-581: the request of `peer_hash` (`NodeEvent::ContactRequest`) is
+    /// accepted: it is an ordinary contact from now on, and its files follow
+    /// the download policy. Idempotent; declining is `ForgetContact`,
+    /// blocking `BlockContact`.
+    AcceptContactRequest {
+        /// Who asked.
+        peer_hash: [u8; ADDRESS_LEN],
+    },
     /// TASK-598: the contact pair with `peer_hash` got its rendezvous secret
     /// (`plans/unlinkable-addresses.md` §3.1). The node stores it and from
     /// now on listens for that contact on the pair's addresses and looks for

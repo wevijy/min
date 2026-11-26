@@ -672,6 +672,7 @@
     <string name="err_group_leave">Не удалось выйти из группы. Попробуйте ещё раз.</string>
     <string name="err_group_action">Изменение в группе не выполнено. Проверьте связь и попробуйте ещё раз.</string>
     <string name="err_group_member_remove">Участник не удалён. Попробуйте ещё раз.</string>
+    <string name="err_request_accept">Запрос не принят. Разблокируйте приложение и попробуйте ещё раз.</string>
     <string name="err_block_contact">Чат скрыт, но этот человек всё ещё может увидеть, что вы рядом. Разблокируйте приложение и заблокируйте его ещё раз.</string>
     <string name="err_forget_contact">Чат скрыт, но его история не стёрта и может вернуться. Разблокируйте приложение и удалите чат ещё раз.</string>
     <string name="invite_accept_title">Принять приглашение?</string>
@@ -1033,6 +1034,20 @@
         <item quantity="few">Рядом ещё %1$d устройства Min</item>
         <item quantity="many">Рядом ещё %1$d устройств Min</item>
         <item quantity="other">Рядом ещё %1$d устройства Min</item>
+    </plurals>
+    <!-- TASK-581: запросы на переписку, на экране «Контакты». -->
+    <string name="requests_title">Хотят добавиться · %1$d</string>
+    <string name="request_subtitle">Не проверен · пришёл по вашей визитке</string>
+    <string name="requests_hint">Пока вы не примете запрос, файлы не скачиваются, а человек не видит, что вы прочитали.</string>
+    <string name="request_accept">Принять</string>
+    <string name="request_decline">Отклонить</string>
+    <string name="request_block">Заблокировать</string>
+    <string name="request_no_text">Без текста</string>
+    <plurals name="tab_requests_cd">
+        <item quantity="one">%1$d запрос на переписку</item>
+        <item quantity="few">%1$d запроса на переписку</item>
+        <item quantity="many">%1$d запросов на переписку</item>
+        <item quantity="other">%1$d запроса на переписку</item>
     </plurals>
     <string name="nearby_contacts_search">Поиск по имени</string>
     <string name="nearby_contacts_empty">Контактов пока нет. Добавьте человека кнопкой внизу.</string>

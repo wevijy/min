@@ -667,6 +667,7 @@
     <string name="err_group_leave">Could not leave the group. Try again.</string>
     <string name="err_group_action">The group change was not made. Check the connection and try again.</string>
     <string name="err_group_member_remove">The member was not removed. Try again.</string>
+    <string name="err_request_accept">The request was not accepted. Unlock the app and try again.</string>
     <string name="err_block_contact">The chat is hidden, but this person can still see that you are nearby. Unlock the app and block them again.</string>
     <string name="err_forget_contact">The chat is hidden, but its history was not erased and may come back. Unlock the app and delete it again.</string>
     <string name="invite_accept_title">Accept invite?</string>
@@ -1025,6 +1026,18 @@
     <plurals name="nearby_strangers">
         <item quantity="one">%1$d more Min device nearby</item>
         <item quantity="other">%1$d more Min devices nearby</item>
+    </plurals>
+    <!-- TASK-581: requests for a conversation, on Contacts. -->
+    <string name="requests_title">Want to add you · %1$d</string>
+    <string name="request_subtitle">Not verified · came by your card</string>
+    <string name="requests_hint">Until you accept, their files wait and they don\'t see that you\'ve read it.</string>
+    <string name="request_accept">Accept</string>
+    <string name="request_decline">Decline</string>
+    <string name="request_block">Block</string>
+    <string name="request_no_text">No text</string>
+    <plurals name="tab_requests_cd">
+        <item quantity="one">%1$d request to chat</item>
+        <item quantity="other">%1$d requests to chat</item>
     </plurals>
     <string name="nearby_contacts_search">Search by name</string>
     <string name="nearby_contacts_empty">No contacts yet. Add someone with the button below.</string>

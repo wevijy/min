@@ -767,6 +767,9 @@ pub(super) async fn handle_command<T: Transport>(
         }
         NodeCommand::ForgetContact { peer_hash } => contact::forget(state, events_tx, peer_hash),
         NodeCommand::BlockContact { peer_hash } => contact::block(state, peer_hash),
+        NodeCommand::AcceptContactRequest { peer_hash } => {
+            contact::accept_request(state, peer_hash)
+        }
         NodeCommand::SetRendezvousSecret { peer_hash, secret } => {
             contact::set_rendezvous_secret(state, clock, peer_hash, secret, false)
         }

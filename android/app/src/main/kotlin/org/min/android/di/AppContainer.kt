@@ -4,6 +4,7 @@ package org.min.android.di
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.min.android.service.ContactRequests
 import org.min.android.service.MinBinder
 
 /**
@@ -38,4 +39,10 @@ object AppContainer {
     fun lock() {
         _unlocked.value = false
     }
+
+    /**
+     * TASK-581: the open requests for a conversation, one set for the
+     * service (it silences their notifications) and the screens.
+     */
+    val requests = ContactRequests()
 }

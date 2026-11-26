@@ -632,6 +632,10 @@ struct CardRound {
     /// Times a holder heard from the owner that the card was used by
     /// somebody else: the first holder, the second.
     told: (u32, u32),
+    /// TASK-581: who the owner was told asks for a conversation, in order.
+    requests: Vec<[u8; 24]>,
+    /// The first holder's address.
+    first: [u8; 24],
 }
 
 /// TASK-595. A line of five: the first holder of a card, a relay, the card's
@@ -732,8 +736,14 @@ async fn card_round(owner_listens: bool, from_card: bool) -> (CardRound, Wire) {
 
     let (mut from_first, mut from_second, mut answered) = (0, 0, false);
     let mut told = (0, 0);
+    let mut requests = Vec::new();
     let watch = async {
         while let Some((node, _, ev)) = run.next_event().await {
+            if let NodeEvent::ContactRequest { peer } = ev {
+                assert_eq!(node, OWNER, "a request at a node that owns no card");
+                requests.push(peer);
+                continue;
+            }
             if let NodeEvent::ContactCardTaken { peer } = ev {
                 assert_eq!(peer, owner_addr, "a card of somebody else");
                 match node {
@@ -770,6 +780,8 @@ async fn card_round(owner_listens: bool, from_card: bool) -> (CardRound, Wire) {
             answered,
             refused,
             told,
+            requests,
+            first: first_addr,
         },
         Wire { frames, ends },
     )
@@ -796,6 +808,13 @@ async fn one_shot_card_dies_after_first_accept() {
         round.told,
         (0, 1),
         "who heard the card was taken: {round:?}"
+    );
+    // TASK-581: the owner knew neither holder, so the first one is a
+    // request, told once; the refused second one is none.
+    assert_eq!(
+        round.requests,
+        vec![round.first],
+        "who the owner was told asks: {round:?}"
     );
     let found = leaks(&wire);
     assert!(
