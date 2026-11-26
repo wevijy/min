@@ -3,9 +3,10 @@
 //!
 //! Scene: two nodes that know each other. A's first text at 10 s brings up
 //! the Link, its PQ upgrade and the ratchet session; then A sends
-//! [`TEXTS`] more texts a second apart over that session. B sends nothing
-//! of its own, and its part of the handshake ends before the first text
-//! opens, so every ratchet frame B transmits from then on is an ACK.
+//! [`TEXTS`] more texts a second apart over that session. B sends no text
+//! of its own; besides its ACKs it sends its profile under the session
+//! (TASK-619), so an ACK is counted by the flag its frame carries in the
+//! clear (`min_sim::is_delivery_ack`), not by being B's ratchet frame.
 //!
 //! Before TASK-352 an ACK was a full ratchet message, LXMF under MLS under
 //! the Link: 363 B a text on this scene (11 frames, 3993 B, tree `d01a8517`).
@@ -54,9 +55,6 @@ fn ack_frame_bytes(n: u64) -> u64 {
 fn config(_id: NodeId) -> Config {
     let mut c = Config::default();
     c.announce.self_interval_secs = 2;
-    // TASK-619: B's profile is a frame under the session too; this scene
-    // counts the ACK frames among B's.
-    c.announce.profile_over_pair = false;
     c
 }
 
@@ -84,13 +82,14 @@ struct Seen {
     received: u64,
     /// A's texts marked delivered by B's ACK.
     delivered: u64,
-    /// B's ratchet frames from the first text on.
+    /// ACK frames on the wire.
     frames: u64,
     /// Their bytes.
     bytes: u64,
     /// When B received each text, virtual ms.
     received_at: Vec<u64>,
-    /// When B sent each of those frames.
+    /// When B sent a ratchet frame from the first text on, its profile
+    /// included; for the reading only.
     frames_at: Vec<u64>,
 }
 
@@ -117,6 +116,7 @@ async fn ack_frames(schedule: Vec<ScheduledEvent>, link: LinkModel) -> Seen {
     .expect("spawn");
     let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
     run.set_trace(trace_tx);
+    run.net.tap_wire();
     let (mut received, mut delivered) = (0u64, 0u64);
     let mut received_at = Vec::new();
     let mut first_open_ms = u64::MAX;
@@ -146,17 +146,24 @@ async fn ack_frames(schedule: Vec<ScheduledEvent>, link: LinkModel) -> Seen {
     let _ = tokio::time::timeout(STAGE, watch).await;
     // Room for the last ACK to cross.
     tokio::time::sleep(Duration::from_secs(5)).await;
+    // TASK-619: B's profile is a frame under the session too, so the ACKs
+    // are told apart by the flag their frame carries in the clear, not by
+    // being B's.
+    let acks: Vec<Vec<u8>> = run
+        .net
+        .tapped_wire()
+        .into_iter()
+        .filter(|(ctx, frame)| *ctx == PktCtx::Ratchet && min_sim::is_delivery_ack(frame))
+        .map(|(_, frame)| frame)
+        .collect();
     run.shutdown().await;
 
-    let (mut frames, mut bytes) = (0u64, 0u64);
+    let frames = acks.len() as u64;
+    let bytes = acks.iter().map(|frame| frame.len() as u64).sum();
     let mut frames_at = Vec::new();
     while let Ok(rec) = trace_rx.try_recv() {
         let TraceEvent::Pkt {
-            from,
-            bytes: len,
-            outcome,
-            ctx,
-            ..
+            from, outcome, ctx, ..
         } = rec.event
         else {
             continue;
@@ -166,8 +173,6 @@ async fn ack_frames(schedule: Vec<ScheduledEvent>, link: LinkModel) -> Seen {
             && !matches!(outcome, PktOutcome::Loss)
             && matches!(ctx, Some(PktCtx::Ratchet))
         {
-            frames += 1;
-            bytes += len;
             frames_at.push(rec.t);
         }
     }
@@ -193,7 +198,7 @@ async fn a_delivery_ack_costs_a_hash_under_the_link() {
     } = ack_frames(texts_a_second_apart(), LinkModel::preset_tcp_lan()).await;
     println!(
         "delivery ack: {received} texts received, {delivered} delivered; \
-         B sent {frames} ratchet frames, {bytes} B"
+         {frames} ACK frames, {bytes} B"
     );
     assert_eq!(received, TEXTS + 1, "every text arrives");
     assert_eq!(delivered, TEXTS + 1, "every ACK marks its text delivered");

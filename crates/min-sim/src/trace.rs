@@ -131,6 +131,20 @@ pub fn is_delivery_ack(wire: &[u8]) -> bool {
     })
 }
 
+/// TASK-619: a frame the peer sends under an established session — a
+/// delivery ACK or an MLS application message (a text, a profile) — as
+/// opposed to the handshake. What a peer that answers the handshake and
+/// nothing after it withholds; a predicate for
+/// [`crate::SimNet::drop_pkts_from_matching`].
+pub fn is_session_payload(wire: &[u8]) -> bool {
+    min_packet::DataPacket::from_bytes(wire).is_ok_and(|p| {
+        p.context == min_packet::CONTEXT_RATCHET
+            && p.encrypted_token.first().is_some_and(|flags| {
+                flags & (min_node::F_DELIVERY_ACK | min_node::F_MLS_APP_MESSAGE) != 0
+            })
+    })
+}
+
 /// Typed trace events. `serde` tags are stable (contract!).
 ///
 /// NB: the edges of the INITIAL topology are raised before the trace sink is connected

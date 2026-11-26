@@ -1493,10 +1493,8 @@ pub async fn node_loop<T: Transport>(
         }
 
         _ = outbox_tick.tick() => {
-            if config.announce.profile_over_pair {
-                profile_push::send_due(clock, &me, &identity_name, &transport, &events_tx, &mut state)
-                    .await;
-            }
+            profile_push::send_due(clock, &me, &identity_name, &transport, &events_tx, &mut state)
+                .await;
             on_outbox_tick(
                 clock,
                 &config,

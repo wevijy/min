@@ -18,6 +18,9 @@ pub use min_lxmf::MAX_AVATAR_BYTES;
 /// TASK-384: the cleartext flag of a delivery-ACK frame, so `min-sim` scenes
 /// tell an ACK from other ratchet frames on the wire.
 pub use min_crypto::wrapper::flags::F_DELIVERY_ACK;
+/// TASK-619: the cleartext flag of a ratchet frame carrying an MLS
+/// application message (a text, a profile), for the same scenes.
+pub use min_crypto::wrapper::flags::F_MLS_APP_MESSAGE;
 /// TASK-501: the signed edit of a message, so `min-ffi` can queue an edit
 /// made with no node running in the same wire the node builds.
 pub use min_lxmf::build_edit_message;

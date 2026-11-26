@@ -3,9 +3,11 @@
 //! drops every ACK costs, by the number of queued messages.
 //!
 //! Scene: two nodes that know each other on a LAN edge. A sends `texts`
-//! texts to B; B receives them all, but every delivery-ACK frame B sends is
-//! lost ([`SimNet::drop_pkts_from_matching`]). That is how an old version, a
-//! node with a locked store or a relay that drops only ACKs look to A. Since
+//! texts to B; B receives them all, but every frame B sends under the
+//! session after the handshake is lost: its delivery ACKs and its profile
+//! (TASK-619), which would confirm the session to A as well
+//! ([`SimNet::drop_pkts_from_matching`], `min_sim::is_session_payload`).
+//! That is how an old version or a node with a locked store look to A. Since
 //! TASK-371 a row that outlives its ACK window on a session the peer never
 //! confirmed drops the session and asks for a new handshake, at the row's
 //! backoff, so the count of handshakes is what this scene reads.
@@ -78,10 +80,6 @@ async fn handshakes(texts: u64, stage: Duration, redrive: RedriveOnAnnounce) -> 
     let config = |_id: NodeId| {
         let mut config = Config::default();
         config.outbox.redrive_on_announce = redrive;
-        // TASK-619: B's profile under the session would confirm it to A —
-        // and this scene is of a peer from which nothing but the text's
-        // receipt could come back.
-        config.announce.profile_over_pair = false;
         config
     };
     let mut run = spawn_scenario(SpawnArgs {
@@ -89,7 +87,8 @@ async fn handshakes(texts: u64, stage: Duration, redrive: RedriveOnAnnounce) -> 
         config_fn: &config,
     })
     .expect("spawn");
-    run.net.drop_pkts_from_matching(B, min_sim::is_delivery_ack);
+    run.net
+        .drop_pkts_from_matching(B, min_sim::is_session_payload);
     let mut seen = Seen {
         handshakes: 0,
         received: 0,
