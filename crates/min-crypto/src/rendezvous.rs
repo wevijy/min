@@ -58,6 +58,18 @@ const LINK_PSK_LABEL: &[u8] = b"min/rendezvous/link-psk/v1";
 /// HKDF info prefix of [`rendezvous_rekey`].
 const REKEY_LABEL: &[u8] = b"min/rendezvous/rekey/v1";
 
+/// HKDF info prefix of [`nearby_tag`].
+const NEARBY_LABEL: &[u8] = b"min/rendezvous/nearby/v1";
+
+/// Width of the random number each side of a direct connection draws for
+/// [`nearby_tag`] (TASK-593).
+pub const NEARBY_NONCE_LEN: usize = 16;
+
+/// Width of one [`nearby_tag`]. A neighbour's set holds a few hundred tags
+/// and a node checks its contacts against it, so a false match per
+/// connection is about `contacts × set / 2^32`: 1.5·10⁻⁵ at 256 × 258.
+pub const NEARBY_TAG_LEN: usize = 4;
+
 /// HKDF info of [`card_secret_commitment`].
 const CARD_COMMITMENT_LABEL: &[u8] = b"min/rendezvous/card-commit/v1";
 
@@ -169,6 +181,26 @@ pub fn mailbox_addr(
     period: u64,
 ) -> [u8; MAILBOX_ADDR_LEN] {
     *derive_array::<MAILBOX_ADDR_LEN>(secret, None, &info(MAILBOX_LABEL, listener, period))
+}
+
+/// TASK-593: the tag by which the side that drew `speaker_nonce` tells the
+/// side that drew `listener_nonce`, on one direct connection, "I hold the
+/// secret of a pair with you". Without the pair's secret it is a random
+/// number; with fresh numbers on each connection, two tags of one pair do not
+/// repeat, so whoever records sets cannot follow a person from one meeting to
+/// the next. The two directions of a connection use the numbers in opposite
+/// order and so differ, and a tag replayed on another connection meets other
+/// numbers.
+pub fn nearby_tag(
+    secret: &[u8; RENDEZVOUS_SECRET_LEN],
+    listener_nonce: &[u8; NEARBY_NONCE_LEN],
+    speaker_nonce: &[u8; NEARBY_NONCE_LEN],
+) -> [u8; NEARBY_TAG_LEN] {
+    let mut info = Vec::with_capacity(NEARBY_LABEL.len() + 2 * NEARBY_NONCE_LEN);
+    info.extend_from_slice(NEARBY_LABEL);
+    info.extend_from_slice(listener_nonce);
+    info.extend_from_slice(speaker_nonce);
+    *derive_array::<NEARBY_TAG_LEN>(secret, None, &info)
 }
 
 /// The part of `addr` a node lists ([`MAILBOX_PREFIX_LEN`]).
@@ -323,5 +355,26 @@ mod tests {
         assert_eq!(mailbox_period(MAILBOX_PERIOD_SECS * 3 + 5), 3);
         assert_eq!(listened_periods(RENDEZVOUS_PERIOD_SECS * 10), [9, 10, 11]);
         assert_eq!(listened_periods(0), [0, 0, 1]);
+    }
+
+    #[test]
+    fn nearby_tags_differ_by_connection_direction_and_secret() {
+        let k = secret();
+        let mut other = secret();
+        other[0] ^= 1;
+        let (a, b, c) = (
+            [1u8; NEARBY_NONCE_LEN],
+            [2u8; NEARBY_NONCE_LEN],
+            [3u8; NEARBY_NONCE_LEN],
+        );
+        let tag = nearby_tag(&k, &a, &b);
+        assert_eq!(
+            tag,
+            nearby_tag(&k, &a, &b),
+            "both sides derive the same tag"
+        );
+        assert_ne!(tag, nearby_tag(&k, &b, &a), "the other direction");
+        assert_ne!(tag, nearby_tag(&k, &a, &c), "another connection");
+        assert_ne!(tag, nearby_tag(&other, &a, &b), "another pair");
     }
 }

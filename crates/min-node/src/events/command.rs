@@ -350,6 +350,15 @@ pub enum NodeCommand {
         /// The peer whose state to wipe.
         peer_hash: [u8; ADDRESS_LEN],
     },
+    /// TASK-593: the contact `peer_hash` is blocked: the pair's meeting
+    /// secret is erased, so the contact no longer finds this node on the
+    /// pair's addresses, in its mailbox or next to it. Messages and the
+    /// contact's row stay; unblocking brings no secret back — the contact is
+    /// added again by a card. Idempotent.
+    BlockContact {
+        /// The contact to block.
+        peer_hash: [u8; ADDRESS_LEN],
+    },
     /// TASK-598: the contact pair with `peer_hash` got its rendezvous secret
     /// (`plans/unlinkable-addresses.md` §3.1). The node stores it and from
     /// now on listens for that contact on the pair's addresses and looks for

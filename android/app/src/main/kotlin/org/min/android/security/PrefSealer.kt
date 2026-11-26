@@ -67,6 +67,7 @@ fun sealedContactPrefs(prefs: SharedPreferences): ContactPrefs = SealingContactP
         override fun remove(key: String) {
             prefs.edit().remove(key).apply()
         }
+        override fun keys(): Set<String> = prefs.all.keys.toSet()
     },
     PrefSealer,
 )
@@ -113,6 +114,9 @@ class SealingContactPrefs(
     }
 
     override fun remove(key: String) = inner.remove(key)
+
+    /** Key names are not sealed, so they pass through as they are. */
+    override fun keys(): Set<String> = inner.keys()
 }
 
 /**

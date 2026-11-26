@@ -186,6 +186,7 @@ mod queue1_blocked_send_drops {
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
             relay: super::RelayState::<TransportAddr>::new(my_dest),
+            nearby: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: super::AnnounceRateLimiter::new(
                     9_600,
@@ -1071,6 +1072,7 @@ mod node_helper_tests {
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
             relay: super::RelayState::<min_transport::TransportAddr>::new(my_dest),
+            nearby: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: super::AnnounceRateLimiter::new(
                     9_600,
@@ -5385,6 +5387,7 @@ mod delivery_tick_establish_tests {
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
             relay: super::RelayState::<TransportAddr>::new(my_dest),
+            nearby: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: super::AnnounceRateLimiter::new(
                     9_600,
@@ -5873,6 +5876,7 @@ mod prekey_rotation_tick_tests {
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
             relay: super::RelayState::<TransportAddr>::new(my_dest),
+            nearby: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: super::AnnounceRateLimiter::new(
                     9_600,
@@ -6289,6 +6293,7 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
             relay: RelayState::<TransportAddr>::new(my_dest),
+            nearby: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: AnnounceRateLimiter::new(
                     9_600,

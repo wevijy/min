@@ -6,6 +6,7 @@ import java.text.Collator
 import org.min.android.R
 import org.min.android.service.BleBlocker
 import org.min.android.service.NearbyPeer
+import org.min.android.service.peerLinkKey
 import org.min.android.ui.chat.ChatPreview
 import uniffi.min_ffi.PeerLink
 
@@ -37,17 +38,37 @@ fun presenceOf(hash: String, nearby: List<NearbyPeer>, far: Set<String>, lastMs:
 /** One row of the Contacts pane. */
 data class ContactRow(val hash: String, val name: String, val presence: Presence)
 
-/** Heard peers: those already in contacts and the rest ("Not in contacts"). */
-data class NearbySplit(val contacts: List<NearbyPeer>, val strangers: List<NearbyPeer>)
+/**
+ * TASK-593: who is next to the phone — the contacts, by name, and how many
+ * other Min devices: a stranger is counted, never listed.
+ */
+data class NearbySplit(val contacts: List<NearbyPeer>, val strangers: Int)
 
 private val collator: Collator = Collator.getInstance().apply { strength = Collator.PRIMARY }
 private val byName: Comparator<String> = Comparator { a, b -> collator.compare(a, b) }
 
-fun splitNearby(nearby: List<NearbyPeer>, contacts: Set<String>): NearbySplit {
-    val sorted = nearby.sortedWith(compareBy(byName) { it.name })
-    val (known, strangers) = sorted.partition { it.hashHex in contacts }
+/**
+ * TASK-593: [nearby] narrowed to [contacts] but not [blocked], by name, and
+ * the strangers among [links] — the transport links up now, in the
+ * `PeerConnected` format: every Wi-Fi or Bluetooth neighbour no contact
+ * was found on. A TCP link is a server, not a device in the room.
+ */
+fun splitNearby(
+    nearby: List<NearbyPeer>,
+    contacts: Set<String>,
+    blocked: Set<String> = emptySet(),
+    links: Set<String> = emptySet(),
+): NearbySplit {
+    val known = nearby
+        .filter { it.hashHex in contacts && it.hashHex !in blocked }
+        .sortedWith(compareBy(byName) { it.name })
+    val onContacts = known.flatMap { it.linkKeys }.toSet()
+    val strangers = links.count { !it.startsWith(TCP_LINK) && peerLinkKey(it) !in onContacts }
     return NearbySplit(known, strangers)
 }
+
+/** The scheme a TCP link's address starts with (`fmt_transport_addr`). */
+private const val TCP_LINK = "tcp://"
 
 /**
  * The Contacts pane: every contact but the blocked ones, alphabetical. The

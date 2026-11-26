@@ -10,6 +10,13 @@ interface ContactPrefs {
     fun getString(key: String): String?
     fun putString(key: String, value: String)
     fun remove(key: String)
+
+    /**
+     * TASK-593: every key held, for a pass that finds what to drop. The
+     * default is for in-memory fakes that never need one; the app's
+     * implementation lists its file.
+     */
+    fun keys(): Set<String> = emptySet()
 }
 
 /**
@@ -313,6 +320,23 @@ class ContactStore(private val prefs: ContactPrefs) {
     }
 
     /**
+     * TASK-593: drop the name and status announced by someone who is not a
+     * contact. Strangers' announces no longer write them; this clears those
+     * written before, whose key names also listed the strangers' addresses
+     * in `min_prefs.xml`. Returns how many entries went.
+     */
+    fun purgeStrangerNames(): Int {
+        var gone = 0
+        for (k in prefs.keys()) {
+            val hash = STRANGER_HEARD.matchEntire(k)?.groupValues?.get(1) ?: continue
+            if (isContact(hash)) continue
+            prefs.remove(k)
+            gone++
+        }
+        return gone
+    }
+
+    /**
      * UX-D-slice3: fully forget a contact — wipe ALL device-local
      * labels by dest-hash (alias/cached-name/verified/ttl/mute/block/noss).
      * Paired with Rust `NodeApi.forget_contact` (which clears inbox/outbox/
@@ -337,5 +361,8 @@ class ContactStore(private val prefs: ContactPrefs) {
     private companion object {
         const val CONTACTS_KEY = "contacts.list"
         const val CONTACTS_SEP = ","
+
+        /** The keys an announce wrote: [cachedNameKey] and [cachedStatusKey]. */
+        val STRANGER_HEARD = Regex("""contact\.([0-9a-f]+)\.(cached_name|cached_status)""")
     }
 }

@@ -50,6 +50,7 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         e @ (CoreEvent::AnnounceReceived { .. }
         | CoreEvent::LxmfReceived { .. }
         | CoreEvent::PeerConnected { .. }
+        | CoreEvent::ContactNearby { .. }
         | CoreEvent::PeerDisconnected { .. }
         | CoreEvent::LinkEstablished { .. }
         | CoreEvent::LinkIdentified { .. }
@@ -338,6 +339,11 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
         },
         CoreEvent::PeerConnected { addr } => NodeEvent::PeerConnected {
             addr: fmt_transport_addr(&addr),
+        },
+        CoreEvent::ContactNearby { peer, addr } => NodeEvent::ContactNearby {
+            peer_hash_hex: hex::encode(peer),
+            addr: fmt_transport_addr(&addr),
+            link: PeerLink::from(&addr),
         },
         CoreEvent::PeerDisconnected { addr } => NodeEvent::PeerDisconnected {
             addr: fmt_transport_addr(&addr),

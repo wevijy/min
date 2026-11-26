@@ -94,10 +94,9 @@ class BleBlockerRowTest {
         compose.setContent {
             MinTheme {
                 NearbyPane(
-                    split = NearbySplit(contacts = emptyList(), strangers = emptyList()),
+                    split = NearbySplit(contacts = emptyList(), strangers = 0),
                     hero = searchHero(wifiOn = true, bleOn = true, bleBlocker = BleBlocker.LOCATION_OFF),
                     onOpenChat = { _, _ -> },
-                    onAdd = {},
                     onOpenNet = { opened++ },
                 )
             }

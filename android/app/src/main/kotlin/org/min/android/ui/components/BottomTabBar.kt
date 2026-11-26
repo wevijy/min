@@ -31,7 +31,7 @@ import org.min.android.ui.theme.minColors
 /** Bottom navigation routes (Min.html TabBar): chats / nearby / settings. */
 enum class MinTab(val route: String, val icon: ImageVector, val labelRes: Int) {
     Chats("chats", MinIcons.Chat, R.string.tab_chats),
-    Nearby("nearby", MinIcons.Nearby, R.string.tab_nearby),
+    Nearby("nearby", MinIcons.User, R.string.tab_nearby),
     Settings("settings", MinIcons.Settings, R.string.tab_settings),
 }
 

@@ -1894,6 +1894,8 @@ pub fn ends_here(packet: &min_transport::IncomingPacket, own: &impl OwnEnds) -> 
     use min_packet::DataTarget;
     use min_transport::IncomingPacket;
     match packet {
+        // TASK-593: a nearby packet is for the neighbour it reached.
+        IncomingPacket::Data(d) if d.context == min_packet::CONTEXT_NEARBY => true,
         IncomingPacket::Data(d) => match &d.target {
             DataTarget::Single(dest) => own.is_our_address(dest),
             DataTarget::Link(link_id) => own.is_our_link(link_id),

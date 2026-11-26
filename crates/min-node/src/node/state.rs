@@ -49,6 +49,8 @@ pub(super) struct NodeLoopState {
     pub(super) pairs: crate::pair::store::NodePairs,
     /// TASK-598: the rendezvous addresses listened on and sought.
     pub(super) rendezvous: crate::rendezvous::Rendezvous,
+    /// TASK-593: the "is a contact next to me" exchanges with neighbours.
+    pub(super) nearby: super::nearby::Nearby,
 }
 
 /// Paths: the table, the resolves in flight, the answers we owe.

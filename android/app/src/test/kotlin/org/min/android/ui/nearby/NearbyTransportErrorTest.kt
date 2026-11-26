@@ -34,7 +34,7 @@ class NearbyTransportErrorTest {
 
     private fun str(id: Int) = RuntimeEnvironment.getApplication().getString(id)
 
-    private val noone = NearbySplit(contacts = emptyList(), strangers = emptyList())
+    private val noone = NearbySplit(contacts = emptyList(), strangers = 0)
 
     private val isSwitch = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
 
@@ -47,7 +47,6 @@ class NearbyTransportErrorTest {
                     bleBlocker = null,
                     setTransport = setTransport,
                     onOpenChat = { _, _ -> },
-                    onAdd = {},
                     onOpenNet = {},
                     onFixBle = {},
                 )

@@ -489,6 +489,35 @@ impl NodeApi {
             .await
     }
 
+    /// TASK-593: block the contact `peer_hash_hex`: its meeting secret is
+    /// erased, so it no longer finds this device on the pair's addresses, in
+    /// the pair's mailbox or next to it. Hiding its messages stays with the
+    /// app. Unblocking brings no secret back; the contact is added again by
+    /// a card.
+    pub async fn block_contact(
+        &self,
+        identity: String,
+        peer_hash_hex: String,
+    ) -> Result<(), FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let guard = self.state.lock().await;
+        if let Some(running) = guard.as_ref() {
+            return running.send_command(CoreCommand::BlockContact { peer_hash });
+        }
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
+        tokio::task::spawn_blocking(move || {
+            min_store::Store::open(&store_path, dek)
+                .and_then(|store| store.rendezvous_forget(&peer_hash))
+                .map(drop)
+                .map_err(|e| FfiError::Store(e.to_string()))
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("block_contact: {e}")))??;
+        drop(guard);
+        Ok(())
+    }
+
     /// Contact-delete S3: hard-wipe of all per-peer 1:1 states by
     /// `peer_hash_hex` (16B dest_hash in hex). Clears inbox/outbox/
     /// known_destinations (Store) + in-memory `path_table` + running

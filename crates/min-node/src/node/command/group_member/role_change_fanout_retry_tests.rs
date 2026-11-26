@@ -129,6 +129,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
         pending_ratchet_links: HashMap::new(),
         pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
         relay: RelayState::<TransportAddr>::new(s.alice_dest),
+        nearby: Default::default(),
         announce: crate::node::AnnounceState {
             announce_limiter: AnnounceRateLimiter::new(
                 9_600,

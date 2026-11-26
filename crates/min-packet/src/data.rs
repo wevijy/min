@@ -42,6 +42,11 @@ pub const CONTEXT_PQ_BUNDLE_REQ: u8 = 0x11;
 /// (`plans/pq-pair-envelope.md` §3.3). `0x12` is the propagation verdict,
 /// `0x13` the Link PQ upgrade.
 pub const CONTEXT_PAIR_ACK: u8 = 0x14;
+/// TASK-593 (Min extension, not RNS): a single Data packet with this context
+/// goes to one direct neighbour and no further — `relay::ends_here` stops it
+/// at the first node. It carries the "is a contact of mine next to me" exchange
+/// (`min_node::nearby`): random numbers and tags, open, no secret in them.
+pub const CONTEXT_NEARBY: u8 = 0x15;
 /// Link keepalive: a DataPacket-over-Link with this context and payload = `encrypt([0xFF])`.
 /// Reference: `RNS/Packet.py: KEEPALIVE = 0xFA`.
 pub const CONTEXT_KEEPALIVE: u8 = 0xFA;
@@ -289,6 +294,7 @@ impl DataPacket {
         // its context is the one token whose floor is its own length.
         let floor = match buf[overhead - 1] {
             CONTEXT_PAIR_ACK => mtu::PAIR_ACK_LEN,
+            CONTEXT_NEARBY => mtu::NEARBY_MIN_LEN,
             _ => MIN_TOKEN_LEN,
         };
         if buf.len() < overhead + floor {

@@ -40,7 +40,15 @@ class NearbyRosterTest {
             link = link,
         )
 
-    private fun NearbyRoster.hear(ev: NodeEvent.AnnounceReceived, at: Long) = onAnnounce(ev, ev.appData, at)
+    /**
+     * A card heard from a contact. TASK-593: only a contact is listed, so the
+     * tests of how links come and go hear contacts; a stranger has its own.
+     */
+    private fun NearbyRoster.hear(ev: NodeEvent.AnnounceReceived, at: Long) =
+        onAnnounce(ev, ev.appData, at, isContact = true)
+
+    private fun NearbyRoster.hearStranger(ev: NodeEvent.AnnounceReceived, at: Long) =
+        onAnnounce(ev, ev.appData, at)
 
     private fun NearbyRoster.listed(hash: String) = peers().count { it.hashHex == hash }
 
@@ -161,13 +169,40 @@ class NearbyRosterTest {
             announce(MISHA, 0, NODE, PeerLink.TCP),
             announce(MISHA, 1, BLE, PeerLink.BLE),
         )
-        heard.forEachIndexed { i, ev -> roster.hear(ev, T0 + i) }
+        heard.forEachIndexed { i, ev -> roster.hearStranger(ev, T0 + i) }
         assertEquals("nearby rows, of ${heard.size} announces heard", 0, roster.peers().size)
         assertEquals("far rows, of ${heard.size} announces heard", 0, roster.farKeys.size)
         assertEquals("heard for the chat list", false, roster.isHeard(MISHA))
         // Positive control on the same roster: the same copy of a contact is far.
         roster.hearContact(announce(ANYA, 1, NODE, PeerLink.TCP), T0)
         assertEquals("execution proof: a far contact is kept", setOf(ANYA), roster.farKeys)
+    }
+
+    /** TASK-593: a stranger's own card from next to the phone lists nothing. */
+    @Test
+    fun a_stranger_next_to_the_phone_is_not_listed() {
+        val roster = NearbyRoster()
+        roster.hearStranger(announce(MISHA, 0, BLE, PeerLink.BLE), T0)
+        assertEquals("rows for a stranger next to the phone", 0, roster.listed(MISHA))
+        assertEquals("heard for the chat list", false, roster.isHeard(MISHA))
+        roster.hear(announce(ANYA, 0, BLE, PeerLink.BLE), T0)
+        assertEquals("execution proof: a contact on the same link is listed", 1, roster.listed(ANYA))
+    }
+
+    /**
+     * TASK-593: a contact found by the exchange of tags sends no cards, so its
+     * mark outlives the announce lifetime and leaves only with its link.
+     */
+    @Test
+    fun a_contact_found_by_tags_stays_until_its_link_goes() {
+        val roster = NearbyRoster()
+        roster.onContactNearby(ANYA, "Аня", BLE, PeerLink.BLE, T0)
+        assertEquals(1, roster.listed(ANYA))
+        assertEquals(setOf(peerLinkKey(BLE)), roster.peers().single().linkKeys)
+        roster.expire(T0 + 10 * NEARBY_LIFETIME_MS)
+        assertEquals("listed past the lifetime", 1, roster.listed(ANYA))
+        roster.onDisconnected(BLE)
+        assertEquals("listed after its link went down", 0, roster.listed(ANYA))
     }
 
     @Test

@@ -629,6 +629,19 @@ pub enum NodeEvent {
         /// The peer's transport address: `tcp://host:port`, `udp://[addr%scope]` or `ble://<hex>`.
         addr: String,
     },
+    /// TASK-593: the direct neighbour at `addr` is the contact
+    /// `peer_hash_hex`, as their exchange of tags showed. Once per
+    /// connection and contact; the `PeerDisconnected` of `addr` ends it.
+    /// Contacts shows the "nearby" mark from it; a neighbour no such event
+    /// names is a stranger, counted and not listed.
+    ContactNearby {
+        /// The contact's address, hex.
+        peer_hash_hex: String,
+        /// The neighbour's transport address, in the `PeerConnected` format.
+        addr: String,
+        /// The kind of link `addr` names.
+        link: PeerLink,
+    },
     /// A transport-level peer disconnected.
     PeerDisconnected {
         /// The peer's transport address, in the `PeerConnected` format.

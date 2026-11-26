@@ -52,7 +52,13 @@ impl Transport for RecordingTransport {
         1
     }
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
-        self.sent.lock().unwrap().unicast.push((addr, bytes.len()));
+        // TASK-593: the "is a contact next to me" exchange goes to each
+        // radio neighbour too; it is not a card, and only cards are counted.
+        if !min_packet::DataPacket::from_bytes(&bytes)
+            .is_ok_and(|p| p.context == min_packet::CONTEXT_NEARBY)
+        {
+            self.sent.lock().unwrap().unicast.push((addr, bytes.len()));
+        }
         Ok(())
     }
     async fn recv(&mut self) -> Option<TransportEvent> {

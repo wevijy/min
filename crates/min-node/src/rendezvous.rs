@@ -445,6 +445,31 @@ impl Rendezvous {
         Some(mailbox_addr(secret, peer, period))
     }
 
+    /// TASK-593: the secrets this node tells a direct neighbour it holds:
+    /// each pair's current one. A pair still on a revoked public card's
+    /// secret is not told: nobody is answered on it.
+    pub fn nearby_speaking(&self) -> Vec<&RendezvousSecret> {
+        self.secrets
+            .values()
+            .filter(|secrets| !secrets.muted)
+            .map(|secrets| &secrets.current)
+            .collect()
+    }
+
+    /// TASK-593: each secret a contact may tell this node it holds, with
+    /// the contact: the current one, and the replacement agreed or offered.
+    pub fn nearby_listening(&self) -> Vec<([u8; ADDRESS_LEN], &RendezvousSecret)> {
+        self.secrets
+            .iter()
+            .flat_map(|(peer, secrets)| {
+                std::iter::once(&secrets.current)
+                    .chain(secrets.candidate.as_ref())
+                    .chain(secrets.pending.as_ref())
+                    .map(move |secret| (*peer, secret))
+            })
+            .collect()
+    }
+
     /// TASK-594: every mailbox address mail for this node may lie under
     /// now: each secret it is listened for with (the same set as the
     /// rendezvous addresses, see [`Self::rebuild`]) in each period an

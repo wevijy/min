@@ -65,6 +65,7 @@ mod group_meta_send;
 mod held_queues;
 mod link_route;
 mod metrics;
+mod nearby;
 mod neighbour_announce;
 mod opportunistic;
 mod outgoing_rows;
@@ -1232,6 +1233,7 @@ pub async fn node_loop<T: Transport>(
         pending_ratchet_links,
         pq_link_state,
         relay,
+        nearby: Default::default(),
         announce: AnnounceState {
             announce_limiter,
             announce_per_source_rl,
@@ -1581,6 +1583,7 @@ pub async fn node_loop<T: Transport>(
                     info!(?addr, "peer connected");
                     state.file_uploads.note_peer(addr, true);
                     emit(&events_tx, NodeEvent::PeerConnected { addr });
+                    nearby::on_connected(addr, &transport, &mut state).await;
                     if state.announce.neighbour_announces.on_connected(addr) {
                         neighbour_announce::announce_to_neighbour(
                             addr,
@@ -1636,6 +1639,7 @@ pub async fn node_loop<T: Transport>(
                         state.relay.forget_neighbour(&addr);
                     }
                     state.file_uploads.note_peer(addr, false);
+                    nearby::on_disconnected(&addr, &mut state);
                     emit(&events_tx, NodeEvent::PeerDisconnected { addr });
                 }
                 TransportEvent::Packet { from, packet } => {

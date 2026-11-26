@@ -37,13 +37,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -80,13 +79,15 @@ private const val NO_BREAK_SPACE = ' '
 /** Room at the end of a list so the last row clears the FAB. */
 private val FAB_CLEARANCE = 88.dp
 
-/** TASK-396: the "Nearby" pane — the hero, contacts heard now, then everyone else. */
+/**
+ * TASK-396: the "Nearby" pane — the hero, then the contacts next to the
+ * phone; TASK-593: everyone else only as a count.
+ */
 @Composable
 internal fun NearbyPane(
     split: NearbySplit,
     hero: SearchHeroModel,
     onOpenChat: (String, String) -> Unit,
-    onAdd: (String) -> Unit,
     onOpenNet: () -> Unit,
     onToggleWifi: () -> Unit = {},
     onToggleBle: () -> Unit = {},
@@ -133,32 +134,20 @@ internal fun NearbyPane(
                 )
             }
         }
-        if (split.strangers.isNotEmpty()) {
-            item { SectionLabel(stringResource(R.string.nearby_not_in_contacts)) }
-            items(split.strangers, key = { "s" + it.hashHex }) { p ->
-                Box(minItemMotion()) { StrangerRow(p, onAdd) }
+        // TASK-593: other Min devices next to the phone are a number, never
+        // rows: who they are is theirs to tell, by a card.
+        if (split.strangers > 0) {
+            item(key = "strangers") {
+                Text(
+                    pluralStringResource(R.plurals.nearby_strangers, split.strangers, split.strangers),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
             }
         }
         item { Spacer(Modifier.height(FAB_CLEARANCE)) }
     }
-}
-
-@Composable
-private fun StrangerRow(p: NearbyPeer, onAdd: (String) -> Unit) {
-    PeerRow(
-        name = p.name,
-        subtitle = listOfNotNull(linkLabel(p.links), shortId(p.hashHex))
-            .joinToString(stringResource(R.string.nearby_label_separator)),
-        avatar = { DashedAvatar() },
-        action = {
-            PillAction(
-                label = stringResource(R.string.nearby_add),
-                outlined = true,
-                onClick = { onAdd(p.hashHex) },
-            )
-        },
-        onClick = null,
-    )
 }
 
 /** TASK-396: the "Contacts" pane — search by name over the durable list. */
@@ -526,28 +515,6 @@ private fun PillAction(label: String, outlined: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** A peer that is not a contact yet: an outline of a person in a dashed ring. */
-@Composable
-private fun DashedAvatar() {
-    val ring = MaterialTheme.minColors.text3
-    Box(
-        modifier = Modifier
-            .size(AVATAR)
-            .drawBehind {
-                val w = 1.5.dp.toPx()
-                drawCircle(
-                    ring,
-                    radius = size.minDimension / 2 - w / 2,
-                    center = Offset(size.width / 2, size.height / 2),
-                    style = Stroke(w, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))),
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(MinIcons.User, contentDescription = null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(22.dp))
-    }
-}
-
 private val AVATAR = 48.dp
 
 @MinPreviews
@@ -560,11 +527,10 @@ private fun NearbyPanePreview() {
                     NearbyPeer("a3f91c278e40aa01", "Аня", listOf(PeerLink.WIFI, PeerLink.BLE)),
                     NearbyPeer("b7c2d1e0f9a8b7c6", "Миша", listOf(PeerLink.BLE)),
                 ),
-                strangers = listOf(NearbyPeer("7c02e91a44d5bb02", "Pixel 7", listOf(PeerLink.WIFI))),
+                strangers = 3,
             ),
             hero = SearchHeroModel(PillState.ON, PillState.ON, HeroHint.Searching),
             onOpenChat = { _, _ -> },
-            onAdd = {},
             onOpenNet = {},
         )
     }
@@ -576,10 +542,9 @@ private fun NearbyPanePreview() {
 private fun NearbyPaneErrorPreview() {
     MinPreviewSurface {
         NearbyPane(
-            split = NearbySplit(contacts = emptyList(), strangers = emptyList()),
+            split = NearbySplit(contacts = emptyList(), strangers = 0),
             hero = SearchHeroModel(PillState.OFF, PillState.ON, HeroHint.Searching),
             onOpenChat = { _, _ -> },
-            onAdd = {},
             onOpenNet = {},
             error = R.string.err_wifi_iface_missing,
         )

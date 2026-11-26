@@ -889,11 +889,22 @@ Measure on the side where the mechanism lives.
   through a card meet on per-pair addresses (§5.1). **What this breaks
   until it is rebuilt:** a contact added by a bare address is not reached
   at all — neither directly nor through a storage node, since such a node
-  no longer asks for mail filed under its permanent address — the
-  Nearby list is empty, and groups do not find their members
+  no longer asks for mail filed under its permanent address — and groups
+  do not find their members
   (`plans/unlinkable-addresses.md`). A contact of the pair can still tell
   that the person is in reach, on the pair's addresses, until the contact
   is deleted.
+- **A contact next to the phone is found by tags, a stranger is counted.**
+  On each direct Wi-Fi or Bluetooth connection both ends draw a random
+  number and then send a fixed set of 258 four-byte tags in three packets:
+  one HKDF tag per pair secret held, keyed by both numbers, the rest random
+  (TASK-593, `node/nearby.rs`). A contact recomputes its pair's tag and
+  finds it; anyone else sees a set of the same size and random content on
+  every connection. The packets go to that neighbour only. The app lists the
+  contacts found so and shows the other neighbours as a count; a stranger's
+  announced name is no longer written to disk. Blocking a contact erases the
+  pair's meeting secret. A tag shared by several contacts (a public card's
+  secret not replaced yet) marks none of them.
 - **A storage node is not told whose mail it holds.** Mail of a pair made
   through a card is filed under a per-pair mailbox address that changes
   daily (TASK-594). The node lists the first 8 bytes of the mailbox

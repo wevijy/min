@@ -766,6 +766,7 @@ pub(super) async fn handle_command<T: Transport>(
             info!("SEC-9: Store locked — DEK zeroed, new seal/open will be rejected");
         }
         NodeCommand::ForgetContact { peer_hash } => contact::forget(state, events_tx, peer_hash),
+        NodeCommand::BlockContact { peer_hash } => contact::block(state, peer_hash),
         NodeCommand::SetRendezvousSecret { peer_hash, secret } => {
             contact::set_rendezvous_secret(state, clock, peer_hash, secret, false)
         }

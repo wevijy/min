@@ -27,6 +27,7 @@ private class FakePrefs : ContactPrefs {
         removes += key
         map.remove(key)
     }
+    override fun keys(): Set<String> = map.keys.toSet()
 }
 
 /**
@@ -34,6 +35,33 @@ private class FakePrefs : ContactPrefs {
  * device-local UI label that survives a restart. Pure logic (plain JVM).
  */
 class ContactStoreTest {
+
+    /**
+     * TASK-593: a name and status a stranger announced leave the disk; a
+     * contact's stay, and so does the stranger's other state.
+     */
+    @Test
+    fun stranger_names_are_purged_and_contacts_kept() {
+        val prefs = FakePrefs()
+        val s = ContactStore(prefs)
+        val friend = "a1".repeat(12)
+        val stranger = "b2".repeat(12)
+        s.addContact(friend)
+        s.setCachedName(friend, "Аня")
+        s.setCachedStatus(friend, "в пути")
+        s.setCachedName(stranger, "Pixel 7")
+        s.setCachedStatus(stranger, "привет")
+        s.setMuted(stranger, true)
+
+        assertEquals("entries dropped", 2, s.purgeStrangerNames())
+
+        assertNull(s.cachedName(stranger))
+        assertNull(s.cachedStatus(stranger))
+        assertEquals("Аня", s.cachedName(friend))
+        assertEquals("в пути", s.cachedStatus(friend))
+        assertTrue("the stranger's other state stays", s.isMuted(stranger))
+        assertEquals("a second pass drops nothing", 0, s.purgeStrangerNames())
+    }
 
     @Test
     fun unset_name_is_null() {

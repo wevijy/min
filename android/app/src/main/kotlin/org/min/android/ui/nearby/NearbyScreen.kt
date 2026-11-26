@@ -75,7 +75,7 @@ fun NearbyScreen(
     ShowsErrorsInline(SET_TRANSPORT_ERRORS)
     val bleBlocker = rememberBleBlocker(ui.bleOn)
     val bleFix = rememberBleFix()
-    val split = splitNearby(ui.nearby, ui.contacts)
+    val split = splitNearby(ui.nearby, ui.contacts, ui.blocked, ui.peers)
     val contactCount = (ui.contacts - ui.blocked).size
     Box(
         modifier = Modifier
@@ -91,7 +91,7 @@ fun NearbyScreen(
             )
             MinSegmented(
                 options = listOf(
-                    stringResource(R.string.nearby_pane_nearby, ui.nearby.size),
+                    stringResource(R.string.nearby_pane_nearby, split.contacts.size),
                     stringResource(R.string.nearby_pane_contacts, contactCount),
                 ),
                 selected = pane,
@@ -106,7 +106,6 @@ fun NearbyScreen(
                         bleBlocker = bleBlocker,
                         setTransport = nodeVm.transport::setTransport,
                         onOpenChat = onOpenChat,
-                        onAdd = nodeVm.contacts::addContact,
                         onOpenNet = onOpenNet,
                         // TASK-450: the system question, the permission dialog or the
                         // location settings — what the network screen's blocker row does.
@@ -168,7 +167,6 @@ internal fun NearbyTransportPane(
     bleBlocker: BleBlocker?,
     setTransport: (wifi: Boolean, ble: Boolean) -> Unit,
     onOpenChat: (String, String) -> Unit,
-    onAdd: (String) -> Unit,
     onOpenNet: () -> Unit,
     onFixBle: () -> Unit,
 ) {
@@ -176,7 +174,6 @@ internal fun NearbyTransportPane(
         split = split,
         hero = searchHero(ui.wifiOn, ui.bleOn, bleBlocker),
         onOpenChat = onOpenChat,
-        onAdd = onAdd,
         onOpenNet = onOpenNet,
         onToggleWifi = { setTransport(!ui.wifiOn, ui.bleOn) },
         onToggleBle = { setTransport(ui.wifiOn, !ui.bleOn) },

@@ -196,11 +196,24 @@ class ContactActions internal constructor(
     fun isContactBlocked(hash: String): Boolean = contactStore.isBlocked(hash)
 
     /** Set/clear block (sealed at rest, SEC-1c). On block — drop the
-     *  existing chat from view (msgMap+chatMap) + republish.
+     *  existing chat from view (msgMap+chatMap) + republish, and (TASK-593)
+     *  have the core erase the pair's meeting secret: the contact no longer
+     *  finds this phone nearby or on the network. Unblocking brings no secret
+     *  back; the two exchange cards anew.
      *  On unblock — re-load history from the store (FFI history). */
     fun setContactBlocked(hash: String, blocked: Boolean) {
         contactStore.setBlocked(hash, blocked)
         if (blocked) {
+            val identity = app.activeIdentity
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    app.nodeRepository.blockContact(checkNotNull(identity) { "no identity" }, hash)
+                }.onFailure { e ->
+                    Timber.w(e, "blockContact failed")
+                    state.update { it.copy(error = R.string.err_block_contact) }
+                }
+            }
+            nearbyRoster.remove(hash)
             msgMap.remove(hash)
             chatMap.remove(hash)
             state.update { it.copy(blocked = it.blocked + hash) }

@@ -1212,6 +1212,9 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::ChannelPostReceived { .. } => (Band::Droppable, "ChannelPostReceived"),
         NodeEvent::PeerConnected { .. } => (Band::Droppable, "PeerConnected"),
         NodeEvent::PeerDisconnected { .. } => (Band::Droppable, "PeerDisconnected"),
+        // Reliable (TASK-593): once per connection and contact; lost, the
+        // mark would not come back until the next connection.
+        NodeEvent::ContactNearby { .. } => (Band::Reliable, "ContactNearby"),
         NodeEvent::LinkEstablished { .. } => (Band::Droppable, "LinkEstablished"),
         NodeEvent::LinkIdentified { .. } => (Band::Droppable, "LinkIdentified"),
         // Droppable (`LINK-PQ-UPGRADE` §9): success repeats the counter

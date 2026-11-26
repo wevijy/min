@@ -679,6 +679,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             // TASK-396: an alias set before the contact list existed made a
             // contact; carry those onto the list (one write at most).
             if (only == null) contactStore.adoptAliased(items.asSequence().map { it.peerHashHex }.distinct().asIterable())
+            // TASK-593: names and statuses strangers announced before their
+            // writes stopped leave the disk once the list says who is a contact.
+            if (only == null) contactStore.purgeStrangerNames()
             val stored = contactStore.contacts()
             val blockedContacts = stored.filter { contactStore.isBlocked(it) }.toSet()
             withContext(Dispatchers.Main) {
@@ -758,26 +761,44 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         when (ev) {
             is NodeEvent.PeerConnected ->
                 _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
+            is NodeEvent.ContactNearby -> {
+                // TASK-593: a contact next to the phone, found by the exchange
+                // of tags; its link's disconnect takes the mark off.
+                val st = _state.value
+                if (ev.peerHashHex !in st.contacts || ev.peerHashHex in st.blocked) return
+                nearbyRoster.onContactNearby(
+                    ev.peerHashHex,
+                    nameFor(ev.peerHashHex),
+                    ev.addr,
+                    ev.link,
+                    System.currentTimeMillis(),
+                )
+                publish()
+            }
             is NodeEvent.PeerDisconnected -> {
                 // TASK-406: a neighbour whose link went leaves Nearby at once.
                 if (nearbyRoster.onDisconnected(ev.addr)) publish()
             }
             is NodeEvent.AnnounceReceived -> {
                 val name = ev.appData.ifBlank { ev.destinationHashHex.take(8) }
-                // FT-net3 bug-3a: persist the real announce name (not the hex
-                // placeholder), so the chat does not fall back to the hash after a restart.
-                if (ev.appData.isNotBlank()) {
-                    contactStore.setCachedName(ev.destinationHashHex, ev.appData)
-                }
-                // MSGR-PROFILE: persist the peer's status from the announce (profile-v1).
-                // Blank (the peer set none / legacy announce) → setCachedStatus clears the
-                // key. It is read to show under the peer's name.
-                contactStore.setCachedStatus(ev.destinationHashHex, ev.statusText)
                 val isContact = ev.destinationHashHex in _state.value.contacts
+                // TASK-593: what a stranger calls itself is not written to disk.
+                if (isContact) {
+                    // FT-net3 bug-3a: persist the real announce name (not the hex
+                    // placeholder), so the chat does not fall back to the hash after a restart.
+                    if (ev.appData.isNotBlank()) {
+                        contactStore.setCachedName(ev.destinationHashHex, ev.appData)
+                    }
+                    // MSGR-PROFILE: persist the peer's status from the announce (profile-v1).
+                    // Blank (the peer set none / legacy announce) → setCachedStatus clears the
+                    // key. It is read to show under the peer's name.
+                    contactStore.setCachedStatus(ev.destinationHashHex, ev.statusText)
+                }
                 nearbyRoster.onAnnounce(ev, name, System.currentTimeMillis(), isContact)
                 // TASK-410: a stranger heard only through the network gets no
-                // row anywhere, the chat list included (decision, "a").
-                if (nearbyRoster.isHeard(ev.destinationHashHex)) {
+                // row anywhere, the chat list included (decision, "a");
+                // TASK-593: nor does one heard next to the phone.
+                if (isContact && nearbyRoster.isHeard(ev.destinationHashHex)) {
                     chatMap.putIfAbsent(
                         ev.destinationHashHex,
                         ChatPreview(ev.destinationHashHex, name, "", 0L, 0),

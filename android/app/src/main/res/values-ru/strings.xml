@@ -71,7 +71,7 @@
 
     <!-- tabs -->
     <string name="tab_chats">Чаты</string>
-    <string name="tab_nearby">Поблизости</string>
+    <string name="tab_nearby">Контакты</string>
     <string name="tab_settings">Настройки</string>
 
     <!-- FFI-CONFIG-ERRORS-SWALLOWED: узел стартовал, но не на тех настройках -->
@@ -93,7 +93,7 @@
     <string name="folder_channels">Каналы</string>
 
     <!-- nearby -->
-    <string name="nearby_title">Поблизости</string>
+    <string name="nearby_title">Контакты</string>
     <string name="btn_write">Написать</string>
     <string name="btn_add">Добавить</string>
 
@@ -370,7 +370,7 @@
     <string name="chat_pinned_cd">Закреплён</string>
     <string name="chat_block_contact">Заблокировать</string>
     <string name="chat_block_dialog_title">Заблокировать %1$s?</string>
-    <string name="chat_block_dialog_body">Снять блокировку можно в настройках, в разделе «Приватность».</string>
+    <string name="chat_block_dialog_body">Этот человек больше не увидит, что вы рядом, и не найдёт ваш телефон в сети. Снять блокировку можно в настройках, в разделе «Приватность»; чтобы снова переписываться, обменяйтесь карточками заново.</string>
     <string name="chat_rename_contact">Переименовать</string>
     <string name="chat_rename_dialog_title">Переименовать контакт</string>
     <string name="chat_rename_hint">Имя</string>
@@ -672,6 +672,7 @@
     <string name="err_group_leave">Не удалось выйти из группы. Попробуйте ещё раз.</string>
     <string name="err_group_action">Изменение в группе не выполнено. Проверьте связь и попробуйте ещё раз.</string>
     <string name="err_group_member_remove">Участник не удалён. Попробуйте ещё раз.</string>
+    <string name="err_block_contact">Чат скрыт, но этот человек всё ещё может увидеть, что вы рядом. Разблокируйте приложение и заблокируйте его ещё раз.</string>
     <string name="err_forget_contact">Чат скрыт, но его история не стёрта и может вернуться. Разблокируйте приложение и удалите чат ещё раз.</string>
     <string name="invite_accept_title">Принять приглашение?</string>
     <string name="invite_accept_body">%1$s приглашает вас в группу. Принять?</string>
@@ -992,8 +993,8 @@
     <string name="backup_restored_missing">Восстановлено. Файлов не было в копии: %1$d</string>
     <!-- TASK-396: Nearby with contacts, the add-contact menu, the card sheet. -->
     <string name="nearby_pane_nearby">Рядом · %1$d</string>
-    <string name="nearby_pane_contacts">Контакты · %1$d</string>
-    <string name="nearby_hero_title">Ищем людей рядом</string>
+    <string name="nearby_pane_contacts">Все · %1$d</string>
+    <string name="nearby_hero_title">Ищем контакты рядом</string>
     <string name="battery_sheet_title">Пусть Min работает в фоне</string>
     <string name="battery_sheet_body">Min работает без серверов, поэтому сообщения приходят в фоне, только пока работает сам Min. Разрешите ему не экономить батарею — иначе телефон усыпит Min, и сообщения будут ждать, пока вы его не откроете.</string>
     <string name="battery_sheet_allow">Разрешить</string>
@@ -1010,8 +1011,8 @@
     <string name="ble_blocker_location_off">Bluetooth никого не найдёт: на телефоне выключено местоположение. Нажмите, чтобы включить.</string>
     <string name="ble_blocker_radio_failed">Bluetooth не работает: телефон не дал его запустить. Нажмите, затем выключите и снова включите Bluetooth.</string>
     <string name="nearby_hero_off_title">Поиск выключен</string>
-    <string name="nearby_hero_hint_off">Включите Wi-Fi или Bluetooth, чтобы вас нашли.</string>
-    <string name="nearby_hero_hint_on">Новый человек появится здесь сам.</string>
+    <string name="nearby_hero_hint_off">Включите Wi-Fi или Bluetooth, чтобы контакты рядом вас нашли.</string>
+    <string name="nearby_hero_hint_on">Контакт рядом с вами появится здесь сам.</string>
     <string name="nearby_hero_hint_ble_down_wifi">Ищем по Wi-Fi. Bluetooth не работает — %1$s.</string>
     <string name="nearby_hero_hint_ble_down">Bluetooth не работает — %1$s.</string>
     <string name="nearby_ble_reason_no_permission">нет разрешения</string>
@@ -1026,8 +1027,13 @@
     <string name="nearby_pill_fix">исправить</string>
     <string name="nearby_pill_turn_off">выключить</string>
     <string name="nearby_hero_open_net">открыть настройки сети</string>
-    <string name="nearby_not_in_contacts">Не в контактах</string>
-    <string name="nearby_add">Добавить</string>
+    <!-- TASK-593: другие устройства Min рядом с телефоном, без имён. -->
+    <plurals name="nearby_strangers">
+        <item quantity="one">Рядом ещё %1$d устройство Min</item>
+        <item quantity="few">Рядом ещё %1$d устройства Min</item>
+        <item quantity="many">Рядом ещё %1$d устройств Min</item>
+        <item quantity="other">Рядом ещё %1$d устройства Min</item>
+    </plurals>
     <string name="nearby_contacts_search">Поиск по имени</string>
     <string name="nearby_contacts_empty">Контактов пока нет. Добавьте человека кнопкой внизу.</string>
     <string name="nearby_contacts_none_found">Никого с таким именем</string>

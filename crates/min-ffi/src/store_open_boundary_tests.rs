@@ -144,7 +144,12 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// node runs, under the `state` lock a start takes; with a node it is the
 /// `RevokeCardSecret` command. `public_card_export` shares the site of
 /// `intro_card_export`.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 56;
+///
+/// 2026-11-17, TASK-593: +1, `block_contact`. It erases the pair's meeting
+/// secret (`rendezvous_forget`) only when no node runs, under the `state`
+/// lock a start takes, as `forget_contact` does; with a node it is the
+/// `BlockContact` command, which clears `Rendezvous` in the loop as well.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 57;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {

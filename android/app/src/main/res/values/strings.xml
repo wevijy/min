@@ -71,7 +71,7 @@
 
     <!-- tabs -->
     <string name="tab_chats">Chats</string>
-    <string name="tab_nearby">Nearby</string>
+    <string name="tab_nearby">Contacts</string>
     <string name="tab_settings">Settings</string>
 
     <!-- FFI-CONFIG-ERRORS-SWALLOWED: the node started, but not on your settings -->
@@ -93,7 +93,7 @@
     <string name="folder_channels">Channels</string>
 
     <!-- nearby -->
-    <string name="nearby_title">Nearby</string>
+    <string name="nearby_title">Contacts</string>
     <string name="btn_write">Message</string>
     <string name="btn_add">Add</string>
 
@@ -367,7 +367,7 @@
     <string name="chat_pinned_cd">Pinned</string>
     <string name="chat_block_contact">Block</string>
     <string name="chat_block_dialog_title">Block %1$s?</string>
-    <string name="chat_block_dialog_body">You can unblock them later in Settings → Privacy.</string>
+    <string name="chat_block_dialog_body">They will no longer see that you are nearby or find your phone on the network. You can unblock them in Settings → Privacy; to write to each other again, exchange cards anew.</string>
     <string name="chat_rename_contact">Rename</string>
     <string name="chat_rename_dialog_title">Rename contact</string>
     <string name="chat_rename_hint">Name</string>
@@ -667,6 +667,7 @@
     <string name="err_group_leave">Could not leave the group. Try again.</string>
     <string name="err_group_action">The group change was not made. Check the connection and try again.</string>
     <string name="err_group_member_remove">The member was not removed. Try again.</string>
+    <string name="err_block_contact">The chat is hidden, but this person can still see that you are nearby. Unlock the app and block them again.</string>
     <string name="err_forget_contact">The chat is hidden, but its history was not erased and may come back. Unlock the app and delete it again.</string>
     <string name="invite_accept_title">Accept invite?</string>
     <string name="invite_accept_body">%1$s invites you to a group. Accept?</string>
@@ -983,8 +984,8 @@
     <string name="backup_restored_missing">Restored. Files not in the backup: %1$d</string>
     <!-- TASK-396: Nearby with contacts, the add-contact menu, the card sheet. -->
     <string name="nearby_pane_nearby">Nearby · %1$d</string>
-    <string name="nearby_pane_contacts">Contacts · %1$d</string>
-    <string name="nearby_hero_title">Looking for people nearby</string>
+    <string name="nearby_pane_contacts">All · %1$d</string>
+    <string name="nearby_hero_title">Looking for contacts nearby</string>
     <string name="battery_sheet_title">Let Min work in the background</string>
     <string name="battery_sheet_body">Min works without servers, so messages reach you in the background only while Min itself keeps running. Let it skip battery optimization, or the phone puts Min to sleep and messages wait until you open it.</string>
     <string name="battery_sheet_allow">Allow</string>
@@ -1002,8 +1003,8 @@
     <string name="ble_blocker_radio_failed">Bluetooth is not running: the phone would not start it. Tap, then switch Bluetooth off and on.</string>
     <string name="nearby_hero_off_title">Search is off</string>
     <!-- TASK-454: the search card with the Wi-Fi and Bluetooth pills. -->
-    <string name="nearby_hero_hint_off">Turn on Wi-Fi or Bluetooth so people can find you.</string>
-    <string name="nearby_hero_hint_on">Someone new shows up here on their own.</string>
+    <string name="nearby_hero_hint_off">Turn on Wi-Fi or Bluetooth so your contacts nearby can find you.</string>
+    <string name="nearby_hero_hint_on">A contact next to you shows up here on their own.</string>
     <string name="nearby_hero_hint_ble_down_wifi">Searching over Wi-Fi. Bluetooth is not working: %1$s.</string>
     <string name="nearby_hero_hint_ble_down">Bluetooth is not working: %1$s.</string>
     <string name="nearby_ble_reason_no_permission">no permission</string>
@@ -1020,8 +1021,11 @@
     <string name="nearby_pill_fix">fix</string>
     <string name="nearby_pill_turn_off">turn off</string>
     <string name="nearby_hero_open_net">open network settings</string>
-    <string name="nearby_not_in_contacts">Not in contacts</string>
-    <string name="nearby_add">Add</string>
+    <!-- TASK-593: other Min devices next to the phone, never listed by name. -->
+    <plurals name="nearby_strangers">
+        <item quantity="one">%1$d more Min device nearby</item>
+        <item quantity="other">%1$d more Min devices nearby</item>
+    </plurals>
     <string name="nearby_contacts_search">Search by name</string>
     <string name="nearby_contacts_empty">No contacts yet. Add someone with the button below.</string>
     <string name="nearby_contacts_none_found">No one by that name</string>

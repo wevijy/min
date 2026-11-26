@@ -162,19 +162,24 @@ This is worth knowing before you turn Bluetooth on in a crowded place.
   them to neighbours and does not respond when someone knocks on the
   permanent address: a receiver by a door does not recognise you by them,
   and a former contact who kept the address cannot check that you are near.
-- **Your contacts can see that you are in reach.** A person you share a
-  secret with can find you at the meeting addresses — until you delete the
+- **Your contacts can see that you are in reach, and that you are near.** A
+  person you share a secret with can find you at the meeting addresses, and
+  next to you sees you marked "nearby" — until you delete or block the
   contact.
+- **Strangers nearby are only a number.** Phones next to each other trade
+  short tags by which only contacts know each other. Anyone else sees random
+  numbers, new every time: not who you are, not how many contacts you have,
+  not that this is the phone from yesterday. The Contacts screen shows
+  strangers as one line, "N more Min devices nearby", without names, and
+  their names are not kept on the phone.
 - **A storage node does not learn whose mail it holds.** Mail from your
   contacts waits there in a box that only the two of you can name, and your
   phone collects it without saying who it is. The node does see that
   several envelopes were taken by one visitor.
 
 People you add by a card or a link find you at meeting addresses that only
-the two of you can work out and that change every hour. Because of this the
-Nearby screen is empty for now: it no longer lists strangers, and the
-"nearby" mark for contacts is still in progress. For the same reason groups
-do not work for now, and messages to people added by a bare address without
+the two of you can work out and that change every hour. For the same reason
+groups do not work for now, and messages to people added by a bare address without
 a card do not go through. Asking for your consent before a
 stranger's message is shown is under discussion.
 

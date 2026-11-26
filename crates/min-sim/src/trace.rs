@@ -418,6 +418,7 @@ mod tests {
             (0xFB, PktCtx::LinkIdentify),
             (0xFC, PktCtx::LinkClose),
             (0xFE, PktCtx::Lrrtt),
+            (0x15, PktCtx::Nearby),
         ];
         for (byte, expected) in cases {
             assert_eq!(

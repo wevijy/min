@@ -29,8 +29,12 @@ packager would care about.
   that change hourly, not on the permanent address, and the secret is erased
   with the contact. The app and the command-line client do not announce
   their permanent address and name unasked and do not answer on that
-  address; contacts added by a bare address, the Nearby list and groups
-  do not work until they move to per-pair addresses (see Known issues).
+  address; contacts added by a bare address and groups do not work until
+  they move to per-pair addresses (see Known issues).
+- The Nearby tab is now Contacts: a contact next to the phone gets a
+  "nearby" mark from per-connection tags only contacts recognise, other Min
+  devices nearby are shown as a count, and their announced names are no
+  longer kept. Blocking a contact erases the pair's meeting secret.
 - Mail between contacts made through a card waits on a storage node under
   a per-pair mailbox address that changes daily, and the app collects it
   under a throwaway identity: the node is not shown the recipient's address

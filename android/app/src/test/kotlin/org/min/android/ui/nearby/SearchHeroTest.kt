@@ -42,7 +42,7 @@ class SearchHeroTest {
 
     private fun str(id: Int) = RuntimeEnvironment.getApplication().getString(id)
 
-    private val noone = NearbySplit(contacts = emptyList(), strangers = emptyList())
+    private val noone = NearbySplit(contacts = emptyList(), strangers = 0)
 
     private val isSwitch = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
 
@@ -60,7 +60,6 @@ class SearchHeroTest {
                     split = noone,
                     hero = searchHero(wifiOn = wifi, bleOn = true, bleBlocker = null),
                     onOpenChat = { _, _ -> },
-                    onAdd = {},
                     onOpenNet = { opened++ },
                     onToggleWifi = {
                         toggles++
@@ -88,7 +87,6 @@ class SearchHeroTest {
                     split = noone,
                     hero = searchHero(wifiOn = true, bleOn = true, bleBlocker = null),
                     onOpenChat = { _, _ -> },
-                    onAdd = {},
                     onOpenNet = { opened++ },
                 )
             }
@@ -109,7 +107,6 @@ class SearchHeroTest {
                     split = noone,
                     hero = searchHero(wifiOn = true, bleOn = true, bleBlocker = BleBlocker.ADAPTER_OFF),
                     onOpenChat = { _, _ -> },
-                    onAdd = {},
                     onOpenNet = {},
                     onToggleBle = { toggles++ },
                     onFixBle = { fixes++ },
@@ -138,7 +135,6 @@ class SearchHeroTest {
                     split = noone,
                     hero = searchHero(wifiOn = true, bleOn = true, bleBlocker = BleBlocker.NO_PERMISSION),
                     onOpenChat = { _, _ -> },
-                    onAdd = {},
                     onOpenNet = {},
                 )
             }

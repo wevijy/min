@@ -30,8 +30,8 @@ pub use channel::{
     SMT_STREAM_DATA, STREAM_ID_MAX,
 };
 pub use data::{
-    DataPacket, DataParseError, DataTarget, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NONE,
-    CONTEXT_PAIR_ACK, CONTEXT_PQ_BUNDLE_REQ, CONTEXT_RATCHET,
+    DataPacket, DataParseError, DataTarget, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NEARBY,
+    CONTEXT_NONE, CONTEXT_PAIR_ACK, CONTEXT_PQ_BUNDLE_REQ, CONTEXT_RATCHET,
 };
 pub use hdlc::{
     drain_hdlc_frames, hdlc_decode_frame, hdlc_encode, split_hdlc_frames_consumed, HdlcError,

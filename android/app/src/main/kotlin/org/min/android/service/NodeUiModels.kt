@@ -20,7 +20,13 @@ import uniffi.min_ffi.PeerLink
 import uniffi.min_ffi.RosterInfo
 
 @Immutable
-data class NearbyPeer(val hashHex: String, val name: String, val links: List<PeerLink> = emptyList())
+data class NearbyPeer(
+    val hashHex: String,
+    val name: String,
+    val links: List<PeerLink> = emptyList(),
+    /** TASK-593: the neighbours' links this peer is on, as [peerLinkKey] keys. */
+    val linkKeys: Set<String> = emptySet(),
+)
 
 /**
  * MSGR-SEARCH: one match of the global search over message bodies of 1:1 chats.

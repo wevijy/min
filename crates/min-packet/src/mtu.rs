@@ -85,6 +85,11 @@ pub const PAIR_HINT_LEN: usize = 8;
 /// against min-crypto by `pair_ack_len_matches_min_crypto`.
 pub const PAIR_ACK_LEN: usize = 8 + 16;
 
+/// The shortest nearby message, `kind(1) || nonce(16)` (TASK-593,
+/// `min_node::nearby`) — the parse floor of `CONTEXT_NEARBY`. Checked
+/// against the node's layout by `nearby_min_len_matches_the_hello`.
+pub const NEARBY_MIN_LEN: usize = 1 + 16;
+
 /// The envelope overhead for a SINGLE addressee — the single-packet envelope v3 under a
 /// pair (`min_crypto::pair_envelope::seal`, TASK-170 §4):
 /// `ephemeral_x25519_pub(32) || pair_hint(8) || suite_tag(1) || nonce(24) ||

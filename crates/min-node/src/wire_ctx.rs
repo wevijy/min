@@ -62,6 +62,9 @@ pub enum WireCtx {
     LinkClose,
     /// Data `0xFE`: LRRTT (measurement of the link RTT).
     Lrrtt,
+    /// Data `0x15`: the "is a contact of mine next to me" exchange with a
+    /// direct neighbour (TASK-593).
+    Nearby,
     /// Data with a context outside those listed — everything not yet
     /// in the matrix lands here. The cell "unknown mechanism on the air" is deliberately
     /// visible: silently filing it under `Lxmf` would hide a new packet type.
@@ -82,7 +85,7 @@ impl WireCtx {
     /// Data-packet context from the open header byte.
     pub fn from_data_context(context: u8) -> Self {
         use min_packet::{
-            CHANNEL_CONTEXT, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NONE,
+            CHANNEL_CONTEXT, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NEARBY, CONTEXT_NONE,
             CONTEXT_PQ_BUNDLE_REQ, CONTEXT_RATCHET, LINKIDENTIFY_CONTEXT, LRRTT_CONTEXT,
             RESOURCE_ADV_CONTEXT, RESOURCE_CONTEXT, RESOURCE_HMU_CONTEXT, RESOURCE_ICL_CONTEXT,
             RESOURCE_PRF_CONTEXT, RESOURCE_RCL_CONTEXT, RESOURCE_REQ_CONTEXT,
@@ -103,6 +106,7 @@ impl WireCtx {
             LINKIDENTIFY_CONTEXT => Self::LinkIdentify,
             CONTEXT_LINKCLOSE => Self::LinkClose,
             LRRTT_CONTEXT => Self::Lrrtt,
+            CONTEXT_NEARBY => Self::Nearby,
             _ => Self::DataOther,
         }
     }
@@ -131,6 +135,7 @@ impl WireCtx {
         Self::LinkIdentify,
         Self::LinkClose,
         Self::Lrrtt,
+        Self::Nearby,
         Self::DataOther,
         Self::PathRequest,
         Self::LinkRequest,
@@ -187,6 +192,7 @@ impl WireCtx {
             Self::LinkIdentify => "link_identify",
             Self::LinkClose => "link_close",
             Self::Lrrtt => "lrrtt",
+            Self::Nearby => "nearby",
             Self::DataOther => "data_other",
             Self::PathRequest => "path_request",
             Self::LinkRequest => "link_request",

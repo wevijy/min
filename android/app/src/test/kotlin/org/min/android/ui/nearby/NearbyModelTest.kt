@@ -4,6 +4,7 @@ package org.min.android.ui.nearby
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.min.android.service.NearbyPeer
+import org.min.android.service.peerLinkKey
 import org.min.android.ui.chat.ChatPreview
 import uniffi.min_ffi.PeerLink
 
@@ -20,14 +21,32 @@ class NearbyModelTest {
     private val vera = "d0d0".repeat(12)
     private val blockedPeer = "e0e0".repeat(12)
 
+    /**
+     * TASK-593: contacts next to the phone by name, everyone else only as a
+     * count — every Wi-Fi or Bluetooth link no contact was found on. A TCP
+     * node is not a device in the room, and a blocked contact is not listed.
+     */
     @Test
-    fun heard_peers_split_into_contacts_and_strangers() {
-        val nearby = listOf(NearbyPeer(pixel, "Pixel 7"), NearbyPeer(misha, "Миша"), NearbyPeer(anna, "Аня"))
+    fun contacts_nearby_by_name_and_strangers_as_a_count() {
+        val annaBle = "ble://" + "01".repeat(16)
+        val mishaWifi = "udp://[fe80::2%3]:4242"
+        val links = setOf(
+            annaBle,
+            mishaWifi,
+            "ble://" + "02".repeat(16),
+            "udp://[fe80::9%3]:4242",
+            "tcp://192.0.2.1:4242",
+        )
+        val nearby = listOf(
+            NearbyPeer(misha, "Миша", listOf(PeerLink.WIFI), setOf(peerLinkKey(mishaWifi))),
+            NearbyPeer(anna, "Аня", listOf(PeerLink.BLE), setOf(peerLinkKey(annaBle))),
+            NearbyPeer(blockedPeer, "Кто-то", listOf(PeerLink.BLE)),
+        )
 
-        val split = splitNearby(nearby, contacts = setOf(anna, misha, vera))
+        val split = splitNearby(nearby, setOf(anna, misha, blockedPeer), setOf(blockedPeer), links)
 
         assertEquals(listOf("Аня", "Миша"), split.contacts.map { it.name })
-        assertEquals(listOf("Pixel 7"), split.strangers.map { it.name })
+        assertEquals("two radio links carry no contact", 2, split.strangers)
     }
 
     @Test

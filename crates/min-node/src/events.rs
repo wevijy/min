@@ -238,6 +238,15 @@ pub enum NodeEvent {
         /// Transport address of the peer.
         addr: PeerAddr,
     },
+    /// TASK-593: the direct neighbour at `addr` is the contact `peer`, as
+    /// their exchange of tags showed (`node::nearby`). Once per connection
+    /// and contact; the connection's `PeerDisconnected` ends it.
+    ContactNearby {
+        /// The contact's address.
+        peer: [u8; ADDRESS_LEN],
+        /// Transport address of the neighbour.
+        addr: PeerAddr,
+    },
     /// A peer dropped off.
     PeerDisconnected {
         /// Transport address of the peer that dropped off.

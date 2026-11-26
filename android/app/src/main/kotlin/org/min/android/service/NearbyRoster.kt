@@ -73,7 +73,12 @@ internal fun linksUp(state: NodeUiState): Set<PeerLink> {
  */
 class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
 
-    private class Link(val kind: PeerLink, val heardAtMs: Long)
+    /**
+     * [held]: TASK-593, the link a contact was found on by the exchange of
+     * tags. It sends no cards to refresh it, so it leaves with its
+     * disconnect, never by the lifetime.
+     */
+    private class Link(val kind: PeerLink, val heardAtMs: Long, val held: Boolean = false)
 
     private class Heard(val name: String, val links: Map<String, Link>)
 
@@ -107,19 +112,30 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
         if (ev.link !in linksUp) return
         val hash = ev.destinationHashHex
         val link = linkKey(ev.heardFrom) to Link(ev.link, nowMs)
+        // TASK-593: a stranger next to the phone is counted, not listed.
         if (ev.hops.toInt() == 0 && ev.link != PeerLink.TCP) {
-            heard[hash] = Heard(name, heard[hash]?.links.orEmpty() + link)
+            if (isContact) heard[hash] = Heard(name, heard[hash]?.links.orEmpty() + link)
             return
         }
         heard[hash]?.let { h -> heard[hash] = Heard(h.name, h.links.mapValues { (_, l) -> Link(l.kind, nowMs) }) }
         if (isContact) far[hash] = Heard(name, far[hash]?.links.orEmpty() + link)
     }
 
+    /**
+     * TASK-593: the neighbour at [addr] is the contact [hash], as their
+     * exchange of tags showed; listed until that link goes down.
+     */
+    fun onContactNearby(hash: String, name: String, addr: String, link: PeerLink, nowMs: Long) {
+        if (link !in linksUp || link == PeerLink.TCP) return
+        val entry = linkKey(addr) to Link(link, nowMs, held = true)
+        heard[hash] = Heard(heard[hash]?.name ?: name, heard[hash]?.links.orEmpty() + entry)
+    }
+
     /** A transport link went down; `true` if a listed or far peer lost it. */
     fun onDisconnected(addr: String): Boolean = dropLinks { key, _ -> key == linkKey(addr) }
 
     /** Drops links not heard for the lifetime; `true` if the list changed. */
-    fun expire(nowMs: Long): Boolean = dropLinks { _, link -> nowMs - link.heardAtMs >= lifetimeMs }
+    fun expire(nowMs: Long): Boolean = dropLinks { _, link -> !link.held && nowMs - link.heardAtMs >= lifetimeMs }
 
     fun remove(hash: String) {
         heard.remove(hash)
@@ -143,7 +159,12 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
 
     /** The listed peers, each with its links, Wi-Fi first. */
     fun peers(): List<NearbyPeer> = heard.map { (hash, h) ->
-        NearbyPeer(hash, h.name, h.links.values.map { it.kind }.distinct().sortedBy { LINK_ORDER.indexOf(it) })
+        NearbyPeer(
+            hash,
+            h.name,
+            h.links.values.map { it.kind }.distinct().sortedBy { LINK_ORDER.indexOf(it) },
+            h.links.keys,
+        )
     }
 
     private fun dropLinks(gone: (String, Link) -> Boolean): Boolean =

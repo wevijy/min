@@ -54,6 +54,21 @@ pub(super) fn forget(
     );
 }
 
+/// [`NodeCommand::BlockContact`].
+pub(super) fn block(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_LEN]) {
+    // The memory first, store refusal or not: a locked store keeps the row,
+    // and `Rendezvous::load` erases it once the store opens.
+    state.rendezvous.forget(&peer_hash);
+    match state.store.rendezvous_forget(&peer_hash) {
+        Ok(erased) => info!(peer = %hex::encode(peer_hash), erased, "TASK-593: contact blocked"),
+        Err(e) => warn!(
+            peer = %hex::encode(peer_hash),
+            error = %e,
+            "TASK-593: contact blocked; the store keeps the secret until it opens"
+        ),
+    }
+}
+
 /// [`NodeCommand::SetRendezvousSecret`] and, with `from_card`,
 /// [`NodeCommand::SetRendezvousSecretFromCard`].
 pub(super) fn set_rendezvous_secret(

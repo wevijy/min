@@ -173,7 +173,13 @@ improving on the analysis is:
   the app, which no longer asks for it. A contact of a pair can tell that
   the person is in reach on the pair's addresses until the contact is
   deleted. A listening server node and a storage node announce themselves
-  and answer as before. A changing address for strangers
+  and answer as before. Contacts next to each other learn it from
+  per-connection tags (`UNLINK-5-CONTACTS-SCREEN-AND-NEARBY-MARK`): a
+  stranger sees a fixed-size set of random-looking tags, new on each
+  connection. Recognition needs the pair's secret on both sides, so a
+  contact deleted or blocked on either side stops it both ways. A relay that carries the
+  exchange between two distant phones would make them see each other as
+  near. A changing address for strangers
   (`ADDRESS-ROTATION-FOR-STRANGERS`) and consent before a stranger's
   message is shown (`MESSAGE-REQUESTS-FOR-STRANGERS`) are open. This
   change has had no full review pass.
