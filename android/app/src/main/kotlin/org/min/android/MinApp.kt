@@ -244,6 +244,9 @@ class MinApp : Application() {
         purgeMedia()
         // TASK-445: a shared picture's URI serves bytes of the old account.
         org.min.android.media.FileProxyProvider.forgetAll()
+        // TASK-581/619 security review: so do the open requests; restore
+        // writes the identity pointer past the [activeIdentity] setter.
+        AppContainer.requests.reset()
     }
 
     /**
