@@ -68,6 +68,8 @@ pub(crate) struct EncodePayloadArgs<'a> {
     pub(crate) nofwd: Option<bool>,
     /// MSGR-PROFILE: micro-avatar (WebP, ≤ [`MAX_AVATAR_BYTES`]).
     pub(crate) avatar: Option<&'a [u8]>,
+    /// TASK-619: the profile blob (≤ [`MAX_PROFILE_BYTES`]).
+    pub(crate) profile: Option<&'a [u8]>,
     pub(crate) ss_taken: bool,
     /// GROUP-ROLES S6c: `(group_id, target_dest_hash, blocked)`.
     pub(crate) member_block: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], bool)>,
@@ -173,6 +175,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         noss,
         nofwd,
         avatar,
+        profile,
         ss_taken,
         member_block,
         delivery_ack,
@@ -289,6 +292,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // MSGR-PROFILE: the only meta field whose predicate was written twice —
     // in the counter and in the write block. Folded into a local, like the others.
     let av: Option<&[u8]> = avatar.filter(|a| a.len() <= MAX_AVATAR_BYTES);
+    let prof: Option<&[u8]> = profile.filter(|p| p.len() <= MAX_PROFILE_BYTES);
     // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: chunk cap at encode
     // (mirror of the cap at decode) + structural validity (index<total,
     // total>=1, chunk non-empty) — the mirror of the decode-side gate.
@@ -429,6 +433,9 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     }
     if let Some(a) = av {
         meta.push((MIN_AVATAR_KEY, MetaVal::Bin(a)));
+    }
+    if let Some(p) = prof {
+        meta.push((MIN_PROFILE_KEY, MetaVal::Bin(p)));
     }
     if let Some((blob_id, index, total, chunk)) = frag {
         meta.push((

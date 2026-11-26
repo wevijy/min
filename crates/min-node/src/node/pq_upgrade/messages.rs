@@ -323,6 +323,7 @@ pub(super) async fn on_m3<T: Transport>(
                 return;
             }
             send_0x13(transport, link_id, &m4, state).await;
+            state.profile_push.link_up(peer);
             flight.stage = Stage::Done {
                 version,
                 resends_left: lu::LINK_PQ_DONE_RESENDS,
@@ -522,7 +523,16 @@ fn pair_admits(
         }
         Ok(false) => return PairAdmission::Taken,
         Err(min_store::StoreError::Locked) if state.device.background_delivery => {
-            return adopt_card_locked(link_id, peer, &pair.secret, identity, clock, me, state);
+            return adopt_card_locked(
+                link_id,
+                peer,
+                &pair.secret,
+                identity,
+                clock,
+                me,
+                events_tx,
+                state,
+            );
         }
         Err(e) => {
             warn!(error = %e, "TASK-595: the card's secret not adopted");
@@ -568,9 +578,15 @@ fn pair_admits(
 /// until the owner opens the app; instead the adoption rides the spool
 /// sealed to self, as a message would, and the node lets the Link in from
 /// what it holds in memory. The unlock writes the adoption before the
-/// messages spooled after it, and only then tells of the request
+/// messages spooled after it and tells of the request again
 /// (`drain_inbound_spool_sync`). A spool that refuses the row refuses the
 /// Link: an adoption nothing would write is not let through.
+///
+/// A peer with no pair is a request, and is told so now as well: what it
+/// sends before the unlock — its profile (TASK-619) — must find it known
+/// as one. The UI keeps the requests as a set, so the second telling at
+/// the unlock changes nothing there.
+#[allow(clippy::too_many_arguments)]
 fn adopt_card_locked(
     link_id: [u8; 16],
     peer: [u8; ADDRESS_LEN],
@@ -578,6 +594,7 @@ fn adopt_card_locked(
     identity: &min_identity::PublicIdentity,
     clock: Clock,
     me: &PrivateIdentity,
+    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) -> PairAdmission {
     // A contact deleted or blocked under this lock: its old pair waits on
@@ -603,7 +620,11 @@ fn adopt_card_locked(
         warn!("TASK-620: the card adopted while locked not spooled — Link refused for now");
         return PairAdmission::NotNow;
     }
+    let a_request = !state.rendezvous.has(&peer);
     state.rendezvous.adopt_card_locked(secret, peer);
+    if a_request {
+        emit(events_tx, NodeEvent::ContactRequest { peer });
+    }
     state.link_registry.set_pair(
         &link_id,
         crate::link::state::PairLink {

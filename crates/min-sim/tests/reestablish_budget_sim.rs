@@ -78,6 +78,10 @@ async fn handshakes(texts: u64, stage: Duration, redrive: RedriveOnAnnounce) -> 
     let config = |_id: NodeId| {
         let mut config = Config::default();
         config.outbox.redrive_on_announce = redrive;
+        // TASK-619: B's profile under the session would confirm it to A —
+        // and this scene is of a peer from which nothing but the text's
+        // receipt could come back.
+        config.announce.profile_over_pair = false;
         config
     };
     let mut run = spawn_scenario(SpawnArgs {

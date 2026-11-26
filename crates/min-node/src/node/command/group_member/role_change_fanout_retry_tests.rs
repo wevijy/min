@@ -192,6 +192,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
         pn_uploads: Default::default(),
         channels: Default::default(),
         pairs: Default::default(),
+        profile_push: Default::default(),
         rendezvous: crate::rendezvous::Rendezvous::new(
             [0; ADDRESS_LEN],
             crate::clock::Clock::real(),

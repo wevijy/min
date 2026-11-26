@@ -180,6 +180,12 @@ pub(crate) const MIN_NOFWD_KEY: &str = "min:nofwd";
 /// the business-card budget is 300 B for ALL of app_data.
 pub(crate) const MIN_AVATAR_KEY: &str = "min:avatar";
 
+/// TASK-619: the sender's profile — its name and status, as one opaque
+/// blob the node codes (`min_node::profile`). Sent to a contact over the
+/// pair in a separate empty meta-LXMF, the announce that carried it before
+/// being gone (TASK-592).
+pub(crate) const MIN_PROFILE_KEY: &str = "min:profile";
+
 /// `META-PADDING-POLICY`: the carrier of padding up to the packet boundary.
 ///
 /// Decision 2026-08-23: **the bucket = a whole packet** (`ENCRYPTED_MDU` under a
@@ -212,6 +218,12 @@ pub(crate) const MIN_PAD_KEY: &str = "min:pad";
 /// is
 /// the honest price of one packet at MTU 500 without a Resource).
 pub const MAX_AVATAR_BYTES: usize = 208;
+
+/// TASK-619: the profile ceiling on the wire, in bytes — the avatar's
+/// geometry (one opportunistic packet), one byte less for the key one byte
+/// longer. The sender fits the status into what the name leaves; the test
+/// `profile_at_the_cap_fits_a_single_packet` (min-node) pins it to the MTU.
+pub const MAX_PROFILE_BYTES: usize = MAX_AVATAR_BYTES - 1;
 
 /// SCRSEC-2 (notification): "I took a screenshot of our chat" —
 /// a boolean marker (mirror of `min:typing`). Receiver → a row "N took a

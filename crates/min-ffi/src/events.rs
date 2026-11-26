@@ -920,6 +920,20 @@ pub enum NodeEvent {
         /// WebP image bytes, at most `min_lxmf::MAX_AVATAR_BYTES`.
         avatar: Vec<u8>,
     },
+    /// TASK-619: the peer sent its profile over the pair: the name and
+    /// status it calls itself by. The UI keeps the latest by `sent_at_ms`
+    /// for a contact or an open request; the user's alias stays above it.
+    /// Verified-only.
+    ProfileReceived {
+        /// The peer whose profile this is, LXMF address hex.
+        peer_hash_hex: String,
+        /// Its name; may be empty.
+        name: String,
+        /// Its status; empty when it set none.
+        status: String,
+        /// The signed send time of the profile, Unix ms.
+        sent_at_ms: i64,
+    },
     /// TASK-361: the peer asks for a bug report of our chat. The UI asks the
     /// user; on yes, the report is `diag_export_paired(dir, code)`, and the
     /// code is forgotten once it leaves. Verified-only.

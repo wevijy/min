@@ -76,6 +76,7 @@ mod peer_sync;
 mod pn_card_guard;
 mod pn_files;
 mod pq_upgrade;
+mod profile_push;
 mod proof_wait;
 mod prop_offer;
 mod propagation;
@@ -1288,6 +1289,7 @@ pub async fn node_loop<T: Transport>(
         pn_uploads: Default::default(),
         channels: Default::default(),
         pairs,
+        profile_push: Default::default(),
         rendezvous: crate::rendezvous::Rendezvous::new(my_lxmf_dest.hash, clock),
     };
     state.rendezvous.load(&state.store);
@@ -1491,6 +1493,10 @@ pub async fn node_loop<T: Transport>(
         }
 
         _ = outbox_tick.tick() => {
+            if config.announce.profile_over_pair {
+                profile_push::send_due(clock, &me, &identity_name, &transport, &events_tx, &mut state)
+                    .await;
+            }
             on_outbox_tick(
                 clock,
                 &config,

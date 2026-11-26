@@ -492,6 +492,24 @@ pub fn build_avatar(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// TASK-619: an "empty" LXMF with the sender's profile
+/// `fields[0xFD]={"min:profile": <bytes>}`. Title/content are empty. A
+/// `profile` longer than [`MAX_PROFILE_BYTES`] does not enter the packet
+/// (see `encode_payload`); the sender fits it itself.
+pub fn build_profile(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    profile: &[u8],
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        profile: Some(profile),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
 /// SCRSEC-2 notification: an "empty" LXMF with the marker
 /// `fields[0xFD]={"min:ss_taken": true}` (mirror of [`build_typing`]).
 /// Title/content are empty. Sent when the sender took a screenshot of the chat

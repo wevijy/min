@@ -402,6 +402,10 @@ pub(super) async fn on_command<T: Transport>(
         // interception before the god signature of handle_command). The next
         // announce tick carries the new status.
         NodeCommand::SetProfileStatus { status } => {
+            // TASK-619: contacts told the old status are told the new one.
+            if state.device.profile_status != status {
+                state.profile_push.changed();
+            }
             state.device.profile_status = status;
             state.announce.announce_app_data = crate::profile::encode_with_endpoint(
                 identity_name,

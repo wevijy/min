@@ -1276,6 +1276,9 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::TypingReceived { .. } => (Band::Droppable, "TypingReceived"),
         NodeEvent::ScreenshotTaken { .. } => (Band::Droppable, "ScreenshotTaken"),
         NodeEvent::AvatarReceived { .. } => (Band::Droppable, "AvatarReceived"),
+        // TASK-619: sent once per change and Link, not repeated — a dropped
+        // one would leave the old name until the next change.
+        NodeEvent::ProfileReceived { .. } => (Band::Reliable, "ProfileReceived"),
         NodeEvent::RosterMemberLeft { .. } => (Band::Droppable, "RosterMemberLeft"),
         NodeEvent::RosterMemberJoined { .. } => (Band::Droppable, "RosterMemberJoined"),
         NodeEvent::RosterMemberRemoved { .. } => (Band::Droppable, "RosterMemberRemoved"),

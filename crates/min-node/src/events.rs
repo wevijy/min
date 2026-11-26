@@ -552,6 +552,20 @@ pub enum NodeEvent {
         /// The avatar image bytes.
         avatar: Vec<u8>,
     },
+    /// TASK-619: the peer sent its profile over the pair (`min:profile`) —
+    /// the name and status it calls itself by, in place of the announce
+    /// that carried them before (TASK-592). Verified-only (SEC-5 strip).
+    /// The UI keeps the latest by `sent_at`: a profile can arrive late.
+    ProfileReceived {
+        /// The peer the profile belongs to.
+        peer_hash: [u8; ADDRESS_LEN],
+        /// Its name; may be empty.
+        name: String,
+        /// Its status; empty when it set none.
+        status: String,
+        /// The signed LXMF timestamp of the profile message, seconds.
+        sent_at: f64,
+    },
     /// TASK-361 (pair report): the peer asks for a bug report of our chat
     /// (`min:diag_pair`), keyed by `code` so its report and ours name each
     /// node alike. The UI asks the user. Verified-only (SEC-5 strip).

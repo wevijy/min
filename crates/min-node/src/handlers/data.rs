@@ -106,6 +106,7 @@ pub(super) fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.noss.is_some()
         || lxmf.nofwd.is_some()
         || lxmf.avatar.is_some()
+        || lxmf.profile.is_some()
         || lxmf.ss_taken
         || lxmf.diag_pair.is_some()
         // Roster: membership and moderation.
@@ -131,7 +132,7 @@ pub(super) fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
 /// Left out by design: the receipts (`delivery_ack`, `read_to`, `file_got`,
 /// `heard`) write plain columns and apply under a lock; a delete tombstones
 /// under a lock and erases at the unlock (TASK-417); typing, the screen
-/// policy, the avatar, `diag_pair` and `ss_taken` are events with no store
+/// policy, the avatar, the profile, `diag_pair` and `ss_taken` are events with no store
 /// write; group meta has its own spool (TASK-219/252) and is never deferred
 /// here.
 pub(super) fn deferred_under_lock(lxmf: &min_lxmf::LxmfMessage) -> bool {

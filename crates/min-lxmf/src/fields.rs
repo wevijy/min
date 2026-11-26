@@ -269,6 +269,12 @@ pub(crate) fn parse_avatar_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     parse_capped_bin(bytes, MAX_AVATAR_BYTES as u64, true)
 }
 
+/// TASK-619: `bin` profile → bytes; longer than [`MAX_PROFILE_BYTES`] is
+/// not taken at all.
+pub(crate) fn parse_profile_slice(bytes: &[u8]) -> Option<Vec<u8>> {
+    parse_capped_bin(bytes, MAX_PROFILE_BYTES as u64, true)
+}
+
 /// GROUP-FS F5: msgpack-array[bin gid, bin ct] → [`GroupMessageRef`].
 /// Atomic pair: both halves are valid or the field is dropped (forward-
 /// compat). Declared-span gate + per-field cap. Any structural failure

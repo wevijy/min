@@ -490,6 +490,12 @@ pub struct AnnounceConfig {
     /// by the products and the simulator, never read from `config.toml`.
     #[serde(skip, default = "personal_announce_default")]
     pub answers_permanent: bool,
+    /// TASK-619: whether the node tells its contacts its name and status
+    /// over the pair (`node::profile_push`). `false` is for a scene that
+    /// counts the frames of another kind under the pair's session. Set only
+    /// by the simulator, never read from `config.toml`.
+    #[serde(skip, default = "personal_announce_default")]
+    pub profile_over_pair: bool,
 }
 
 fn personal_announce_default() -> bool {
@@ -507,6 +513,7 @@ impl Default for AnnounceConfig {
             jitter_seed: None,
             personal: true,
             answers_permanent: true,
+            profile_over_pair: true,
         }
     }
 }

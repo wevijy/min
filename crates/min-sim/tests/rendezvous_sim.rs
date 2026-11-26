@@ -637,6 +637,14 @@ struct CardRound {
     /// TASK-620: the owner was told of the first holder's request before
     /// any text of it.
     request_before_text: bool,
+    /// TASK-619: the names the owner heard the first holder's profile with.
+    first_profiles_at_owner: Vec<String>,
+    /// TASK-619: the owner was told of the first holder's request before
+    /// its first profile.
+    profile_after_request: bool,
+    /// TASK-619: the (name, status) the first holder heard the owner's
+    /// profile with.
+    owner_profiles_at_first: Vec<(String, String)>,
     /// The first holder's address.
     first: [u8; 24],
 }
@@ -653,7 +661,16 @@ struct CardRound {
 /// TASK-620: with `owner_locked` the owner's store is locked from before
 /// the first holder writes until [`LOCKED_UNTIL_MS`], the phone in a pocket,
 /// and the second holder stays silent.
-async fn card_round(owner_listens: bool, from_card: bool, owner_locked: bool) -> (CardRound, Wire) {
+///
+/// TASK-619: with `accept` the owner accepts the first holder's request as
+/// soon as it is told of it, before its answer, and sets its status to
+/// [`OWNER_STATUS`] once the holder heard its first profile.
+async fn card_round(
+    owner_listens: bool,
+    from_card: bool,
+    owner_locked: bool,
+    accept: bool,
+) -> (CardRound, Wire) {
     const OWNER: NodeId = NodeId(2);
     const SECOND: NodeId = NodeId(4);
     let send = |at_ms, who, to| ScheduledEvent {
@@ -753,6 +770,9 @@ async fn card_round(owner_listens: bool, from_card: bool, owner_locked: bool) ->
     let mut told = (0, 0);
     let mut requests = Vec::new();
     let mut request_before_text = false;
+    let (mut first_profiles_at_owner, mut owner_profiles_at_first) = (Vec::new(), Vec::new());
+    let mut profile_after_request = false;
+    let owner_cmd = run.nodes[OWNER.0 as usize].cmd_tx.clone();
     let watch = async {
         while let Some((node, _, ev)) = run.next_event().await {
             if let NodeEvent::ContactRequest { peer } = ev {
@@ -760,7 +780,38 @@ async fn card_round(owner_listens: bool, from_card: bool, owner_locked: bool) ->
                 if peer == first_addr && from_first == 0 {
                     request_before_text = true;
                 }
+                if accept && peer == first_addr {
+                    owner_cmd
+                        .send(NodeCommand::AcceptContactRequest { peer_hash: peer })
+                        .await
+                        .expect("AcceptContactRequest accepted");
+                }
                 requests.push(peer);
+                continue;
+            }
+            if let NodeEvent::ProfileReceived {
+                peer_hash,
+                name,
+                status,
+                ..
+            } = ev
+            {
+                if node == OWNER && peer_hash == first_addr {
+                    if first_profiles_at_owner.is_empty() {
+                        profile_after_request = requests.contains(&first_addr);
+                    }
+                    first_profiles_at_owner.push(name);
+                } else if node == SENDER && peer_hash == owner_addr {
+                    if owner_profiles_at_first.is_empty() {
+                        owner_cmd
+                            .send(NodeCommand::SetProfileStatus {
+                                status: OWNER_STATUS.to_owned(),
+                            })
+                            .await
+                            .expect("SetProfileStatus accepted");
+                    }
+                    owner_profiles_at_first.push((name, status));
+                }
                 continue;
             }
             if let NodeEvent::ContactCardTaken { peer } = ev {
@@ -801,6 +852,9 @@ async fn card_round(owner_listens: bool, from_card: bool, owner_locked: bool) ->
             told,
             requests,
             request_before_text,
+            first_profiles_at_owner,
+            profile_after_request,
+            owner_profiles_at_first,
             first: first_addr,
         },
         Wire { frames, ends },
@@ -814,7 +868,7 @@ async fn card_round(owner_listens: bool, from_card: bool, owner_locked: bool) ->
 /// hears nobody — the card's address is the only way in.
 #[tokio::test(start_paused = true)]
 async fn one_shot_card_dies_after_first_accept() {
-    let (round, wire) = card_round(true, false, false).await;
+    let (round, wire) = card_round(true, false, false, false).await;
     assert_eq!(round.from_first, 1, "the first holder's text: {round:?}");
     assert!(round.answered, "the owner's answer: {round:?}");
     assert_eq!(round.from_second, 0, "the second holder got in: {round:?}");
@@ -842,7 +896,7 @@ async fn one_shot_card_dies_after_first_accept() {
         "permanent identity on the air: {found:#?}"
     );
 
-    let (control, _) = card_round(false, false, false).await;
+    let (control, _) = card_round(false, false, false, false).await;
     assert_eq!(
         (control.from_first, control.from_second),
         (0, 0),
@@ -862,19 +916,78 @@ const LOCKED_UNTIL_MS: u64 = SEND_AT_MS + TEXT_GAP_MS / 2;
 /// had never been locked.
 #[tokio::test(start_paused = true)]
 async fn a_card_is_taken_while_the_owner_is_locked() {
-    let (round, _) = card_round(true, false, true).await;
+    let (round, _) = card_round(true, false, true, false).await;
     assert_eq!(
         round.refused, 0,
         "the first holder's Link was closed while the owner was locked: {round:?}"
     );
     assert_eq!(round.from_first, 1, "the first holder's text: {round:?}");
-    assert_eq!(round.requests, vec![round.first], "the request: {round:?}");
+    // Told when let in under the lock, again at the unlock — the UI keeps
+    // a set; nobody else is.
+    assert_eq!(
+        round.requests,
+        vec![round.first, round.first],
+        "the request: {round:?}"
+    );
     assert!(
         round.request_before_text,
         "the text was told before its request: {round:?}"
     );
+    // TASK-619: the holder's profile came under the lock, after the
+    // request it belongs to was told.
+    assert_eq!(
+        round.first_profiles_at_owner.first().map(String::as_str),
+        Some("sim-0"),
+        "the holder's name: {round:?}"
+    );
+    assert!(
+        round.profile_after_request,
+        "the profile came before its request was told: {round:?}"
+    );
     assert!(round.answered, "the owner's answer: {round:?}");
 }
+
+/// TASK-619. Nobody announces, so names travel over the pair. The holder
+/// of the owner's card tells the owner its name when their Link comes up;
+/// the owner does not tell an open request its own (its card already named
+/// it), and does once it accepts the request.
+#[tokio::test(start_paused = true)]
+async fn a_name_travels_over_the_pair_and_a_request_hears_none_until_accepted() {
+    let (asked, _) = card_round(true, false, false, false).await;
+    assert_eq!(asked.from_first, 1, "the first holder's text: {asked:?}");
+    assert_eq!(
+        asked.first_profiles_at_owner.first().map(String::as_str),
+        Some("sim-0"),
+        "the holder's name at the owner: {asked:?}"
+    );
+    assert!(asked.answered, "the owner's answer: {asked:?}");
+    assert!(
+        asked.owner_profiles_at_first.is_empty(),
+        "an open request heard the owner's profile: {asked:?}"
+    );
+
+    let (accepted, _) = card_round(true, false, false, true).await;
+    assert_eq!(
+        accepted.requests,
+        vec![accepted.first],
+        "the request: {accepted:?}"
+    );
+    assert!(accepted.answered, "the owner's answer: {accepted:?}");
+    let heard = &accepted.owner_profiles_at_first;
+    assert_eq!(
+        heard.first(),
+        Some(&("sim-2".to_owned(), String::new())),
+        "the accepted holder never heard the owner's name: {accepted:?}"
+    );
+    assert_eq!(
+        heard.last(),
+        Some(&("sim-2".to_owned(), OWNER_STATUS.to_owned())),
+        "the owner's new status did not reach its contact: {accepted:?}"
+    );
+}
+
+/// TASK-619: the status the owner of the card scene sets once accepted.
+const OWNER_STATUS: &str = "в дороге";
 
 /// Whether the first holder of the card scene was sought on an address
 /// derived from the card's secret: what the owner's answer names while the
@@ -897,7 +1010,7 @@ fn holder_sought_on_the_cards_secret(wire: &Wire) -> bool {
 /// of the card is still told the card was taken.
 #[tokio::test(start_paused = true)]
 async fn a_pair_born_of_a_card_moves_to_its_own_secret() {
-    let (round, wire) = card_round(true, true, false).await;
+    let (round, wire) = card_round(true, true, false, false).await;
     assert_eq!(round.from_first, 1, "the first holder's text: {round:?}");
     assert!(
         round.answered,
@@ -921,7 +1034,7 @@ async fn a_pair_born_of_a_card_moves_to_its_own_secret() {
 
     // Control: a pair that does not move is sought on the card's secret,
     // and the instrument sees it.
-    let (stays, wire) = card_round(true, false, false).await;
+    let (stays, wire) = card_round(true, false, false, false).await;
     assert!(stays.answered, "scene: {stays:?}");
     assert!(
         holder_sought_on_the_cards_secret(&wire),

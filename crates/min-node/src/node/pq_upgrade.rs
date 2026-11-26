@@ -1046,6 +1046,7 @@ async fn on_await_done<T: Transport>(
                     return;
                 }
                 note(events_tx, LinkPqCounter::UpgradeOk);
+                state.profile_push.link_up(peer);
                 info!(
                     link_id = %hex::encode(link_id),
                     peer = %hex::encode(peer),

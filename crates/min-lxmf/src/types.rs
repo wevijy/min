@@ -246,6 +246,10 @@ pub struct LxmfMessage {
     /// (the receive cap is applied at parse, so that a foreign client cannot make us
     /// hold whatever it sends in memory). Empty content/title.
     pub avatar: Option<Vec<u8>>,
+    /// TASK-619: `Some(bytes)` ⇒ the peer sent its profile (`min:profile`,
+    /// not longer than [`MAX_PROFILE_BYTES`]; longer ⇒ `None`). Empty
+    /// content/title; the node decodes the bytes.
+    pub profile: Option<Vec<u8>>,
     /// SCRSEC-2 notification: `true` ⇒ the peer took a screenshot of our chat
     /// (a boolean marker, mirror of `typing`). Empty content/title. The receiver emits
     /// `ScreenshotTaken`, NOT inbox_insert. Forward-compat: absent / not a bool ⇒ `false`.

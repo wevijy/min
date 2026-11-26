@@ -182,6 +182,7 @@ fn parse_with_caps(buf: &[u8], caps: GroupMetaCaps) -> Result<LxmfMessage, LxmfE
         noss: p.fields.noss,
         nofwd: p.fields.nofwd,
         avatar: p.fields.avatar,
+        profile: p.fields.profile,
         ss_taken: p.fields.ss_taken,
         member_block: p.fields.member_block,
         group_meta_frag: p.fields.group_meta_frag,

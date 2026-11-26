@@ -189,6 +189,18 @@ pub fn encode_with_endpoint(
     out
 }
 
+/// TASK-619: the profile a contact is sent over the pair (`min:profile`):
+/// the same v2 bytes with no pre-key, fit into
+/// [`min_lxmf::MAX_PROFILE_BYTES`] — one packet. As in the announce, the name
+/// is kept whole and the status takes what the name leaves.
+pub fn encode_for_pair(name: &str, status: &str) -> Vec<u8> {
+    let name = truncate_bytes(name, MAX_NAME_BYTES);
+    let status_budget = min_lxmf::MAX_PROFILE_BYTES
+        .saturating_sub(PROFILE_V2_OVERHEAD + name.len())
+        .min(MAX_STATUS_BYTES);
+    encode(name, truncate_bytes(status, status_budget), None)
+}
+
 /// Decode app_data into a [`Profile`]. Order: an empty buffer → an empty
 /// profile; tag `0x02` → v2; otherwise (or on a
 /// length mismatch) → legacy fallback (the whole buffer = the UTF-8 lossy name,

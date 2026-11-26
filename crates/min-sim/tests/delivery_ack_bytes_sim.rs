@@ -54,6 +54,9 @@ fn ack_frame_bytes(n: u64) -> u64 {
 fn config(_id: NodeId) -> Config {
     let mut c = Config::default();
     c.announce.self_interval_secs = 2;
+    // TASK-619: B's profile is a frame under the session too; this scene
+    // counts the ACK frames among B's.
+    c.announce.profile_over_pair = false;
     c
 }
 

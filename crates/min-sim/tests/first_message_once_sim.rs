@@ -49,9 +49,15 @@ const WIRE_BPS: u64 = 20_000;
 /// on three runs. With the TASK-350 fix taken out the second copy and its
 /// ACK add 414 B (19 301 B on two runs); the margin is under that.
 ///
+/// TASK-619: each side tells the other its profile once the pair's
+/// session is up, one packet inside it each way: 19 804 B on three runs
+/// (2026-11-26), against 19 078 B with the profile sends taken out — the
+/// 726 B are two 363 B packets, all in `Ratchet`. The margin stays the
+/// earlier 213 B, under the 414 B of a second copy.
+///
 /// Re-measure: `cargo nextest run -p min-sim --no-capture -E
 /// 'binary(first_message_once_sim)'` prints the bytes by context.
-const BYTES_CEILING: u64 = 19_100;
+const BYTES_CEILING: u64 = 20_017;
 
 fn config(_id: NodeId) -> Config {
     let mut c = Config::default();

@@ -144,6 +144,21 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             );
             return;
         }
+        // TASK-619: the peer's profile over the pair. An event, as the
+        // avatar: the UI keeps the contact's name and status.
+        if let Some(bytes) = lxmf.profile.as_deref() {
+            let profile = crate::profile::decode(bytes);
+            emit(
+                tx,
+                NodeEvent::ProfileReceived {
+                    peer_hash: lxmf.source_hash,
+                    name: profile.name,
+                    status: profile.status,
+                    sent_at: lxmf.timestamp,
+                },
+            );
+            return;
+        }
         // TASK-361: the peer asks for a pair bug report (min:diag_pair). The
         // UI asks its user; nothing is stored.
         if let Some(code) = lxmf.diag_pair {
