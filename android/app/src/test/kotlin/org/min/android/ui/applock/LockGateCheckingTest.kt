@@ -86,19 +86,46 @@ class LockGateCheckingTest {
     }
 
     /**
-     * The field path: after a wrong PIN the next check starts with a one
-     * second pause; it counts down to zero while the check is still running.
+     * The field path, TASK-571: the pause a wrong PIN earned counts down at
+     * once — here as the gate opens, input locked — and the PIN entered
+     * after it is checked, the gate saying so, never "0 s".
      */
     @Test
     fun a_pause_after_a_wrong_pin_counts_down_and_then_says_it_is_checking() {
         compose.mainClock.autoAdvance = false
         compose.setContent { MinTheme { LockGateScreen(vault = hangingVault(failedBefore = 1), onUnlocked = {}) } }
-        typePinAndSubmit()
         compose.mainClock.advanceTimeByFrame()
         compose.onNodeWithText(app.getString(R.string.applock_locked_for, 1)).assertIsDisplayed()
         compose.mainClock.advanceTimeBy(PAUSE_PLUS_FRAMES_MS)
+        typePinAndSubmit()
+        compose.mainClock.advanceTimeByFrame()
         zeroWait().assertCountEquals(0)
         compose.onNodeWithText(app.getString(R.string.applock_checking)).assertIsDisplayed()
+    }
+
+    /**
+     * TASK-571, the round of 2026-11-03: a wrong PIN shows its pause at once,
+     * not on the next "ok" — there it read as the right PIN refused.
+     */
+    @Test
+    fun a_wrong_pin_shows_its_pause_at_once() {
+        val store = MemoryStore()
+        val vault = AppLockVault(store, PlainSealer(), sleeper = {})
+        vault.setPin(PIN)
+        store.ints[AppLockVault.KEY_FAILED] = 1
+        store.strings[AppLockVault.KEY_FAILED_AT] = "0"
+        compose.mainClock.autoAdvance = false
+        compose.setContent { MinTheme { LockGateScreen(vault = vault, onUnlocked = {}) } }
+        "9876".forEach { compose.onNodeWithText(it.toString()).performClick() }
+        compose.onNodeWithContentDescription(app.getString(R.string.applock_unlock)).performClick()
+        val paused = app.getString(R.string.applock_locked_for, 5)
+        // The check runs off the main thread; frames go one at a time, so the
+        // countdown cannot run out before it is seen.
+        compose.waitUntil(timeoutMillis = 10_000) {
+            compose.mainClock.advanceTimeByFrame()
+            compose.onAllNodesWithText(paused).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(paused).assertIsDisplayed()
     }
 
     private companion object {

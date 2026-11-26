@@ -67,7 +67,7 @@ class AppLockVaultTest {
         s: FakeStore = FakeStore(),
         delays: DelayRecorder = DelayRecorder(),
     ): Triple<FakeStore, DelayRecorder, AppLockVault> =
-        Triple(s, delays, AppLockVault(s, FakeSealer(), delays.sleeper))
+        Triple(s, delays, AppLockVault(s, FakeSealer(), delays.sleeper, FakeClock().read))
 
     @Test
     fun fresh_vault_disabled_no_credential_verify_false() = runTest {
@@ -203,7 +203,9 @@ class AppLockVaultTest {
         // throttleDelayMs(3) BEFORE the hash check, and the counter becomes 4.
         val store = FakeStore()
         val d1 = DelayRecorder()
-        val v1 = AppLockVault(store, FakeSealer(), d1.sleeper)
+        // A frozen clock: the pauses here are whole, none waited out.
+        val frozen = FakeClock()
+        val v1 = AppLockVault(store, FakeSealer(), d1.sleeper, frozen.read)
         v1.setPin("5566")
         repeat(3) { assertFalse(v1.verify("0000")) }
         assertEquals("after 3 misses the counter in prefs = 3", 3, store.ints[AppLockVault.KEY_FAILED])
@@ -213,7 +215,7 @@ class AppLockVaultTest {
 
         // Simulating a process restart — a new vault over the same store.
         val d2 = DelayRecorder()
-        val v2 = AppLockVault(store, FakeSealer(), d2.sleeper)
+        val v2 = AppLockVault(store, FakeSealer(), d2.sleeper, frozen.read)
         assertEquals(
             "the counter survives a restart (persistent)",
             3,
@@ -363,5 +365,73 @@ class AppLockVaultTest {
             s.ints[AppLockVault.KEY_FAILED] ?: 0,
         )
         assertTrue("sleep was NOT called without a credential", d.calls.isEmpty())
+    }
+
+    // ── TASK-571 ─────────────────────────────────────────────────────────
+
+    /** A clock the test moves by hand. */
+    private class FakeClock(var now: Long = 1_000_000L) {
+        val read: () -> Long = { now }
+    }
+
+    /**
+     * AC#1: the pause a miss earns runs from the miss, so the screen can show
+     * it at once; a PIN entered after it is checked with no second pause,
+     * one entered within it waits only what is left.
+     */
+    @Test
+    fun a_miss_starts_its_pause_and_the_next_pin_waits_only_what_is_left() = runTest {
+        val store = FakeStore()
+        val delays = DelayRecorder()
+        val clock = FakeClock()
+        val v = AppLockVault(store, FakeSealer(), delays.sleeper, clock.read)
+        v.setPin("2468")
+        assertEquals(0L, v.pauseRemainingMs())
+        repeat(3) {
+            assertFalse(v.verify("0000"))
+            clock.now += v.pauseRemainingMs()
+        }
+        assertEquals("each miss waited out on the screen", listOf(0L, 0L, 0L), delays.calls)
+        assertFalse(v.verify("0000"))
+        assertEquals("the fourth miss earns 60 s, shown at once", 60_000L, v.pauseRemainingMs())
+        clock.now += 20_000L
+        assertEquals(40_000L, v.pauseRemainingMs())
+        clock.now += 40_000L
+        assertTrue(v.verify("2468"))
+        assertEquals("the right PIN after the pause waits no more", 0L, delays.calls.last())
+        assertEquals(0, v.failedAttempts())
+        assertEquals(0L, v.pauseRemainingMs())
+
+        assertFalse(v.verify("1111"))
+        clock.now += 400L
+        assertTrue(v.verify("2468"))
+        assertEquals("within the pause, only what is left", 600L, delays.calls.last())
+    }
+
+    /**
+     * AC#2: a force-stop in the pause records no miss, so the attempt after it
+     * still counts from the last real miss — with the pause its own increment
+     * grew — and a clock behind the miss (a reboot) gives the whole pause.
+     */
+    @Test
+    fun a_force_stop_in_the_pause_does_not_shorten_the_next() = runTest {
+        val store = FakeStore()
+        val clock = FakeClock()
+        val v = AppLockVault(store, FakeSealer(), DelayRecorder().sleeper, clock.read)
+        v.setPin("1357")
+        repeat(3) { assertFalse(v.verify("0000")) }
+        val missedAt = clock.now
+        clock.now = missedAt + 5_000L
+        val killed = AppLockVault(store, FakeSealer(), { throw RuntimeException("force-stop") }, clock.read)
+        assertThrows(RuntimeException::class.java) { kotlinx.coroutines.runBlocking { killed.verify("1357") } }
+        assertEquals("the counter grew before the sleep", 4, store.ints[AppLockVault.KEY_FAILED])
+        clock.now = missedAt + 10_000L
+        val delays = DelayRecorder()
+        assertTrue(AppLockVault(store, FakeSealer(), delays.sleeper, clock.read).verify("1357"))
+        assertEquals("60 s from the last real miss, not from the kill", listOf(50_000L), delays.calls)
+
+        repeat(2) { assertFalse(v.verify("0000")) }
+        clock.now = 0L
+        assertEquals("a clock behind the miss: the whole pause", 5_000L, v.pauseRemainingMs())
     }
 }

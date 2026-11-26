@@ -3,6 +3,7 @@ package org.min.android.security
 
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -131,6 +132,12 @@ class AppLockVault(
     private val store: LockStore,
     private val sealer: ByteSealer,
     private val sleeper: suspend (Long) -> Unit = { ms -> if (ms > 0) delay(ms) },
+    /**
+     * TASK-571: a monotonic clock in ms the pause is counted on. Production
+     * passes `SystemClock.elapsedRealtime` ([real]): it counts deep sleep and
+     * no settings change moves it, as a wall clock would.
+     */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     /** The lock is on (= a PIN is set and active). */
     fun isEnabled(): Boolean = store.bool(KEY_ENABLED)
@@ -143,6 +150,23 @@ class AppLockVault(
 
     /** Current persistent counter of failed attempts (BUG-NEW-5). */
     fun failedAttempts(): Int = store.int(KEY_FAILED)
+
+    /**
+     * TASK-571: how much of the pause the misses so far earned is left, in
+     * ms — counted from the last miss, so the screen shows it right after
+     * the miss and the next [verify] waits only what is left, not the whole
+     * pause again. No miss recorded, or a clock behind it (a reboot resets
+     * it): the whole pause.
+     */
+    fun pauseRemainingMs(): Long = remainingMs(failedAttempts())
+
+    private fun remainingMs(prior: Int): Long {
+        val pause = AppLockCrypto.throttleDelayMs(prior)
+        val at = store.string(KEY_FAILED_AT)?.toLongOrNull() ?: return pause
+        val now = clock()
+        val elapsed = if (now >= at) now - at else 0L
+        return (pause - elapsed).coerceIn(0L, pause)
+    }
 
     /**
      * `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: what is allowed to do with
@@ -188,7 +212,7 @@ class AppLockVault(
         require(AppLockCrypto.isValidPin(pin)) { "PIN policy violation" }
         val blob = sealer.seal(AppLockCrypto.makeCredential(pin))
         val saved = store.write(
-            strings = mapOf(KEY_CRED to blob),
+            strings = mapOf(KEY_CRED to blob, KEY_FAILED_AT to null),
             bools = mapOf(KEY_ENABLED to true),
             ints = mapOf(KEY_FAILED to 0),
         )
@@ -212,6 +236,11 @@ class AppLockVault(
      * TASK-538 (security review): an increment the disk refused throws
      * [PrefsWriteFailed] before the PIN is checked — fail closed; otherwise
      * every attempt would be checked with the throttle never growing.
+     *
+     * TASK-571: the sleep is what is left of the pause since the last miss
+     * ([pauseRemainingMs]), which the screen shows right after it; a miss
+     * records its moment. A force-stop in the sleep records none, so the
+     * next attempt still waits from the last real miss, its pause grown.
      */
     suspend fun verify(pin: String): Boolean {
         val blob = store.string(KEY_CRED) ?: return false
@@ -219,14 +248,17 @@ class AppLockVault(
         val prior = store.int(KEY_FAILED)
         // 1) Increment FIRST (closes the ADB-loop bypass).
         if (!store.write(ints = mapOf(KEY_FAILED to prior + 1))) throw PrefsWriteFailed("failed-attempts counter")
-        // 2) Sleep along the curve FROM prior (on the very first attempt — 0).
-        sleeper(AppLockCrypto.throttleDelayMs(prior))
+        // 2) Sleep along the curve FROM prior (on the very first attempt — 0),
+        //    less what passed since the last miss (TASK-571).
+        sleeper(remainingMs(prior))
         // 3) Verify; on success reset the counter in one commit.
         // TASK-190: PBKDF2 (100k iterations) off the caller's dispatcher —
         // every caller is a UI coroutine on the main thread.
         val ok = withContext(Dispatchers.Default) { AppLockCrypto.verifyPin(pin, cred) }
         if (ok) {
-            store.write(ints = mapOf(KEY_FAILED to 0))
+            store.write(strings = mapOf(KEY_FAILED_AT to null), ints = mapOf(KEY_FAILED to 0))
+        } else if (!store.write(strings = mapOf(KEY_FAILED_AT to clock().toString()))) {
+            throw PrefsWriteFailed("moment of the miss")
         }
         return ok
     }
@@ -264,7 +296,7 @@ class AppLockVault(
     suspend fun disable(pin: String): Boolean {
         if (!verify(pin)) return false
         val saved = store.write(
-            strings = mapOf(KEY_CRED to null),
+            strings = mapOf(KEY_CRED to null, KEY_FAILED_AT to null),
             bools = mapOf(KEY_ENABLED to false, KEY_BIO to false),
             ints = mapOf(KEY_FAILED to 0),
         )
@@ -285,7 +317,7 @@ class AppLockVault(
      */
     fun forgotPinReset() {
         val saved = store.write(
-            strings = mapOf(KEY_CRED to null),
+            strings = mapOf(KEY_CRED to null, KEY_FAILED_AT to null),
             bools = mapOf(KEY_ENABLED to false, KEY_BIO to false, KEY_PIN_LOST to true),
             ints = mapOf(KEY_FAILED to 0),
         )
@@ -297,6 +329,9 @@ class AppLockVault(
         const val KEY_CRED = "applock_cred_sealed"
         const val KEY_BIO = "applock_biometric"
         const val KEY_FAILED = "min_applock_failed_attempts"
+
+        /** TASK-571: [clock] at the last miss, as a decimal string. */
+        const val KEY_FAILED_AT = "min_applock_failed_at"
 
         /** Survives [forgotPinReset]: "PIN reset without proof of ownership". */
         const val KEY_PIN_LOST = "applock_pin_lost"
@@ -359,6 +394,6 @@ class AppLockVault(
 
         /** Production vault over `MinApp.prefs` + the Keystore sealer. */
         fun real(prefs: SharedPreferences): AppLockVault =
-            AppLockVault(sharedStore(prefs), AppLockSealer)
+            AppLockVault(sharedStore(prefs), AppLockSealer, clock = SystemClock::elapsedRealtime)
     }
 }

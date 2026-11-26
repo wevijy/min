@@ -77,6 +77,9 @@ internal const val GATE_BIOMETRICS: Int = BiometricManager.Authenticators.BIOMET
  * process restart and `am force-stop` — this closes the ADB-loop bypass).
  * The sleep itself happens INSIDE [AppLockVault.verify] (suspend),
  * so the UI cannot bypass the throttle with a simple restart.
+ * TASK-571: the pause runs right after the miss, input locked, and the next
+ * PIN is checked without waiting again — the vault sleeps only what is left.
+ * Before, the pause showed on the NEXT "ok", and a right PIN read as refused.
  *
  * Biometrics = optional on top of the PIN (auto-prompt + fallback button).
  *
@@ -93,8 +96,8 @@ fun LockGateScreen(
     onUnlocked: () -> Unit,
 ) {
     var pin by remember { mutableStateOf("") }
-    var failed by remember { mutableIntStateOf(vault.failedAttempts()) }
-    var lockRemaining by remember { mutableIntStateOf(0) } // seconds until input unlocks
+    // Seconds until input unlocks: what is left of the pause, from the start too.
+    var lockRemaining by remember { mutableIntStateOf(pauseSeconds(vault)) }
     var error by remember { mutableStateOf(false) }
     // TASK-558: "ok" on a PIN too short to be one says so instead of nothing.
     var tooShort by remember { mutableStateOf(false) }
@@ -119,8 +122,6 @@ fun LockGateScreen(
         inFlight = true
         // The throttle lives INSIDE vault.verify (suspend) — it closes the
         // ADB-loop bypass. The UI only reflects the remaining time.
-        val delaySec = (AppLockCrypto.throttleDelayMs(failed) / 1000).toInt()
-        if (delaySec > 0) lockRemaining = delaySec
         scope.launch {
             try {
                 writeFailed = false
@@ -137,9 +138,9 @@ fun LockGateScreen(
                 if (ok) {
                     onUnlocked()
                 } else {
-                    failed = vault.failedAttempts()
                     error = true
                     pin = ""
+                    lockRemaining = pauseSeconds(vault)
                 }
             } finally {
                 inFlight = false
@@ -382,3 +383,7 @@ private fun KeypadKey(label: String, enabled: Boolean, onClick: () -> Unit) {
         }
     }
 }
+
+/** TASK-571: what is left of [vault]'s pause, in whole seconds rounded up. */
+private fun pauseSeconds(vault: AppLockVault): Int =
+    ((vault.pauseRemainingMs() + 999) / 1000).toInt()
