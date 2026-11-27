@@ -22,6 +22,10 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
+/// TASK-626, class "announce" for Bob and "permanent address" for node C:
+/// the storage node pushes Bob's mail on Bob's announce, and it is a service
+/// that announces and answers on its permanent address. The app's client
+/// pulls instead (`propagation_pull_e2e.rs`).
 fn fast_announce_config() -> Config {
     let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1;

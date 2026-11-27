@@ -66,11 +66,20 @@ const LONG: usize = 4096;
 /// A body under it: one packet.
 const SHORT: usize = 64;
 
-/// Fast announces, and a queue that retries an unacknowledged row within
-/// seconds rather than the production half minute.
+/// How long after the store writes again the retry may take to land: the
+/// first three steps of the queue's backoff, each at its widest jitter.
+/// TASK-626: in the app's world no announce of the peer makes the row due
+/// early, so only the backoff wakes the retry. Measured on the state arm:
+/// 184 s here, 80 s with announces on — one backoff step later; the
+/// message arm lands on the same step in both worlds (85 s, 86 s).
+const LAND_WINDOW_SECS: u64 =
+    7 * min_store::retry::BASE.as_secs() + 3 * min_store::retry::JITTER.as_secs();
+
+/// A queue that retries an unacknowledged row within seconds rather than
+/// the production half minute. TASK-626: the two met through cards; the
+/// library default is the app's.
 fn fast_config() -> Config {
-    let mut c = common::met_by_announce();
-    c.announce.self_interval_secs = 1;
+    let mut c = Config::default();
     c.outbox.tick_interval_secs = 1;
     c.outbox.unacked_deadline_secs = 5;
     c
@@ -137,9 +146,6 @@ async fn scene(refusal: Refusal, len: usize) -> Seen {
         .try_init();
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
-    let alice_dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"])
-        .unwrap()
-        .hash;
     let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
         .unwrap()
         .hash;
@@ -151,6 +157,8 @@ async fn scene(refusal: Refusal, len: usize) -> Seen {
     let (_cmd_b_tx, cmd_b_rx) = mpsc::channel::<NodeCommand>(16);
     let cancel_b = CancellationToken::new();
     let store_b = Store::open(&bob_db, None).unwrap();
+    let store_a = Store::open(tmp_db("a"), None).unwrap();
+    common::exchange_cards((&store_a, &alice), (&store_b, &bob));
     let ctx_b = ctx("bob", bob, store_b, evb_tx, cancel_b.clone(), cmd_b_rx);
     let join_b = tokio::spawn(async move { node_loop(server, ctx_b).await });
 
@@ -158,26 +166,9 @@ async fn scene(refusal: Refusal, len: usize) -> Seen {
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
     let cancel_a = CancellationToken::new();
-    let store_a = Store::open(tmp_db("a"), None).unwrap();
     let ctx_a = ctx("alice", alice, store_a, eva_tx, cancel_a.clone(), cmd_rx);
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
 
-    first(&mut eva_rx, 15, |ev| match ev {
-        NodeEvent::AnnounceReceived {
-            destination_hash, ..
-        } if destination_hash == bob_dest => Some(()),
-        _ => None,
-    })
-    .await
-    .expect("alice learns bob");
-    first(&mut evb_rx, 15, |ev| match ev {
-        NodeEvent::AnnounceReceived {
-            destination_hash, ..
-        } if destination_hash == alice_dest => Some(()),
-        _ => None,
-    })
-    .await
-    .expect("bob learns alice");
     cmd_tx
         .send(NodeCommand::EstablishSecureSession {
             dest_hash: bob_dest,
@@ -237,7 +228,7 @@ async fn scene(refusal: Refusal, len: usize) -> Seen {
     if let Some((_, allow)) = refusal.sql() {
         fault.test_execute_batch(allow).unwrap();
         let healed = Instant::now();
-        let landed = first(&mut evb_rx, 120, |ev| match ev {
+        let landed = first(&mut evb_rx, LAND_WINDOW_SECS, |ev| match ev {
             NodeEvent::LxmfReceived { content: got, .. } if got == content => Some(()),
             _ => None,
         })

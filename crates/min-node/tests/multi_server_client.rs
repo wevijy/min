@@ -31,6 +31,9 @@ struct Peer {
     commands: mpsc::Sender<NodeCommand>,
 }
 
+/// TASK-626, class "announce": the control's instrument is the announce —
+/// Bob never hearing Carol is what shows S1 and S2 are not bridged — so the
+/// scene's nodes still meet by announce.
 fn config(relay: bool) -> Config {
     let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1;

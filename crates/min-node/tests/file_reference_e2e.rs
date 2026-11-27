@@ -26,10 +26,9 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-fn fast_announce_config() -> Config {
-    let mut c = common::met_by_announce();
-    c.announce.self_interval_secs = 1;
-    c
+/// TASK-626: the two met through cards; the library default is the app's.
+fn config() -> Config {
+    Config::default()
 }
 
 fn content(seed: u32, len: usize) -> Vec<u8> {
@@ -58,7 +57,6 @@ async fn a_file_goes_by_reference_and_a_voice_note_goes_marked() {
     let bob = PrivateIdentity::generate();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
-    let alice_dest_hash = alice_lxmf.hash;
     let bob_dest_hash = bob_lxmf.hash;
 
     // Alice imports the file before her node owns the store.
@@ -88,6 +86,7 @@ async fn a_file_goes_by_reference_and_a_voice_note_goes_marked() {
     let addr = server.local_addr.to_string();
     let db_b = tmp_db("b");
     let store_b = Store::open(&db_b, None).unwrap();
+    common::exchange_cards((&store_a, &alice), (&store_b, &bob));
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     let ctx_b = NodeContext {
@@ -98,41 +97,33 @@ async fn a_file_goes_by_reference_and_a_voice_note_goes_marked() {
         my_propagation_dest: None,
         store: store_b,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: None,
     };
     let join_b = tokio::spawn(async move { node_loop(server, ctx_b).await });
-    let (announced_tx, mut announced_rx) = mpsc::channel::<()>(4);
     let (got_tx, mut got_rx) = mpsc::channel::<Received>(8);
     let bcoll = tokio::spawn(async move {
         while let Some(ev) = evb_rx.recv().await {
-            match ev {
-                NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                } if destination_hash == alice_dest_hash => {
-                    let _ = announced_tx.try_send(());
-                }
-                NodeEvent::LxmfReceived {
-                    content,
-                    files,
-                    file_id,
-                    file_name,
-                    voice,
-                    ..
-                } => {
-                    let _ = got_tx
-                        .send(Received {
-                            content,
-                            files,
-                            file_id,
-                            file_name,
-                            voice,
-                        })
-                        .await;
-                }
-                _ => {}
+            if let NodeEvent::LxmfReceived {
+                content,
+                files,
+                file_id,
+                file_name,
+                voice,
+                ..
+            } = ev
+            {
+                let _ = got_tx
+                    .send(Received {
+                        content,
+                        files,
+                        file_id,
+                        file_name,
+                        voice,
+                    })
+                    .await;
             }
         }
     });
@@ -150,30 +141,12 @@ async fn a_file_goes_by_reference_and_a_voice_note_goes_marked() {
         my_propagation_dest: None,
         store: store_a,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx),
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
-
-    let saw_bob = async {
-        loop {
-            match eva_rx.recv().await {
-                Some(NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                }) if destination_hash == bob_dest_hash => break,
-                Some(_) => continue,
-                None => panic!("node-A events closed before bob's announce"),
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(15), saw_bob)
-        .await
-        .expect("node-A learns the path to bob");
-    tokio::time::timeout(Duration::from_secs(15), announced_rx.recv())
-        .await
-        .expect("node-B learns alice");
 
     // 1. Negative first: an id never imported is refused before any row.
     cmd_tx

@@ -44,15 +44,13 @@ fn make_image(seed: u32, len: usize) -> Vec<u8> {
     v
 }
 
-fn fast_announce_config() -> Config {
-    let mut c = common::met_by_announce();
-    c.announce.self_interval_secs = 1; // the peer learns about us quickly
-    c
+/// TASK-626: the two met through cards; the library default is the app's.
+fn config() -> Config {
+    Config::default()
 }
 
 /// What the node-B collector lifts up from its `events_tx`.
 enum BMsg {
-    AliceAnnounced,
     /// `PKT-F12-mtu-policy`: delivery MUST now happen, so we carry
     /// both the payload (byte-equal) and `rhash` (the transport discriminator).
     Lxmf {
@@ -74,10 +72,13 @@ async fn large_1to1_attachment_rides_secure_resource() {
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let alice_dest_hash = alice_lxmf.hash;
 
+    let store_a = Store::open(tmp_db("a"), None).unwrap();
+    let store_b = Store::open(tmp_db("b"), None).unwrap();
+    common::exchange_cards((&store_a, &alice), (&store_b, &bob));
+
     // --- node-B: TCP server + node_loop (responder) ---
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let addr = server.local_addr.to_string();
-    let store_b = Store::open(tmp_db("b"), None).unwrap();
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     let ctx_b = NodeContext {
@@ -88,23 +89,18 @@ async fn large_1to1_attachment_rides_secure_resource() {
         my_propagation_dest: None,
         store: store_b,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: None,
     };
     let join_b = tokio::spawn(async move { node_loop(server, ctx_b).await });
 
-    // node-B collector: forwards the alice announce + LxmfReceived.
+    // node-B collector: forwards LxmfReceived and the secure session.
     let (b_tx, mut b_rx) = mpsc::channel::<BMsg>(16);
     let bcoll = tokio::spawn(async move {
         while let Some(ev) = evb_rx.recv().await {
             match ev {
-                NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                } if destination_hash == alice_dest_hash => {
-                    let _ = b_tx.send(BMsg::AliceAnnounced).await;
-                }
                 NodeEvent::LxmfReceived {
                     image,
                     resource_rhash_hex,
@@ -129,7 +125,6 @@ async fn large_1to1_attachment_rides_secure_resource() {
 
     // --- node-A: TCP client + node_loop (initiator) ---
     let client = connect_persistent(&addr, None).await.expect("connect");
-    let store_a = Store::open(tmp_db("a"), None).unwrap();
     let cancel_a = CancellationToken::new();
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
@@ -141,44 +136,14 @@ async fn large_1to1_attachment_rides_secure_resource() {
         my_propagation_dest: None,
         store: store_a,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx),
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
 
-    // 1. Wait until node-A learns the path to bob (HIT precondition).
     let bob_dest_hash = bob_lxmf.hash;
-    let saw_bob = async {
-        loop {
-            match eva_rx.recv().await {
-                Some(NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                }) if destination_hash == bob_dest_hash => break,
-                Some(_) => continue,
-                None => panic!("node-A events closed before bob-announce"),
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(15), saw_bob)
-        .await
-        .expect("node-A must receive node-B's announce (path HIT)");
-
-    // 2. Wait until node-B learns alice (source-verify precondition).
-    let saw_alice = async {
-        // No loops: the first message must be an announce.
-        match b_rx.recv().await {
-            Some(BMsg::AliceAnnounced) => {}
-            Some(BMsg::Lxmf { .. }) => panic!("LXMF before the command?!"),
-            Some(BMsg::SecureEstablished) => panic!("secure session before the command?!"),
-            None => panic!("node-B collector closed before alice-announce"),
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(15), saw_alice)
-        .await
-        .expect("node-B must receive node-A's announce (verify)");
-
     // 3. node-A sends a ~200 KB image as a plain 1-1 SendLxmf (channel None).
     //    After the P1b flip this is intercepted by secure routing.
     let img = make_image(0xA77AC4ED, 200_000);
@@ -210,7 +175,6 @@ async fn large_1to1_attachment_rides_secure_resource() {
             match b_rx.recv().await {
                 Some(BMsg::SecureEstablished) => secure_seen = true,
                 Some(BMsg::Lxmf { image, rhash }) => break (image, rhash, secure_seen),
-                Some(BMsg::AliceAnnounced) => continue,
                 None => panic!("node-B collector closed before delivery"),
             }
         }

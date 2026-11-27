@@ -439,6 +439,8 @@ async fn announce_initiates_delivery_link_and_retains_until_proof() {
 
     let node_lxmf = Destination::single_input(&node_id.public(), "lxmf", &["delivery"]).unwrap();
     let node_prop = Destination::single_input(&node_id.public(), "lxmf", &["propagation"]).unwrap();
+    // TASK-626, class "permanent address": a storage node is a service; it announces and answers on
+    // its permanent address, as `--listen` does.
     let mut config = common::met_by_announce();
     config.propagation.enabled = true;
 
@@ -544,6 +546,8 @@ async fn propagation_node_announces_both_delivery_and_propagation_dests() {
     let lxmf_hash = node_lxmf.hash;
     let prop_hash = node_prop.hash;
 
+    // TASK-626, class "permanent address": a storage node is a service; it announces and answers on
+    // its permanent address, as `--listen` does.
     let mut config = common::met_by_announce();
     config.propagation.enabled = true;
     config.announce.self_interval_secs = 1; // fast tick for the test

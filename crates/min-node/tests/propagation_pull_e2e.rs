@@ -125,6 +125,8 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
         })
         .unwrap();
     }
+    // TASK-626, class "permanent address": a storage node is a service; it announces and answers on
+    // its permanent address, as `--listen` does.
     let mut c_config = common::met_by_announce();
     c_config.announce.self_interval_secs = 1;
     c_config.propagation.enabled = true;
@@ -163,6 +165,10 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
         })
         .unwrap();
     }
+    // TASK-626, class "permanent address": the mail lies on the node under the
+    // client's permanent address, and the client names itself to fetch or
+    // upload it. The app's client answers on no permanent address and asks
+    // its mailboxes unnamed (`collects_unnamed`, TASK-594).
     let mut b_config = common::met_by_announce();
     // Counterfactual: zero bytes of announce budget ⇒ B is silent on the air, C does
     // not learn its path, and the push cannot run.
@@ -463,6 +469,8 @@ async fn drain_seeded_queue(queue_depth: usize, tag: &str) -> Drained {
         })
         .unwrap();
     }
+    // TASK-626, class "permanent address": a storage node is a service; it announces and answers on
+    // its permanent address, as `--listen` does.
     let mut c_config = common::met_by_announce();
     c_config.announce.self_interval_secs = 1;
     c_config.propagation.enabled = true;
@@ -499,6 +507,10 @@ async fn drain_seeded_queue(queue_depth: usize, tag: &str) -> Drained {
         })
         .unwrap();
     }
+    // TASK-626, class "permanent address": the mail lies on the node under the
+    // client's permanent address, and the client names itself to fetch or
+    // upload it. The app's client answers on no permanent address and asks
+    // its mailboxes unnamed (`collects_unnamed`, TASK-594).
     let mut b_config = common::met_by_announce();
     b_config.announce.rate_cap_percent = 0.0;
     b_config.propagation.node_dest_hex = Some(hex::encode(c_prop.hash));

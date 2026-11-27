@@ -37,6 +37,7 @@ async fn counters_for(capacity_bps: u64) -> (u64, u64) {
     let my_lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
     let db = tmp_db("solo");
 
+    // TASK-626, class "announce": the subject is the cap on the node's own announces.
     let mut config = common::met_by_announce();
     config.announce.self_interval_secs = 1;
     config.announce.capacity_bps = capacity_bps;
@@ -101,6 +102,7 @@ async fn own_announce_blocked_by_the_bandwidth_cap_is_counted() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_same_node_counts_nothing_when_the_band_is_wide() {
     let (tx_capped, rx_rate_limited) =
+        // TASK-626, class "announce": the subject is the cap on the node's own announces.
         counters_for(common::met_by_announce().announce.capacity_bps).await;
     assert_eq!(
         tx_capped, 0,

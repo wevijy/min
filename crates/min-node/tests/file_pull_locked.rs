@@ -60,9 +60,10 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// plus one segment over loopback takes a few seconds.
 const QUIET: Duration = Duration::from_secs(15);
 
+/// TASK-626: the scene's two met through cards; the library default is the
+/// app's.
 fn fast_config() -> Config {
-    let mut c = common::met_by_announce();
-    c.announce.self_interval_secs = 1;
+    let mut c = Config::default();
     c.outbox.tick_interval_secs = 1;
     c
 }
@@ -145,7 +146,6 @@ impl Scene {
         let bob = PrivateIdentity::generate();
         let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
         let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
-        let alice_dest_hash = alice_lxmf.hash;
         let bob_dest_hash = bob_lxmf.hash;
 
         let db_a = tmp_db("a");
@@ -155,6 +155,7 @@ impl Scene {
 
         let db_b = tmp_db("b");
         let store_b = Store::open(&db_b, Some(BOB_DEK)).unwrap();
+        common::exchange_cards((&store_a, &alice), (&store_b, &bob));
 
         // --- node-B (responder, the recipient) ---
         let server = serve("127.0.0.1:0", None).await.expect("serve bind");
@@ -237,21 +238,6 @@ impl Scene {
                 }
             }
         });
-
-        let saw_alice = async {
-            loop {
-                match evb_rx.recv().await {
-                    Some(NodeEvent::AnnounceReceived {
-                        destination_hash, ..
-                    }) if destination_hash == alice_dest_hash => break,
-                    Some(_) => continue,
-                    None => panic!("node-B events closed before alice's announce"),
-                }
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(15), saw_alice)
-            .await
-            .expect("node-B learns the path to alice");
 
         cmda_tx
             .send(NodeCommand::SendFile {

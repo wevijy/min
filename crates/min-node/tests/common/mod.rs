@@ -57,6 +57,97 @@ pub fn met_by_announce() -> min_node::config::Config {
     c
 }
 
+/// TASK-626: `a` and `b` meet as the app's people do — through contact
+/// cards, not an announce. Call it before the nodes start, on the stores
+/// they will run on.
+///
+/// Each takes the other's card through the product's own path
+/// (`build_own_intro_card` → `bind_intro_card_of_another`): the peer's
+/// verified identity and offline pre-key land in `known_destinations`.
+/// Then both ends hold one settled pair secret, as after the pair's first
+/// Link replaced the card's: with it the two seek each other on the
+/// addresses of their pair. The same state `min_sim` seeds for a scene's
+/// `known_peers`. The secret is derived from the two addresses — a test
+/// fixture, not a secret.
+///
+/// The own pre-keys are read from the store's sidecar, so the stores must
+/// be on disk ([`tmp_db`]): an in-memory store has no sidecar, and its
+/// node would start on pre-keys other than the card's.
+pub fn exchange_cards(
+    a: (&min_store::Store, &min_identity::PrivateIdentity),
+    b: (&min_store::Store, &min_identity::PrivateIdentity),
+) {
+    let now_ms = min_store::now_ms();
+    let a_dest = lxmf_destination(&a.1.public());
+    let b_dest = lxmf_destination(&b.1.public());
+    let secret = meeting_secret(&a_dest.hash, &b_dest.hash);
+    take_card(b.0, &b_dest.hash, a, &a_dest, &secret, now_ms);
+    take_card(a.0, &a_dest.hash, b, &b_dest, &secret, now_ms);
+    hold_meeting_secret(a.0, &a_dest.hash, &b_dest.hash);
+    hold_meeting_secret(b.0, &b_dest.hash, &a_dest.hash);
+}
+
+/// One end of [`exchange_cards`] without the cards: `store` (whose own
+/// address is `mine`) holds the settled pair secret with `theirs`, the one
+/// the other end derives too. For a scene that already seeds the peer's
+/// identity itself.
+pub fn hold_meeting_secret(
+    store: &min_store::Store,
+    mine: &[u8; min_identity::ADDRESS_LEN],
+    theirs: &[u8; min_identity::ADDRESS_LEN],
+) {
+    store
+        .rendezvous_set(theirs, &meeting_secret(mine, theirs), min_store::now_ms())
+        .expect("the pair secret is stored");
+}
+
+/// `holder` (whose own address is `holder_dest`) takes the card of `owner`.
+fn take_card(
+    holder: &min_store::Store,
+    holder_dest: &[u8; min_identity::ADDRESS_LEN],
+    owner: (&min_store::Store, &min_identity::PrivateIdentity),
+    owner_dest: &min_identity::Destination,
+    secret: &[u8; min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN],
+    now_ms: i64,
+) {
+    let now_secs = u64::try_from(now_ms / 1000).expect("clock after 1970");
+    let spk = min_node::pq_bundle_session::load_own_prekeys(owner.0, now_secs)
+        .expect("own pre-keys")
+        .current();
+    let card = min_node::pq_bundle_session::build_own_intro_card(
+        owner.1, owner_dest, &spk, "card", secret,
+    );
+    let bound =
+        min_node::pq_bundle_session::bind_intro_card_of_another(&card, holder, now_ms, holder_dest)
+            .expect("the card is taken");
+    assert_eq!(bound.dest_hash, owner_dest.hash, "the card names its owner");
+}
+
+/// The pair secret of a scene's card exchange: the same whichever end
+/// names the other.
+fn meeting_secret(
+    a: &[u8; min_identity::ADDRESS_LEN],
+    b: &[u8; min_identity::ADDRESS_LEN],
+) -> [u8; min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN] {
+    let (low, high) = if a <= b { (a, b) } else { (b, a) };
+    let mut secret = [MEETING_SECRET_FILL; min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN];
+    for (i, byte) in low.iter().chain(high.iter()).enumerate() {
+        if let Some(slot) = secret.get_mut(i) {
+            *slot ^= byte;
+        }
+    }
+    secret
+}
+
+/// Keeps the meeting secret apart from [`scene_pair_seed`], which is the
+/// two addresses as they are.
+const MEETING_SECRET_FILL: u8 = 0xA5;
+
+fn lxmf_destination(public: &min_identity::PublicIdentity) -> min_identity::Destination {
+    min_identity::Destination::single_input(public, "lxmf", &["delivery"])
+        .expect("lxmf destination")
+}
+
 pub fn tmp_db(tag: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     // Sweep yesterday's leftovers — once per process, on entry, not on exit.

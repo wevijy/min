@@ -38,22 +38,9 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-fn fast_announce_config() -> Config {
-    let mut c = common::met_by_announce();
-    c.announce.self_interval_secs = 1;
-    c
-}
-
-async fn wait_announce(rx: &mut mpsc::Receiver<NodeEvent>, from: [u8; ADDRESS_LEN]) {
-    loop {
-        match rx.recv().await {
-            Some(NodeEvent::AnnounceReceived {
-                destination_hash, ..
-            }) if destination_hash == from => break,
-            Some(_) => continue,
-            None => panic!("events closed before the announce"),
-        }
-    }
+/// TASK-626: the two met through cards; the library default is the app's.
+fn config() -> Config {
+    Config::default()
 }
 
 async fn wait_established(
@@ -97,6 +84,8 @@ async fn locked_responder_refuses_restore_without_the_restore_wait() {
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let bob_addr = server.local_addr.to_string();
     let store_b = Store::open(tmp_db("b-locked"), Some([0x5Au8; 32])).unwrap();
+    let store_a = Store::open(&alice_db, None).unwrap();
+    common::exchange_cards((&store_a, &alice), (&store_b, &bob));
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmdb_tx, cmdb_rx) = mpsc::channel::<NodeCommand>(16);
@@ -108,7 +97,7 @@ async fn locked_responder_refuses_restore_without_the_restore_wait() {
         my_propagation_dest: None,
         store: store_b,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: Some(cmdb_rx),
@@ -128,26 +117,14 @@ async fn locked_responder_refuses_restore_without_the_restore_wait() {
         me: alice,
         my_lxmf_dest: alice_lxmf.clone(),
         my_propagation_dest: None,
-        store: Store::open(&alice_db, None).unwrap(),
+        store: store_a,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmda_rx),
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        wait_announce(&mut eva_rx, bob_dest),
-    )
-    .await
-    .expect("A saw B's announce");
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        wait_announce(&mut evb_rx, alice_dest),
-    )
-    .await
-    .expect("B saw A's announce");
     cmda_tx
         .send(NodeCommand::EstablishSecureSession {
             dest_hash: bob_dest,
@@ -199,19 +176,12 @@ async fn locked_responder_refuses_restore_without_the_restore_wait() {
         my_propagation_dest: None,
         store: Store::open(&alice_db, None).unwrap(),
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(EventSink::test(eva_tx2).with_metrics(Arc::clone(&metrics_a2))),
         shutdown: Some(cancel_a2.clone()),
         commands: Some(cmda_rx2),
     };
     let join_a2 = tokio::spawn(async move { node_loop(client2, ctx_a2).await });
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        wait_announce(&mut eva_rx2, bob_dest),
-    )
-    .await
-    .expect("A saw B's announce after the restart");
-
     // ===== Phase 4: the restore cannot match at B =====
     let started = Instant::now();
     cmda_tx2

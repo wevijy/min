@@ -56,10 +56,19 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
+/// TASK-626, class "permanent address": the drift scene forges a restore
+/// LinkRequest to Bob's permanent address, so its nodes still meet by
+/// announce. The resume scene meets through cards ([`config`]).
 fn fast_announce_config() -> Config {
     let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1;
     c
+}
+
+/// TASK-626: the resume scene's two met through cards; the library default
+/// is the app's.
+fn config() -> Config {
+    Config::default()
 }
 
 #[derive(Debug)]
@@ -84,7 +93,6 @@ enum BMsg {
 /// from [`BMsg`] — extending the shared one would break the exhaustive match of the drift test.
 #[derive(Debug)]
 enum B2Msg {
-    AliceAnnounced,
     SecureEstablished {
         dest: [u8; ADDRESS_LEN],
         role: LinkRole,
@@ -107,7 +115,7 @@ enum B2Msg {
 ///    persist `mls_state`.
 /// 2. Cancel node-A, wait for join → Alice's DB is free; persisted session alive.
 /// 3. **Restart** node-A: fresh client + `Store::open(same alice_db)`.
-/// 4. Re-announce → Alice again sees path HIT bob, bob again gets alice-announce.
+/// 4. Alice seeks Bob again on the addresses of their pair (they met through cards).
 /// 5. `EstablishSecureSession{bob}` again → now restore mode (the store keeps the
 ///    session) → restore-LR.
 /// 6. Assert both sides `SecureSessionEstablished` **within < RATCHET_LINK_
@@ -132,6 +140,8 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let bob_addr = server.local_addr.to_string();
     let store_b = Store::open(tmp_db("b-resume"), None).unwrap();
+    let store_a = Store::open(&alice_db, None).unwrap();
+    common::exchange_cards((&store_a, &alice), (&store_b, &bob));
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     let ctx_b = NodeContext {
@@ -142,7 +152,7 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
         my_propagation_dest: None,
         store: store_b,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: None,
@@ -153,11 +163,6 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
     let bcoll = tokio::spawn(async move {
         while let Some(ev) = evb_rx.recv().await {
             match ev {
-                NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                } if destination_hash == alice_dest_hash => {
-                    let _ = b_tx.send(B2Msg::AliceAnnounced).await;
-                }
                 NodeEvent::SecureSessionEstablished { dest_hash, role } => {
                     let _ = b_tx
                         .send(B2Msg::SecureEstablished {
@@ -200,20 +205,6 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
             }
         }
     }
-    async fn wait_alice_path_hit(
-        rx: &mut mpsc::Receiver<NodeEvent>,
-        bob_dest_hash: [u8; ADDRESS_LEN],
-    ) {
-        loop {
-            match rx.recv().await {
-                Some(NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                }) if destination_hash == bob_dest_hash => break,
-                Some(_) => continue,
-                None => panic!("node-A events closed"),
-            }
-        }
-    }
     async fn wait_bob_established(
         rx: &mut mpsc::Receiver<B2Msg>,
         alice_dest_hash: [u8; ADDRESS_LEN],
@@ -225,7 +216,6 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
                     assert_eq!(role, LinkRole::Responder, "bob = Responder");
                     break;
                 }
-                Some(B2Msg::AliceAnnounced) => continue,
                 Some(B2Msg::SecureFailed { reason }) => panic!("bob SecureFailed: {reason}"),
                 Some(B2Msg::LxmfGot { .. }) => continue,
                 None => panic!("bob coll closed"),
@@ -237,7 +227,6 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
     let alice_client = connect_persistent(&bob_addr, None)
         .await
         .expect("alice connect #1");
-    let store_a = Store::open(&alice_db, None).unwrap();
     let cancel_a = CancellationToken::new();
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
@@ -249,31 +238,12 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
         my_propagation_dest: None,
         store: store_a,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx),
     };
     let join_a = tokio::spawn(async move { node_loop(alice_client, ctx_a).await });
-
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        wait_alice_path_hit(&mut eva_rx, bob_dest_hash),
-    )
-    .await
-    .expect("path HIT bob #1");
-    // Bob must know alice (identity-binding precondition for verify).
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            match b_rx.recv().await {
-                Some(B2Msg::AliceAnnounced) => break,
-                Some(_) => continue,
-                None => panic!("bob coll closed"),
-            }
-        }
-    })
-    .await
-    .expect("bob saw alice announce #1");
 
     cmd_tx
         .send(NodeCommand::EstablishSecureSession {
@@ -324,19 +294,12 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
         my_propagation_dest: None,
         store: store_a2,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(eva_tx2)),
         shutdown: Some(cancel_a2.clone()),
         commands: Some(cmd_rx2),
     };
     let join_a2 = tokio::spawn(async move { node_loop(alice_client2, ctx_a2).await });
-
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        wait_alice_path_hit(&mut eva_rx2, bob_dest_hash),
-    )
-    .await
-    .expect("path HIT bob #2 (restart)");
 
     cmd_tx2
         .send(NodeCommand::EstablishSecureSession {

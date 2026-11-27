@@ -44,6 +44,8 @@ async fn owner_answers_about_itself_with_the_askers_challenge() {
     let delivery_hash = delivery.hash;
     let core64 = me.public().to_bytes();
 
+    // TASK-626, class "permanent address": the test itself asks the node for part B on its own
+    // address.
     let mut config = common::met_by_announce();
     // Silent on the air: the arm is about answers to requests, not announces.
     config.announce.rate_cap_percent = 0.0;

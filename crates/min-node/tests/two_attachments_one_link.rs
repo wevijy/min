@@ -78,10 +78,9 @@ fn make_image(seed: u32, len: usize) -> Vec<u8> {
     v
 }
 
-fn fast_announce_config() -> Config {
-    let mut c = common::met_by_announce();
-    c.announce.self_interval_secs = 1;
-    c
+/// TASK-626: the two met through cards; the library default is the app's.
+fn config() -> Config {
+    Config::default()
 }
 
 /// What the node-A collector writes into the ordered log. It is the ORDER
@@ -96,7 +95,6 @@ enum AEvt {
 
 /// What the node-B collector lifts up.
 enum BMsg {
-    AliceAnnounced,
     Lxmf {
         image: Option<(String, Vec<u8>)>,
         rhash: Option<String>,
@@ -109,8 +107,11 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
     let bob = PrivateIdentity::generate();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
-    let alice_dest_hash = alice_lxmf.hash;
     let bob_dest_hash = bob_lxmf.hash;
+
+    let store_a = Store::open(tmp_db("a"), None).unwrap();
+    let store_b = Store::open(tmp_db("b"), None).unwrap();
+    common::exchange_cards((&store_a, &alice), (&store_b, &bob));
 
     // --- node-B: TCP-server + node_loop (responder) ---
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
@@ -123,9 +124,9 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
         me: bob,
         my_lxmf_dest: bob_lxmf,
         my_propagation_dest: None,
-        store: Store::open(tmp_db("b"), None).unwrap(),
+        store: store_b,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: None,
@@ -135,25 +136,18 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
     let (b_tx, mut b_rx) = mpsc::channel::<BMsg>(64);
     let bcoll = tokio::spawn(async move {
         while let Some(ev) = evb_rx.recv().await {
-            match ev {
-                NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                } if destination_hash == alice_dest_hash => {
-                    let _ = b_tx.send(BMsg::AliceAnnounced).await;
-                }
-                NodeEvent::LxmfReceived {
-                    image,
-                    resource_rhash_hex,
-                    ..
-                } => {
-                    let _ = b_tx
-                        .send(BMsg::Lxmf {
-                            image,
-                            rhash: resource_rhash_hex,
-                        })
-                        .await;
-                }
-                _ => {}
+            if let NodeEvent::LxmfReceived {
+                image,
+                resource_rhash_hex,
+                ..
+            } = ev
+            {
+                let _ = b_tx
+                    .send(BMsg::Lxmf {
+                        image,
+                        rhash: resource_rhash_hex,
+                    })
+                    .await;
             }
         }
     });
@@ -170,30 +164,14 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
         me: alice,
         my_lxmf_dest: alice_lxmf,
         my_propagation_dest: None,
-        store: Store::open(tmp_db("a"), None).unwrap(),
+        store: store_a,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(eva_tx).with_metrics(Arc::clone(&a_metrics))),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx),
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
-
-    // 1. node-A learned the path to bob (HIT precondition).
-    let saw_bob = async {
-        loop {
-            match eva_rx.recv().await {
-                Some(NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                }) if destination_hash == bob_dest_hash => break,
-                Some(_) => continue,
-                None => panic!("node-A events closed before bob-announce"),
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(15), saw_bob)
-        .await
-        .expect("node-A must receive the node-B announce (path HIT)");
 
     // The node-A event collector: the log is kept CONTINUOUSLY, not drained from the
     // channel at the end. Progress events go into `Band::Droppable`, and an overflow of the
@@ -233,20 +211,7 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
         }
     });
 
-    // 2. node-B learned alice (source-verify precondition).
-    let saw_alice = async {
-        // No loops — the first message must be the announce.
-        match b_rx.recv().await {
-            Some(BMsg::AliceAnnounced) => {}
-            Some(BMsg::Lxmf { .. }) => panic!("LXMF before the commands were sent?!"),
-            None => panic!("node-B collector closed before alice-announce"),
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(15), saw_alice)
-        .await
-        .expect("node-B must receive the node-A announce (verify)");
-
-    // 3. TWO attachments in a row to one peer — exactly the discriminator of the record.
+    // 1. TWO attachments in a row to one peer — exactly the discriminator of the record.
     let img1 = make_image(0xA77AC4ED, SHORT_LEN);
     let img2 = make_image(0x5EC0_9D11, LONG_LEN);
     for (send_id, img) in [("attach-1", &img1), ("attach-2", &img2)] {
@@ -268,7 +233,7 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
             .unwrap();
     }
 
-    // 4. Both bodies must arrive. We wait for exactly two `LxmfReceived` with a picture.
+    // 2. Both bodies must arrive. We wait for exactly two `LxmfReceived` with a picture.
     let both = async {
         let mut got: Vec<(String, Vec<u8>, Option<String>)> = Vec::new();
         while got.len() < 2 {
@@ -278,7 +243,6 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
                         got.push((kind, bytes, rhash));
                     }
                 }
-                Some(BMsg::AliceAnnounced) => continue,
                 None => panic!("node-B collector closed, {} of 2 arrived", got.len()),
             }
         }
@@ -304,7 +268,7 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
         bodies.iter().map(|b| b.len()).collect::<Vec<_>>()
     );
 
-    // 5. Execution proof: the scene ACTUALLY held two transfers on
+    // 3. Execution proof: the scene ACTUALLY held two transfers on
     //    one Link simultaneously. Without this the green means nothing —
     //    sequential transfers do not break on context teardown by construction.
     //

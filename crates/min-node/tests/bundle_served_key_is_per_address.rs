@@ -47,6 +47,8 @@ async fn one_link_serves_part_a_for_both_addresses_of_a_node() {
         "scene: one identity, two addresses"
     );
 
+    // TASK-626, class "permanent address": the test itself asks the node for its bundles on its own
+    // addresses.
     let mut config = common::met_by_announce();
     config.propagation.enabled = true;
     // Silent on the air: the arm is about answers to requests, not announces.

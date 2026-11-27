@@ -30,9 +30,11 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-fn fast_announce(relay: bool) -> Config {
-    let mut c = common::met_by_announce();
-    c.announce.self_interval_secs = 1;
+/// TASK-626: A and C met through cards; the library default is the app's.
+/// A's path request for the pair's address crosses B BLE→TCP and C's answer
+/// TCP→BLE, so the relay carries both directions before the Link.
+fn config(relay: bool) -> Config {
+    let mut c = Config::default();
     if relay {
         c.transport.mode = TransportMode::On; // B forwards foreign traffic
     }
@@ -47,13 +49,16 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
     let a_lxmf = Destination::single_input(&a_id.public(), "lxmf", &["delivery"]).unwrap();
     let b_lxmf = Destination::single_input(&b_id.public(), "lxmf", &["delivery"]).unwrap();
     let c_lxmf = Destination::single_input(&c_id.public(), "lxmf", &["delivery"]).unwrap();
-    let a_dest = a_lxmf.hash;
     let c_dest = c_lxmf.hash;
 
     // B = relay node: BLE (to A) + TCP server (to C) at the same time.
     let pair = mock_ble_pair(); // pair.a ↔ pair.b (BLE A↔B)
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let addr = server.local_addr.to_string();
+
+    let store_a = Store::open(tmp_db("a"), None).unwrap();
+    let store_c = Store::open(tmp_db("c"), None).unwrap();
+    common::exchange_cards((&store_a, &a_id), (&store_c, &c_id));
 
     let cancel_a = CancellationToken::new();
     let cancel_b = CancellationToken::new();
@@ -68,7 +73,7 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
         my_propagation_dest: None,
         store: Store::open(tmp_db("b"), None).unwrap(),
         seconds: 0,
-        config: fast_announce(true),
+        config: config(true),
         events_tx: None,
         shutdown: Some(cancel_b.clone()),
         commands: None,
@@ -85,9 +90,9 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
         me: c_id,
         my_lxmf_dest: c_lxmf.clone(),
         my_propagation_dest: None,
-        store: Store::open(tmp_db("c"), None).unwrap(),
+        store: store_c,
         seconds: 0,
-        config: fast_announce(false),
+        config: config(false),
         events_tx: Some(min_node::EventSink::test(evc_tx)),
         shutdown: Some(cancel_c.clone()),
         commands: None,
@@ -96,7 +101,7 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
     let jc = tokio::spawn(async move { node_loop(tc, ctx_c).await });
 
     // --- A (BLE-only initiator) ---
-    let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
+    let (eva_tx, _eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
     let ctx_a = NodeContext {
         clock: Default::default(),
@@ -104,9 +109,9 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
         me: a_id,
         my_lxmf_dest: a_lxmf,
         my_propagation_dest: None,
-        store: Store::open(tmp_db("a"), None).unwrap(),
+        store: store_a,
         seconds: 0,
-        config: fast_announce(false),
+        config: config(false),
         events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx),
@@ -114,41 +119,7 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
     let ta = MultiTransport::new(vec![Iface::Ble(pair.a)]);
     let ja = tokio::spawn(async move { node_loop(ta, ctx_a).await });
 
-    // 1. A learns the path to C — the C announce must come through the relay B
-    //    over BLE (proves the Wi-Fi→BLE relay direction).
-    let saw_c = async {
-        loop {
-            match eva_rx.recv().await {
-                Some(NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                }) if destination_hash == c_dest => break,
-                Some(_) => continue,
-                None => panic!("A events closed before C-announce (relay did not arrive)"),
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(30), saw_c)
-        .await
-        .expect("A must learn C via BLE relay from B (Wi-Fi→BLE)");
-
-    // 2. C learns A (verify) — the A announce is relayed through B over TCP
-    //    (proves the BLE→Wi-Fi relay direction).
-    let saw_a = async {
-        loop {
-            match evc_rx.recv().await {
-                Some(NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                }) if destination_hash == a_dest => break,
-                Some(_) => continue,
-                None => panic!("C events closed before A-announce (relay did not arrive)"),
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(30), saw_a)
-        .await
-        .expect("C must learn A via TCP relay from B (BLE→Wi-Fi)");
-
-    // 3. A sends a plain 1-1 SendLxmf to C. After P1b this is intercepted by
+    // 1. A sends a plain 1-1 SendLxmf to C. After P1b this is intercepted by
     //    secure routing: A brings up a secure Link to C. After SIM-FIND-1
     //    LinkRequest/LinkProof are relayed by flood through B (BLE↔TCP) ⇒ the Link
     //    comes up transiting, the MLS handshake (BUNDLE over Data, also relayed)
@@ -171,7 +142,7 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
         .await
         .unwrap();
 
-    // 4. SIM-FIND-1 GUARANTEE: C receives the 1-1 body in transit through the relay —
+    // 2. SIM-FIND-1 GUARANTEE: C receives the 1-1 body in transit through the relay —
     //    ONLY via secure (`verified=true`). Fail-closed is kept: the opportunistic
     //    fallback was removed by P1b, so the only path of the body is the secure Link, and
     //    its establishment is now possible thanks to the relay LR/LP. The handshake over

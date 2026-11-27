@@ -84,6 +84,8 @@ fn ident(tag: &str, role: u8) -> PrivateIdentity {
 /// We announce the card often: the scene measures not the announce period but whether
 /// a release happens after the bundle becomes available.
 fn fast_announce() -> Config {
+    // TASK-626, class "announce": the held items are released by the bundle the peer's announce
+    // brings.
     let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1;
     c

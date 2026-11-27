@@ -69,6 +69,8 @@ async fn ask_for_mail(point_at_delivery: bool) -> Outcome {
     let c_lxmf = Destination::single_input(&node_pub, "lxmf", &["delivery"]).unwrap();
     let c_prop = Destination::single_input(&node_pub, "lxmf", &["propagation"]).unwrap();
     let c_db = tmp_db("c");
+    // TASK-626, class "permanent address": a storage node is a service; it announces and answers on
+    // its permanent address, as `--listen` does.
     let mut c_config = common::met_by_announce();
     c_config.announce.self_interval_secs = 1;
     c_config.propagation.enabled = true;
@@ -101,6 +103,10 @@ async fn ask_for_mail(point_at_delivery: bool) -> Outcome {
     let bob = PrivateIdentity::generate();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let b_db = tmp_db("b");
+    // TASK-626, class "permanent address": the mail lies on the node under the
+    // client's permanent address, and the client names itself to fetch or
+    // upload it. The app's client answers on no permanent address and asks
+    // its mailboxes unnamed (`collects_unnamed`, TASK-594).
     let mut b_config = common::met_by_announce();
     b_config.propagation.node_dest_hex = Some(hex::encode(asked_for));
 

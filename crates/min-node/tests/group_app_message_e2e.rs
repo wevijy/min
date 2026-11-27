@@ -35,6 +35,8 @@ mod common;
 use common::tmp_db;
 
 fn fast_announce_config() -> Config {
+    // TASK-626, class "groups": a group's members still meet by announce until TASK-596 gives them
+    // their own addresses.
     let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1;
     c

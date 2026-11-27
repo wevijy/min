@@ -40,6 +40,8 @@ async fn flood(requests: usize) -> (usize, u64) {
     let core64 = me.public().to_bytes();
     let db = tmp_db("responder-cap");
 
+    // TASK-626, class "permanent address": the test sends Link requests to the node's own delivery
+    // address.
     let mut config = common::met_by_announce();
     // Silent on the air: the arm reads LinkProofs, not announces.
     config.announce.rate_cap_percent = 0.0;

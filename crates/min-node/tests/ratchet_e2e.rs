@@ -27,14 +27,12 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-fn fast_announce_config() -> Config {
-    let mut c = common::met_by_announce();
-    c.announce.self_interval_secs = 1;
-    c
+/// TASK-626: the two met through cards; the library default is the app's.
+fn config() -> Config {
+    Config::default()
 }
 
 enum BMsg {
-    AliceAnnounced,
     SecureEstablished {
         dest: [u8; ADDRESS_LEN],
         role: LinkRole,
@@ -66,7 +64,9 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     // --- node-B (responder) ---
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let addr = server.local_addr.to_string();
+    let store_a = Store::open(tmp_db("a"), None).unwrap();
     let store_b = Store::open(tmp_db("b"), None).unwrap();
+    common::exchange_cards((&store_a, &alice), (&store_b, &bob));
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     // `PKT-F12-mtu-policy` step 9: Bob must also be able to SEND a long
@@ -81,7 +81,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         my_propagation_dest: None,
         store: store_b,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: Some(cmd_b_rx),
@@ -92,11 +92,6 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     let bcoll = tokio::spawn(async move {
         while let Some(ev) = evb_rx.recv().await {
             match ev {
-                NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                } if destination_hash == alice_dest_hash => {
-                    let _ = b_tx.send(BMsg::AliceAnnounced).await;
-                }
                 NodeEvent::SecureSessionEstablished { dest_hash, role } => {
                     let _ = b_tx
                         .send(BMsg::SecureEstablished {
@@ -134,7 +129,6 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
 
     // --- node-A (initiator) ---
     let client = connect_persistent(&addr, None).await.expect("connect");
-    let store_a = Store::open(tmp_db("a"), None).unwrap();
     let cancel_a = CancellationToken::new();
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
@@ -146,45 +140,12 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         my_propagation_dest: None,
         store: store_a,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx),
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
-
-    // 1. Wait for path HIT (alice knows bob).
-    let saw_bob = async {
-        loop {
-            match eva_rx.recv().await {
-                Some(NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                }) if destination_hash == bob_dest_hash => break,
-                Some(_) => continue,
-                None => panic!("node-A events closed"),
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(15), saw_bob)
-        .await
-        .expect("path HIT bob");
-
-    // 2. Wait for bob to learn alice (identity-binding precond).
-    let saw_alice = async {
-        // No loops — the first message must be AliceAnnounced.
-        match b_rx.recv().await {
-            Some(BMsg::AliceAnnounced) => {}
-            Some(BMsg::SecureEstablished { .. }) => {
-                panic!("Established before EstablishSecureSession?")
-            }
-            Some(BMsg::SecureFailed { reason, .. }) => panic!("SecureFailed: {reason}"),
-            Some(BMsg::Lxmf { .. }) => panic!("LXMF before establish?"),
-            None => panic!("node-B collector is closed"),
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(15), saw_alice)
-        .await
-        .expect("alice's announce accepted by bob");
 
     // 3. Alice initiates a secure session.
     cmd_tx
@@ -219,20 +180,16 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
 
     // node-B: Responder role, peer=alice.
     let bob_established = async {
-        loop {
-            match b_rx.recv().await {
-                Some(BMsg::SecureEstablished { dest, role }) => {
-                    assert_eq!(dest, alice_dest_hash, "bob sees alice as a peer");
-                    assert_eq!(role, LinkRole::Responder, "bob = Responder");
-                    break;
-                }
-                Some(BMsg::SecureFailed { reason, .. }) => {
-                    panic!("bob SecureSessionFailed: {reason}");
-                }
-                Some(BMsg::AliceAnnounced) => continue, // drain periodic announces
-                Some(BMsg::Lxmf { .. }) => panic!("LXMF before establish?"),
-                None => panic!("bob coll closed"),
+        match b_rx.recv().await {
+            Some(BMsg::SecureEstablished { dest, role }) => {
+                assert_eq!(dest, alice_dest_hash, "bob sees alice as a peer");
+                assert_eq!(role, LinkRole::Responder, "bob = Responder");
             }
+            Some(BMsg::SecureFailed { reason, .. }) => {
+                panic!("bob SecureSessionFailed: {reason}");
+            }
+            Some(BMsg::Lxmf { .. }) => panic!("LXMF before establish?"),
+            None => panic!("bob coll closed"),
         }
     };
     tokio::time::timeout(Duration::from_secs(15), bob_established)
@@ -265,7 +222,6 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
                     verified,
                     rhash,
                 }) => break (content, verified, rhash),
-                Some(BMsg::AliceAnnounced) => continue,
                 Some(BMsg::SecureEstablished { .. }) => continue,
                 Some(BMsg::SecureFailed { reason, .. }) => {
                     panic!("late SecureFailed: {reason}")
@@ -476,7 +432,9 @@ async fn secure_session_2node_miss_then_resume() {
     // --- node-B (responder) ---
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let addr = server.local_addr.to_string();
+    let store_a = Store::open(tmp_db("miss-a"), None).unwrap();
     let store_b = Store::open(tmp_db("miss-b"), None).unwrap();
+    common::exchange_cards((&store_a, &alice), (&store_b, &bob));
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     let ctx_b = NodeContext {
@@ -487,7 +445,7 @@ async fn secure_session_2node_miss_then_resume() {
         my_propagation_dest: None,
         store: store_b,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: None,
@@ -521,7 +479,6 @@ async fn secure_session_2node_miss_then_resume() {
 
     // --- node-A (initiator) ---
     let client = connect_persistent(&addr, None).await.expect("connect");
-    let store_a = Store::open(tmp_db("miss-a"), None).unwrap();
     let cancel_a = CancellationToken::new();
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
@@ -533,7 +490,7 @@ async fn secure_session_2node_miss_then_resume() {
         my_propagation_dest: None,
         store: store_a,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx),
@@ -616,12 +573,13 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let bob_dest_hash = bob_lxmf.hash;
-    let alice_dest_hash = alice_lxmf.hash;
 
     // --- node-B (responder) ---
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let addr = server.local_addr.to_string();
+    let store_a = Store::open(tmp_db("flip-a"), None).unwrap();
     let store_b = Store::open(tmp_db("flip-b"), None).unwrap();
+    common::exchange_cards((&store_a, &alice), (&store_b, &bob));
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
     let ctx_b = NodeContext {
@@ -632,7 +590,7 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
         my_propagation_dest: None,
         store: store_b,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: None,
@@ -643,11 +601,6 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
     let bcoll = tokio::spawn(async move {
         while let Some(ev) = evb_rx.recv().await {
             match ev {
-                NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                } if destination_hash == alice_dest_hash => {
-                    let _ = b_tx.send(BMsg::AliceAnnounced).await;
-                }
                 NodeEvent::SecureSessionEstablished { dest_hash, role } => {
                     let _ = b_tx
                         .send(BMsg::SecureEstablished {
@@ -677,7 +630,6 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
 
     // --- node-A (initiator) ---
     let client = connect_persistent(&addr, None).await.expect("connect");
-    let store_a = Store::open(tmp_db("flip-a"), None).unwrap();
     let cancel_a = CancellationToken::new();
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
@@ -689,42 +641,12 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
         my_propagation_dest: None,
         store: store_a,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx),
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
-
-    // 1. Path HIT (alice knows bob) — precondition for HIT auto-establish.
-    let saw_bob = async {
-        loop {
-            match eva_rx.recv().await {
-                Some(NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                }) if destination_hash == bob_dest_hash => break,
-                Some(_) => continue,
-                None => panic!("node-A events closed"),
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(15), saw_bob)
-        .await
-        .expect("path HIT bob");
-
-    // 2. Bob learns alice (identity-binding precond for the secure handshake).
-    let saw_alice = async {
-        loop {
-            match b_rx.recv().await {
-                Some(BMsg::AliceAnnounced) => break,
-                Some(_) => continue,
-                None => panic!("node-B collector is closed"),
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(15), saw_alice)
-        .await
-        .expect("alice's announce accepted by bob");
 
     // 3. FLIP: an ordinary SendLxmf (channel None) WITHOUT EstablishSecureSession.
     let body = b"default send goes secure now";

@@ -133,6 +133,8 @@ async fn stop_right_after_a_pair_use(tag: &str, stop: Stop) {
             // window's end, and the slack for a loaded host is widest.
             Stop::Window => WRITE_DEBOUNCE.as_secs(),
         },
+        // TASK-626, class "permanent address": the test puts a letter for the node's own delivery
+        // address on the wire.
         config: common::met_by_announce(),
         events_tx: Some(EventSink::test(events_tx).with_metrics(metrics.clone())),
         shutdown: Some(cancel.clone()),

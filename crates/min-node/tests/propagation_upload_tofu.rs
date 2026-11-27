@@ -126,6 +126,8 @@ async fn upload_scene(point_at_delivery: bool) -> Verdict {
     // --- node-C: a real storage node (with `my_propagation_dest`, so the
     //     responder half of the upgrade exists). ---
     let c_db = tmp_db("c");
+    // TASK-626, class "permanent address": a storage node is a service; it announces and answers on
+    // its permanent address, as `--listen` does.
     let mut c_config = common::met_by_announce();
     c_config.announce.self_interval_secs = 1;
     c_config.propagation.enabled = true;
@@ -187,6 +189,10 @@ async fn upload_scene(point_at_delivery: bool) -> Verdict {
         })
         .unwrap();
     }
+    // TASK-626, class "permanent address": the mail lies on the node under the
+    // client's permanent address, and the client names itself to fetch or
+    // upload it. The app's client answers on no permanent address and asks
+    // its mailboxes unnamed (`collects_unnamed`, TASK-594).
     let mut a_config = common::met_by_announce();
     a_config.announce.self_interval_secs = 1;
     a_config.propagation.node_dest_hex = Some(hex::encode(node_addr));

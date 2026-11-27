@@ -41,10 +41,9 @@ use common::tmp_db;
 /// Window for each awaited step; the default-flip scene fits in a few seconds.
 const STEP: Duration = Duration::from_secs(20);
 
-fn fast_announce_config() -> Config {
-    let mut c = common::met_by_announce();
-    c.announce.self_interval_secs = 1;
-    c
+/// TASK-626: the two met through cards; the library default is the app's.
+fn config() -> Config {
+    Config::default()
 }
 
 /// Waits on `rx` for the first event `pick` maps to `Some`, recording every
@@ -107,6 +106,10 @@ async fn author_ui_gets_the_wire_timestamp_of_a_secure_1to1_text() {
     let alice_dest = alice_lxmf.hash;
     let bob_dest = bob_lxmf.hash;
 
+    let store_a = Store::open(tmp_db("ts-a"), None).unwrap();
+    let store_b = Store::open(tmp_db("ts-b"), None).unwrap();
+    common::exchange_cards((&store_a, &alice), (&store_b, &bob));
+
     // --- node-B (responder) ---
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let addr = server.local_addr.to_string();
@@ -119,9 +122,9 @@ async fn author_ui_gets_the_wire_timestamp_of_a_secure_1to1_text() {
         me: bob,
         my_lxmf_dest: bob_lxmf,
         my_propagation_dest: None,
-        store: Store::open(tmp_db("ts-b"), None).unwrap(),
+        store: store_b,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
         commands: Some(cmdb_rx),
@@ -139,9 +142,9 @@ async fn author_ui_gets_the_wire_timestamp_of_a_secure_1to1_text() {
         me: alice,
         my_lxmf_dest: alice_lxmf,
         my_propagation_dest: None,
-        store: Store::open(tmp_db("ts-a"), None).unwrap(),
+        store: store_a,
         seconds: 0,
-        config: fast_announce_config(),
+        config: config(),
         events_tx: Some(min_node::EventSink::test(eva_tx)),
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmda_rx),
@@ -150,20 +153,6 @@ async fn author_ui_gets_the_wire_timestamp_of_a_secure_1to1_text() {
 
     let mut a_seen = Vec::new();
     let mut b_seen = Vec::new();
-
-    // Paths both ways: Alice must reach Bob, and Bob's reaction must reach Alice.
-    wait_for(&mut eva_rx, &mut a_seen, "bob's announce at alice", |ev| {
-        matches!(ev, NodeEvent::AnnounceReceived { destination_hash, .. }
-            if *destination_hash == bob_dest)
-        .then_some(())
-    })
-    .await;
-    wait_for(&mut evb_rx, &mut b_seen, "alice's announce at bob", |ev| {
-        matches!(ev, NodeEvent::AnnounceReceived { destination_hash, .. }
-            if *destination_hash == alice_dest)
-        .then_some(())
-    })
-    .await;
 
     // --- q-1: no session yet ⇒ the queued branch. ---
     cmda_tx

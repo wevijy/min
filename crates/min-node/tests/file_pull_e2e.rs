@@ -27,9 +27,9 @@ use common::tmp_db;
 
 const MIB: usize = 1 << 20;
 
+/// TASK-626: the two met through cards; the library default is the app's.
 fn fast_config() -> Config {
-    let mut c = common::met_by_announce();
-    c.announce.self_interval_secs = 1;
+    let mut c = Config::default();
     c.outbox.tick_interval_secs = 1;
     c
 }
@@ -96,6 +96,7 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
     // unsent file, and an id nobody has.
     let db_b = tmp_db("b");
     let store_b = Store::open(&db_b, None).unwrap();
+    common::exchange_cards((&store_a, &alice), (&store_b, &bob));
     plant_pull(&store_b, &unsent, &alice_dest_hash);
     let nobodys = SealedFile {
         file_id: [0x0B; 32],
@@ -180,22 +181,6 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
         }
         seen
     });
-
-    // Bob learns Alice's path before anything is asked of her.
-    let saw_alice = async {
-        loop {
-            match evb_rx.recv().await {
-                Some(NodeEvent::AnnounceReceived {
-                    destination_hash, ..
-                }) if destination_hash == alice_dest_hash => break,
-                Some(_) => continue,
-                None => panic!("node-B events closed before alice's announce"),
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(15), saw_alice)
-        .await
-        .expect("node-B learns the path to alice");
 
     // 1. Negative first: the planted pulls, tapped, are refused alike.
     for planted in [unsent.file_id, nobodys.file_id] {

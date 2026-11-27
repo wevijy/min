@@ -56,6 +56,8 @@ use common::{tmp_db, E2E_STAGE_TIMEOUT};
 const ROSTER_CREATED_AT_MS: i64 = 1_700_000_000_000;
 
 fn fast_announce(relay: bool) -> Config {
+    // TASK-626, class "groups": a group's members still meet by announce until TASK-596 gives them
+    // their own addresses.
     let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1;
     if relay {

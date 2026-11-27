@@ -133,6 +133,8 @@ async fn spawn_scene(
         })
         .unwrap();
     }
+    // TASK-626, class "permanent address": a storage node is a service; it announces and answers on
+    // its permanent address, as `--listen` does.
     let mut c_config = common::met_by_announce();
     c_config.announce.self_interval_secs = c_announce_interval_secs;
     c_config.propagation.enabled = true;
@@ -183,6 +185,10 @@ async fn spawn_scene(
             .unwrap();
         }
     }
+    // TASK-626, class "permanent address": the mail lies on the node under the
+    // client's permanent address, and the client names itself to fetch or
+    // upload it. The app's client answers on no permanent address and asks
+    // its mailboxes unnamed (`collects_unnamed`, TASK-594).
     let mut b_config = common::met_by_announce();
     // The counterfactual is built into the scene (as in propagation_pull_e2e.rs): B stays silent on
     // the air ⇒ the push (deliver_propagation_queue on the recipient's announce) on

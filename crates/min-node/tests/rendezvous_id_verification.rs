@@ -41,6 +41,8 @@ use common::tmp_db;
 /// Mute the periodic self-announce — see the header of the file and
 /// `path_request_answer_2node.rs::no_periodic_announce_config`.
 fn no_periodic_announce_config() -> Config {
+    // TASK-626, class "permanent address": `--expect-id` resolves a server by its permanent
+    // address.
     let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 3600;
     c

@@ -33,6 +33,8 @@ use common::tmp_db;
 
 /// A node that sends no announce: cap = 0% of the band ⇒ `can_send` is always false.
 fn silent_config() -> Config {
+    // TASK-626, class "bare address": the bundle is pulled from the owner's address and bound to
+    // it.
     let mut c = common::met_by_announce();
     c.announce.rate_cap_percent = 0.0;
     c

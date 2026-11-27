@@ -102,7 +102,8 @@ async fn arm(requests: usize) -> Arm {
     let store = Store::open_in_memory().expect("in-memory store");
 
     let mut config = Config::default();
-    // TASK-592: the scene meets by announce and the permanent address.
+    // TASK-626, class "permanent address": the subject is the budget of answers
+    // to path requests for our permanent address.
     config.announce.personal = true;
     config.announce.answers_permanent = true;
     // The card tick — once per second: without it 'the node stopped announcing itself'
