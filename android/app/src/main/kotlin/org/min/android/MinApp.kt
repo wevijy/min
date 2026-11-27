@@ -113,7 +113,11 @@ class MinApp : Application() {
                     // voice stays decrypted in the process while the DEK is locked.
                     // Without the lock a clip keeps playing in the background.
                     val locked = AppLockVault.real(prefs).isEnabled()
-                    if (locked) purgeVoice()
+                    if (locked) {
+                        purgeVoice()
+                        // TASK-572 security review: so do the drafts' texts.
+                        org.min.android.ui.draft.DirectDrafts.clear()
+                    }
                     // The same for the open picture and video; without the lock the video pauses.
                     backgroundMedia(locked)
                 }
@@ -247,6 +251,8 @@ class MinApp : Application() {
         // TASK-581/619 security review: so do the open requests; restore
         // writes the identity pointer past the [activeIdentity] setter.
         AppContainer.requests.reset()
+        // TASK-572 security review: and the drafts of the account that is gone.
+        org.min.android.ui.draft.DirectDrafts.clear()
     }
 
     /**

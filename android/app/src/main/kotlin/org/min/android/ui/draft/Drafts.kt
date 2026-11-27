@@ -54,28 +54,56 @@ interface DraftStore {
  * hex), for the chat list's "Draft: …" line. [refresh] reads them all from
  * the store; every save through [FfiDraftStore] keeps the map in step, so a
  * chat left with a draft shows it as the list comes back.
+ *
+ * Security review of `85b852d5`: the map is user text in memory, so it
+ * belongs to one identity and goes with it — [clear] on logout, restore and
+ * its rollback (`MinApp.resetNode`) and behind the app lock, as the voice
+ * does; a save for another identity starts a fresh map; a failed read leaves
+ * none.
  */
 object DirectDrafts {
     private val _texts = MutableStateFlow<Map<String, String>>(emptyMap())
+    @Volatile private var owner: String? = null
 
     /** The drafts with text; a chat with none is absent. */
     val texts: StateFlow<Map<String, String>> = _texts.asStateFlow()
 
-    /** [chat]'s draft is now [text] (blank: none). */
-    fun put(chat: String, text: String) {
+    /** [identity]'s draft of [chat] is now [text] (blank: none). */
+    fun put(identity: String, chat: String, text: String) {
         val key = chat.lowercase()
-        _texts.update { if (text.isBlank()) it - key else it + (key to text) }
+        synchronized(this) {
+            if (owner != identity) {
+                owner = identity
+                _texts.value = emptyMap()
+            }
+            _texts.update { if (text.isBlank()) it - key else it + (key to text) }
+        }
+    }
+
+    /** Forget every draft text held in memory. */
+    fun clear() {
+        synchronized(this) {
+            owner = null
+            _texts.value = emptyMap()
+        }
     }
 
     /** Read every 1:1 draft of the active identity again. */
     suspend fun refresh(app: MinApp) {
-        val identity = app.activeIdentity ?: return
-        val all = withContext(Dispatchers.IO) {
-            runCatching { app.nodeRepository.draftTexts(identity, DraftChatKind.DIRECT) }
-                .onFailure { Timber.w(it, "drafts list failed") }
-                .getOrNull()
-        } ?: return
-        _texts.value = all.filter { it.text.isNotBlank() }.associate { it.chatHex.lowercase() to it.text }
+        val identity = app.activeIdentity
+        val all = identity?.let {
+            withContext(Dispatchers.IO) {
+                runCatching { app.nodeRepository.draftTexts(it, DraftChatKind.DIRECT) }
+                    .onFailure { e -> Timber.w(e, "drafts list failed") }
+                    .getOrNull()
+            }
+        }
+        synchronized(this) {
+            owner = identity.takeIf { all != null }
+            _texts.value = all.orEmpty()
+                .filter { it.text.isNotBlank() }
+                .associate { it.chatHex.lowercase() to it.text }
+        }
     }
 }
 
@@ -92,7 +120,7 @@ class FfiDraftStore(private val app: MinApp) : DraftStore {
         withContext(Dispatchers.IO) {
             val identity = app.activeIdentity ?: return@withContext
             runCatching { app.nodeRepository.draftSet(identity, kind, chat, draft.text, draft.reply) }
-                .onSuccess { if (kind == DraftChatKind.DIRECT) DirectDrafts.put(chat, draft.text) }
+                .onSuccess { if (kind == DraftChatKind.DIRECT) DirectDrafts.put(identity, chat, draft.text) }
                 .onFailure { Timber.w(it, "draft save failed") }
         }
     }
