@@ -70,11 +70,12 @@ pub const NEARBY_NONCE_LEN: usize = 16;
 /// connection is about `contacts × set / 2^32`: 1.5·10⁻⁵ at 256 × 258.
 pub const NEARBY_TAG_LEN: usize = 4;
 
-/// HKDF info of [`card_secret_commitment`].
-const CARD_COMMITMENT_LABEL: &[u8] = b"min/rendezvous/card-commit/v1";
+/// HKDF info prefix of [`card_commitment`]. v2 (TASK-584): the card's name
+/// follows it, so the owner signs the name as well as the secret.
+const CARD_COMMITMENT_LABEL: &[u8] = b"min/rendezvous/card-commit/v2";
 
-/// Width of [`card_secret_commitment`]: the freshness field of a contact
-/// card's signed part B.
+/// Width of [`card_commitment`]: the freshness field of a contact card's
+/// signed part B.
 pub const CARD_COMMITMENT_LEN: usize = 10;
 
 /// Width of [`rendezvous_link_psk`].
@@ -162,13 +163,22 @@ pub fn rendezvous_rekey(
 /// TASK-595: what a contact card's signed part carries in place of the
 /// secret: the card's owner signs it, so nobody can put another secret into
 /// a card of that owner. It tells nothing of the secret to one who lacks it.
+/// TASK-584: it commits to the card's display `name` too — before, the name
+/// trailed the signed parts, and anyone could hand out the owner's real card
+/// under a name of their choosing.
 /// 80 bits, which is enough only while the forger cannot choose the signed
 /// value: the owner signs it under the card's own domain
 /// (`PQ_BUNDLE_PART_B_CARD_DOMAIN`), where it signs nothing but its own
 /// cards, so forging takes a second preimage. In a field the forger can
 /// shape, a match would cost a collision, about 2^40.
-pub fn card_secret_commitment(secret: &[u8; RENDEZVOUS_SECRET_LEN]) -> [u8; CARD_COMMITMENT_LEN] {
-    *derive_array::<CARD_COMMITMENT_LEN>(secret, None, CARD_COMMITMENT_LABEL)
+pub fn card_commitment(
+    secret: &[u8; RENDEZVOUS_SECRET_LEN],
+    name: &[u8],
+) -> [u8; CARD_COMMITMENT_LEN] {
+    let mut info = Vec::with_capacity(CARD_COMMITMENT_LABEL.len() + name.len());
+    info.extend_from_slice(CARD_COMMITMENT_LABEL);
+    info.extend_from_slice(name);
+    *derive_array::<CARD_COMMITMENT_LEN>(secret, None, &info)
 }
 
 /// The address under which mail for `listener` from this pair waits on a

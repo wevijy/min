@@ -20,7 +20,7 @@ internal sealed interface CardLink {
     /** Not a Min card link: nothing was imported. */
     data class Bad(override val text: String) : CardLink
 
-    /** A card link; `intro_card_import` is checking it. */
+    /** A card link; `intro_card_peek` is checking it, writing nothing (TASK-584). */
     data class Reading(override val text: String) : CardLink
 
     /** The card failed the import; [reason] says why. */
@@ -29,7 +29,7 @@ internal sealed interface CardLink {
     /** The card is good; "Add [name]?" waits for the user. */
     data class Confirm(override val text: String, val name: String, val hash: String) : CardLink
 
-    /** The user confirmed; the contact is in the list. */
+    /** The user confirmed; the import runs, and the contact joins the list once it is in. */
     data class Added(override val text: String, val name: String, val hash: String) : CardLink
 }
 
@@ -67,6 +67,10 @@ internal sealed interface CardSheetEvent {
 /** What the host does after a step; the model itself touches nothing. */
 internal sealed interface CardSheetEffect {
     data object Close : CardSheetEffect
+    /** TASK-584: check a pasted link's card; nothing is written. */
+    data class PeekLink(val raw: String) : CardSheetEffect
+
+    /** TASK-584: the user confirmed — take the link's card in. */
     data class ImportLink(val raw: String) : CardSheetEffect
     data class AddContact(val hash: String) : CardSheetEffect
 
@@ -93,7 +97,7 @@ internal fun reduce(state: CardSheetState, event: CardSheetEvent): CardSheetStep
             if (IntroUri.parse(event.raw) == null) {
                 CardSheetStep(state.copy(link = CardLink.Bad(event.raw)))
             } else {
-                CardSheetStep(state.copy(link = CardLink.Reading(event.raw)), CardSheetEffect.ImportLink(event.raw))
+                CardSheetStep(state.copy(link = CardLink.Reading(event.raw)), CardSheetEffect.PeekLink(event.raw))
             }
         is CardSheetEvent.LinkRead ->
             if (link is CardLink.Reading) {
@@ -106,26 +110,33 @@ internal fun reduce(state: CardSheetState, event: CardSheetEvent): CardSheetStep
             } else {
                 CardSheetStep(state)
             }
+        // TASK-584: the import after "Add" can still be refused.
         is CardSheetEvent.LinkRefused ->
-            if (link is CardLink.Reading) {
+            if (link is CardLink.Reading || link is CardLink.Added) {
                 CardSheetStep(state.copy(link = CardLink.Refused(link.text, event.reason)))
             } else {
                 CardSheetStep(state)
             }
         CardSheetEvent.ClearLink -> CardSheetStep(state.copy(link = CardLink.Empty))
+        // TASK-584: only "Add" takes the card in; the contact follows the import.
         CardSheetEvent.ConfirmLink ->
             if (link is CardLink.Confirm) {
                 CardSheetStep(
                     state.copy(link = CardLink.Added(link.text, link.name, link.hash)),
-                    CardSheetEffect.AddContact(link.hash),
+                    CardSheetEffect.ImportLink(link.text),
                 )
             } else {
                 CardSheetStep(state)
             }
-        // A link can come from anyone: its chat row waits for "Add …?" (AddContact).
+        // A link can come from anyone: its chat row waits for "Add …?" and the
+        // import it starts (AddContact).
         is CardSheetEvent.CardImported ->
             if (event.source == CardSource.LINK) {
-                CardSheetStep(state)
+                if (link is CardLink.Added && link.hash == event.hash) {
+                    CardSheetStep(state, CardSheetEffect.AddContact(event.hash))
+                } else {
+                    CardSheetStep(state)
+                }
             } else {
                 CardSheetStep(state, CardSheetEffect.SeedChat(event.hash, event.source))
             }

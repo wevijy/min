@@ -341,7 +341,8 @@ impl NodeApi {
     /// Synchronous and waits for the node state lock, as
     /// [`Self::intro_card_export`] does.
     ///
-    /// Returns the peer's address (48 hex characters) and its unverified label.
+    /// Returns the peer's address (48 hex characters) and the name its owner
+    /// signed into the card.
     pub fn intro_card_import(
         &self,
         identity: String,
@@ -379,6 +380,33 @@ impl NodeApi {
         Ok(IntroCardPeer {
             dest_hash_hex: hex::encode(bound.dest_hash),
             display_name: bound.display_name,
+        })
+    }
+
+    /// TASK-584: check a peer's card as [`Self::intro_card_import`] does and
+    /// write nothing — what a pasted link shows before the user confirms it.
+    /// A link can come from anyone; only "Add" takes its card in.
+    pub fn intro_card_peek(
+        &self,
+        identity: String,
+        card: Vec<u8>,
+    ) -> Result<IntroCardPeer, FfiError> {
+        let path = self.identity_path(&identity)?;
+        if !path.exists() {
+            return Err(FfiError::NotFound(identity));
+        }
+        let own =
+            Destination::single_input(&self.read_identity(&path)?.public(), LXMF_APP, LXMF_ASPECTS)
+                .map_err(|e| FfiError::Identity(format!("lxmf destination: {e}")))?;
+        let seen = min_node::pq_bundle_session::verify_intro_card_of_another(
+            &card,
+            current_time_ms(),
+            &own.hash,
+        )
+        .map_err(intro_card_error_to_ffi)?;
+        Ok(IntroCardPeer {
+            dest_hash_hex: hex::encode(seen.dest_hash),
+            display_name: seen.display_name,
         })
     }
 

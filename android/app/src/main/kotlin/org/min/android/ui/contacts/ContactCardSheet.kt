@@ -86,9 +86,10 @@ internal fun ContactCardSheet(
         nav = step.state
         when (val effect = step.effect) {
             CardSheetEffect.Close -> close()
+            is CardSheetEffect.PeekLink -> vm.peekLink(effect.raw)
             is CardSheetEffect.ImportLink -> vm.importLink(effect.raw)
             is CardSheetEffect.AddContact -> {
-                // A pasted link's chat row waits for this confirm, not for the import.
+                // A pasted link's chat row waits for its confirmed import (TASK-584).
                 onCardImported(effect.hash, CardSource.LINK)
                 onAddContact(effect.hash)
             }
@@ -102,7 +103,9 @@ internal fun ContactCardSheet(
     }
     // A pasted link is answered through the same notice as every carrier.
     LaunchedEffect(ui.notice) {
-        if (nav.link is CardLink.Reading) linkAnswer(ui.notice, isContact)?.let(dispatch)
+        if (nav.link is CardLink.Reading || nav.link is CardLink.Added) {
+            linkAnswer(ui.notice, isContact)?.let(dispatch)
+        }
     }
     LaunchedEffect(nav.tab, nav.tap) {
         vm.resetScan()
@@ -190,17 +193,14 @@ private fun CardTabs(
 
 /** What the import of a pasted link said, as a sheet event; `null` — nothing yet. */
 private fun linkAnswer(notice: NfcNotice?, isContact: (String) -> Boolean): CardSheetEvent? = when (notice) {
-    null, is NfcNotice.LinkReady, is NfcNotice.PublicRevokeFailed -> null
-    is NfcNotice.Added ->
-        if (notice.source == CardSource.LINK) {
-            CardSheetEvent.LinkRead(
-                notice.name.ifBlank { notice.hashHex.take(8) },
-                notice.hashHex,
-                known = isContact(notice.hashHex),
-            )
-        } else {
-            null
-        }
+    null, is NfcNotice.LinkReady, is NfcNotice.PublicRevokeFailed, is NfcNotice.Added -> null
+    // TASK-584: the peek, which wrote nothing, answers the paste.
+    is NfcNotice.LinkPeeked ->
+        CardSheetEvent.LinkRead(
+            notice.name.ifBlank { notice.hashHex.take(8) },
+            notice.hashHex,
+            known = isContact(notice.hashHex),
+        )
     else -> CardSheetEvent.LinkRefused(notice)
 }
 

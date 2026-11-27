@@ -342,7 +342,7 @@ carried a static identity-derived prekey, is no longer accepted.
 | 0 | prefix | 1 | `0xC4` |
 | 1 | ver | 1 | `3` |
 | 2 | name_hash | 10 | |
-| 12 | freshness | 10 | The asker's challenge (§7.1) when the owner answers a request about itself; 10 random bytes in the bundle pushed to a storage node (§7.5); 5 random bytes ‖ 5 low bytes of Unix seconds, big-endian, in an intro card (§7.4) |
+| 12 | freshness | 10 | The asker's challenge (§7.1) when the owner answers a request about itself; 10 random bytes in the bundle pushed to a storage node (§7.5); the commitment to the card's secret and name in an intro card (§7.4) |
 | 22 | valid_until | 8 | Unix seconds, big-endian |
 | 30 | spk_x25519 | 32 | X25519 half of the signed prekey |
 | 62 | spk_mlkem_ek | 1568 | ML-KEM-1024 encapsulation key of the signed prekey |
@@ -407,27 +407,36 @@ without waiting for an announce.
 | Field | Size | Value |
 |---|---|---|
 | magic | 1 | `0xC5` (`INTRO_CARD_MAGIC`) |
-| ver | 1 | `2` (`INTRO_CARD_VER`) |
+| ver | 1 | `4` (`INTRO_CARD_VER`) |
 | dest_hash | 24 | The card's address |
 | core keys | 64 | |
 | part A | 1964 | As in §7.2 |
-| part B | 5003 | As in §7.3 |
+| part B | 5003 | As in §7.3, signed under the card's own domain; its `freshness` is `card_commitment(secret, display_name)` |
+| secret | 32 | The secret of the first contact (`RENDEZVOUS_SECRET_LEN`) |
 | name_len | 1 | 0..64 (`INTRO_CARD_NAME_MAX`) |
-| display_name | name_len | UTF-8, cut on a character boundary; **not authenticated** |
+| display_name | name_len | UTF-8, cut on a character boundary; signed by the owner through part B's commitment |
+
+`card_commitment` (`min_crypto::rendezvous`) is HKDF over the secret with info
+`"min/rendezvous/card-commit/v2" ‖ display_name`, 10 bytes. The owner signs the
+secret and the name the card carries; the name is the owner's claim, not a fact
+about the person.
 
 The receiver MUST reject a card in these cases:
 
 - it is shorter than the fixed part;
 - it has the wrong magic;
-- it has a version other than 2 (a version-1 card embeds a retired part B);
+- it has a version other than 4 (version 2 has no secret, version 3 no signed name);
 - its length does not match `name_len`;
 - the name is not valid UTF-8;
 - the core keys are invalid;
 - part A fails verification against the card's own address;
 - part B fails verification against the identity that part A bound;
+- part B's `freshness` is not `card_commitment(secret, display_name)` of the card;
 - the prekey is expired past its grace window ([prekey-rotation.md](prekey-rotation.md)).
 
-Nothing is written unless every check passes.
+Nothing is written unless every check passes. A carrier anyone can hand over
+(a pasted link) is checked without writing (`intro_card_peek`) and taken in only
+once the user confirms it.
 
 ### 7.5 Cache answer and bundles of other nodes
 
@@ -812,7 +821,9 @@ in [prekey-rotation.md](prekey-rotation.md).
 - **Core-only trust window.** Before part A is verified, a peer known only by
   its core keys is a trust-on-first-use hint. The announce's Ed25519 signature
   is its only authentication.
-- **Display names** in announces and intro cards are not authenticated.
+- **Display names** in announces are not authenticated; in an intro card the
+  name is signed by the card's owner, so it is the owner's claim and nobody
+  else's.
 - **Identity-derived PQ keys.** The ML-DSA key and the identity ML-KEM key are
   derived from the recovery phrase. Leaking the phrase leaks both. For
   offline mail the ML-KEM key is decrypt-only; the private-channel key grant

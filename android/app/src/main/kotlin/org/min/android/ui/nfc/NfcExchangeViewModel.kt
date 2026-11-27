@@ -57,6 +57,12 @@ sealed interface NfcNotice {
      */
     class Added(val name: String, val hashHex: String, val source: CardSource) : NfcNotice
 
+    /**
+     * TASK-584: a pasted link's card passed every check and nothing of it
+     * was written; "Add [name]?" asks the user before the import.
+     */
+    class LinkPeeked(val name: String, val hashHex: String) : NfcNotice
+
     /** The other phone is not on the exchange screen (or, on an older build, has not pressed "Show"). */
     data object NotArmed : NfcNotice
 
@@ -404,7 +410,35 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * ONBOARD-1: accept a card from a pasted link.
+     * TASK-584: check a pasted link's card and write nothing — a link can
+     * come from anyone, and only "Add" ([importLink]) takes its card in.
+     * Whether it is good is answered by `intro_card_peek` in Rust, the same
+     * checks `intro_card_import` makes.
+     */
+    fun peekLink(raw: String) {
+        val card = IntroUri.parse(raw)
+        val app = getApplication<MinApp>()
+        val identity = app.activeIdentity
+        if (card == null || identity == null) {
+            _state.value = _state.value.copy(notice = NfcNotice.NotOurCard)
+            return
+        }
+        viewModelScope.launch {
+            val peer = withContext(Dispatchers.IO) {
+                runCatching { app.nodeRepository.introCardPeek(identity, card) }
+            }
+            peer.fold(
+                onSuccess = { p -> _state.update { it.copy(notice = NfcNotice.LinkPeeked(p.displayName, p.destHashHex)) } },
+                onFailure = { e ->
+                    Timber.w(e, "link: card rejected")
+                    _state.update { it.copy(notice = importFailureNotice(e)) }
+                },
+            )
+        }
+    }
+
+    /**
+     * ONBOARD-1: accept a card from a pasted link — after "Add" (TASK-584).
      *
      * From here on it is exactly the same [importCard] as for the tap: parsing the link
      * decides only "whose bytes arrived", and whether they are good is answered by
@@ -496,9 +530,10 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         }
         return peer.fold(
             onSuccess = { p ->
-                // A label from the card is unverifiable ⇒ it goes on the same shelf as
-                // the name from the announce, not into the user's alias.
-                if (p.displayName.isNotBlank()) {
+                // The card's name is its owner's claim (signed since TASK-584) ⇒ it
+                // goes on the same shelf as a name heard, not into the user's alias,
+                // and only for an address that has none yet.
+                if (cardNameToCache(contacts, p.destHashHex, p.displayName)) {
                     contacts.setCachedName(p.destHashHex, p.displayName)
                 }
                 val added = NfcNotice.Added(introAddedName(p.destHashHex, p.displayName, contacts), p.destHashHex, source)
@@ -513,6 +548,15 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 }
+
+/**
+ * TASK-584: whether a card's [name] goes into the name cache of [hash]: only
+ * for an address the book knows nothing of. A known contact's name comes
+ * over the pair (TASK-619); a card — even an old one of the same owner,
+ * replayed — must not rename it.
+ */
+internal fun cardNameToCache(contacts: ContactStore, hash: String, name: String): Boolean =
+    name.isNotBlank() && !contacts.isContact(hash) && contacts.cachedName(hash) == null
 
 /**
  * TASK-266 #2: the name on the "contact added" button and on the chat it

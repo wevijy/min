@@ -1087,6 +1087,55 @@ fn intro_card_with_a_swapped_secret_is_rejected() {
     assert!(bind_verified_intro_card(&p.card(""), &store, 9_000).is_ok());
 }
 
+/// TASK-584: the name is signed with the secret — the owner's real card
+/// under another name, of the same length or not, is refused and writes
+/// nothing; the card as its owner made it goes in under its own name.
+#[test]
+fn intro_card_rejects_tampered_name() {
+    let store = min_store::Store::open_in_memory().unwrap();
+    let p = peer();
+    let card = p.card("Anna");
+    let name_at = card.len() - "Anna".len();
+    assert_eq!(&card[name_at..], b"Anna", "scene");
+
+    let mut same_len = card.clone();
+    same_len[name_at..].copy_from_slice(b"Mama");
+    let mut longer = card[..name_at - 1].to_vec();
+    longer.push(b"Mother".len() as u8);
+    longer.extend_from_slice(b"Mother");
+    for forged in [same_len, longer] {
+        assert!(matches!(
+            bind_verified_intro_card(&forged, &store, 9_000),
+            Err(IntroCardError::Malformed(_))
+        ));
+        assert!(verify_intro_card(&forged, 9_000).is_err());
+    }
+    assert!(store.known_dest_get(p.dest.hash).unwrap().is_none());
+    assert_eq!(store.rendezvous_get(&p.dest.hash).unwrap(), None);
+
+    let bound = bind_verified_intro_card(&card, &store, 9_000).unwrap();
+    assert_eq!(bound.display_name, "Anna");
+}
+
+/// TASK-584: what a pasted link shows before "Add" is checked in full and
+/// writes nothing: the store has no parameter to write to.
+#[test]
+fn a_verified_card_is_not_yet_bound() {
+    let store = min_store::Store::open_in_memory().unwrap();
+    let p = peer();
+    let card = p.card("Anna");
+    let seen = verify_intro_card_of_another(&card, 9_000, &[0x5a; ADDRESS_LEN]).unwrap();
+    assert_eq!(
+        (seen.dest_hash, seen.display_name.as_str()),
+        (p.dest.hash, "Anna")
+    );
+    assert!(matches!(
+        verify_intro_card_of_another(&card, 9_000, &p.dest.hash),
+        Err(IntroCardError::Own)
+    ));
+    assert!(store.known_dest_get(p.dest.hash).unwrap().is_none());
+}
+
 /// TASK-595: a part B served over the wire makes no card, even when its
 /// freshness field equals the commitment of a secret the attacker holds.
 /// The field is 80 bits and the attacker shapes both the secret and the
@@ -1097,7 +1146,7 @@ fn a_part_b_pulled_for_a_chosen_challenge_makes_no_card() {
     let store = min_store::Store::open_in_memory().unwrap();
     let p = peer();
     let own_secret = [0x66; RENDEZVOUS_SECRET_LEN];
-    let colliding = min_crypto::rendezvous::card_secret_commitment(&own_secret);
+    let colliding = min_crypto::rendezvous::card_commitment(&own_secret, b"");
     let slots = OfflinePrekeyStore::new(T0);
     let pulled = build_own_part_b(&p.priv_id, &p.dest, &slots.current(), colliding);
     assert_eq!(pulled.len(), PQ_BUNDLE_PART_B_WIRE_LEN, "scene");

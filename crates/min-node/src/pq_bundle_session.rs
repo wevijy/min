@@ -56,7 +56,7 @@
 
 use std::time::Duration;
 
-use min_crypto::rendezvous::{card_secret_commitment, CARD_COMMITMENT_LEN, RENDEZVOUS_SECRET_LEN};
+use min_crypto::rendezvous::{card_commitment, CARD_COMMITMENT_LEN, RENDEZVOUS_SECRET_LEN};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_path::{PathEntry, PathTable};
 use min_ratchet::pair_secret::PAIR_CLOCK_SKEW_SECS;
@@ -425,7 +425,7 @@ const PULL_FRESHNESS_LABEL: &[u8] = b"min/pq-bundle/pull-freshness/v1";
 ///
 /// Not the challenge itself: the asker chooses the challenge, and a part B
 /// signed over a value of the asker's choice would be signed over a contact
-/// card's commitment as readily (TASK-595: `card_secret_commitment` sits in
+/// card's commitment as readily (TASK-595: `card_commitment` sits in
 /// the same field), letting anyone who can reach the owner mint its cards.
 /// Through the keyed hash the asker still recognises its own pull and can
 /// aim the field at nothing.
@@ -994,13 +994,15 @@ pub const INTRO_CARD_MAGIC: u8 = 0xC5;
 /// Version of the contact-card container. `PREKEY-ROTATION` S2: 2 — the card embeds
 /// part B ver=3 (5003 B); a ver=1 card carries a retired part B and is refused.
 /// TASK-595: 3 — the card carries the secret of the first contact; a ver=2
-/// card has none and is refused.
-pub const INTRO_CARD_VER: u8 = 3;
+/// card has none and is refused. TASK-584: 4 — part B's commitment covers
+/// the display name, so the owner signs it; a ver=3 card's name is unsigned
+/// and the card is refused.
+pub const INTRO_CARD_VER: u8 = 4;
 
-/// Cap on the display name in the card. The name is NOT part of the verifiable material
-/// (`name_hash` of parts A/B is a hash of the destination aspects, not of the name
-/// of the user) ⇒ it is just as unverifiable as `name=` in a contact QR.
-/// The cap is needed so that the size of the card is bounded from above.
+/// Cap on the display name in the card. TASK-584: the name is signed by the
+/// card's owner (part B's commitment), so it is the owner's own claim and
+/// nobody else's — still a claim, not a fact about the person. The cap
+/// bounds the size of the card.
 pub const INTRO_CARD_NAME_MAX: usize = 64;
 
 /// Length of the card without the name tail:
@@ -1023,7 +1025,7 @@ const _: () = assert!(CARD_COMMITMENT_LEN == FRESHNESS_LEN);
 pub struct IntroCardBound {
     /// The peer's address — the one the card itself proves.
     pub dest_hash: [u8; ADDRESS_LEN],
-    /// Unverifiable UI label from the card (may be empty).
+    /// The name the card's owner signed into it (may be empty).
     pub display_name: String,
     /// TASK-595: the card's secret became the pair's — the pair had none.
     /// A running node must be told (`NodeCommand::SetRendezvousSecret`).
@@ -1096,8 +1098,6 @@ pub fn build_own_intro_card(
     display_name: &str,
     secret: &[u8; RENDEZVOUS_SECRET_LEN],
 ) -> Vec<u8> {
-    let freshness = card_secret_commitment(secret);
-
     // The name is cut at a CHARACTER boundary, not a byte: a cut inside a UTF-8
     // sequence would make the card unparseable on reception.
     let mut name = String::new();
@@ -1107,6 +1107,8 @@ pub fn build_own_intro_card(
         }
         name.push(ch);
     }
+    // TASK-584: part B signs the secret and the name the card carries.
+    let freshness = card_commitment(secret, name.as_bytes());
 
     let mut out = Vec::with_capacity(INTRO_CARD_FIXED_LEN + name.len());
     out.push(INTRO_CARD_MAGIC);
@@ -1160,6 +1162,88 @@ pub fn bind_verified_intro_card(
     store: &min_store::Store,
     now_ms: i64,
 ) -> Result<IntroCardBound, IntroCardError> {
+    let card = verify_intro_card(raw, now_ms)?;
+    let VerifiedIntroCard {
+        dest_hash,
+        display_name,
+        bound,
+        prekey,
+        secret,
+    } = card;
+
+    // The secret before the contact: a contact written without it would be
+    // dialled on its own address, and a secret left without its contact
+    // only waits for the import to be repeated.
+    // A secret its card's owner refused (somebody else used the card)
+    // finds nobody: a later card of that owner replaces it.
+    let pair_secret_set = store
+        .rendezvous_get(&dest_hash)
+        .map_err(|e| IntroCardError::Store(e.to_string()))?
+        .is_none()
+        || store
+            .rendezvous_is_taken(&dest_hash)
+            .map_err(|e| IntroCardError::Store(e.to_string()))?;
+    if pair_secret_set {
+        store
+            .rendezvous_set_from_card(&dest_hash, &secret, now_ms)
+            .map_err(|e| IntroCardError::Store(e.to_string()))?;
+    }
+
+    // One record, not two: both parts are verified before the write, so
+    // an intermediate state "identity present, no pre-key" cannot occur here.
+    // Existing next_hop/hops are kept — the card knows nothing about the route.
+    let row = store
+        .known_dest_get(dest_hash)
+        .map_err(|e| IntroCardError::Store(e.to_string()))?;
+    let (next_hop, hops) = match &row {
+        Some(r) => (r.next_hop, r.hops),
+        None => (None, 0),
+    };
+    store
+        .known_dest_upsert(&min_store::known_dest::KnownDest {
+            dest_hash,
+            identity_pub: bound.stored_bytes(),
+            next_hop,
+            hops,
+            last_seen_ms: now_ms,
+            prekey: Some(stored_prekey(&prekey)),
+        })
+        .map_err(|e| IntroCardError::Store(e.to_string()))?;
+
+    Ok(IntroCardBound {
+        dest_hash,
+        display_name,
+        pair_secret_set,
+    })
+}
+
+/// TASK-584: a card that passed every check, nothing of it written yet.
+pub struct VerifiedIntroCard {
+    /// The address the card proves.
+    pub dest_hash: [u8; ADDRESS_LEN],
+    /// The name its owner signed into it.
+    pub display_name: String,
+    bound: PublicIdentity,
+    prekey: SignedPrekey,
+    secret: zeroize::Zeroizing<[u8; RENDEZVOUS_SECRET_LEN]>,
+}
+
+/// TASK-584: [`verify_intro_card`] for a caller that knows whose card is
+/// its own: a card naming `own` is [`IntroCardError::Own`]. Writes nothing —
+/// what a pasted link shows before the user confirms it.
+pub fn verify_intro_card_of_another(
+    raw: &[u8],
+    now_ms: i64,
+    own: &[u8; ADDRESS_LEN],
+) -> Result<VerifiedIntroCard, IntroCardError> {
+    if raw.get(2..2 + ADDRESS_LEN) == Some(own.as_slice()) {
+        return Err(IntroCardError::Own);
+    }
+    verify_intro_card(raw, now_ms)
+}
+
+/// TASK-584: every check [`bind_verified_intro_card`] makes, and no write.
+pub fn verify_intro_card(raw: &[u8], now_ms: i64) -> Result<VerifiedIntroCard, IntroCardError> {
     if raw.len() < INTRO_CARD_FIXED_LEN {
         return Err(IntroCardError::Malformed(format!(
             "intro card shorter than {INTRO_CARD_FIXED_LEN} B (got {})",
@@ -1223,9 +1307,10 @@ pub fn bind_verified_intro_card(
     // TASK-595: the secret is the one the owner put into this card. Without
     // the check anyone holding the owner's public parts could hand out its
     // card with a secret of their own and watch who seeks the owner on it.
-    if part_b.freshness != card_secret_commitment(&secret) {
+    // TASK-584: and the name is the one the owner gave it.
+    if part_b.freshness != card_commitment(&secret, display_name.as_bytes()) {
         return Err(IntroCardError::Malformed(
-            "the card's secret is not the one its owner signed".to_string(),
+            "the card's secret or name is not the one its owner signed".to_string(),
         ));
     }
 
@@ -1246,49 +1331,12 @@ pub fn bind_verified_intro_card(
         });
     }
 
-    // The secret before the contact: a contact written without it would be
-    // dialled on its own address, and a secret left without its contact
-    // only waits for the import to be repeated.
-    // A secret its card's owner refused (somebody else used the card)
-    // finds nobody: a later card of that owner replaces it.
-    let pair_secret_set = store
-        .rendezvous_get(&dest_hash)
-        .map_err(|e| IntroCardError::Store(e.to_string()))?
-        .is_none()
-        || store
-            .rendezvous_is_taken(&dest_hash)
-            .map_err(|e| IntroCardError::Store(e.to_string()))?;
-    if pair_secret_set {
-        store
-            .rendezvous_set_from_card(&dest_hash, &secret, now_ms)
-            .map_err(|e| IntroCardError::Store(e.to_string()))?;
-    }
-
-    // One record, not two: both parts are verified before the write, so
-    // an intermediate state "identity present, no pre-key" cannot occur here.
-    // Existing next_hop/hops are kept — the card knows nothing about the route.
-    let row = store
-        .known_dest_get(dest_hash)
-        .map_err(|e| IntroCardError::Store(e.to_string()))?;
-    let (next_hop, hops) = match &row {
-        Some(r) => (r.next_hop, r.hops),
-        None => (None, 0),
-    };
-    store
-        .known_dest_upsert(&min_store::known_dest::KnownDest {
-            dest_hash,
-            identity_pub: bound.stored_bytes(),
-            next_hop,
-            hops,
-            last_seen_ms: now_ms,
-            prekey: Some(stored_prekey(&prekey)),
-        })
-        .map_err(|e| IntroCardError::Store(e.to_string()))?;
-
-    Ok(IntroCardBound {
+    Ok(VerifiedIntroCard {
         dest_hash,
         display_name,
-        pair_secret_set,
+        bound,
+        prekey,
+        secret,
     })
 }
 

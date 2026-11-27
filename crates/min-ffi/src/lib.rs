@@ -408,8 +408,8 @@ pub struct IntroCardPeer {
     /// The card does not "report" it but PROVES it — the keys in it are recomputed
     /// into this address, otherwise the receipt is rejected.
     pub dest_hash_hex: String,
-    /// Unverified UI label from the card (may be empty) — exactly the same kind as
-    /// the `name=` in a contact QR. The address is not confirmed by the name.
+    /// The name the card's owner signed into it (may be empty; TASK-584). It
+    /// is the owner's claim, not a fact: the address is not confirmed by it.
     pub display_name: String,
 }
 

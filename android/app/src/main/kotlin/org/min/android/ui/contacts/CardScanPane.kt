@@ -89,6 +89,7 @@ internal fun CardScanPane(
         linked -> null
         link is CardLink.Refused && notice == link.reason -> null
         notice is NfcNotice.LinkReady || notice is NfcNotice.PublicRevokeFailed -> null
+        notice is NfcNotice.LinkPeeked -> null
         notice is NfcNotice.Added && notice.source != CardSource.CAMERA -> null
         else -> notice
     }

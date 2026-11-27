@@ -107,7 +107,7 @@ class LinkContactConfirmTest {
         val host = show()
         clip(link)
         paste()
-        assertEquals(listOf(CardSheetEffect.ImportLink(link)), host.effects)
+        assertEquals(listOf(CardSheetEffect.PeekLink(link)), host.effects)
 
         compose.runOnIdle { host.dispatch(CardSheetEvent.LinkRead("Bob", bob)) }
         compose.onNodeWithText(app.getString(R.string.intro_link_confirm, "Bob")).assertExists()
@@ -118,7 +118,10 @@ class LinkContactConfirmTest {
         compose.onNodeWithText(app.getString(R.string.intro_link_confirm_add)).performScrollTo().performClick()
         compose.waitForIdle()
 
-        assertEquals(listOf(CardSheetEffect.ImportLink(link), CardSheetEffect.AddContact(bob)), host.effects)
+        assertEquals(listOf(CardSheetEffect.PeekLink(link), CardSheetEffect.ImportLink(link)), host.effects)
+        // TASK-584: the contact follows the import the confirm started.
+        compose.runOnIdle { host.dispatch(CardSheetEvent.CardImported(bob, CardSource.LINK)) }
+        assertEquals(CardSheetEffect.AddContact(bob), host.effects.last())
         compose.onNodeWithText(app.getString(R.string.intro_link_confirmed, "Bob")).assertExists()
         compose.onAllNodesWithText(app.getString(R.string.intro_link_confirm_add)).assertCountEquals(0)
     }

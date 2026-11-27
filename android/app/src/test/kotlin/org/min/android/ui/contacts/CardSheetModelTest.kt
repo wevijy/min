@@ -66,19 +66,40 @@ class CardSheetModelTest {
         assertEquals(listOf(CardSheetEffect.Close), effects)
     }
 
+    /**
+     * TASK-584: a pasted link is only checked — the peek writes nothing —
+     * and "Add" takes its card in; the contact follows the import.
+     */
     @Test
-    fun a_pasted_link_adds_nobody_before_the_confirm() {
+    fun a_pasted_link_is_only_checked_before_the_confirm() {
         val (asking, effects) = run(
             CardSheetState(CardSheetMode.SCAN),
             CardSheetEvent.Paste(link),
             CardSheetEvent.LinkRead("Bob", bob),
         )
         assertEquals(CardLink.Confirm(link, "Bob", bob), asking.link)
-        assertEquals("the link is imported, nobody is added", listOf(CardSheetEffect.ImportLink(link)), effects)
+        assertEquals("the link is checked, nothing written", listOf(CardSheetEffect.PeekLink(link)), effects)
 
         val (added, confirmed) = run(asking, CardSheetEvent.ConfirmLink, CardSheetEvent.ConfirmLink)
         assertEquals(CardLink.Added(link, "Bob", bob), added.link)
-        assertEquals("added once, on the confirm", listOf(CardSheetEffect.AddContact(bob)), confirmed)
+        assertEquals("imported once, on the confirm", listOf(CardSheetEffect.ImportLink(link)), confirmed)
+
+        val (_, imported) = run(added, CardSheetEvent.CardImported(bob, CardSource.LINK))
+        assertEquals("the contact follows the import", listOf(CardSheetEffect.AddContact(bob)), imported)
+    }
+
+    /** TASK-584: an import refused after "Add" says so; nobody is added. */
+    @Test
+    fun an_import_refused_after_the_confirm_is_an_error() {
+        val (state, effects) = run(
+            CardSheetState(CardSheetMode.SCAN),
+            CardSheetEvent.Paste(link),
+            CardSheetEvent.LinkRead("Bob", bob),
+            CardSheetEvent.ConfirmLink,
+            CardSheetEvent.LinkRefused(NfcNotice.Expired),
+        )
+        assertEquals(CardLink.Refused(link, NfcNotice.Expired), state.link)
+        assertNull(effects.filterIsInstance<CardSheetEffect.AddContact>().firstOrNull())
     }
 
     /**
@@ -93,7 +114,7 @@ class CardSheetModelTest {
             CardSheetEvent.LinkRead("Bob", bob, known = true),
         )
         assertEquals(CardLink.Added(link, "Bob", bob), state.link)
-        assertEquals("nothing is added a second time", listOf(CardSheetEffect.ImportLink(link)), effects)
+        assertEquals("nothing is written a second time", listOf(CardSheetEffect.PeekLink(link)), effects)
     }
 
     @Test
@@ -104,10 +125,10 @@ class CardSheetModelTest {
             CardSheetEvent.LinkRead("Bob", bob),
             CardSheetEvent.CardImported(bob, CardSource.LINK),
         )
-        assertEquals("the import itself seeds nothing", listOf(CardSheetEffect.ImportLink(link)), imported)
+        assertEquals("the check seeds nothing", listOf(CardSheetEffect.PeekLink(link)), imported)
 
-        val (_, confirmed) = run(asking, CardSheetEvent.ConfirmLink)
-        assertEquals(listOf(CardSheetEffect.AddContact(bob)), confirmed)
+        val (_, confirmed) = run(asking, CardSheetEvent.ConfirmLink, CardSheetEvent.CardImported(bob, CardSource.LINK))
+        assertEquals(listOf(CardSheetEffect.ImportLink(link), CardSheetEffect.AddContact(bob)), confirmed)
     }
 
     @Test
@@ -128,7 +149,7 @@ class CardSheetModelTest {
             CardSheetEvent.Back,
         )
         assertEquals(CardLink.Empty, state.link)
-        assertEquals(listOf(CardSheetEffect.ImportLink(link), CardSheetEffect.Close), effects)
+        assertEquals(listOf(CardSheetEffect.PeekLink(link), CardSheetEffect.Close), effects)
     }
 
     @Test
