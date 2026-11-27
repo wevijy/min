@@ -75,7 +75,6 @@ import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.NoSearchResults
 import org.min.android.ui.components.SearchMoreLine
-import org.min.android.ui.components.StatusChip
 import org.min.android.ui.components.dateAndTime
 import org.min.android.ui.components.rememberClockFormat
 import org.min.android.ui.components.rememberSearch
@@ -1011,18 +1010,6 @@ internal fun directRowPreview(item: FeedItem.Direct, prefix: String, accent: Col
         append(draft.replace('\n', ' '))
     }
 }
-
-@Composable
-internal fun ChatsStatusChip(ui: NodeUiState, onClick: () -> Unit) {
-    StatusChip(
-        peerCount = maxOf(ui.nearby.size, ui.peers.count { !it.startsWith(TCP_LINK) }),
-        onClick = onClick,
-        online = ui.farContacts.isNotEmpty() || ui.peers.any { it.startsWith(TCP_LINK) },
-    )
-}
-
-/** The address prefix of a link to a network node (`min_transport` TCP). */
-private const val TCP_LINK = "tcp://"
 
 /**
  * TASK-565: a folder's badge is what waits to be read in it — the sum of

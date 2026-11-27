@@ -83,10 +83,7 @@
     <string name="cfg_ignored_detail">Details</string>
     <string name="cfg_ignored_dismiss">Dismiss</string>
 
-    <!-- UI-REDESIGN M1: status chip (chat list) + folder tabs -->
-    <string name="status_online">Online · %1$d nearby</string>
-    <string name="status_local">Local · %1$d nearby</string>
-    <string name="status_offline">No network · will send later</string>
+    <!-- UI-REDESIGN M1: folder tabs (chat list) -->
     <string name="folder_all">All</string>
     <string name="folder_direct">Direct</string>
     <string name="folder_groups">Groups</string>

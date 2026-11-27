@@ -4,7 +4,7 @@ package org.min.android.store
 /**
  * Minimal key-value backing for [ContactStore]. The app implementation is
  * on top of `SharedPreferences`; the test uses an in-memory one. Kept apart for a plain-JVM
- * unit test (like [ContactHash]/[ConnStatus]).
+ * unit test (like [ContactHash]).
  */
 interface ContactPrefs {
     fun getString(key: String): String?

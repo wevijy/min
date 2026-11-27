@@ -34,14 +34,6 @@ private fun SharedControlsPreview() {
                 onSelect = {},
                 counts = mapOf(ChatFolder.All to 3, ChatFolder.Direct to 12),
             )
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                StatusChip(peerCount = 0, onClick = {})
-                StatusChip(peerCount = 2, onClick = {})
-                StatusChip(peerCount = 2, onClick = {}, online = true)
-            }
             Row(
                 modifier = Modifier.padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
