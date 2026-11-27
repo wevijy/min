@@ -50,7 +50,14 @@ val securityFloors = mapOf(
     "org.apache.commons:commons-lang3" to "3.20.0",
     "org.apache.httpcomponents:httpclient" to "4.5.14",
     "org.apache.httpcomponents:httpmime" to "4.5.14",
+    // TASK-603 (GUAVA-CVE-2026-102554, DoS, fixed in 33.7.2): media3 brings
+    // guava 33.3.1-android onto the release runtime. The flavor asked for
+    // (-android, -jre) is kept; a bare request (lint's 18.0) gets the floor's.
+    "com.google.guava:guava" to "33.7.2-jre",
 )
+
+/** The two builds guava ships one version in; a floor keeps the one asked for. */
+val guavaFlavors = setOf("android", "jre")
 
 fun versionParts(version: String): List<Int> =
     version.split('.', '-').map { it.toIntOrNull() ?: 0 }
@@ -77,7 +84,9 @@ allprojects {
                 ?: return@eachDependency
             val version = requested.version ?: return@eachDependency
             if (isBelow(version, floor)) {
-                useVersion(floor)
+                val flavor = version.substringAfter('-', "")
+                val keepsFlavor = flavor in guavaFlavors && floor.substringAfter('-', "") in guavaFlavors
+                useVersion(if (keepsFlavor) "${floor.substringBefore('-')}-$flavor" else floor)
                 because("security floor, see TASK-178")
             }
         }

@@ -5243,8 +5243,8 @@
   {
    "kind": "maven",
    "name": "com.google.guava:failureaccess",
-   "version": "1.0.2",
-   "source": "https://mvnrepository.com/artifact/com.google.guava/failureaccess/1.0.2",
+   "version": "1.0.3",
+   "source": "https://mvnrepository.com/artifact/com.google.guava/failureaccess/1.0.3",
    "license": "Apache-2.0",
    "texts": [
     {
@@ -5256,8 +5256,8 @@
   {
    "kind": "maven",
    "name": "com.google.guava:guava",
-   "version": "33.3.1-android",
-   "source": "https://mvnrepository.com/artifact/com.google.guava/guava/33.3.1-android",
+   "version": "33.7.2-android",
+   "source": "https://mvnrepository.com/artifact/com.google.guava/guava/33.7.2-android",
    "license": "Apache-2.0",
    "texts": [
     {
@@ -5465,8 +5465,8 @@
   {
    "kind": "maven",
    "name": "org.jspecify:jspecify",
-   "version": "1.0.0",
-   "source": "https://mvnrepository.com/artifact/org.jspecify/jspecify/1.0.0",
+   "version": "1.0.1",
+   "source": "https://mvnrepository.com/artifact/org.jspecify/jspecify/1.0.1",
    "license": "Apache-2.0",
    "texts": [
     {
