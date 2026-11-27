@@ -3,7 +3,8 @@ package org.min.android.recovery
 
 /**
  * IDEXPORT #3 — backup password policy. Pure functions, plain-JVM
- * unit-testable (like [RecoveryPasswordPolicy]/[AppLockCrypto]).
+ * unit-testable (like [AppLockCrypto]). Since TASK-569 it is the rule of
+ * the account password as well: one password signs in and locks the backup.
  *
  * Threshold = **≥12 characters AND ≥2 of 4 classes**, relaxed from ≥14/≥3 by the
  * decision of 2026-08-18 ("12 or 14"); the smaller one was taken for the sake of

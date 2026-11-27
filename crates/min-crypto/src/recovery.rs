@@ -65,9 +65,9 @@ pub enum RecoveryError {
     WeakPassword,
 }
 
-/// Floor of the recovery-password policy. Mirrored by Kotlin's
-/// `RecoveryPasswordPolicy`, which guards the one product call; this is the
-/// second line (TASK-306 CRYPTO-B-2).
+/// Floor of the recovery-password policy, the second line (TASK-306
+/// CRYPTO-B-2). The app asks more since TASK-569: the account password locks
+/// the backup too, so Kotlin's `BackupPasswordPolicy` guards the product call.
 pub const RECOVERY_PASS_MIN_LEN: usize = 8;
 const RECOVERY_PASS_MIN_CLASSES: usize = 2;
 
