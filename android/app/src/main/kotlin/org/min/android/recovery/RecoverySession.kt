@@ -144,6 +144,9 @@ class RecoverySession(
      * boot is RecoveryGate again, the re-wrap is idempotent → NOT brick.
      */
     fun completeReauth() {
+        // TASK-546: a refused write is safe and is not reported: the flag
+        // stays set on disk, so the next start asks for the password again —
+        // the stricter side; nothing opens without it.
         store.write(bools = mapOf(KEY_REQUIRES_PASSPHRASE to false))
         _requires.value = false
     }

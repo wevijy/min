@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import kotlinx.coroutines.awaitCancellation
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -40,6 +41,9 @@ class LockGateCheckingTest {
         val strings = mutableMapOf<String, String?>()
         val bools = mutableMapOf<String, Boolean>()
         val ints = mutableMapOf<String, Int>()
+
+        /** TASK-546: the disk refuses every write. */
+        var refuse = false
         override fun string(key: String): String? = strings[key]
         override fun bool(key: String): Boolean = bools[key] ?: false
         override fun int(key: String): Int = ints[key] ?: 0
@@ -48,6 +52,7 @@ class LockGateCheckingTest {
             bools: Map<String, Boolean>,
             ints: Map<String, Int>,
         ): Boolean {
+            if (refuse) return false
             strings.forEach { (k, v) -> if (v == null) this.strings.remove(k) else this.strings[k] = v }
             bools.forEach { (k, v) -> this.bools[k] = v }
             ints.forEach { (k, v) -> this.ints[k] = v }
@@ -126,6 +131,26 @@ class LockGateCheckingTest {
             compose.onAllNodesWithText(paused).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText(paused).assertIsDisplayed()
+    }
+
+    /**
+     * TASK-546 AC#2: a failed-attempts count the disk refuses opens nothing
+     * — the PIN, right as it is, is not checked — and the gate says why.
+     */
+    @Test
+    fun a_refused_count_keeps_the_lock_gate_closed() {
+        val store = MemoryStore()
+        val vault = AppLockVault(store, PlainSealer(), sleeper = {})
+        vault.setPin(PIN)
+        store.refuse = true
+        var unlocked = false
+        compose.setContent { MinTheme { LockGateScreen(vault = vault, onUnlocked = { unlocked = true }) } }
+        typePinAndSubmit()
+        compose.waitUntil(timeoutMillis = 10_000) {
+            compose.onAllNodesWithText(app.getString(R.string.applock_write_failed)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(app.getString(R.string.applock_write_failed)).assertIsDisplayed()
+        assertFalse("the right PIN opened a gate whose count was refused", unlocked)
     }
 
     private companion object {

@@ -120,7 +120,11 @@ internal fun rememberRestoreFlow(
             apply = { withContext(Dispatchers.IO) {
                 // B′+B: clear the pointers (atomic) and MOVE the identity files into
                 // staging, rather than delete — `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK`.
-                val point = BackupRestore.stageForRestore(app.filesDir, store)
+                // TASK-546: pointers the disk refused to clear stop the restore
+                // before a file moves; the account stays as it was.
+                val point = runCatching { BackupRestore.stageForRestore(app.filesDir, store) }
+                    .onFailure { Timber.w(it, "restore: not staged") }
+                    .getOrElse { return@withContext false }
                 // The former DEK is part of the rollback point: step C overwrites it,
                 // and without it the returned files of the former account cannot be
                 // decrypted (SEC-1). `clearForRestore` does not touch the DEK keys,

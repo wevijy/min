@@ -3,11 +3,13 @@ package org.min.android.recovery
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import org.min.android.MinApp
 import org.min.android.security.LockStore
+import org.min.android.security.PrefsWriteFailed
 
 /**
  * IDEXPORT #3-S3 — a pin of the brick-critical prefs contract of [BackupRestore]
@@ -25,6 +27,9 @@ class BackupRestoreTest {
         var writes = 0
         var lastStrings: Map<String, String?> = emptyMap()
         var lastBools: Map<String, Boolean> = emptyMap()
+
+        /** TASK-546: the disk refuses every write — nothing lands, `false`. */
+        var refuse = false
         override fun string(key: String): String? = strings[key]
         override fun bool(key: String): Boolean = bools[key] ?: false
         override fun int(key: String): Int = ints[key] ?: 0
@@ -34,6 +39,7 @@ class BackupRestoreTest {
             ints: Map<String, Int>,
         ): Boolean {
             writes++
+            if (refuse) return false
             lastStrings = strings
             lastBools = bools
             strings.forEach { (k, v) -> if (v == null) this.strings.remove(k) else this.strings[k] = v }
@@ -247,6 +253,29 @@ class BackupRestoreTest {
         val again = BackupRestore.stageForRestore(dir, store)
         assertEquals("on the second pass there is nothing left to remove", 0, again.staged)
         assertEquals(point.staging.absolutePath, again.staging.absolutePath)
+        dir.deleteRecursively()
+    }
+
+    /**
+     * TASK-546: a pointer write the disk refuses is never reported as done.
+     * The clear stops the restore before a file moves; the final pointer
+     * throws, so the restore rolls back rather than say "restored"; a
+     * rollback whose pointers were refused is no full one.
+     */
+    @Test
+    fun a_refused_restore_write_is_not_reported_as_done() {
+        val (dir, store) = sceneWithAccount()
+        store.refuse = true
+        assertThrows(PrefsWriteFailed::class.java) { BackupRestore.stageForRestore(dir, store) }
+        assertTrue("nothing moved", File(dir, "alice.identity").exists())
+        assertEquals("alice", store.string(MinApp.KEY_ACTIVE_ID))
+
+        store.refuse = false
+        val point = BackupRestore.stageForRestore(dir, store)
+        store.refuse = true
+        assertThrows(PrefsWriteFailed::class.java) { BackupRestore.finalizeRestore(store, "bob") }
+        assertFalse("a refused rollback is no full one", BackupRestore.rollbackRestore(dir, store, point))
+        assertEquals("the files came back all the same", "id-alice", File(dir, "alice.identity").readText())
         dir.deleteRecursively()
     }
 }

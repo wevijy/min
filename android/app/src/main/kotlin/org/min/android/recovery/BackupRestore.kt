@@ -4,6 +4,7 @@ package org.min.android.recovery
 import java.io.File
 import org.min.android.MinApp
 import org.min.android.security.LockStore
+import org.min.android.security.PrefsWriteFailed
 
 /**
  * IDEXPORT #3 restore — brick-critical orchestration over [LockStore] +
@@ -45,7 +46,8 @@ object BackupRestore {
 
     /** B′: clear the account pointers + recovery (one atomic commit). */
     fun clearForRestore(store: LockStore) {
-        store.write(
+        // TASK-546: a refused clear stops the restore before a file moves.
+        val written = store.write(
             strings = mapOf(
                 MinApp.KEY_ACTIVE_ID to null,
                 RecoverySession.KEY_RECOVERY_BLOB to null,
@@ -56,14 +58,20 @@ object BackupRestore {
                 RecoverySession.KEY_REQUIRES_PASSPHRASE to false,
             ),
         )
+        if (!written) throw PrefsWriteFailed("restore: account pointers cleared")
     }
 
-    /** E: point to the restored account (one atomic commit). */
+    /**
+     * E: point to the restored account (one atomic commit). TASK-546: a
+     * refused write throws, so the restore rolls back instead of saying
+     * "restored" over pointers that still name no account.
+     */
     fun finalizeRestore(store: LockStore, name: String) {
-        store.write(
+        val written = store.write(
             strings = mapOf(MinApp.KEY_ACTIVE_ID to name),
             bools = mapOf(MinApp.KEY_ONBOARDED to true),
         )
+        if (!written) throw PrefsWriteFailed("restore: the restored account pointed at")
     }
 
     /**
@@ -179,7 +187,8 @@ object BackupRestore {
             if (entry.renameTo(target)) restored++
         }
         if (restored == total) point.staging.deleteRecursively()
-        store.write(
+        // TASK-546: pointers the disk refused are no full rollback either.
+        val written = store.write(
             strings = mapOf(
                 MinApp.KEY_ACTIVE_ID to point.activeIdentity,
                 RecoverySession.KEY_RECOVERY_BLOB to point.recoveryBlob,
@@ -190,7 +199,7 @@ object BackupRestore {
                 RecoverySession.KEY_REQUIRES_PASSPHRASE to point.requiresPassphrase,
             ),
         )
-        return restored == total && point.failed.isEmpty()
+        return restored == total && point.failed.isEmpty() && written
     }
 
     /** A successful restore: the previous account is no longer needed. */
