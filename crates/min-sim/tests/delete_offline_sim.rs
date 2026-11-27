@@ -36,6 +36,7 @@ const WATCH: Duration = Duration::from_secs(600);
 
 fn config(id: NodeId) -> Config {
     let mut c = Config::default();
+    min_sim::met_by_announce(&mut c);
     c.announce.self_interval_secs = 2;
     if id == C {
         c.propagation.file_disk_reserve_bytes = 0;

@@ -145,6 +145,9 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32, extra: Extra) -> (Round,
     let config_fn = move |id: NodeId| {
         let mut c = Config::default();
         c.announce.personal = false;
+        // TASK-592: the arms without a secret are the controls, answered on the
+        // permanent address as before the default went off.
+        c.announce.answers_permanent = true;
         if id != SENDER && id != target {
             c.transport.mode = TransportMode::On;
         }
@@ -728,6 +731,9 @@ async fn card_round(
     let config_fn = move |id: NodeId| {
         let mut c = Config::default();
         c.announce.personal = false;
+        // TASK-592: the arms without a secret are the controls, answered on the
+        // permanent address as before the default went off.
+        c.announce.answers_permanent = true;
         if ![SENDER, OWNER, SECOND].contains(&id) {
             c.transport.mode = TransportMode::On;
         }
@@ -1134,6 +1140,9 @@ async fn mutual_round(from_card: bool) -> ((u32, u32), Wire) {
     let config_fn = move |id: NodeId| {
         let mut c = Config::default();
         c.announce.personal = false;
+        // TASK-592: the arms without a secret are the controls, answered on the
+        // permanent address as before the default went off.
+        c.announce.answers_permanent = true;
         if ![SENDER, PEER].contains(&id) {
             c.transport.mode = TransportMode::On;
         }
@@ -1302,6 +1311,9 @@ async fn restored_round(after: AfterRestore) -> (u32, u32) {
     let config_fn = move |id: NodeId| {
         let mut c = Config::default();
         c.announce.personal = false;
+        // TASK-592: the arms without a secret are the controls, answered on the
+        // permanent address as before the default went off.
+        c.announce.answers_permanent = true;
         if ![SENDER, OWNER].contains(&id) {
             c.transport.mode = TransportMode::On;
         }
@@ -1479,6 +1491,9 @@ async fn lost_answer_round(lose_answer: bool) -> ((u32, u32), Vec<u32>) {
     let config_fn = move |id: NodeId| {
         let mut c = Config::default();
         c.announce.personal = false;
+        // TASK-592: the arms without a secret are the controls, answered on the
+        // permanent address as before the default went off.
+        c.announce.answers_permanent = true;
         if ![SENDER, OWNER].contains(&id) {
             c.transport.mode = TransportMode::On;
         }
@@ -1622,6 +1637,9 @@ async fn public_round(revoke: bool) -> PublicRound {
     let config_fn = move |id: NodeId| {
         let mut c = Config::default();
         c.announce.personal = false;
+        // TASK-592: the arms without a secret are the controls, answered on the
+        // permanent address as before the default went off.
+        c.announce.answers_permanent = true;
         if ![SENDER, OWNER, SECOND].contains(&id) {
             c.transport.mode = TransportMode::On;
         }
@@ -1784,6 +1802,9 @@ async fn delay_after_return_at(nodes: u32, away_until_ms: u64) -> Option<Duratio
     let config_fn = move |id: NodeId| {
         let mut c = Config::default();
         c.announce.personal = false;
+        // TASK-592: the arms without a secret are the controls, answered on the
+        // permanent address as before the default went off.
+        c.announce.answers_permanent = true;
         if id != SENDER && id != target {
             c.transport.mode = TransportMode::On;
         }
@@ -1954,6 +1975,9 @@ async fn second_text_after_a_move() -> Option<Duration> {
     let config_fn = |id: NodeId| {
         let mut c = Config::default();
         c.announce.personal = false;
+        // TASK-592: the arms without a secret are the controls, answered on the
+        // permanent address as before the default went off.
+        c.announce.answers_permanent = true;
         if id != SENDER && id != LISTENER {
             c.transport.mode = TransportMode::On;
         }
@@ -2119,6 +2143,9 @@ async fn rendezvous_periods_share_no_wire_field() {
     let config_fn = move |id: NodeId| {
         let mut c = Config::default();
         c.announce.personal = false;
+        // TASK-592: the arms without a secret are the controls, answered on the
+        // permanent address as before the default went off.
+        c.announce.answers_permanent = true;
         if id != SENDER && id != target {
             c.transport.mode = TransportMode::On;
         }

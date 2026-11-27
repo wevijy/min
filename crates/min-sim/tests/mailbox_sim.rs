@@ -49,6 +49,7 @@ const ANNOUNCE_SECS_LONG: u64 = 120;
 
 fn named(id: NodeId, announce_secs: u64) -> Config {
     let mut c = Config::default();
+    min_sim::met_by_announce(&mut c);
     c.announce.self_interval_secs = announce_secs;
     if id == C {
         c.propagation.file_disk_reserve_bytes = 0;

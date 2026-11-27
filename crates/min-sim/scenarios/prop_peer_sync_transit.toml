@@ -55,6 +55,8 @@ clients = [4]
 peers = [1]
 
 [node_config]
+personal_announce = true
+answers_permanent = true
 # T — transit between the peers. There are no more relays.
 relay = [2]
 self_announce_interval_secs = 2

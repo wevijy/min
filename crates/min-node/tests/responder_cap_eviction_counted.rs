@@ -17,7 +17,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
-use min_node::config::Config;
 use min_node::link::initiator::build_direct_link_request;
 use min_node::link::state::MAX_RESPONDER_LINKS;
 use min_node::{node_loop, EventSink, Metrics, NodeContext, NodeEvent};
@@ -41,7 +40,7 @@ async fn flood(requests: usize) -> (usize, u64) {
     let core64 = me.public().to_bytes();
     let db = tmp_db("responder-cap");
 
-    let mut config = Config::default();
+    let mut config = common::met_by_announce();
     // Silent on the air: the arm reads LinkProofs, not announces.
     config.announce.rate_cap_percent = 0.0;
 

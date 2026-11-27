@@ -67,6 +67,8 @@ kind = "none"
 
 [node_config]
 relay = [2]
+personal_announce = true
+answers_permanent = true
 "#
     )
 }

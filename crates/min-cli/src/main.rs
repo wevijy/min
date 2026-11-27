@@ -2160,7 +2160,14 @@ mod tests {
                 my_propagation_dest: None,
                 store: min_store::Store::open(dir.join("bob.db"), None).unwrap(),
                 seconds: 0,
-                config: Config::default(),
+                // A listening node is a service: it announces and answers on
+                // its address, as `--listen` sets it (TASK-592).
+                config: {
+                    let mut c = Config::default();
+                    c.announce.personal = true;
+                    c.announce.answers_permanent = true;
+                    c
+                },
                 events_tx: Some(min_node::EventSink::test(bob_tx)),
                 shutdown: None,
                 commands: None,

@@ -187,7 +187,7 @@ pub use medium::{MediumModel, MediumReport};
 pub use net::{NodeId, SimNet};
 pub use presets::{BLE_FRAG_HEADER, BLE_MTU, LORA_MTU, SLIM_ANNOUNCE_WIRE_BYTES};
 pub use report::{LatencyStats, RunReport, SimReport, WorkloadReport};
-pub use runner::{run_once, RunOnce, RunOnceArgs, TraceLevel};
+pub use runner::{met_by_announce, run_once, RunOnce, RunOnceArgs, TraceLevel};
 pub use scenario::{
     KnownPeer, LinkOverride, PairSelection, PropagationNodeRole, PropagationRoles, RateScaling,
     Scenario, ScenarioError, ScheduledAction, ScheduledEvent, Topology, Workload,

@@ -12,8 +12,8 @@ use std::time::Duration;
 use min_node::config::{Config, TransportMode};
 use min_node::NodeEvent;
 use min_sim::{
-    spawn_scenario, LinkModel, LossModel, MtuPolicy, NodeId, PairSelection, RateScaling, Scenario,
-    SpawnArgs, Topology, TraceEvent, TraceRecord, Workload,
+    spawn_scenario, KnownPeer, LinkModel, LossModel, MtuPolicy, NodeId, PairSelection, RateScaling,
+    Scenario, SpawnArgs, Topology, TraceEvent, TraceRecord, Workload,
 };
 
 /// Fast announce (1 s) — the same accelerated convergence as in
@@ -22,6 +22,33 @@ fn fast_announce() -> Config {
     let mut c = Config::default();
     c.announce.self_interval_secs = 1;
     c
+}
+
+/// TASK-592: a scene whose subject is the announce or the permanent address
+/// runs in the world before cards (`min_sim::met_by_announce`).
+fn announced(mut c: Config) -> Config {
+    min_sim::met_by_announce(&mut c);
+    c
+}
+
+/// TASK-592: the workload's pairs know each other through a card, both ways,
+/// as contacts in the app do.
+fn cards(pairs: &[(u32, u32)]) -> Vec<KnownPeer> {
+    pairs
+        .iter()
+        .flat_map(|&(a, b)| {
+            [
+                KnownPeer {
+                    who: NodeId(a),
+                    peer: NodeId(b),
+                },
+                KnownPeer {
+                    who: NodeId(b),
+                    peer: NodeId(a),
+                },
+            ]
+        })
+        .collect()
 }
 
 /// Fast announce + relay (`TransportMode::On`) — for transit nodes.
@@ -65,9 +92,9 @@ async fn announce_relays_across_line3() {
     };
     let config_fn = |id: NodeId| {
         if id == NodeId(1) {
-            fast_announce_relay()
+            announced(fast_announce_relay())
         } else {
-            fast_announce()
+            announced(fast_announce())
         }
     };
     let mut run = spawn_scenario(SpawnArgs {
@@ -111,7 +138,7 @@ async fn line3_relay_delivers_end_to_end() {
         schedule: Vec::new(),
         medium: None,
         propagation: None,
-        known_peers: Vec::new(),
+        known_peers: cards(&[(0, 2)]),
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
         delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
         duration_ms: 20_000,
@@ -178,7 +205,7 @@ async fn line3_relay_delivers_a_body_past_the_packet_budget() {
         schedule: Vec::new(),
         medium: None,
         propagation: None,
-        known_peers: Vec::new(),
+        known_peers: cards(&[(0, 2)]),
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
         delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
         duration_ms: 30_000,
@@ -257,13 +284,13 @@ async fn path_request_answered_from_relay_table_when_destination_is_silent() {
     // suppressed by the limiter at A, and the scene checks not what was intended. In
     // the product the interval is 240 s, and this cap is unreachable.
     let config_fn = |id: NodeId| match id {
-        NodeId(1) => fast_announce_relay(),
+        NodeId(1) => announced(fast_announce_relay()),
         NodeId(2) => {
-            let mut c = Config::default();
+            let mut c = announced(Config::default());
             c.announce.self_interval_secs = 4;
             c
         }
-        _ => fast_announce(),
+        _ => announced(fast_announce()),
     };
     let mut run = spawn_scenario(SpawnArgs {
         scenario: &scenario,
@@ -349,7 +376,7 @@ async fn star4_all_to_one_via_hub() {
         schedule: Vec::new(),
         medium: None,
         propagation: None,
-        known_peers: Vec::new(),
+        known_peers: cards(&[(0, 1), (2, 1), (3, 1)]),
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
         delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
         duration_ms: 18_000,
@@ -410,7 +437,7 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
         delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
     };
-    let config_fn = |_: NodeId| fast_announce();
+    let config_fn = |_: NodeId| announced(fast_announce());
     let mut run = spawn_scenario(SpawnArgs {
         scenario: &scenario,
         config_fn: &config_fn,
@@ -530,7 +557,7 @@ async fn schedule_offline_online_cycles_announce_flow() {
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
         delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
     };
-    let config_fn = |_: NodeId| fast_announce();
+    let config_fn = |_: NodeId| announced(fast_announce());
     let mut run = spawn_scenario(SpawnArgs {
         scenario: &scenario,
         config_fn: &config_fn,
@@ -652,7 +679,7 @@ async fn determinism_run(seed: u64, loss_p: f64) -> DetFacts {
         schedule: Vec::new(),
         medium: None,
         propagation: None,
-        known_peers: Vec::new(),
+        known_peers: cards(&[(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]),
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
         delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
         duration_ms: DET_DURATION_MS,

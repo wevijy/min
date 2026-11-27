@@ -115,7 +115,11 @@ fn add_burst_recipients_are_paced_apart() {
         .build()
         .expect("paused runtime")
         .block_on(async {
-            let config_fn = |_id: NodeId| Config::default();
+            let config_fn = |_id: NodeId| {
+                let mut c = Config::default();
+                min_sim::met_by_announce(&mut c);
+                c
+            };
             let mut run = spawn_scenario(SpawnArgs {
                 scenario: &loaded.scenario,
                 config_fn: &config_fn,

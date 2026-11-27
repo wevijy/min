@@ -113,6 +113,9 @@ impl Scene {
         let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
         let our_dest = my_lxmf_dest.hash;
         let mut config = Config::default();
+        // TASK-592: the scene meets by announce and the permanent address.
+        config.announce.personal = true;
+        config.announce.answers_permanent = true;
         config.announce.self_interval_secs = 3600;
         config.announce.capacity_bps = capacity_bps;
         config.announce.rate_cap_percent = cap_percent;

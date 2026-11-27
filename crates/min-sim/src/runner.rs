@@ -67,6 +67,17 @@ pub struct RunOnce {
     pub trace: Vec<TraceRecord>,
 }
 
+/// TASK-592: switch `config` to the world before cards: the node sends its
+/// personal announce and answers on its permanent address. The library
+/// default is the app's (both off). A scene on this is a debt, moved to
+/// cards (`known_peers`) unless its subject is the announce or the permanent
+/// address itself; a scene file says the same with `personal_announce = true`
+/// and `answers_permanent = true` in `[node_config]`.
+pub fn met_by_announce(config: &mut Config) {
+    config.announce.personal = true;
+    config.announce.answers_permanent = true;
+}
+
 /// /// Node config from the scenario hints: relay mode and the self-announce interval.
 /// /// Public, because this is the interpretation of the `[node_config]` section —
 /// /// the hand-written harness tests must use the same one as the runner.
@@ -313,6 +324,7 @@ fixed = [[0, 3]]
 [node_config]
 relay = [1, 2]
 personal_announce = false
+answers_permanent = true
 "#;
 
     /// `UNLINK-1` (TASK-589): with the personal announce switched off no
@@ -350,10 +362,8 @@ personal_announce = false
     /// that its owner is in reach. The arm above is the control.
     #[tokio::test(start_paused = true)]
     async fn a_node_that_does_not_answer_for_its_permanent_address_is_not_found_by_it() {
-        let scene = LINE_NO_PERSONAL_ANNOUNCE.replace(
-            "personal_announce = false",
-            "personal_announce = false\nanswers_permanent = false",
-        );
+        let scene = LINE_NO_PERSONAL_ANNOUNCE
+            .replace("answers_permanent = true", "answers_permanent = false");
         let loaded = load_scenario_str(&scene).unwrap();
         assert!(!node_config(&loaded, NodeId(0)).announce.answers_permanent);
         let out = run_once(RunOnceArgs {
@@ -399,6 +409,7 @@ fixed = [[0, 1]]
 known_peers = [[0, 1]]
 meeting_secrets = false
 personal_announce = false
+answers_permanent = true
 "#;
 
     /// What a holder of the address and the key gets back from the node:
@@ -434,19 +445,28 @@ personal_announce = false
     async fn a_knock_on_the_permanent_address_gets_no_proof() {
         let (link_proofs, _, delivered) = answers_to_a_known_neighbour(KNOWN_NEIGHBOUR).await;
         assert!(link_proofs > 0 && delivered > 0, "control arm is dead");
-        let silent = KNOWN_NEIGHBOUR.replace(
-            "personal_announce = false",
-            "personal_announce = false\nanswers_permanent = false",
-        );
+        let silent =
+            KNOWN_NEIGHBOUR.replace("answers_permanent = true", "answers_permanent = false");
         assert_eq!(answers_to_a_known_neighbour(&silent).await, (0, 0, 0));
     }
 
-    /// The knob is a counterfactual arm: a scene that does not name it keeps
-    /// the announce.
+    /// TASK-592: a scene that does not name the knobs runs as the app does —
+    /// no personal announce, no answer on the permanent address; naming them
+    /// brings the world before cards back.
     #[test]
-    fn personal_announce_is_on_unless_the_scene_switches_it_off() {
+    fn personal_announce_is_off_unless_the_scene_switches_it_on() {
         let loaded = load_scenario_str(TWO_NODE).unwrap();
-        assert!(node_config(&loaded, NodeId(0)).announce.personal);
+        let config = node_config(&loaded, NodeId(0));
+        assert!(!config.announce.personal);
+        assert!(!config.announce.answers_permanent);
+        let on = TWO_NODE.replace(
+            "[node_config]",
+            "[node_config]\npersonal_announce = true\nanswers_permanent = true",
+        );
+        let loaded = load_scenario_str(&on).unwrap();
+        let config = node_config(&loaded, NodeId(0));
+        assert!(config.announce.personal);
+        assert!(config.announce.answers_permanent);
     }
 
     /// /// A run must return a filled summary without writing to disk —

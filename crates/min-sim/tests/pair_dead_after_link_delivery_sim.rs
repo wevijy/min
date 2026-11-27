@@ -114,6 +114,9 @@ fn wire() -> LinkModel {
 
 fn config() -> Config {
     let mut c = Config::default();
+    // TASK-592: the reading is timed from the first announce of C (field
+    // round 2026-10-26), so the scene runs in the world before cards.
+    min_sim::met_by_announce(&mut c);
     c.announce.self_interval_secs = ANNOUNCE_SECS;
     c.outbox.tick_interval_secs = 1;
     c

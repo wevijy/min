@@ -39,6 +39,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 const NODES: u32 = 6;
+/// The far end, the one node 0 writes to.
+const LAST: u32 = NODES - 1;
 const SEND_AT_MS: u64 = 20_000;
 /// How long the upgrade has to start after the send.
 const START_BUDGET_MS: u64 = 300_000;
@@ -67,6 +69,8 @@ preset = "ble"
 kind = "none"
 
 [node_config]
+# TASK-592: the two ends know each other through a card.
+known_peers = [[0, {LAST}], [{LAST}, 0]]
 relay_all = true
 "#
     )

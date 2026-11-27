@@ -114,6 +114,8 @@ async fn round_with_one_way(
     };
     let config_fn = move |id: NodeId| {
         let mut c = Config::default();
+        // TASK-592: the subject is the announce and the permanent address.
+        min_sim::met_by_announce(&mut c);
         if id == target {
             c.announce.self_interval_secs = TARGET_ANNOUNCE_SECS;
         } else {

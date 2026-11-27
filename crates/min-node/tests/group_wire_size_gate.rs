@@ -84,7 +84,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
 }
 
 fn fast_announce_config() -> Config {
-    let mut c = Config::default();
+    let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1;
     c
 }

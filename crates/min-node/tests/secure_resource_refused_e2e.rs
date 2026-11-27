@@ -69,7 +69,7 @@ const SHORT: usize = 64;
 /// Fast announces, and a queue that retries an unacknowledged row within
 /// seconds rather than the production half minute.
 fn fast_config() -> Config {
-    let mut c = Config::default();
+    let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1;
     c.outbox.tick_interval_secs = 1;
     c.outbox.unacked_deadline_secs = 5;

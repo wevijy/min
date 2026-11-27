@@ -63,6 +63,8 @@ node = 1
 clients = [0]
 
 [node_config]
+personal_announce = true
+answers_permanent = true
 # relay is intentionally empty: C is a propagation node, not a transport relay.
 self_announce_interval_secs = 2
 known_peers = [[0, 2], [2, 0]]

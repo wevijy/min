@@ -66,6 +66,8 @@ peers = [1, 2]
 [node_config]
 self_announce_interval_secs = 2
 known_peers = [[0, 6], [6, 0]]
+personal_announce = true
+answers_permanent = true
 
 [[schedule]]
 at_ms = 5000

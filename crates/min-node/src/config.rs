@@ -476,9 +476,10 @@ pub struct AnnounceConfig {
     pub jitter_seed: Option<u64>,
     /// `UNLINK-1` (TASK-589): whether the node puts its delivery address on
     /// the air unasked — the periodic self-announce and the card for a new
-    /// neighbour. `false` is the measurement arm "found by path request
-    /// alone"; answers to a path request stay. Set only by the simulator,
-    /// never read from `config.toml`.
+    /// neighbour. Off by default (TASK-592): a person's node is found on the
+    /// rendezvous addresses of its pairs. On for a service — a listening node,
+    /// a storage node — and for scenes that meet by announce. Never read from
+    /// `config.toml`.
     #[serde(skip, default = "personal_announce_default")]
     pub personal: bool,
     /// TASK-592: whether the node answers on its permanent delivery address:
@@ -486,14 +487,14 @@ pub struct AnnounceConfig {
     /// single packet (both are answered with a proof). Any of the three
     /// tells whoever holds the address that its owner is in reach. `false`
     /// leaves the node reachable on the addresses of its pairs and cards
-    /// only; its storage-node address is not touched. Set
-    /// by the products and the simulator, never read from `config.toml`.
+    /// only; its storage-node address is not touched. Off by default
+    /// (TASK-592), on beside `personal`; never read from `config.toml`.
     #[serde(skip, default = "personal_announce_default")]
     pub answers_permanent: bool,
 }
 
 fn personal_announce_default() -> bool {
-    true
+    false
 }
 
 impl Default for AnnounceConfig {
@@ -505,8 +506,8 @@ impl Default for AnnounceConfig {
             window_secs: DEFAULT_ANNOUNCE_WINDOW_SECS,
             endpoint: None,
             jitter_seed: None,
-            personal: true,
-            answers_permanent: true,
+            personal: personal_announce_default(),
+            answers_permanent: personal_announce_default(),
         }
     }
 }

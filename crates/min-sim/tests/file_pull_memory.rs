@@ -21,7 +21,7 @@ use min_node::config::Config;
 use min_node::events::FileTransferStatus;
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::{
-    spawn_scenario, LinkModel, LossModel, MtuPolicy, NodeId, Scenario, ScheduledAction,
+    spawn_scenario, KnownPeer, LinkModel, LossModel, MtuPolicy, NodeId, Scenario, ScheduledAction,
     ScheduledEvent, SpawnArgs, Topology, Workload,
 };
 
@@ -94,7 +94,17 @@ async fn pull(bytes: u64) {
         }],
         medium: None,
         propagation: None,
-        known_peers: Vec::new(),
+        // TASK-592: contacts made through a card, as in the app.
+        known_peers: vec![
+            KnownPeer {
+                who: from,
+                peer: to,
+            },
+            KnownPeer {
+                who: to,
+                peer: from,
+            },
+        ],
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
         delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
         duration_ms: 0,

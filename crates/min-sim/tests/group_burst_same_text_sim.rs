@@ -42,6 +42,8 @@ name = "burst"
 
 [node_config]
 self_announce_interval_secs = 5
+personal_announce = true
+answers_permanent = true
 "#;
 
 /// What became of `texts`, sent by the owner at once.

@@ -91,6 +91,7 @@ fn spawn_node(
     }
     let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
     let mut config = Config::default();
+    min_sim::met_by_announce(&mut config);
     config.announce.self_interval_secs = 2;
     let cancel = CancellationToken::new();
     let (ev_tx, mut ev_rx) = mpsc::channel(1024);

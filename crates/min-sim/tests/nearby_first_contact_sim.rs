@@ -64,8 +64,12 @@ fn scene(medium: Medium, arm: Arm, seed: u64) -> String {
         }
     };
     let node_config = match arm {
-        Arm::MetAfterStartFastTick => "[node_config]\nself_announce_interval_secs = 10\n",
-        _ => "",
+        // TASK-592: the subject is the card a neighbour hears, so the scene
+        // runs in the world before cards.
+        Arm::MetAfterStartFastTick => {
+            "[node_config]\nself_announce_interval_secs = 10\npersonal_announce = true\nanswers_permanent = true\n"
+        }
+        _ => "[node_config]\npersonal_announce = true\nanswers_permanent = true\n",
     };
     let schedule = match arm {
         Arm::MetAfterStart | Arm::MetAfterStartFastTick => {
@@ -285,6 +289,8 @@ kind = "none"
 
 [node_config]
 relay = [1]
+personal_announce = true
+answers_permanent = true
 
 [[schedule]]
 at_ms = {MEET_MS}
@@ -368,6 +374,8 @@ kind = "none"
 
 [node_config]
 self_announce_interval_secs = 240
+personal_announce = true
+answers_permanent = true
 "#
     );
     let loaded = load_scenario_str(&scene).expect("scene parses");

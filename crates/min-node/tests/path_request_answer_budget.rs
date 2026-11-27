@@ -102,6 +102,9 @@ async fn arm(requests: usize) -> Arm {
     let store = Store::open_in_memory().expect("in-memory store");
 
     let mut config = Config::default();
+    // TASK-592: the scene meets by announce and the permanent address.
+    config.announce.personal = true;
+    config.announce.answers_permanent = true;
     // The card tick — once per second: without it 'the node stopped announcing itself'
     // cannot be observed, the own-card cap simply has nothing to attach to.
     config.announce.self_interval_secs = 1;

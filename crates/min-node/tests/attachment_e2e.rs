@@ -45,7 +45,7 @@ fn make_image(seed: u32, len: usize) -> Vec<u8> {
 }
 
 fn fast_announce_config() -> Config {
-    let mut c = Config::default();
+    let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1; // the peer learns about us quickly
     c
 }

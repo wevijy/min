@@ -35,7 +35,7 @@
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
-use min_node::config::{Config, UploadAuth};
+use min_node::config::UploadAuth;
 use min_node::events::PropagationSyncStatus;
 use min_node::link::pq::LinkPqFailure;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent, SendStatus};
@@ -126,7 +126,7 @@ async fn upload_scene(point_at_delivery: bool) -> Verdict {
     // --- node-C: a real storage node (with `my_propagation_dest`, so the
     //     responder half of the upgrade exists). ---
     let c_db = tmp_db("c");
-    let mut c_config = Config::default();
+    let mut c_config = common::met_by_announce();
     c_config.announce.self_interval_secs = 1;
     c_config.propagation.enabled = true;
     c_config.propagation.enforce_stamps = true;
@@ -187,7 +187,7 @@ async fn upload_scene(point_at_delivery: bool) -> Verdict {
         })
         .unwrap();
     }
-    let mut a_config = Config::default();
+    let mut a_config = common::met_by_announce();
     a_config.announce.self_interval_secs = 1;
     a_config.propagation.node_dest_hex = Some(hex::encode(node_addr));
     a_config.propagation.upload_auth = UploadAuth::Identify;

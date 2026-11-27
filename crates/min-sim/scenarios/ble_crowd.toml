@@ -171,6 +171,8 @@ payload_bytes = 128
 pairs = "random"
 
 [node_config]
+personal_announce = true
+answers_permanent = true
 # Production default (config.rs:15). Do not lower it here: the announce interval is
 # the main multiplier of service traffic, and the whole capacity question rests on it.
 self_announce_interval_secs = 240

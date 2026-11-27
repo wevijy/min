@@ -78,6 +78,8 @@ clients = {clients}
 
 [node_config]
 known_peers = [[0, 2], [2, 0]]
+personal_announce = true
+answers_permanent = true
 
 [[schedule]]
 at_ms = {LEAVE_AT_MS}
@@ -103,6 +105,7 @@ impl Scene {
         let loaded = load_scenario_str(&scene_toml(with_node)).expect("scene parses");
         let config_fn = |_id: NodeId| {
             let mut c = Config::default();
+            min_sim::met_by_announce(&mut c);
             c.announce.self_interval_secs = 5;
             c
         };

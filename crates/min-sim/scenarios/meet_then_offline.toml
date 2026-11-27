@@ -76,6 +76,8 @@ node = 1
 clients = [0]
 
 [node_config]
+personal_announce = true
+answers_permanent = true
 # relay is deliberately empty: C is a propagation node, not a transport relay.
 self_announce_interval_secs = 2
 # known_peers is EMPTY: the whole acquaintance travels over the air.

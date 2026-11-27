@@ -14,7 +14,6 @@ use min_identity::ADDRESS_LEN;
 use std::time::{Duration, Instant};
 
 use min_identity::{Destination, PrivateIdentity};
-use min_node::config::Config;
 use min_node::config::PropagationConfig;
 use min_node::handlers::{
     build_self_announce, handle_incoming_data, handle_incoming_data_paired,
@@ -440,7 +439,7 @@ async fn announce_initiates_delivery_link_and_retains_until_proof() {
 
     let node_lxmf = Destination::single_input(&node_id.public(), "lxmf", &["delivery"]).unwrap();
     let node_prop = Destination::single_input(&node_id.public(), "lxmf", &["propagation"]).unwrap();
-    let mut config = Config::default();
+    let mut config = common::met_by_announce();
     config.propagation.enabled = true;
 
     let store = Store::open(&db, None).unwrap();
@@ -545,7 +544,7 @@ async fn propagation_node_announces_both_delivery_and_propagation_dests() {
     let lxmf_hash = node_lxmf.hash;
     let prop_hash = node_prop.hash;
 
-    let mut config = Config::default();
+    let mut config = common::met_by_announce();
     config.propagation.enabled = true;
     config.announce.self_interval_secs = 1; // fast tick for the test
 

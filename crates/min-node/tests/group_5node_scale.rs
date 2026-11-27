@@ -34,7 +34,7 @@ mod common;
 use common::{discard_scene_dirs, tmp_db, E2E_SHUTDOWN_WAIT, E2E_STAGE_TIMEOUT};
 
 fn fast_announce(relay: bool) -> Config {
-    let mut c = Config::default();
+    let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1;
     if relay {
         c.transport.mode = TransportMode::On;

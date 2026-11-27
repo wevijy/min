@@ -21,7 +21,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
-use min_node::config::Config;
 use min_node::{node_loop, EventSink, Metrics, NodeContext};
 use min_store::Store;
 use min_transport::{
@@ -134,7 +133,7 @@ async fn stop_right_after_a_pair_use(tag: &str, stop: Stop) {
             // window's end, and the slack for a loaded host is widest.
             Stop::Window => WRITE_DEBOUNCE.as_secs(),
         },
-        config: Config::default(),
+        config: common::met_by_announce(),
         events_tx: Some(EventSink::test(events_tx).with_metrics(metrics.clone())),
         shutdown: Some(cancel.clone()),
         commands: None,

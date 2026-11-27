@@ -46,7 +46,7 @@ use common::tmp_db;
 /// We send the announce often: the scene measures not the announce period, but whether
 /// anything at all happens after it arrives.
 fn fast_announce() -> Config {
-    let mut c = Config::default();
+    let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1;
     c
 }

@@ -28,7 +28,7 @@ use common::tmp_db;
 const MIB: usize = 1 << 20;
 
 fn fast_config() -> Config {
-    let mut c = Config::default();
+    let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1;
     c.outbox.tick_interval_secs = 1;
     c

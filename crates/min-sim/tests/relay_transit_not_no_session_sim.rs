@@ -35,6 +35,8 @@ preset = "tcp_lan"
 kind = "none"
 
 [node_config]
+# TASK-592: the two ends know each other through a card.
+known_peers = [[0, 2], [2, 0]]
 relay_all = true
 "#;
 

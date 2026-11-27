@@ -42,7 +42,6 @@
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
-use min_node::config::Config;
 use min_node::events::{LinkRole, PropagationSyncStatus};
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_store::known_dest::KnownDest;
@@ -126,7 +125,7 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
         })
         .unwrap();
     }
-    let mut c_config = Config::default();
+    let mut c_config = common::met_by_announce();
     c_config.announce.self_interval_secs = 1;
     c_config.propagation.enabled = true;
 
@@ -164,7 +163,7 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
         })
         .unwrap();
     }
-    let mut b_config = Config::default();
+    let mut b_config = common::met_by_announce();
     // Counterfactual: zero bytes of announce budget ⇒ B is silent on the air, C does
     // not learn its path, and the push cannot run.
     b_config.announce.rate_cap_percent = 0.0;
@@ -464,7 +463,7 @@ async fn drain_seeded_queue(queue_depth: usize, tag: &str) -> Drained {
         })
         .unwrap();
     }
-    let mut c_config = Config::default();
+    let mut c_config = common::met_by_announce();
     c_config.announce.self_interval_secs = 1;
     c_config.propagation.enabled = true;
 
@@ -500,7 +499,7 @@ async fn drain_seeded_queue(queue_depth: usize, tag: &str) -> Drained {
         })
         .unwrap();
     }
-    let mut b_config = Config::default();
+    let mut b_config = common::met_by_announce();
     b_config.announce.rate_cap_percent = 0.0;
     b_config.propagation.node_dest_hex = Some(hex::encode(c_prop.hash));
 

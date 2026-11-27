@@ -71,6 +71,7 @@ fn config(wire: Wire) -> Config {
     let mut c = Config::default();
     c.announce.self_interval_secs = ANNOUNCE_SECS;
     c.announce.personal = wire == Wire::Announced;
+    c.announce.answers_permanent = wire == Wire::Announced;
     c.outbox.tick_interval_secs = 1;
     c
 }

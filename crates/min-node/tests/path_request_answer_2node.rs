@@ -48,7 +48,7 @@ use common::tmp_db;
 /// Mute the periodic self-announce: only a PathRequest-answer may
 /// deliver Bob's announce to Alice within the test window.
 fn no_periodic_announce_config() -> Config {
-    let mut c = Config::default();
+    let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 3600;
     c
 }

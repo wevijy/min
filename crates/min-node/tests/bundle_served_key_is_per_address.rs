@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
-use min_node::config::Config;
 use min_node::link::initiator::{build_direct_link_request, complete_initiated_link};
 use min_node::link::state::LinkRole;
 use min_node::{node_loop, EventSink, Metrics, NodeContext, NodeEvent};
@@ -48,7 +47,7 @@ async fn one_link_serves_part_a_for_both_addresses_of_a_node() {
         "scene: one identity, two addresses"
     );
 
-    let mut config = Config::default();
+    let mut config = common::met_by_announce();
     config.propagation.enabled = true;
     // Silent on the air: the arm is about answers to requests, not announces.
     config.announce.rate_cap_percent = 0.0;

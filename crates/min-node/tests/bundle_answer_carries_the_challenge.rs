@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
-use min_node::config::Config;
 use min_node::link::initiator::{build_direct_link_request, complete_initiated_link};
 use min_node::link::state::LinkRole;
 use min_node::resource_session::{is_resource_context, ResourceLinkContext};
@@ -45,7 +44,7 @@ async fn owner_answers_about_itself_with_the_askers_challenge() {
     let delivery_hash = delivery.hash;
     let core64 = me.public().to_bytes();
 
-    let mut config = Config::default();
+    let mut config = common::met_by_announce();
     // Silent on the air: the arm is about answers to requests, not announces.
     config.announce.rate_cap_percent = 0.0;
 

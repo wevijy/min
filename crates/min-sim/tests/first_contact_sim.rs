@@ -63,7 +63,11 @@ fn run_scene(seed: u64) -> Outcome {
         .build()
         .expect("paused runtime")
         .block_on(async {
-            let config_fn = |id: NodeId| min_sim::runner::node_config(&loaded, id);
+            let config_fn = |id: NodeId| {
+                let mut c = min_sim::runner::node_config(&loaded, id);
+                min_sim::met_by_announce(&mut c);
+                c
+            };
             let mut run = spawn_scenario(SpawnArgs {
                 scenario: &loaded.scenario,
                 config_fn: &config_fn,

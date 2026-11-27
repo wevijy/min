@@ -46,7 +46,7 @@ use common::{tmp_db, E2E_STAGE_TIMEOUT};
 
 /// A node that sends no announces: cap = 0% of the band ⇒ `can_send` is always false.
 fn silent_config() -> Config {
-    let mut c = Config::default();
+    let mut c = common::met_by_announce();
     c.announce.rate_cap_percent = 0.0;
     c
 }

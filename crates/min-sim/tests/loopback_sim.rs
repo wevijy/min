@@ -23,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 
 fn fast_announce_config() -> Config {
     let mut c = Config::default();
+    // TASK-592: the subject is the announce and the permanent address.
+    min_sim::met_by_announce(&mut c);
     c.announce.self_interval_secs = 1;
     c
 }

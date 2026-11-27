@@ -74,6 +74,8 @@ clients = [3]
 peers = [1]
 
 [node_config]
+personal_announce = true
+answers_permanent = true
 # relay is deliberately empty: A and B are storage nodes, not transport relays.
 self_announce_interval_secs = 2
 # The recipient pre-key at S and SEC-5 at R — exactly as in `propagation_offline.toml`.

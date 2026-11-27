@@ -340,6 +340,8 @@ payload_bytes = 72
 [node_config]
 self_announce_interval_secs = 5
 relay = [1]
+personal_announce = true
+answers_permanent = true
 "#;
 
 /// (g): three group messages; the hook loses the first ack on its last hop.
@@ -396,6 +398,8 @@ node = 2
 [node_config]
 self_announce_interval_secs = 5
 relay = [1]
+personal_announce = true
+answers_permanent = true
 "#;
 
 /// (b′) with a group message in place of the 1-1: it goes as one packet
@@ -1446,7 +1450,7 @@ fn scene_clock_back(restart: bool, group: bool) -> String {
         "schema_version = 1\nname = \"pair_owner_clock_back\"\nseed = 1\nnodes = 3\n\
          duration_ms = {}\n\n[topology]\nkind = \"line\"\n\n[link]\npreset = \"tcp_lan\"\n\n\
          [workload]\nkind = \"none\"\n\n{schedule}\
-         [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\n",
+         [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\npersonal_announce = true\nanswers_permanent = true\n",
         if group { 300_000 } else { 90_000 }
     )
 }
@@ -1620,7 +1624,7 @@ fn scene_bundle_at_the_node_only() -> String {
          [[schedule]]\nat_ms = 120000\naction = \"node_offline\"\nnode = 2\n\n\
          {}[[schedule]]\nat_ms = 900000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
          [[schedule]]\nat_ms = 1100000\naction = \"node_online\"\nnode = 2\n\n\
-         [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\n",
+         [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\npersonal_announce = true\nanswers_permanent = true\n",
         shift(60_000, 8 * DAY_MS),
         shift(130_000, 20 * DAY_MS + 12 * HOUR_MS),
     )
@@ -1710,6 +1714,8 @@ payload_bytes = 64
 [node_config]
 self_announce_interval_secs = 5
 relay = [1]
+personal_announce = true
+answers_permanent = true
 "#;
 
 /// A's first send to an offline B waits for B's bundle, so after the direct
@@ -1941,7 +1947,7 @@ fn scene_lost_slots() -> String {
      [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
      [[schedule]]\nat_ms = 180000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
      [[schedule]]\nat_ms = 240000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
-     [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\n"
+     [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\npersonal_announce = true\nanswers_permanent = true\n"
         .to_string()
 }
 
@@ -2008,7 +2014,7 @@ fn scene_rolled_back_slots() -> String {
          [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
          [[schedule]]\nat_ms = 180000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
          [[schedule]]\nat_ms = 240000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
-         [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\n"
+         [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\npersonal_announce = true\nanswers_permanent = true\n"
     )
 }
 
@@ -2080,7 +2086,7 @@ fn scene_rolled_back_push() -> String {
          [[schedule]]\nat_ms = 150000\naction = \"group_create\"\nnode = 3\nmembers = [2]\nname = \"push-scene\"\n\n\
          [[schedule]]\nat_ms = 400000\naction = \"node_online\"\nnode = 2\n\n\
          [[schedule]]\nat_ms = 600000\naction = \"group_send\"\nnode = 3\npayload_bytes = 72\n\n\
-         [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\n"
+         [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\npersonal_announce = true\nanswers_permanent = true\n"
     )
 }
 
@@ -2164,7 +2170,7 @@ impl NewMembersScene {
             "schema_version = 1\nname = \"pair_new_members\"\nseed = 1\nnodes = {}\n\
              duration_ms = {}\n\n[topology]\nkind = \"star\"\nhub = 1\n\n[link]\npreset = \"tcp_lan\"\n\n\
              [workload]\nkind = \"none\"\n\n[propagation]\nenabled = true\nnode = 1\nclients = [0, {members}]\n\n\
-             {schedule}[node_config]\nself_announce_interval_secs = 30\nrelay = [1]\n",
+             {schedule}[node_config]\nself_announce_interval_secs = 30\nrelay = [1]\npersonal_announce = true\nanswers_permanent = true\n",
             self.members + 2,
             self.duration_ms,
         )
@@ -2576,7 +2582,7 @@ impl ServeScene<'_> {
             "schema_version = 1\nname = \"pair_serve\"\nseed = 1\nnodes = {nodes}\n\
              duration_ms = {}\n\n[topology]\nkind = \"star\"\nhub = 1\n\n[link]\npreset = \"tcp_lan\"\n\n\
              [workload]\nkind = \"none\"\n\n[propagation]\nenabled = true\nnode = 1\nclients = [{clients}]\n\n\
-             {schedule}[node_config]\nself_announce_interval_secs = 30\nrelay = [1]\n\n\
+             {schedule}[node_config]\nself_announce_interval_secs = 30\nrelay = [1]\npersonal_announce = true\nanswers_permanent = true\n\n\
              [node_config.bundle_serve]\nwindow_secs = {}\nself_per_hop = 0\n{}",
             self.duration_ms,
             SERVE_WINDOW_MS / 1000,

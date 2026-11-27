@@ -82,6 +82,8 @@ node = 1
 
 [node_config]
 self_announce_interval_secs = 5
+personal_announce = true
+answers_permanent = true
 "#
     );
     toml

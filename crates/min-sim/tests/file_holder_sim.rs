@@ -51,6 +51,7 @@ const STAGE: Duration = Duration::from_secs(900);
 
 fn config(id: NodeId) -> Config {
     let mut c = Config::default();
+    min_sim::met_by_announce(&mut c);
     c.announce.self_interval_secs = 2;
     c.outbox.tick_interval_secs = 1;
     if id == C {

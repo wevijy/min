@@ -891,7 +891,7 @@ fn bound_row(dest: [u8; ADDRESS_LEN], peer: &PrivateIdentity) -> KnownDest {
 /// A PN whose operator lets `allowed` upload without a stamp, with `peer` in
 /// its peer table and proved.
 fn pn_with_allow_list(allowed: &PrivateIdentity, peer: &PrivateIdentity) -> Node {
-    let mut config = Config::default();
+    let mut config = common::met_by_announce();
     config.propagation.enabled = true;
     config.propagation.enforce_stamps = true;
     config.propagation.stamp_cost = COST;
@@ -1261,12 +1261,12 @@ impl Pair {
             .unwrap_or_else(|| bound_row(r_dest, &r_id));
         let i_row = bound_row(i_prop, &i_id);
         let i_delivery = delivery_of(&i_id);
-        let mut config = Config::default();
+        let mut config = common::met_by_announce();
         tweak_i(&mut config);
         let mut i = Node::start("i", i_id, config, true, move |store| {
             store.known_dest_upsert(&r_row).unwrap();
         });
-        let mut config = Config::default();
+        let mut config = common::met_by_announce();
         config.propagation.enabled = true;
         config.propagation.peers = vec![hex::encode(i_prop)];
         tweak_r(&mut config);
@@ -1745,7 +1745,7 @@ async fn n25_peer_takes_its_mailbox_classically() {
         min_ratchet::offline_envelope::seal_offline_envelope(&p_delivery, &x25519, &ek, &body)
             .unwrap();
 
-    let mut config = Config::default();
+    let mut config = common::met_by_announce();
     config.propagation.enabled = true;
     config.propagation.peers = vec![hex::encode(propagation_of(&p))];
     // The client needs a path to the PN: the PN announces every second.
@@ -1770,7 +1770,7 @@ async fn n25_peer_takes_its_mailbox_classically() {
     );
     let pn_prop = pn.ids.propagation.as_ref().unwrap().hash;
 
-    let mut config = Config::default();
+    let mut config = common::met_by_announce();
     config.propagation.node_dest_hex = Some(hex::encode(pn_prop));
     config.announce.rate_cap_percent = 0.0;
     let alice_row = bound_row(alice_dest, &alice);
@@ -1814,7 +1814,7 @@ fn responder_node(
     tweak: impl FnOnce(&mut Config),
     seed: impl FnOnce(&Store),
 ) -> Node {
-    let mut config = Config::default();
+    let mut config = common::met_by_announce();
     config.propagation.enabled = true;
     config.propagation.peers = peers.iter().map(hex::encode).collect();
     tweak(&mut config);
@@ -2855,7 +2855,7 @@ async fn plain_lxmf_on_link(
         store_refuses,
         "the scene did not assemble: the store writes iff it should"
     );
-    let mut node = Node::start_with_store("r", me, Config::default(), false, store);
+    let mut node = Node::start_with_store("r", me, common::met_by_announce(), false, store);
     let dest = node.ids.lxmf.hash;
     assert_eq!(dest[0], first_byte);
     let mut frames = Frames::of(&mut node);
@@ -3206,7 +3206,7 @@ fn core_only_row(dest: [u8; ADDRESS_LEN], who: &PrivateIdentity, hops: u8) -> Kn
 
 /// R's config for the N21 scenes: P is a peer.
 fn peer_config(p_prop: [u8; ADDRESS_LEN]) -> Config {
-    let mut config = Config::default();
+    let mut config = common::met_by_announce();
     config.propagation.enabled = true;
     config.propagation.peers = vec![hex::encode(p_prop)];
     config
@@ -3432,7 +3432,7 @@ fn node_as_i_on(
     let mut node = Node::start_with_store(
         "i",
         PrivateIdentity::generate(),
-        Config::default(),
+        common::met_by_announce(),
         true,
         store,
     );
@@ -4090,12 +4090,12 @@ impl DeliveryPair {
         let i_lxmf = delivery_of(&i_id);
         let (r_lxmf, r_prop) = (delivery_of(&r_id), propagation_of(&r_id));
         let rows = [bound_row(r_lxmf, &r_id), bound_row(r_prop, &r_id)];
-        let mut i = Node::start("i", i_id, Config::default(), false, move |store| {
+        let mut i = Node::start("i", i_id, common::met_by_announce(), false, move |store| {
             for row in &rows {
                 store.known_dest_upsert(row).unwrap();
             }
         });
-        let mut r_config = Config::default();
+        let mut r_config = common::met_by_announce();
         r_config.propagation.enabled = r_is_pn;
         let mut r = Node::start("r", r_id, r_config, r_is_pn, |_| {});
         let tap = join_tapped(&mut i, &mut r, |_, _| Act::Pass);
@@ -4297,13 +4297,13 @@ impl PnScene {
                 .propagation_store(&tid, &bob_dest, &envelope, min_store::now_ms(), None)
                 .unwrap());
         }
-        let mut pn_config = Config::default();
+        let mut pn_config = common::met_by_announce();
         pn_config.propagation.enabled = true;
         let pn_id = PrivateIdentity::generate();
         let pn_dest = propagation_of(&pn_id);
         let mut pn = Node::start_with_store("pn", pn_id, pn_config, true, store);
         // The PN is Bob's own: its deliveries get a lane ticket (TASK-153).
-        let mut bob_config = Config::default();
+        let mut bob_config = common::met_by_announce();
         bob_config.propagation.node_dest_hex = Some(hex::encode(pn_dest));
         if !bob_upgrades {
             bob_config.link_pq.accepted_versions = Vec::new();
@@ -4512,7 +4512,7 @@ impl ChatEnd {
         store
             .known_dest_upsert(&bound_row(peer.dest, &peer.identity()))
             .unwrap();
-        let mut config = Config::default();
+        let mut config = common::met_by_announce();
         if !upgrades {
             config.link_pq.accepted_versions = Vec::new();
         }
@@ -4909,7 +4909,7 @@ async fn a_delivery_ack_on_a_classical_link_is_dropped() {
 /// R's config for the TASK-149 scenes: a propagation node with no peers, so
 /// §6.4 item 6's PeerTable case never applies.
 fn no_peer_config() -> Config {
-    let mut config = Config::default();
+    let mut config = common::met_by_announce();
     config.propagation.enabled = true;
     config
 }
@@ -5044,7 +5044,7 @@ async fn r_acks_the_pairs_of_i_after_its_first_packet_under_the_new_key() {
     let db = common::tmp_db("r");
     let store = Store::open(&db, None).expect("a store of its own file");
     save_inbound_pair(&store, p.delivery.hash);
-    let mut config = Config::default();
+    let mut config = common::met_by_announce();
     config.propagation.enabled = true;
     let mut r = Node::start_with_store("r", PrivateIdentity::generate(), config, true, store);
     let mut frames = Frames::of(&mut r);

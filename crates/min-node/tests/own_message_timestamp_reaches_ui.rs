@@ -42,7 +42,7 @@ use common::tmp_db;
 const STEP: Duration = Duration::from_secs(20);
 
 fn fast_announce_config() -> Config {
-    let mut c = Config::default();
+    let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1;
     c
 }

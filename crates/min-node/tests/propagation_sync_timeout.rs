@@ -32,7 +32,6 @@
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
-use min_node::config::Config;
 use min_node::events::PropagationSyncStatus;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_store::Store;
@@ -70,7 +69,7 @@ async fn ask_for_mail(point_at_delivery: bool) -> Outcome {
     let c_lxmf = Destination::single_input(&node_pub, "lxmf", &["delivery"]).unwrap();
     let c_prop = Destination::single_input(&node_pub, "lxmf", &["propagation"]).unwrap();
     let c_db = tmp_db("c");
-    let mut c_config = Config::default();
+    let mut c_config = common::met_by_announce();
     c_config.announce.self_interval_secs = 1;
     c_config.propagation.enabled = true;
 
@@ -102,7 +101,7 @@ async fn ask_for_mail(point_at_delivery: bool) -> Outcome {
     let bob = PrivateIdentity::generate();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let b_db = tmp_db("b");
-    let mut b_config = Config::default();
+    let mut b_config = common::met_by_announce();
     b_config.propagation.node_dest_hex = Some(hex::encode(asked_for));
 
     // B has a BOUND ML-DSA identity of C — the one from which the storage address is derived.

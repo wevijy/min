@@ -61,7 +61,7 @@ const SETTLE: Duration = Duration::from_secs(3);
 const QUIET: Duration = Duration::from_secs(15);
 
 fn fast_config() -> Config {
-    let mut c = Config::default();
+    let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1;
     c.outbox.tick_interval_secs = 1;
     c

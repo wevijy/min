@@ -420,7 +420,14 @@ async fn the_cli_and_a_phone_swap_cards_then_text_and_files() {
             my_propagation_dest: None,
             store: pc_store,
             seconds: 0,
-            config: fast_config(),
+            // The CLI listens, so it is a service, as `--listen` makes it
+            // (TASK-592): it announces and answers on its address.
+            config: {
+                let mut c = fast_config();
+                c.announce.personal = true;
+                c.announce.answers_permanent = true;
+                c
+            },
             events_tx: Some(EventSink::test(pc_ev_tx)),
             shutdown: Some(cancel_pc.clone()),
             commands: Some(pc_cmd_rx),

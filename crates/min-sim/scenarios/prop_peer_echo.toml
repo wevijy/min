@@ -62,6 +62,8 @@ peers = [1, 2]
 [node_config]
 self_announce_interval_secs = 2
 known_peers = [[0, 4], [4, 0]]
+personal_announce = true
+answers_permanent = true
 # TASK-594: the node pushes this mail when the addressee announces, which it
 # can do only for mail filed under the addressee's own address: the contact
 # is made by a bare address. Mail of a pair with a meeting secret lies in a

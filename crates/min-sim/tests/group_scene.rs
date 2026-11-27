@@ -83,6 +83,7 @@ fn run_scene_on(seed: u64, scenario_toml: &str) -> GroupOutcome {
     runtime.block_on(async {
         let config_fn = |_id: NodeId| {
             let mut c = Config::default();
+            min_sim::met_by_announce(&mut c);
             c.announce.self_interval_secs = 5;
             c
         };

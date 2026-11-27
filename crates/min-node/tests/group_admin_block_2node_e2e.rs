@@ -31,7 +31,7 @@ mod common;
 use common::{tmp_db, E2E_STAGE_TIMEOUT};
 
 fn fast_announce(server: bool) -> Config {
-    let mut c = Config::default();
+    let mut c = common::met_by_announce();
     c.announce.self_interval_secs = 1;
     if server {
         c.transport.mode = TransportMode::On;

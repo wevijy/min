@@ -62,6 +62,8 @@ fn spawn_node(name: &str, iface: min_sim::SimInterface, relay_phone: bool) -> No
     let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
     let dest_hash = my_lxmf_dest.hash;
     let mut config = Config::default();
+    // TASK-592: the nodes are built by hand and meet by announce.
+    min_sim::met_by_announce(&mut config);
     config.announce.self_interval_secs = 2;
     config.outbox.tick_interval_secs = 1;
     if relay_phone {

@@ -44,6 +44,19 @@ use std::time::Duration;
 /// The last argument is still probabilistic, so it is not the only defense:
 /// coincidence is checked explicitly and fails loudly. Silently entering a foreign
 /// directory is worse than not starting.
+/// TASK-592: the config of a node in a scene that meets its peers by
+/// announce and asks them on their permanent addresses — the world before
+/// cards. The library default is the app's: no personal announce and no
+/// answer on the permanent address. Each scene on this helper is a debt: it
+/// moves to cards (a pair secret on both ends) unless its subject is the
+/// announce or the permanent address itself.
+pub fn met_by_announce() -> min_node::config::Config {
+    let mut c = min_node::config::Config::default();
+    c.announce.personal = true;
+    c.announce.answers_permanent = true;
+    c
+}
+
 pub fn tmp_db(tag: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     // Sweep yesterday's leftovers — once per process, on entry, not on exit.

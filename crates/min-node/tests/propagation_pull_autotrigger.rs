@@ -34,7 +34,6 @@
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
-use min_node::config::Config;
 use min_node::events::{LinkRole, PropagationSyncStatus};
 use min_node::{node_loop, NodeContext, NodeEvent};
 use min_store::known_dest::KnownDest;
@@ -134,7 +133,7 @@ async fn spawn_scene(
         })
         .unwrap();
     }
-    let mut c_config = Config::default();
+    let mut c_config = common::met_by_announce();
     c_config.announce.self_interval_secs = c_announce_interval_secs;
     c_config.propagation.enabled = true;
 
@@ -184,7 +183,7 @@ async fn spawn_scene(
             .unwrap();
         }
     }
-    let mut b_config = Config::default();
+    let mut b_config = common::met_by_announce();
     // The counterfactual is built into the scene (as in propagation_pull_e2e.rs): B stays silent on
     // the air ⇒ the push (deliver_propagation_queue on the recipient's announce) on
     // C's side is structurally impossible. What arrived, arrived via the sync.
@@ -193,7 +192,7 @@ async fn spawn_scene(
         b_config.propagation.node_dest_hex = Some(hex::encode(c_prop.hash));
     }
     // b_configures_node_dest = false: node_dest_hex stays None
-    // (Config::default()) — this is the counterfactual of this file.
+    // (common::met_by_announce()) — this is the counterfactual of this file.
 
     let cancel_b = CancellationToken::new();
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);

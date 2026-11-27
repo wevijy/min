@@ -484,6 +484,16 @@ fn graph_node_config() -> Config {
 /// current-thread runtime, as every scene of this crate.
 pub async fn run(graph: &RandomGraph, arm: Arm) -> anyhow::Result<(Observation, RunReport)> {
     let mut scenario = graph.scenario.clone();
+    // TASK-592: the ends of every send know each other through a card, both
+    // ways, as contacts in the app do.
+    for send in &graph.sends {
+        for (who, peer) in [(send.from, send.to), (send.to, send.from)] {
+            let known = crate::KnownPeer { who, peer };
+            if !scenario.known_peers.contains(&known) {
+                scenario.known_peers.push(known);
+            }
+        }
+    }
     if let (true, Some(first)) = (arm.drop_first_recipient, graph.sends.first()) {
         scenario.schedule.push(ScheduledEvent {
             at_ms: WARMUP_MS,
