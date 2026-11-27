@@ -527,6 +527,10 @@ pub struct PendingPqLink {
     pub sent_at: Instant,
     /// No `LinkProof` within it ⇒ `failed_timeout`.
     pub lp_wait: Duration,
+    /// TASK-592: the contact pair when the Link was asked on its rendezvous
+    /// address; the upgrade then runs under the pair's secret, as the chat
+    /// Link's does.
+    pub pair: Option<crate::link::state::PairLink>,
 }
 
 /// TASK-595: a pair secret this node offered on `link_id`.

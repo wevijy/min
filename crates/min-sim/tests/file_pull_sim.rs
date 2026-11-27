@@ -33,9 +33,14 @@ const MIB: u64 = 1 << 20;
 /// The moment the file goes: announces have converged by then.
 const SEND_AT_MS: u64 = 15_000;
 
+/// TASK-592: the nodes run as the app does: no personal announce, no answer
+/// on the permanent address, contacts made through a card (`scenario`). A
+/// pull to the sender's own address would never be proved.
 fn config(relay: bool) -> Config {
     let mut c = Config::default();
     c.announce.self_interval_secs = 1;
+    c.announce.personal = false;
+    c.announce.answers_permanent = false;
     c.outbox.tick_interval_secs = 1;
     if relay {
         c.transport.mode = TransportMode::On;
@@ -72,7 +77,16 @@ fn scenario(nodes: u32, link: LinkModel, from: NodeId, to: NodeId, bytes: u64) -
         }],
         medium: None,
         propagation: None,
-        known_peers: Vec::new(),
+        known_peers: vec![
+            KnownPeer {
+                who: from,
+                peer: to,
+            },
+            KnownPeer {
+                who: to,
+                peer: from,
+            },
+        ],
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
         delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
         duration_ms: 0,

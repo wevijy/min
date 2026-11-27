@@ -219,7 +219,29 @@ pub(super) async fn open_pq_link<T: Transport>(
         lu::ResponderKey::Bound { identity, .. } => identity.to_bytes(),
         lu::ResponderKey::NeedsBundle { core } => core.to_bytes(),
     };
-    let built = crate::link::initiator::build_direct_link_request(dest_hash, core);
+    // TASK-592: a leg to a contact (a file pull from its sender) goes to the
+    // pair's rendezvous address, as the chat Link does; a node that does not
+    // answer on its permanent address would never prove it. A storage node
+    // has no pair secret and is asked on its own address; a masked Link names
+    // nobody and is asked there too.
+    let built = match mask {
+        None => {
+            super::secure_establish::link_request_to_contact(
+                transport,
+                &mut state.rendezvous,
+                dest_hash,
+                core,
+            )
+            .await
+        }
+        Some(_) => crate::link::initiator::build_direct_link_request(dest_hash, core),
+    };
+    let pair = built
+        .pending
+        .pair_psk
+        .as_ref()
+        .and_then(|_| state.rendezvous.dial(&dest_hash))
+        .and_then(|dial| state.rendezvous.pair_at(&dest_hash, &dial.addr));
     let link_id = built.pending.expected_link_id;
     transport.broadcast(built.lr.to_bytes()).await;
     if let Some(mask) = mask {
@@ -241,6 +263,7 @@ pub(super) async fn open_pq_link<T: Transport>(
             claim,
             sent_at: clock.now(),
             lp_wait,
+            pair,
         },
     );
     info!(
@@ -277,11 +300,12 @@ pub(super) async fn on_link_proof<T: Transport>(
         my_dest,
         claim,
         sent_at,
+        pair,
         ..
     } = pending;
     let rtt = clock.now().saturating_duration_since(sent_at).as_secs_f64();
     start_on_proved_link(
-        &link, lp, dk, key, my_dest, claim, None, rtt, clock, me, transport, events_tx, state,
+        &link, lp, dk, key, my_dest, claim, pair, rtt, clock, me, transport, events_tx, state,
     )
     .await;
 }
