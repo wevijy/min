@@ -909,3 +909,26 @@ fn the_announced_file_limit_is_the_smaller_cap_and_zero_turns_it_off() {
     assert_eq!(cfg.propagation.announced_max_file_bytes(), 0);
     assert_eq!(cfg.propagation.file_disk_reserve_bytes, 7);
 }
+
+/// TASK-627: a service node relays, announces and answers on its permanent
+/// address in both roles; only the mail role holds mail; the limits read
+/// from the file stay as they were.
+#[test]
+fn into_service_sets_the_role_over_the_file() {
+    let mut file = Config::default();
+    file.propagation.file_disk_reserve_bytes = 7;
+    for (role, mail) in [(ServiceRole::Relay, false), (ServiceRole::Mail, true)] {
+        let c = file.clone().into_service(role);
+        assert_eq!(c.transport.mode, TransportMode::On, "{role:?} relays");
+        assert!(c.announce.personal, "{role:?} announces itself");
+        assert!(
+            c.announce.answers_permanent,
+            "{role:?} answers on its address"
+        );
+        assert_eq!(c.propagation.enabled, mail, "{role:?} holds mail");
+        assert_eq!(c.propagation.file_disk_reserve_bytes, 7, "limits kept");
+    }
+    // Control: the file itself is a person's node.
+    assert_eq!(file.transport.mode, TransportMode::Off);
+    assert!(!file.announce.personal && !file.propagation.enabled);
+}

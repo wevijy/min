@@ -19,6 +19,7 @@
 mod card;
 mod chat;
 mod contacts;
+mod serve;
 
 use min_identity::ADDRESS_LEN;
 use std::io::IsTerminal;
@@ -346,6 +347,10 @@ enum Command {
         #[arg(long)]
         identity: String,
     },
+    /// TASK-627: run a node on a server in one command — a relay, or with
+    /// `--role mail` a mail node too. The first start makes the node in
+    /// `--home` and prints the link and QR for phones; later starts find it.
+    Serve(serve::ServeArgs),
 }
 
 #[tokio::main]
@@ -491,6 +496,7 @@ async fn main() -> Result<()> {
             card::show(&me, &store, &label, link, Duration::from_millis(frame_ms)).await
         }
         Command::CardAdd { identity, link } => card_add(&identity, link),
+        Command::Serve(args) => serve::serve(args).await,
     }
 }
 
@@ -575,8 +581,12 @@ fn wrap_state_path(name: &str) -> Result<PathBuf> {
 /// Load the node's wrapper state; `run --listen --wrap` never makes one, so
 /// the served key is always the one some link already carries.
 fn load_wrap_state(name: &str) -> Result<ServerObfs> {
-    let path = wrap_state_path(name)?;
-    let state = std::fs::read_to_string(&path).with_context(|| {
+    load_wrap_state_at(&wrap_state_path(name)?)
+}
+
+/// [`load_wrap_state`] from the file at `path`.
+fn load_wrap_state_at(path: &std::path::Path) -> Result<ServerObfs> {
+    let state = std::fs::read_to_string(path).with_context(|| {
         format!(
             "read {} — create it with `node-link --wrap`",
             path.display()
@@ -668,12 +678,16 @@ fn open_node_store(name: &str) -> Result<min_store::Store> {
 
 /// Load the node's wrapper state, or make and store a new one.
 fn load_or_create_wrap_state(name: &str) -> Result<ServerObfs> {
-    let path = wrap_state_path(name)?;
+    load_or_create_wrap_state_at(&wrap_state_path(name)?)
+}
+
+/// [`load_or_create_wrap_state`] with the state in the file at `path`.
+fn load_or_create_wrap_state_at(path: &std::path::Path) -> Result<ServerObfs> {
     if path.exists() {
-        return load_wrap_state(name);
+        return load_wrap_state_at(path);
     }
     let obfs = ServerObfs::new(StaticKey::generate(), ObfsParams::random())?;
-    create_secret_file(&path, &obfs.to_state())?;
+    create_secret_file(path, &obfs.to_state())?;
     eprintln!("created wrapper state: {}", path.display());
     Ok(obfs)
 }
@@ -686,8 +700,12 @@ fn tls_state_path(name: &str) -> Result<PathBuf> {
 /// Load the node's TLS key and certificate; `run --listen --tls` never
 /// makes them, so the served key is the one some link pins.
 fn load_tls_identity(name: &str) -> Result<TlsIdentity> {
-    let path = tls_state_path(name)?;
-    let pem = std::fs::read_to_string(&path)
+    load_tls_identity_at(&tls_state_path(name)?)
+}
+
+/// [`load_tls_identity`] from the file at `path`.
+fn load_tls_identity_at(path: &std::path::Path) -> Result<TlsIdentity> {
+    let pem = std::fs::read_to_string(path)
         .with_context(|| format!("read {} — create it with `node-link --tls`", path.display()))?;
     TlsIdentity::from_pem(&pem).with_context(|| format!("parse {}", path.display()))
 }
@@ -695,12 +713,16 @@ fn load_tls_identity(name: &str) -> Result<TlsIdentity> {
 /// Load the node's TLS key and certificate, or make a self-signed pair for
 /// `host` and store it.
 fn load_or_create_tls_identity(name: &str, host: &str) -> Result<TlsIdentity> {
-    let path = tls_state_path(name)?;
+    load_or_create_tls_identity_at(&tls_state_path(name)?, host)
+}
+
+/// [`load_or_create_tls_identity`] with the pair in the file at `path`.
+fn load_or_create_tls_identity_at(path: &std::path::Path, host: &str) -> Result<TlsIdentity> {
     if path.exists() {
-        return load_tls_identity(name);
+        return load_tls_identity_at(path);
     }
     let identity = TlsIdentity::generate(host.trim_start_matches('[').trim_end_matches(']'))?;
-    create_secret_file(&path, &identity.to_pem()?)?;
+    create_secret_file(path, &identity.to_pem()?)?;
     eprintln!("created TLS certificate: {}", path.display());
     Ok(identity)
 }

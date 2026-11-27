@@ -1241,7 +1241,29 @@ pub struct IfacUnsupported {
     pub segments: String,
 }
 
+/// TASK-627: what a service node on a VPS does besides relaying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceRole {
+    /// A relay: forwards the traffic of others and keeps nothing.
+    Relay,
+    /// A relay that also holds sealed mail for clients who are away.
+    Mail,
+}
+
 impl Config {
+    /// TASK-627: this config as a service node's (`min serve`): it relays
+    /// the traffic of others, announces itself and answers on its
+    /// permanent address, as a listening node does, and with
+    /// [`ServiceRole::Mail`] holds mail. Limits and everything else stay
+    /// as they are; the role is set over them, not read from the file.
+    pub fn into_service(mut self, role: ServiceRole) -> Self {
+        self.transport.mode = TransportMode::On;
+        self.announce.personal = true;
+        self.announce.answers_permanent = true;
+        self.propagation.enabled = role == ServiceRole::Mail;
+        self
+    }
+
     /// Load the config from an arbitrary path. If the file is missing, return the defaults.
     ///
     /// The path comes from outside: the CLI resolves XDG (`$XDG_CONFIG_HOME/min/config.toml`),

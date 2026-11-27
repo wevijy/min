@@ -56,6 +56,25 @@ class NodeUriTest {
         assertEquals("Коля", r?.label)
     }
 
+    /**
+     * TASK-627: the link `min serve --role mail` printed, taken verbatim from
+     * the CLI (`target/debug/min serve --home … --host 203.0.113.7 --role mail`).
+     * The two parsers of one format are checked against each other here, not
+     * each against its own idea of it.
+     */
+    @Test
+    fun the_link_min_serve_prints_parses() {
+        val link = "min://node?h=203.0.113.7&p=30331&w=t1.f300a356b7b7ab8967d7f516fc334d4489470a2277fb4a7580dea29cf5fde35a.70-484.31-230.2-4.38-189&k=6d33687c2069240f216b7db7da46edc3897f01e988dacc68011a456d6cf5714a&id=756d7b31b3461f1ff2a585faac05499db15f5953ba52b84b"
+        val r = NodeUri.parse(link)
+        assertNotNull(r)
+        assertEquals("203.0.113.7", r?.host)
+        assertEquals(30331, r?.port)
+        assertEquals("t1.f300a356b7b7ab8967d7f516fc334d4489470a2277fb4a7580dea29cf5fde35a.70-484.31-230.2-4.38-189", r?.wrapper)
+        assertEquals("6d33687c2069240f216b7db7da46edc3897f01e988dacc68011a456d6cf5714a", r?.pin)
+        assertEquals(AddressWidth.HEX_CHARS, r?.id?.length)
+        assertTrue(nodeIsVerified(link))
+    }
+
     // ── Scheme and authority ────────────────────────────────────────────
 
     @Test
