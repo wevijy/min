@@ -96,7 +96,8 @@ async fn told(cut: bool) -> Told {
 }
 
 /// A cut Link under an established session is told as detached, after the
-/// session was told as bound; with the edge kept, nothing is told detached.
+/// session was told as bound; with the edge kept, nothing is told detached
+/// before the Link's rendezvous period ends (TASK-600).
 #[tokio::test(start_paused = true)]
 async fn a_dead_link_under_a_session_is_told() {
     let cut = told(true).await;
@@ -108,7 +109,16 @@ async fn a_dead_link_under_a_session_is_told() {
         "bound again after the detach: {cut:?}"
     );
 
+    // TASK-600: a pair's Link closes at the end of its rendezvous period,
+    // and that is told as a detach too. Before it a live Link is not.
+    let period_ms = min_node::rendezvous::RENDEZVOUS_PERIOD_SECS * 1000;
+    let period_end =
+        (min_sim::SIM_WALL_EPOCH_MS / period_ms + 1) * period_ms - min_sim::SIM_WALL_EPOCH_MS;
+    assert!(period_end > CUT_AT_MS, "scene: the period outlives the cut");
     let kept = told(false).await;
     assert!(!kept.up.is_empty(), "the session never came up: {kept:?}");
-    assert!(kept.down.is_empty(), "a live Link told as dead: {kept:?}");
+    assert!(
+        kept.down.iter().all(|&down| down >= period_end),
+        "a live Link told as dead before its period ended at {period_end}: {kept:?}"
+    );
 }

@@ -371,7 +371,26 @@ pub fn handle_incoming_announce(
     // `known_dest_forget_unverified` + `PathTable::remove` on proof of
     // `PqBundleError::AddressMismatch` — and it clears BOTH carriers, that is, this
     // binding too.
+    // TASK-600: a rendezvous address is the hash of the key it answers
+    // with, so an answer that hashes to its address is the address's own,
+    // and nobody else can make one.
+    let rendezvous =
+        crate::rendezvous::answers_for(&announce.destination_hash, &announce.public_key);
     match pinned_core_key(&announce.destination_hash, table, store) {
+        Ok(Some(pinned)) if pinned != announce.public_key && rendezvous => {
+            // The key that holds the slot is not the address's: whoever saw
+            // the path request answered first. The slot goes to the owner.
+            warn!(
+                destination = %hex::encode(announce.destination_hash),
+                "rendezvous address held by a key not its own — slot released"
+            );
+            table.remove(&announce.destination_hash);
+            if let Some(s) = store {
+                if let Err(e) = s.known_dest_forget_unverified(announce.destination_hash) {
+                    warn!(error = %e, "known_dest_forget_unverified failed");
+                }
+            }
+        }
         Ok(Some(pinned)) if pinned != announce.public_key => {
             warn!(
                 destination = %hex::encode(announce.destination_hash),
@@ -424,7 +443,9 @@ pub fn handle_incoming_announce(
                     "announce received"
                 );
             }
-            if let (Some(s), false) = (store, repeat) {
+            // TASK-600: a rendezvous answer stays in memory for its period;
+            // the disk would keep the addresses this node carried for days.
+            if let (Some(s), false, false) = (store, repeat, rendezvous) {
                 // ANNOUNCE-A2: we persist in the form in which we know the peer. After
                 // A5 the profile card is always core-only (64 B) — not a loss: the hybrid
                 // arrives in the bundle, while a core-only upsert by construction cannot

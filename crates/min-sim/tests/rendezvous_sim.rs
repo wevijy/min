@@ -2032,3 +2032,188 @@ async fn resolving_a_contact_with_a_secret_names_nobody() {
         "the instrument is blind to the resolve: {seen:#?}"
     );
 }
+
+/// The fields of `frame` a watcher can tell one pair by: addresses,
+/// announced keys and signatures, Link ids, restore markers. A relay's
+/// `transport_id` is left out: it names the relay, not the pair (its own
+/// task, TASK-625). Every value is 16 bytes or more, so a match between two
+/// frames is no chance.
+fn pair_fields(frame: &[u8]) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    if let Ok(a) = min_packet::AnnouncePacket::from_bytes(frame) {
+        out.push(a.destination_hash.to_vec());
+        out.push(a.public_key.to_vec());
+        out.push(a.random_hash.to_vec());
+        out.push(a.signature.to_vec());
+    }
+    if let Ok(p) = min_packet::PathRequest::from_bytes(frame) {
+        out.push(p.target_hash.to_vec());
+        out.push(p.tag.to_vec());
+    }
+    if let Ok(lr) = min_packet::LinkRequest::from_bytes(frame) {
+        out.push(lr.destination_hash.to_vec());
+        if let Some(m) = &lr.restore_marker {
+            out.push(m.salt.to_vec());
+            out.push(m.blinded.to_vec());
+        }
+    }
+    if let Ok(lp) = min_packet::LinkProof::from_bytes(frame) {
+        out.push(lp.link_id.to_vec());
+        out.push(lp.signature.to_vec());
+    }
+    if let Ok(d) = min_packet::DataPacket::from_bytes(frame) {
+        match d.target {
+            min_packet::DataTarget::Single(dest) => out.push(dest.to_vec()),
+            min_packet::DataTarget::Link(id) => out.push(id.to_vec()),
+        }
+    }
+    out.retain(|field| field.len() >= 16);
+    out
+}
+
+/// TASK-600 AC#1 (TASK-591 AC#4). One pair writes in one period and again
+/// in the next, through a relay, no personal announce. Nothing the pair put
+/// on the air in the first period is on the air in the second: not its
+/// rendezvous address, not the key that answers on it, not a Link. Control:
+/// the instrument finds the first period's address among the first frames.
+#[tokio::test(start_paused = true)]
+async fn rendezvous_periods_share_no_wire_field() {
+    const PERIOD_MS: u64 = min_node::rendezvous::RENDEZVOUS_PERIOD_SECS * 1000;
+    let nodes = 3;
+    let target = NodeId(nodes - 1);
+    let second_at = SEND_AT_MS + PERIOD_MS;
+    let scenario = Scenario {
+        seed: 7,
+        nodes,
+        topology: Topology::Line,
+        default_link: LinkModel::preset_tcp_lan(),
+        link_overrides: Vec::new(),
+        schedule: [SEND_AT_MS, second_at]
+            .into_iter()
+            .map(|at_ms| ScheduledEvent {
+                at_ms,
+                action: ScheduledAction::Send {
+                    who: SENDER,
+                    to: target,
+                    payload_bytes: 64,
+                },
+            })
+            .collect(),
+        medium: None,
+        propagation: None,
+        known_peers: vec![
+            KnownPeer {
+                who: SENDER,
+                peer: target,
+            },
+            KnownPeer {
+                who: target,
+                peer: SENDER,
+            },
+        ],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let config_fn = move |id: NodeId| {
+        let mut c = Config::default();
+        c.announce.personal = false;
+        if id != SENDER && id != target {
+            c.transport.mode = TransportMode::On;
+        }
+        c
+    };
+    let mut run = min_sim::spawn_scenario_by_bare_address(
+        SpawnArgs {
+            scenario: &scenario,
+            config_fn: &config_fn,
+        },
+        0,
+    )
+    .expect("spawn line");
+    run.net.tap_wire();
+    let start = tokio::time::Instant::now();
+    let address = |id: NodeId| run.nodes[id.0 as usize].dest_hash;
+    let (sender_addr, target_addr) = (address(SENDER), address(target));
+    for (who, peer_hash) in [(SENDER, target_addr), (target, sender_addr)] {
+        run.nodes[who.0 as usize]
+            .cmd_tx
+            .send(NodeCommand::SetRendezvousSecret {
+                peer_hash,
+                secret: SecretBytes::from(SECRET),
+            })
+            .await
+            .expect("SetRendezvousSecret accepted");
+    }
+    let mut arrived = 0u32;
+    let first = async {
+        while let Some((node, _, ev)) = run.next_event().await {
+            if node == target && matches!(ev, NodeEvent::LxmfReceived { .. }) {
+                arrived += 1;
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(WINDOW, first).await;
+    assert_eq!(arrived, 1, "the first period's text arrives");
+    // The first period's chatter settles; the hour until the second text
+    // passes with whatever the nodes keep up between.
+    let idle = async { while run.next_event().await.is_some() {} };
+    let _ = tokio::time::timeout(CHATTER_WINDOW, idle).await;
+    let first_frames = run.net.tapped_wire();
+    let idle = async { while run.next_event().await.is_some() {} };
+    let until = start + Duration::from_millis(second_at - 1_000);
+    let _ = tokio::time::timeout_at(until, idle).await;
+    let before_second = run.net.tapped_wire().len();
+    let second = async {
+        while let Some((node, _, ev)) = run.next_event().await {
+            if node == target && matches!(ev, NodeEvent::LxmfReceived { .. }) {
+                arrived += 1;
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(WINDOW, second).await;
+    let all = run.net.tapped_wire();
+    run.shutdown().await;
+    assert_eq!(arrived, 2, "the next period's text arrives");
+    let second_frames = &all[before_second..];
+
+    let at = min_sim::SIM_WALL_EPOCH_MS / 1000 + SEND_AT_MS / 1000;
+    let first_addr = min_node::rendezvous::pair_address(&SECRET, &target_addr, at);
+    let next_addr =
+        min_node::rendezvous::pair_address(&SECRET, &target_addr, at + PERIOD_MS / 1000);
+    assert!(
+        first_frames.iter().any(|(_, f)| contains(f, &first_addr)),
+        "control: the instrument sees the first period's address"
+    );
+    assert!(
+        second_frames.iter().any(|(_, f)| contains(f, &next_addr)),
+        "control: the second text is sought on the next period's address"
+    );
+    let fields: std::collections::BTreeSet<Vec<u8>> = first_frames
+        .iter()
+        .flat_map(|(_, f)| pair_fields(f))
+        .collect();
+    assert!(
+        !fields.is_empty(),
+        "control: the first period's frames parse"
+    );
+    let shared: Vec<(String, String)> = second_frames
+        .iter()
+        .flat_map(|(ctx, frame)| {
+            fields
+                .iter()
+                .filter(|field| contains(frame, field))
+                .map(move |field| (format!("{ctx:?}"), hex::encode(field)))
+        })
+        .collect();
+    assert!(
+        shared.is_empty(),
+        "fields of the first period on the air in the next: {shared:?} \
+         ({} fields, {} frames after)",
+        fields.len(),
+        second_frames.len()
+    );
+}

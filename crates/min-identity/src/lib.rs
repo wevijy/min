@@ -343,8 +343,15 @@ impl PrivateIdentity {
 
     /// Raw representation of the public part in the Reticulum format:
     /// X25519 pub (32) || Ed25519 pub (32) = 64 bytes.
+    ///
+    /// TASK-600: built from the two core keys alone. [`Self::public`] also
+    /// derives the ML-DSA-65 key, which these bytes do not carry, and a
+    /// rendezvous address costs one of these per pair and period.
     pub fn public_bytes(&self) -> [u8; 64] {
-        self.public().to_bytes()
+        join_core_public(
+            PublicKey::from(&self.enc_secret).as_bytes(),
+            self.sign_key.verifying_key().as_bytes(),
+        )
     }
 
     /// X25519 Diffie-Hellman: the shared secret with the peer by its X25519 public key.

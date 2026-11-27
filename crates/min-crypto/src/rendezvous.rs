@@ -10,8 +10,13 @@
 //! The derivation is HKDF-SHA256 only, so the hybrid baseline holds: the
 //! secret itself is born and replaced under the hybrid key agreement, never
 //! here.
+//!
+//! TASK-600: a rendezvous address is the hash of the key it answers with
+//! ([`rendezvous_addr_of_key`]), so a relay that sees a path answer checks
+//! it against the address without the secret, and nobody else can answer
+//! for it.
 
-use min_identity::ADDRESS_LEN;
+use min_identity::{PrivateIdentity, ADDRESS_LEN, CORE_PUBLIC_LEN};
 use zeroize::Zeroizing;
 
 use crate::hkdf_kdf::derive_array;
@@ -37,8 +42,9 @@ pub const MAILBOX_ADDR_LEN: usize = ADDRESS_LEN;
 /// can neither take nor delete another's mail.
 pub const MAILBOX_PREFIX_LEN: usize = 8;
 
-/// HKDF info prefix of a rendezvous address.
-const ADDR_LABEL: &[u8] = b"min/rendezvous/addr/v1";
+/// SHA-256 prefix of a rendezvous address over its key. v2 (TASK-600): the
+/// address commits to the key; v1 was an HKDF output beside it.
+const ADDR_LABEL: &[u8] = b"min/rendezvous/addr/v2";
 
 /// HKDF info prefix of a mailbox address.
 const MAILBOX_LABEL: &[u8] = b"min/rendezvous/mailbox/v2";
@@ -105,12 +111,42 @@ pub fn listened_periods(unix_secs: u64) -> [u64; 3] {
 /// that wants to reach `listener` asks for a path to it; `listener` is the
 /// identity address of the one being looked for, so the two directions of a
 /// pair use different addresses.
+///
+/// TASK-600: the address of the key [`rendezvous_key`] gives for the same
+/// inputs. It costs two base-point multiplications, so a caller that asks
+/// for many keeps what it got.
 pub fn rendezvous_addr(
     secret: &[u8; RENDEZVOUS_SECRET_LEN],
     listener: &[u8; ADDRESS_LEN],
     period: u64,
 ) -> [u8; ADDRESS_LEN] {
-    *derive_array::<ADDRESS_LEN>(secret, None, &info(ADDR_LABEL, listener, period))
+    rendezvous_addr_of_key(&rendezvous_key(secret, listener, period).public_bytes())
+}
+
+/// TASK-600: the rendezvous address `public_key` answers on:
+/// `SHA-256(label ‖ key)` truncated to an address. Whoever holds a path
+/// answer can check it: a key that is not the address's gives another
+/// address.
+pub fn rendezvous_addr_of_key(public_key: &[u8; CORE_PUBLIC_LEN]) -> [u8; ADDRESS_LEN] {
+    let digest = min_identity::full_hash_concat(ADDR_LABEL, public_key);
+    let mut out = [0u8; ADDRESS_LEN];
+    out.copy_from_slice(&digest[..ADDRESS_LEN]);
+    out
+}
+
+/// The key pair `listener` answers with on [`rendezvous_addr`] of the same
+/// `period`, from [`rendezvous_key_seed`].
+pub fn rendezvous_key(
+    secret: &[u8; RENDEZVOUS_SECRET_LEN],
+    listener: &[u8; ADDRESS_LEN],
+    period: u64,
+) -> PrivateIdentity {
+    let seed = rendezvous_key_seed(secret, listener, period);
+    let mut sign = Zeroizing::new([0u8; 32]);
+    let mut enc = Zeroizing::new([0u8; 32]);
+    sign.copy_from_slice(&seed[..32]);
+    enc.copy_from_slice(&seed[32..]);
+    PrivateIdentity::from_seeds(*sign, *enc)
 }
 
 /// Seed of the key pair `listener` answers with on [`rendezvous_addr`] of the
@@ -268,21 +304,26 @@ mod tests {
     }
 
     /// Vectors computed outside this crate (Python `hmac`/`hashlib`,
-    /// RFC 5869 with a 32-byte zero salt).
+    /// RFC 5869 with a 32-byte zero salt; the keys of TASK-600 addresses by
+    /// `cryptography` 50: Ed25519 and X25519 from the seed's halves).
     #[test]
     fn golden_vectors() {
         let k = secret();
         assert_eq!(
+            hex::encode(rendezvous_addr_of_key(&[0x11; CORE_PUBLIC_LEN])),
+            "faa752bcb62628779a38b74f60607f69531e797b95a14482"
+        );
+        assert_eq!(
             hex::encode(rendezvous_addr(&k, &ALICE, 0)),
-            "6057d2ee314b156340a1710269aa0456d6b47e6036a2dbd8"
+            "386306378202fc77d0bfaf06b0d0e6b169650d2b1dbe4b5a"
         );
         assert_eq!(
             hex::encode(rendezvous_addr(&k, &ALICE, 491_520)),
-            "92c8e65e14fd6f60be0a00588267f97c0928c4275b2be5a5"
+            "d8af88ec90d8750205b92654dde73c604af06ccfaef77d99"
         );
         assert_eq!(
             hex::encode(rendezvous_addr(&k, &BOB, 491_520)),
-            "282dfa640146d36c04f1d8c1ab50dde77acd11320fab5f83"
+            "d06d50ebe8bb90d393eccd89eb56f063452488186516f52f"
         );
         assert_eq!(
             hex::encode(mailbox_addr(&k, &ALICE, 20_480)),
@@ -308,6 +349,29 @@ mod tests {
         other_pair[0] ^= 1;
         assert_ne!(*seed, *rendezvous_key_seed(&other_pair, &ALICE, 491_520));
         assert_ne!(seed[..ADDRESS_LEN], rendezvous_addr(&k, &ALICE, 491_520));
+    }
+
+    /// TASK-600. The address is the hash of the key it answers with, and
+    /// no other key gives it.
+    #[test]
+    fn the_address_commits_to_its_key() {
+        let k = secret();
+        let key = rendezvous_key(&k, &ALICE, 491_520).public_bytes();
+        assert_eq!(
+            rendezvous_addr(&k, &ALICE, 491_520),
+            rendezvous_addr_of_key(&key)
+        );
+        let other = rendezvous_key(&k, &ALICE, 491_521).public_bytes();
+        assert_ne!(
+            rendezvous_addr_of_key(&other),
+            rendezvous_addr(&k, &ALICE, 491_520)
+        );
+        let mut flipped = key;
+        flipped[CORE_PUBLIC_LEN - 1] ^= 1;
+        assert_ne!(
+            rendezvous_addr_of_key(&flipped),
+            rendezvous_addr(&k, &ALICE, 491_520)
+        );
     }
 
     /// TASK-604. The Link psk is one per pair, listener and period, and is

@@ -10,9 +10,11 @@
 //!
 //! An address answers with a key derived from the same secret
 //! ([`min_crypto::rendezvous::rendezvous_key_seed`]): the path answer and
-//! the `LinkProof` are signed by it, never by the node's identity. A relay
-//! learns it from the path answer passing through and checks the proof with
-//! it; the seeker computes it beforehand and takes no other.
+//! the `LinkProof` are signed by it, never by the node's identity. The
+//! address is the hash of that key (TASK-600), so a relay checks a path
+//! answer passing through against the address, learns the key from it and
+//! checks the proof with it; the seeker computes it beforehand and takes no
+//! other.
 //!
 //! No I/O of its own: the node loop hands it the store, and the periods come
 //! from the node's [`Clock`].
@@ -21,13 +23,12 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use min_crypto::rendezvous::{
-    listened_periods, mailbox_addr, mailbox_period, rendezvous_addr, rendezvous_key_seed,
+    listened_periods, mailbox_addr, mailbox_period, rendezvous_addr, rendezvous_key,
     rendezvous_link_psk, rendezvous_period, RendezvousLinkPsk, RendezvousSecret,
 };
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
 use min_store::rendezvous::{RendezvousSecrets, CARD_SECRETS_MAX};
 use tokio::time::Instant;
-use zeroize::Zeroizing;
 
 use crate::clock::Clock;
 use crate::link::state::PairLink;
@@ -52,8 +53,33 @@ pub fn pair_address(
     rendezvous_addr(secret, listener, rendezvous_period(unix_secs))
 }
 
+pub use min_crypto::rendezvous::RENDEZVOUS_PERIOD_SECS;
+
 /// Width of the core public key an address answers with.
 pub const RENDEZVOUS_KEY_LEN: usize = 64;
+
+/// TASK-600: how long a path to a rendezvous address is kept: one period,
+/// the life of the address (`plans/unlinkable-addresses.md` §3.3). A relay
+/// answers a foreign path request from its table no longer than that.
+pub const RENDEZVOUS_PATH_TTL: Duration =
+    Duration::from_secs(min_crypto::rendezvous::RENDEZVOUS_PERIOD_SECS);
+
+/// TASK-600: whether `public_key` is the key the rendezvous address `dest`
+/// answers with. Anyone can ask it of a path answer: the address is the
+/// hash of the key ([`min_crypto::rendezvous::rendezvous_addr_of_key`]).
+pub fn answers_for(dest: &[u8; ADDRESS_LEN], public_key: &[u8; RENDEZVOUS_KEY_LEN]) -> bool {
+    min_crypto::rendezvous::rendezvous_addr_of_key(public_key) == *dest
+}
+
+/// TASK-600: how long the path to `dest` held in `entry` is kept, when the
+/// rest are kept `ttl`.
+pub fn path_ttl(dest: &[u8; ADDRESS_LEN], entry: &min_path::PathEntry, ttl: Duration) -> Duration {
+    if answers_for(dest, &entry.public_identity.to_bytes()) {
+        ttl.min(RENDEZVOUS_PATH_TTL)
+    } else {
+        ttl
+    }
+}
 
 /// One address this node answers on.
 struct Listened {
@@ -146,6 +172,40 @@ pub struct Rendezvous {
     /// TASK-595: contacts whose last Link on the pair's current secret got
     /// no answer: the next one is asked on the secret kept beside it.
     beside_next: HashSet<[u8; ADDRESS_LEN]>,
+    /// TASK-600: the addresses derived so far, see [`memo_addr`].
+    memo: AddrMemo,
+}
+
+/// TASK-600: rendezvous addresses already derived, by [`memo_key`], with
+/// their period. An address is the hash of its key and costs two base-point
+/// multiplications (64 µs on the dev box, 2026-11-27), and the listened set
+/// is rebuilt on every change of a contact: without the memo 200 contacts
+/// held the node loop 39 ms a rebuild.
+type AddrMemo = std::sync::Mutex<HashMap<[u8; 32], ([u8; ADDRESS_LEN], u64)>>;
+
+/// The memo's key for the address `listener` answers on in `period` of the
+/// pair `secret`: a hash, so the memo holds no secret.
+fn memo_key(secret: &RendezvousSecret, listener: &[u8; ADDRESS_LEN], period: u64) -> [u8; 32] {
+    let mut tail = [0u8; ADDRESS_LEN + 8];
+    tail[..ADDRESS_LEN].copy_from_slice(listener);
+    tail[ADDRESS_LEN..].copy_from_slice(&period.to_be_bytes());
+    min_identity::full_hash_concat(&secret[..], &tail)
+}
+
+/// [`rendezvous_addr`] through `memo`.
+fn memo_addr(
+    memo: &AddrMemo,
+    secret: &RendezvousSecret,
+    listener: &[u8; ADDRESS_LEN],
+    period: u64,
+) -> [u8; ADDRESS_LEN] {
+    let key = memo_key(secret, listener, period);
+    let mut memo = memo
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    memo.entry(key)
+        .or_insert_with(|| (rendezvous_addr(secret, listener, period), period))
+        .0
 }
 
 impl Rendezvous {
@@ -164,6 +224,7 @@ impl Rendezvous {
             reached: HashMap::new(),
             forgotten: HashSet::new(),
             beside_next: HashSet::new(),
+            memo: AddrMemo::default(),
         }
     }
 
@@ -458,7 +519,7 @@ impl Rendezvous {
             .find_map(|secret| {
                 periods
                     .into_iter()
-                    .find(|period| rendezvous_addr(secret, peer, *period) == *addr)
+                    .find(|period| memo_addr(&self.memo, secret, peer, *period) == *addr)
                     .map(|period| (secret, period))
             })
     }
@@ -490,7 +551,7 @@ impl Rendezvous {
     pub fn wire_address(&self, peer: &[u8; ADDRESS_LEN]) -> Option<[u8; ADDRESS_LEN]> {
         let secret = &self.secrets.get(peer)?.current;
         let period = rendezvous_period(self.clock.unix_secs());
-        Some(rendezvous_addr(secret, peer, period))
+        Some(memo_addr(&self.memo, secret, peer, period))
     }
 
     /// TASK-594: the mailbox address mail for `peer` is filed under on a
@@ -571,7 +632,7 @@ impl Rendezvous {
         let secret = &self.secrets.get(peer)?.current;
         let period = rendezvous_period(self.clock.unix_secs());
         Some(Dial {
-            addr: rendezvous_addr(secret, peer, period),
+            addr: memo_addr(&self.memo, secret, peer, period),
             key: key(secret, peer, period).public_bytes(),
         })
     }
@@ -604,7 +665,7 @@ impl Rendezvous {
             _ => (&secrets.current, false),
         };
         let period = rendezvous_period(self.clock.unix_secs());
-        let addr = rendezvous_addr(secret, peer, period);
+        let addr = memo_addr(&self.memo, secret, peer, period);
         self.sought
             .retain(|_, s| s.period.saturating_add(1) >= period);
         if let Some(sought) = self.sought.get_mut(&addr) {
@@ -664,7 +725,7 @@ impl Rendezvous {
         let now = Instant::now();
         let secret = &self.secrets.get(peer)?.current;
         let period = rendezvous_period(self.clock.unix_secs());
-        let addr = rendezvous_addr(secret, peer, period);
+        let addr = memo_addr(&self.memo, secret, peer, period);
         self.reached.retain(|_, p| p.saturating_add(1) >= period);
         if self.reached.contains_key(&addr) {
             return None;
@@ -703,7 +764,7 @@ impl Rendezvous {
         let now = Instant::now();
         let secret = &self.secrets.get(peer)?.current;
         let period = rendezvous_period(self.clock.unix_secs());
-        let addr = rendezvous_addr(secret, peer, period);
+        let addr = memo_addr(&self.memo, secret, peer, period);
         let for_link = match self.sought.get(&addr) {
             Some(sought) if now.duration_since(sought.asked_at) < in_flight => return None,
             // A Link's request that got no answer keeps its claim on one.
@@ -772,11 +833,17 @@ impl Rendezvous {
     fn rebuild(&mut self) {
         let unix_secs = self.clock.unix_secs();
         self.listened.clear();
+        // Nothing asks for a period before the previous one.
+        let oldest = rendezvous_period(unix_secs).saturating_sub(1);
+        self.memo
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|_, (_, period)| *period >= oldest);
         // Cards first: a pair that took a card's secret owns its addresses.
         for secret in &self.cards {
             for period in listened_periods(unix_secs) {
                 self.listened.insert(
-                    rendezvous_addr(secret, &self.me, period),
+                    memo_addr(&self.memo, secret, &self.me, period),
                     Listened {
                         peer: None,
                         secret: secret.clone(),
@@ -796,7 +863,7 @@ impl Rendezvous {
             for secret in heard {
                 for period in listened_periods(unix_secs) {
                     self.listened.insert(
-                        rendezvous_addr(secret, &self.me, period),
+                        memo_addr(&self.memo, secret, &self.me, period),
                         Listened {
                             peer: Some(*peer),
                             secret: secret.clone(),
@@ -811,7 +878,7 @@ impl Rendezvous {
         if let Some(secret) = &self.public_card {
             for period in listened_periods(unix_secs) {
                 self.listened.insert(
-                    rendezvous_addr(secret, &self.me, period),
+                    memo_addr(&self.memo, secret, &self.me, period),
                     Listened {
                         peer: None,
                         secret: secret.clone(),
@@ -826,18 +893,14 @@ impl Rendezvous {
 
 /// The key pair `listener` answers with in `period` of the pair `secret`.
 fn key(secret: &RendezvousSecret, listener: &[u8; ADDRESS_LEN], period: u64) -> PrivateIdentity {
-    let seed = rendezvous_key_seed(secret, listener, period);
-    let mut sign = Zeroizing::new([0u8; 32]);
-    let mut enc = Zeroizing::new([0u8; 32]);
-    sign.copy_from_slice(&seed[..32]);
-    enc.copy_from_slice(&seed[32..]);
-    PrivateIdentity::from_seeds(*sign, *enc)
+    rendezvous_key(secret, listener, period)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use min_crypto::rendezvous::{RENDEZVOUS_PERIOD_SECS, RENDEZVOUS_SECRET_LEN};
+    use zeroize::Zeroizing;
 
     const ALICE: [u8; ADDRESS_LEN] = [0xA1; ADDRESS_LEN];
     const BOB: [u8; ADDRESS_LEN] = [0xB2; ADDRESS_LEN];

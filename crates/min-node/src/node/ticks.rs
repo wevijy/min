@@ -7,9 +7,13 @@
 use super::*;
 use crate::link::pq::LinkPqFailure;
 
-/// `path_gc_tick`: evicts path-table entries older than `path_ttl`.
+/// `path_gc_tick`: evicts path-table entries older than `path_ttl`, a
+/// rendezvous address's older than its period (TASK-600).
 pub(super) fn on_path_gc(clock: Clock, path_ttl: Duration, state: &mut NodeLoopState) {
-    let evicted = state.paths.path_table.gc(clock.now(), path_ttl);
+    // TASK-600: a rendezvous address's path lives one period.
+    let evicted = state.paths.path_table.gc_with(clock.now(), |dest, entry| {
+        crate::rendezvous::path_ttl(dest, entry, path_ttl)
+    });
     if evicted > 0 {
         info!(
             evicted,
@@ -217,6 +221,58 @@ pub(super) async fn on_watchdog<T: Transport>(
                 );
             }
         }
+    }
+    close_pair_links_past_their_period(clock, events_tx, transport, state).await;
+}
+
+/// TASK-600: a Link on a pair's rendezvous address lives no longer than the
+/// period it was raised in: past it the Link's id would tie the pair's
+/// periods together on the air. It closes at the period's end, or as soon
+/// after as nothing is under way on it (decision 2026-11-27); the
+/// next send raises a new one on the new period's address.
+async fn close_pair_links_past_their_period<T: Transport>(
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let now = clock.now();
+    let now_unix = clock.unix_secs_f64();
+    for (link_id, activated) in state.link_registry.pair_links_unscheduled() {
+        let at_unix = now_unix - now.saturating_duration_since(activated).as_secs_f64();
+        let period = min_crypto::rendezvous::rendezvous_period(at_unix.max(0.0) as u64);
+        let end_unix =
+            (period + 1).saturating_mul(min_crypto::rendezvous::RENDEZVOUS_PERIOD_SECS) as f64;
+        let end = activated + Duration::from_secs_f64((end_unix - at_unix).max(0.0));
+        state.link_registry.ends_with_period(link_id, end);
+    }
+    for link_id in state.link_registry.period_ended(now) {
+        if !link_resource_context_is_idle(&state.resources.resource_links, &link_id) {
+            continue;
+        }
+        let Some(session) = state.link_registry.close(&link_id) else {
+            continue;
+        };
+        let pkt = crate::link::state::build_linkclose_packet(
+            link_id,
+            &session.derived_key,
+            session.role.tx_dir(),
+        );
+        info!(link_id = %hex::encode(link_id), "pair Link closed at the end of its period");
+        let _ = transport.broadcast(pkt.to_bytes()).await;
+        forget_link_satellites(
+            &link_id,
+            &mut state.resources.resource_links,
+            &mut state.resources.resource_budget,
+            &mut state.bundles.bundle_served,
+            &mut state.propagation.sync_links,
+            &mut state.resources.tracked_uploads,
+            &mut state.ratchet_registry,
+            &mut state.link_pq,
+            &state.store,
+            events_tx,
+            "PERIOD",
+        );
     }
 }
 

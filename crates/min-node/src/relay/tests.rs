@@ -2204,3 +2204,138 @@ fn a_relabel_does_not_free_the_initiator_slot() {
         "a replayed LR took the initiator slot after label {refused:?} went (1 = initiator, 7 = responder)"
     );
 }
+
+/// TASK-600: a relay's view of one rendezvous address of a pair: the key it
+/// answers with and the address, which is the key's hash.
+fn rendezvous_scene() -> (crate::clock::Clock, PrivateIdentity, [u8; ADDRESS_LEN]) {
+    let clock = crate::clock::Clock::virtual_paused(3_600_000 * 500 + 17_000);
+    let secret = [7u8; min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN];
+    let listener = [0xB2; ADDRESS_LEN];
+    let period = min_crypto::rendezvous::rendezvous_period(clock.unix_secs());
+    let key = min_crypto::rendezvous::rendezvous_key(&secret, &listener, period);
+    let addr = min_crypto::rendezvous::rendezvous_addr(&secret, &listener, period);
+    (clock, key, addr)
+}
+
+const DELIVERY_NAME: [u8; min_identity::NAME_HASH_LEN] = [0x4E; min_identity::NAME_HASH_LEN];
+
+/// TASK-600 AC#2. A relay that never heard the listener's announce learns
+/// the key of a rendezvous address from the path answer passing through,
+/// and checks the `LinkProof` with it: the proof signed by that key goes on,
+/// the same proof signed by the listener's permanent key is a forgery.
+/// Control: without the path answer the relay knows no responder at all.
+#[tokio::test(start_paused = true)]
+async fn relay_verifies_link_proof_by_path_answer_key() {
+    let (clock, key, addr) = rendezvous_scene();
+    let mut table = min_path::PathTable::new();
+    let built = crate::link::initiator::build_direct_link_request(addr, key.public_bytes());
+    let transit = LinkTransit {
+        via: 7u8,
+        dest_hash: addr,
+    };
+    let responder =
+        |table: &min_path::PathTable| table.get(&addr).map(|e| e.public_identity.clone());
+    let lp = genuine_classic_lp(&built.lr, &key);
+    assert!(
+        matches!(
+            relay_link_proof(&lp, Some(&transit), responder(&table).as_ref()),
+            LinkProofRelay::UnknownResponder
+        ),
+        "control: no path answer, no responder key"
+    );
+
+    let answer = crate::handlers::build_rendezvous_path_response(&key, addr, DELIVERY_NAME, clock);
+    crate::handlers::handle_incoming_announce(clock, &answer, &mut table, None)
+        .expect("the path answer is recorded");
+    assert!(matches!(
+        relay_link_proof(&lp, Some(&transit), responder(&table).as_ref()),
+        LinkProofRelay::Send { .. }
+    ));
+    let permanent = PrivateIdentity::generate();
+    let by_permanent = genuine_classic_lp(&built.lr, &permanent);
+    assert!(matches!(
+        relay_link_proof(&by_permanent, Some(&transit), responder(&table).as_ref()),
+        LinkProofRelay::Unverified
+    ));
+}
+
+/// TASK-600: whoever overheard a path request for a rendezvous address and
+/// answered first with a key of its own does not hold the address: the
+/// address is the hash of the true key, so the true answer takes the slot
+/// and the forger's next answer is refused. Control: on an address that is
+/// not the hash of the later key, the first key seen keeps the slot, as it
+/// does for every announce.
+#[tokio::test(start_paused = true)]
+async fn a_forged_answer_does_not_hold_a_rendezvous_address() {
+    let (clock, key, addr) = rendezvous_scene();
+    let store = min_store::Store::open_in_memory().unwrap();
+    let mut table = min_path::PathTable::new();
+    let stranger = PrivateIdentity::generate();
+    let forged =
+        crate::handlers::build_rendezvous_path_response(&stranger, addr, DELIVERY_NAME, clock);
+    let genuine = crate::handlers::build_rendezvous_path_response(&key, addr, DELIVERY_NAME, clock);
+    let held = |table: &min_path::PathTable| table.get(&addr).map(|e| e.public_identity.to_bytes());
+
+    crate::handlers::handle_incoming_announce(clock, &forged, &mut table, Some(&store))
+        .expect("scene: the forged answer is a valid announce of its own key");
+    assert_eq!(held(&table), Some(stranger.public_bytes()));
+    crate::handlers::handle_incoming_announce(clock, &genuine, &mut table, Some(&store))
+        .expect("the true answer takes the slot");
+    assert_eq!(held(&table), Some(key.public_bytes()));
+    assert!(
+        crate::handlers::handle_incoming_announce(clock, &forged, &mut table, Some(&store))
+            .is_none(),
+        "the forger's next answer is refused"
+    );
+    assert_eq!(held(&table), Some(key.public_bytes()));
+    assert!(
+        store.known_dest_get(addr).unwrap().is_none(),
+        "a rendezvous address is not written to disk"
+    );
+
+    let other = [0x77; ADDRESS_LEN];
+    let first =
+        crate::handlers::build_rendezvous_path_response(&stranger, other, DELIVERY_NAME, clock);
+    let later = crate::handlers::build_rendezvous_path_response(&key, other, DELIVERY_NAME, clock);
+    crate::handlers::handle_incoming_announce(clock, &first, &mut table, Some(&store))
+        .expect("scene: the first answer for the other address");
+    assert!(
+        crate::handlers::handle_incoming_announce(clock, &later, &mut table, Some(&store))
+            .is_none(),
+        "control: without the hash the first key holds"
+    );
+}
+
+/// TASK-600: a path to a rendezvous address lives one period, a path to an
+/// identity's address the full TTL; a relay answers a foreign path request
+/// from its table no longer than that.
+#[tokio::test(start_paused = true)]
+async fn a_rendezvous_path_lives_one_period() {
+    let (clock, key, addr) = rendezvous_scene();
+    let mut table = min_path::PathTable::new();
+    let answer = crate::handlers::build_rendezvous_path_response(&key, addr, DELIVERY_NAME, clock);
+    crate::handlers::handle_incoming_announce(clock, &answer, &mut table, None)
+        .expect("the path answer is recorded");
+    let card = fake_announce(1);
+    crate::handlers::handle_incoming_announce(clock, &card, &mut table, None)
+        .expect("the card is recorded");
+    let ttl = min_path::DEFAULT_PATH_TTL;
+    let gc = |table: &mut min_path::PathTable, after: Duration| {
+        table.gc_with(clock.now() + after, |dest, entry| {
+            crate::rendezvous::path_ttl(dest, entry, ttl)
+        })
+    };
+    assert_eq!(gc(&mut table, crate::rendezvous::RENDEZVOUS_PATH_TTL), 0);
+    assert_eq!(
+        gc(
+            &mut table,
+            crate::rendezvous::RENDEZVOUS_PATH_TTL + Duration::from_secs(1)
+        ),
+        1
+    );
+    assert!(table.get(&addr).is_none(), "the rendezvous path is gone");
+    assert!(
+        table.get(&card.destination_hash).is_some(),
+        "control: the card's path stays"
+    );
+}

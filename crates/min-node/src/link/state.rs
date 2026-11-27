@@ -410,6 +410,10 @@ pub struct LinkRegistry {
     /// TASK-345: where each session's traffic goes; read by the node's
     /// transport, kept in step with the sessions here.
     routes: LinkRoutes,
+    /// TASK-600: Links on a pair's rendezvous address, with the end of the
+    /// period they were raised in. A Link kept past it would tie the pair's
+    /// periods together by its id; [`Self::period_ended`] names them.
+    period_ends: HashMap<[u8; LINK_ID_LEN], Instant>,
 }
 
 impl LinkRegistry {
@@ -827,7 +831,39 @@ impl LinkRegistry {
     /// from the peer). Removes it from the registry and returns the session for the final send.
     pub fn close(&mut self, link_id: &[u8; 16]) -> Option<LinkSession> {
         self.routes.forget(link_id);
+        self.period_ends.remove(link_id);
         self.sessions.remove(link_id)
+    }
+
+    /// TASK-600: the Link `link_id` was raised on a pair's rendezvous
+    /// address; its period ends `at`.
+    pub fn ends_with_period(&mut self, link_id: [u8; LINK_ID_LEN], at: Instant) {
+        if self.sessions.contains_key(&link_id) {
+            self.period_ends.insert(link_id, at);
+        }
+    }
+
+    /// TASK-600: Links on a pair's rendezvous address with no period end
+    /// noted yet, and when each became active.
+    pub fn pair_links_unscheduled(&self) -> Vec<([u8; LINK_ID_LEN], Instant)> {
+        self.sessions
+            .iter()
+            .filter(|(id, s)| s.pq.pair.is_some() && !self.period_ends.contains_key(*id))
+            .map(|(id, s)| (*id, s.activated_at))
+            .collect()
+    }
+
+    /// TASK-600: the Links whose period ended by `now`. The caller closes
+    /// each once nothing is under way on it. Forgets the ends of Links that
+    /// are gone.
+    pub fn period_ended(&mut self, now: Instant) -> Vec<[u8; LINK_ID_LEN]> {
+        let sessions = &self.sessions;
+        self.period_ends.retain(|id, _| sessions.contains_key(id));
+        self.period_ends
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     /// One watchdog tick. Call every `WATCHDOG_MAX_SLEEP`.

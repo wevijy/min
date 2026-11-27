@@ -849,9 +849,11 @@ mod rendezvous_answer_tests {
     const NAME: [u8; min_identity::NAME_HASH_LEN] = [0x4E; min_identity::NAME_HASH_LEN];
 
     /// A sought rendezvous address takes the pair's key and no other, even
-    /// when a foreign key got to the address first. Without the gate the
-    /// first key seen holds the slot and the true answer is refused — the
-    /// control half of the test shows that refusal.
+    /// when a foreign key got to the address first. Since TASK-600 the true
+    /// answer releases the slot on every node, the address being the hash of
+    /// its key (`relay::tests::a_forged_answer_does_not_hold_a_rendezvous_address`);
+    /// the gate here keeps refusing a foreign key before anything is
+    /// recorded.
     #[tokio::test(start_paused = true)]
     async fn a_sought_rendezvous_address_takes_only_the_pairs_key() {
         let clock = Clock::virtual_paused(3_600_000 * 500 + 17_000);
@@ -884,10 +886,6 @@ mod rendezvous_answer_tests {
         // address was not sought.
         handle_incoming_announce(clock, &forged, &mut table, Some(&store))
             .expect("scene: the forged announce is a valid one of its own key");
-        assert!(
-            handle_incoming_announce(clock, &genuine, &mut table, Some(&store)).is_none(),
-            "control: the pin refuses the true answer when nothing releases it"
-        );
 
         assert!(admit_rendezvous_answer(
             &alice, &store, &mut table, &genuine

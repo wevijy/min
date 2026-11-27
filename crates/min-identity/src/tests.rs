@@ -401,3 +401,15 @@ fn hybrid_and_stored_parsers_inherit_the_same_gate() {
     assert!(PublicIdentity::from_hybrid_bytes(&hybrid).is_ok());
     assert!(PublicIdentity::from_stored_bytes(&hybrid).is_ok());
 }
+
+/// TASK-600: the core public bytes come from the two core keys alone and
+/// match those of the full public identity.
+#[test]
+fn public_bytes_are_the_core_of_the_public_identity() {
+    for _ in 0..8 {
+        let id = PrivateIdentity::generate();
+        assert_eq!(id.public_bytes(), id.public().to_bytes());
+    }
+    let fixed = PrivateIdentity::from_seeds([3; 32], [4; 32]);
+    assert_eq!(fixed.public_bytes(), fixed.public().to_bytes());
+}

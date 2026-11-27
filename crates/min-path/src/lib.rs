@@ -470,9 +470,21 @@ impl PathTable {
     /// Remove entries where `now - last_seen > ttl`. Returns the number evicted.
     /// Call periodically (for example, run_server tick, every minute).
     pub fn gc(&mut self, now: Instant, ttl: Duration) -> usize {
+        self.gc_with(now, |_, _| ttl)
+    }
+
+    /// [`Self::gc`] with a TTL per entry: `ttl_of` names it from the
+    /// destination and the entry. TASK-600: a rendezvous address lives one
+    /// period, not the seven days of an identity's.
+    pub fn gc_with(
+        &mut self,
+        now: Instant,
+        mut ttl_of: impl FnMut(&[u8; ADDRESS_LEN], &PathEntry) -> Duration,
+    ) -> usize {
         let before = self.by_destination.len();
-        self.by_destination
-            .retain(|_, r| now.saturating_duration_since(r.entry.last_seen) <= ttl);
+        self.by_destination.retain(|dest, r| {
+            now.saturating_duration_since(r.entry.last_seen) <= ttl_of(dest, &r.entry)
+        });
         before - self.by_destination.len()
     }
 }

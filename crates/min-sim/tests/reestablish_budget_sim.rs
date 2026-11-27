@@ -135,10 +135,22 @@ const SESSIONS_WITHOUT_ACKS: u64 = 2;
 #[tokio::test(start_paused = true)]
 async fn lost_acks_cost_no_handshake_per_queued_text() {
     let texts = 10;
-    let seen = handshakes(texts, Duration::from_secs(6 * 3600), RedriveOnAnnounce::All).await;
+    let stage = Duration::from_secs(6 * 3600);
+    let seen = handshakes(texts, stage, RedriveOnAnnounce::All).await;
     assert_eq!(seen.received, texts, "B gets every text: {seen:?}");
     assert_eq!(seen.delivered, 0, "every ACK is lost: {seen:?}");
-    assert_eq!(seen.handshakes, SESSIONS_WITHOUT_ACKS, "{seen:?}");
+    // TASK-600: a pair's Link closes at the end of each rendezvous period
+    // and the queued rows raise a new one: one handshake per period ended
+    // within the stage, whatever the length of the queue.
+    let period_ms = min_node::rendezvous::RENDEZVOUS_PERIOD_SECS * 1000;
+    let start = min_sim::SIM_WALL_EPOCH_MS;
+    let end = start + stage.as_millis() as u64;
+    let periods_ended = end / period_ms - start / period_ms;
+    assert_eq!(
+        seen.handshakes,
+        SESSIONS_WITHOUT_ACKS + periods_ended,
+        "{seen:?}"
+    );
 }
 
 /// TASK-385: an announce from a peer that never left is no news, so it
