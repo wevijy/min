@@ -464,32 +464,31 @@
 
     <!-- IDEXPORT #1: recovery-password (logout/re-auth; B2 honest copy —
          забыл пароль = вход невозможен, но сообщения целы) -->
-    <string name="s_recovery">Пароль восстановления</string>
+    <string name="s_recovery">Пароль аккаунта</string>
     <string name="s_recovery_sub">Выйти из аккаунта — переписки целы</string>
-    <string name="recovery_title">Пароль восстановления</string>
-    <string name="recovery_set">Задать пароль восстановления</string>
-    <string name="recovery_change">Сменить пароль восстановления</string>
+    <string name="recovery_title">Пароль аккаунта</string>
+    <string name="recovery_set">Задать пароль аккаунта</string>
+    <string name="recovery_change">Сменить пароль аккаунта</string>
     <string name="recovery_set_title">Задать пароль</string>
     <string name="recovery_change_title">Новый пароль</string>
     <string name="recovery_pw_label">Пароль</string>
-    <string name="recovery_pw_current">Текущий пароль восстановления</string>
+    <string name="recovery_pw_current">Текущий пароль аккаунта</string>
     <string name="recovery_pw_confirm">Повторите пароль</string>
-    <string name="recovery_pw_policy">Минимум 8 символов и 2+ типа (буквы/цифры/символы)</string>
     <string name="recovery_pw_mismatch">Пароли не совпадают</string>
     <string name="recovery_logout">Выйти из аккаунта</string>
     <string name="recovery_logout_title">Выйти из аккаунта?</string>
     <string name="recovery_logout_body">Приложение заблокируется. Войти обратно можно только этим паролем — восстановления пароля нет. Переписки сохранятся (зашифрованы отдельно).</string>
     <string name="recovery_logout_confirm">Выйти</string>
-    <string name="recovery_gate_title">Введите пароль восстановления</string>
-    <string name="recovery_gate_hint">Это пароль восстановления — не PIN и не фраза восстановления. Без него вход невозможен.</string>
+    <string name="recovery_gate_title">Введите пароль аккаунта</string>
+    <string name="recovery_gate_hint">Это пароль аккаунта — не PIN и не фраза восстановления. Без него вход невозможен.</string>
     <string name="recovery_wrong">Неверный пароль</string>
     <string name="recovery_key_unavailable">Пароль не сохранён: не удалось прочитать ключ этого телефона.</string>
     <string name="recovery_wrap_failed">Пароль не сохранён: шифрование не удалось. Ничего не изменилось — попробуйте ещё раз.</string>
     <string name="recovery_save_failed">Пароль не сохранён: не удалось записать его на этом телефоне. Ничего не изменилось — попробуйте ещё раз.</string>
     <string name="recovery_logout_failed">Выход не выполнен: не удалось прочитать или записать настройку восстановления. Ничего не изменилось — попробуйте ещё раз.</string>
     <string name="recovery_footer">«Выйти» закрывает доступ к аккаунту до ввода этого пароля. Восстановления самого пароля нет. Сообщения зашифрованы отдельно и сохранятся.</string>
-    <string name="recovery_intro_title">Пароль восстановления ещё не задан</string>
-    <string name="recovery_intro_body">С ним можно выйти из Min на этом телефоне и вернуться позже — переписки сохранятся. Экспорт аккаунта тоже его попросит. Выберите такой, который запомните: сбросить его не сможет никто, даже мы.</string>
+    <string name="recovery_intro_title">Пароль аккаунта ещё не задан</string>
+    <string name="recovery_intro_body">С ним можно выйти из Min на этом телефоне и вернуться позже — переписки сохранятся. Им же запирается резервная копия. Выберите такой, который запомните: сбросить его не сможет никто, даже мы.</string>
 
     <!-- IDEXPORT #3 — зашифрованный backup -->
     <string name="s_backup">Резервная копия</string>
@@ -503,24 +502,27 @@
     <string name="backup_share_fail">Не удалось поделиться копией. Попробуйте ещё раз или сохраните её на телефон.</string>
     <string name="backup_import">Восстановить из копии</string>
     <string name="backup_import_sub">Выбрать файл резервной копии</string>
-    <string name="backup_footer">Этот файл + пароль + ваши слова = полный доступ ко всем перепискам на любом устройстве. Нужны все три, но храните файл как пароль. Совет: задайте пароль восстановления — экспорт будет дополнительно за ним.</string>
+    <string name="backup_footer">Восстановить аккаунт на новом телефоне = этот файл + фраза восстановления + пароль аккаунта. Нужны все три. Храните файл так же бережно, как пароль.</string>
     <string name="backup_warn_title">Берегите этот файл</string>
     <string name="backup_warn_body">Резервная копия содержит ключи ко всем вашим перепискам. Открыть её можно только паролем И вашими словами вместе — одного файла мало.</string>
-    <string name="backup_warn_lost">Пароль восстановить нельзя. Забудете — копия мертва, даже если слова целы. Запасного входа нет по замыслу.</string>
+    <string name="backup_warn_lost">Пароль аккаунта восстановить нельзя. Забудете — копия не откроется, даже если слова целы. Запасного входа нет по замыслу.</string>
     <string name="backup_warn_ack">Понимаю: без пароля копию не открыть никому, включая меня</string>
     <string name="backup_continue">Продолжить</string>
-    <string name="backup_recovery_title">Подтвердите паролем восстановления</string>
-    <string name="backup_recovery_hint">Экспорт защищён вашим паролем восстановления. Введите его.</string>
+    <string name="backup_recovery_title">Подтвердите паролем аккаунта</string>
+    <string name="backup_recovery_hint">Этим же паролем запрётся файл копии. Введите его.</string>
     <string name="backup_pin_title">Подтвердите PIN</string>
     <string name="backup_pin_hint">Экспорт защищён PIN замка приложения. Введите его.</string>
-    <string name="backup_pw_title">Пароль резервной копии</string>
+    <string name="backup_pw_title">Пароль аккаунта</string>
     <string name="backup_pw_policy">Минимум 12 символов и 2+ типа символов — либо 20 символов любых</string>
     <string name="backup_pw_hint">Четыре несвязанных слова подряд надёжнее короткого «Пароль123!» и запоминаются легче. Пробелы можно.</string>
+    <string name="backup_pw_intro">Им запрётся копия. Он же станет паролем аккаунта: с ним вы войдёте на этом телефоне после выхода.</string>
+    <string name="backup_pw_stronger">Для копии нужен пароль надёжнее нынешнего. Новый станет паролем аккаунта: с ним вы войдёте на этом телефоне после выхода.</string>
+    <string name="recovery_change_note">Копии, сохранённые раньше, по-прежнему открываются прежним паролем.</string>
     <string name="backup_save_name">min-backup.mbk</string>
     <string name="backup_exported">Резервная копия сохранена</string>
     <string name="backup_export_fail">Не удалось создать копию. Проверьте, что на телефоне есть место, и попробуйте ещё раз.</string>
     <string name="backup_too_big">Файл слишком большой для копии Min. Выберите файл, который сохранил Min.</string>
-    <string name="backup_secret_title">Пароль и слова</string>
+    <string name="backup_secret_title">Пароль аккаунта и слова</string>
     <string name="backup_secret_hint">Копия открывается только двумя факторами сразу.</string>
     <string name="backup_mnem_label">24 слова через пробел</string>
     <string name="backup_open">Открыть</string>
@@ -1118,7 +1120,7 @@
     <string name="phrase_check_passed">Фраза проверена.</string>
     <string name="recovery_forgot">Забыли пароль?</string>
     <string name="recovery_forgot_title">Без пароля эти данные не открыть</string>
-    <string name="recovery_forgot_body">Пароль восстановления не может сбросить никто, даже мы. Можно восстановить аккаунт из файла резервной копии или стереть всё на этом телефоне и начать заново.</string>
+    <string name="recovery_forgot_body">Пароль аккаунта не может сбросить никто, даже мы. Можно восстановить аккаунт из файла резервной копии или стереть всё на этом телефоне и начать заново.</string>
     <string name="recovery_forgot_restore">Восстановить из резервной копии</string>
     <string name="recovery_forgot_wipe">Стереть и начать заново</string>
     <string name="wipe_all_title">Стереть все данные Min на этом телефоне?</string>
@@ -1130,7 +1132,7 @@
     <string name="privacy_sec_peers">Что видят собеседники</string>
     <string name="privacy_sec_notifications">Уведомления</string>
     <string name="privacy_sec_blocked">Заблокированные</string>
-    <string name="recovery_backup_logout_sub">Приложение закроется до ввода пароля восстановления</string>
+    <string name="recovery_backup_logout_sub">Приложение закроется до ввода пароля аккаунта</string>
     <plurals name="chat_new_messages">
         <item quantity="one">%1$d новое сообщение</item>
         <item quantity="few">%1$d новых сообщения</item>

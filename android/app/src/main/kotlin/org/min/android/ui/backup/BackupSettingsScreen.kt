@@ -10,6 +10,7 @@ import android.provider.DocumentsContract
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.annotation.StringRes
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
@@ -57,6 +58,8 @@ import org.min.android.R
 import org.min.android.recovery.BackupPasswordPolicy
 import org.min.android.recovery.BackupRestore
 import org.min.android.recovery.RecoverySession
+import org.min.android.ui.recovery.RecoveryStep
+import org.min.android.ui.recovery.saveAccountPassword
 import org.min.android.security.AppLockVault
 import org.min.android.security.IdentityDek
 import org.min.android.security.sealedContactPrefs
@@ -135,6 +138,9 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     // the ACK/RECOVERY/PASS dialogs do not know about the mode — after PASS produce() itself
     // branches. Surgical: one pipeline, two terminal branches.
     var exportStage by remember { mutableStateOf(ExportStage.IDLE) }
+    // TASK-569: the secret the export was confirmed with, held until a new
+    // account password is saved under it.
+    var proven by remember { mutableStateOf("") }
     var exportMode by remember { mutableStateOf(ExportMode.SAVE) }
     // TASK-338: the backup streams into the chosen file, so the passphrase
     // waits for the picker instead of a finished backup in memory.
@@ -338,12 +344,35 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         )
     }
 
+    /** TASK-569: [password] becomes the account password, then locks the copy. */
+    fun saveAndExport(password: String) {
+        busy = true
+        scope.launch {
+            val step = saveAccountPassword(
+                session,
+                password,
+                proven,
+                load = { IdentityDek.load(ctx) },
+                // Argon2id: off the main dispatcher where the policy test can see it.
+                wrap = { dek, pw -> withContext(Dispatchers.IO) { app.nodeRepository.recoveryWrapDek(dek, pw) } },
+            )
+            proven = ""
+            busy = false
+            when (step) {
+                RecoveryStep.Done -> produceAndDeliver(password)
+                RecoveryStep.WrongSecret ->
+                    note = BackupNote(resources.getString(R.string.recovery_save_failed), failed = true)
+                is RecoveryStep.Failed -> note = BackupNote(resources.getString(step.notice), failed = true)
+            }
+        }
+    }
+
     // ── Export dialogs ──
     when (exportStage) {
         ExportStage.ACK -> AcknowledgeDialog(
             onContinue = {
                 // TASK-211: the export gate asks for whatever secret exists —
-                // the recovery password, else the app-lock PIN.
+                // the account password, else the app-lock PIN.
                 exportStage =
                     if (session.proof() == RecoverySession.Proof.NONE) ExportStage.PASS
                     else ExportStage.RECOVERY
@@ -352,20 +381,46 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         )
         ExportStage.RECOVERY -> RecoveryVerifyDialog(
             pin = session.proof() == RecoverySession.Proof.PIN,
-            onVerified = { exportStage = ExportStage.PASS },
+            onVerified = { secret ->
+                // TASK-569: the account password locks the copy; a PIN, or an
+                // account password set under the older, shorter rule, asks for
+                // a new one first.
+                val passphrase = exportPassphrase(session.proof(), secret)
+                if (passphrase != null) {
+                    exportStage = ExportStage.IDLE
+                    produceAndDeliver(passphrase)
+                } else {
+                    proven = secret
+                    exportStage = ExportStage.PASS
+                }
+            },
             onDismiss = { exportStage = ExportStage.IDLE },
             verify = session::authenticate,
         )
         ExportStage.PASS -> BackupPassDialog(
+            intro = if (session.proof() == RecoverySession.Proof.RECOVERY_PASSWORD) {
+                R.string.backup_pw_stronger
+            } else {
+                R.string.backup_pw_intro
+            },
             onConfirm = {
                 exportStage = ExportStage.IDLE
-                produceAndDeliver(it)
+                saveAndExport(it)
             },
-            onDismiss = { exportStage = ExportStage.IDLE },
+            onDismiss = { exportStage = ExportStage.IDLE; proven = "" },
         )
         ExportStage.IDLE -> Unit
     }
 }
+
+/**
+ * TASK-569: the passphrase the copy is locked with, given the secret the
+ * export was confirmed with — the account password itself, when it meets the
+ * backup's rule. `null`: a new account password is set first (a PIN was
+ * shown, or the account password predates the rule).
+ */
+internal fun exportPassphrase(proof: RecoverySession.Proof, secret: String): String? =
+    secret.takeIf { proof == RecoverySession.Proof.RECOVERY_PASSWORD && BackupPasswordPolicy.isValid(it) }
 
 private enum class ExportStage { IDLE, ACK, RECOVERY, PASS }
 
@@ -440,7 +495,7 @@ private fun AcknowledgeDialog(onContinue: () -> Unit, onDismiss: () -> Unit) {
 @Composable
 private fun RecoveryVerifyDialog(
     pin: Boolean,
-    onVerified: () -> Unit,
+    onVerified: (String) -> Unit,
     onDismiss: () -> Unit,
     verify: suspend (String) -> Boolean,
 ) {
@@ -477,7 +532,7 @@ private fun RecoveryVerifyDialog(
                 scope.launch {
                     val ok = verify(pw)
                     busy = false
-                    if (ok) onVerified() else error = true
+                    if (ok) onVerified(pw) else error = true
                 }
             }) { Text(stringResource(R.string.applock_unlock)) }
         },
@@ -488,7 +543,7 @@ private fun RecoveryVerifyDialog(
 }
 
 @Composable
-private fun BackupPassDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+private fun BackupPassDialog(@StringRes intro: Int, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
     var pw by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     // TASK-558: a rule the password breaks is said after the press, not
@@ -503,6 +558,7 @@ private fun BackupPassDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit)
         title = { Text(stringResource(R.string.backup_pw_title)) },
         text = {
             Column {
+                Text(stringResource(intro), style = MaterialTheme.typography.bodyMedium)
                 // Measurement: the class count lets "Password123!" through (≈10 minutes of
                 // brute force on a farm), while a long phrase of words does not let it through
                 // without a digit. The hint leads there, where the strength is real.

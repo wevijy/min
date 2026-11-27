@@ -35,7 +35,7 @@ import org.min.android.security.IdentityDek
 import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
-import org.min.android.recovery.RecoveryPasswordPolicy
+import org.min.android.recovery.BackupPasswordPolicy
 import org.min.android.recovery.RecoverySession
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
@@ -84,28 +84,14 @@ fun RecoverySettingsScreen(
         busy = true
         failure = null
         scope.launch {
-            // TASK-522: a failure comes back as a notice for the dialog, not
-            // as an exception out of this scope.
-            val sealed = withContext(Dispatchers.IO) {
-                sealCurrentDek(
-                    password,
-                    load = { IdentityDek.load(ctx) },
-                    wrap = { dek, pw -> app.nodeRepository.recoveryWrapDek(dek, pw) },
-                )
-            }
-            val blob = when (sealed) {
-                is RecoveryWrap.Sealed -> sealed.blob
-                is RecoveryWrap.Failed -> {
-                    busy = false
-                    failure = sealed.notice
-                    return@launch
-                }
-            }
-            // TASK-211: the current secret is checked inside the session.
-            // TASK-533: a failed write is a notice too, not an exception.
-            val step = recoveryStep(R.string.recovery_save_failed) {
-                session.persistPassword(Base64.encodeToString(blob, Base64.NO_WRAP), current)
-            }
+            val step = saveAccountPassword(
+                session,
+                password,
+                current,
+                load = { IdentityDek.load(ctx) },
+                // Argon2id: off the main dispatcher where the policy test can see it.
+                wrap = { dek, pw -> withContext(Dispatchers.IO) { app.nodeRepository.recoveryWrapDek(dek, pw) } },
+            )
             busy = false
             when (step) {
                 RecoveryStep.Done -> {
@@ -137,6 +123,8 @@ fun RecoverySettingsScreen(
                 if (isSet) R.string.recovery_change_title else R.string.recovery_set_title,
             ),
             proof = session.proof(),
+            // TASK-569: a copy made before keeps the password it was locked with.
+            note = if (isSet) stringResource(R.string.recovery_change_note) else null,
             wrongSecret = wrongSecret,
             failure = failure,
             onEdit = { wrongSecret = false },
@@ -277,6 +265,31 @@ private fun WrongSecret(shown: Boolean, message: Int) {
     )
 }
 
+/**
+ * TASK-569: makes [password] the account password — the device key sealed
+ * under it — once [current] passes [RecoverySession.authenticate]. Settings
+ * and the export share it: one password signs in after a logout and locks
+ * the backup. TASK-522/533: a failed seal or write is a notice
+ * ([RecoveryStep.Failed]), not an exception.
+ */
+internal suspend fun saveAccountPassword(
+    session: RecoverySession,
+    password: String,
+    current: String,
+    load: () -> ByteArray?,
+    wrap: suspend (ByteArray, String) -> ByteArray,
+): RecoveryStep {
+    val sealed = withContext(Dispatchers.IO) { sealCurrentDek(password, load, wrap) }
+    val blob = when (sealed) {
+        is RecoveryWrap.Sealed -> sealed.blob
+        is RecoveryWrap.Failed -> return RecoveryStep.Failed(sealed.notice)
+    }
+    // TASK-211: the current secret is checked inside the session.
+    return recoveryStep(R.string.recovery_save_failed) {
+        session.persistPassword(Base64.encodeToString(blob, Base64.NO_WRAP), current)
+    }
+}
+
 /** TASK-522: what sealing the device key under a new recovery password gave. */
 internal sealed interface RecoveryWrap {
     /** The key sealed under the password: the blob to persist. */
@@ -354,6 +367,7 @@ internal suspend fun recoveryStep(@StringRes failed: Int, step: suspend () -> Bo
 internal fun PasswordSetDialog(
     title: String,
     proof: RecoverySession.Proof,
+    note: String? = null,
     wrongSecret: Boolean,
     @StringRes failure: Int?,
     onEdit: () -> Unit,
@@ -367,7 +381,9 @@ internal fun PasswordSetDialog(
     // TASK-558: rules are said after the press; while Argon2id runs the
     // dialog says it is saving and takes no second press or dismissal.
     var tried by remember { mutableStateOf(false) }
-    val policyOk = RecoveryPasswordPolicy.isValid(pw)
+    // TASK-569: the account password locks the backup too, so it meets the
+    // backup's rule.
+    val policyOk = BackupPasswordPolicy.isValid(pw)
     val match = pw == confirm
     MinDialog(
         onDismissRequest = onDismiss,
@@ -377,6 +393,14 @@ internal fun PasswordSetDialog(
         title = { Text(title) },
         text = {
             Column {
+                Text(
+                    stringResource(R.string.backup_pw_hint),
+                    color = MaterialTheme.minColors.text3,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                note?.let {
+                    Text(it, color = MaterialTheme.minColors.text3, style = MaterialTheme.typography.bodySmall)
+                }
                 // TASK-211: whoever changes the password shows the secret that
                 // guards it now — the old password, else the app-lock PIN.
                 if (proof != RecoverySession.Proof.NONE) {
@@ -396,7 +420,7 @@ internal fun PasswordSetDialog(
                 )
                 val err = when {
                     !tried -> " "
-                    !policyOk -> stringResource(R.string.recovery_pw_policy)
+                    !policyOk -> stringResource(R.string.backup_pw_policy)
                     !match -> stringResource(R.string.recovery_pw_mismatch)
                     else -> " "
                 }

@@ -65,11 +65,22 @@ object BackupRestore {
      * E: point to the restored account (one atomic commit). TASK-546: a
      * refused write throws, so the restore rolls back instead of saying
      * "restored" over pointers that still name no account.
+     *
+     * TASK-569: [accountPassword] is the restored key sealed under the
+     * backup's password (FFI `recovery_wrap_dek`, base64): one account
+     * password, so the one that opened the copy signs in here after a logout.
+     * `null` leaves the account without one, as [clearForRestore] left it.
      */
-    fun finalizeRestore(store: LockStore, name: String) {
+    fun finalizeRestore(store: LockStore, name: String, accountPassword: String? = null) {
         val written = store.write(
-            strings = mapOf(MinApp.KEY_ACTIVE_ID to name),
-            bools = mapOf(MinApp.KEY_ONBOARDED to true),
+            strings = buildMap {
+                put(MinApp.KEY_ACTIVE_ID, name)
+                accountPassword?.let { put(RecoverySession.KEY_RECOVERY_BLOB, it) }
+            },
+            bools = buildMap {
+                put(MinApp.KEY_ONBOARDED, true)
+                if (accountPassword != null) put(RecoverySession.KEY_RECOVERY_SET, true)
+            },
         )
         if (!written) throw PrefsWriteFailed("restore: the restored account pointed at")
     }

@@ -3,6 +3,7 @@ package org.min.android.ui.backup
 
 import android.content.Context
 import android.net.Uri
+import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -74,6 +75,9 @@ internal fun rememberRestoreFlow(
     // TASK-338: the restore reads the files from the same document again.
     var importUri by remember { mutableStateOf<Uri?>(null) }
     var parsed by remember { mutableStateOf<BackupContent?>(null) }
+    // TASK-569: the password that opened the copy becomes the account
+    // password here; held only until the restore runs.
+    var openedWith by remember { mutableStateOf<String?>(null) }
     var showWipe by remember { mutableStateOf(false) }
 
     val openLauncher = rememberLauncherForActivityResult(
@@ -112,6 +116,8 @@ internal fun rememberRestoreFlow(
         flow.busy = true
         parsed = null
         val source = importUri
+        val password = openedWith
+        openedWith = null
         var missing = 0uL
         scope.launchRestore(
             // A: teardown of the node on main (the owner of the bind lifecycle = Activity;
@@ -160,8 +166,16 @@ internal fun rememberRestoreFlow(
                                 CONTACTS_SNAPSHOT_KEY,
                             )
                         }.onFailure { Timber.w(it, "restore: the contacts snapshot unreadable") }.getOrNull()
+                        // TASK-569: the backup's password becomes the account password
+                        // (sealed while the backup's key is at hand). Not fatal: without
+                        // it the account simply has none yet, as before.
+                        val sealed = password?.let { pw ->
+                            runCatching { app.nodeRepository.recoveryWrapDek(content.dek, pw) }
+                                .onFailure { Timber.w(it, "restore: the account password not sealed") }
+                                .getOrNull()?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+                        }
                         // E: point to the restored account (atomic).
-                        BackupRestore.finalizeRestore(store, content.name)
+                        BackupRestore.finalizeRestore(store, content.name, sealed)
                         book?.let {
                             ContactStore(sealedContactPrefs(app.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)))
                                 .restoreSnapshot(it)
@@ -212,6 +226,7 @@ internal fun rememberRestoreFlow(
         RestoreSecretHost(
             parse = { pass, words ->
                 withContext(Dispatchers.IO) { app.nodeRepository.backupImportParse(blob, pass, words) }
+                    .also { openedWith = pass }
             },
             onParsed = {
                 importSecret = false
@@ -228,7 +243,7 @@ internal fun rememberRestoreFlow(
             fingerprint = BackupRestore.fingerprint(content.identity.destinationHashHex),
             existing = exists,
             onProceed = { if (exists) showWipe = true else runRestore(content) },
-            onDismiss = { parsed = null },
+            onDismiss = { parsed = null; openedWith = null },
         )
     }
 

@@ -462,32 +462,31 @@
 
     <!-- IDEXPORT #1: recovery-password (logout/re-auth; B2 honest copy —
          forgot password = no way in, but messages stay intact) -->
-    <string name="s_recovery">Recovery password</string>
+    <string name="s_recovery">Account password</string>
     <string name="s_recovery_sub">Log out — conversations stay</string>
-    <string name="recovery_title">Recovery password</string>
-    <string name="recovery_set">Set recovery password</string>
-    <string name="recovery_change">Change recovery password</string>
+    <string name="recovery_title">Account password</string>
+    <string name="recovery_set">Set account password</string>
+    <string name="recovery_change">Change account password</string>
     <string name="recovery_set_title">Set a password</string>
     <string name="recovery_change_title">New password</string>
     <string name="recovery_pw_label">Password</string>
-    <string name="recovery_pw_current">Current recovery password</string>
+    <string name="recovery_pw_current">Current account password</string>
     <string name="recovery_pw_confirm">Repeat password</string>
-    <string name="recovery_pw_policy">At least 8 characters and 2+ types (letters/digits/symbols)</string>
     <string name="recovery_pw_mismatch">Passwords do not match</string>
     <string name="recovery_logout">Log out</string>
     <string name="recovery_logout_title">Log out?</string>
     <string name="recovery_logout_body">The app will lock. The only way back in is this password — there is no password recovery. Conversations stay (encrypted separately).</string>
     <string name="recovery_logout_confirm">Log out</string>
-    <string name="recovery_gate_title">Enter recovery password</string>
-    <string name="recovery_gate_hint">This is the recovery password — not the PIN, not the recovery phrase. Without it you cannot get in.</string>
+    <string name="recovery_gate_title">Enter account password</string>
+    <string name="recovery_gate_hint">This is the account password — not the PIN, not the recovery phrase. Without it you cannot get in.</string>
     <string name="recovery_wrong">Wrong password</string>
     <string name="recovery_key_unavailable">Password not saved: this phone\'s key could not be read.</string>
     <string name="recovery_wrap_failed">Password not saved: encrypting with it failed. Nothing changed — try again.</string>
     <string name="recovery_save_failed">Password not saved: writing it on this phone failed. Nothing changed — try again.</string>
     <string name="recovery_logout_failed">Not logged out: the recovery setting could not be read or saved. Nothing changed — try again.</string>
     <string name="recovery_footer">“Log out” blocks access to the account until this password is entered. The password itself cannot be recovered. Messages are encrypted separately and stay intact.</string>
-    <string name="recovery_intro_title">No recovery password yet</string>
-    <string name="recovery_intro_body">With it you can log out of Min on this phone and come back later — your chats stay. Exporting your account asks for it too. Pick one you will remember: nobody, not even us, can reset it.</string>
+    <string name="recovery_intro_title">No account password yet</string>
+    <string name="recovery_intro_body">With it you can log out of Min on this phone and come back later — your chats stay. It also locks your backup. Pick one you will remember: nobody, not even us, can reset it.</string>
 
     <!-- IDEXPORT #3 — encrypted backup -->
     <string name="s_backup">Backup</string>
@@ -501,24 +500,27 @@
     <string name="backup_share_fail">Could not share the backup. Try again, or save it to the phone instead.</string>
     <string name="backup_import">Restore from backup</string>
     <string name="backup_import_sub">Pick a backup file</string>
-    <string name="backup_footer">This file + the password + your words = full access to every conversation, on any device. All three are needed, but store the file like a password. Tip: set a recovery password — export will sit behind it too.</string>
+    <string name="backup_footer">Restoring on a new phone = this file + the recovery phrase + the account password. All three are needed. Keep the file as carefully as a password.</string>
     <string name="backup_warn_title">Keep this file safe</string>
     <string name="backup_warn_body">A backup holds the keys to all your conversations. It opens only with the password AND your words together — the file alone is not enough.</string>
-    <string name="backup_warn_lost">The password cannot be recovered. Forget it and the backup is dead, even with your words intact. There is no back door, by design.</string>
+    <string name="backup_warn_lost">The account password cannot be recovered. Forget it and the backup will not open, even with your words intact. There is no back door, by design.</string>
     <string name="backup_warn_ack">I understand: without the password nobody can open it, including me</string>
     <string name="backup_continue">Continue</string>
-    <string name="backup_recovery_title">Confirm with recovery password</string>
-    <string name="backup_recovery_hint">Export is protected by your recovery password. Enter it.</string>
+    <string name="backup_recovery_title">Confirm with account password</string>
+    <string name="backup_recovery_hint">The backup file will be locked with this same password. Enter it.</string>
     <string name="backup_pin_title">Confirm with your PIN</string>
     <string name="backup_pin_hint">Export is protected by your app-lock PIN. Enter it.</string>
-    <string name="backup_pw_title">Backup password</string>
+    <string name="backup_pw_title">Account password</string>
     <string name="backup_pw_policy">At least 12 chars and 2+ character types — or 20 chars of any kind</string>
     <string name="backup_pw_hint">Four unrelated words in a row beat a short «Passw0rd!» and are easier to remember. Spaces are fine.</string>
+    <string name="backup_pw_intro">It locks the backup. It also becomes your account password: you sign back in on this phone with it after logging out.</string>
+    <string name="backup_pw_stronger">The backup needs a stronger password than the current one. The new one becomes your account password: you sign back in on this phone with it after logging out.</string>
+    <string name="recovery_change_note">Backups saved earlier still open with the previous password.</string>
     <string name="backup_save_name">min-backup.mbk</string>
     <string name="backup_exported">Backup saved</string>
     <string name="backup_export_fail">Could not create the backup. Check that the phone has free space and try again.</string>
     <string name="backup_too_big">This file is too large to be a Min backup. Pick the file Min saved.</string>
-    <string name="backup_secret_title">Password and words</string>
+    <string name="backup_secret_title">Account password and words</string>
     <string name="backup_secret_hint">The backup opens only with both factors at once.</string>
     <string name="backup_mnem_label">24 words separated by spaces</string>
     <string name="backup_open">Open</string>
@@ -1113,7 +1115,7 @@
     <string name="phrase_check_passed">Phrase checked.</string>
     <string name="recovery_forgot">Forgot the password?</string>
     <string name="recovery_forgot_title">Without the password this data cannot be opened</string>
-    <string name="recovery_forgot_body">Nobody can reset the recovery password, not even us. You can restore your account from a backup file, or erase everything on this phone and start over.</string>
+    <string name="recovery_forgot_body">Nobody can reset the account password, not even us. You can restore your account from a backup file, or erase everything on this phone and start over.</string>
     <string name="recovery_forgot_restore">Restore from a backup</string>
     <string name="recovery_forgot_wipe">Erase and start over</string>
     <string name="wipe_all_title">Erase all Min data on this phone?</string>
@@ -1125,7 +1127,7 @@
     <string name="privacy_sec_peers">What others see</string>
     <string name="privacy_sec_notifications">Notifications</string>
     <string name="privacy_sec_blocked">Blocked</string>
-    <string name="recovery_backup_logout_sub">The app stays locked until the recovery password is entered</string>
+    <string name="recovery_backup_logout_sub">The app stays locked until the account password is entered</string>
     <plurals name="chat_new_messages">
         <item quantity="one">%1$d new message</item>
         <item quantity="other">%1$d new messages</item>

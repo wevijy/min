@@ -91,6 +91,21 @@ class BackupRestoreTest {
         assertEquals("alice", s.string(MinApp.KEY_ACTIVE_ID))
     }
 
+    /**
+     * TASK-569: one account password — the one that opened the copy signs in
+     * on the new phone after a logout, written in the same atomic commit.
+     */
+    @Test
+    fun a_restore_keeps_the_backup_password_as_the_account_password() {
+        val s = FakeStore()
+        BackupRestore.finalizeRestore(s, "alice", accountPassword = "c2VhbGVk")
+        assertEquals(1, s.writes)
+        assertEquals("c2VhbGVk", s.string(RecoverySession.KEY_RECOVERY_BLOB))
+        assertTrue(s.bool(RecoverySession.KEY_RECOVERY_SET))
+        assertFalse("signed in, not logged out", s.bool(RecoverySession.KEY_REQUIRES_PASSPHRASE))
+        assertEquals("alice", s.string(MinApp.KEY_ACTIVE_ID))
+    }
+
     @Test
     fun hasExistingAccount_truth_table() {
         assertTrue(BackupRestore.hasExistingAccount(true, "alice"))
