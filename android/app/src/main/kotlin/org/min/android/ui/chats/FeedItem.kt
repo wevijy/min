@@ -41,6 +41,8 @@ sealed class FeedItem {
         override val lastActivityMs: Long,
         override val unread: Int,
         override val pinned: Boolean = false,
+        /** TASK-572: the unsent draft, shown instead of [subtitle]; null: none. */
+        val draft: String? = null,
     ) : FeedItem() {
         override val stableKey: String get() = directKey(peerHashHex)
     }

@@ -61,15 +61,17 @@ class ContactActions internal constructor(
     fun addIntroducedChat(hash: String, source: CardSource) {
         if (recordIntroducedContact(contactStore, hash, source)) _verifyRev.value++
         refreshContacts()
-        if (seedIntroducedChat(chatMap, hash, nameFor(hash), contactStore.isBlocked(hash))) {
-            publish()
-        }
+        val seeded = seedIntroducedChat(chatMap, hash, nameFor(hash), contactStore.isBlocked(hash))
+        // TASK-572: a row already there takes the contact's name now.
+        if (seeded || renameShownChat(chatMap, hash, nameFor(hash))) publish()
     }
 
     /** TASK-396: "Add" on Nearby — a peer heard by announce joins the contacts. */
     fun addContact(hash: String) {
         contactStore.addContact(hash)
         refreshContacts()
+        // TASK-572: its chat row is named at once, not after a restart.
+        if (renameShownChat(chatMap, hash, nameFor(hash))) publish()
     }
 
     /** Republish the durable contact list into the state. */
@@ -86,7 +88,7 @@ class ContactActions internal constructor(
      */
     fun setContactName(hash: String, name: String?) {
         contactStore.setName(hash, name)
-        chatMap[hash]?.let { chatMap[hash] = it.copy(name = nameFor(hash)) }
+        renameShownChat(chatMap, hash, nameFor(hash))
         refreshContacts()
         publish()
     }
@@ -241,6 +243,7 @@ class ContactActions internal constructor(
                     contactStore.addContact(hash)
                     refreshContacts()
                     AppContainer.requests.settle(hash)
+                    if (renameShownChat(chatMap, hash, nameFor(hash))) publish()
                 }
             }.onFailure { e ->
                 Timber.w(e, "acceptContactRequest failed")
@@ -320,6 +323,19 @@ internal fun recordIntroducedContact(store: ContactStore, hash: String, source: 
  * before the peer ever announces or writes. A row already there keeps its
  * last message; a blocked peer gets none. Returns whether a row was added.
  */
+/**
+ * TASK-572: name the chat row of [hash] [name], keeping what it shows of the
+ * conversation; whether the row changed. The list holds the name a row was
+ * born with, so a contact added while the app runs — "Add" on Nearby, a
+ * card, an accepted request — stayed a hex prefix until a restart.
+ */
+internal fun renameShownChat(chats: MutableMap<String, ChatPreview>, hash: String, name: String): Boolean {
+    val row = chats[hash] ?: return false
+    if (row.name == name) return false
+    chats[hash] = row.copy(name = name)
+    return true
+}
+
 internal fun seedIntroducedChat(
     chats: MutableMap<String, ChatPreview>,
     hash: String,

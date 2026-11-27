@@ -1,23 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chats
 
-import androidx.compose.animation.AnimatedContent
-import org.min.android.service.NodeUiState
-import org.min.android.ui.contacts.CardSheetMode
-import org.min.android.ui.contacts.CardSheetState
-import org.min.android.ui.nearby.contactRows
-import org.min.android.ui.contacts.ContactCardSheet
-import org.min.android.ui.components.searchKeys
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.ui.platform.LocalContext
-import org.min.android.ui.components.rowStamp
-import org.min.android.ui.components.rememberClockFormat
-import org.min.android.ui.components.dateAndTime
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -32,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -56,38 +43,58 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.tooling.preview.PreviewParameter
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import org.min.android.ui.theme.MinMotion
-import org.min.android.ui.theme.minItemMotion
-import org.min.android.uri.InviteUri
+import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.MsgSearchResult
+import org.min.android.service.NodeUiState
 import org.min.android.service.NodeViewModel
 import org.min.android.service.PendingGroupInvite
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.BottomTabBar
-import org.min.android.ui.components.DialogGhostButton
-import org.min.android.ui.components.FabClearance
-import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.ConfigIgnoredBanner
 import org.min.android.ui.components.ConfirmStopDialog
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.FabClearance
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.NoSearchResults
 import org.min.android.ui.components.SearchMoreLine
-import org.min.android.ui.components.rememberSearch
-import org.min.android.ui.components.ConfigIgnoredBanner
 import org.min.android.ui.components.StatusChip
-import org.min.android.ui.theme.MinShapes
-import org.min.android.ui.theme.minColors
+import org.min.android.ui.components.dateAndTime
+import org.min.android.ui.components.rememberClockFormat
+import org.min.android.ui.components.rememberSearch
+import org.min.android.ui.components.rowStamp
+import org.min.android.ui.components.searchKeys
+import org.min.android.ui.contacts.CardSheetMode
+import org.min.android.ui.contacts.CardSheetState
+import org.min.android.ui.contacts.ContactCardSheet
+import org.min.android.ui.draft.DirectDrafts
+import org.min.android.ui.nearby.contactRows
+import org.min.android.ui.takeWithoutSplitting
+import org.min.android.ui.theme.LongTextProvider
+import org.min.android.ui.theme.MinMotion
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
-import org.min.android.ui.theme.LongTextProvider
-import androidx.compose.ui.tooling.preview.PreviewParameter
-import org.min.android.ui.takeWithoutSplitting
+import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.theme.minColors
+import org.min.android.ui.theme.minItemMotion
+import org.min.android.uri.InviteUri
 import uniffi.min_ffi.SearchCursor
 
 /**
@@ -114,6 +121,10 @@ fun ChatListScreen(
 ) {
     val ui by nodeVm.state.collectAsStateWithLifecycle()
     val feed by nodeVm.unifiedFeed.collectAsStateWithLifecycle()
+    // TASK-572: the drafts are read as the list shows, the store unlocked by
+    // then; a chat left with one keeps the map in step itself.
+    val appCtx = LocalContext.current.applicationContext
+    LaunchedEffect(Unit) { (appCtx as? MinApp)?.let { DirectDrafts.refresh(it) } }
     // rememberSaveable: the scan-QR hands off to an external CaptureActivity → under
     // "Don't keep activities" / memory pressure MainActivity is recreated;
     // the dialog must reopen so that the re-registered launcher accepts the
@@ -603,7 +614,7 @@ internal fun DirectRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    item.subtitle.ifBlank { "—" },
+                    directRowPreview(item, stringResource(R.string.chat_draft_prefix), MaterialTheme.colorScheme.primary),
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,
@@ -936,6 +947,19 @@ private fun DirectRowPreview() {
                 photo = null,
                 onOpen = {}, onTogglePin = {}, onRename = {}, onBlock = {}, onDelete = {},
             )
+            // TASK-572: a chat left with a draft.
+            DirectRow(
+                item = FeedItem.Direct(
+                    peerHashHex = "c9d0e1f2",
+                    title = "bob",
+                    subtitle = "See you at the metro",
+                    lastActivityMs = 0L,
+                    unread = 0,
+                    draft = "I will bring the charger and",
+                ),
+                photo = null,
+                onOpen = {}, onTogglePin = {}, onRename = {}, onBlock = {}, onDelete = {},
+            )
         }
     }
 }
@@ -974,6 +998,20 @@ private fun DirectRowLongContentPreview(@PreviewParameter(LongTextProvider::clas
  * TASK-592: phones no longer announce themselves, so a silent neighbour is
  * counted by its link, and a link to a network node is "online" by itself.
  */
+/**
+ * TASK-572: the line under a 1:1 chat's name — its draft, after [prefix] in
+ * [accent], as Telegram does, or else the last message.
+ */
+internal fun directRowPreview(item: FeedItem.Direct, prefix: String, accent: Color): AnnotatedString {
+    val draft = item.draft?.takeIf { it.isNotBlank() }
+        ?: return AnnotatedString(item.subtitle.ifBlank { "—" })
+    return buildAnnotatedString {
+        withStyle(SpanStyle(color = accent)) { append(prefix) }
+        append(' ')
+        append(draft.replace('\n', ' '))
+    }
+}
+
 @Composable
 internal fun ChatsStatusChip(ui: NodeUiState, onClick: () -> Unit) {
     StatusChip(

@@ -36,6 +36,15 @@ pub struct ChatDraft {
     pub reply: Option<String>,
 }
 
+/// TASK-572: one chat's draft text, for the chat list.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DraftText {
+    /// The chat, as `draft_get` names it.
+    pub chat_hex: String,
+    /// What is typed in its field; never empty.
+    pub text: String,
+}
+
 fn chat_bytes(chat_hex: &str) -> Result<Vec<u8>, FfiError> {
     let chat = hex::decode(chat_hex)
         .map_err(|e| FfiError::InvalidArgument(format!("draft chat is not hex: {e}")))?;
@@ -64,6 +73,27 @@ impl NodeApi {
             text: d.text,
             reply: d.reply,
         }))
+    }
+
+    /// TASK-572: the text of every draft of `kind` that has some.
+    /// `DekLocked` while the app is locked.
+    pub async fn draft_texts(
+        &self,
+        identity: String,
+        kind: DraftChatKind,
+    ) -> Result<Vec<DraftText>, FfiError> {
+        let texts = self
+            .store_direct(&identity, "draft_texts", move |store| {
+                store.draft_texts(kind.into())
+            })
+            .await?;
+        Ok(texts
+            .into_iter()
+            .map(|(chat, text)| DraftText {
+                chat_hex: hex::encode(chat),
+                text,
+            })
+            .collect())
     }
 
     /// Save the draft of a chat; empty text with no reply deletes it.

@@ -89,6 +89,24 @@ impl Store {
         Ok(())
     }
 
+    /// TASK-572: the text of every draft of `kind` that has some, by chat,
+    /// for the chat list's "Draft: …" line. A row that does not open is
+    /// skipped, as in any listing.
+    pub fn draft_texts(&self, kind: DraftKind) -> Result<Vec<(Vec<u8>, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT chat, text FROM drafts WHERE kind = ?1 ORDER BY chat")?;
+        let rows = stmt
+            .query_map(params![kind.code()], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let texts = self.keep_readable(rows, |(chat, text)| {
+            Ok((chat, utf8(self.open_col(cells::DRAFT_TEXT, &text)?)?))
+        })?;
+        Ok(texts.into_iter().filter(|(_, t)| !t.is_empty()).collect())
+    }
+
     /// Delete the draft of `chat`, if any. Needs no key, but a locked store
     /// refuses it like every write.
     pub fn draft_clear(&self, kind: DraftKind, chat: &[u8]) -> Result<()> {
@@ -127,6 +145,26 @@ mod tests {
             text: text.into(),
             reply: reply.map(Into::into),
         }
+    }
+
+    /// TASK-572: the list reads every direct draft with text at once; a
+    /// reply alone, a cleared draft and another kind's are not there.
+    #[test]
+    fn the_texts_of_a_kind_are_listed() {
+        let s = store();
+        s.draft_set(DraftKind::Direct, &PEER, &draft("half a thought", None), 1)
+            .unwrap();
+        s.draft_set(DraftKind::Direct, &OTHER, &draft("", Some("r")), 1)
+            .unwrap();
+        s.draft_set(DraftKind::Group, &[0x33; 8], &draft("group", None), 1)
+            .unwrap();
+        assert_eq!(
+            s.draft_texts(DraftKind::Direct).unwrap(),
+            vec![(PEER.to_vec(), "half a thought".to_string())]
+        );
+        s.draft_set(DraftKind::Direct, &PEER, &draft("", None), 2)
+            .unwrap();
+        assert!(s.draft_texts(DraftKind::Direct).unwrap().is_empty());
     }
 
     #[test]

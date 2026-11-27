@@ -45,6 +45,7 @@ import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
 import org.min.android.ui.chat.chatPreviewText
 import org.min.android.ui.chats.FeedItem
+import org.min.android.ui.draft.DirectDrafts
 import org.min.android.ui.chats.orderedForFeed
 import timber.log.Timber
 import uniffi.min_ffi.Attachment
@@ -266,6 +267,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(pinnedChats = pins) }
         }
         _state.update { it.copy(hiddenChannels = channelHideStore.hidden()) }
+        viewModelScope.launch {
+            DirectDrafts.texts.collect { drafts -> _state.update { it.copy(drafts = drafts) } }
+        }
         contacts.refreshContacts()
         // RESTORE-HISTORY-NOT-LOADED-UNTIL-RESTART: we remember whether an
         // identity was present at init. If it was not, ALL guarded
@@ -394,6 +398,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     lastActivityMs = c.lastMs,
                     unread = c.unread,
                     pinned = FeedItem.directKey(c.peerHashHex) in st.pinnedChats,
+                    draft = st.drafts[c.peerHashHex.lowercase()],
                 )
             }
         val groups = st.groups.asSequence().map { g ->

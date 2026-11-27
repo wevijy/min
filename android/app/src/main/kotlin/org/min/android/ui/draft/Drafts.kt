@@ -19,8 +19,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
@@ -45,6 +49,36 @@ interface DraftStore {
     suspend fun save(kind: DraftChatKind, chat: String, draft: ChatDraft)
 }
 
+/**
+ * TASK-572: the text of each 1:1 chat's draft, by peer address (lower-case
+ * hex), for the chat list's "Draft: …" line. [refresh] reads them all from
+ * the store; every save through [FfiDraftStore] keeps the map in step, so a
+ * chat left with a draft shows it as the list comes back.
+ */
+object DirectDrafts {
+    private val _texts = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** The drafts with text; a chat with none is absent. */
+    val texts: StateFlow<Map<String, String>> = _texts.asStateFlow()
+
+    /** [chat]'s draft is now [text] (blank: none). */
+    fun put(chat: String, text: String) {
+        val key = chat.lowercase()
+        _texts.update { if (text.isBlank()) it - key else it + (key to text) }
+    }
+
+    /** Read every 1:1 draft of the active identity again. */
+    suspend fun refresh(app: MinApp) {
+        val identity = app.activeIdentity ?: return
+        val all = withContext(Dispatchers.IO) {
+            runCatching { app.nodeRepository.draftTexts(identity, DraftChatKind.DIRECT) }
+                .onFailure { Timber.w(it, "drafts list failed") }
+                .getOrNull()
+        } ?: return
+        _texts.value = all.filter { it.text.isNotBlank() }.associate { it.chatHex.lowercase() to it.text }
+    }
+}
+
 /** The app's [DraftStore]: the store of the active identity, through FFI. */
 class FfiDraftStore(private val app: MinApp) : DraftStore {
     override suspend fun load(kind: DraftChatKind, chat: String): ChatDraft? = withContext(Dispatchers.IO) {
@@ -58,6 +92,7 @@ class FfiDraftStore(private val app: MinApp) : DraftStore {
         withContext(Dispatchers.IO) {
             val identity = app.activeIdentity ?: return@withContext
             runCatching { app.nodeRepository.draftSet(identity, kind, chat, draft.text, draft.reply) }
+                .onSuccess { if (kind == DraftChatKind.DIRECT) DirectDrafts.put(chat, draft.text) }
                 .onFailure { Timber.w(it, "draft save failed") }
         }
     }

@@ -238,6 +238,12 @@ data class NodeUiState(
      */
     val pinnedChats: Set<String> = emptySet(),
     /**
+     * TASK-572: the draft text of each 1:1 chat that has one, by lower-case
+     * peer address ([org.min.android.ui.draft.DirectDrafts]); in state for
+     * the reason [pinnedChats] is — the feed is recomputed on a state change.
+     */
+    val drafts: Map<String, String> = emptyMap(),
+    /**
      * Unit 12: the address of the "Favorites" chat = our own LXMF delivery address
      * (`NodeApi.savedChatHash`). Lives in state rather than in a VM field, for the same
      * reason as [pinnedChats]: `unifiedFeed` is recomputed ONLY on a change to

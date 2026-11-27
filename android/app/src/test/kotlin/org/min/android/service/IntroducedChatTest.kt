@@ -74,4 +74,17 @@ class IntroducedChatTest {
         val chats = mutableMapOf(bob to ChatPreview(bob, "Bob", "", 0L, 0))
         assertFalse(seedContactChats(chats, setOf(bob), emptySet()) { "Bob" })
     }
+
+    // TASK-572: a contact added while the app runs names its row at once.
+
+    @Test
+    fun a_contact_added_while_open_names_its_row_at_once() {
+        val talked = ChatPreview(bob, bob.take(8), "see you", 1_700_000_000_000L, 2)
+        val chats = mutableMapOf(bob to talked)
+
+        assertTrue(renameShownChat(chats, bob, "bob"))
+        assertEquals(talked.copy(name = "bob"), chats[bob])
+        assertFalse("the same name changes nothing", renameShownChat(chats, bob, "bob"))
+        assertFalse("no row, nothing to name", renameShownChat(chats, "e0e0".repeat(8), "eve"))
+    }
 }
