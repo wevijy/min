@@ -14,7 +14,9 @@ measured and exits non-zero on the first failure:
 - ``server_image_keeps_the_node_link`` — a container on a fresh volume prints
   a node link; a new container on the same volume, with no role flag, prints
   the same link; control: a container on another fresh volume prints another
-  one, so the comparison sees the node and not a constant.
+  one, so the comparison sees the node and not a constant. Then the same
+  with a port mapping instead of the host network: the first container is
+  told ``--port`` and ``--host``, the next one neither.
 """
 
 from __future__ import annotations
@@ -28,6 +30,8 @@ import time
 import uuid
 
 HOST = "203.0.113.7"
+# The port of the port-mapping scene, published on the host.
+MAPPED_PORT = "18443"
 LINK_PREFIX = "min://node?"
 # How long a container may take to print its link, and to stop on SIGTERM.
 LINK_WAIT_SECS = 30
@@ -58,10 +62,11 @@ def server_build_is_static(engine: str, image: str) -> None:
               f"({size / 2**20:.1f} MiB)")
 
 
-def start_and_read_link(engine: str, image: str, volume: str, *flags: str) -> str:
+def start_and_read_link(engine: str, image: str, volume: str, *flags: str,
+                        network: tuple[str, ...] = ("--network", "host")) -> str:
     box = f"min-t628-{uuid.uuid4().hex[:8]}"
-    run(engine, "run", "-d", "--name", box, "--network", "host",
-        "-v", f"{volume}:/data", image, "--host", HOST, *flags)
+    run(engine, "run", "-d", "--name", box, *network,
+        "-v", f"{volume}:/data", image, *flags)
     try:
         deadline = time.monotonic() + LINK_WAIT_SECS
         while time.monotonic() < deadline:
@@ -90,18 +95,33 @@ def server_image_keeps_the_node_link(engine: str, image: str) -> None:
     vol = f"min-t628-{uuid.uuid4().hex[:8]}"
     other = f"{vol}-other"
     try:
-        first = start_and_read_link(engine, image, vol, "--role", "mail")
-        again = start_and_read_link(engine, image, vol)
+        first = start_and_read_link(engine, image, vol, "--host", HOST, "--role", "mail")
+        again = start_and_read_link(engine, image, vol, "--host", HOST)
         if again != first:
             sys.exit(f"server_image_keeps_the_node_link: {first} != {again}")
         if "&id=" not in again:
             sys.exit("the remembered role is not mail: no id= in the link")
-        control = start_and_read_link(engine, image, other, "--role", "mail")
+        control = start_and_read_link(engine, image, other, "--host", HOST, "--role", "mail")
         if control == first:
             sys.exit("control: another volume printed the same link")
         print(f"ok server_image_keeps_the_node_link ({engine}): {first}")
     finally:
         run(engine, "volume", "rm", "-f", vol, other, check=False)
+
+    # A port mapping: inside, the node sees only the container's address.
+    mapped = f"{vol}-mapped"
+    publish = ("-p", f"{MAPPED_PORT}:{MAPPED_PORT}")
+    try:
+        first = start_and_read_link(engine, image, mapped, "--host", HOST,
+                                    "--port", MAPPED_PORT, network=publish)
+        again = start_and_read_link(engine, image, mapped, network=publish)
+        if again != first:
+            sys.exit(f"port mapping: {first} != {again}")
+        if f"h={HOST}&p={MAPPED_PORT}&" not in again:
+            sys.exit(f"port mapping: not the named address and port: {again}")
+        print(f"ok server_image_keeps_the_node_link ({engine}, port mapping)")
+    finally:
+        run(engine, "volume", "rm", "-f", mapped, check=False)
 
 
 def main() -> None:

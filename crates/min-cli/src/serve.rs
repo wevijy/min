@@ -140,6 +140,9 @@ impl NodeHome {
     fn role(&self) -> PathBuf {
         self.file("role")
     }
+    fn host(&self) -> PathBuf {
+        self.file("host")
+    }
     fn link(&self) -> PathBuf {
         self.file("link.txt")
     }
@@ -176,22 +179,17 @@ pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
         return Ok(());
     }
     let prepared = prepare(&home, &args, detect_public_ip())?;
+    // Caught before the link is out: whoever reads the link may stop the
+    // node at once (`serve_stop.rs`).
+    let shutdown = catch_stop_signals()?;
     announce_start(&home, &prepared)?;
-    run(&home, prepared).await
+    run(&home, prepared, shutdown).await
 }
 
 /// Load or make the node's state and its link. `detected` is the public
 /// address found on the machine, taken when `--host` is not given.
 fn prepare(home: &NodeHome, args: &ServeArgs, detected: Option<IpAddr>) -> Result<Prepared> {
-    let host = match (&args.host, detected) {
-        (Some(host), _) if !host.trim().is_empty() => host.trim().to_owned(),
-        (Some(_), _) => anyhow::bail!("--host must not be empty"),
-        (None, Some(ip)) => ip.to_string(),
-        (None, None) => anyhow::bail!(
-            "this machine has no public address of its own (behind NAT or in a \
-             container): pass --host with the address phones reach the node on"
-        ),
-    };
+    let host = node_host(home, args.host.as_deref(), detected)?;
     let (me, created) = load_or_create_identity(&home.identity())?;
     let port = remembered(home.port(), args.port, random_port, |t| {
         t.trim().parse::<u16>().ok().filter(|p| *p != 0)
@@ -264,6 +262,40 @@ fn load_or_create_identity(path: &Path) -> Result<(PrivateIdentity, bool)> {
 
 /// A setting a start remembers in `path`: the flag when given, else what an
 /// earlier start left, else `fresh()`. Whatever is used is written back.
+/// The address in the link: `--host` (remembered), else the one remembered
+/// from an earlier `--host`, else the public address found on the machine.
+/// A found address is not written: a VPS whose address changes is found
+/// anew, while one the operator named stays named.
+fn node_host(home: &NodeHome, given: Option<&str>, detected: Option<IpAddr>) -> Result<String> {
+    if let Some(host) = given {
+        let host = host.trim();
+        if host.is_empty() {
+            anyhow::bail!("--host must not be empty");
+        }
+        let path = home.host();
+        std::fs::write(&path, format!("{host}\n"))
+            .with_context(|| format!("write {}", path.display()))?;
+        return Ok(host.to_owned());
+    }
+    let path = home.host();
+    if path.exists() {
+        let text =
+            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        let host = text.trim();
+        if host.is_empty() {
+            anyhow::bail!("{} holds no valid value", path.display());
+        }
+        return Ok(host.to_owned());
+    }
+    match detected {
+        Some(ip) => Ok(ip.to_string()),
+        None => anyhow::bail!(
+            "this machine has no public address of its own (behind NAT or in a \
+             container): pass --host with the address phones reach the node on"
+        ),
+    }
+}
+
 fn remembered<T: Copy + Remembered>(
     path: PathBuf,
     given: Option<T>,
@@ -394,7 +426,7 @@ fn announce_start(home: &NodeHome, p: &Prepared) -> Result<()> {
 }
 
 /// Run the node until it is stopped.
-async fn run(home: &NodeHome, p: Prepared) -> Result<()> {
+async fn run(home: &NodeHome, p: Prepared, shutdown: CancellationToken) -> Result<()> {
     let listen = if p.host.contains(':') {
         format!("[::]:{}", p.port)
     } else {
@@ -422,16 +454,6 @@ async fn run(home: &NodeHome, p: Prepared) -> Result<()> {
         role = %p.role,
         "TASK-627: serving"
     );
-    // TASK-628: in a container the node is PID 1, which gets no default
-    // action for SIGTERM — without a handler `docker stop` waits out its
-    // timeout and kills.
-    let shutdown = CancellationToken::new();
-    let on_signal = shutdown.clone();
-    tokio::spawn(async move {
-        stop_signal().await;
-        info!("TASK-628: stop signal, shutting down");
-        on_signal.cancel();
-    });
     node_loop(
         MultiTransport::new(vec![Iface::Server(server)]),
         NodeContext {
@@ -452,20 +474,37 @@ async fn run(home: &NodeHome, p: Prepared) -> Result<()> {
     Ok(())
 }
 
-/// SIGTERM (a container stopping, systemd) or Ctrl-C.
-async fn stop_signal() {
+/// SIGTERM (a container stopping, systemd) and SIGINT (Ctrl-C) cancel the
+/// returned token, caught from the moment this returns — the handlers are
+/// installed here, not when a task first runs.
+///
+/// TASK-628: in a container the node is PID 1, which has no default action
+/// for SIGTERM: a signal before the handler is dropped, and `docker stop`
+/// waits out its timeout and kills.
+fn catch_stop_signals() -> Result<CancellationToken> {
+    let shutdown = CancellationToken::new();
+    let on_signal = shutdown.clone();
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
+        let mut term = signal(SignalKind::terminate()).context("catch SIGTERM")?;
+        let mut int = signal(SignalKind::interrupt()).context("catch SIGINT")?;
+        tokio::spawn(async move {
             tokio::select! {
                 _ = term.recv() => {}
-                _ = tokio::signal::ctrl_c() => {}
+                _ = int.recv() => {}
             }
-            return;
-        }
+            info!("TASK-628: stop signal, shutting down");
+            on_signal.cancel();
+        });
     }
-    let _ = tokio::signal::ctrl_c().await;
+    #[cfg(not(unix))]
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        info!("TASK-628: stop signal, shutting down");
+        on_signal.cancel();
+    });
+    Ok(shutdown)
 }
 
 #[cfg(test)]

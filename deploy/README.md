@@ -37,6 +37,12 @@ random port without a port mapping. The volume `min-node` *is* the node:
 remove and recreate the container freely, the link stays the same. To move
 the node, move the volume.
 
+With a port mapping instead, name the port and the address on the first
+start; both are remembered, so later containers need neither:
+
+    docker run -d --name min --restart unless-stopped -p 443:443 \
+        -v min-node:/data min-node --role mail --port 443 --host <server ip>
+
 ## 3. Podman
 
 The same commands with `podman` in place of `docker`; it runs without root.
@@ -46,6 +52,12 @@ The same commands with `podman` in place of `docker`; it runs without root.
 - Back up the node's directory (or volume): it holds the node's keys. Lose
   it and the link changes; everyone has to add the node again.
 - Behind NAT, or if the address found is not public, pass `--host <ip>`.
-- `--port` and `--role relay|mail`, given once, are remembered. `--label`
+- `--host`, `--port` and `--role relay|mail`, given once, are remembered.
+  An address the node found by itself is not: if the server's address
+  changes, the next start finds the new one. `--label`
   names who hands out the link; `--plain` (no TLS wrapper) is for tests.
 - Check a built image: `python3 deploy/check_server_build.py`.
+- The build leaves the Rust build image (about 1 GB) in the engine's cache;
+  it is only needed to build again. Free the space with
+  `podman rmi docker.io/library/rust:1.97.1-alpine` and `podman image prune`
+  (or the same with `docker`).

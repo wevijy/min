@@ -126,6 +126,33 @@ fn the_host_comes_from_the_machine_or_from_the_flag() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A `--host` given once is remembered and wins over the address found on
+/// the machine: in a container with a port mapping the machine's address is
+/// the container's, and the operator should not have to repeat the flag.
+/// Control: an address found on the machine is not written, so a VPS whose
+/// address changes is found anew.
+#[test]
+fn a_given_host_is_remembered_over_the_machine() {
+    let dir = scratch("host-kept");
+    let home = NodeHome::at(dir.clone()).unwrap();
+    let found: IpAddr = "198.51.100.4".parse().unwrap();
+    let first = prepare(&home, &args(Some(HOST), None, None), None).unwrap();
+    let later = prepare(&home, &args(None, None, None), Some(found)).unwrap();
+    assert_eq!(later.link, first.link);
+    assert!(
+        later.link.starts_with(&format!("min://node?h={HOST}&p=")),
+        "{}",
+        later.link
+    );
+
+    let other = scratch("host-found");
+    let fresh = NodeHome::at(other.clone()).unwrap();
+    let _ = prepare(&fresh, &args(None, None, None), Some(found)).unwrap();
+    assert!(!fresh.host().exists(), "a found address is not remembered");
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(other);
+}
+
 /// `--plain` serves no wrapper: no `w=`, no pin, no announced address.
 #[test]
 fn plain_serves_no_wrapper() {
