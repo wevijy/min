@@ -8,6 +8,9 @@ import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.os.Handler
 import android.os.Looper
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -93,22 +96,60 @@ class MinApp : Application() {
         // process (measured, API 35); [externalResultHold] defers that relock.
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
+                // TASK-567: the deferred relock of a picker's backgrounding.
                 private var deferred: Runnable? = null
+                private var deadline = 0L
+                private val screenOff = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) {
+                        deferred?.run()
+                    }
+                }
+
+                private fun cancelDeferred() {
+                    if (deferred == null) return
+                    relockHandler.removeCallbacks(deferred!!)
+                    runCatching { unregisterReceiver(screenOff) }
+                    deferred = null
+                    deadline = 0L
+                }
 
                 override fun onStart(owner: LifecycleOwner) {
-                    deferred?.let(relockHandler::removeCallbacks)
-                    deferred = null
+                    val held = deferred != null
+                    // The timer may not have run (the process slept): the clock decides.
+                    val late = held && SystemClock.elapsedRealtime() >= deadline
+                    cancelDeferred()
+                    if (late) {
+                        onStop(owner)
+                    } else if (held && AppContainer.unlocked.value) {
+                        // Back from the picker in time: the session, still
+                        // unlocked, gets back the key its backgrounding zeroed.
+                        IdentityDek.load(this@MinApp)?.let(::unlockNodeDekAsync)
+                    }
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
                     // TASK-567: the backgrounding a picker Min opened causes
-                    // defers the relock, so the result reaches the screen that
-                    // waits for it; the hold is spent, and the deferred call
-                    // locks unless Min comes back first.
-                    if (externalResultHold.takeAtStop()) {
-                        val later = Runnable { onStop(owner) }
+                    // defers only the PIN screen, so the result reaches the
+                    // screen that waits for it. The keys and the NFC card go
+                    // at once ([MainActivity.onStart] gives the key back to an
+                    // unlocked session); the PIN screen comes after the grace,
+                    // when the screen turns off, or at a late return.
+                    if (externalResultHold.takeAtStop(SystemClock.elapsedRealtime())) {
+                        MinCardHolder.disarm()
+                        dekHold.lockOrDefer()
+                        val later = Runnable {
+                            cancelDeferred()
+                            onStop(owner)
+                        }
                         deferred = later
+                        deadline = SystemClock.elapsedRealtime() + ExternalResultHold.PICKER_RELOCK_GRACE_MS
                         relockHandler.postDelayed(later, ExternalResultHold.PICKER_RELOCK_GRACE_MS)
+                        ContextCompat.registerReceiver(
+                            this@MinApp,
+                            screenOff,
+                            IntentFilter(Intent.ACTION_SCREEN_OFF),
+                            ContextCompat.RECEIVER_NOT_EXPORTED,
+                        )
                         return
                     }
                     AppContainer.lock()

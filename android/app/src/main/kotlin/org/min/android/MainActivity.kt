@@ -14,6 +14,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.annotation.VisibleForTesting
 import androidx.activity.compose.setContent
@@ -529,8 +530,7 @@ class MainActivity : FragmentActivity() {
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
-        MinApp.from(this).externalResultHold.launched()
-        super.startActivityForResult(intent, requestCode, options)
+        holdingTheLock { super.startActivityForResult(intent, requestCode, options) }
     }
 
     @Deprecated("Deprecated in Java")
@@ -544,8 +544,21 @@ class MainActivity : FragmentActivity() {
         extraFlags: Int,
         options: Bundle?,
     ) {
-        MinApp.from(this).externalResultHold.launched()
-        super.startIntentSenderForResult(intent, requestCode, fillInIntent, flagsMask, flagsValues, extraFlags, options)
+        holdingTheLock {
+            super.startIntentSenderForResult(intent, requestCode, fillInIntent, flagsMask, flagsValues, extraFlags, options)
+        }
+    }
+
+    /** TASK-567: a launch that fails holds nothing. */
+    private inline fun holdingTheLock(launch: () -> Unit) {
+        val hold = MinApp.from(this).externalResultHold
+        hold.launched(SystemClock.elapsedRealtime())
+        try {
+            launch()
+        } catch (e: RuntimeException) {
+            hold.returned()
+            throw e
+        }
     }
 
     /**
