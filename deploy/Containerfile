@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: Apache-2.0
+# TASK-628: the Min node as one static file, and an image of just that file.
+# Works with Docker and Podman alike:
+#   podman build -f deploy/Containerfile -t min-node .
+#   docker build -f deploy/Containerfile -t min-node .
+# The build runs on Alpine, where musl is native, so the binary links
+# nothing at run time; the node needs no BLE on a server and carries its
+# own OpenSSL (`static-openssl`).
+
+ARG RUST_VERSION=1.97.1
+FROM docker.io/library/rust:${RUST_VERSION}-alpine AS build
+ARG RUST_VERSION
+# Parallel compile jobs; lower it on a small machine.
+ARG JOBS=4
+ENV CARGO_BUILD_JOBS=${JOBS}
+# OpenSSL and SQLCipher are built from source: a C compiler, perl, make.
+RUN apk add --no-cache build-base perl make linux-headers
+# `rust-toolchain.toml` names the channel; the image's own toolchain is it.
+ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked -p min-cli --no-default-features --features static-openssl \
+ && mkdir -p /out/data /out/tmp \
+ && cp target/release/min /out/min \
+ && chmod 1777 /out/tmp \
+ && chown 65532:65532 /out/data
+
+FROM scratch
+COPY --from=build /out/ /
+# Not root. A named volume takes the owner of /data from the image.
+USER 65532:65532
+ENV HOME=/data TMPDIR=/tmp
+VOLUME /data
+ENTRYPOINT ["/min", "serve", "--home", "/data"]

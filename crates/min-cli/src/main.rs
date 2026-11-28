@@ -41,9 +41,13 @@ use min_node::{
     node_loop, CancellationToken, EventSink, NodeCommand, NodeContext, NodeEvent, SendStatus,
 };
 use min_packet::{AnnouncePacket, DataPacket};
+#[cfg(feature = "ble")]
 use min_transport::ble::bluez::{run_bluez_radio, BleRole, BluezRadioConfig};
+#[cfg(feature = "ble")]
 use min_transport::ble::central::CentralLinkConfig;
+#[cfg(feature = "ble")]
 use min_transport::ble::handshake::LabelOrder;
+#[cfg(feature = "ble")]
 use min_transport::start_ble_transport;
 use min_transport::tls::TlsIdentity;
 use min_transport::{
@@ -355,8 +359,10 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    init_tracing();
     let cli = Cli::parse();
+    // TASK-628: `serve` prints its link on stdout alone, so a container's
+    // log and a script's `$(min serve …)` can tell the two apart.
+    init_tracing(matches!(cli.command, Command::Serve(_)));
     // The desktop TLS stack for `t1` links.
     min_transport::install_tls_connector(std::sync::Arc::new(
         min_transport::tls::OpensslConnector::new().context("OpenSSL client")?,
@@ -445,6 +451,7 @@ async fn main() -> Result<()> {
             (None, None, true, false) => {
                 run_auto(identity, device, aspect, seconds, cfg.clone(), files_dir).await
             }
+            #[cfg(feature = "ble")]
             (None, None, false, true) => {
                 let BleArgs {
                     ble_role,
@@ -455,6 +462,11 @@ async fn main() -> Result<()> {
                 let radio = ble_radio_config(ble_role, adapter, ble_label_order);
                 run_ble(identity, aspect, seconds, cfg.clone(), files_dir, radio).await
             }
+            // TASK-628: a server build carries no BLE (no adapter on a VPS).
+            #[cfg(not(feature = "ble"))]
+            (None, None, false, true) => Err(anyhow::anyhow!(
+                "this build of min has no BLE; build it with the `ble` feature"
+            )),
             (None, None, false, false) => Err(anyhow::anyhow!(
                 "one of --server, --listen, --auto or --ble is required"
             )),
@@ -780,9 +792,14 @@ fn identity_create(name: String, force: bool, allow_non_tty: bool) -> Result<()>
     Ok(())
 }
 
-fn init_tracing() {
+fn init_tracing(to_stderr: bool) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    let fmt = tracing_subscriber::fmt().with_env_filter(filter);
+    if to_stderr {
+        fmt.with_writer(std::io::stderr).init();
+    } else {
+        fmt.init();
+    }
 }
 
 fn identity_show(name: Option<String>, app: String, aspect: Vec<String>) -> Result<()> {
@@ -1318,6 +1335,7 @@ async fn run_auto(
 }
 
 /// The radio settings that `run --ble`'s flags name.
+#[cfg(feature = "ble")]
 fn ble_radio_config(
     role: Option<BleRoleArg>,
     adapter: Option<String>,
@@ -1344,6 +1362,7 @@ fn ble_radio_config(
 
 /// TASK-459: BLE mode — the PC is a BLE neighbour of the Android app over
 /// BlueZ, with the same terminal chat as `run_auto`.
+#[cfg(feature = "ble")]
 async fn run_ble(
     identity_name: String,
     aspect: String,
@@ -1762,6 +1781,7 @@ mod tests {
     /// TASK-459: `--ble` alone is a mode, with both roles and the label
     /// before the challenge.
     #[test]
+    #[cfg(feature = "ble")]
     fn ble_is_a_mode_with_both_roles_by_default() {
         let Command::Run { ble, .. } = parse_run(&["--ble"]).unwrap() else {
             panic!("not run");
@@ -1784,6 +1804,7 @@ mod tests {
 
     /// The field arms of plans/cli-ble-peer-linux.md §5.3 reach the radio.
     #[test]
+    #[cfg(feature = "ble")]
     fn ble_flags_reach_the_radio_config() {
         let Command::Run { ble, .. } = parse_run(&[
             "--ble",

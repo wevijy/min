@@ -16,7 +16,7 @@ min-identity = { path = "../min-identity" }
 min-packet = { path = "../min-packet" }
 min-crypto = { path = "../min-crypto" }
 min-lxmf = { path = "../min-lxmf" }
-min-transport = { path = "../min-transport", features = ["tls", "bluez"] }
+min-transport = { path = "../min-transport", features = ["tls"] }
 min-store = { path = "../min-store" }
 min-node = { path = "../min-node" }
 tokio = { workspace = true }
@@ -30,6 +30,15 @@ dirs = { workspace = true }
 serde = { version = "1.0.228", features = ["derive"] }
 toml = "0.9.6"
 qrcode = { version = "0.14.1", default-features = false }
+
+[features]
+# TASK-628: the desktop BLE radio over BlueZ (`run --ble`). A server build
+# leaves it out: a VPS has no adapter, and `bluer` links `libdbus`.
+default = ["ble"]
+ble = ["min-transport/bluez"]
+# TASK-628: OpenSSL built from source and linked in, for TLS and for the
+# database's SQLCipher — the server build, one file on any Linux.
+static-openssl = ["min-transport/vendored-openssl", "min-store/vendored-openssl"]
 
 [lints]
 workspace = true

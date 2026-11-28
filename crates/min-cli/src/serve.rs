@@ -22,7 +22,7 @@ use min_identity::storage::{load_identity, save_identity};
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::{Config, ServiceRole};
 use min_node::propagation::peer::{DELIVERY_ASPECT, LXMF_APP_NAME, PROPAGATION_ASPECT};
-use min_node::{node_loop, NodeContext};
+use min_node::{node_loop, CancellationToken, NodeContext};
 use min_transport::{Iface, MultiTransport, ServerObfs};
 use tracing::info;
 
@@ -422,6 +422,16 @@ async fn run(home: &NodeHome, p: Prepared) -> Result<()> {
         role = %p.role,
         "TASK-627: serving"
     );
+    // TASK-628: in a container the node is PID 1, which gets no default
+    // action for SIGTERM — without a handler `docker stop` waits out its
+    // timeout and kills.
+    let shutdown = CancellationToken::new();
+    let on_signal = shutdown.clone();
+    tokio::spawn(async move {
+        stop_signal().await;
+        info!("TASK-628: stop signal, shutting down");
+        on_signal.cancel();
+    });
     node_loop(
         MultiTransport::new(vec![Iface::Server(server)]),
         NodeContext {
@@ -434,12 +444,28 @@ async fn run(home: &NodeHome, p: Prepared) -> Result<()> {
             seconds: 0,
             config: p.cfg,
             events_tx: None,
-            shutdown: None,
+            shutdown: Some(shutdown),
             commands: None,
         },
     )
     .await?;
     Ok(())
+}
+
+/// SIGTERM (a container stopping, systemd) or Ctrl-C.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 #[cfg(test)]

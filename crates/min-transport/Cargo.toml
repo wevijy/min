@@ -22,6 +22,9 @@ tls = ["dep:openssl", "dep:tokio-openssl"]
 # Enabled by `min-cli` only: the Android `.so` must not link `bluer` or
 # `libdbus` (checked: `cargo tree -p min-ffi -e normal`).
 bluez = ["dep:bluer", "dep:futures"]
+# TASK-628: OpenSSL built from source and linked in (`min-cli`'s server
+# build). Only with `tls`: without it there is no OpenSSL to vendor.
+vendored-openssl = ["tls", "openssl/vendored"]
 
 [dependencies]
 min-identity = { path = "../min-identity" }

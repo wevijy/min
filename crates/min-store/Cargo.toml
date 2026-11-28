@@ -21,9 +21,16 @@ sha2 = { workspace = true }  # ROSTER R-S1: roster_id = sha256(owner_pubkey||cre
 [target.'cfg(target_os = "android")'.dependencies]
 libsqlite3-sys = { version = "0.38", features = ["bundled-sqlcipher-vendored-openssl"] }
 
+# TASK-628: the same, opted into by `min-cli`'s server build, so the binary
+# carries its own libcrypto and runs on any Linux.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+libsqlite3-sys = { version = "0.38", features = ["bundled-sqlcipher-vendored-openssl"], optional = true }
+
 [features]
 # Tests of other crates stage store faults the typed API cannot reach.
 test-utils = []
+# TASK-628: SQLCipher with OpenSSL built from source (see above).
+vendored-openssl = ["dep:libsqlite3-sys"]
 
 [dev-dependencies]
 hex = { workspace = true }

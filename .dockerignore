@@ -1,0 +1,11 @@
+# TASK-628: the build context of deploy/Containerfile — the Rust workspace
+# only. Docker reads this file; Podman reads it too.
+.git
+target
+android
+docs
+plans
+tasks
+**/build
+*.md
+!crates/**/*.md
