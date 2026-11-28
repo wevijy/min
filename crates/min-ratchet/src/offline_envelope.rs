@@ -23,7 +23,8 @@
 
 use min_crypto::aead::{self, AeadError, AEAD_MIN_WIRE_LEN};
 use min_crypto::propagation::{
-    ENVELOPE_STAMP_LEN, PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_MAILBOX,
+    mailbox_delete_commit, mailbox_delete_key, ENVELOPE_STAMP_LEN, MAILBOX_DELETE_COMMIT_LEN,
+    MAILBOX_DELETE_KEY_LEN, PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_MAILBOX,
     PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED, PROPAGATION_ENVELOPE_VER_PQ,
     PROPAGATION_ENVELOPE_VER_PQ_STAMPED,
 };
@@ -50,7 +51,7 @@ pub const OFFLINE_ENVELOPE_VER_MAILBOX: u8 = PROPAGATION_ENVELOPE_VER_MAILBOX;
 pub const OFFLINE_ENVELOPE_VER_MAILBOX_STAMPED: u8 = PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED;
 
 /// The version byte belongs to the live offline envelope (`3` without a stamp or `4`
-/// with a stamp, and their mailbox twins `5` and `6`). A cheap check BEFORE [`open_offline_envelope`] — it lives
+/// with a stamp, and their mailbox twins `7` and `8`). A cheap check BEFORE [`open_offline_envelope`] — it lives
 /// here so that "which versions are alive" does not multiply across call sites: exactly
 /// this is where `PKT-F18` broke (burnt `1`/`2` lived in three places).
 pub fn is_offline_envelope_version(ver: u8) -> bool {
@@ -172,8 +173,8 @@ pub fn seal_mailbox_envelope(
 /// as `ver=3`, so it can go to a storage node that charges a stamp without
 /// being sealed again. The version byte is outside the AEAD (the AAD is the
 /// ephemeral key and the ML-KEM ciphertext), so the recipient opens the
-/// result as it would the original. A mailbox envelope (`ver=5`) becomes
-/// its own stamped twin (`ver=6`). `None` for anything but an unstamped
+/// result as it would the original. A mailbox envelope (`ver=7`) becomes
+/// its own stamped twin (`ver=8`). `None` for anything but an unstamped
 /// envelope.
 pub fn stamped_body_of(envelope: &[u8]) -> Option<Vec<u8>> {
     if envelope.first() != Some(&PROPAGATION_ENVELOPE_PREFIX) {
@@ -204,14 +205,23 @@ fn seal_with_version(
     let aad = build_aad(&sender.eph_x25519_pub, &sender.mlkem_ct);
     let aead_wire = aead::seal(SUITE, &sender.key, &aad, body);
 
-    let mut out =
-        Vec::with_capacity(OFFLINE_ENVELOPE_HEADER_LEN + MLKEM1024_CT_LEN + aead_wire.len());
+    let mut out = Vec::with_capacity(
+        OFFLINE_ENVELOPE_HEADER_LEN
+            + MLKEM1024_CT_LEN
+            + aead_wire.len()
+            + MAILBOX_DELETE_COMMIT_LEN,
+    );
     out.push(PROPAGATION_ENVELOPE_PREFIX);
     out.push(version);
     out.extend_from_slice(recipient_dest_hash);
     out.extend_from_slice(&sender.eph_x25519_pub);
     out.extend_from_slice(&sender.mlkem_ct);
     out.extend_from_slice(&aead_wire);
+    // TASK-618: outside the AEAD on purpose. A node that swaps it costs the
+    // recipient only the early erase, never the message.
+    if is_mailbox_version(version) {
+        out.extend_from_slice(&mailbox_delete_commit(&mailbox_delete_key(&sender.key[..])));
+    }
     Ok(out)
 }
 
@@ -225,8 +235,10 @@ pub struct OfflineEnvelopeOuter<'a> {
     /// ML-KEM-1024 ciphertext encapsulated to the recipient's pre-key.
     pub mlkem_ct: [u8; MLKEM1024_CT_LEN],
     /// The AEAD wire (`suite_tag ‖ nonce ‖ ct ‖ tag`), without the stamp of a
-    /// `ver=4` envelope.
+    /// `ver=4` envelope and without a mailbox envelope's delete commitment.
     pub aead_wire: &'a [u8],
+    /// The envelope's version byte.
+    pub version: u8,
 }
 
 /// Parse the envelope WITHOUT cryptography (validation of prefix/ver/length +
@@ -237,7 +249,12 @@ pub struct OfflineEnvelopeOuter<'a> {
 /// but it cannot be eaten into the AEAD tail — the tag would not match.
 pub fn parse_offline_envelope(bytes: &[u8]) -> Result<OfflineEnvelopeOuter<'_>, RatchetError> {
     let stamped = bytes.get(1).copied().is_some_and(is_stamped_version);
-    let stamp_tail = if stamped { ENVELOPE_STAMP_LEN } else { 0 };
+    let commit = if bytes.get(1).copied().is_some_and(is_mailbox_version) {
+        MAILBOX_DELETE_COMMIT_LEN
+    } else {
+        0
+    };
+    let stamp_tail = if stamped { ENVELOPE_STAMP_LEN } else { 0 } + commit;
     if bytes.len() < OFFLINE_ENVELOPE_MIN_LEN + stamp_tail {
         return Err(RatchetError::OfflineEnvelope(format!(
             "too short: {} < {}",
@@ -271,7 +288,28 @@ pub fn parse_offline_envelope(bytes: &[u8]) -> Result<OfflineEnvelopeOuter<'_>, 
         eph_x25519_pub,
         mlkem_ct,
         aead_wire,
+        version: bytes[1],
     })
+}
+
+/// An opened envelope: its address field, its body, and for a mailbox
+/// envelope the key that has the storage node erase it (TASK-618).
+pub struct OpenedEnvelope {
+    /// The address field: the recipient's, or a pair's mailbox address.
+    pub dest_hash: [u8; DEST_HASH_LEN],
+    /// The opened body.
+    pub body: Vec<u8>,
+    /// TASK-618: the delete key of a mailbox envelope; `None` for an
+    /// addressed one.
+    pub delete_key: Option<[u8; MAILBOX_DELETE_KEY_LEN]>,
+}
+
+fn opened(outer: &OfflineEnvelopeOuter<'_>, key: &[u8], body: Vec<u8>) -> OpenedEnvelope {
+    OpenedEnvelope {
+        dest_hash: outer.dest_hash,
+        body,
+        delete_key: is_mailbox_version(outer.version).then(|| mailbox_delete_key(key)),
+    }
 }
 
 /// Recipient side: restore the key and decrypt. The X25519 half is taken from the
@@ -286,6 +324,15 @@ pub fn open_offline_envelope(
     recipient_mlkem_dk: &OfflineDecapKey,
     bytes: &[u8],
 ) -> Result<([u8; DEST_HASH_LEN], Vec<u8>), RatchetError> {
+    open_offline_envelope_keyed(me, recipient_mlkem_dk, bytes).map(|o| (o.dest_hash, o.body))
+}
+
+/// [`open_offline_envelope`] with the delete key of a mailbox envelope.
+pub fn open_offline_envelope_keyed(
+    me: &PrivateIdentity,
+    recipient_mlkem_dk: &OfflineDecapKey,
+    bytes: &[u8],
+) -> Result<OpenedEnvelope, RatchetError> {
     let outer = parse_offline_envelope(bytes)?;
     let ctx = offline_seal_context(&outer.dest_hash);
     let x_ss = me.diffie_hellman(&outer.eph_x25519_pub);
@@ -298,7 +345,7 @@ pub fn open_offline_envelope(
     let aad = build_aad(&outer.eph_x25519_pub, &outer.mlkem_ct);
     let body = aead::open(&key, &aad, outer.aead_wire)
         .map_err(|e: AeadError| RatchetError::OfflineEnvelope(format!("aead open: {e}")))?;
-    Ok((outer.dest_hash, body))
+    Ok(opened(&outer, &key[..], body))
 }
 
 /// `PREKEY-ROTATION` S1: the same opening, but BOTH private halves are passed
@@ -318,6 +365,17 @@ pub fn open_offline_envelope_with_keys(
     recipient_mlkem_dk: &OfflineDecapKey,
     bytes: &[u8],
 ) -> Result<([u8; DEST_HASH_LEN], Vec<u8>), RatchetError> {
+    open_offline_envelope_with_keys_keyed(recipient_x25519_priv, recipient_mlkem_dk, bytes)
+        .map(|o| (o.dest_hash, o.body))
+}
+
+/// [`open_offline_envelope_with_keys`] with the delete key of a mailbox
+/// envelope.
+pub fn open_offline_envelope_with_keys_keyed(
+    recipient_x25519_priv: &X25519Secret,
+    recipient_mlkem_dk: &OfflineDecapKey,
+    bytes: &[u8],
+) -> Result<OpenedEnvelope, RatchetError> {
     let outer = parse_offline_envelope(bytes)?;
     let ctx = offline_seal_context(&outer.dest_hash);
     // The low-order check of the ephemeral point lives inside `offline_seal_recover`.
@@ -331,7 +389,7 @@ pub fn open_offline_envelope_with_keys(
     let aad = build_aad(&outer.eph_x25519_pub, &outer.mlkem_ct);
     let body = aead::open(&key, &aad, outer.aead_wire)
         .map_err(|e: AeadError| RatchetError::OfflineEnvelope(format!("aead open: {e}")))?;
-    Ok((outer.dest_hash, body))
+    Ok(opened(&outer, &key[..], body))
 }
 
 #[cfg(test)]
@@ -382,6 +440,38 @@ mod tests {
         assert_eq!(twin[1], OFFLINE_ENVELOPE_VER_MAILBOX_STAMPED);
         assert_eq!(twin[2..], plain[2..]);
         assert!(stamped_body_of(&twin).is_none());
+    }
+
+    /// TASK-618: the recipient who opens a mailbox envelope holds the key
+    /// whose commitment the storage node reads from it, stamped or not. A
+    /// stranger's envelope gives another key; an addressed one gives none.
+    #[test]
+    fn the_recipient_holds_the_key_the_node_reads_the_commitment_of() {
+        let (id, dk, ek, x_pub, dh) = recipient();
+        let mailbox = [0x7C; ADDRESS_LEN];
+        let mut keys = Vec::new();
+        for stamped in [false, true] {
+            let mut env = seal_mailbox_envelope(&mailbox, &x_pub, &ek, b"m", stamped).unwrap();
+            if stamped {
+                env.extend_from_slice(&[0xEE; ENVELOPE_STAMP_LEN]);
+            }
+            let outer = min_crypto::propagation::parse_envelope_outer(&env).unwrap();
+            let opened = open_offline_envelope_keyed(&id, &dk, &env).expect("open");
+            assert_eq!(opened.body, b"m");
+            let key = opened
+                .delete_key
+                .expect("a mailbox envelope has a delete key");
+            assert_eq!(
+                outer.delete_commit,
+                Some(mailbox_delete_commit(&key)),
+                "stamped={stamped}"
+            );
+            keys.push(key);
+        }
+        assert_ne!(keys[0], keys[1], "each envelope its own key");
+        let addressed = seal_offline_envelope(&dh, &x_pub, &ek, b"a").unwrap();
+        let opened = open_offline_envelope_keyed(&id, &dk, &addressed).expect("open");
+        assert!(opened.delete_key.is_none());
     }
 
     #[test]

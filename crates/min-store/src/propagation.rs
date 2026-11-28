@@ -11,6 +11,7 @@
 //!   store (ingestion from the client) → list_for_dest (pull by the recipient) →
 //!   delete (ack after confirmed delivery) | gc (TTL expired).
 
+use min_crypto::propagation::MAILBOX_DELETE_COMMIT_LEN;
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 
@@ -123,12 +124,14 @@ impl Store {
             payload,
             received_at_ms,
             stamp_value,
-            false,
+            None,
         )
     }
 
     /// TASK-594: [`Self::propagation_store`] for an envelope filed under a
     /// pair's mailbox address (`mailbox`) rather than a recipient's.
+    /// TASK-618: `delete_commit` is the envelope's commitment to the key that
+    /// erases it ([`Self::propagation_delete_mailbox`]).
     pub fn propagation_store_mailbox(
         &self,
         transient_id: &[u8],
@@ -136,6 +139,7 @@ impl Store {
         payload: &[u8],
         received_at_ms: i64,
         stamp_value: Option<i64>,
+        delete_commit: &[u8; MAILBOX_DELETE_COMMIT_LEN],
     ) -> Result<bool> {
         self.propagation_file(
             transient_id,
@@ -143,7 +147,7 @@ impl Store {
             payload,
             received_at_ms,
             stamp_value,
-            true,
+            Some(delete_commit),
         )
     }
 
@@ -154,8 +158,9 @@ impl Store {
         payload: &[u8],
         received_at_ms: i64,
         stamp_value: Option<i64>,
-        mailbox: bool,
+        delete_commit: Option<&[u8; MAILBOX_DELETE_COMMIT_LEN]>,
     ) -> Result<bool> {
+        let mailbox = delete_commit.is_some();
         let sealed_payload = self.seal_propagation_payload(payload)?;
         // `PROP-PEER-CURSOR`: a new row takes the next number of the receipt
         // counter, and the counter moves in the same transaction — a crash in
@@ -169,9 +174,9 @@ impl Store {
         let n = tx.execute(
             "INSERT INTO propagation_queue \
              (transient_id, dest_hash, payload, received_at_ms, msg_size, stamp_value, \
-              ingest_seq, mailbox) \
+              ingest_seq, mailbox, delete_commit) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, \
-                     (SELECT last_seq + 1 FROM propagation_ingest_counter WHERE id = 1), ?7) \
+                     (SELECT last_seq + 1 FROM propagation_ingest_counter WHERE id = 1), ?7, ?8) \
              ON CONFLICT(transient_id) DO NOTHING",
             rusqlite::params![
                 transient_id,
@@ -181,6 +186,7 @@ impl Store {
                 payload.len() as i64,
                 stamp_value,
                 mailbox,
+                delete_commit.map(|c| &c[..]),
             ],
         )?;
         if n > 0 {
@@ -607,6 +613,60 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(n > 0)
+    }
+
+    /// TASK-618: [`Self::propagation_delete`] after a download proof. A
+    /// mailbox row is not erased by it: anyone who named the mailbox may have
+    /// downloaded it ([`Self::propagation_delete_mailbox`] erases those).
+    pub fn propagation_delete_delivered(
+        &self,
+        transient_id: &[u8],
+        seen_at_ms: i64,
+    ) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO propagation_seen (transient_id, seen_at_ms) \
+             SELECT transient_id, ?2 FROM propagation_queue WHERE transient_id = ?1 AND mailbox = 0",
+            rusqlite::params![transient_id, seen_at_ms],
+        )?;
+        let n = tx.execute(
+            "DELETE FROM propagation_queue WHERE transient_id = ?1 AND mailbox = 0",
+            [transient_id],
+        )?;
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    /// TASK-618: erase the mailbox envelope of `mailbox` whose delete
+    /// commitment is `commit`, recording its id as seen. Returns its
+    /// transient id when there was one.
+    pub fn propagation_delete_mailbox(
+        &self,
+        mailbox: &[u8; ADDRESS_LEN],
+        commit: &[u8; MAILBOX_DELETE_COMMIT_LEN],
+        seen_at_ms: i64,
+    ) -> Result<Option<Vec<u8>>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let tid: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT transient_id FROM propagation_queue \
+                 WHERE dest_hash = ?1 AND mailbox = 1 AND delete_commit = ?2",
+                rusqlite::params![&mailbox[..], &commit[..]],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(tid) = &tid {
+            tx.execute(
+                "INSERT OR REPLACE INTO propagation_seen (transient_id, seen_at_ms) VALUES (?1, ?2)",
+                rusqlite::params![tid, seen_at_ms],
+            )?;
+            tx.execute(
+                "DELETE FROM propagation_queue WHERE transient_id = ?1",
+                [tid],
+            )?;
+        }
+        tx.commit()?;
+        Ok(tid)
     }
 
     /// `PROP-SEEN-TABLE`: has this envelope left the queue by the end of its

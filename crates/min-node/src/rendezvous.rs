@@ -139,6 +139,41 @@ pub struct Found {
     pub for_link: bool,
 }
 
+/// TASK-618 measurement lever: mailbox addresses node `who` also walks,
+/// besides its own. A holder of a contact's card can compute that contact's
+/// mailbox (`mailbox_addr(card secret, contact, period)`) and ask the
+/// storage node for it; this lets a test play that holder. Process-wide,
+/// set before the walk starts. Behind `test-utils`: without it the lever
+/// does not exist and a node walks only its own mailboxes.
+#[cfg(any(test, feature = "test-utils"))]
+static PEEKED_MAILBOXES: std::sync::Mutex<Vec<([u8; ADDRESS_LEN], [u8; ADDRESS_LEN])>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// See [`PEEKED_MAILBOXES`].
+#[cfg(any(test, feature = "test-utils"))]
+pub fn peek_mailbox_measurement(who: [u8; ADDRESS_LEN], mailbox: [u8; ADDRESS_LEN]) {
+    PEEKED_MAILBOXES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((who, mailbox));
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+fn peeked_mailboxes(who: &[u8; ADDRESS_LEN]) -> Vec<[u8; ADDRESS_LEN]> {
+    PEEKED_MAILBOXES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|(at, _)| at == who)
+        .map(|(_, mailbox)| *mailbox)
+        .collect()
+}
+
+#[cfg(not(any(test, feature = "test-utils")))]
+fn peeked_mailboxes(_who: &[u8; ADDRESS_LEN]) -> Vec<[u8; ADDRESS_LEN]> {
+    Vec::new()
+}
+
 /// The rendezvous state of one node.
 pub struct Rendezvous {
     /// This node's delivery address: the listener its contacts name.
@@ -621,6 +656,7 @@ impl Rendezvous {
                     .clone()
                     .map(move |period| mailbox_addr(secret, &self.me, period))
             })
+            .chain(peeked_mailboxes(&self.me))
             .collect()
     }
 

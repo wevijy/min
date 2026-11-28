@@ -1217,6 +1217,35 @@ pub(super) async fn serve_sync_request<T: Transport>(
     }
 
     match parsed.op {
+        SyncOp::MailboxDone => {
+            // TASK-618: a key erases only the envelope that committed to it,
+            // and only in the mailbox named: the recipient's proof, which no
+            // other visitor of the mailbox can give.
+            let seen_at = (now * 1000.0) as i64;
+            let mut erased = 0u16;
+            for key in &parsed.delete_keys {
+                let commit = min_crypto::propagation::mailbox_delete_commit(key);
+                match store.propagation_delete_mailbox(&parsed.dest_hash, &commit, seen_at) {
+                    Ok(Some(tid)) => {
+                        erased += 1;
+                        if let Ok(tid) = <[u8; TRANSIENT_ID_LEN]>::try_from(&tid[..]) {
+                            state.propagation.peer_origins.forget(&tid);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => warn!(error = %e, "TASK-618: mailbox erase failed"),
+                }
+            }
+            info!(
+                link_id = %hex::encode(link_id),
+                keys = parsed.delete_keys.len(),
+                erased,
+                "TASK-618: mailbox envelopes erased for their recipient"
+            );
+            transport
+                .broadcast(respond(SyncResponse::accepted_for(parsed.op, erased)).to_bytes())
+                .await;
+        }
         SyncOp::New => {
             let after = i64::try_from(parsed.after).unwrap_or(i64::MAX);
             let page = store.propagation_epoch().and_then(|epoch| {
@@ -1391,6 +1420,41 @@ pub(super) async fn serve_sync_request<T: Transport>(
             }
         }
     }
+}
+
+/// TASK-618: tell the storage node on `link_id` that the envelope of
+/// `mailbox` with delete key `key` reached its recipient, so the node erases
+/// it. Not awaited: the sync goes on as it stands, the answer is dropped as a
+/// foreign one, and a lost request leaves the envelope to expire.
+pub(super) async fn send_mailbox_done<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    mailbox: [u8; ADDRESS_LEN],
+    key: [u8; crate::propagation::sync::DELETE_KEY_LEN],
+    transport: &T,
+    clock: Clock,
+    // `&mut`: a shared `&NodeLoopState` held across the send is not `Send`.
+    state: &mut NodeLoopState,
+) {
+    let (Some(dk), Some(session)) = (
+        state.link_registry.derived_key(&link_id),
+        state.link_registry.get(&link_id),
+    ) else {
+        return;
+    };
+    let req = crate::propagation::sync::SyncRequest::mailbox_done(mailbox, vec![key]);
+    let (pkt, _) = crate::link::state::build_request_packet(
+        link_id,
+        &dk,
+        session.role.tx_dir(),
+        clock.unix_secs_f64(),
+        crate::propagation::sync::sync_path_hash(),
+        Some(req.encode()),
+    );
+    transport.broadcast(pkt.to_bytes()).await;
+    info!(
+        link_id = %hex::encode(link_id),
+        "TASK-618: mailbox envelope kept, its delete key told to the node"
+    );
 }
 
 /// TASK-594: the queue a sync stood in is done; go to the next one. After
@@ -1586,6 +1650,8 @@ pub(super) async fn advance_sync_response<T: Transport>(
     }
 
     match parsed.op {
+        // TASK-618: never awaited (`send_mailbox_done`), so never here.
+        SyncOp::MailboxDone => {}
         SyncOp::New => {
             let Some(news) = parsed.news else {
                 state.propagation.sync_links.remove(&link_id);

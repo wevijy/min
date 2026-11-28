@@ -303,3 +303,138 @@ async fn mailbox_tag_survives_period_change() {
     assert_eq!(o.at_b, 1, "B collected mail filed a period ago");
     assert_eq!(o.left_on_c, 0, "the collected row is gone from C");
 }
+
+/// TASK-618: a fourth node, D, holds the card the pair was made by, so it can
+/// compute B's mailbox. It names that mailbox to the storage node.
+const D: NodeId = NodeId(3);
+/// D comes to C after the message is there and before B is back.
+const D_BACK_AT_MS: u64 = 150_000;
+/// D's visit is over by then.
+const D_DONE_AT: Duration = Duration::from_secs(240);
+
+/// What the storage node held after D's visit, and after B's.
+#[derive(Debug, Default)]
+struct PeekOutcome {
+    /// Mailbox rows on C before D came.
+    before_d: usize,
+    /// Envelopes D asked C to send it.
+    d_wanted: u32,
+    /// Mailbox rows on C after D's visit.
+    after_d: usize,
+    /// Rows in B's inbox at the end.
+    at_b: usize,
+    /// Rows left on C at the end.
+    left_on_c: usize,
+}
+
+fn mailbox_rows(run: &min_sim::SimRun) -> (usize, Vec<[u8; ADDRESS_LEN]>) {
+    let store = run.open_store(C).expect("durable").expect("open");
+    let page = store
+        .propagation_mailbox_page(0, ADDRESS_LEN, 100)
+        .expect("mailbox rows");
+    let addrs: Vec<[u8; ADDRESS_LEN]> = page
+        .prefixes
+        .iter()
+        .map(|p| p.as_slice().try_into().expect("whole address"))
+        .collect();
+    (addrs.len(), addrs)
+}
+
+/// Watch the run for `span`, adding up the envelopes D asked for.
+async fn watch_d(run: &mut min_sim::SimRun, span: Duration, wanted: &mut u32) {
+    let events = async {
+        while let Some((at_node, _, ev)) = run.next_event().await {
+            if let (
+                true,
+                NodeEvent::PropagationSyncState {
+                    status: min_node::events::PropagationSyncStatus::Offered { wanted: w, .. },
+                },
+            ) = (at_node == D, ev)
+            {
+                *wanted += w;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(span, events).await;
+}
+
+/// TASK-618 AC#1: the mailbox of a pair still on its card's secret is
+/// computed by every holder of the card. D, such a holder, names B's mailbox,
+/// takes B's envelope and proves it got the bytes; it cannot open it. The
+/// node keeps the envelope for B: only the recipient can have it erased. B
+/// then collects it, and it goes.
+#[tokio::test(start_paused = true)]
+async fn mailbox_delete_needs_the_recipient() {
+    let at = |at_ms, action| ScheduledEvent { at_ms, action };
+    let never_ms = BACK_AT_MS + AFTER_BACK.as_millis() as u64 + DAY_MS;
+    let scenario = Scenario {
+        seed: 618,
+        nodes: 4,
+        topology: Topology::Star { hub: C },
+        default_link: wired_link(),
+        link_overrides: Vec::new(),
+        schedule: vec![
+            at(LEAVE_AT_MS, ScheduledAction::NodeOffline { id: B }),
+            at(LEAVE_AT_MS, ScheduledAction::NodeOffline { id: D }),
+            at(
+                SEND_AT_MS,
+                ScheduledAction::Send {
+                    who: A,
+                    to: B,
+                    payload_bytes: 128,
+                },
+            ),
+            at(D_BACK_AT_MS, ScheduledAction::NodeOnline { id: D }),
+            at(BACK_AT_MS, ScheduledAction::NodeOnline { id: B }),
+            at(never_ms, ScheduledAction::NodeLock { id: C }),
+            at(never_ms, ScheduledAction::NodeLock { id: B }),
+        ],
+        medium: None,
+        propagation: Some(PropagationRoles::single(C, vec![A, B, D])),
+        known_peers: vec![KnownPeer { who: A, peer: B }, KnownPeer { who: B, peer: A }],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let config_fn = |id| hidden(id, ANNOUNCE_SECS);
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn");
+    let d_addr = run.nodes[D.0 as usize].dest_hash;
+    let mut o = PeekOutcome::default();
+
+    let mut wanted = 0;
+    watch_d(&mut run, LOOK_AT, &mut wanted).await;
+    let (before, mailboxes) = mailbox_rows(&run);
+    o.before_d = before;
+    // The address a holder of the card computes is the one the row is filed
+    // under: B's mailbox for this period.
+    for mailbox in &mailboxes {
+        min_node::rendezvous::peek_mailbox_measurement(d_addr, *mailbox);
+    }
+    watch_d(&mut run, D_DONE_AT - LOOK_AT, &mut wanted).await;
+    o.d_wanted = wanted;
+    o.after_d = mailbox_rows(&run).0;
+
+    let rest = Duration::from_millis(BACK_AT_MS) + AFTER_BACK - D_DONE_AT;
+    watch_d(&mut run, rest, &mut wanted).await;
+    let store = run.open_store(B).expect("durable").expect("open");
+    o.at_b = store.inbox_list(100).expect("inbox").len();
+    drop(store);
+    let store = run.open_store(C).expect("durable").expect("open");
+    o.left_on_c = store.propagation_stats().expect("stats").rows as usize;
+    drop(store);
+    run.shutdown().await;
+
+    assert_eq!(o.before_d, 1, "the message lies in B's mailbox: {o:?}");
+    assert!(o.d_wanted >= 1, "D asked for B's envelope: {o:?}");
+    assert_eq!(
+        o.after_d, 1,
+        "D took B's envelope and the node erased it: {o:?}"
+    );
+    assert_eq!(o.at_b, 1, "B collected its mail: {o:?}");
+    assert_eq!(o.left_on_c, 0, "the collected row is gone from C: {o:?}");
+}

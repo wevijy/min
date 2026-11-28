@@ -846,8 +846,17 @@ pub fn ingest_propagation_envelope(
 
     // TASK-594: a mailbox envelope is filed as one, so that it is listed
     // and handed out by its address and an addressed one never is.
-    let filed = if outer.mailbox {
-        store.propagation_store_mailbox(&tid, &outer.dest_hash, envelope_bytes, now_ms, None)
+    // TASK-618: with its delete commitment, which the parser gives every
+    // mailbox envelope.
+    let filed = if let Some(commit) = outer.delete_commit.filter(|_| outer.mailbox) {
+        store.propagation_store_mailbox(
+            &tid,
+            &outer.dest_hash,
+            envelope_bytes,
+            now_ms,
+            None,
+            &commit,
+        )
     } else {
         store.propagation_store(&tid, &outer.dest_hash, envelope_bytes, now_ms, None)
     };

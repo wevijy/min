@@ -394,6 +394,7 @@ fn an_opened_body_splits_into_its_message_and_the_pair_it_carried() {
         epoch,
         dest_hash: b_dest,
         body,
+        delete_key: None,
         accept_until: 77,
         x25519_pub: OPENED_SPK,
     };

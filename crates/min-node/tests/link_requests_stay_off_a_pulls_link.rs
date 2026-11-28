@@ -49,10 +49,15 @@ const REQUEST_SENDERS: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/min-node/src/node/propagation.rs",
-        1,
+        2,
         "a sync rides a client leg; `idle_link` refuses a Link with a pull, and \
          a pull a Link in `sync_links`; the sync's follow-up requests stay on \
-         its Link while it is in `sync_links`",
+         its Link while it is in `sync_links`. TASK-618 `send_mailbox_done` CAN \
+         be in flight there: it goes when a mailbox body lands, often after the \
+         walk left `sync_links`, and a pull may take the Link before the answer \
+         comes. The answer is harmless to the pull: it is never awaited, and the \
+         pull reads only a one-byte refusal, which no sync answer is \
+         (`a_sync_answer_is_never_a_pull_refusal`)",
     ),
     (
         "crates/min-node/src/node/prop_offer.rs",
@@ -222,4 +227,33 @@ fn the_counters_tell_a_request_from_its_lookalikes() {
     assert!(is_test_file(Path::new("a/link_context_tests.rs")));
     assert!(is_test_file(Path::new("a/tests.rs")));
     assert!(!is_test_file(Path::new("a/file_pull.rs")));
+}
+
+/// TASK-618: the answer to a `MailboxDone` may reach a file pull that took
+/// the sync's Link (see the census entry of `node/propagation.rs`). The pull
+/// reads a response as its refusal only if the body is one: no answer of the
+/// sync, served or refused, decodes as one, so the pull drops it.
+#[test]
+fn a_sync_answer_is_never_a_pull_refusal() {
+    use min_node::file_pull::Refusal;
+    use min_node::propagation::sync::{SyncOp, SyncResponse, SyncStatus};
+    let answers = [
+        SyncResponse::accepted_for(SyncOp::MailboxDone, 0),
+        SyncResponse::accepted_for(SyncOp::MailboxDone, 1),
+        SyncResponse::accepted_for(SyncOp::MailboxDone, 2),
+        SyncResponse::error(SyncOp::MailboxDone, SyncStatus::InvalidData),
+        SyncResponse::error(SyncOp::MailboxDone, SyncStatus::Throttled),
+    ];
+    for answer in answers {
+        let body = answer.encode();
+        assert!(
+            Refusal::decode(&body).is_none(),
+            "{answer:?} reads as a refusal: {body:?}"
+        );
+    }
+    // Live control: the pull's own refusals do decode.
+    assert_eq!(
+        Refusal::decode(&Refusal::Busy.encode()),
+        Some(Refusal::Busy)
+    );
 }

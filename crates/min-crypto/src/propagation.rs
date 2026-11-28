@@ -42,9 +42,49 @@ pub const PROPAGATION_ENVELOPE_VER_PQ_STAMPED: u8 = 4;
 /// field differently: it lists a prefix of it to any visitor and hands the
 /// envelope to whoever names it whole, where an addressed envelope goes only
 /// to the address's proved owner.
-pub const PROPAGATION_ENVELOPE_VER_MAILBOX: u8 = 5;
+///
+/// TASK-618: the tail ends with a [`MAILBOX_DELETE_COMMIT_LEN`]-byte delete
+/// commitment (before the stamp, if any), and the node erases the envelope
+/// only for the key behind it. Numbers `5` and `6`, the same envelope without
+/// the commitment, are **burned and not reused**: erased on a download proof
+/// from anyone who named the mailbox.
+pub const PROPAGATION_ENVELOPE_VER_MAILBOX: u8 = 7;
 /// [`PROPAGATION_ENVELOPE_VER_MAILBOX`] with the PoW stamp of `ver=4` at the tail.
-pub const PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED: u8 = 6;
+pub const PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED: u8 = 8;
+/// TASK-618: width of the key that has a mailbox envelope erased. Derived by
+/// [`mailbox_delete_key`] from the envelope's KEM secret, so only the sender
+/// and the recipient know it.
+pub const MAILBOX_DELETE_KEY_LEN: usize = 16;
+/// TASK-618: width of the commitment to the delete key a mailbox envelope
+/// carries ([`mailbox_delete_commit`]).
+pub const MAILBOX_DELETE_COMMIT_LEN: usize = 16;
+/// HKDF info of [`mailbox_delete_key`].
+const MAILBOX_DELETE_KEY_INFO: &[u8] = b"min-mailbox-delete-key-v1";
+/// HKDF info of [`mailbox_delete_commit`].
+const MAILBOX_DELETE_COMMIT_INFO: &[u8] = b"min-mailbox-delete-commit-v1";
+
+/// TASK-618: the delete key of a mailbox envelope sealed under `envelope_key`
+/// (the envelope's hybrid KEM secret). A storage node that sees the key
+/// learns nothing of `envelope_key`: the derivation is one-way.
+pub fn mailbox_delete_key(envelope_key: &[u8]) -> [u8; MAILBOX_DELETE_KEY_LEN] {
+    *crate::hkdf_kdf::derive_array::<MAILBOX_DELETE_KEY_LEN>(
+        envelope_key,
+        None,
+        MAILBOX_DELETE_KEY_INFO,
+    )
+}
+
+/// TASK-618: the commitment to `key` the envelope carries; the node erases
+/// the envelope for whoever shows a key with this commitment.
+pub fn mailbox_delete_commit(
+    key: &[u8; MAILBOX_DELETE_KEY_LEN],
+) -> [u8; MAILBOX_DELETE_COMMIT_LEN] {
+    *crate::hkdf_kdf::derive_array::<MAILBOX_DELETE_COMMIT_LEN>(
+        key,
+        None,
+        MAILBOX_DELETE_COMMIT_INFO,
+    )
+}
 /// Stamp width = SHA-256 width (`LXStamper.STAMP_SIZE`).
 pub const ENVELOPE_STAMP_LEN: usize = 32;
 
@@ -96,9 +136,13 @@ pub struct PropagationEnvelopeOuter<'a> {
     pub dest_hash: [u8; DEST_HASH_LEN],
     /// TASK-594: `dest_hash` is a pair's mailbox address, not a person's.
     pub mailbox: bool,
+    /// TASK-618: the delete commitment of a mailbox envelope; `None` for an
+    /// addressed one.
+    pub delete_commit: Option<[u8; MAILBOX_DELETE_COMMIT_LEN]>,
     /// The sender's ephemeral X25519 public key, read by the recipient side.
     pub eph_pub: [u8; EPH_PUB_LEN],
-    /// The envelope tail (for `ver=3` — `mlkem_ct ‖ aead_wire`) WITHOUT the stamp.
+    /// The envelope tail (for `ver=3` — `mlkem_ct ‖ aead_wire`) WITHOUT the
+    /// stamp and without a mailbox envelope's delete commitment.
     /// The node stores it as opaque; the recipient side parses it. Borrows from the source
     /// wire bytes.
     pub token_bytes: &'a [u8],
@@ -146,20 +190,46 @@ pub fn parse_envelope_outer(
             min: PROPAGATION_ENVELOPE_HEADER_LEN + ENVELOPE_STAMP_LEN,
         });
     }
+    let commit_len = if mailbox {
+        MAILBOX_DELETE_COMMIT_LEN
+    } else {
+        0
+    };
+    if mailbox && bytes.len() < PROPAGATION_ENVELOPE_HEADER_LEN + commit_len + stamp_len(stamped) {
+        return Err(PropagationEnvelopeError::TooShort {
+            got: bytes.len(),
+            min: PROPAGATION_ENVELOPE_HEADER_LEN + commit_len + stamp_len(stamped),
+        });
+    }
     let mut dest_hash = [0u8; DEST_HASH_LEN];
     dest_hash.copy_from_slice(&bytes[2..2 + DEST_HASH_LEN]);
     let mut eph_pub = [0u8; EPH_PUB_LEN];
     eph_pub.copy_from_slice(&bytes[2 + DEST_HASH_LEN..2 + DEST_HASH_LEN + EPH_PUB_LEN]);
-    let split = bytes.len() - if stamped { ENVELOPE_STAMP_LEN } else { 0 };
+    let split = bytes.len() - stamp_len(stamped);
+    let token_end = split - commit_len;
+    let delete_commit = mailbox.then(|| {
+        let mut commit = [0u8; MAILBOX_DELETE_COMMIT_LEN];
+        commit.copy_from_slice(&bytes[token_end..split]);
+        commit
+    });
     Ok(PropagationEnvelopeOuter {
         version,
         dest_hash,
         mailbox,
+        delete_commit,
         eph_pub,
-        token_bytes: &bytes[PROPAGATION_ENVELOPE_HEADER_LEN..split],
+        token_bytes: &bytes[PROPAGATION_ENVELOPE_HEADER_LEN..token_end],
         stamp: stamped.then(|| &bytes[split..]),
         stamp_material: &bytes[..split],
     })
+}
+
+fn stamp_len(stamped: bool) -> usize {
+    if stamped {
+        ENVELOPE_STAMP_LEN
+    } else {
+        0
+    }
 }
 
 #[cfg(test)]
@@ -230,25 +300,43 @@ mod tests {
     #[test]
     fn mailbox_versions_are_marked_and_split_like_their_twins() {
         let dh = dest_hash(0x5A);
-        let plain = outer_bytes(PROPAGATION_ENVELOPE_VER_MAILBOX, dh, 48);
+        let commit = MAILBOX_DELETE_COMMIT_LEN;
+        let mut plain = outer_bytes(PROPAGATION_ENVELOPE_VER_MAILBOX, dh, 48 + commit);
+        let n = plain.len();
+        plain[n - commit..].copy_from_slice(&[0xDC; MAILBOX_DELETE_COMMIT_LEN]);
         let outer = parse_envelope_outer(&plain).unwrap();
         assert!(outer.mailbox);
         assert_eq!(outer.dest_hash, dh);
         assert!(outer.stamp.is_none());
         assert_eq!(outer.token_bytes.len(), 48);
+        assert_eq!(outer.delete_commit, Some([0xDC; MAILBOX_DELETE_COMMIT_LEN]));
 
-        let stamped = outer_bytes(PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED, dh, 48 + 32);
+        let mut stamped = outer_bytes(
+            PROPAGATION_ENVELOPE_VER_MAILBOX_STAMPED,
+            dh,
+            48 + commit + 32,
+        );
+        let n = stamped.len();
+        stamped[n - 32 - commit..n - 32].copy_from_slice(&[0xDD; MAILBOX_DELETE_COMMIT_LEN]);
         let outer = parse_envelope_outer(&stamped).unwrap();
         assert!(outer.mailbox);
         assert_eq!(outer.stamp.map(<[u8]>::len), Some(ENVELOPE_STAMP_LEN));
         assert_eq!(outer.token_bytes.len(), 48);
+        assert_eq!(outer.delete_commit, Some([0xDD; MAILBOX_DELETE_COMMIT_LEN]));
+        assert_eq!(
+            outer.stamp_material,
+            &stamped[..n - 32],
+            "the stamp pays for the commitment too"
+        );
 
         for ver in [
             PROPAGATION_ENVELOPE_VER_PQ,
             PROPAGATION_ENVELOPE_VER_PQ_STAMPED,
         ] {
             let bytes = outer_bytes(ver, dh, 48 + 32);
-            assert!(!parse_envelope_outer(&bytes).unwrap().mailbox);
+            let outer = parse_envelope_outer(&bytes).unwrap();
+            assert!(!outer.mailbox);
+            assert!(outer.delete_commit.is_none());
         }
     }
 
@@ -273,7 +361,8 @@ mod tests {
     /// would mean promising again a leg that does not exist.
     #[test]
     fn burned_and_unknown_versions_rejected() {
-        for ver in [1u8, 2, 9] {
+        // `5` and `6`: TASK-618, mailbox envelopes without the delete commitment.
+        for ver in [1u8, 2, 5, 6, 9] {
             let bytes = outer_bytes(ver, dest_hash(0x02), 48);
             let err = parse_envelope_outer(&bytes).unwrap_err();
             assert!(
@@ -281,6 +370,27 @@ mod tests {
                 "ver={ver} must be rejected by version"
             );
         }
+    }
+
+    /// TASK-618: the key only the KEM secret gives, and its commitment, are
+    /// fixed functions: the same secret gives the same key, another secret
+    /// another one, and the commitment is not the key.
+    #[test]
+    fn delete_key_and_commitment_follow_the_secret() {
+        let key = mailbox_delete_key(&[0x11; 32]);
+        assert_eq!(key, mailbox_delete_key(&[0x11; 32]));
+        assert_ne!(key, mailbox_delete_key(&[0x12; 32]));
+        let commit = mailbox_delete_commit(&key);
+        assert_eq!(commit, mailbox_delete_commit(&key));
+        assert_ne!(commit[..], key[..]);
+    }
+
+    /// A mailbox envelope too short for its commitment is refused.
+    #[test]
+    fn mailbox_shorter_than_header_plus_commitment_rejected() {
+        let bytes = outer_bytes(PROPAGATION_ENVELOPE_VER_MAILBOX, dest_hash(0x06), 8);
+        let err = parse_envelope_outer(&bytes).unwrap_err();
+        assert!(matches!(err, PropagationEnvelopeError::TooShort { .. }));
     }
 
     #[test]

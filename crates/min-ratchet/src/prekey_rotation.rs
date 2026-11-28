@@ -65,7 +65,7 @@ use zeroize::Zeroizing;
 
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
 
-use crate::offline_envelope::{open_offline_envelope, open_offline_envelope_with_keys};
+use crate::offline_envelope::{open_offline_envelope_keyed, open_offline_envelope_with_keys_keyed};
 use crate::pair_secret::PAIR_CLOCK_SKEW_SECS;
 use crate::pqxdh::{derive_static_mlkem_from_seed, OfflineDecapKey, MLKEM1024_EK_LEN};
 use crate::RatchetError;
@@ -271,6 +271,9 @@ pub struct OpenedOfflineEnvelope {
     pub dest_hash: [u8; ADDRESS_LEN],
     /// The opened plaintext body.
     pub body: Vec<u8>,
+    /// TASK-618: the key that has the storage node erase a mailbox
+    /// envelope; `None` for an addressed one.
+    pub delete_key: Option<[u8; min_crypto::propagation::MAILBOX_DELETE_KEY_LEN]>,
     /// Until when the opening slot accepts: a pair transferred under it
     /// expires no later (`plans/pq-pair-envelope.md` §3.2 step 5). `0` for
     /// [`PREKEY_EPOCH_LEGACY`], which carries no pair.
@@ -445,11 +448,12 @@ impl OfflinePrekeyStore {
         for slot in self.slots.iter().rev() {
             tried += 1;
             let (dk, x_priv) = slot.secrets();
-            if let Ok((dest_hash, body)) = open_offline_envelope_with_keys(&x_priv, &dk, bytes) {
+            if let Ok(opened) = open_offline_envelope_with_keys_keyed(&x_priv, &dk, bytes) {
                 return Ok(OpenedOfflineEnvelope {
                     epoch: slot.epoch,
-                    dest_hash,
-                    body,
+                    dest_hash: opened.dest_hash,
+                    body: opened.body,
+                    delete_key: opened.delete_key,
                     accept_until: slot.accept_until(),
                     x25519_pub: X25519Pub::from(&x_priv).to_bytes(),
                 });
@@ -458,11 +462,12 @@ impl OfflinePrekeyStore {
 
         // Epoch 0: not announced, but it opens. It removes the loss of mail
         // left hanging on the node before the transition.
-        match open_offline_envelope(legacy.me, legacy.mlkem_dk, bytes) {
-            Ok((dest_hash, body)) => Ok(OpenedOfflineEnvelope {
+        match open_offline_envelope_keyed(legacy.me, legacy.mlkem_dk, bytes) {
+            Ok(opened) => Ok(OpenedOfflineEnvelope {
                 epoch: PREKEY_EPOCH_LEGACY,
-                dest_hash,
-                body,
+                dest_hash: opened.dest_hash,
+                body: opened.body,
+                delete_key: opened.delete_key,
                 accept_until: 0,
                 x25519_pub: legacy.me.public().encryption_pub_bytes(),
             }),

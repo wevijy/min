@@ -1016,7 +1016,7 @@ fn a_mailbox_page_lists_prefixes_after_the_cursor() {
     for i in 0..5u8 {
         let tid = [i; 16];
         store
-            .propagation_store_mailbox(&tid, &mailbox(0x40 + i), b"m", 2, None)
+            .propagation_store_mailbox(&tid, &mailbox(0x40 + i), b"m", 2, None, &[i; 16])
             .unwrap();
     }
     store
@@ -1053,7 +1053,7 @@ fn a_mailbox_page_lists_prefixes_after_the_cursor() {
 fn a_cursor_past_the_counter_reads_from_the_start() {
     let store = Store::open_in_memory().unwrap();
     store
-        .propagation_store_mailbox(&[1; 16], &mailbox(0x40), b"m", 1, None)
+        .propagation_store_mailbox(&[1; 16], &mailbox(0x40), b"m", 1, None, &[1; 16])
         .unwrap();
     let page = store.propagation_mailbox_page(1_000, 8, 10).unwrap();
     assert_eq!(page.prefixes, vec![vec![0x40; 8]]);
@@ -1073,7 +1073,7 @@ fn naming_an_address_opens_only_its_mailbox_rows() {
         .propagation_store(&addressed, &person, b"private", 1, None)
         .unwrap();
     store
-        .propagation_store_mailbox(&planted, &person, b"planted", 2, None)
+        .propagation_store_mailbox(&planted, &person, b"planted", 2, None, &[2; 16])
         .unwrap();
 
     let index = store.propagation_index_for_mailbox(&person, 16, 0).unwrap();
@@ -1116,4 +1116,53 @@ fn the_epoch_names_a_database_and_the_cursor_keeps_it() {
     a.mailbox_cursor_set(&node, &epoch, 41).unwrap();
     a.mailbox_cursor_set(&node, &epoch, 42).unwrap();
     assert_eq!(a.mailbox_cursor(&node).unwrap(), Some((epoch, 42)));
+}
+
+/// TASK-618: a download proof erases an addressed row and leaves a mailbox
+/// row; the mailbox row goes for its own commitment in its own mailbox, and
+/// for nothing else. The erased id is recorded as seen.
+#[test]
+fn a_mailbox_row_goes_only_for_its_commitment() {
+    let store = Store::open_in_memory().unwrap();
+    let person = [0x11u8; ADDRESS_LEN];
+    let addressed = [0xA0u8; 16];
+    let boxed = [0xB0u8; 16];
+    let commit = [0xC0u8; 16];
+    store
+        .propagation_store(&addressed, &person, b"a", 1, None)
+        .unwrap();
+    store
+        .propagation_store_mailbox(&boxed, &mailbox(0x40), b"m", 2, None, &commit)
+        .unwrap();
+
+    assert!(store.propagation_delete_delivered(&addressed, 10).unwrap());
+    assert!(!store.propagation_delete_delivered(&boxed, 10).unwrap());
+    assert!(
+        store.propagation_contains(&boxed).unwrap(),
+        "a proof erased a mailbox row"
+    );
+
+    let wrong = [0xC1u8; 16];
+    assert_eq!(
+        store
+            .propagation_delete_mailbox(&mailbox(0x40), &wrong, 11)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .propagation_delete_mailbox(&mailbox(0x41), &commit, 11)
+            .unwrap(),
+        None,
+        "another mailbox"
+    );
+    assert!(store.propagation_contains(&boxed).unwrap());
+    assert_eq!(
+        store
+            .propagation_delete_mailbox(&mailbox(0x40), &commit, 12)
+            .unwrap(),
+        Some(boxed.to_vec())
+    );
+    assert!(!store.propagation_contains(&boxed).unwrap());
+    assert!(store.propagation_seen_contains(&boxed).unwrap());
 }

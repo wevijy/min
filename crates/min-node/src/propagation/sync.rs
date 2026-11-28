@@ -180,7 +180,13 @@ pub enum SyncOp {
     MailboxList,
     /// TASK-594: [`SyncOp::Want`] from a mailbox.
     MailboxWant,
+    /// TASK-618: "erase these envelopes of the mailbox": the delete keys of
+    /// the envelopes the recipient opened. The answer is how many went.
+    MailboxDone,
 }
+
+/// TASK-618: width of a delete key in [`SyncOp::MailboxDone`].
+pub const DELETE_KEY_LEN: usize = min_crypto::propagation::MAILBOX_DELETE_KEY_LEN;
 
 impl SyncOp {
     fn to_byte(self) -> u8 {
@@ -190,6 +196,7 @@ impl SyncOp {
             SyncOp::New => 0x03,
             SyncOp::MailboxList => 0x04,
             SyncOp::MailboxWant => 0x05,
+            SyncOp::MailboxDone => 0x06,
         }
     }
 
@@ -205,7 +212,10 @@ impl SyncOp {
 
     /// The op is answered by knowledge of a mailbox address, not by identity.
     pub fn is_mailbox(self) -> bool {
-        matches!(self, SyncOp::MailboxList | SyncOp::MailboxWant)
+        matches!(
+            self,
+            SyncOp::MailboxList | SyncOp::MailboxWant | SyncOp::MailboxDone
+        )
     }
 
     fn from_byte(b: u8) -> Option<Self> {
@@ -215,6 +225,7 @@ impl SyncOp {
             0x03 => Some(SyncOp::New),
             0x04 => Some(SyncOp::MailboxList),
             0x05 => Some(SyncOp::MailboxWant),
+            0x06 => Some(SyncOp::MailboxDone),
             _ => None,
         }
     }
@@ -334,6 +345,8 @@ pub struct SyncRequest {
     pub epoch: [u8; EPOCH_LEN],
     /// [`SyncOp::New`]: the client's cursor; zero otherwise.
     pub after: u64,
+    /// [`SyncOp::MailboxDone`]: the delete keys; empty otherwise.
+    pub delete_keys: Vec<[u8; DELETE_KEY_LEN]>,
 }
 
 impl SyncRequest {
@@ -351,6 +364,18 @@ impl SyncRequest {
             want,
             epoch: [0; EPOCH_LEN],
             after: 0,
+            delete_keys: Vec::new(),
+        }
+    }
+
+    /// TASK-618: erase the envelopes of `mailbox` these keys belong to;
+    /// `keys` is cut to [`MAX_SYNC_IDS`], as `want` is.
+    pub fn mailbox_done(mailbox: [u8; ADDRESS_LEN], keys: Vec<[u8; DELETE_KEY_LEN]>) -> Self {
+        let mut keys = keys;
+        keys.truncate(MAX_SYNC_IDS);
+        Self {
+            delete_keys: keys,
+            ..Self::of(SyncOp::MailboxDone, mailbox, Vec::new())
         }
     }
 
@@ -420,6 +445,13 @@ impl SyncRequest {
                 out.extend_from_slice(tid);
             }
         }
+        if self.op == SyncOp::MailboxDone {
+            let n = self.delete_keys.len().min(MAX_SYNC_IDS);
+            out.extend_from_slice(&(n as u16).to_be_bytes());
+            for key in &self.delete_keys[..n] {
+                out.extend_from_slice(key);
+            }
+        }
         out
     }
 
@@ -460,6 +492,22 @@ impl SyncRequest {
             for _ in 0..n {
                 want.push(cur.transient_id()?);
             }
+        }
+        if op == SyncOp::MailboxDone {
+            let n = cur.u16()? as usize;
+            if n > MAX_SYNC_IDS {
+                return Err(SyncCodecError::Decode(format!(
+                    "delete key count {n} > cap {MAX_SYNC_IDS}"
+                )));
+            }
+            let mut keys = Vec::with_capacity(n);
+            for _ in 0..n {
+                let mut key = [0u8; DELETE_KEY_LEN];
+                key.copy_from_slice(cur.take(DELETE_KEY_LEN)?);
+                keys.push(key);
+            }
+            cur.expect_eof()?;
+            return Ok(Self::mailbox_done(dest_hash, keys));
         }
         cur.expect_eof()?;
         Ok(Self::of(op, dest_hash, want))
@@ -578,7 +626,7 @@ impl SyncResponse {
                     out.extend_from_slice(&e.size.to_be_bytes());
                 }
             }
-            SyncOp::Want | SyncOp::MailboxWant => {
+            SyncOp::Want | SyncOp::MailboxWant | SyncOp::MailboxDone => {
                 out.extend_from_slice(&self.accepted.to_be_bytes())
             }
             SyncOp::New => {
@@ -656,7 +704,7 @@ impl SyncResponse {
                     entries.push(SyncEntry { transient_id, size });
                 }
             }
-            SyncOp::Want | SyncOp::MailboxWant => accepted = cur.u16()?,
+            SyncOp::Want | SyncOp::MailboxWant | SyncOp::MailboxDone => accepted = cur.u16()?,
         }
         cur.expect_eof()?;
         Ok(Self {
@@ -998,6 +1046,39 @@ mod tests {
         assert_eq!(SyncResponse::decode(&listed.encode()).unwrap(), listed);
         let accepted = SyncResponse::accepted_for(SyncOp::MailboxWant, 2);
         assert_eq!(SyncResponse::decode(&accepted.encode()).unwrap(), accepted);
+    }
+
+    /// TASK-618: the delete keys of a mailbox survive the wire, a full set
+    /// fits one packet, and a longer one is refused rather than allocated.
+    #[test]
+    fn mailbox_done_round_trips_and_fits_one_link_packet() {
+        let keys: Vec<[u8; DELETE_KEY_LEN]> = (0..MAX_SYNC_IDS as u8).map(|i| [i; 16]).collect();
+        let done = SyncRequest::mailbox_done([0x5A; ADDRESS_LEN], keys.clone());
+        assert_eq!(done.op, SyncOp::MailboxDone);
+        assert!(done.op.is_mailbox());
+        let payload = done.encode();
+        assert_eq!(SyncRequest::decode(&payload).unwrap(), done);
+        let wire = min_packet::request::Request {
+            time_s: 1_700_000_000.0,
+            path_hash: sync_path_hash(),
+            data: Some(payload.clone()),
+        }
+        .pack();
+        let budget = min_packet::mtu::ORIGINATOR_WIRE_MAX
+            - min_packet::mtu::HEADER_MINSIZE_LINK
+            - min_packet::mtu::AEAD_WIRE_OVERHEAD;
+        assert!(wire.len() <= budget, "{} B > {budget} B", wire.len());
+
+        let mut over = payload;
+        let n_at = 2 + ADDRESS_LEN;
+        over[n_at..n_at + 2].copy_from_slice(&((MAX_SYNC_IDS + 1) as u16).to_be_bytes());
+        over.extend_from_slice(&[0; DELETE_KEY_LEN]);
+        assert!(SyncRequest::decode(&over).is_err());
+
+        let cut = SyncRequest::mailbox_done([0x5A; ADDRESS_LEN], vec![[1; 16]; MAX_SYNC_IDS + 3]);
+        assert_eq!(cut.delete_keys.len(), MAX_SYNC_IDS);
+        let answer = SyncResponse::accepted_for(SyncOp::MailboxDone, 3);
+        assert_eq!(SyncResponse::decode(&answer.encode()).unwrap(), answer);
     }
 
     /// A full page of prefixes fits one packet, and a longer one is refused

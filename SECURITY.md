@@ -162,7 +162,12 @@ improving on the analysis is:
   a per-pair mailbox address that changes daily, and the phone collects it
   over a Link raised under a throwaway identity
   (`UNLINK-6-MAILBOX-TAGS-ON-STORAGE-NODE`): the node sees neither the
-  recipient's address nor its keys. What stays: the node sees which
+  recipient's address nor its keys. The envelope leaves the node only when
+  its recipient shows a key derived from the envelope's own secret
+  (`MAILBOX-DELETE-NEEDS-THE-RECIPIENT`): anyone else who names the
+  mailbox (while the pair is still on its card's secret, every holder of
+  the card) can download the envelope, but can neither open it nor have it
+  erased. What stays: the node sees which
   envelopes one visitor took in one visit, so that they belong to one
   person; the sender still proves its identity to the node when it leaves
   an envelope; over a direct TCP connection the node sees the connection's

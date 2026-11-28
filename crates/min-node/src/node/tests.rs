@@ -8809,6 +8809,7 @@ mod pair_transfer_node_tests {
             epoch,
             dest_hash: b.lxmf.hash,
             body,
+            delete_key: None,
             accept_until: u64::MAX,
             x25519_pub: OPENED_SPK,
         };
@@ -14313,7 +14314,7 @@ mod offline_envelope_replay_tests {
                     );
                     true
                 }
-                EnvelopeOpen::Seen => false,
+                EnvelopeOpen::Seen(_) => false,
                 EnvelopeOpen::Failed(e) => panic!("the envelope must open: {e}"),
             }
         }
@@ -14362,6 +14363,65 @@ mod offline_envelope_replay_tests {
             .pair_seen_purge_expired(now + seen_secs - 1)
             .unwrap();
         assert!(!sc.deliver(), "still remembered within SEEN_TTL");
+    }
+
+    /// TASK-618: a mailbox envelope downloaded again — its `MailboxDone`
+    /// lost with the Link — is a copy already delivered, and still gives its
+    /// mailbox and delete key, so the copy is what has the node erase it.
+    /// Without them the recipient would take the same envelope at every
+    /// sync until the node expires it.
+    #[test]
+    fn a_mailbox_envelope_seen_again_still_gives_its_delete_key() {
+        let sc = scene();
+        let mailbox = [0x7Au8; min_identity::ADDRESS_LEN];
+        let (_, bob_ek) =
+            min_ratchet::pqxdh::derive_static_mlkem_from_seed(&sc.bob.mlkem_derivation_seed());
+        let envelope = min_ratchet::offline_envelope::seal_mailbox_envelope(
+            &mailbox,
+            &sc.bob.public().encryption_pub_bytes(),
+            &bob_ek,
+            b"boxed",
+            false,
+        )
+        .unwrap();
+        let open = || {
+            open_offline_envelope_once(
+                &sc.bob_prekeys,
+                LegacyEpochZero {
+                    me: &sc.bob,
+                    mlkem_dk: &sc.bob_dk,
+                },
+                &envelope,
+                &sc.store,
+                Clock::real().unix_secs(),
+            )
+        };
+        let EnvelopeOpen::Opened(first, _) = open() else {
+            panic!("the first copy opens");
+        };
+        let key = first
+            .delete_key
+            .expect("a mailbox envelope has a delete key");
+        let EnvelopeOpen::Seen(again) = open() else {
+            panic!("the second copy is one seen before");
+        };
+        assert_eq!(again, Some((mailbox, key)));
+        let EnvelopeOpen::Seen(addressed) = ({
+            assert!(sc.deliver(), "setup: the addressed envelope opens");
+            open_offline_envelope_once(
+                &sc.bob_prekeys,
+                LegacyEpochZero {
+                    me: &sc.bob,
+                    mlkem_dk: &sc.bob_dk,
+                },
+                &sc.envelope,
+                &sc.store,
+                Clock::real().unix_secs(),
+            )
+        }) else {
+            panic!("the addressed copy is one seen before");
+        };
+        assert_eq!(addressed, None, "an addressed envelope has no delete key");
     }
 
     /// The store refused the message: the record goes, and the retry lands.

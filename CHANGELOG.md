@@ -39,7 +39,8 @@ packager would care about.
   a per-pair mailbox address that changes daily, and the app collects it
   under a throwaway identity: the node is not shown the recipient's address
   or keys. The app no longer collects mail filed under its permanent
-  address.
+  address. The node erases such an envelope only for its recipient, not for
+  whoever downloaded it.
 - Contact card links are one-shot; a second holder of a used link is told to
   ask for a new one. The owner can also make one public link that works for
   every holder until it is revoked.

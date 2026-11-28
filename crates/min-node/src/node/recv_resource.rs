@@ -27,8 +27,15 @@ pub(super) enum EnvelopeOpen {
         min_ratchet::prekey_rotation::OpenedOfflineEnvelope,
         [u8; 32],
     ),
-    /// Opened before: a copy of an envelope already delivered.
-    Seen,
+    /// Opened before: a copy of an envelope already delivered. TASK-618: a
+    /// mailbox envelope still gives its mailbox and delete key, so a copy
+    /// taken again after a lost `MailboxDone` has the node erase it.
+    Seen(
+        Option<(
+            [u8; ADDRESS_LEN],
+            [u8; crate::propagation::sync::DELETE_KEY_LEN],
+        )>,
+    ),
     Failed(min_ratchet::RatchetError),
 }
 
@@ -59,7 +66,7 @@ pub(super) fn open_offline_envelope_once(
     let seen_secs = (crate::propagation::SEEN_TTL_MS / 1000) as u64;
     match store.pair_seen_insert(&eph, now_secs.saturating_add(seen_secs)) {
         Ok(true) => EnvelopeOpen::Opened(opened, eph),
-        Ok(false) => EnvelopeOpen::Seen,
+        Ok(false) => EnvelopeOpen::Seen(opened.delete_key.map(|key| (opened.dest_hash, key))),
         Err(e) => {
             warn!(error = %e, "envelope not recorded, the inbox row alone guards");
             EnvelopeOpen::Opened(opened, eph)
@@ -220,6 +227,12 @@ pub(super) async fn on_resource_data<T: Transport>(
         }
     }
     let mut proof_withheld = false;
+    // TASK-618: the mailbox and delete key of a mailbox envelope opened
+    // here; told to the storage node once the message is kept.
+    let mut mailbox_done: Option<(
+        [u8; ADDRESS_LEN],
+        [u8; crate::propagation::sync::DELETE_KEY_LEN],
+    )> = None;
     for (ctx, payload) in std::mem::take(&mut r.sends) {
         let pkt = DataPacket::new_for_link(link_id, payload, ctx);
         transport.broadcast(pkt.to_bytes()).await;
@@ -1122,6 +1135,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                             .get(1)
                             .is_some_and(|v| min_ratchet::offline_envelope::is_mailbox_version(*v))
                         {
+                            mailbox_done = opened.delete_key.map(|key| (opened.dest_hash, key));
                             opened.dest_hash = my_lxmf_dest_hash(me);
                         }
                         tracing::info!(
@@ -1141,7 +1155,10 @@ pub(super) async fn on_resource_data<T: Transport>(
                     }
                     // The proof still goes: the sender of a copy we hold
                     // stops retrying it.
-                    EnvelopeOpen::Seen => {
+                    EnvelopeOpen::Seen(boxed) => {
+                        // TASK-618: kept the first time; the node is told
+                        // again, its first telling may have been lost.
+                        mailbox_done = boxed;
                         warn!("TASK-292: offline envelope opened before, drop");
                         (None, None)
                     }
@@ -1383,6 +1400,14 @@ pub(super) async fn on_resource_data<T: Transport>(
             }
         } else {
             send_completion_proof(link_id, Some(proof), transport).await;
+            // TASK-618: the message is kept; only now may the storage node
+            // erase the envelope, and only the recipient can have it erased.
+            if let Some((mailbox, key)) = mailbox_done {
+                super::propagation::send_mailbox_done(
+                    link_id, mailbox, key, transport, clock, state,
+                )
+                .await;
+            }
         }
     }
     if let Some((sid, oid)) = r.delivered {
@@ -1482,7 +1507,11 @@ pub(super) async fn on_resource_data<T: Transport>(
     // channel from `delivered` (there is no outbox row).
     if let Some(tid) = r.delivered_delivery {
         // `PROP-SEEN-TABLE`: the delete also records the id as seen.
-        match state.store.propagation_delete(&tid, clock.unix_ms_i64()) {
+        // TASK-618: a mailbox row stays; its recipient erases it.
+        match state
+            .store
+            .propagation_delete_delivered(&tid, clock.unix_ms_i64())
+        {
             Ok(removed) => info!(
                 tid = %hex::encode(&tid),
                 removed,
