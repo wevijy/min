@@ -147,6 +147,10 @@ impl CentralGatt for BluezGatt {
             .await
             .map_err(|e| GattError(e.to_string()))
     }
+
+    async fn is_up(&mut self) -> bool {
+        self.device.is_connected().await.unwrap_or(false)
+    }
 }
 
 /// The addresses with a link (dialing or established), and when each was

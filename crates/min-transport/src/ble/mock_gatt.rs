@@ -171,6 +171,11 @@ impl CentralGatt for MockGatt {
         AirStats::record(&self.stats.max_write, chunk.len());
         self.write_rx(GattChar::Rx, chunk).await
     }
+
+    /// The mock air never drops a connection by itself.
+    async fn is_up(&mut self) -> bool {
+        true
+    }
 }
 
 /// Two transports joined by one mock GATT link: `a` is the central, `b` the

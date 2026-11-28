@@ -26,6 +26,11 @@ use crate::ble::profile::GattChar;
 use crate::ble::radio::{chunk_fits, lock, SharedHub, LINK_LANE_DEPTH};
 use crate::ble::transport_handle::BleInbound;
 
+/// How often a parked connection looks whether the link it waits on is
+/// still up (TASK-476). Short: when the held link ends, the parked one must
+/// go before the phone dials us again, or its close lands on the new link.
+pub const PARK_POLL: Duration = Duration::from_millis(250);
+
 /// A failed GATT operation of the backend, as text (the backends' error types
 /// differ and the link only logs them).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -55,6 +60,8 @@ pub trait CentralGatt: Send {
     fn open_data(&mut self) -> impl Future<Output = Result<usize, GattError>> + Send;
     /// Write one chunk to RX on the data path.
     fn write_data(&mut self, chunk: &[u8]) -> impl Future<Output = Result<(), GattError>> + Send;
+    /// Whether the connection is still up; asked only of a parked one.
+    fn is_up(&mut self) -> impl Future<Output = bool> + Send;
 }
 
 /// How a link behaves.
@@ -110,6 +117,15 @@ pub enum CentralLinkError {
     TransportClosed,
 }
 
+/// How the handshake came out.
+enum Handshook {
+    /// The link passed it.
+    Up(Established),
+    /// The peer is held by a live central link under this label: the
+    /// connection is kept, unused, until that link ends (TASK-476).
+    Parked(Label),
+}
+
 /// A link that passed the handshake.
 struct Established {
     peer: Label,
@@ -142,7 +158,12 @@ where
     )
     .await
     {
-        Ok(r) => r?,
+        Ok(Ok(Handshook::Up(established))) => established,
+        Ok(Ok(Handshook::Parked(label))) => {
+            park(&mut gatt, &addr, &label, &hub).await;
+            return Err(CentralLinkError::LabelHeld);
+        }
+        Ok(Err(e)) => return Err(e),
         Err(_) => {
             warn!(%addr, "BLE central: handshake timed out");
             return Err(CentralLinkError::Timeout);
@@ -213,7 +234,7 @@ async fn handshake<G, A, HC>(
     crypto: &mut impl HandshakeCrypto,
     label_order: LabelOrder,
     hub: &SharedHub<A, HC>,
-) -> Result<Established, CentralLinkError>
+) -> Result<Handshook, CentralLinkError>
 where
     G: CentralGatt,
     A: Clone + Eq + Hash + fmt::Display,
@@ -229,16 +250,26 @@ where
     let (mut hs, nonce) = CentralHandshake::start(&identity, crypto).inspect_err(|e| {
         warn!(%addr, error = %e, "BLE central: IDENTITY value refused");
     })?;
-    // TASK-476: a live link's label here is the same peer under a new
-    // address (the phone rotated its own and keys its GATT state by ours) —
-    // or a replay: the label is read in clear and no handshake step binds it
-    // (one-off signing pairs). Either way only this connection is dropped,
-    // before it is sent anything: a challenge resets the phone's state for
-    // our address and kills the held link (`OUT_OF_ORDER`), and the held
-    // link is never closed on a signal an outsider can forge.
-    if lock(hub).central_held(&hs.peer_label()) {
-        info!(%addr, peer = %hex_label(&hs.peer_label()), "BLE central: IDENTITY label held by a live link, dropping the new connection");
+    // TASK-488: a label our own server gave out is never a peer's IDENTITY:
+    // whoever presents it overheard it. Dropped at once.
+    let label = hs.peer_label();
+    if lock(hub).peripheral.holds_label(&label) {
+        info!(%addr, peer = %hex_label(&label), "BLE central: IDENTITY label is one our server gave out, dropping the new connection");
         return Err(CentralLinkError::LabelHeld);
+    }
+    // TASK-476: a live central link's label here is the same peer under
+    // another address (a phone advertises under one address, dials under
+    // another, and keys its GATT state by ours) — or a replay: the label is
+    // read in clear and no handshake step binds it (one-off signing pairs).
+    // Either way this connection is sent nothing, and the held link is never
+    // closed on a signal an outsider can forge. Nor is this connection
+    // closed while the held link lives: a challenge on it resets the phone's
+    // state for our address (`OUT_OF_ORDER`), and so does its close — the
+    // phone reports either as the PC gone and drops its links to us
+    // (field 2026-11-03: both, in the same millisecond).
+    if lock(hub).central_held(&label) {
+        info!(%addr, peer = %hex_label(&label), "BLE central: IDENTITY label held by a live link, parking the new connection");
+        return Ok(Handshook::Parked(label));
     }
     // `BLE-IDENTITY-CHAR-WORLD-READABLE`: our RX label is a one-off of this
     // connection, never the node's address.
@@ -272,11 +303,33 @@ where
     let capacity = chunk_capacity(att_mtu, Some(limit))
         .ok_or(CentralLinkError::NoFragmentRoom { att_mtu, limit })?;
     let peer = hs.authed_label().ok_or(CentralLinkError::Closed)?;
-    Ok(Established {
+    Ok(Handshook::Up(Established {
         peer,
         notifications,
         capacity,
-    })
+    }))
+}
+
+/// Keep a parked connection until the link holding `label` ends or the
+/// connection itself is gone; the caller then closes it.
+async fn park<G, A, HC>(gatt: &mut G, addr: &str, label: &Label, hub: &SharedHub<A, HC>)
+where
+    G: CentralGatt,
+    A: Clone + Eq + Hash + fmt::Display,
+    HC: HandshakeCrypto,
+{
+    let mut tick = tokio::time::interval(PARK_POLL);
+    loop {
+        tick.tick().await;
+        if !lock(hub).central_held(label) {
+            info!(%addr, peer = %hex_label(label), "BLE central: the held link ended, closing the parked connection");
+            return;
+        }
+        if !gatt.is_up().await {
+            info!(%addr, peer = %hex_label(label), "BLE central: the parked connection is gone");
+            return;
+        }
+    }
 }
 
 /// The one RX label write of the connection. Never repeated: the Android
