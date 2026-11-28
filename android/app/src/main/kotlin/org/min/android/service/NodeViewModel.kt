@@ -694,13 +694,20 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             if (only == null) contactStore.purgeStrangerNames(keep = AppContainer.requests.peers.value)
             val stored = contactStore.contacts()
             val blockedContacts = stored.filter { contactStore.isBlocked(it) }.toSet()
+            // TASK-631: a contact blocked before it wrote stays in «Blocked».
+            val startBlocked = blockedAtLoad(blockedPeers, stored, contactStore::isBlocked)
+            if (startBlocked.isNotEmpty()) _state.update { it.copy(blocked = it.blocked + startBlocked) }
             withContext(Dispatchers.Main) {
             mergeHistory(
                 items, msgMap, chatMap, blockedPeers, ::nameFor,
                 getApplication<Application>().previewLabels(), only,
             )
             // TASK-396: a contact who never wrote still has a row after a restart.
-            if (only == null) seedContactChats(chatMap, stored, blockedContacts, ::nameFor)
+            // TASK-631: and after an unblock, whose reload of one address
+            // rebuilt the row from the history alone (none, so no row and
+            // the address for a name in «Contacts»).
+            val seeded = if (only == null) stored else stored.filterTo(HashSet()) { it == only }
+            seedContactChats(chatMap, seeded, blockedContacts, ::nameFor)
             contacts.refreshContacts()
             publish()
             }

@@ -30,8 +30,8 @@ import org.min.android.ui.components.ScreenHeader
 /**
  * MSGR-BLOCK-unblock-ui: list of blocked contacts with an "Unblock" button.
  * The source of truth is `NodeUiState.blocked`. The name is shown via
- * `ContactActions.contactName(hash)` (the saved alias), or else the first 8
- * characters of the hash as a fallback.
+ * `ContactActions.shownName(hash)` (the saved alias, else the card or
+ * announce name, TASK-631), or else the first 8 characters of the hash.
  */
 @Composable
 fun BlockedContactsScreen(onBack: () -> Unit) {
@@ -64,7 +64,7 @@ fun BlockedContactsScreen(onBack: () -> Unit) {
                     .background(MaterialTheme.colorScheme.surface),
             ) {
                 items(blocked, key = { it }) { hash ->
-                    val name = nodeVm.contacts.contactName(hash) ?: hash.take(8)
+                    val name = nodeVm.contacts.shownName(hash) ?: hash.take(8)
                     MinRow(
                         title = name,
                         titleMaxLines = FOREIGN_NAME_MAX_LINES,

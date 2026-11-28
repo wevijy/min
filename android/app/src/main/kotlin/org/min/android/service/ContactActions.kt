@@ -82,6 +82,9 @@ class ContactActions internal constructor(
     /** UX-B: the saved alias of the contact (for the NewChatDialog confirm). */
     fun contactName(hash: String): String? = contactStore.nameFor(hash)
 
+    /** TASK-631: the alias, else the name its card or announce carried. */
+    fun shownName(hash: String): String? = contactStore.displayName(hash)
+
     /**
      * UX-B: set/clear the alias (blank/null — remove). Updates the name in the
      * already visible chat immediately + republish, so the UI does not wait for a restart.
@@ -346,6 +349,18 @@ internal fun seedIntroducedChat(
     chats[hash] = ChatPreview(hash, name, "", 0L, 0)
     return true
 }
+
+/**
+ * TASK-631: who is blocked when the UI starts — the peers of the history and
+ * the contacts on the list alike. From the history alone a contact blocked
+ * before it ever wrote fell out of «Blocked» at the next start, with nothing
+ * left to unblock it, and came back to «Contacts» named by its address.
+ */
+internal fun blockedAtLoad(
+    historyPeers: Iterable<String>,
+    contacts: Iterable<String>,
+    isBlocked: (String) -> Boolean,
+): Set<String> = (historyPeers.asSequence() + contacts.asSequence()).filter(isBlocked).toSet()
 
 /**
  * TASK-396: on start the contacts come back as chat rows, the way an
