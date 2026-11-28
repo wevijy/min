@@ -246,6 +246,8 @@
     <string name="svc_notif_idle">Waiting for connection</string>
     <string name="svc_notif_title_off">Min is not connected to anything</string>
     <string name="svc_notif_off">Not connected — turn on Wi-Fi or Bluetooth</string>
+    <string name="svc_limit_title">Min stopped in the background</string>
+    <string name="svc_limit_text">Android lets Min work in the background over the internet for 6 hours a day. Open Min to get messages again.</string>
     <string name="svc_peers">Nearby: %1$d</string>
     <string name="svc_reconnecting">Reconnecting…</string>
     <string name="svc_shade_locked">Open Min to switch</string>

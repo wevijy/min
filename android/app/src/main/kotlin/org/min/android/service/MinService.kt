@@ -9,7 +9,6 @@ import android.bluetooth.BluetoothAdapter
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -191,6 +190,9 @@ class MinService : Service() {
 
     @Volatile
     private var shuttingDown = false
+
+    /** TASK-585: the system refused the foreground in [onCreate]; this instance only stops. */
+    private var startRefused = false
 
     @Volatile
     private var reconnecting = false
@@ -435,7 +437,7 @@ class MinService : Service() {
         // else off: we stay stopped
         Timber.i("transport applied up=%b wifi=%b ble=%b", transportUp, effectiveWifi, ble)
         // PROD-ANDROID-FGS: the FGS type = active work (BLE ⇒ +connectedDevice).
-        updateForegroundType(ble)
+        updateForegroundType(ble, effectiveWifi)
         // FT-net4 bug-2/7: re-push the "Background delivery" toggle after the (re)start
         // of the transport. The Rust default is ON, but without a re-push OFF would not survive
         // a node restart. No-op for the off branch (the node is stopped → NotRunning, best-effort).
@@ -511,7 +513,7 @@ class MinService : Service() {
         applied = AppliedTransport(identity, target.copy(tcpNodes = target.tcpNodes - refused.toSet()))
         Timber.i("transport switched wifi=%b ble=%b tcp added=%d removed=%d", target.wifi, target.ble, added.size, removed.size)
         // PROD-ANDROID-FGS: the FGS type follows BLE.
-        updateForegroundType(target.ble)
+        updateForegroundType(target.ble, target.wifi)
         updateNotification()
         return refused
     }
@@ -597,12 +599,21 @@ class MinService : Service() {
         // text of a message gone since; this tracker never counted it.
         MissedOrphan.clearOnStart(this, MSGR_NOTIF_ID)
         val idle = notice()
-        ServiceCompat.startForeground(
-            this,
-            NOTIF_ID,
-            buildNotification(idle),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-        )
+        // TASK-585: the type of the persisted transports, not `dataSync`
+        // always — a radio must not draw on the daily `dataSync` limit.
+        val started = runCatching {
+            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(idle), persistedForegroundType())
+        }
+        if (started.isFailure) {
+            // The limit is spent for today (`ForegroundServiceStartNotAllowedException`):
+            // say so and stop, instead of a crash on every sticky restart.
+            Timber.w(started.exceptionOrNull(), "startForeground refused — stopping")
+            postBackgroundLimitNotice(this)
+            startRefused = true
+            stopSelf()
+            return
+        }
+        getSystemService(NotificationManager::class.java).cancel(LIMIT_NOTIF_ID)
         shownNotice = idle
         eventsJob = scope.launch { superviseEvents() }
         scope.launch { observeForegroundClear() }
@@ -885,6 +896,7 @@ class MinService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (startRefused) return START_NOT_STICKY
         val identity = MinApp.from(this).activeIdentity
         val revived = intent?.action != ACTION_STOP && stopGate.start()
         // TASK-464: a null intent is a sticky restart after a kill.
@@ -961,30 +973,7 @@ class MinService : Service() {
             ACTION_SHADE_WIFI, ACTION_SHADE_BLE -> {
                 if (identity != null) toggleFromShade(identity, wifiTap = intent.action == ACTION_SHADE_WIFI)
             }
-            ACTION_STOP -> {
-                // TASK-428 (decision 2026-10-20): "Stop" holds until Min
-                // is opened again — a process start without the UI (an NFC
-                // reader binding the card service) does not bring the node up.
-                MinApp.from(this).nodeStoppedByUser = true
-                stopGate.stop()
-                peers.nodeDown()
-                // Single teardown: wait for shutdown(), then remove the foreground and
-                // stopSelf — without a race of async-stop vs onDestroy scope.cancel().
-                // A start that came meanwhile cancels the tail ([StopGate]);
-                // `stopSelf(startId)` leaves the service up for a later start.
-                stopJob = scope.launch {
-                    shutdown()
-                    withContext(Dispatchers.Main) {
-                        if (stopGate.finishStop()) {
-                            ServiceCompat.stopForeground(
-                                this@MinService,
-                                ServiceCompat.STOP_FOREGROUND_REMOVE,
-                            )
-                            stopSelf(startId)
-                        }
-                    }
-                }
-            }
+            ACTION_STOP -> stopNode(startId)
             else -> {
                 // FT-net4 bug-3: null intent = START_STICKY restart after a kill,
                 // plus the usual actionless startNodeService (cold-start/onboarding).
@@ -1033,6 +1022,53 @@ class MinService : Service() {
         return START_STICKY
     }
 
+    /**
+     * The node stops until Min is opened again. TASK-428 (decision
+     * 2026-10-20): "Stop" holds until Min is opened — a process start without
+     * the UI (an NFC reader binding the card service) does not bring the node
+     * up. TASK-585: the spent `dataSync` limit stops the same way.
+     */
+    private fun stopNode(startId: Int) {
+        MinApp.from(this).nodeStoppedByUser = true
+        stopGate.stop()
+        peers.nodeDown()
+        // Single teardown: wait for shutdown(), then remove the foreground and
+        // stopSelf — without a race of async-stop vs onDestroy scope.cancel().
+        // A start that came meanwhile cancels the tail ([StopGate]);
+        // `stopSelf(startId)` leaves the service up for a later start.
+        stopJob = scope.launch {
+            shutdown()
+            withContext(Dispatchers.Main) {
+                if (stopGate.finishStop()) {
+                    ServiceCompat.stopForeground(
+                        this@MinService,
+                        ServiceCompat.STOP_FOREGROUND_REMOVE,
+                    )
+                    stopSelf(startId)
+                }
+            }
+        }
+    }
+
+    /**
+     * TASK-585: Android 15 ran out the daily `dataSync` limit (the internet
+     * alone; a radio runs as `connectedDevice`, [foregroundTypeFor]). The
+     * system kills a service still in the foreground a few seconds later, so
+     * the foreground goes at once, before the node's own teardown.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Timber.w("FGS time limit ran out type=%d — stopping", fgsType)
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        postBackgroundLimitNotice(this)
+        stopNode(startId)
+    }
+
+    /** TASK-585: the type for the transports persisted, before they are applied. */
+    private fun persistedForegroundType(): Int {
+        val app = MinApp.from(this)
+        return foregroundTypeFor(ble = app.bleOn, wifi = app.wifiOn)
+    }
+
     override fun onBind(intent: Intent?): IBinder =
         MinBinder(nodeApi, events, transportErrors, peers.flow, peers.nodeDowns, eventFanout.lost, this)
 
@@ -1052,12 +1088,7 @@ class MinService : Service() {
             eventsJob = scope.launch { superviseEvents() }
         }
         val idle = notice()
-        ServiceCompat.startForeground(
-            this,
-            NOTIF_ID,
-            buildNotification(idle),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-        )
+        ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(idle), persistedForegroundType())
         synchronized(this) { shownNotice = idle }
     }
 
@@ -1208,16 +1239,13 @@ class MinService : Service() {
     }
 
     /**
-     * PROD-ANDROID-FGS: bring the FGS type in line with the active work.
-     * `dataSync` is always kept (the network node downloads data); `connectedDevice`
-     * is added when BLE is active — otherwise API34+ may kill the FGS as not
-     * matching the declared work (the manifest declares
-     * `dataSync|connectedDevice` + both FGS permissions). A repeated
-     * `startForeground` = a legal update of the type without re-creating the notification.
+     * PROD-ANDROID-FGS: bring the FGS type in line with the active work
+     * ([foregroundTypeFor], TASK-585: a local radio is `connectedDevice`
+     * alone, the internet alone is `dataSync`). A repeated `startForeground`
+     * = a legal update of the type without re-creating the notification.
      */
-    private fun updateForegroundType(ble: Boolean) {
-        val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
-            if (ble) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+    private fun updateForegroundType(ble: Boolean, wifi: Boolean) {
+        val type = foregroundTypeFor(ble = ble, wifi = wifi)
         val notice = notice()
         runCatching {
             ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(notice), type)

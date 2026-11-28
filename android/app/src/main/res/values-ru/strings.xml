@@ -246,6 +246,8 @@
     <string name="svc_notif_idle">Ожидание подключения</string>
     <string name="svc_notif_title_off">Min ни к чему не подключён</string>
     <string name="svc_notif_off">Не подключён — включите Wi-Fi или Bluetooth</string>
+    <string name="svc_limit_title">Min остановлен в фоне</string>
+    <string name="svc_limit_text">Android разрешает Min работать в фоне через интернет 6 часов в сутки. Откройте Min, чтобы снова получать сообщения.</string>
     <string name="svc_peers">Рядом: %1$d</string>
     <string name="svc_reconnecting">Переподключение…</string>
     <string name="svc_shade_locked">Откройте Min, чтобы переключить</string>
