@@ -8,6 +8,7 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Build
@@ -515,7 +516,36 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // TASK-567: back from a picker (or it never left): its hold is spent.
+        MinApp.from(this).externalResultHold.returned()
         restartBleOnceUnblocked()
+    }
+
+    /**
+     * TASK-567: every activity started for a result (the launchers of
+     * `ActivityResultRegistry` end here) holds off the relock of the
+     * backgrounding it causes, so its result is not lost behind the lock.
+     */
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        MinApp.from(this).externalResultHold.launched()
+        super.startActivityForResult(intent, requestCode, options)
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun startIntentSenderForResult(
+        intent: IntentSender,
+        requestCode: Int,
+        fillInIntent: Intent?,
+        flagsMask: Int,
+        flagsValues: Int,
+        extraFlags: Int,
+        options: Bundle?,
+    ) {
+        MinApp.from(this).externalResultHold.launched()
+        super.startIntentSenderForResult(intent, requestCode, fillInIntent, flagsMask, flagsValues, extraFlags, options)
     }
 
     /**

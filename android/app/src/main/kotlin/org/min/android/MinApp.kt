@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -43,6 +45,7 @@ import org.min.android.store.ContactPrefs
 import org.min.android.store.FileLimitsStore
 import org.min.android.store.InterfaceStore
 import org.min.android.store.ProfileStore
+import org.min.android.ui.applock.ExternalResultHold
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
@@ -86,9 +89,28 @@ class MinApp : Application() {
         // Activity transition (photo/file picker, QR scanner, intent
         // result) — otherwise every attach under lock would lose its result
         // (advisor critical fix vs the naive MainActivity.onStop).
+        // TASK-567: a system picker is another app, and it DOES background the
+        // process (measured, API 35); [externalResultHold] defers that relock.
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
+                private var deferred: Runnable? = null
+
+                override fun onStart(owner: LifecycleOwner) {
+                    deferred?.let(relockHandler::removeCallbacks)
+                    deferred = null
+                }
+
                 override fun onStop(owner: LifecycleOwner) {
+                    // TASK-567: the backgrounding a picker Min opened causes
+                    // defers the relock, so the result reaches the screen that
+                    // waits for it; the hold is spent, and the deferred call
+                    // locks unless Min comes back first.
+                    if (externalResultHold.takeAtStop()) {
+                        val later = Runnable { onStop(owner) }
+                        deferred = later
+                        relockHandler.postDelayed(later, ExternalResultHold.PICKER_RELOCK_GRACE_MS)
+                        return
+                    }
                     AppContainer.lock()
                     // `NFC-CARD-ARMED-SURVIVES-BACKGROUNDING-AND-APPLOCK`:
                     // the business-card holder was process-global, and was cleared only by
@@ -143,6 +165,10 @@ class MinApp : Application() {
         // ([MainActivity.onStart] starts the node, whatever started the process).
         if (canRunNode() && !nodeStoppedByUser) startNodeService()
     }
+
+    /** TASK-567: the picker Min opened for a result, see [ExternalResultHold]. */
+    val externalResultHold = ExternalResultHold()
+    private val relockHandler = Handler(Looper.getMainLooper())
 
     /** META-1: sealing view of [prefs] for the [SEALED_PREF_KEYS] scalars. */
     private val scalarPrefs: ContactPrefs by lazy {
