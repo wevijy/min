@@ -51,7 +51,7 @@ def server_build_is_static(engine: str, image: str) -> None:
         try:
             run(engine, "cp", f"{box}:/min", binary)
         finally:
-            run(engine, "rm", "-f", box, check=False)
+            run(engine, "rm", "-f", "-v", box, check=False)
         ldd = run("ldd", binary, check=False)
         said = (ldd.stdout + ldd.stderr).strip()
         if "not a dynamic executable" not in said and "statically linked" not in said:
@@ -87,7 +87,7 @@ def start_and_read_link(engine: str, image: str, volume: str, *flags: str,
         err = run(engine, "logs", box).stderr
         sys.exit(f"no link in {LINK_WAIT_SECS} s; log:\n{err}")
     finally:
-        run(engine, "rm", "-f", box, check=False)
+        run(engine, "rm", "-f", "-v", box, check=False)
 
 
 def server_image_keeps_the_node_link(engine: str, image: str) -> None:
