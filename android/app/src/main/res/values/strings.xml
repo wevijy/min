@@ -519,7 +519,8 @@
     <string name="backup_pw_stronger">The backup needs a stronger password than the current one. The new one becomes your account password: you sign back in on this phone with it after logging out.</string>
     <string name="recovery_change_note">Backups saved earlier still open with the previous password.</string>
     <string name="backup_save_name">min-backup.mbk</string>
-    <string name="backup_exported">Backup saved</string>
+    <string name="backup_saved_size">Backup saved: %1$s</string>
+    <string name="backup_not_saved">Backup not saved: the file came out empty. Choose another folder, for example Download/Min.</string>
     <string name="backup_export_fail">Could not create the backup. Check that the phone has free space and try again.</string>
     <string name="backup_too_big">This file is too large to be a Min backup. Pick the file Min saved.</string>
     <string name="backup_secret_title">Account password and words</string>

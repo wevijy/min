@@ -11,7 +11,6 @@ import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.annotation.StringRes
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -188,12 +187,15 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         }
     }
 
-    val saveLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream"),
-    ) { uri: Uri? ->
+    val saveLauncher = rememberLauncherForActivityResult(CreateBackupDocument()) { pick: SavePick ->
         val passphrase = exportPass
         exportPass = null
-        if (uri == null) return@rememberLauncherForActivityResult
+        val uri = pick.uri
+        if (uri == null) {
+            // TASK-567: a cancel is silent; an OK without a file is a save that did not happen.
+            if (pick.ok) note = BackupNote(resources.getString(R.string.backup_not_saved), failed = true)
+            return@rememberLauncherForActivityResult
+        }
         if (passphrase == null) {
             // TASK-190: the screen was recreated while the picker was open and
             // the passphrase it held is gone; say so, and remove the empty
@@ -205,13 +207,29 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         busy = true
         scope.launch {
             val written = runCatching {
-                val fd = withContext(Dispatchers.IO) {
-                    ctx.contentResolver.openFileDescriptor(uri, "wt")?.detachFd()
+                // TASK-567: the core gets a duplicate, and the descriptor the
+                // provider gave is closed here, not detached — a detached one
+                // tells the provider nothing, and the picker then shows 0 B.
+                val pfd = withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openFileDescriptor(uri, "wt")
                 } ?: error("no output descriptor")
-                writeBackup(fd, passphrase)
+                val bytes = pfd.use { writeBackup(it.dup().detachFd(), passphrase).bytes.toLong() }
+                backupSaveVerdict(bytes, withContext(Dispatchers.IO) { documentSize(ctx.contentResolver, uri) })
             }
             busy = false
-            written.onSuccess { note = BackupNote(resources.getString(R.string.backup_exported), failed = false) }
+            written.onSuccess { verdict ->
+                note = when (verdict) {
+                    is BackupSaveVerdict.Saved -> BackupNote(
+                        resources.getString(R.string.backup_saved_size, Formatter.formatShortFileSize(ctx, verdict.bytes)),
+                        failed = false,
+                    )
+                    BackupSaveVerdict.NotSaved -> {
+                        Timber.w("backup export left a short document")
+                        discardDocument(ctx.contentResolver, uri)
+                        BackupNote(resources.getString(R.string.backup_not_saved), failed = true)
+                    }
+                }
+            }
                 .onFailure {
                     Timber.w(it, "backup export write failed")
                     // TASK-190: a half-written backup file is worse than none.
