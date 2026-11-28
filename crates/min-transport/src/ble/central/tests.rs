@@ -5,6 +5,7 @@ use super::*;
 use std::sync::Arc;
 
 use crate::ble::mock_gatt::{mock_gatt_pair, GattOps};
+use crate::ble::radio::MAX_PARKED;
 
 /// The Android peripheral routes its first chunk to a central the moment the
 /// proof lands (`blePeerConnected`, then its TASK-395 card) and drops it if
@@ -172,6 +173,67 @@ async fn a_newcomer_presenting_the_held_label_leaves_the_held_link_up() {
         "the newcomer is parked, not run or closed"
     );
     assert_eq!(seen, ["read Identity"], "nothing sent to the newcomer");
+}
+
+/// TASK-476 security review of the parking: a device that overheard a held
+/// label can present it again and again. Parked connections have a pool of
+/// their own, [`MAX_PARKED`], outside the dial budget; full, a newcomer is
+/// closed at once, as before parking, and the held link stays up. The places
+/// come back when the held link ends.
+#[tokio::test]
+async fn a_full_parking_pool_closes_the_newcomer_at_once() {
+    let pair = mock_gatt_pair(185, 4096, CentralLinkConfig::default());
+    wait_for(|| async { pair.a.peer_count().await == 1 && pair.b.peer_count().await == 1 })
+        .await
+        .expect("the held link did not come up");
+    let held = lock(&pair.hub_b)
+        .peripheral
+        .read_identity(&crate::ble::mock_gatt::MOCK_CENTRAL_ADDR.to_owned(), 0, 185)
+        .expect("the held link's label");
+    let replay = |ops: &GattOps| {
+        pair.central_link(ReplayGatt {
+            label: held.clone(),
+            ops: Arc::clone(ops),
+            _auth: Vec::new(),
+        })
+    };
+    let mut parked = Vec::new();
+    for _ in 0..MAX_PARKED {
+        let ops = GattOps::default();
+        parked.push((replay(&ops), ops));
+    }
+    wait_for(|| async { lock(&pair.hub_a).parked_count() == MAX_PARKED })
+        .await
+        .expect("the pool did not fill");
+
+    let ops = GattOps::default();
+    let over = tokio::time::timeout(Duration::from_secs(2), replay(&ops)).await;
+    let seen = ops.lock().unwrap().clone();
+    assert!(
+        matches!(over, Ok(Ok(Err(CentralLinkError::LabelHeld)))),
+        "a newcomer past a full pool must be closed at once: {over:?}, ops {seen:?}"
+    );
+    assert_eq!(seen, ["read Identity", "dropped"], "nothing sent to it");
+    assert_eq!(lock(&pair.hub_a).parked_count(), MAX_PARKED);
+    assert!(
+        !pair.link.is_finished(),
+        "the held link went with a newcomer"
+    );
+    for (task, ops) in &parked {
+        assert!(
+            !task.is_finished(),
+            "a parked one ended: {:?}",
+            ops.lock().unwrap()
+        );
+    }
+
+    let gone = lock(&pair.hub_b)
+        .peripheral
+        .disconnect(&crate::ble::mock_gatt::MOCK_CENTRAL_ADDR.to_owned());
+    assert!(gone.is_some(), "the peripheral had the link");
+    wait_for(|| async { lock(&pair.hub_a).parked_count() == 0 })
+        .await
+        .expect("the parking places did not come back after the held link ended");
 }
 
 /// TASK-488 security review: the label a central link is keyed by is the

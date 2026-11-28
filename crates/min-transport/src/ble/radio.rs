@@ -25,11 +25,18 @@ use crate::ble::transport_handle::BleOutbound;
 /// moved into a lane keeps its accounting slot until the link drops it.
 pub const LINK_LANE_DEPTH: usize = 8;
 
+/// How many connections may wait parked at once (TASK-476), apart from the
+/// dial budget. The label that parks one is read in clear, so a device that
+/// overheard it can fill the pool; full, a newcomer is closed at once as
+/// before parking, and dialing other peers is never held up.
+pub const MAX_PARKED: usize = 2;
+
 /// The routing state of one radio.
 pub struct RadioHub<A, C = SystemCrypto> {
     /// The GATT server.
     pub peripheral: PeripheralCore<A, C>,
     central_links: HashMap<Label, mpsc::Sender<BleOutbound>>,
+    parked: usize,
 }
 
 /// The hub behind a lock that is never held across an `.await`.
@@ -41,6 +48,7 @@ impl<A: Clone + Eq + Hash + fmt::Display, C: HandshakeCrypto> RadioHub<A, C> {
         Self {
             peripheral: PeripheralCore::new(crypto),
             central_links: HashMap::new(),
+            parked: 0,
         }
     }
 
@@ -87,6 +95,25 @@ impl<A: Clone + Eq + Hash + fmt::Display, C: HandshakeCrypto> RadioHub<A, C> {
     /// How many central links hold a slot.
     pub fn central_count(&self) -> usize {
         self.central_links.len()
+    }
+
+    /// Take a place in the parking pool; `false` when it is full.
+    pub fn try_park(&mut self) -> bool {
+        let room = self.parked < MAX_PARKED;
+        if room {
+            self.parked += 1;
+        }
+        room
+    }
+
+    /// Give a parking place back.
+    pub fn unpark(&mut self) {
+        self.parked = self.parked.saturating_sub(1);
+    }
+
+    /// How many connections are parked.
+    pub fn parked_count(&self) -> usize {
+        self.parked
     }
 
     /// The lane of the link that carries `label`: a central link first, then

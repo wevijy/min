@@ -236,6 +236,9 @@ async fn dial_loop(
             if !advertises_min(&device).await {
                 continue;
             }
+            // Parked connections (TASK-476) have their own pool and do not
+            // spend the dial budget.
+            let parked = lock(&hub).parked_count();
             let go = {
                 let mut d = dialer(&state);
                 let cooling = d
@@ -245,7 +248,7 @@ async fn dial_loop(
                 let go = !cooling
                     && should_dial_peer(
                         d.active.contains(&addr),
-                        d.active.len(),
+                        d.active.len().saturating_sub(parked),
                         MAX_CENTRAL_LINKS,
                     );
                 if go {

@@ -160,6 +160,7 @@ where
     {
         Ok(Ok(Handshook::Up(established))) => established,
         Ok(Ok(Handshook::Parked(label))) => {
+            let _place = ParkingPlace(&hub);
             park(&mut gatt, &addr, &label, &hub).await;
             return Err(CentralLinkError::LabelHeld);
         }
@@ -268,6 +269,10 @@ where
     // phone reports either as the PC gone and drops its links to us
     // (field 2026-11-03: both, in the same millisecond).
     if lock(hub).central_held(&label) {
+        if !lock(hub).try_park() {
+            info!(%addr, peer = %hex_label(&label), "BLE central: IDENTITY label held by a live link and no room to park, dropping the new connection");
+            return Err(CentralLinkError::LabelHeld);
+        }
         info!(%addr, peer = %hex_label(&label), "BLE central: IDENTITY label held by a live link, parking the new connection");
         return Ok(Handshook::Parked(label));
     }
@@ -308,6 +313,23 @@ where
         notifications,
         capacity,
     }))
+}
+
+/// Gives the parking place back however the parked wait ends, cancelled
+/// with its task included.
+struct ParkingPlace<'a, A, HC>(&'a SharedHub<A, HC>)
+where
+    A: Clone + Eq + Hash + fmt::Display,
+    HC: HandshakeCrypto;
+
+impl<A, HC> Drop for ParkingPlace<'_, A, HC>
+where
+    A: Clone + Eq + Hash + fmt::Display,
+    HC: HandshakeCrypto,
+{
+    fn drop(&mut self) {
+        lock(self.0).unpark();
+    }
 }
 
 /// Keep a parked connection until the link holding `label` ends or the
