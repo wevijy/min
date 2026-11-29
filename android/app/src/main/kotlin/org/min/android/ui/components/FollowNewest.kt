@@ -3,6 +3,7 @@ package org.min.android.ui.components
 
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -14,6 +15,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,10 +46,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
  *   animating through the whole history.
  * - A new newest entry is followed only when the previous newest was on
  *   screen, or when it is the reader's own ([lastIsMine]).
- * - When the keyboard opens the list goes to the newest entry, so it is not
- *   left under the composer. The keyboard height is read inside a flow, not
- *   in the caller's body, so the keyboard animation does not recompose the
- *   screen on every frame.
+ * - When the keyboard opens or closes the list moves by its height, so the
+ *   entry at the bottom of the screen stays there: the newest stays above
+ *   the composer, and a reader up in the history keeps their place
+ *   (TASK-573: the open threw them to the newest). The keyboard height is
+ *   read inside a flow, not in the caller's body, so the keyboard animation
+ *   does not recompose the screen on every frame.
  *
  * TASK-190: the chat, group and channel screens scrolled to the bottom on
  * every arrival, wherever the reader was.
@@ -91,20 +95,34 @@ fun FollowNewest(
             missed += count - prev
         }
     }
-    if (followKeyboard) FollowKeyboard(listState, count)
+    if (followKeyboard) {
+        val ime = WindowInsets.ime
+        val density = LocalDensity.current
+        FollowKeyboard(listState) { ime.getBottom(density) }
+    }
     return missed
 }
 
+/**
+ * [imeBottom] — the keyboard's height in px, which the root takes off the
+ * bottom of the list; read inside a flow only. Every change scrolls the
+ * list by the same amount, so its bottom edge keeps its entry.
+ */
 @Composable
-private fun FollowKeyboard(listState: LazyListState, count: Int) {
-    val ime = WindowInsets.ime
-    val density = LocalDensity.current
-    val currentCount by rememberUpdatedState(count)
-    LaunchedEffect(listState, ime, density) {
-        snapshotFlow { ime.getBottom(density) > 0 }
+internal fun FollowKeyboard(listState: LazyListState, imeBottom: () -> Int) {
+    LaunchedEffect(listState) {
+        var last = imeBottom()
+        snapshotFlow { imeBottom() }
             .distinctUntilChanged()
-            .collect { open ->
-                if (open && currentCount > 0) listState.animateScrollToItem(currentCount - 1)
+            .collect { now ->
+                val delta = now - last
+                last = now
+                if (delta == 0) return@collect
+                // The root's padding reaches the list's layout on the next
+                // frame; scrolled before it, the newest entry has nowhere to
+                // go yet and the move is lost.
+                withFrameNanos {}
+                listState.scrollBy(delta.toFloat())
             }
     }
 }
