@@ -225,7 +225,6 @@ pub(super) async fn relay_packet<T: Transport>(
                 crate::pq_bundle_session::bound_identity(&a.destination_hash, path_table, None);
             match relay_announce(
                 a,
-                relay.our_transport_id,
                 known.as_ref().and_then(|id| id.mldsa_public()),
                 &mut relay.announce_dedup,
                 now,
@@ -272,7 +271,7 @@ pub(super) async fn relay_packet<T: Transport>(
             // inside the function: it is pure, and its only live caller is this one (the
             // second is a `#[test]` in `relay.rs`). If a second live caller appears, the
             // counter must move inside, otherwise it will start undercounting.
-            if let Some(r) = prepare_relayed_data(d, relay.our_transport_id) {
+            if let Some(r) = prepare_relayed_data(d) {
                 let wire = r.to_bytes();
                 // SIM-FIND-10: the identity of a packet is relay-invariant (hops and
                 // transport_id lie outside the hash), so a copy that came back around the loop
@@ -375,9 +374,8 @@ pub(super) async fn relay_packet<T: Transport>(
                     );
                 } else if matches!(
                     crate::relay::path_answer_from_table(
-                        pr,
                         path_table.get(&pr.target_hash),
-                        relay.our_transport_id,
+                        relay.next_hop_is(&pr.target_hash, &from),
                     ),
                     crate::relay::PathAnswer::Send(_)
                 ) {
@@ -388,7 +386,7 @@ pub(super) async fn relay_packet<T: Transport>(
                         ?from, target = %hex::encode(pr.target_hash),
                         "relay: path known, the request is answered, not passed on"
                     );
-                } else if let Some(r) = prepare_relayed_path_request(pr, relay.our_transport_id) {
+                } else if let Some(r) = prepare_relayed_path_request(pr) {
                     // TASK-376: with no card of the target to answer from, we
                     // remember who asked; the card that comes back goes to it
                     // (`recv_announce::answer_waiting_path_request`).

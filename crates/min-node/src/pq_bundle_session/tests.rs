@@ -110,7 +110,6 @@ fn seed_core_only(store: &min_store::Store, table: &mut PathTable, p: &Peer, hop
         PathEntry {
             public_identity: p.core(),
             hops,
-            transport_id: Some([0x42; ADDRESS_LEN]),
             app_data: Vec::new(),
             last_seen: std::time::Instant::now(),
             announce_wire: None,
@@ -448,7 +447,6 @@ fn seed_core_at(
         PathEntry {
             public_identity: core.clone(),
             hops: 1,
-            transport_id: None,
             app_data: Vec::new(),
             last_seen: std::time::Instant::now(),
             announce_wire: None,

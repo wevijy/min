@@ -100,7 +100,6 @@ impl Node {
             PathEntry {
                 public_identity: other.public(),
                 hops: 1,
-                transport_id: None,
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
                 announce_wire: None,

@@ -223,7 +223,7 @@ fn remove_is_targeted_and_idempotent() {
 ///
 /// The scenario is the one the rule exists for: an attacker recorded a foreign
 /// announce from the wire and sends it again, changing the UNSIGNED fields
-/// (`hops`, `transport_id`). The signature stays flawless — the only way to tell
+/// (`hops`, the relayed bit). The signature stays flawless — the only way to tell
 /// a replay from the original is that we have already heard it.
 #[test]
 fn replayed_announce_does_not_rewrite_next_hop() {
@@ -231,20 +231,19 @@ fn replayed_announce_does_not_rewrite_next_hop() {
     let dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let mut genuine = AnnouncePacket::build(&alice, &dest, [0u8; 10], b"v1");
     genuine.hops = 2;
-    genuine.transport_id = Some([0xAA; ADDRESS_LEN]);
+    genuine.relayed = true;
 
     let t0 = Instant::now();
     let mut t = PathTable::new();
     assert!(t.record_at(&genuine, alice.public(), t0));
-    assert_eq!(
-        t.get(&dest.hash).unwrap().transport_id,
-        Some([0xAA; ADDRESS_LEN])
-    );
 
-    // The same signed material, a foreign next-hop and a "shorter" path.
+    // The same signed material, heard as if straight from the author: a
+    // "shorter" path. TASK-625: the next hop is the neighbour a written copy
+    // came from (`min_node::relay::RelayState::note_next_hop`), so a copy the
+    // table refuses moves it nowhere.
     let mut replayed = genuine.clone();
     replayed.hops = 0;
-    replayed.transport_id = Some([0xEE; ADDRESS_LEN]);
+    replayed.relayed = false;
     assert!(
         replayed.verify(None).is_ok(),
         "the replay's signature is valid"
@@ -256,12 +255,7 @@ fn replayed_announce_does_not_rewrite_next_hop() {
         "a replay of an already-heard card must not be accepted"
     );
     let entry = t.get(&dest.hash).unwrap();
-    assert_eq!(
-        entry.transport_id,
-        Some([0xAA; ADDRESS_LEN]),
-        "next-hop is still the one named by the genuine card"
-    );
-    assert_eq!(entry.hops, 2);
+    assert_eq!(entry.hops, 2, "the path is still the genuine card's");
     assert_eq!(
         entry.last_seen, t0,
         "a rejected card does not refresh last_seen — otherwise a stream of replays \
@@ -459,7 +453,6 @@ fn seed_carries_replay_memory() {
     let seeded = PathEntry {
         public_identity: alice.public(),
         hops: 1,
-        transport_id: None,
         app_data: Vec::new(),
         last_seen: t0,
         announce_wire: None,

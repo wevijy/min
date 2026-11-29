@@ -33,7 +33,7 @@
 //! EXPLICIT-PROOF (dest_hash = packet_hash). IMPLICIT mode (dest_hash = original
 //! dest_hash) is deferred — Min↔Min for 3f is covered by EXPLICIT.
 
-use min_identity::{PrivateIdentity, PublicIdentity, ADDRESS_LEN, TRUNCATED_HASH_LEN};
+use min_identity::{PrivateIdentity, PublicIdentity, TRUNCATED_HASH_LEN};
 
 use crate::link::LINK_ID_LEN;
 use sha2::{Digest, Sha256};
@@ -213,15 +213,10 @@ impl ProofPacket {
 pub fn compute_packet_hash(packet_bytes: &[u8]) -> Option<[u8; TRUNCATED_HASH_LEN]> {
     let flags = *packet_bytes.first()?;
     let flags_low = flags & 0x0F;
-    let header_type = (flags >> 6) & 0b11;
-
-    let dest_start = if header_type == 1 {
-        // HEADER_2: between flags+hops and the address field lies transport_id —
-        // it changes at every relay and is not part of the packet's identity.
-        2 + ADDRESS_LEN
-    } else {
-        2
-    };
+    // TASK-625: HEADER_1 and HEADER_2 share the layout, the address follows
+    // `hops`; the header bit is outside `flags_low`, so a relayed frame
+    // hashes as its original.
+    let dest_start = 2;
     // The minimal possible address field is link_id; plus the context byte.
     if packet_bytes.len() < dest_start + LINK_ID_LEN + 1 {
         return None;
@@ -240,6 +235,7 @@ pub fn compute_packet_hash(packet_bytes: &[u8]) -> Option<[u8; TRUNCATED_HASH_LE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use min_identity::ADDRESS_LEN;
 
     #[test]
     fn flags_byte_is_0x03_for_single_proof_h1() {
@@ -357,11 +353,11 @@ mod tests {
     }
 
     /// SIM-FIND-12: `packet_hash` MUST be INVARIANT to a relay. The sender hashes its
-    /// own HEADER_1 frame, and the receiver behind ≥1 hop gets HEADER_2 (the relay
-    /// inserted `transport_id`). If `transport_id` entered the hash, the PROOF would
-    /// reference a hash the sender never registered ⇒ a delivery ACK over multi-hop
-    /// never matches. RNS `Packet.get_hashable_part` skips `transport_id` for exactly
-    /// this reason.
+    /// own HEADER_1 frame, and the receiver behind ≥1 hop gets HEADER_2 with `hops`
+    /// grown. If either entered the hash, the PROOF would reference a hash the
+    /// sender never registered ⇒ a delivery ACK over multi-hop never matches.
+    /// TASK-625: a relayed frame is the original under another header bit, with
+    /// no relay's `transport_id` in it.
     #[test]
     fn compute_packet_hash_is_invariant_across_relay() {
         let h1_wire = {
@@ -370,34 +366,13 @@ mod tests {
             p.extend_from_slice(&[0x00, 0xDE, 0xAD, 0xBE, 0xEF]); // context + payload
             p
         };
-        let h2_wire = {
-            // The same packet after a relay: HEADER_2, hops=1, transport_id of the relay.
-            let mut p = vec![0b0100_0000u8, 1u8];
-            p.extend_from_slice(&[0x77; ADDRESS_LEN]); // transport_id — NOT part of identity
-            p.extend_from_slice(&[0xAA; ADDRESS_LEN]); // dest_hash
-            p.extend_from_slice(&[0x00, 0xDE, 0xAD, 0xBE, 0xEF]);
-            p
-        };
+        let mut h2_wire = h1_wire.clone();
+        h2_wire[0] |= 0b0101_0000; // HEADER_2 + TRANSPORT
+        h2_wire[1] = 1;
         assert_eq!(
             compute_packet_hash(&h1_wire).unwrap(),
             compute_packet_hash(&h2_wire).unwrap(),
-            "relay's transport_id must not enter packet_hash"
-        );
-    }
-
-    /// A second relay inserts ITS OWN `transport_id` — the packet's identity does not change.
-    #[test]
-    fn compute_packet_hash_same_for_two_different_relays() {
-        let relayed_by = |tid: u8| {
-            let mut p = vec![0b0100_0000u8, 2u8];
-            p.extend_from_slice(&[tid; ADDRESS_LEN]);
-            p.extend_from_slice(&[0xAA; ADDRESS_LEN]);
-            p.extend_from_slice(&[0x00, 0x01]);
-            p
-        };
-        assert_eq!(
-            compute_packet_hash(&relayed_by(0x11)).unwrap(),
-            compute_packet_hash(&relayed_by(0x22)).unwrap(),
+            "a relay must not change packet_hash"
         );
     }
 

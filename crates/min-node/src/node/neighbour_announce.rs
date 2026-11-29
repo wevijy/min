@@ -150,14 +150,14 @@ impl NeighbourAnnounces {
     }
 
     /// Whether `announce` is a neighbour's own card sent as a hello: a path
-    /// response (`0x0B`) without `transport_id` that no request asked for.
+    /// response (`0x0B`), not relayed, that no request asked for.
     pub(super) fn is_hello(
         &self,
         announce: &min_packet::AnnouncePacket,
         now: tokio::time::Instant,
     ) -> bool {
         announce.is_path_response
-            && announce.transport_id.is_none()
+            && !announce.relayed
             && !self.was_asked(&announce.destination_hash, now)
     }
 

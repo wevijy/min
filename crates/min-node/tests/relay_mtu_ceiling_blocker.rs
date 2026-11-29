@@ -34,7 +34,8 @@
 //!   1 + 24 + 1601  = 1626   BUNDLE_REQUEST (subtype + dest_hash + bundle)
 //!        1626 + 42 = 1668   + LINK_ENVELOPE_OVERHEAD (`seal_link`)
 //!          19 + .. = 1687   HEADER_1 to `link_id`
-//!        1687 + 24 = 1711   + `transport_id`, appended by the relay
+//!        1687 + 24 = 1711   + `transport_id`, appended by the relay (until TASK-625)
+//!             1687          relayed today: the relay appends nothing (TASK-625)
 //! ```
 //!
 //! The 499 B cap is smaller than the ML-KEM-1024 key (1568 B) alone — threefold: this is
@@ -101,8 +102,10 @@ const ORIGINATOR_BUDGET_BYTES: usize = 475;
 /// must turn red on a change of value, not silently follow it.
 const BUNDLE_REQUEST_WIRE_BYTES: usize = 1626;
 
-/// The probe measurement on `e622a90`: this is how much the relayed copy of this frame weighs.
-const MEASURED_RELAYED_WIRE_BYTES: usize = 1711;
+/// The probe measurement on `e622a90` was 1711 B: the relayed copy carried the
+/// relay's 24-byte `transport_id`. TASK-625: it no longer does, the relayed
+/// copy weighs what the originator's frame does.
+const MEASURED_RELAYED_WIRE_BYTES: usize = 1687;
 
 fn lxmf_dest(identity: &PublicIdentity) -> [u8; ADDRESS_LEN] {
     Destination::single_input(identity, "lxmf", &["delivery"])
@@ -128,7 +131,6 @@ fn ratchet_link_packet(plain_len: usize) -> DataPacket {
 /// honestly drops what does not fit, instead of carrying it raw.
 #[test]
 fn pq_handshake_over_link_no_longer_takes_the_raw_relay_path() {
-    let our = [1; ADDRESS_LEN];
     let pkt = ratchet_link_packet(BUNDLE_REQUEST_WIRE_BYTES);
 
     // The length layout is still true: if this stage were relayed as a raw frame
@@ -136,7 +138,7 @@ fn pq_handshake_over_link_no_longer_takes_the_raw_relay_path() {
     // MEASURED_RELAYED_WIRE_BYTES and exceed the cap threefold.
     let mut would_be_relayed = pkt.clone();
     would_be_relayed.hops = would_be_relayed.hops.saturating_add(1);
-    would_be_relayed.transport_id = Some(our);
+    would_be_relayed.relayed = true;
     println!(
         "BUNDLE_REQUEST as a raw frame would weigh: {} B at ceiling {RELAY_CEILING_BYTES} B \
          (overshoot {} B) — but such is no longer relayed",
@@ -162,13 +164,13 @@ fn pq_handshake_over_link_no_longer_takes_the_raw_relay_path() {
     // And that is exactly why the raw relay now drops it: for a length like this the path
     // no longer "gets through raw", but goes as a Resource over the Link.
     assert!(
-        prepare_relayed_data(&pkt, our).is_none(),
+        prepare_relayed_data(&pkt).is_none(),
         "an oversize frame must be dropped at the bare relay — legitimate \
          traffic of that length travels as a Resource, not as a raw relay",
     );
 }
 
-/// The length layout without remainder: 1711 is assembled from the declared widths, not
+/// The length layout without remainder: 1687 is assembled from the declared widths, not
 /// by repeating the measurement. Without this arm the previous one would turn green even on a
 /// coincidentally matching number, and the literals would silently drift from the budget module.
 #[test]
@@ -185,10 +187,7 @@ fn the_measured_length_decomposes_without_remainder() {
         "the widths changed — recompute the layout below by eye",
     );
     assert_eq!(
-        mtu::HEADER_MINSIZE_LINK
-            + mtu::LINK_ENVELOPE_OVERHEAD
-            + BUNDLE_REQUEST_WIRE_BYTES
-            + mtu::RELAY_GROWTH,
+        mtu::HEADER_MINSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD + BUNDLE_REQUEST_WIRE_BYTES,
         MEASURED_RELAYED_WIRE_BYTES,
         "the layout does not match the probe measurement",
     );
@@ -250,12 +249,11 @@ fn group_meta_fragment_now_fits_the_relay_ceiling() {
          {ORIGINATOR_BUDGET_BYTES} B — the segmentation no longer fits the MTU",
     );
 
-    let relayed =
-        prepare_relayed_data(&pkt, [1; ADDRESS_LEN]).expect("today the relay drops nothing");
+    let relayed = prepare_relayed_data(&pkt).expect("today the relay drops nothing");
     assert_eq!(
         relayed.wire_len(),
-        originator_len + mtu::RELAY_GROWTH,
-        "the relay appends exactly `transport_id`",
+        originator_len,
+        "TASK-625: the relay appends nothing — no `transport_id` on the wire",
     );
     assert!(
         relayed.wire_len() <= RELAY_CEILING_BYTES,

@@ -107,14 +107,13 @@ fn data_with_token(len: usize) -> DataPacket {
 /// nothing would pass.
 #[test]
 fn oversize_is_seen_exactly_at_the_budget_edge() {
-    let our = [1; ADDRESS_LEN];
-    let base = prepare_relayed_data(&data_with_token(0), our)
+    let base = prepare_relayed_data(&data_with_token(0))
         .expect("an empty packet must pass")
         .wire_len();
     let room = min_packet::mtu::RELAYED_WIRE_MAX - base;
 
-    let exact = prepare_relayed_data(&data_with_token(room), our)
-        .expect("a frame exactly at budget passes");
+    let exact =
+        prepare_relayed_data(&data_with_token(room)).expect("a frame exactly at budget passes");
     assert_eq!(exact.wire_len(), min_packet::mtu::RELAYED_WIRE_MAX);
     assert_eq!(
         oversize_for_relay(&exact),
@@ -129,14 +128,14 @@ fn oversize_is_seen_exactly_at_the_budget_edge() {
     // before its decision to drop.
     let mut over = data_with_token(room + 1);
     over.hops = over.hops.saturating_add(1);
-    over.transport_id = Some(our);
+    over.relayed = true;
     assert_eq!(
         oversize_for_relay(&over),
         Some(min_packet::mtu::RELAYED_WIRE_MAX + 1),
         "one byte over budget — oversized, and the length is named"
     );
     assert!(
-        prepare_relayed_data(&data_with_token(room + 1), our).is_none(),
+        prepare_relayed_data(&data_with_token(room + 1)).is_none(),
         "oversized is now dropped at the relay"
     );
 }
@@ -156,17 +155,16 @@ fn oversize_is_seen_exactly_at_the_budget_edge() {
 /// an oversize frame would be relayed raw again, bypassing the Resource.
 #[test]
 fn oversize_data_is_dropped_now_that_the_pq_handshake_routes_via_resource() {
-    let our = [1; ADDRESS_LEN];
     // 4040 B is not a round number: that is how much the group meta weighed in one
     // frame before segmentation. The frame class is unchanged: a length is a length.
     let welcome_sized = data_with_token(4040);
     assert!(
-        prepare_relayed_data(&welcome_sized, our).is_none(),
+        prepare_relayed_data(&welcome_sized).is_none(),
         "oversized is dropped: legitimate traffic of that length is no longer carried raw by \
                 the relay"
     );
     // 64 KiB — beyond any legitimate frame. Also dropped.
-    assert!(prepare_relayed_data(&data_with_token(64 * 1024), our).is_none());
+    assert!(prepare_relayed_data(&data_with_token(64 * 1024)).is_none());
 }
 
 #[test]
@@ -240,8 +238,8 @@ fn packet_dedup_passes_strictly_shorter_path() {
 fn relayed_copy_keeps_dedup_identity() {
     let original = fake_announce(0);
     let hash_of = |a: &AnnouncePacket| min_packet::compute_packet_hash(&a.to_bytes()).unwrap();
-    let via_r1 = prepare_relayed_announce(&original, [0x5A; ADDRESS_LEN]).unwrap();
-    let via_r2 = prepare_relayed_announce(&original, [0xA5; ADDRESS_LEN]).unwrap();
+    let via_r1 = prepare_relayed_announce(&original).unwrap();
+    let via_r2 = prepare_relayed_announce(&original).unwrap();
     assert_eq!(hash_of(&original), hash_of(&via_r1));
     assert_eq!(hash_of(&via_r1), hash_of(&via_r2));
 }
@@ -265,18 +263,12 @@ fn relay_announce_passes_genuine_and_suppresses_loop() {
     let mut d = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
     let t0 = Instant::now();
     let (a, _) = announce_of(&PrivateIdentity::generate(), 1);
-    assert!(is_send(&relay_announce(
-        &a,
-        [1; ADDRESS_LEN],
-        None,
-        &mut d,
-        t0
-    )));
+    assert!(is_send(&relay_announce(&a, None, &mut d, t0)));
     // The same announce, returned around the loop with a larger hop count.
     let mut looped = a.clone();
     looped.hops = 3;
     assert!(matches!(
-        relay_announce(&looped, [1; ADDRESS_LEN], None, &mut d, t0),
+        relay_announce(&looped, None, &mut d, t0),
         AnnounceRelay::Duplicate
     ));
 }
@@ -292,15 +284,9 @@ fn relay_announce_does_not_suppress_a_fresh_card_of_same_author() {
     let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
     let first = AnnouncePacket::build(&id, &dest, [7u8; 10], b"x");
     let second = AnnouncePacket::build(&id, &dest, [9u8; 10], b"x");
-    assert!(is_send(&relay_announce(
-        &first,
-        [1; ADDRESS_LEN],
-        None,
-        &mut d,
-        t0
-    )));
+    assert!(is_send(&relay_announce(&first, None, &mut d, t0)));
     assert!(
-        is_send(&relay_announce(&second, [1; ADDRESS_LEN], None, &mut d, t0)),
+        is_send(&relay_announce(&second, None, &mut d, t0)),
         "a new card from the same author is not a duplicate"
     );
 }
@@ -319,7 +305,7 @@ fn relay_announce_refuses_a_copy_past_the_wire() {
         &vec![b'x'; min_packet::announce::MAX_APP_DATA_LEN],
     );
     let mut d = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
-    match relay_announce(&fat, [1; ADDRESS_LEN], None, &mut d, Instant::now()) {
+    match relay_announce(&fat, None, &mut d, Instant::now()) {
         AnnounceRelay::Oversize { len } => {
             assert!(len > min_packet::mtu::RELAYED_WIRE_MAX, "{len}")
         }
@@ -328,7 +314,6 @@ fn relay_announce_refuses_a_copy_past_the_wire() {
     let (slim, _) = announce_of(&id, 0);
     assert!(is_send(&relay_announce(
         &slim,
-        [1; ADDRESS_LEN],
         None,
         &mut d,
         Instant::now()
@@ -342,7 +327,7 @@ fn relay_announce_refuses_broken_signature() {
     let (mut a, _) = announce_of(&PrivateIdentity::generate(), 0);
     a.signature[0] ^= 0xFF;
     assert!(matches!(
-        relay_announce(&a, [1; ADDRESS_LEN], None, &mut d, Instant::now()),
+        relay_announce(&a, None, &mut d, Instant::now()),
         AnnounceRelay::Unverified(_)
     ));
 }
@@ -367,13 +352,7 @@ fn relay_announce_refuses_forgery_on_known_peer_address() {
 
     let known = victim.mldsa_public_bytes();
     assert!(matches!(
-        relay_announce(
-            &forged,
-            [1; ADDRESS_LEN],
-            Some(&known),
-            &mut d,
-            Instant::now()
-        ),
+        relay_announce(&forged, Some(&known), &mut d, Instant::now()),
         AnnounceRelay::Unverified(min_packet::AnnounceVerifyError::DestinationMismatch)
     ));
 }
@@ -389,18 +368,12 @@ fn rejected_announce_does_not_burn_a_dedup_slot() {
     let mut broken = genuine.clone();
     broken.signature[0] ^= 0xFF;
     assert!(matches!(
-        relay_announce(&broken, [1; ADDRESS_LEN], None, &mut d, t0),
+        relay_announce(&broken, None, &mut d, t0),
         AnnounceRelay::Unverified(_)
     ));
     assert!(d.is_empty(), "the rejected card did not reach the table");
     assert!(
-        is_send(&relay_announce(
-            &genuine,
-            [1; ADDRESS_LEN],
-            None,
-            &mut d,
-            t0
-        )),
+        is_send(&relay_announce(&genuine, None, &mut d, t0)),
         "the genuine card must pass after the rejected one"
     );
 }
@@ -410,7 +383,7 @@ fn relay_announce_drops_at_hop_limit() {
     let mut d = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
     let (a, _) = announce_of(&PrivateIdentity::generate(), MAX_HOPS);
     assert!(matches!(
-        relay_announce(&a, [1; ADDRESS_LEN], None, &mut d, Instant::now()),
+        relay_announce(&a, None, &mut d, Instant::now()),
         AnnounceRelay::HopLimit
     ));
 }
@@ -506,33 +479,33 @@ fn reverse_path_is_bounded_by_cap() {
 }
 
 #[test]
-fn prepare_relayed_announce_increments_hops_and_sets_transport_id() {
+fn prepare_relayed_announce_increments_hops_and_marks_it_relayed() {
     let a = fake_announce(3);
-    let our_id = [0xAA; ADDRESS_LEN];
-    let relayed = prepare_relayed_announce(&a, our_id).expect("under MAX_HOPS");
+    let relayed = prepare_relayed_announce(&a).expect("under MAX_HOPS");
     assert_eq!(relayed.hops, 4);
-    assert_eq!(relayed.transport_id, Some(our_id));
+    assert!(relayed.relayed);
 }
 
 #[test]
 fn prepare_relayed_announce_drops_at_max_hops() {
     let a = fake_announce(MAX_HOPS);
-    assert!(prepare_relayed_announce(&a, [0; ADDRESS_LEN]).is_none());
+    assert!(prepare_relayed_announce(&a).is_none());
 }
 
 #[test]
 fn relayed_announce_wire_format_is_header2_roundtrip() {
     let a = fake_announce(0);
-    let our_id = [0x77; ADDRESS_LEN];
-    let relayed = prepare_relayed_announce(&a, our_id).unwrap();
+    let relayed = prepare_relayed_announce(&a).unwrap();
     let bytes = relayed.to_bytes();
+    // TASK-625: the relayed frame is the original's length — no relay identity in it.
+    assert_eq!(bytes.len(), a.to_bytes().len());
     let parsed = AnnouncePacket::from_bytes(&bytes).expect("HEADER_2 parses");
-    assert_eq!(parsed.transport_id, Some(our_id));
+    assert!(parsed.relayed);
     assert_eq!(parsed.hops, 1);
     // The signature stays valid — the router's wire bytes do not touch the signed fields.
     let _ = parsed
         .verify(None)
-        .expect("the signature survives the relay: hops/transport_id are not part of it");
+        .expect("the signature survives the relay: hops and the header bit are not part of it");
 }
 
 #[test]
@@ -541,11 +514,15 @@ fn relayed_data_wire_format_is_header2_roundtrip() {
     let token: Vec<u8> = vec![0xABu8; 96];
     let mut p = DataPacket::new([0x11; ADDRESS_LEN], token, 0x00);
     p.hops = 5;
-    let our_id = [0x99; ADDRESS_LEN];
-    let relayed = prepare_relayed_data(&p, our_id).unwrap();
+    let relayed = prepare_relayed_data(&p).unwrap();
     let bytes = relayed.to_bytes();
+    assert_eq!(
+        bytes.len(),
+        p.to_bytes().len(),
+        "TASK-625: no relay identity added"
+    );
     let parsed = DataPacket::from_bytes(&bytes).expect("HEADER_2 parses");
-    assert_eq!(parsed.transport_id, Some(our_id));
+    assert!(parsed.relayed);
     assert_eq!(parsed.hops, 6);
 }
 
@@ -733,7 +710,7 @@ fn pass_link_proof(
 /// initiator sent through 1 was dropped as off the path.
 #[test]
 fn a_late_lr_copy_does_not_part_the_two_tables() {
-    let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+    let mut r: RelayState<u8> = RelayState::new();
     let t0 = Instant::now();
     let lr = fake_link_request(2);
     let link_id = min_packet::compute_link_id(&lr);
@@ -760,7 +737,7 @@ fn a_late_lr_copy_does_not_part_the_two_tables() {
 /// same side and still reaches the responder, which re-sends the LP.
 #[test]
 fn a_retry_from_the_initiator_side_still_relays() {
-    let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+    let mut r: RelayState<u8> = RelayState::new();
     let t0 = Instant::now();
     let lr = fake_link_request(2);
     let link_id = min_packet::compute_link_id(&lr);
@@ -782,7 +759,7 @@ fn a_retry_from_the_initiator_side_still_relays() {
 /// frees its id after [`LINK_PATH_TTL`].
 #[test]
 fn a_refused_retry_does_not_close_the_link_for_good() {
-    let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+    let mut r: RelayState<u8> = RelayState::new();
     let t0 = Instant::now();
     let lr = fake_link_request(2);
     let link_id = min_packet::compute_link_id(&lr);
@@ -1371,20 +1348,6 @@ fn peek_does_not_consume_take_does() {
 
 // ---- PKT-F15: answer a foreign path-request from our own table ----
 
-const US: [u8; ADDRESS_LEN] = [0xEE; ADDRESS_LEN];
-
-fn path_request_for(
-    target: [u8; ADDRESS_LEN],
-    requestor: Option<[u8; ADDRESS_LEN]>,
-) -> PathRequest {
-    PathRequest {
-        target_hash: target,
-        tag: [0x11; TAG_LEN],
-        transport_id: requestor,
-        hops: 0,
-    }
-}
-
 /// A table with the path to the announce's author, set up by the normal announce intake.
 fn table_with_path(announce: &AnnouncePacket) -> min_path::PathTable {
     let mut t = min_path::PathTable::new();
@@ -1394,22 +1357,21 @@ fn table_with_path(announce: &AnnouncePacket) -> min_path::PathTable {
 }
 
 /// The core of F15: a node that is not the addressee itself returns the path from its table.
-/// The answer is a re-emission of the STORED announce: `hops + 1`, our `transport_id`,
+/// The answer is a re-emission of the STORED announce: `hops + 1`, marked relayed,
 /// the author's signature untouched.
 #[test]
 fn path_answer_reemits_the_cached_card() {
     let card = fake_announce(2);
     let table = table_with_path(&card);
-    let pr = path_request_for(card.destination_hash, None);
 
-    let PathAnswer::Send(wire) = path_answer_from_table(&pr, table.get(&card.destination_hash), US)
+    let PathAnswer::Send(wire) = path_answer_from_table(table.get(&card.destination_hash), false)
     else {
         panic!("path known ⇒ must answer");
     };
     let answer = AnnouncePacket::from_bytes(&wire).expect("the response parses");
     assert_eq!(answer.destination_hash, card.destination_hash);
     assert_eq!(answer.hops, 3, "re-emission = one more hop");
-    assert_eq!(answer.transport_id, Some(US));
+    assert!(answer.relayed);
     assert_eq!(
         answer.signature, card.signature,
         "the signature is the author's"
@@ -1423,9 +1385,8 @@ fn path_answer_reemits_the_cached_card() {
 fn path_answer_still_verifies_as_a_genuine_card() {
     let card = fake_announce(0);
     let table = table_with_path(&card);
-    let pr = path_request_for(card.destination_hash, None);
 
-    let PathAnswer::Send(wire) = path_answer_from_table(&pr, table.get(&card.destination_hash), US)
+    let PathAnswer::Send(wire) = path_answer_from_table(table.get(&card.destination_hash), false)
     else {
         panic!("path known ⇒ must answer");
     };
@@ -1440,9 +1401,8 @@ fn path_answer_still_verifies_as_a_genuine_card() {
 /// does not know the addressee: the request goes on by flood, as before.
 #[test]
 fn path_answer_without_path_is_unknown() {
-    let pr = path_request_for([0x77; ADDRESS_LEN], None);
     assert!(matches!(
-        path_answer_from_table(&pr, None, US),
+        path_answer_from_table(None, false),
         PathAnswer::Unknown
     ));
 }
@@ -1459,31 +1419,71 @@ fn path_answer_refuses_when_card_was_not_cached() {
         min_path::PathEntry {
             public_identity: pub_id,
             hops: 1,
-            transport_id: None,
             app_data: Vec::new(),
             last_seen: Instant::now(),
             announce_wire: None,
         },
     );
-    let pr = path_request_for(card.destination_hash, None);
     assert!(matches!(
-        path_answer_from_table(&pr, table.get(&card.destination_hash), US),
+        path_answer_from_table(table.get(&card.destination_hash), false),
         PathAnswer::NoCachedAnnounce
     ));
 }
 
 /// The asker is the one THROUGH whom our path to the target lies. Answering him with our
 /// path would be telling him about himself (RNS `Transport.py:2947`).
+///
+/// TASK-625 AC#2: the next hop is the neighbour the card came from, as the
+/// node saw it — no frame names it any more. The rule now also holds for a
+/// request the neighbour sent itself (`hops` 0), which the old field-based
+/// check let through: such a request carried no `transport_id`.
 #[test]
-fn path_answer_not_returned_to_our_own_next_hop() {
-    let mut card = fake_announce(1);
-    card.transport_id = Some([0xAB; ADDRESS_LEN]);
+fn a_path_request_from_our_next_hop_is_passed_on() {
+    let card = fake_announce(1);
     let table = table_with_path(&card);
-    let pr = path_request_for(card.destination_hash, Some([0xAB; ADDRESS_LEN]));
+    let dest = card.destination_hash;
+    let (via, other) = (7u8, 8u8);
+    let mut relay: RelayState<u8> = RelayState::new();
+    let t0 = Instant::now();
+    assert!(!relay.next_hop_is(&dest, &via), "nothing noted yet");
+    relay.note_next_hop(dest, via, t0);
+
     assert!(matches!(
-        path_answer_from_table(&pr, table.get(&card.destination_hash), US),
+        path_answer_from_table(table.get(&dest), relay.next_hop_is(&dest, &via)),
         PathAnswer::RequestorIsNextHop
     ));
+    assert!(
+        matches!(
+            path_answer_from_table(table.get(&dest), relay.next_hop_is(&dest, &other)),
+            PathAnswer::Send(_)
+        ),
+        "control: another neighbour gets the answer"
+    );
+    relay.note_next_hop(dest, other, t0);
+    assert!(
+        !relay.next_hop_is(&dest, &via),
+        "a newer card from another neighbour moves the next hop"
+    );
+}
+
+/// TASK-625: the next-hop memory is bounded by the path table's cap; the
+/// oldest is forgotten first.
+#[test]
+fn next_hops_are_bounded() {
+    let mut relay: RelayState<u8> = RelayState::new();
+    let t0 = Instant::now();
+    for i in 0..=crate::relay::NEXT_HOPS_MAX {
+        let mut dest = [0u8; ADDRESS_LEN];
+        dest[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        relay.note_next_hop(dest, 1, t0 + std::time::Duration::from_millis(i as u64));
+    }
+    assert!(
+        !relay.next_hop_is(&[0u8; ADDRESS_LEN], &1),
+        "the oldest went"
+    );
+    let mut newest = [0u8; ADDRESS_LEN];
+    newest[..8].copy_from_slice(&(crate::relay::NEXT_HOPS_MAX as u64).to_be_bytes());
+    assert!(relay.next_hop_is(&newest, &1));
 }
 
 /// A stored announce at the hop ceiling: nothing to re-emit, otherwise we
@@ -1492,9 +1492,8 @@ fn path_answer_not_returned_to_our_own_next_hop() {
 fn path_answer_refuses_at_hop_limit() {
     let card = fake_announce(MAX_HOPS);
     let table = table_with_path(&card);
-    let pr = path_request_for(card.destination_hash, None);
     assert!(matches!(
-        path_answer_from_table(&pr, table.get(&card.destination_hash), US),
+        path_answer_from_table(table.get(&card.destination_hash), false),
         PathAnswer::Unusable
     ));
 }
@@ -1512,8 +1511,7 @@ fn path_answer_refuses_at_hop_limit() {
 fn path_answer_is_not_rebroadcast_by_neighbours() {
     let card = fake_announce(1);
     let table = table_with_path(&card);
-    let pr = path_request_for(card.destination_hash, None);
-    let PathAnswer::Send(wire) = path_answer_from_table(&pr, table.get(&card.destination_hash), US)
+    let PathAnswer::Send(wire) = path_answer_from_table(table.get(&card.destination_hash), false)
     else {
         panic!("path known");
     };
@@ -1521,7 +1519,7 @@ fn path_answer_is_not_rebroadcast_by_neighbours() {
     // The neighbour has already seen this announce at a distance of 1 hop.
     let mut dedup = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
     let t0 = Instant::now();
-    let seen = prepare_relayed_announce(&card, [0x01; ADDRESS_LEN]).unwrap();
+    let seen = prepare_relayed_announce(&card).unwrap();
     assert!(dedup.try_record(
         min_packet::compute_packet_hash(&seen.to_bytes()).unwrap(),
         card.hops,
@@ -1535,7 +1533,7 @@ fn path_answer_is_not_rebroadcast_by_neighbours() {
     );
     assert!(
         matches!(
-            relay_announce(&answer, [0x02; ADDRESS_LEN], None, &mut dedup, t0),
+            relay_announce(&answer, None, &mut dedup, t0),
             AnnounceRelay::PathResponse
         ),
         "neighbours must not relay a response from the table — and the reason must be named, \
@@ -1551,7 +1549,7 @@ fn path_answer_is_not_rebroadcast_by_neighbours() {
 #[test]
 fn marking_the_answer_breaks_the_free_dedup_suppression() {
     let card = fake_announce(1);
-    let relayed = prepare_relayed_announce(&card, US).expect("hops within bounds");
+    let relayed = prepare_relayed_announce(&card).expect("hops within bounds");
     let plain_key = min_packet::compute_packet_hash(&relayed.to_bytes()).unwrap();
 
     let mut marked = relayed.clone();
@@ -1585,7 +1583,6 @@ fn a_plain_announce_is_still_relayed() {
     assert!(!card.is_path_response);
     assert!(is_send(&relay_announce(
         &card,
-        US,
         None,
         &mut dedup,
         Instant::now()
@@ -1866,7 +1863,7 @@ fn a_new_neighbour_is_told_the_live_requests() {
 /// connection, and a neighbour that is gone is told nothing.
 #[test]
 fn a_retelling_is_bounded_and_follows_the_neighbour() {
-    let mut r: RelayState<u8> = RelayState::new([0x55; ADDRESS_LEN]);
+    let mut r: RelayState<u8> = RelayState::new();
     let t0 = Instant::now();
     for i in 0..(DISCOVERY_RETELL_PER_CONNECTION + 8) {
         r.discovery.record(nth_target(i), 10, wire_of(0), t0);
@@ -1895,7 +1892,7 @@ fn a_retelling_is_bounded_and_follows_the_neighbour() {
 /// [`DISCOVERY_RETELL_NEIGHBOURS`] a newcomer is not queued.
 #[test]
 fn retellings_take_turns_between_neighbours() {
-    let mut r: RelayState<u8> = RelayState::new([0x55; ADDRESS_LEN]);
+    let mut r: RelayState<u8> = RelayState::new();
     let t0 = Instant::now();
     r.discovery.record([1; ADDRESS_LEN], 10, wire_of(1), t0);
     r.discovery.record(
@@ -2006,7 +2003,6 @@ fn relay_ignores_link_traffic_of_our_own_links() {
     let path_to_us = PathRequest {
         target_hash: to_us.destination_hash,
         tag: [7; TAG_LEN],
-        transport_id: None,
         hops: 1,
     };
     let scene: [(&str, IncomingPacket, u8); 6] = [
@@ -2041,7 +2037,7 @@ fn relay_ignores_link_traffic_of_our_own_links() {
             1,
         ),
     ];
-    let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+    let mut r: RelayState<u8> = RelayState::new();
     let left: Vec<&str> = scene
         .iter()
         .filter(|(_, packet, from)| relay_pass(&mut r, &ours, packet, *from, t0))
@@ -2062,7 +2058,7 @@ fn relay_ignores_link_traffic_of_our_own_links() {
         addresses: vec![],
         links: vec![],
     };
-    let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+    let mut r: RelayState<u8> = RelayState::new();
     assert!(
         relay_pass(&mut r, &past, &IncomingPacket::LinkRequest(echo), 2, t0),
         "control: LR"
@@ -2093,7 +2089,7 @@ fn link_path_survives_or_drops_on_ble_relabel() {
     const GONE: u8 = 1;
     const RESPONDER: u8 = 7;
     const NEW_LABEL: u8 = 4;
-    let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+    let mut r: RelayState<u8> = RelayState::new();
     let t0 = Instant::now();
     let lr = fake_link_request(2);
     let link_id = min_packet::compute_link_id(&lr);
@@ -2178,7 +2174,7 @@ fn a_relabel_does_not_free_the_initiator_slot() {
     let link_id = min_packet::compute_link_id(&lr);
     let mut refused = Vec::new();
     for gone in [RESPONDER, INITIATOR] {
-        let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+        let mut r: RelayState<u8> = RelayState::new();
         let t0 = Instant::now();
         r.admit_link_request(&lr, INITIATOR, t0);
         pass_link_proof(&mut r, link_id, RESPONDER, t0 + Duration::from_millis(3));

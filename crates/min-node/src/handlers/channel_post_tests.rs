@@ -19,7 +19,7 @@ fn make_announce(me: &PrivateIdentity) -> AnnouncePacket {
         signature: [0u8; 64],
         app_data: Vec::new(),
         hops: 0,
-        transport_id: None,
+        relayed: false,
         is_path_response: false,
     }
 }

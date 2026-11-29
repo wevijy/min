@@ -186,7 +186,6 @@ mod tests {
             min_path::PathEntry {
                 public_identity: peer.public(),
                 hops: 3,
-                transport_id: None,
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
                 announce_wire: None,

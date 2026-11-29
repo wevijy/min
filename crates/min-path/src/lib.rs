@@ -11,7 +11,7 @@
 //! **`PATH-TABLE-ACCEPTS-ANY-ANNOUNCE`:** an entry is updated not by any
 //! announce, but only by one that passes the accept rule ([`PathTable::record_at`]).
 //! Before this, `insert` was unconditional, and a verbatim replay of a foreign announce
-//! overwrote `transport_id`, that is, the next hop to the destination.
+//! overwrote the entry, that is, the path to the destination.
 
 #![warn(missing_docs)]
 
@@ -62,9 +62,6 @@ pub struct PathEntry {
     pub public_identity: PublicIdentity,
     /// Hop count the announce arrived with.
     pub hops: u8,
-    /// The next hop to the destination: the transport that relayed the
-    /// announce, `None` when it was heard directly.
-    pub transport_id: Option<[u8; ADDRESS_LEN]>,
     /// The announce's application data (the profile, for an LXMF
     /// destination).
     pub app_data: Vec<u8>,
@@ -299,7 +296,6 @@ impl PathTable {
         let entry = PathEntry {
             public_identity,
             hops: packet.hops,
-            transport_id: packet.transport_id,
             app_data: packet.app_data.clone(),
             last_seen: at,
             // PKT-F15: we store the announce as it arrived. `to_bytes` here is
@@ -389,14 +385,14 @@ impl PathTable {
     /// TASK-423: whether `packet`, a copy of an announce already accepted
     /// ([`PathTable::already_heard`]), is the announcer's own copy that still
     /// has to reach the app: it came straight from the announcer (`hops` 0,
-    /// no `transport_id`), the copy accepted for it came through a relay
+    /// not relayed), the copy accepted for it came through a relay
     /// (`hops > 0`), and no own copy of this announce was passed before.
     /// `true` marks it passed, so a replay of it is a plain copy again.
     ///
     /// The path is not touched: like [`Record::accepts`], this reads `hops`,
     /// which nobody signs, only together with a blob already heard.
     pub fn pass_own_copy(&mut self, packet: &AnnouncePacket) -> bool {
-        if packet.hops != 0 || packet.transport_id.is_some() || !self.already_heard(packet) {
+        if packet.hops != 0 || packet.relayed || !self.already_heard(packet) {
             return false;
         }
         let Some(record) = self.by_destination.get_mut(&packet.destination_hash) else {

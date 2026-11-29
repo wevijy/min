@@ -186,7 +186,7 @@ mod queue1_blocked_send_drops {
             },
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
-            relay: super::RelayState::<TransportAddr>::new(my_dest),
+            relay: super::RelayState::<TransportAddr>::new(),
             nearby: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: super::AnnounceRateLimiter::new(
@@ -978,7 +978,7 @@ mod queue1_blocked_send_drops {
                 signature: [0u8; 64],
                 app_data: Vec::new(),
                 hops: 0,
-                transport_id: None,
+                relayed: false,
                 is_path_response: false,
             },
             peer.clone(),
@@ -1180,7 +1180,7 @@ mod node_helper_tests {
             },
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
-            relay: super::RelayState::<min_transport::TransportAddr>::new(my_dest),
+            relay: super::RelayState::<min_transport::TransportAddr>::new(),
             nearby: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: super::AnnounceRateLimiter::new(
@@ -2812,7 +2812,6 @@ mod node_helper_tests {
                 min_path::PathEntry {
                     public_identity: who.public(),
                     hops: 1,
-                    transport_id: None,
                     app_data: Vec::new(),
                     last_seen: std::time::Instant::now(),
                     announce_wire: None,
@@ -3563,7 +3562,6 @@ mod node_helper_tests {
             PathEntry {
                 public_identity: core,
                 hops: 0,
-                transport_id: None,
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
                 announce_wire: None,
@@ -3588,7 +3586,6 @@ mod node_helper_tests {
             PathEntry {
                 public_identity: peer_pub.clone(),
                 hops: 0,
-                transport_id: None,
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
                 announce_wire: None,
@@ -3668,7 +3665,6 @@ mod node_helper_tests {
                 PathEntry {
                     public_identity: id,
                     hops: 0,
-                    transport_id: None,
                     app_data: Vec::new(),
                     last_seen: std::time::Instant::now(),
                     announce_wire: None,
@@ -3729,7 +3725,6 @@ mod node_helper_tests {
         let entry = |app_data: Vec<u8>| PathEntry {
             public_identity: node.public(),
             hops: 0,
-            transport_id: None,
             app_data,
             last_seen: std::time::Instant::now(),
             announce_wire: None,
@@ -3767,7 +3762,6 @@ mod node_helper_tests {
             PathEntry {
                 public_identity: peer.public(),
                 hops: 0,
-                transport_id: None,
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
                 announce_wire: None,
@@ -3818,7 +3812,6 @@ mod node_helper_tests {
                 PathEntry {
                     public_identity: id,
                     hops: 0,
-                    transport_id: None,
                     app_data,
                     last_seen: std::time::Instant::now(),
                     announce_wire: None,
@@ -5509,7 +5502,7 @@ mod delivery_tick_establish_tests {
             },
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
-            relay: super::RelayState::<TransportAddr>::new(my_dest),
+            relay: super::RelayState::<TransportAddr>::new(),
             nearby: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: super::AnnounceRateLimiter::new(
@@ -5799,7 +5792,7 @@ mod delivery_tick_establish_tests {
                 signature: [0u8; 64],
                 app_data: Vec::new(),
                 hops: 0,
-                transport_id: None,
+                relayed: false,
                 is_path_response: false,
             },
             node.public(),
@@ -5999,7 +5992,7 @@ mod prekey_rotation_tick_tests {
             },
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
-            relay: super::RelayState::<TransportAddr>::new(my_dest),
+            relay: super::RelayState::<TransportAddr>::new(),
             nearby: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: super::AnnounceRateLimiter::new(
@@ -6417,7 +6410,7 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
             },
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
-            relay: RelayState::<TransportAddr>::new(my_dest),
+            relay: RelayState::<TransportAddr>::new(),
             nearby: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: AnnounceRateLimiter::new(
@@ -6599,7 +6592,7 @@ mod ratchet_rx_snapshot_is_pointwise {
                     signature: [0u8; 64],
                     app_data: Vec::new(),
                     hops: 0,
-                    transport_id: None,
+                    relayed: false,
                     is_path_response: false,
                 },
                 peer.clone(),
@@ -7718,7 +7711,6 @@ mod roster_invite_send_gates {
                 PathEntry {
                     public_identity: target_pub,
                     hops: 0,
-                    transport_id: None,
                     app_data: Vec::new(),
                     last_seen: std::time::Instant::now(),
                     announce_wire: None,
@@ -7918,7 +7910,6 @@ mod role_change_delivery {
                 PathEntry {
                     public_identity,
                     hops: 1,
-                    transport_id: None,
                     app_data: Vec::new(),
                     last_seen: std::time::Instant::now(),
                     announce_wire: None,
@@ -8486,7 +8477,6 @@ mod attachment_raw_link_path_removed {
             PathEntry {
                 public_identity: target_pub,
                 hops: 0,
-                transport_id: None,
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
                 announce_wire: None,
@@ -8798,7 +8788,6 @@ mod pair_transfer_node_tests {
                 min_path::PathEntry {
                     public_identity: other.me.public(),
                     hops: 1,
-                    transport_id: None,
                     app_data: Vec::new(),
                     last_seen: std::time::Instant::now(),
                     announce_wire: None,
@@ -8970,7 +8959,6 @@ mod pair_transfer_node_tests {
             min_path::PathEntry {
                 public_identity: impostor.me.public(),
                 hops: 1,
-                transport_id: None,
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
                 announce_wire: None,
@@ -9215,7 +9203,6 @@ mod pair_transfer_node_tests {
             min_path::PathEntry {
                 public_identity: impostor.me.public(),
                 hops: 1,
-                transport_id: None,
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
                 announce_wire: None,
@@ -9758,7 +9745,6 @@ mod pair_carry_direct_tests {
                 min_path::PathEntry {
                     public_identity: self.bob.public(),
                     hops: 1,
-                    transport_id: None,
                     app_data: Vec::new(),
                     last_seen: std::time::Instant::now(),
                     announce_wire: None,
@@ -9939,24 +9925,18 @@ mod pair_carry_direct_tests {
 
         /// B's announce stamped `secs`, as A's receive path takes it.
         async fn bob_announces(&mut self, secs: u64, tag: u8) {
-            self.bob_announce_copy(secs, tag, 0, None).await;
+            self.bob_announce_copy(secs, tag, 0, false).await;
         }
 
         /// One copy of B's announce with the fields nobody signs: B's own
-        /// (`hops` 0, no `transport_id`), or one a node relayed.
-        async fn bob_announce_copy(
-            &mut self,
-            secs: u64,
-            tag: u8,
-            hops: u8,
-            transport_id: Option<[u8; min_identity::ADDRESS_LEN]>,
-        ) {
+        /// (`hops` 0, not relayed), or one a node relayed.
+        async fn bob_announce_copy(&mut self, secs: u64, tag: u8, hops: u8, relayed: bool) {
             let mut random = [tag; 10];
             random[5..].copy_from_slice(&secs.to_be_bytes()[3..]);
             let mut announce =
                 min_packet::AnnouncePacket::build(&self.bob, &self.bob_dest, random, b"bob");
             announce.hops = hops;
-            announce.transport_id = transport_id;
+            announce.relayed = relayed;
             let config = crate::config::Config::default();
             let from = TransportAddr::Tcp("127.0.0.1:1".parse().unwrap());
             super::recv_announce::on_announce(
@@ -10073,7 +10053,6 @@ mod pair_carry_direct_tests {
                 min_path::PathEntry {
                     public_identity: self.bob.public(),
                     hops: 1,
-                    transport_id: None,
                     app_data: Vec::new(),
                     last_seen: std::time::Instant::now(),
                     announce_wire: None,
@@ -10361,7 +10340,6 @@ mod pair_carry_direct_tests {
         super::path_retry::on_path_retry(
             Clock::real(),
             config,
-            [0xA7; ADDRESS_LEN],
             &Arc::clone(&scene.alice),
             &scene.alice_dest,
             &scene.out,
@@ -10433,7 +10411,7 @@ mod pair_carry_direct_tests {
                 signature: [0u8; 64],
                 app_data: Vec::new(),
                 hops: 1,
-                transport_id: None,
+                relayed: false,
                 is_path_response: false,
             },
             node.public(),
@@ -10935,7 +10913,6 @@ mod pair_carry_direct_tests {
             min_path::PathEntry {
                 public_identity: scene.bob.public(),
                 hops: 1,
-                transport_id: None,
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
                 announce_wire: None,
@@ -11282,7 +11259,6 @@ mod pair_carry_direct_tests {
     /// one `AnnounceReceived` (TASK-343).
     #[tokio::test]
     async fn b_s_own_copy_after_a_relayed_one_is_received() {
-        const NODE: [u8; min_identity::ADDRESS_LEN] = [0x22; min_identity::ADDRESS_LEN];
         let hops_received = |scene: &mut Scene| -> Vec<u8> {
             std::iter::from_fn(|| scene._events.try_recv().ok())
                 .filter_map(|ev| match ev {
@@ -11294,8 +11270,8 @@ mod pair_carry_direct_tests {
         let now = Clock::real().unix_secs();
 
         let mut scene = Scene::new();
-        scene.bob_announce_copy(now - 10, 0x01, 1, Some(NODE)).await;
-        scene.bob_announce_copy(now - 10, 0x01, 0, None).await;
+        scene.bob_announce_copy(now - 10, 0x01, 1, true).await;
+        scene.bob_announce_copy(now - 10, 0x01, 0, false).await;
         assert_eq!(
             hops_received(&mut scene),
             vec![1, 0],
@@ -11310,8 +11286,8 @@ mod pair_carry_direct_tests {
 
         // Control: B's own copy first, the relayed one is a plain copy.
         let mut scene = Scene::new();
-        scene.bob_announce_copy(now - 10, 0x01, 0, None).await;
-        scene.bob_announce_copy(now - 10, 0x01, 1, Some(NODE)).await;
+        scene.bob_announce_copy(now - 10, 0x01, 0, false).await;
+        scene.bob_announce_copy(now - 10, 0x01, 1, true).await;
         assert_eq!(
             hops_received(&mut scene),
             vec![0],
@@ -11329,20 +11305,13 @@ mod pair_carry_direct_tests {
             .collect()
     }
 
-    /// TASK-423: the relay B's card came through, by its `transport_id`.
-    const TASK_423_NODE: [u8; min_identity::ADDRESS_LEN] = [0x22; min_identity::ADDRESS_LEN];
-
-    /// TASK-423: a copy at `hops` 0 that names a relay is not B's own.
+    /// TASK-423: a copy at `hops` 0 marked relayed is not B's own.
     #[tokio::test]
     async fn a_hops_zero_copy_under_a_relay_id_is_not_b_s_own() {
         let now = Clock::real().unix_secs();
         let mut scene = Scene::new();
-        scene
-            .bob_announce_copy(now - 10, 0x01, 1, Some(TASK_423_NODE))
-            .await;
-        scene
-            .bob_announce_copy(now - 10, 0x01, 0, Some(TASK_423_NODE))
-            .await;
+        scene.bob_announce_copy(now - 10, 0x01, 1, true).await;
+        scene.bob_announce_copy(now - 10, 0x01, 0, true).await;
         assert_eq!(announce_hops_received(&mut scene), vec![1]);
     }
 
@@ -11352,11 +11321,9 @@ mod pair_carry_direct_tests {
     async fn b_s_own_copy_replayed_goes_up_once() {
         let now = Clock::real().unix_secs();
         let mut scene = Scene::new();
-        scene
-            .bob_announce_copy(now - 10, 0x01, 1, Some(TASK_423_NODE))
-            .await;
+        scene.bob_announce_copy(now - 10, 0x01, 1, true).await;
         for _ in 0..3 {
-            scene.bob_announce_copy(now - 10, 0x01, 0, None).await;
+            scene.bob_announce_copy(now - 10, 0x01, 0, false).await;
         }
         assert_eq!(announce_hops_received(&mut scene), vec![1, 0]);
     }
@@ -11367,14 +11334,10 @@ mod pair_carry_direct_tests {
     async fn a_new_card_of_b_after_his_own_copy_went_up_is_news() {
         let now = Clock::real().unix_secs();
         let mut scene = Scene::new();
-        scene
-            .bob_announce_copy(now - 10, 0x01, 1, Some(TASK_423_NODE))
-            .await;
-        scene.bob_announce_copy(now - 10, 0x01, 0, None).await;
-        scene
-            .bob_announce_copy(now - 5, 0x02, 1, Some(TASK_423_NODE))
-            .await;
-        scene.bob_announce_copy(now - 5, 0x02, 0, None).await;
+        scene.bob_announce_copy(now - 10, 0x01, 1, true).await;
+        scene.bob_announce_copy(now - 10, 0x01, 0, false).await;
+        scene.bob_announce_copy(now - 5, 0x02, 1, true).await;
+        scene.bob_announce_copy(now - 5, 0x02, 0, false).await;
         assert_eq!(announce_hops_received(&mut scene), vec![1, 0, 1, 0]);
     }
 
@@ -12382,7 +12345,6 @@ mod bundle_relay_node_tests {
             super::path_retry::on_path_retry(
                 Clock::real(),
                 &self.config,
-                [0xA7; ADDRESS_LEN],
                 &Arc::clone(&self.me),
                 &self.dest,
                 &self.out,
@@ -12618,7 +12580,6 @@ mod bundle_relay_node_tests {
             min_path::PathEntry {
                 public_identity: carol.public(),
                 hops: 1,
-                transport_id: None,
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
                 announce_wire: None,
@@ -12756,7 +12717,6 @@ mod bundle_relay_node_tests {
             min_path::PathEntry {
                 public_identity: bob.me.public(),
                 hops: 1,
-                transport_id: None,
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
                 announce_wire: None,
@@ -12931,7 +12891,6 @@ mod bundle_relay_node_tests {
             min_path::PathEntry {
                 public_identity: identity.public(),
                 hops,
-                transport_id: None,
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
                 announce_wire: None,
@@ -13511,7 +13470,6 @@ mod bundle_relay_node_tests {
             min_path::PathEntry {
                 public_identity: bob.public(),
                 hops: 1,
-                transport_id: None,
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
                 announce_wire: None,
@@ -13613,7 +13571,6 @@ mod bundle_relay_node_tests {
                 min_path::PathEntry {
                     public_identity: PublicIdentity::from_bytes(&bob.public().to_bytes()).unwrap(),
                     hops: 1,
-                    transport_id: None,
                     app_data: Vec::new(),
                     last_seen: std::time::Instant::now(),
                     announce_wire: None,
@@ -13695,7 +13652,6 @@ mod bundle_relay_node_tests {
                 min_path::PathEntry {
                     public_identity: PublicIdentity::from_bytes(&bob.public().to_bytes()).unwrap(),
                     hops: 1,
-                    transport_id: None,
                     app_data: Vec::new(),
                     last_seen: std::time::Instant::now(),
                     announce_wire: None,
@@ -13896,7 +13852,6 @@ mod bundle_relay_node_tests {
                     public_identity: PublicIdentity::from_bytes(&alice.public().to_bytes())
                         .unwrap(),
                     hops: 1,
-                    transport_id: None,
                     app_data: Vec::new(),
                     last_seen: std::time::Instant::now(),
                     announce_wire: None,
@@ -13972,7 +13927,6 @@ mod bundle_relay_node_tests {
             min_path::PathEntry {
                 public_identity: PublicIdentity::from_bytes(&bob.public().to_bytes()).unwrap(),
                 hops: 1,
-                transport_id: None,
                 app_data: Vec::new(),
                 last_seen: std::time::Instant::now(),
                 announce_wire: None,
@@ -14522,7 +14476,6 @@ mod member_delivery_tests {
                     min_path::PathEntry {
                         public_identity: member.public(),
                         hops: 1,
-                        transport_id: None,
                         app_data: Vec::new(),
                         last_seen: std::time::Instant::now(),
                         announce_wire: None,
@@ -14593,7 +14546,7 @@ mod secure_body_ack_tests {
                 signature: [0u8; 64],
                 app_data: Vec::new(),
                 hops: 0,
-                transport_id: None,
+                relayed: false,
                 is_path_response: false,
             },
             alice.public(),
@@ -14861,7 +14814,7 @@ mod first_contact_a4_gate_tests {
                 signature: [0u8; 64],
                 app_data: Vec::new(),
                 hops: 0,
-                transport_id: None,
+                relayed: false,
                 is_path_response: false,
             },
             core,
@@ -15311,7 +15264,6 @@ mod owed_path_answer_tests {
         super::path_retry::on_path_retry(
             Clock::real(),
             &Config::default(),
-            [0xA7; ADDRESS_LEN],
             &me,
             &my_dest,
             &out,

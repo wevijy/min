@@ -723,7 +723,7 @@ pub fn bind_verified_part_a(
 
     let (next_hop, hops) = match (&row, &path_entry) {
         (Some(r), _) => (r.next_hop, r.hops),
-        (None, Some(e)) => (e.transport_id, e.hops),
+        (None, Some(e)) => (None, e.hops),
         (None, None) => (None, 0),
     };
     store
@@ -781,7 +781,7 @@ pub fn bind_proved_identity(
     let path_entry = path_table.get(&dest).cloned();
     let (next_hop, hops) = match (&row, &path_entry) {
         (Some(r), _) => (r.next_hop, r.hops),
-        (None, Some(e)) => (e.transport_id, e.hops),
+        (None, Some(e)) => (None, e.hops),
         (None, None) => (None, NO_PATH_HOPS),
     };
     store

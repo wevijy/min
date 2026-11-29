@@ -75,34 +75,21 @@ pub struct PacketFlags {
     pub packet_type: PacketType,
 }
 
-/// Choose `header_type`/`transport_type` and the transport_id field width by
-/// whether the packet is relayed or not.
+/// Choose `header_type`/`transport_type` by whether the packet is relayed.
 ///
-/// The same `match self.transport_id` was in `announce::to_bytes` and
-/// `data::to_bytes` - the only two types that work with HEADER_2.
-/// Returns `extra`, the number of bytes transport_id takes up in the frame.
-pub fn relay_header_parts(is_relayed: bool) -> (HeaderType, TransportType, usize) {
+/// TASK-625 (plan §0.1 П9): a relayed frame says only that it was relayed —
+/// the HEADER_2 bit. The relay's `transport_id` that used to follow `hops`
+/// is gone from the wire: our routing is flooding with dedup and never read
+/// its value, while it named the relaying node in every frame it passed on.
+pub fn relay_header_parts(is_relayed: bool) -> (HeaderType, TransportType) {
     if is_relayed {
-        (
-            HeaderType::Header2,
-            TransportType::Transport,
-            min_identity::ADDRESS_LEN,
-        )
+        (HeaderType::Header2, TransportType::Transport)
     } else {
-        (HeaderType::Header1, TransportType::Broadcast, 0)
+        (HeaderType::Header1, TransportType::Broadcast)
     }
 }
 
 impl PacketFlags {
-    /// Width of the `transport_id` field in a frame with these flags: `ADDRESS_LEN` for
-    /// HEADER_2, otherwise 0.
-    pub fn transport_id_len(&self) -> usize {
-        match self.header_type {
-            HeaderType::Header1 => 0,
-            HeaderType::Header2 => min_identity::ADDRESS_LEN,
-        }
-    }
-
     /// Encode into the `flags` byte.
     pub fn pack(self) -> u8 {
         ((self.header_type as u8) << 6)
@@ -149,7 +136,7 @@ pub fn link_target(frame: &[u8]) -> Option<[u8; crate::link::LINK_ID_LEN]> {
     if flags.destination_type != DestinationType::Link {
         return None;
     }
-    let start = crate::mtu::PRE_TARGET_LEN + flags.transport_id_len();
+    let start = crate::mtu::PRE_TARGET_LEN;
     frame
         .get(start..start + crate::link::LINK_ID_LEN)?
         .try_into()
@@ -180,8 +167,8 @@ mod tests {
             transport_type: TransportType::Transport,
             ..link_data
         };
+        // TASK-625: no relay `transport_id` before the link id.
         let mut frame = vec![relayed.pack(), 1];
-        frame.extend_from_slice(&[0xEE; min_identity::ADDRESS_LEN]);
         frame.extend_from_slice(&id);
         assert_eq!(link_target(&frame), Some(id));
         assert_eq!(link_target(&frame[..frame.len() - 1]), None, "cut short");

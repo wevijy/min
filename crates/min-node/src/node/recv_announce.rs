@@ -172,6 +172,11 @@ pub(super) async fn on_announce<T: Transport>(
         &mut state.paths.path_table,
         Some(&state.store),
     ) {
+        if outcome.path_written {
+            state
+                .relay
+                .note_next_hop(outcome.destination_hash, from, clock.now());
+        }
         // TASK-598: the answer to our path request for a rendezvous address.
         // It names no identity and is nobody's card: the Link goes up and
         // nothing below, which reacts to a peer's card, runs for it.
@@ -199,7 +204,7 @@ pub(super) async fn on_announce<T: Transport>(
             super::announce_diag::Heard::First => tracing::info!(
                 dest = %hex::encode(outcome.destination_hash),
                 hops = announce.hops,
-                relayed = announce.transport_id.is_some(),
+                relayed = announce.relayed,
                 "first announce heard from this address"
             ),
             super::announce_diag::Heard::Full => tracing::info!(
@@ -212,7 +217,7 @@ pub(super) async fn on_announce<T: Transport>(
         // One it sent as a hello gets one card back, so a side our transport
         // saw no new connection from (it restarted) hears us too.
         let neighbours = &mut state.announce.neighbour_announces;
-        let answers = announce.transport_id.is_none()
+        let answers = !announce.relayed
             && neighbours.on_neighbour_card(from)
             && neighbours.is_hello(&announce, tokio::time::Instant::now());
         if answers {
@@ -242,13 +247,12 @@ pub(super) async fn on_announce<T: Transport>(
         // the same as that of `LP-FORGED-DROPS-PENDING-HANDSHAKE`
         // below.
         //
-        // TASK-376: only a copy another relay sent (it carries a
-        // `transport_id`) cancels. The addressee's own card, an
+        // TASK-376: only a copy another relay sent (HEADER_2) cancels. The addressee's own card, an
         // answer included, travels one hop: our neighbours on the
         // asker's side never hear it, and dropping our reply for it
         // left them without one. RNS cancels on the same sign
         // (`Transport.py:1700-1722`).
-        if announce.transport_id.is_some() {
+        if announce.relayed {
             state
                 .paths
                 .pending_path_answers
@@ -799,16 +803,8 @@ async fn answer_waiting_path_request<T: Transport>(
     if askers.is_empty() {
         return;
     }
-    let answer = crate::relay::path_answer_from_table(
-        &min_packet::PathRequest {
-            target_hash: target,
-            tag: [0u8; min_packet::TAG_LEN],
-            transport_id: None,
-            hops: 0,
-        },
-        state.paths.path_table.get(&target),
-        state.relay.our_transport_id,
-    );
+    // Each asker is checked below against the neighbour the card came from.
+    let answer = crate::relay::path_answer_from_table(state.paths.path_table.get(&target), false);
     let crate::relay::PathAnswer::Send(wire) = answer else {
         tracing::debug!(target = %hex::encode(target), reason = ?answer,
             "TASK-376: nothing to answer a waiting path request with");
@@ -818,6 +814,10 @@ async fn answer_waiting_path_request<T: Transport>(
     // TASK-610: an answer is not relayed, so every neighbour that asked
     // gets its own copy, each paid for from the same budget.
     for via in askers {
+        // TASK-625: the neighbour that brought the card has it already.
+        if state.relay.next_hop_is(&target, &via) {
+            continue;
+        }
         if !state.announce.announce_limiter.can_send(now, bytes) {
             if let Some(sink) = events_tx {
                 sink.note_announce_tx_capped();

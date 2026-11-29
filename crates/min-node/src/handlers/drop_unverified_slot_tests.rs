@@ -66,7 +66,6 @@ fn scene(verified: bool) -> (min_store::Store, PathTable, [u8; ADDRESS_LEN]) {
             public_identity: PublicIdentity::from_stored_bytes(&identity_pub)
                 .expect("stored bytes round-trip"),
             hops: 1,
-            transport_id: Some([0x11; ADDRESS_LEN]),
             app_data: Vec::new(),
             last_seen: std::time::Instant::now(),
             announce_wire: None,

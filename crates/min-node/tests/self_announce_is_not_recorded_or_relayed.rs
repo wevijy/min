@@ -199,7 +199,7 @@ async fn arm(whose: Whose) -> Arm {
         .iter()
         .filter(|b| {
             AnnouncePacket::from_bytes(b)
-                .map(|a| a.destination_hash == watched && a.transport_id.is_some())
+                .map(|a| a.destination_hash == watched && a.relayed)
                 .unwrap_or(false)
         })
         .count();

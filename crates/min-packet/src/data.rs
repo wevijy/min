@@ -147,9 +147,9 @@ pub struct DataPacket {
     pub context: u8,
     /// Hop count from the header; 0 in a packet built here.
     pub hops: u8,
-    /// Transport id of the relay. `Some` is written and read as HEADER_2,
-    /// `None` as HEADER_1.
-    pub transport_id: Option<[u8; ADDRESS_LEN]>,
+    /// The packet is relayed: written and read as HEADER_2, otherwise HEADER_1.
+    /// TASK-625: the bit alone — no relay's `transport_id` follows it.
+    pub relayed: bool,
     /// Everything after the context byte: an AEAD envelope, or an open pair
     /// ack under [`CONTEXT_PAIR_ACK`].
     pub encrypted_token: Vec<u8>,
@@ -180,7 +180,7 @@ impl DataPacket {
             target: DataTarget::Single(destination_hash),
             context,
             hops: 0,
-            transport_id: None,
+            relayed: false,
             encrypted_token,
         }
     }
@@ -191,7 +191,7 @@ impl DataPacket {
             target: DataTarget::Link(link_id),
             context,
             hops: 0,
-            transport_id: None,
+            relayed: false,
             encrypted_token,
         }
     }
@@ -205,22 +205,15 @@ impl DataPacket {
     /// that sets the buffer capacity in [`Self::to_bytes`], so they cannot diverge
     /// (they cannot drift apart).
     pub fn wire_len(&self) -> usize {
-        let (_, _, extra) = crate::header::relay_header_parts(self.transport_id.is_some());
-        self.wire_len_with_extra(extra)
-    }
-
-    fn wire_len_with_extra(&self, extra: usize) -> usize {
-        PRE_TARGET_LEN + extra + self.target.wire_len() + 1 + self.encrypted_token.len()
+        PRE_TARGET_LEN + self.target.wire_len() + 1 + self.encrypted_token.len()
     }
 
     /// Serialize into wire bytes.
     ///
-    /// `transport_id = None` → HEADER_1 BROADCAST (originator).
-    /// `transport_id = Some(_)` → HEADER_2 TRANSPORT (relay): between `hops` and
-    /// the address field the intermediate node's transport_id is written.
+    /// `relayed = false` → HEADER_1 BROADCAST (originator); `true` → HEADER_2
+    /// TRANSPORT (relay), the same bytes under another header bit (TASK-625).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let (header_type, transport_type, extra) =
-            crate::header::relay_header_parts(self.transport_id.is_some());
+        let (header_type, transport_type) = crate::header::relay_header_parts(self.relayed);
         let flags = PacketFlags {
             header_type,
             context_flag: false,
@@ -228,12 +221,9 @@ impl DataPacket {
             destination_type: self.target.destination_type(),
             packet_type: PacketType::Data,
         };
-        let mut out = Vec::with_capacity(self.wire_len_with_extra(extra));
+        let mut out = Vec::with_capacity(self.wire_len());
         out.push(flags.pack());
         out.push(self.hops);
-        if let Some(tid) = &self.transport_id {
-            out.extend_from_slice(tid);
-        }
         out.extend_from_slice(self.target.as_bytes());
         out.push(self.context);
         out.extend_from_slice(&self.encrypted_token);
@@ -254,9 +244,10 @@ impl DataPacket {
     /// (`min_node::sender`).
     pub fn to_bytes_checked(&self) -> Result<Vec<u8>, mtu::OversizeError> {
         let wire = self.to_bytes();
-        match self.transport_id {
-            None => mtu::ensure_relayable(&wire)?,
-            Some(_) => mtu::ensure_within_mtu(&wire)?,
+        if self.relayed {
+            mtu::ensure_within_mtu(&wire)?
+        } else {
+            mtu::ensure_relayable(&wire)?
         }
         Ok(wire)
     }
@@ -282,8 +273,7 @@ impl DataPacket {
             return Err(DataParseError::UnsupportedFlags(flags_byte));
         };
 
-        let transport_len = flags.transport_id_len();
-        let overhead = PRE_TARGET_LEN + transport_len + target_len + 1;
+        let overhead = PRE_TARGET_LEN + target_len + 1;
         if buf.len() < overhead {
             return Err(DataParseError::TooShort {
                 got: buf.len(),
@@ -306,15 +296,7 @@ impl DataPacket {
 
         let hops = buf[1];
         let mut cursor = PRE_TARGET_LEN;
-        let transport_id = match flags.header_type {
-            HeaderType::Header1 => None,
-            HeaderType::Header2 => {
-                let mut tid = [0u8; ADDRESS_LEN];
-                tid.copy_from_slice(&buf[cursor..cursor + ADDRESS_LEN]);
-                cursor += ADDRESS_LEN;
-                Some(tid)
-            }
-        };
+        let relayed = flags.header_type == HeaderType::Header2;
 
         let target = match flags.destination_type {
             DestinationType::Link => {
@@ -339,7 +321,7 @@ impl DataPacket {
             target,
             context,
             hops,
-            transport_id,
+            relayed,
             encrypted_token,
         })
     }
@@ -380,7 +362,7 @@ mod tests {
         let bytes = pkt.to_bytes();
         let parsed = DataPacket::from_bytes(&bytes).unwrap();
         assert_eq!(parsed, pkt);
-        assert_eq!(parsed.transport_id, None);
+        assert!(!parsed.relayed);
         assert_eq!(parsed.target, DataTarget::Single([0x11; ADDRESS_LEN]));
     }
 
@@ -458,13 +440,18 @@ mod tests {
     /// originator's is already at the boundary at the transit node.
     #[test]
     fn relayed_packet_is_measured_against_mtu_not_the_relay_budget() {
-        let payload = mtu::ORIGINATOR_WIRE_MAX - mtu::HEADER_MINSIZE_SINGLE;
+        let payload = mtu::MTU - 1 - mtu::HEADER_MINSIZE_SINGLE;
         let mut pkt = DataPacket::new([0x11; ADDRESS_LEN], dummy_token(payload), CONTEXT_NONE);
-        pkt.transport_id = Some([0x22; ADDRESS_LEN]);
+        pkt.relayed = true;
         assert_eq!(pkt.to_bytes_checked().unwrap().len(), mtu::MTU - 1);
+        pkt.relayed = false;
+        assert!(
+            pkt.to_bytes_checked().is_err(),
+            "the originator's budget is tighter"
+        );
 
         let mut over = DataPacket::new([0x11; ADDRESS_LEN], dummy_token(payload + 1), CONTEXT_NONE);
-        over.transport_id = Some([0x22; ADDRESS_LEN]);
+        over.relayed = true;
         assert!(over.to_bytes_checked().is_err());
     }
 
@@ -488,22 +475,21 @@ mod tests {
     }
 
     #[test]
-    fn header2_parsing_extracts_transport_id() {
+    fn header2_parsing_reads_the_address_right_after_hops() {
         // Construct HEADER_2 DATA packet by hand.
         // flags = HEADER_2 (1<<6) | SINGLE (0<<2) | DATA (0) = 0x40, plus the transport bit
         // RNS uses transport_type=TRANSPORT (1<<4) with HEADER_2 → 0x50.
+        // TASK-625: no `transport_id` between `hops` and the address.
         let mut buf = Vec::new();
         buf.push(0x50); // header2 + transport + single + data
         buf.push(1); // hops = 1
-        let transport_id = [0x55u8; ADDRESS_LEN];
-        buf.extend_from_slice(&transport_id);
         let dest_hash = [0x77u8; ADDRESS_LEN];
         buf.extend_from_slice(&dest_hash);
         buf.push(CONTEXT_NONE);
         buf.extend_from_slice(&dummy_token(100));
 
         let parsed = DataPacket::from_bytes(&buf).unwrap();
-        assert_eq!(parsed.transport_id, Some(transport_id));
+        assert!(parsed.relayed);
         assert_eq!(parsed.target, DataTarget::Single(dest_hash));
         assert_eq!(parsed.hops, 1);
     }

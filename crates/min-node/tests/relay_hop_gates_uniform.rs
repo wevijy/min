@@ -316,7 +316,6 @@ async fn path_request_hop_gate_is_counted() {
     let pr = PathRequest {
         target_hash: [0x31; min_identity::ADDRESS_LEN],
         tag: [0x32; 16],
-        transport_id: None,
         hops: OVER_HOP_LIMIT,
     };
     assert_only_gate(2, vec![IncomingPacket::PathRequest(pr)]).await;

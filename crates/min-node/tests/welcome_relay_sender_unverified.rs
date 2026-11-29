@@ -67,7 +67,6 @@ fn seed_path(table: &mut PathTable, who: &PublicIdentity, dest: [u8; ADDRESS_LEN
         PathEntry {
             public_identity: who.clone(),
             hops: 1,
-            transport_id: None,
             app_data: Vec::new(),
             last_seen: std::time::Instant::now(),
             announce_wire: None,

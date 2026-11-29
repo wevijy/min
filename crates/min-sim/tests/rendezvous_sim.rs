@@ -82,6 +82,8 @@ struct Wire {
     frames: Vec<(PktCtx, Vec<u8>)>,
     /// Sender, then target: permanent address and stored public identity.
     ends: [([u8; ADDRESS_LEN], Vec<u8>); 2],
+    /// TASK-625: the public identity of every node of the run, relays too.
+    all: Vec<Vec<u8>>,
 }
 
 async fn round(nodes: u32, arm: Arm) -> Round {
@@ -169,6 +171,7 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32, extra: Extra) -> (Round,
         let node = &run.nodes[id.0 as usize];
         (node.dest_hash, node.identity_pub.clone())
     });
+    let all: Vec<Vec<u8>> = run.nodes.iter().map(|n| n.identity_pub.clone()).collect();
     let address = |id: NodeId| run.nodes[id.0 as usize].dest_hash;
     let (sender_addr, target_addr) = (address(SENDER), address(target));
     if arm != Arm::Neither {
@@ -297,7 +300,7 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32, extra: Extra) -> (Round,
         bundle_bound,
         carried,
     };
-    (round, Wire { frames, ends })
+    (round, Wire { frames, ends, all })
 }
 
 /// What of an end's permanent identity one frame gives away.
@@ -890,7 +893,11 @@ async fn card_round(
             owner_avatars_at_first,
             first: first_addr,
         },
-        Wire { frames, ends },
+        Wire {
+            frames,
+            ends,
+            all: Vec::new(),
+        },
     )
 }
 
@@ -1195,7 +1202,14 @@ async fn mutual_round(from_card: bool) -> ((u32, u32), Wire) {
     let _ = tokio::time::timeout(WINDOW + Duration::from_millis(AGAIN_MS), watch).await;
     let frames = run.net.tapped_wire();
     run.shutdown().await;
-    (got, Wire { frames, ends })
+    (
+        got,
+        Wire {
+            frames,
+            ends,
+            all: Vec::new(),
+        },
+    )
 }
 
 /// TASK-595. Two who exchanged cards reach each other in both directions,
@@ -2242,5 +2256,49 @@ async fn rendezvous_periods_share_no_wire_field() {
          ({} fields, {} frames after)",
         fields.len(),
         second_frames.len()
+    );
+}
+
+/// TASK-625 AC#2 (plan §0.1 П9): a relayed frame names no relay. A
+/// relay wrote its identity hash into every frame it passed on (HEADER_2
+/// `transport_id`), one constant value per relaying phone that anyone in
+/// range could follow. Line of four, two relays, the text over them: no
+/// frame of the run carries the identity hash of any node. Live controls:
+/// the text arrives, and frames were relayed (the scan saw HEADER_2 ones).
+#[tokio::test(start_paused = true)]
+async fn relayed_frames_carry_no_relay_identity() {
+    let (round, wire) = round_tapped(4, Arm::Both, 1, Extra::None).await;
+    assert!(round.received, "control: the text arrives: {round:?}");
+    let hashes: Vec<[u8; ADDRESS_LEN]> = wire
+        .all
+        .iter()
+        .map(|pub_bytes| {
+            min_identity::PublicIdentity::from_hybrid_bytes(pub_bytes)
+                .expect("stored identity")
+                .hash()
+        })
+        .collect();
+    let relayed = wire
+        .frames
+        .iter()
+        .filter(|(_, f)| f.first().is_some_and(|flags| flags >> 6 != 0))
+        .count();
+    assert!(relayed > 0, "control: some frames were relayed");
+    let named: Vec<(PktCtx, usize)> = wire
+        .frames
+        .iter()
+        .filter_map(|(ctx, f)| {
+            hashes
+                .iter()
+                .position(|h| contains(f, h))
+                .map(|node| (*ctx, node))
+        })
+        .collect();
+    assert!(
+        named.is_empty(),
+        "{} of {} frames name a node by its identity hash ({relayed} relayed): first {:?}",
+        named.len(),
+        wire.frames.len(),
+        named.iter().take(5).collect::<Vec<_>>()
     );
 }

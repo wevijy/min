@@ -642,22 +642,15 @@ pub(crate) fn evict_oldest<K: Copy + Eq + std::hash::Hash, V>(
 /// Prepare a relayed copy of an announce packet. Returns `None` if hops are already
 /// exceeded (drop needed).
 ///
-/// `our_transport_id` — our long-term identity hash (`ADDRESS_LEN` = 24 bytes,
-/// see the signature), with which we mark ourselves as an intermediate node in HEADER_2.
-pub fn prepare_relayed_announce(
-    src: &AnnouncePacket,
-    our_transport_id: [u8; ADDRESS_LEN],
-) -> Option<AnnouncePacket> {
+/// TASK-625: the copy is marked relayed (HEADER_2) and names no relay — our
+/// identity hash used to go into every frame we passed on.
+pub fn prepare_relayed_announce(src: &AnnouncePacket) -> Option<AnnouncePacket> {
     if src.hops >= MAX_HOPS {
         return None;
     }
     let mut relayed = src.clone();
     relayed.hops = src.hops.saturating_add(1);
-    // If HEADER_2 was already there (transport_id filled by a previous relay), we rewrite
-    // only if the sender is us — otherwise keep the original (loop detection
-    // is done via hops). In practice for the MVP we always write our id — this gives a
-    // clear "last hop" semantics, which RNS uses.
-    relayed.transport_id = Some(our_transport_id);
+    relayed.relayed = true;
     Some(relayed)
 }
 
@@ -722,7 +715,6 @@ pub enum AnnounceRelay {
 /// a forgery would occupy the slot and silence the genuine announce under the same key.
 pub fn relay_announce(
     src: &AnnouncePacket,
-    our_transport_id: [u8; ADDRESS_LEN],
     known_mldsa: Option<&[u8; min_identity::ML_DSA_65_PUB_LEN]>,
     dedup: &mut PacketDedup,
     now: Instant,
@@ -748,7 +740,7 @@ pub fn relay_announce(
     if let Err(e) = src.verify(known_mldsa) {
         return AnnounceRelay::Unverified(e);
     }
-    let Some(relayed) = prepare_relayed_announce(src, our_transport_id) else {
+    let Some(relayed) = prepare_relayed_announce(src) else {
         return AnnounceRelay::HopLimit;
     };
     let wire = relayed.to_bytes();
@@ -795,16 +787,13 @@ pub fn oversize_for_relay(relayed: &DataPacket) -> Option<usize> {
 /// Measured by [`DataPacket::wire_len`], not `to_bytes().len()`: serialization
 /// here would be superfluous — the caller assembles the bytes itself, and only if the packet
 /// passed.
-pub fn prepare_relayed_data(
-    src: &DataPacket,
-    our_transport_id: [u8; ADDRESS_LEN],
-) -> Option<DataPacket> {
+pub fn prepare_relayed_data(src: &DataPacket) -> Option<DataPacket> {
     if src.hops >= MAX_HOPS {
         return None;
     }
     let mut relayed = src.clone();
     relayed.hops = src.hops.saturating_add(1);
-    relayed.transport_id = Some(our_transport_id);
+    relayed.relayed = true;
     if let Some(len) = oversize_for_relay(&relayed) {
         // `RELAY-DOES-NOT-CHECK-MTU` (R): the drop is safe now, not from the very
         // start — and this decision rests on the measurement results, not a half-measure.
@@ -837,16 +826,14 @@ pub fn prepare_relayed_data(
 }
 
 /// Prepare a relayed copy of a path-request. Returns `None` if hops are exceeded.
-pub fn prepare_relayed_path_request(
-    src: &PathRequest,
-    our_transport_id: [u8; ADDRESS_LEN],
-) -> Option<PathRequest> {
+///
+/// TASK-625: only `hops` changes; no relay names itself in the request.
+pub fn prepare_relayed_path_request(src: &PathRequest) -> Option<PathRequest> {
     if src.hops >= MAX_HOPS {
         return None;
     }
     let mut relayed = src.clone();
     relayed.hops = src.hops.saturating_add(1);
-    relayed.transport_id = Some(our_transport_id);
     Some(relayed)
 }
 
@@ -1115,7 +1102,7 @@ pub enum PathAnswer {
 /// **Why exactly the stored bytes.** We cannot rebuild a foreign announce —
 /// the signature is the author's, and `random_hash` and `app_data` belong to the author.
 /// So the answer is a re-emission of the stored packet, exactly as a relay
-/// would relay it: `hops + 1` and our `transport_id`. The requester
+/// would relay it: `hops + 1`, marked relayed. The requester
 /// gets the same distance it would get if the announce came by flood through us.
 ///
 /// **RNS's `block_rebroadcasts` comes for free with us.** RNS specifically marks
@@ -1123,20 +1110,21 @@ pub enum PathAnswer {
 /// [`PacketDedup`]: the announce key is relay-invariant, and the answer's `hops` is GREATER
 /// than already seen ⇒ neighbours recognise it as a loop copy and do not relay it.
 /// Accepting and recording the path does not hinder them — acceptance does not consult the dedup.
+///
+/// `asker_is_next_hop`: the neighbour that asked is the one our path to the
+/// target came from ([`RelayState::next_hop_is`]). TASK-625: the caller knows
+/// both neighbours locally; the wire no longer names them.
 pub fn path_answer_from_table(
-    pr: &PathRequest,
     entry: Option<&min_path::PathEntry>,
-    our_transport_id: [u8; ADDRESS_LEN],
+    asker_is_next_hop: bool,
 ) -> PathAnswer {
     let Some(entry) = entry else {
         return PathAnswer::Unknown;
     };
     // The asker = our next_hop to the target: our path to it goes THROUGH him, and
     // answering him with the same path is pointless.
-    if let (Some(req), Some(next)) = (pr.transport_id, entry.transport_id) {
-        if req == next {
-            return PathAnswer::RequestorIsNextHop;
-        }
+    if asker_is_next_hop {
+        return PathAnswer::RequestorIsNextHop;
     }
     let Some(wire) = entry.announce_wire.as_ref() else {
         return PathAnswer::NoCachedAnnounce;
@@ -1144,7 +1132,7 @@ pub fn path_answer_from_table(
     let Ok(cached) = AnnouncePacket::from_bytes(wire) else {
         return PathAnswer::Unusable;
     };
-    match prepare_relayed_announce(&cached, our_transport_id) {
+    match prepare_relayed_announce(&cached) {
         Some(mut relayed) => {
             // `PATH-RESPONSE-CONTEXT`: the answer is marked with context `0x0B`.
             // The cached announce arrived as an ordinary announce, so the flag
@@ -1745,14 +1733,24 @@ pub struct RelayState<A> {
     /// connected, by neighbour; the neighbours take turns
     /// ([`Self::next_retell`]).
     retell: std::collections::VecDeque<(A, Vec<Vec<u8>>)>,
-    /// This node's address, substituted as transport_id of the relayed packet.
-    pub our_transport_id: [u8; ADDRESS_LEN],
+    /// TASK-625: the neighbour each accepted announce came from — our next
+    /// hop to its address, known locally now that no frame names it.
+    next_hops: HashMap<[u8; ADDRESS_LEN], (A, Instant)>,
+}
+
+/// TASK-625: how many next hops [`RelayState`] remembers — one per address
+/// of the path table, whose cap it follows.
+pub const NEXT_HOPS_MAX: usize = min_path::MAX_KNOWN_DESTINATIONS;
+
+impl<A: Copy + Eq + std::hash::Hash> Default for RelayState<A> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
-    /// Empty relay state with the production windows, stamping relayed packets
-    /// with `our_transport_id`.
-    pub fn new(our_transport_id: [u8; ADDRESS_LEN]) -> Self {
+    /// Empty relay state with the production windows.
+    pub fn new() -> Self {
         Self {
             tag_cache: TagCache::new(),
             path_request_rl: PathRequestRelayLimiter::new(),
@@ -1764,8 +1762,25 @@ impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
             reverse_table: ReversePathTable::new(REVERSE_PATH_TTL),
             discovery: DiscoveryPathRequests::new(),
             retell: std::collections::VecDeque::new(),
-            our_transport_id,
+            next_hops: HashMap::new(),
         }
+    }
+
+    /// TASK-625: the path to `dest` was written from an announce that came
+    /// from neighbour `from`. The oldest is forgotten past [`NEXT_HOPS_MAX`].
+    pub fn note_next_hop(&mut self, dest: [u8; ADDRESS_LEN], from: A, now: Instant) {
+        if !self.next_hops.contains_key(&dest) && self.next_hops.len() >= NEXT_HOPS_MAX {
+            evict_oldest(&mut self.next_hops, |(_, at)| *at);
+        }
+        self.next_hops.insert(dest, (from, now));
+    }
+
+    /// TASK-625: whether `asker` is the neighbour our path to `dest` came
+    /// from, so answering it from our table would hand it its own path.
+    pub fn next_hop_is(&self, dest: &[u8; ADDRESS_LEN], asker: &A) -> bool {
+        self.next_hops
+            .get(dest)
+            .is_some_and(|(hop, _)| hop == asker)
     }
 
     /// One `LinkRequest` from neighbour `from`: the dedup decision and, when

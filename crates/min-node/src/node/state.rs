@@ -255,7 +255,6 @@ pub(super) struct LoopEnv<'a> {
     pub(super) config: &'a Config,
     pub(super) delivery_policy: DeliveryPolicy,
     pub(super) identity_name: &'a str,
-    pub(super) our_transport_id: [u8; ADDRESS_LEN],
     pub(super) me: &'a Arc<PrivateIdentity>,
     pub(super) my_lxmf_dest: &'a Destination,
     pub(super) my_propagation_dest: &'a Option<Destination>,

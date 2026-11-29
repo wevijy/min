@@ -141,8 +141,8 @@ kind = "none"
 
 /// Wire form of `announce` as relayed once, so the flood and L carry the same
 /// hop count and neither is released ahead of the other by hops.
-fn relayed_wire(announce: &AnnouncePacket, relay_id: [u8; ADDRESS_LEN]) -> Vec<u8> {
-    min_node::relay::prepare_relayed_announce(announce, relay_id)
+fn relayed_wire(announce: &AnnouncePacket) -> Vec<u8> {
+    min_node::relay::prepare_relayed_announce(announce)
         .expect("hops under the limit")
         .to_bytes()
 }
@@ -190,9 +190,7 @@ fn run_scene() -> Option<u64> {
                     let at = FLOOD_START_MS + frame * FLOOD_PERIOD_MS;
                     if !legit_sent && L_AT_MS <= at {
                         tokio::time::sleep_until(t0 + Duration::from_millis(L_AT_MS)).await;
-                        neighbour
-                            .broadcast(relayed_wire(&legit, [0xAA; ADDRESS_LEN]))
-                            .await;
+                        neighbour.broadcast(relayed_wire(&legit)).await;
                         legit_sent = true;
                     }
                     tokio::time::sleep_until(t0 + Duration::from_millis(at)).await;
@@ -201,9 +199,7 @@ fn run_scene() -> Option<u64> {
                     forgery.destination_hash[..8]
                         .copy_from_slice(&(frame % FORGED_DESTINATIONS).to_be_bytes());
                     forgery.random_hash[..8].copy_from_slice(&frame.to_be_bytes());
-                    neighbour
-                        .broadcast(relayed_wire(&forgery, [0xBB; ADDRESS_LEN]))
-                        .await;
+                    neighbour.broadcast(relayed_wire(&forgery)).await;
                 }
             });
 

@@ -38,6 +38,9 @@ pub struct AnnounceOutcome {
     /// TASK-385: how long the path to this destination had gone without an
     /// announce before this one; `None` when there was no path to it.
     pub silent_for: Option<std::time::Duration>,
+    /// TASK-625: the path table took this copy — the neighbour it came from
+    /// is now our next hop to the address.
+    pub path_written: bool,
 }
 
 /// Result of `handle_incoming_data`. Contains the PROOF bytes to send back

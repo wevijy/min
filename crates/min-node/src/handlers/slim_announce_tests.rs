@@ -49,7 +49,7 @@ fn forge_announce_for(attacker: &PrivateIdentity, victim_dest: &Destination) -> 
     forged.destination_hash = victim_dest.hash;
     forged.name_hash = victim_dest.name_hash;
     forged.hops = 1;
-    forged.transport_id = Some([0xEE; ADDRESS_LEN]);
+    forged.relayed = true;
     // Re-sign — otherwise the test would catch a broken signature, not the address.
     let rebuilt = AnnouncePacket::build(attacker, victim_dest, forged.random_hash, b"");
     forged.signature = rebuilt.signature;
@@ -100,8 +100,8 @@ fn known_peer_path_survives_forged_announce() {
     assert!(entry.is_pq_bound(), "the victim's PQ key was not lost");
     assert_eq!(entry.public_identity.to_bytes(), victim.public().to_bytes());
     assert_eq!(
-        entry.transport_id, None,
-        "next_hop not diverted to the attacker"
+        entry.hops, 1,
+        "the path is still the warmed-up one, not the attacker's"
     );
 }
 
@@ -208,7 +208,7 @@ fn core_only_peer_route_is_not_rebound_by_foreign_core_key() {
         b"honest",
     );
     honest.hops = 1;
-    honest.transport_id = Some([0xAA; ADDRESS_LEN]);
+    honest.relayed = true;
     let mut table = PathTable::new();
     assert!(
         handle_incoming_announce(clock, &honest, &mut table, Some(&store)).is_some(),
@@ -221,9 +221,8 @@ fn core_only_peer_route_is_not_rebound_by_foreign_core_key() {
                 closed A5 gate"
     );
     assert_eq!(
-        seeded.transport_id,
-        Some([0xAA; ADDRESS_LEN]),
-        "precondition: the route goes through an honest relay"
+        seeded.app_data, b"honest",
+        "precondition: the path is the honest card's"
     );
 
     // Forgery: foreign core keys for the same address, an honest self-signature,
@@ -234,10 +233,9 @@ fn core_only_peer_route_is_not_rebound_by_foreign_core_key() {
         forged.verify(None).is_ok(),
         "the forgery's signature is flawless"
     );
-    assert_eq!(
-        forged.transport_id,
-        Some([0xEE; ADDRESS_LEN]),
-        "fixture: the forgery names ITS OWN next_hop"
+    assert_ne!(
+        forged.app_data, b"honest",
+        "fixture: the forgery is told from the honest card"
     );
 
     assert!(
@@ -248,8 +246,7 @@ fn core_only_peer_route_is_not_rebound_by_foreign_core_key() {
         .get(&victim_dest.hash)
         .expect("the victim's path is in place");
     assert_eq!(
-        entry.transport_id,
-        Some([0xAA; ADDRESS_LEN]),
+        entry.app_data, b"honest",
         "route in RAM diverted to the attacker"
     );
     assert_eq!(
@@ -262,10 +259,11 @@ fn core_only_peer_route_is_not_rebound_by_foreign_core_key() {
         .unwrap()
         .expect("persist");
     assert_eq!(
-        row.next_hop,
-        Some([0xAA; ADDRESS_LEN]),
+        row.identity_pub,
+        entry.public_identity.stored_bytes(),
         "route on disk diverted to the attacker"
     );
+    assert_eq!(row.next_hop, None, "TASK-625: no next hop is written");
 }
 
 /// **Control arm** for the test above. The routine scenario for which a core-only card
@@ -286,7 +284,7 @@ fn core_only_peer_route_still_follows_its_own_next_announce() {
 
     let mut first = AnnouncePacket::build(&peer, &dest, crate::handlers::past_stamp(0x01), b"peer");
     first.hops = 1;
-    first.transport_id = Some([0xAA; ADDRESS_LEN]);
+    first.relayed = true;
     let mut table = PathTable::new();
     assert!(
         handle_incoming_announce(clock, &first, &mut table, Some(&store)).is_some(),
@@ -300,25 +298,17 @@ fn core_only_peer_route_still_follows_its_own_next_announce() {
     // The same peer, the same core key, an emission stamp above, a DIFFERENT relay.
     let mut moved = AnnouncePacket::build(&peer, &dest, crate::handlers::past_stamp(0x21), b"peer");
     moved.hops = 3;
-    moved.transport_id = Some([0xBB; ADDRESS_LEN]);
+    moved.relayed = true;
     assert!(
-        handle_incoming_announce(clock, &moved, &mut table, Some(&store)).is_some(),
+        handle_incoming_announce(clock, &moved, &mut table, Some(&store))
+            .is_some_and(|o| o.path_written),
         "the normal path update is broken: a peer cannot push even its own card through"
     );
 
     let entry = table.get(&dest.hash).expect("path");
-    assert_eq!(
-        entry.transport_id,
-        Some([0xBB; ADDRESS_LEN]),
-        "RAM: the route must follow the peer"
-    );
-    assert_eq!(entry.hops, 3, "RAM: hops refreshed");
+    assert_eq!(entry.hops, 3, "RAM: the route must follow the peer");
     let row = store.known_dest_get(dest.hash).unwrap().expect("persist");
-    assert_eq!(
-        row.next_hop,
-        Some([0xBB; ADDRESS_LEN]),
-        "disk: the route must follow the peer"
-    );
+    assert_eq!(row.next_hop, None, "TASK-625: no next hop is written");
     assert_eq!(row.hops, 3, "disk: hops refreshed");
 }
 
@@ -348,8 +338,8 @@ fn route_pin_is_released_by_the_documented_tofu_forget() {
         "precondition: nothing to check for a free address, card accepted"
     );
     assert_eq!(
-        table.get(&victim_dest.hash).unwrap().transport_id,
-        Some([0xEE; ADDRESS_LEN]),
+        table.get(&victim_dest.hash).unwrap().app_data,
+        b"",
         "precondition: slot occupied by the squatter"
     );
 
@@ -361,7 +351,7 @@ fn route_pin_is_released_by_the_documented_tofu_forget() {
         crate::handlers::past_stamp(0x21),
         b"honest",
     );
-    honest.transport_id = Some([0xAA; ADDRESS_LEN]);
+    honest.relayed = true;
     assert!(
         handle_incoming_announce(clock, &honest, &mut table, Some(&store)).is_none(),
         "precondition: while the slot is occupied, a foreign core key does not replace it"
@@ -383,15 +373,15 @@ fn route_pin_is_released_by_the_documented_tofu_forget() {
         "after documented forgetting the slot must open"
     );
     assert_eq!(
-        table.get(&victim_dest.hash).unwrap().transport_id,
-        Some([0xAA; ADDRESS_LEN]),
+        table.get(&victim_dest.hash).unwrap().app_data,
+        b"honest",
         "the network converged on the real owner"
     );
     let row = store
         .known_dest_get(victim_dest.hash)
         .unwrap()
         .expect("persist");
-    assert_eq!(row.next_hop, Some([0xAA; ADDRESS_LEN]));
+    assert_eq!(row.next_hop, None, "TASK-625: no next hop is written");
     assert_eq!(
         row.identity_pub,
         victim.public().to_bytes().to_vec(),

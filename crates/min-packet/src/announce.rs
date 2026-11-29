@@ -74,9 +74,6 @@ pub const CONTEXT_PATH_RESPONSE: u8 = 0x0B;
 /// is pinned by `golden_vector_slim_announce_layout`.
 pub const MIN_ANNOUNCE_LEN_HEADER1: usize =
     1 + 1 + ADDRESS_LEN + 1 + PUBLIC_KEY_LEN + NAME_HASH_LEN + RANDOM_HASH_LEN + SIGNATURE_LEN;
-/// Minimum size of a HEADER_2 announce packet (with transport_id) without app_data:
-/// the HEADER_1 minimum + `ADDRESS_LEN` bytes of transport_id.
-pub const MIN_ANNOUNCE_LEN_HEADER2: usize = MIN_ANNOUNCE_LEN_HEADER1 + ADDRESS_LEN;
 /// An alias for backward compatibility — equal to the HEADER_1 minimum.
 pub const MIN_ANNOUNCE_LEN: usize = MIN_ANNOUNCE_LEN_HEADER1;
 
@@ -133,9 +130,9 @@ pub struct AnnouncePacket {
     pub app_data: Vec<u8>,
     /// Hop count on receipt (incremented by each relay).
     pub hops: u8,
-    /// Transport id of the relay — present only if the packet arrived with HEADER_2.
-    /// `to_bytes()` always emits HEADER_1 (an outgoing announce without relay).
-    pub transport_id: Option<[u8; ADDRESS_LEN]>,
+    /// The packet came relayed (HEADER_2). TASK-625: the bit alone — the
+    /// relay's `transport_id` is no longer on the wire.
+    pub relayed: bool,
     /// `true` if the announce was received with `context = PATH_RESPONSE (0x0B)` —
     /// a relay node's reply to our path request; the wire format matches a regular announce.
     pub is_path_response: bool,
@@ -224,21 +221,18 @@ impl AnnouncePacket {
             signature,
             app_data: app_data.to_vec(),
             hops: 0,
-            transport_id: None,
+            relayed: false,
             is_path_response: false,
         }
     }
 
     /// Serialize to wire bytes (without HDLC framing).
     ///
-    /// If `transport_id` = `None` → HEADER_1 BROADCAST (originator).
-    /// If `transport_id` = `Some(_)` → HEADER_2 TRANSPORT (relay): between `hops` and
-    /// `destination_hash` the `ADDRESS_LEN`-byte (24) transport_id is written
-    /// (= the hash of the intermediate node).
-    /// This is what reference RNS does in `Transport.transport_outgoing`.
+    /// `relayed = false` → HEADER_1 BROADCAST (originator); `true` → HEADER_2
+    /// TRANSPORT (relay), the same bytes under another header bit. Reference
+    /// RNS writes the relay's `transport_id` after `hops`; we do not (TASK-625).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let (header_type, transport_type, extra) =
-            crate::header::relay_header_parts(self.transport_id.is_some());
+        let (header_type, transport_type) = crate::header::relay_header_parts(self.relayed);
         let flags = PacketFlags {
             header_type,
             context_flag: false,
@@ -247,12 +241,9 @@ impl AnnouncePacket {
             packet_type: PacketType::Announce,
         };
 
-        let mut out = Vec::with_capacity(MIN_ANNOUNCE_LEN_HEADER1 + extra + self.app_data.len());
+        let mut out = Vec::with_capacity(MIN_ANNOUNCE_LEN_HEADER1 + self.app_data.len());
         out.push(flags.pack());
         out.push(self.hops);
-        if let Some(tid) = &self.transport_id {
-            out.extend_from_slice(tid);
-        }
         out.extend_from_slice(&self.destination_hash);
         out.push(if self.is_path_response {
             CONTEXT_PATH_RESPONSE
@@ -288,20 +279,8 @@ impl AnnouncePacket {
 
         let hops = buf[1];
 
-        let (transport_id, mut cursor) = match flags.header_type {
-            HeaderType::Header1 => (None, 2usize),
-            HeaderType::Header2 => {
-                if buf.len() < MIN_ANNOUNCE_LEN_HEADER2 {
-                    return Err(AnnounceParseError::TooShort {
-                        got: buf.len(),
-                        min: MIN_ANNOUNCE_LEN_HEADER2,
-                    });
-                }
-                let mut tid = [0u8; ADDRESS_LEN];
-                tid.copy_from_slice(&buf[2..2 + ADDRESS_LEN]);
-                (Some(tid), 2 + ADDRESS_LEN)
-            }
-        };
+        let relayed = flags.header_type == HeaderType::Header2;
+        let mut cursor = 2usize;
 
         let mut destination_hash = [0u8; ADDRESS_LEN];
         destination_hash.copy_from_slice(&buf[cursor..cursor + ADDRESS_LEN]);
@@ -333,9 +312,7 @@ impl AnnouncePacket {
 
         // The only variable-length announce field — and so far the only one without an
         // upper bound (see [`MAX_APP_DATA_LEN`]). We measure the tail AFTER the cursor,
-        // not the length of the whole buffer: HEADER_2 has an extra `ADDRESS_LEN` bytes of
-        // transport_id in front, and a buffer-based ceiling would cut relayed cards by 24 B
-        // before its own.
+        // not the length of the whole buffer: the header in front is not app data.
         let app_data_len = buf.len() - cursor;
         if app_data_len > MAX_APP_DATA_LEN {
             return Err(AnnounceParseError::AppDataTooLong {
@@ -353,7 +330,7 @@ impl AnnouncePacket {
             signature,
             app_data,
             hops,
-            transport_id,
+            relayed,
             is_path_response,
         })
     }
@@ -709,13 +686,11 @@ mod tests {
         assert_eq!(max, 512);
     }
 
-    /// The ceiling is measured by `app_data`, not by the buffer length. HEADER_2 has
-    /// `ADDRESS_LEN` (24) bytes of transport_id in front, so a check of the form
-    /// `buf.len() > MIN_ANNOUNCE_LEN_HEADER1 + MAX_APP_DATA_LEN` would silently eat
-    /// 24 B of EVERY relayed card — that is, exactly of those that came
-    /// from afar and need it most.
+    /// The `app_data` ceiling is measured past the header, not on the buffer:
+    /// a relayed card at the ceiling passes. TASK-625: HEADER_2 is the same
+    /// length as HEADER_1 — no relay's `transport_id` sits in front.
     #[test]
-    fn app_data_cap_is_measured_past_the_header2_transport_id() {
+    fn app_data_cap_holds_for_a_relayed_card() {
         let id = PrivateIdentity::generate();
         let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
         let mut announce = AnnouncePacket::build(
@@ -724,14 +699,13 @@ mod tests {
             make_random_hash(0x23),
             &vec![0xCD; MAX_APP_DATA_LEN],
         );
-        announce.transport_id = Some([0x33; ADDRESS_LEN]);
+        announce.relayed = true;
 
         let bytes = announce.to_bytes();
-        assert_eq!(bytes.len(), 711, "199 B card with transport_id + 512 B");
-        assert_eq!(bytes.len(), MIN_ANNOUNCE_LEN_HEADER2 + MAX_APP_DATA_LEN);
+        assert_eq!(bytes.len(), MIN_ANNOUNCE_LEN_HEADER1 + MAX_APP_DATA_LEN);
         let parsed = AnnouncePacket::from_bytes(&bytes).expect("HEADER_2 at the ceiling passes");
         assert_eq!(parsed.app_data.len(), MAX_APP_DATA_LEN);
-        assert_eq!(parsed.transport_id, Some([0x33; ADDRESS_LEN]));
+        assert!(parsed.relayed);
     }
 
     /// The witness of the defect `ANNOUNCE-APP-DATA-NO-RX-CAP` itself: a card from a

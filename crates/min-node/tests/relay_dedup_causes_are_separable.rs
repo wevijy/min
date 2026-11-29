@@ -16,11 +16,9 @@
 
 #![allow(clippy::print_stdout)]
 
-use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
+use min_identity::{Destination, PrivateIdentity};
 use min_node::relay::{prepare_relayed_announce, prepare_relayed_data};
 use min_packet::{compute_packet_hash, AnnouncePacket, DataPacket};
-
-const OUR_ID: [u8; ADDRESS_LEN] = [0x9A; ADDRESS_LEN];
 
 /// A pair "examined / came out None" — the examined counter is mandatory.
 #[derive(Default, Debug)]
@@ -64,14 +62,14 @@ fn data_relay_corpus_never_unhashable() {
                     DataPacket::new(dest.hash, token, 0)
                 };
                 if incoming_relayed {
-                    d.transport_id = Some([0x11; ADDRESS_LEN]);
+                    d.relayed = true;
                 }
                 // Round-trip: count only what would pass parsing from the wire.
                 let Ok(incoming) = DataPacket::from_bytes(&d.to_bytes()) else {
                     continue;
                 };
                 t.parsed += 1;
-                let relayed = prepare_relayed_data(&incoming, OUR_ID)
+                let relayed = prepare_relayed_data(&incoming)
                     .expect("hops = 0, the ceiling has nothing to do with it here");
                 if compute_packet_hash(&relayed.to_bytes()).is_none() {
                     t.none += 1;
@@ -109,7 +107,7 @@ fn announce_relay_corpus_never_unhashable() {
             continue;
         };
         t.parsed += 1;
-        let relayed = prepare_relayed_announce(&incoming, OUR_ID)
+        let relayed = prepare_relayed_announce(&incoming)
             .expect("hops = 0, the ceiling has nothing to do with it here");
         if compute_packet_hash(&relayed.to_bytes()).is_none() {
             t.none += 1;
@@ -131,13 +129,13 @@ fn announce_relay_corpus_never_unhashable() {
 }
 
 /// Threshold length inside `compute_packet_hash` for HEADER_2 — **as a literal**:
-/// 2 (flags + hops) + 24 (`transport_id`, which the relay always sets) + 16
-/// (minimum possible address field = `link_id`) + 1 (context).
+/// 2 (flags + hops) + 16 (minimum possible address field = `link_id`) + 1
+/// (context). TASK-625: was 43 while the relay wrote its 24-byte `transport_id`.
 ///
 /// A literal, not a constant name: binding by name would follow the value and
 /// on an address-width change would not turn red (the same argument as for the hop ceiling in
 /// `relay_hop_gates_uniform.rs`).
-const HASH_THRESHOLD_HEADER2: usize = 43;
+const HASH_THRESHOLD_HEADER2: usize = 19;
 
 /// The shortest frame the relay is capable of emitting for Data at all —
 /// as a literal. Less than this number the production path does not produce, and this is
@@ -146,8 +144,9 @@ const HASH_THRESHOLD_HEADER2: usize = 43;
 ///
 /// The number was MEASURED by the instrument below, not derived: my derivation "2 + 24 + 16 + 41"
 /// gave 83, the test showed 84 — the context byte after the address
-/// field was not accounted for. The margin to the threshold only grew as a result (84 against 43).
-const SHORTEST_RELAYED_DATA: usize = 84;
+/// field was not accounted for. TASK-625: 24 bytes less without the relay's
+/// `transport_id`, 60 against the threshold 19.
+const SHORTEST_RELAYED_DATA: usize = 60;
 
 /// The unreachability guard: it holds the decision "we do not introduce a counter".
 ///
@@ -188,7 +187,7 @@ fn unhashable_stays_out_of_reach_of_any_real_frame() {
             let Ok(incoming) = DataPacket::from_bytes(&d.to_bytes()) else {
                 continue;
             };
-            let relayed = prepare_relayed_data(&incoming, OUR_ID)
+            let relayed = prepare_relayed_data(&incoming)
                 .expect("hops = 0, the ceiling has nothing to do with it here")
                 .to_bytes();
             shortest = shortest.min(relayed.len());

@@ -198,7 +198,6 @@ pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut Pa
         let entry = min_path::PathEntry {
             public_identity: pub_id,
             hops: kd.hops,
-            transport_id: kd.next_hop,
             app_data: Vec::new(),
             // `PATH-WARMUP-UNORDERED-OVER-CAP`: the record's age is carried over
             // the disk, rather than being zeroed. `checked_sub` — because `Instant` cannot
@@ -423,9 +422,7 @@ pub fn handle_incoming_announce(
             // to `info`; a copy or a periodic re-announce goes to `debug`.
             let news = !repeat
                 && table.get(&announce.destination_hash).is_none_or(|path| {
-                    path.hops != announce.hops
-                        || path.transport_id != announce.transport_id
-                        || path.app_data != announce.app_data
+                    path.hops != announce.hops || path.app_data != announce.app_data
                 });
             // SEC-7: app_data carries the display name (PII) — we log only the length.
             if news {
@@ -454,7 +451,8 @@ pub fn handle_incoming_announce(
                 let entry = min_store::known_dest::KnownDest {
                     dest_hash: announce.destination_hash,
                     identity_pub,
-                    next_hop: announce.transport_id,
+                    // TASK-625: no frame names the next hop any more.
+                    next_hop: None,
                     hops: announce.hops,
                     last_seen_ms: clock.unix_ms_i64(),
                     // ANNOUNCE-A5: the offline ML-KEM pre-key no longer travels in the
@@ -481,15 +479,20 @@ pub fn handle_incoming_announce(
             let silent_for = table
                 .get(&announce.destination_hash)
                 .map(|path| clock.now().saturating_duration_since(path.last_seen));
-            if !repeat {
-                table.record_announce_at(announce, pub_id, clock.now(), emission_now_secs(clock));
-            }
+            let path_written = !repeat
+                && table.record_announce_at(
+                    announce,
+                    pub_id,
+                    clock.now(),
+                    emission_now_secs(clock),
+                );
             Some(AnnounceOutcome {
                 destination_hash: announce.destination_hash,
                 identity_hash,
                 app_data: announce.app_data.clone(),
                 repeat,
                 silent_for,
+                path_written,
             })
         }
         Err(e) => {

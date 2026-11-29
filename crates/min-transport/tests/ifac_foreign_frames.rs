@@ -64,7 +64,7 @@ struct Census {
     // The `Data` breakdown — it decides which branch of the node will execute.
     data_target_link: usize,
     data_target_single: usize,
-    data_transport_id_some: usize,
+    data_relayed: usize,
     data_hops_under_max: usize,
     data_ratchet_context: usize,
     /// Frames whose masked first byte matched `PREAUTH_FRAG_MARKER`.
@@ -105,8 +105,8 @@ fn census(frames: usize) -> Census {
                     DataTarget::Link(_) => c.data_target_link += 1,
                     DataTarget::Single(_) => c.data_target_single += 1,
                 }
-                if d.transport_id.is_some() {
-                    c.data_transport_id_some += 1;
+                if d.relayed {
+                    c.data_relayed += 1;
                 }
                 // `min_node::relay::MAX_HOPS` = 128; min-transport does not look at
                 // min-node, so the number is a literal here and is named in the report.
@@ -170,7 +170,7 @@ fn foreign_frames_census() {
     println!("  PreauthFragment          : {}", c.preauth_fragment);
     println!("  Data → target=Link       : {}", c.data_target_link);
     println!("  Data → target=Single     : {}", c.data_target_single);
-    println!("  Data → transport_id=Some : {}", c.data_transport_id_some);
+    println!("  Data → relayed (HEADER_2) : {}", c.data_relayed);
     println!("  Data → hops < MAX_HOPS   : {}", c.data_hops_under_max);
     println!("  Data → context=RATCHET   : {}", c.data_ratchet_context);
     println!("dropped by the gate (counter): {}", c.gated);

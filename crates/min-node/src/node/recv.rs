@@ -47,7 +47,6 @@ pub(super) async fn on_path_request<T: Transport>(
         clock,
         config,
         identity_name,
-        our_transport_id,
         me,
         my_lxmf_dest,
         my_propagation_dest,
@@ -215,9 +214,8 @@ pub(super) async fn on_path_request<T: Transport>(
         // `PATH_REQUEST_GRACE`, so that
         // not everyone answers at the same moment.
         match crate::relay::path_answer_from_table(
-            &pr,
             state.paths.path_table.get(&pr.target_hash),
-            our_transport_id,
+            state.relay.next_hop_is(&pr.target_hash, &from),
         ) {
             crate::relay::PathAnswer::Send(_) => {
                 let owed = &mut state.paths.pending_path_answers;

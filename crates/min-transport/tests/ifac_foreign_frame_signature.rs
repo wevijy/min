@@ -205,18 +205,17 @@ fn packable_flag_bytes() -> (usize, Vec<u8>) {
 fn legit_corpus() -> Vec<(&'static str, Vec<u8>)> {
     let id = PrivateIdentity::generate();
     let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
-    let tid = [0x5Au8; ADDRESS_LEN];
 
     let announce_h1 = AnnouncePacket::build(&id, &dest, [3u8; 10], b"corpus");
     let mut announce_h2 = announce_h1.clone();
-    announce_h2.transport_id = Some(tid);
+    announce_h2.relayed = true;
     announce_h2.hops = 1;
     let mut announce_pr = announce_h1.clone();
     announce_pr.is_path_response = true;
 
     let data_h1 = DataPacket::new(dest.hash, vec![0x11; 64], 0x00);
     let mut data_h2 = DataPacket::new(dest.hash, vec![0x11; 64], 0x10);
-    data_h2.transport_id = Some(tid);
+    data_h2.relayed = true;
     data_h2.hops = 3;
     let data_link = DataPacket::new_for_link([0x77; 16], vec![0x22; 48], 0xFA);
 

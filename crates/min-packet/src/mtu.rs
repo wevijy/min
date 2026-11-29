@@ -20,10 +20,13 @@
 //! # What "fits" means
 //!
 //! The outgoing packet of an originator is a HEADER_1. A transit node rewrites it into
-//! HEADER_2, appending its own `transport_id` ([`RELAY_GROWTH`] bytes,
-//! `relay::prepare_relayed_data`). So the originator's budget is not `MTU` but
-//! [`ORIGINATOR_WIRE_MAX`]: the packet must fit AFTER the relay. This is exactly what
-//! RNS's `MDU = MTU - HEADER_MAXSIZE - IFAC_MIN_SIZE` encodes.
+//! HEADER_2. In RNS it also appends its own `transport_id`, so the originator's budget
+//! is not `MTU` but [`ORIGINATOR_WIRE_MAX`]: the packet must fit AFTER the relay. This
+//! is exactly what RNS's `MDU = MTU - HEADER_MAXSIZE - IFAC_MIN_SIZE` encodes.
+//!
+//! TASK-625: our relay appends nothing — only the header bit changes. The
+//! [`RELAY_GROWTH`] reserve still stands in every budget below; reclaiming it moves
+//! every MDU, SDU and card budget pinned on it, and is its own task (TASK-636).
 //!
 //! # What these constants do NOT promise
 //!
@@ -58,8 +61,9 @@ pub const PRE_TARGET_LEN: usize = 2;
 /// The `context` byte after the address field.
 pub const CONTEXT_LEN: usize = 1;
 
-/// How many bytes a transit node appends while rewriting HEADER_1 → HEADER_2
-/// (`transport_id`).
+/// The reserve an originator leaves for a transit node's HEADER_1 → HEADER_2
+/// rewrite: RNS's `transport_id`. TASK-625: our relay appends nothing, the
+/// reserve is kept until TASK-636 reclaims it.
 pub const RELAY_GROWTH: usize = ADDRESS_LEN;
 
 /// HEADER_1 to a SINGLE addressee: `flags + hops + destination_hash + context`.
@@ -221,7 +225,7 @@ mod tests {
         assert!(ensure_relayable(&wire).is_ok());
 
         let mut relayed = pkt.clone();
-        relayed.transport_id = Some([0x22; ADDRESS_LEN]);
+        relayed.relayed = true;
         assert!(ensure_within_mtu(&relayed.to_bytes()).is_ok());
     }
 }

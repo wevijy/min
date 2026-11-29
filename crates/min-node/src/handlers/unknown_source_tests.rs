@@ -97,7 +97,6 @@ fn resource_over_link_reads_a_welcome_past_the_single_packet_cap() {
         min_path::PathEntry {
             public_identity: sender.public(),
             hops: 1,
-            transport_id: None,
             app_data: Vec::new(),
             last_seen: std::time::Instant::now(),
             announce_wire: None,

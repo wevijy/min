@@ -265,7 +265,6 @@ async fn after_a_flood_a_new_neighbour_and_a_path_request_are_still_served() {
             IncomingPacket::PathRequest(PathRequest {
                 target_hash: scene.our_dest,
                 tag: [0x52; 16],
-                transport_id: None,
                 hops: 1,
             }),
         )

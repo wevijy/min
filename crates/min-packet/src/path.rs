@@ -70,12 +70,6 @@ pub struct PathRequest {
     pub target_hash: [u8; ADDRESS_LEN],
     /// The sender's random anti-loop nonce.
     pub tag: [u8; TAG_LEN],
-    /// The `transport_id` of the requesting node. As a client (non-transport) we do **not** send it
-    /// (Transport.py:2771-2772 — only if `transport_enabled`). When parsing
-    /// we accept both variants — a payload without it and with it; the concrete lengths are not
-    /// written as numbers, they are derived from `ADDRESS_LEN`/`TAG_LEN` (see
-    /// [`PathParseError::BadPayloadLen`]).
-    pub transport_id: Option<[u8; ADDRESS_LEN]>,
     /// Hop count from the header; 0 in a request built here.
     pub hops: u8,
 }
@@ -102,9 +96,8 @@ pub enum PathParseError {
     /// the literals "32 / 48" survived the width change and lied (`PATH-REQ-ERRSTR-STALE-WIDTH`),
     /// because the compiler does not check the format string.
     #[error(
-        "invalid payload length: {got} bytes, expected {} (target+tag) or {} (target+transport_id+tag)",
-        ADDRESS_LEN + TAG_LEN,
-        ADDRESS_LEN + ADDRESS_LEN + TAG_LEN
+        "invalid payload length: {got} bytes, expected {} (target+tag)",
+        ADDRESS_LEN + TAG_LEN
     )]
     BadPayloadLen {
         /// Length of the payload received, in bytes.
@@ -116,12 +109,12 @@ pub enum PathParseError {
 }
 
 impl PathRequest {
-    /// Create a path request without transport_id (we are an ordinary client).
+    /// Create a path request. TASK-625: no node names itself in it — the
+    /// requesting relay's `transport_id` of RNS is not written.
     pub fn new(target_hash: [u8; ADDRESS_LEN], tag: [u8; TAG_LEN]) -> Self {
         Self {
             target_hash,
             tag,
-            transport_id: None,
             hops: 0,
         }
     }
@@ -135,7 +128,7 @@ impl PathRequest {
             destination_type: DestinationType::Plain,
             packet_type: PacketType::Data,
         };
-        let payload_len = ADDRESS_LEN + self.transport_id.map_or(0, |_| ADDRESS_LEN) + TAG_LEN;
+        let payload_len = ADDRESS_LEN + TAG_LEN;
 
         let mut out = Vec::with_capacity(HEADER1_OVERHEAD + payload_len);
         out.push(flags.pack());
@@ -143,9 +136,6 @@ impl PathRequest {
         out.extend_from_slice(&path_request_destination_hash());
         out.push(PATH_REQUEST_CONTEXT);
         out.extend_from_slice(&self.target_hash);
-        if let Some(tid) = self.transport_id {
-            out.extend_from_slice(&tid);
-        }
         out.extend_from_slice(&self.tag);
         out
     }
@@ -191,37 +181,22 @@ impl PathRequest {
         let payload = &buf[cursor..];
         // The literals 32/48 would be a silent error on an address-width change —
         // we keep the lengths as expressions over the constants.
+        // TASK-625: the payload is `target+tag` only; the requesting relay's
+        // `transport_id` of RNS is not on our wire, and a payload carrying
+        // one is refused.
         const PAYLOAD_PLAIN: usize = ADDRESS_LEN + TAG_LEN;
-        const PAYLOAD_WITH_TID: usize = 2 * ADDRESS_LEN + TAG_LEN;
-        match payload.len() {
-            PAYLOAD_PLAIN => {
-                let mut target_hash = [0u8; ADDRESS_LEN];
-                target_hash.copy_from_slice(&payload[..ADDRESS_LEN]);
-                let mut tag = [0u8; TAG_LEN];
-                tag.copy_from_slice(&payload[ADDRESS_LEN..]);
-                Ok(Self {
-                    target_hash,
-                    tag,
-                    transport_id: None,
-                    hops,
-                })
-            }
-            PAYLOAD_WITH_TID => {
-                let mut target_hash = [0u8; ADDRESS_LEN];
-                target_hash.copy_from_slice(&payload[..ADDRESS_LEN]);
-                let mut tid = [0u8; ADDRESS_LEN];
-                tid.copy_from_slice(&payload[ADDRESS_LEN..2 * ADDRESS_LEN]);
-                let mut tag = [0u8; TAG_LEN];
-                tag.copy_from_slice(&payload[2 * ADDRESS_LEN..]);
-                Ok(Self {
-                    target_hash,
-                    tag,
-                    transport_id: Some(tid),
-                    hops,
-                })
-            }
-            n => Err(PathParseError::BadPayloadLen { got: n }),
+        if payload.len() != PAYLOAD_PLAIN {
+            return Err(PathParseError::BadPayloadLen { got: payload.len() });
         }
+        let mut target_hash = [0u8; ADDRESS_LEN];
+        target_hash.copy_from_slice(&payload[..ADDRESS_LEN]);
+        let mut tag = [0u8; TAG_LEN];
+        tag.copy_from_slice(&payload[ADDRESS_LEN..]);
+        Ok(Self {
+            target_hash,
+            tag,
+            hops,
+        })
     }
 }
 
@@ -249,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn build_without_transport_id_roundtrip() {
+    fn build_roundtrip() {
         let pr = PathRequest::new([0xAA; ADDRESS_LEN], [0x55; TAG_LEN]);
         let bytes = pr.to_bytes();
         assert_eq!(bytes.len(), HEADER1_OVERHEAD + ADDRESS_LEN + TAG_LEN);
@@ -257,21 +232,19 @@ mod tests {
         assert_eq!(bytes[1], 0); // hops
         let parsed = PathRequest::from_bytes(&bytes).unwrap();
         assert_eq!(parsed, pr);
-        assert_eq!(parsed.transport_id, None);
     }
 
+    /// TASK-625: a payload carrying an RNS relay's `transport_id` is refused;
+    /// on our wire no node names itself in a path request.
     #[test]
-    fn parses_payload_with_transport_id() {
-        let pr = PathRequest {
-            target_hash: [0xAA; ADDRESS_LEN],
-            tag: [0x55; TAG_LEN],
-            transport_id: Some([0xBB; ADDRESS_LEN]),
-            hops: 0,
-        };
-        let bytes = pr.to_bytes();
-        assert_eq!(bytes.len(), HEADER1_OVERHEAD + 2 * ADDRESS_LEN + TAG_LEN);
-        let parsed = PathRequest::from_bytes(&bytes).unwrap();
-        assert_eq!(parsed, pr);
+    fn refuses_a_payload_with_a_transport_id() {
+        let mut bytes = PathRequest::new([0xAA; ADDRESS_LEN], [0x55; TAG_LEN]).to_bytes();
+        let tag_at = bytes.len() - TAG_LEN;
+        bytes.splice(tag_at..tag_at, [0xBB; ADDRESS_LEN]);
+        assert!(matches!(
+            PathRequest::from_bytes(&bytes),
+            Err(PathParseError::BadPayloadLen { got }) if got == 2 * ADDRESS_LEN + TAG_LEN
+        ));
     }
 
     #[test]

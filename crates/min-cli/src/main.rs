@@ -1053,9 +1053,10 @@ async fn listen(server: String, seconds: u64) -> Result<()> {
             // in `destination`.
             Ok(Some(packet)) => match packet.verify(None) {
                 Ok(public_identity) => {
-                    let relay = match packet.transport_id {
-                        Some(tid) => format!(" via {} (hops={})", hex::encode(tid), packet.hops),
-                        None => String::new(),
+                    let relay = if packet.relayed {
+                        format!(" via relay (hops={})", packet.hops)
+                    } else {
+                        String::new()
                     };
                     println!(
                         "announce destination={} identity={} app_data={}{}",

@@ -5,12 +5,11 @@
 //! CLI:
 //!   --target-hash <32hex>      required 16-byte target destination_hash
 //!   --tag <32hex>              required 16-byte tag
-//!   --transport-id <32hex>     optional 16-byte transport_id (relay mode)
 //!
 //! Outputs KV lines:
 //!   target_hash=<hex>
 //!   tag=<hex>
-//!   transport_id=<hex|none>
+//!   transport_id=none           (TASK-625: never on our wire; kept for the verifier)
 //!   path_request_dest_hash=<hex>
 //!   bytes=<hex>
 //!   bytes_len=<int>
@@ -41,7 +40,6 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut target: Option<String> = None;
     let mut tag: Option<String> = None;
-    let mut transport_id: Option<String> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -54,10 +52,6 @@ fn main() {
                 tag = Some(args.get(i + 1).expect("--tag <hex>").clone());
                 i += 2;
             }
-            "--transport-id" => {
-                transport_id = Some(args.get(i + 1).expect("--transport-id <hex>").clone());
-                i += 2;
-            }
             other => panic!("unknown argument: {other}"),
         }
     }
@@ -65,22 +59,13 @@ fn main() {
     let target =
         parse_hex_array::<ADDRESS_LEN>(&target.expect("missing --target-hash"), "--target-hash");
     let tag = parse_hex_array::<16>(&tag.expect("missing --tag"), "--tag");
-    let transport_id = transport_id.map(|s| parse_hex_array::<ADDRESS_LEN>(&s, "--transport-id"));
 
-    let pr = PathRequest {
-        target_hash: target,
-        tag,
-        transport_id,
-        hops: 0,
-    };
+    let pr = PathRequest::new(target, tag);
     let bytes = pr.to_bytes();
 
     println!("target_hash={}", hex::encode(target));
     println!("tag={}", hex::encode(tag));
-    match transport_id {
-        Some(tid) => println!("transport_id={}", hex::encode(tid)),
-        None => println!("transport_id=none"),
-    }
+    println!("transport_id=none");
     println!(
         "path_request_dest_hash={}",
         hex::encode(path_request_destination_hash())

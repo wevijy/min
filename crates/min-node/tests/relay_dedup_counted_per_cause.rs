@@ -283,7 +283,6 @@ fn path_request_of() -> PathRequest {
     PathRequest {
         target_hash: [0x51; min_identity::ADDRESS_LEN],
         tag: [0x52; 16],
-        transport_id: None,
         hops: 1,
     }
 }
@@ -415,7 +414,6 @@ async fn path_request_duplicate_trace_carries_target_and_tag() {
     let pr = PathRequest {
         target_hash: [0x71; min_identity::ADDRESS_LEN],
         tag: [0x72; 16],
-        transport_id: None,
         hops: 1,
     };
     let target_hex = hex::encode(pr.target_hash);

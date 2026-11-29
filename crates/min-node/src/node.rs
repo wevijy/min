@@ -744,7 +744,6 @@ pub async fn node_loop<T: Transport>(
         min_ratchet::pqxdh::derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
 
     let path_ttl = Duration::from_secs(config.path.ttl_secs);
-    let our_transport_id = me.public().hash();
 
     // PROD-ASYNC-BLOCKING-IO (boot carry): the boot-time bulk SQLite reads
     // (path-table warm-up + nonce-journal restore + group-session restore)
@@ -989,7 +988,7 @@ pub async fn node_loop<T: Transport>(
     // bounded globally.
     let path_answer_rl = IncomingPerSourceLimiter::new();
 
-    let relay = RelayState::<TransportAddr>::new(our_transport_id);
+    let relay = RelayState::<TransportAddr>::new();
     // SIM-FIND-13: suppression of relay duplicates of LR, by hops, as for Data and
     // announces. The former 500 ms window (SIM-FIND-4) did NOT hold the loop: a copy
     // goes round the mesh for longer than the window, and on the `ble_sparse` r=30
@@ -1310,7 +1309,6 @@ pub async fn node_loop<T: Transport>(
         config: &config,
         delivery_policy,
         identity_name: &identity_name,
-        our_transport_id,
         me: &me,
         my_lxmf_dest: &my_lxmf_dest,
         my_propagation_dest: &my_propagation_dest,
@@ -1467,7 +1465,6 @@ pub async fn node_loop<T: Transport>(
             on_path_retry(
                 clock,
                 &config,
-                our_transport_id,
                 &me,
                 &my_lxmf_dest,
                 &transport,

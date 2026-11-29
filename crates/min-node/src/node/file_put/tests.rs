@@ -43,7 +43,6 @@ impl Scene {
                 min_path::PathEntry {
                     public_identity: node_id.public(),
                     hops: 1,
-                    transport_id: None,
                     app_data: crate::pn_announce::encode(true, 0, 0, max, "pn"),
                     last_seen: std::time::Instant::now(),
                     announce_wire: None,

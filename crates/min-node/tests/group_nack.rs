@@ -93,7 +93,6 @@ fn scene() -> Scene {
         PathEntry {
             public_identity: alice.public(),
             hops: 1,
-            transport_id: None,
             app_data: Vec::new(),
             last_seen: std::time::Instant::now(),
             announce_wire: None,

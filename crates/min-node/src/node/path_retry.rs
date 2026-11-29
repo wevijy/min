@@ -12,7 +12,6 @@ use super::*;
 pub(super) async fn on_path_retry<T: Transport>(
     clock: Clock,
     config: &Config,
-    our_transport_id: [u8; ADDRESS_LEN],
     me: &Arc<PrivateIdentity>,
     my_lxmf_dest: &Destination,
     transport: &T,
@@ -48,19 +47,10 @@ pub(super) async fn on_path_retry<T: Transport>(
         let Some(owed) = state.paths.pending_path_answers.remove(&target) else {
             continue;
         };
-        let answer = crate::relay::path_answer_from_table(
-            &min_packet::PathRequest {
-                target_hash: target,
-                tag: [0u8; min_packet::TAG_LEN],
-                // The requester is no longer here: the gate
-                // "the requester = our next_hop" passed
-                // at receipt, when `transport_id` was there.
-                transport_id: None,
-                hops: 0,
-            },
-            state.paths.path_table.get(&target),
-            our_transport_id,
-        );
+        // The gate "the requester = our next_hop" passed at receipt
+        // (`recv.rs`), asker by asker.
+        let answer =
+            crate::relay::path_answer_from_table(state.paths.path_table.get(&target), false);
         let crate::relay::PathAnswer::Send(wire) = answer else {
             tracing::debug!(
                 target = %hex::encode(target),

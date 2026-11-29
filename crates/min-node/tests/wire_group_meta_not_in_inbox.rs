@@ -38,7 +38,6 @@ fn table_knowing(sender: &PrivateIdentity) -> PathTable {
         min_path::PathEntry {
             public_identity: sender.public(),
             hops: 1,
-            transport_id: None,
             app_data: Vec::new(),
             last_seen: std::time::Instant::now(),
             announce_wire: None,

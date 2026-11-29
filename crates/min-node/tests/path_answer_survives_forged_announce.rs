@@ -34,7 +34,7 @@
 //!   announce must work |
 //! | `own` | the victim's own card, not relayed | 1 — it reaches one hop only (TASK-376) |
 //!
-//! The forged and genuine cards come relayed (`transport_id` set): only such a
+//! The forged and genuine cards come relayed (HEADER_2): only such a
 //! copy cancels, as in RNS (`Transport.py:1700-1722`).
 //!
 //! The `genuine` arm here is load-bearing, not "for completeness": without it the fix
@@ -47,7 +47,7 @@ use std::net::Ipv6Addr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
+use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::{node_loop, EventSink, NodeContext, NodeEvent};
 use min_packet::{AnnouncePacket, PathRequest};
@@ -65,12 +65,9 @@ enum InGrace {
     OwnCard,
 }
 
-/// Another relay's id on a relayed copy of the victim's card.
-const OTHER_RELAY: [u8; ADDRESS_LEN] = [0x77; ADDRESS_LEN];
-
 /// `card` as another relay passes it on: header type 2, its `transport_id`.
 fn relayed(mut card: AnnouncePacket) -> AnnouncePacket {
-    card.transport_id = Some(OTHER_RELAY);
+    card.relayed = true;
     card.hops = 2;
     card
 }
@@ -203,6 +200,12 @@ async fn answers_for_victim(in_grace: InGrace) -> usize {
         addr: "fe80::1".parse::<Ipv6Addr>().unwrap(),
         scope_id: 1,
     };
+    // TASK-625: the asker is another neighbour. The one the card came from is
+    // our next hop to the victim and is not answered from our table.
+    let asker = TransportAddr::Udp {
+        addr: "fe80::2".parse::<Ipv6Addr>().unwrap(),
+        scope_id: 1,
+    };
 
     // 1. The node learns the path to the victim — otherwise it has nothing to answer with,
     //    and all three arms
@@ -223,7 +226,7 @@ async fn answers_for_victim(in_grace: InGrace) -> usize {
     // 2. A foreign `PathRequest` about the victim — creates a deferred answer for the grace.
     transport_tx
         .send(TransportEvent::Packet {
-            from: neighbour,
+            from: asker,
             packet: Box::new(IncomingPacket::PathRequest(PathRequest::new(
                 victim_hash,
                 [0xA5u8; min_packet::path::TAG_LEN],

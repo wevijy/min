@@ -301,8 +301,11 @@ fn the_source_gate_names_a_cause_for_every_kind_of_stranger() {
 /// Found by enumeration (`search_a_seed_that_masks_into_an_announce` below):
 /// 15300 seeds were examined, 937 of them gave a masked `flags` byte of
 /// "Announce+Single", and exactly one passed `AnnouncePacket::from_bytes`
-/// in full. The value itself is not baked into the name — the name outlives the value.
-const ANNOUNCE_MASK_SEED: u64 = 15_299;
+/// in full. TASK-625 changed the HEADER_2 layout (no `transport_id`), and the
+/// search, re-run 2026-11-29, examined 3051 seeds, 213 of them
+/// "Announce+Single", the first to parse giving flags `0x91`.
+/// The value itself is not baked into the name — the name outlives the value.
+const ANNOUNCE_MASK_SEED: u64 = 3_050;
 
 /// A neighbour's frame, FULLY determined by the seed. Nothing random remains in the chain:
 /// the identity is derived from the seed, `AnnouncePacket::build`
@@ -347,6 +350,15 @@ fn search_a_seed_that_masks_into_an_announce() {
         // the search is looking for the wrong thing, not that the sought one is absent.
         if f != 0xFF && (f & 0b11) == 0b01 && ((f >> 2) & 0b11) == 0b00 {
             flags_hit += 1;
+        }
+        // The same question claim 1 of the acceptance asks: the IFAC gate in
+        // `try_parse_packet` now refuses every foreign frame, so the search asks
+        // the parser below it.
+        if min_packet::AnnouncePacket::from_bytes(&framed).is_ok() {
+            println!("FOUND: seed = {seed}, flags = 0x{f:02x}");
+            println!("seeds examined: {}", seed + 1);
+            println!("of which flags Announce+Single: {flags_hit}");
+            return;
         }
         match try_parse_packet(&framed) {
             Some(IncomingPacket::Announce(_)) => {

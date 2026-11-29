@@ -164,7 +164,6 @@ fn seed_path(table: &mut PathTable, target_pub: &PublicIdentity, target_dest: [u
         PathEntry {
             public_identity: target_pub.clone(),
             hops: 1,
-            transport_id: None,
             app_data: Vec::new(),
             last_seen: std::time::Instant::now(),
             announce_wire: None,
