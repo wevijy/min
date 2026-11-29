@@ -623,14 +623,19 @@ impl FilePulls {
                 .insert((pull.file_id, pull.from_holder), now + PULL_RETRY);
             self.next_from_holder
                 .insert(pull.file_id, !pull.from_holder);
-        } else {
-            // TASK-587 item 8: a pull that ended without failing leaves no
-            // refusal, pause or turn behind for its file.
-            self.refused.remove(&pull.file_id);
-            self.retry_at.remove(&(pull.file_id, !pull.from_holder));
-            self.next_from_holder.remove(&pull.file_id);
         }
         Some(pull)
+    }
+
+    /// TASK-587 item 8: `file_id` arrived whole; no refusal, pause or turn
+    /// of it stays behind. Not part of [`Self::end`]: a refusal ends its
+    /// pull with `end(.., None)` before it is noted, and forgetting the
+    /// other source's refusal there would never let "both refused" come.
+    pub fn note_finished(&mut self, file_id: &[u8; FILE_ID_LEN]) {
+        self.refused.remove(file_id);
+        self.retry_at.remove(&(*file_id, false));
+        self.retry_at.remove(&(*file_id, true));
+        self.next_from_holder.remove(file_id);
     }
 
     /// A pull of `file_id` could not start: its next try waits

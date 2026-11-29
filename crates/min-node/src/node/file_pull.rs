@@ -809,6 +809,7 @@ pub(super) async fn on_answer<T: Transport>(
                     })
                     .unwrap_or_default();
                 state.file_pulls.end(&link_id, None);
+                state.file_pulls.note_finished(&file_id);
                 info!(
                     file_id = %hex::encode(file_id),
                     bytes = row.size,

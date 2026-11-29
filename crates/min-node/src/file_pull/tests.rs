@@ -503,8 +503,28 @@ fn a_finished_pull_leaves_no_refusal_behind() {
     );
     pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], true, t0);
     assert!(pulls.end(&LINK, None).is_some(), "the pull finished");
+    pulls.note_finished(&ID);
     assert!(
         !pulls.note_refused(ID, true),
         "a refusal from before the finished pull still counted"
     );
+}
+
+/// TASK-587 item 8, the cure's own question: a refusal ends its pull with
+/// `end(.., None)` before it is noted (`node/file_pull.rs`, `NotServed`),
+/// so ending must not forget the other source's refusal — or "both
+/// refused" never comes and the pull turns between them for good.
+#[test]
+fn refusals_from_both_sources_still_add_up() {
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, t0);
+    assert!(pulls.end(&LINK, None).is_some());
+    assert!(
+        !pulls.note_refused(ID, false),
+        "the sender refused: one of two"
+    );
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], true, t0);
+    assert!(pulls.end(&LINK, None).is_some());
+    assert!(pulls.note_refused(ID, true), "the holder refused too: both");
 }
