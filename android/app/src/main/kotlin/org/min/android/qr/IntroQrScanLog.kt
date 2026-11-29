@@ -24,14 +24,17 @@ class IntroQrScanLog(private val frameIntervalMs: Long, private val now: () -> L
     /** One decoded QR text, whatever it holds. */
     fun decoded(text: String) {
         decodes++
-        val frame = IntroQr.parse(text) ?: return
+        // TASK-637: a fountain frame counts by its place in the loop.
+        val (index, of) = IntroQr.parse(text)?.let { it.index to it.total }
+            ?: IntroQr.fountainFrame(text)?.let { it.index to it.loop }
+            ?: return
         ours++
         if (firstAt == null) firstAt = now()
-        if (frame.total != total) {
-            total = frame.total
+        if (of != total) {
+            total = of
             seen = IntArray(total)
         }
-        seen[frame.index]++
+        seen[index]++
     }
 
     /** Whether any frame of ours was seen, so a scan that saw none logs nothing. */

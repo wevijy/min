@@ -156,3 +156,146 @@ fn parse_link_takes_padding_as_java_does() {
     assert_eq!(parse_link("min://intro?c=AQ=="), Some(vec![1]));
     assert_eq!(parse_link("min://intro?c=AQ="), None);
 }
+
+// ---- TASK-637: fountain frames ----
+
+fn largest_card() -> Vec<u8> {
+    // The largest card of `IntroQrTest`: fixed part 7090 B plus a 64 B name.
+    (0..7154u32)
+        .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+        .collect()
+}
+
+/// TASK-637 AC#4: the camera misses a third of the frames of the loop and
+/// the card still assembles before the loop ends. Control, the defect: the
+/// same misses on the `MINC1:` loop leave frames that only the next loop
+/// brings — every one of its frames is needed.
+#[test]
+#[allow(clippy::print_stdout)] // the run's frame count is the measurement
+fn card_assembles_with_missed_frames() {
+    let card = largest_card();
+    let frames = qr_fountain_frames(&card).unwrap();
+    let needed = qr_fountain_needed(card.len());
+    assert_eq!(frames.len(), QR_FOUNTAIN_LOOP_FACTOR * needed, "the loop");
+    let missed = |i: usize| i % 3 == 0;
+
+    let mut asm = QrFountainAssembler::default();
+    let mut assembled_at = None;
+    for (i, frame) in frames.iter().enumerate().filter(|(i, _)| !missed(*i)) {
+        if let QrOffer::Complete(bytes) = asm.offer(frame) {
+            assert_eq!(bytes, card);
+            assembled_at = Some(i);
+            break;
+        }
+    }
+    let at = assembled_at.expect("assembled within one loop despite a third missed");
+    println!(
+        "fountain: {needed} needed, assembled at frame {at} of {}",
+        frames.len()
+    );
+
+    let old = qr_frames(&card).unwrap();
+    let caught = (0..old.len()).filter(|i| !missed(*i)).count();
+    assert!(
+        caught < old.len(),
+        "control: with the same misses one MINC1 loop lacks {} of {} frames",
+        old.len() - caught,
+        old.len()
+    );
+}
+
+/// Any `needed` distinct frames, source or repair, in any order.
+#[test]
+fn any_frames_of_the_loop_assemble_in_any_order() {
+    let card = largest_card();
+    let frames = qr_fountain_frames(&card).unwrap();
+    let needed = qr_fountain_needed(card.len());
+    // Repair frames only, last first: no source frame at all.
+    let mut asm = QrFountainAssembler::default();
+    let mut fed = 0;
+    let mut out = None;
+    for frame in frames[needed..].iter().rev() {
+        fed += 1;
+        if let QrOffer::Complete(bytes) = asm.offer(frame) {
+            out = Some(bytes);
+            break;
+        }
+    }
+    assert_eq!(out.as_deref(), Some(&card[..]), "repair frames alone");
+    assert!(
+        fed <= needed + 2,
+        "{fed} frames for {needed} source symbols"
+    );
+}
+
+/// Repeats and foreign texts change nothing; two cards on screen at once
+/// are kept apart.
+#[test]
+fn repeats_foreign_texts_and_two_cards_are_told_apart() {
+    let a = largest_card();
+    let b: Vec<u8> = a.iter().map(|x| x ^ 0x5A).take(1001).collect();
+    let (fa, fb) = (
+        qr_fountain_frames(&a).unwrap(),
+        qr_fountain_frames(&b).unwrap(),
+    );
+    let mut asm = QrFountainAssembler::default();
+    assert_eq!(asm.offer("https://example.com"), QrOffer::Ignored);
+    assert_eq!(
+        asm.offer(&qr_frames(&a).unwrap()[0]),
+        QrOffer::Ignored,
+        "MINC1 is not ours"
+    );
+    assert_eq!(asm.offer("MINC2:not base45 ~"), QrOffer::Ignored);
+    let first = asm.offer(&fa[0]);
+    assert_eq!(asm.offer(&fa[0]), first, "a repeat counts once");
+    let mut done = (None, None);
+    for i in 0..fa.len().max(fb.len()) {
+        if let Some(f) = fb.get(i) {
+            if let QrOffer::Complete(x) = asm.offer(f) {
+                done.1 = Some(x);
+            }
+        }
+        if let Some(f) = fa.get(i) {
+            if let QrOffer::Complete(x) = asm.offer(f) {
+                done.0 = Some(x);
+            }
+        }
+    }
+    assert_eq!(done.0.as_deref(), Some(&a[..]));
+    assert_eq!(done.1.as_deref(), Some(&b[..]));
+}
+
+#[test]
+fn a_fountain_frame_stays_the_size_of_an_old_one() {
+    let card = largest_card();
+    let new = qr_fountain_frames(&card).unwrap();
+    let old = qr_frames(&card).unwrap();
+    assert!(
+        new.iter().map(String::len).max() <= old.iter().map(String::len).max(),
+        "a MINC2 frame must fit where a MINC1 frame did"
+    );
+    assert!(qr_fountain_frames(&[]).is_err());
+    assert!(qr_fountain_frames(&vec![0; QR_FOUNTAIN_MAX_CARD + 1]).is_err());
+    assert!(qr_fountain_frames(&vec![1; QR_FOUNTAIN_MAX_CARD]).is_ok());
+}
+
+/// TASK-637: the fountain loop of the corpus card, which the Kotlin side
+/// reads the header of (`IntroQr.fountainFrame`) and the phone assembles
+/// through `min-ffi`. RaptorQ is deterministic, so the loop is pinned.
+#[test]
+fn fountain_frames_match_the_corpus() {
+    let v = vectors();
+    let pinned: Vec<String> = VECTORS
+        .lines()
+        .filter_map(|l| l.strip_prefix("fountain_frame="))
+        .map(str::to_owned)
+        .collect();
+    let made = qr_fountain_frames(&v.card).unwrap();
+    assert_eq!(
+        pinned.len(),
+        6,
+        "the corpus lost lines; made:\n{}",
+        made.join("\n")
+    );
+    assert_eq!(made, pinned);
+}

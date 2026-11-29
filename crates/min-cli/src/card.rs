@@ -133,7 +133,7 @@ pub(crate) async fn show(
         println!("{}", intro_carrier::link(&card));
         return Ok(());
     }
-    let frames = render_frames(&intro_carrier::qr_frames(&card)?)?;
+    let frames = render_frames(&intro_carrier::qr_fountain_frames(&card)?)?;
     let address = Destination::single_input(&me.public(), LXMF_APP_NAME, &[DELIVERY_ASPECT])?;
     let mut err = std::io::stderr();
     // Clear once; then each frame overwrites the last from the top.

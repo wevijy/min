@@ -88,6 +88,7 @@ mod event_convert;
 mod events;
 mod history;
 mod identity_files;
+mod intro_qr;
 mod pending_drain;
 mod tcp_peer;
 mod tls;

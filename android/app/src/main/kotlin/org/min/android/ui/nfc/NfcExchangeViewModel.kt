@@ -36,6 +36,9 @@ import org.min.android.nfc.NfcStep
 import org.min.android.nfc.SessionEnd
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
+import uniffi.min_ffi.IntroQrFountain
+import uniffi.min_ffi.IntroQrOffer
+import uniffi.min_ffi.introQrFountainFrames
 
 /**
  * How an imported card reached us; it decides what the import may write
@@ -145,8 +148,15 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    /** TASK-396: the frames of the card the camera is collecting. */
+    /** TASK-396: the frames of the card the camera is collecting (`MINC1:`, builds before TASK-637). */
     private var assembler = IntroQrAssembler()
+
+    /**
+     * TASK-637: the fountain frames (`MINC2:`) the camera is collecting, assembled in
+     * `min-ffi`. Made at the first such frame: the native library is not loaded for a
+     * screen that never scans one (nor in JVM tests of the screens).
+     */
+    private var fountain: IntroQrFountain? = null
 
     /** TASK-637: what the camera saw of this card, for the journal. */
     private var scanLog = newScanLog()
@@ -466,7 +476,11 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             readPublicLink()
             val card = ownCard() ?: return@launch
-            _state.value = _state.value.copy(qrFrames = IntroQr.frames(card))
+            // TASK-637: the fountain loop; the old loop only if the codec refuses the card.
+            val frames = runCatching { introQrFountainFrames(card) }
+                .onFailure { Timber.w(it, "fountain QR frames refused — showing the old loop") }
+                .getOrElse { IntroQr.frames(card) }
+            _state.value = _state.value.copy(qrFrames = frames)
         }
     }
 
@@ -482,22 +496,40 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
     fun offerFrame(text: String) {
         if (_state.value.scan?.complete == true) return
         scanLog.decoded(text)
+        if (text.startsWith(IntroQr.FOUNTAIN_PREFIX)) {
+            val assembler = fountain ?: IntroQrFountain().also { fountain = it }
+            when (val offer = assembler.offer(text)) {
+                is IntroQrOffer.Ignored -> Unit
+                is IntroQrOffer.Progress -> {
+                    val needed = offer.needed.toInt()
+                    // RaptorQ now and then needs a frame or two past `needed`.
+                    _state.value = _state.value.copy(scan = CardScan(minOf(offer.received.toInt(), needed - 1), needed))
+                }
+                is IntroQrOffer.Corrupt -> scanCorrupt()
+                is IntroQrOffer.Complete -> scanComplete(offer.card)
+            }
+            return
+        }
         when (val offer = assembler.offer(text)) {
             IntroQrAssembler.Offer.Ignored -> Unit
             is IntroQrAssembler.Offer.Progress ->
                 _state.value = _state.value.copy(scan = CardScan(offer.received, offer.total))
-            IntroQrAssembler.Offer.Corrupt -> {
-                Timber.w(scanLog.line("corrupt"))
-                _state.value = _state.value.copy(scan = _state.value.scan?.copy(received = 0, corrupt = true))
-            }
-            is IntroQrAssembler.Offer.Complete -> {
-                Timber.i(scanLog.line("done"))
-                scanLog = newScanLog()
-                val total = _state.value.scan?.total ?: 1
-                _state.value = _state.value.copy(scan = CardScan(total, total))
-                viewModelScope.launch { importCard(offer.card, CardSource.CAMERA) }
-            }
+            IntroQrAssembler.Offer.Corrupt -> scanCorrupt()
+            is IntroQrAssembler.Offer.Complete -> scanComplete(offer.card)
         }
+    }
+
+    private fun scanCorrupt() {
+        Timber.w(scanLog.line("corrupt"))
+        _state.value = _state.value.copy(scan = _state.value.scan?.copy(received = 0, corrupt = true))
+    }
+
+    private fun scanComplete(card: ByteArray) {
+        Timber.i(scanLog.line("done"))
+        scanLog = newScanLog()
+        val total = _state.value.scan?.total ?: 1
+        _state.value = _state.value.copy(scan = CardScan(total, total))
+        viewModelScope.launch { importCard(card, CardSource.CAMERA) }
     }
 
     /** Start collecting from scratch ("Another one", or leaving the scanner). */
@@ -506,6 +538,8 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         if (scanLog.started) Timber.i(scanLog.line("gave up"))
         scanLog = newScanLog()
         assembler = IntroQrAssembler()
+        fountain?.destroy()
+        fountain = null
         _state.value = _state.value.copy(scan = null, notice = null)
     }
 

@@ -55,4 +55,20 @@ class IntroCarrierVectorsTest {
         assertTrue("not complete: $done", done is IntroQrAssembler.Offer.Complete)
         assertArrayEquals(card, (done as IntroQrAssembler.Offer.Complete).card)
     }
+
+    /**
+     * TASK-637: the fountain loop is made and assembled in Rust (`min-ffi`);
+     * Kotlin reads only each frame's place in the loop, for the scan journal.
+     */
+    @Test
+    fun fountain_frames_of_the_corpus_name_their_place_in_the_loop() {
+        val frames = values("fountain_frame")
+        assertEquals(6, frames.size)
+        frames.forEachIndexed { i, f ->
+            assertEquals(IntroQr.FountainFrame(index = i, loop = 6), IntroQr.fountainFrame(f))
+        }
+        assertEquals("an old frame is not a fountain one", null, IntroQr.fountainFrame(values("frame").first()))
+        assertEquals(null, IntroQr.fountainFrame(frames.first().dropLast(3)))
+    }
 }
+

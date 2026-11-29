@@ -47,6 +47,38 @@ object IntroQr {
 
     data class Frame(val total: Int, val index: Int, val digest: ByteArray, val chunk: ByteArray)
 
+    /**
+     * TASK-637: prefix of a fountain frame. The fountain codec lives in Rust
+     * (`min_node::intro_carrier`, reached through `min-ffi`); Kotlin reads
+     * only the header, for the scan journal ([fountainFrame]).
+     */
+    const val FOUNTAIN_PREFIX = "MINC2:"
+
+    /** `min_node::intro_carrier::QR_SYMBOL_BYTES` — card bytes per fountain frame. */
+    private const val FOUNTAIN_SYMBOL_BYTES = 416
+
+    /** `QR_FOUNTAIN_LOOP_FACTOR` — distinct frames the loop shows per source frame. */
+    private const val FOUNTAIN_LOOP_FACTOR = 2
+
+    /** Digest, card length, RaptorQ payload id: the fountain frame's header. */
+    private const val FOUNTAIN_HEADER = DIGEST_LEN + 2 + 4
+
+    /** A fountain frame's place in its loop: the symbol id and the loop length. */
+    data class FountainFrame(val index: Int, val loop: Int)
+
+    /** The header of a fountain frame, or `null` for anything else; nothing is decoded. */
+    fun fountainFrame(text: String): FountainFrame? {
+        if (!text.startsWith(FOUNTAIN_PREFIX)) return null
+        val raw = Base45.decode(text.substring(FOUNTAIN_PREFIX.length)) ?: return null
+        if (raw.size != FOUNTAIN_HEADER + FOUNTAIN_SYMBOL_BYTES) return null
+        val len = ((raw[DIGEST_LEN].toInt() and 0xFF) shl 8) or (raw[DIGEST_LEN + 1].toInt() and 0xFF)
+        if (len == 0) return null
+        val esi = ((raw[DIGEST_LEN + 3].toInt() and 0xFF) shl 16) or
+            ((raw[DIGEST_LEN + 4].toInt() and 0xFF) shl 8) or (raw[DIGEST_LEN + 5].toInt() and 0xFF)
+        val loop = (len + FOUNTAIN_SYMBOL_BYTES - 1) / FOUNTAIN_SYMBOL_BYTES * FOUNTAIN_LOOP_FACTOR
+        return if (esi < loop) FountainFrame(esi, loop) else null
+    }
+
     /** The frames of [card], in order. */
     fun frames(card: ByteArray): List<String> {
         val chunks = card.toList().chunked(CHUNK_BYTES).map { it.toByteArray() }

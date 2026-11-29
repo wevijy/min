@@ -127,15 +127,16 @@ fn card_add_refuses_a_foreign_text_and_a_forged_card() {
     }
 }
 
-/// The largest card — a 64-byte name — is 18 frames, and every one fits
-/// version 14 at level L: 81 columns with the quiet zone.
+/// The largest card — a 64-byte name — is 18 source frames, a fountain loop
+/// of 36 (TASK-637), and every one fits version 14 at level L: 81 columns
+/// with the quiet zone.
 #[test]
 fn the_largest_cards_frames_fit_version_14() {
     let pc = PrivateIdentity::generate();
     let store = min_store::Store::open_in_memory().unwrap();
     let card = own_card(&pc, &store, &"Я".repeat(32), NOW_SECS).unwrap();
-    let frames = intro_carrier::qr_frames(&card).unwrap();
-    assert_eq!(frames.len(), 18);
+    let frames = intro_carrier::qr_fountain_frames(&card).unwrap();
+    assert_eq!(frames.len(), 36);
     for (frame, rendered) in frames.iter().zip(render_frames(&frames).unwrap()) {
         let code = qrcode::QrCode::with_error_correction_level(frame, qrcode::EcLevel::L).unwrap();
         assert!(

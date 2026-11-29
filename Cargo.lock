@@ -1996,6 +1996,7 @@ dependencies = [
  "min-store",
  "min-transport",
  "rand",
+ "raptorq",
  "rustix",
  "serde",
  "serde_json",
@@ -2730,6 +2731,12 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "raptorq"
+version = "2.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69817398c33b84f78ff95d94a30b010a1bc422758a309f7e506bbbb57130e541"
 
 [[package]]
 name = "rayon"
