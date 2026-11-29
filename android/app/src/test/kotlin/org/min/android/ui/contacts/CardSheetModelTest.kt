@@ -192,4 +192,29 @@ class CardSheetModelTest {
         )
         assertEquals(CardSheetState(CardSheetMode.SCAN), state)
     }
+
+    /**
+     * TASK-632: the link of a saved contact said «Other is in your contacts»
+     * — the name its card carried — while the contact is saved as «Peer». The
+     * sheet names a saved contact by the name it is shown by; a stranger and
+     * a contact saved without a name keep the card's name (live controls).
+     */
+    @Test
+    fun the_link_of_a_saved_contact_names_its_saved_name() {
+        val peeked = NfcNotice.LinkPeeked("Other", bob)
+        assertEquals(
+            CardSheetEvent.LinkRead("Peer", bob, known = true),
+            linkAnswer(peeked) { "Peer" },
+        )
+        assertEquals(
+            "a contact saved without a name",
+            CardSheetEvent.LinkRead("Other", bob, known = true),
+            linkAnswer(peeked) { "" },
+        )
+        assertEquals(
+            "a stranger",
+            CardSheetEvent.LinkRead("Other", bob, known = false),
+            linkAnswer(peeked) { null },
+        )
+    }
 }

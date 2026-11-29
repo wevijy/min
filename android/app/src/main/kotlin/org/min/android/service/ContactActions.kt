@@ -86,6 +86,13 @@ class ContactActions internal constructor(
     fun shownName(hash: String): String? = contactStore.displayName(hash)
 
     /**
+     * TASK-632: the name a saved contact is shown by — `""` when it has none —
+     * and `null` for anybody who is not a contact. The link sheet names a saved
+     * contact by it, not by the name the link's card carries.
+     */
+    fun knownAs(hash: String): String? = if (isContact(hash)) shownName(hash).orEmpty() else null
+
+    /**
      * UX-B: set/clear the alias (blank/null — remove). Updates the name in the
      * already visible chat immediately + republish, so the UI does not wait for a restart.
      */

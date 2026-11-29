@@ -43,7 +43,7 @@ class CardSheetBackTest {
                     onOpenChat = { _, _ -> },
                     onCardImported = { _, _ -> },
                     onAddContact = {},
-                    isContact = { false },
+                    knownAs = { null },
                 )
             }
         }

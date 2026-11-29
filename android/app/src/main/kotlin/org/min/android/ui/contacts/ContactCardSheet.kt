@@ -59,7 +59,7 @@ enum class CardSheetMode { SHOW, SCAN }
  * [onCardImported] gets the address and how the card came (the host decides
  * what that may write). A pasted [link] (or one opened as `min://intro`)
  * reaches the chat list and the contact list only after "Add …?"; the link
- * of somebody [isContact] already knows asks nothing.
+ * of somebody [knownAs] names — a saved contact — asks nothing.
  */
 @Composable
 internal fun ContactCardSheet(
@@ -68,7 +68,7 @@ internal fun ContactCardSheet(
     onOpenChat: (hash: String, name: String) -> Unit,
     onCardImported: (hash: String, source: CardSource) -> Unit,
     onAddContact: (hash: String) -> Unit,
-    isContact: (hash: String) -> Boolean,
+    knownAs: (hash: String) -> String?,
     link: String? = null,
     vm: NfcExchangeViewModel = viewModel(),
     identityVm: IdentityViewModel = viewModel(),
@@ -104,7 +104,7 @@ internal fun ContactCardSheet(
     // A pasted link is answered through the same notice as every carrier.
     LaunchedEffect(ui.notice) {
         if (nav.link is CardLink.Reading || nav.link is CardLink.Added) {
-            linkAnswer(ui.notice, isContact)?.let(dispatch)
+            linkAnswer(ui.notice, knownAs)?.let(dispatch)
         }
     }
     LaunchedEffect(nav.tab, nav.tap) {
@@ -191,16 +191,23 @@ private fun CardTabs(
     }
 }
 
-/** What the import of a pasted link said, as a sheet event; `null` — nothing yet. */
-private fun linkAnswer(notice: NfcNotice?, isContact: (String) -> Boolean): CardSheetEvent? = when (notice) {
+/**
+ * What the import of a pasted link said, as a sheet event; `null` — nothing yet.
+ * [knownAs] is the name a saved contact is shown by (`""` — it has none), `null`
+ * for anybody else.
+ */
+internal fun linkAnswer(notice: NfcNotice?, knownAs: (String) -> String?): CardSheetEvent? = when (notice) {
     null, is NfcNotice.LinkReady, is NfcNotice.PublicRevokeFailed, is NfcNotice.Added -> null
     // TASK-584: the peek, which wrote nothing, answers the paste.
-    is NfcNotice.LinkPeeked ->
+    is NfcNotice.LinkPeeked -> {
+        val saved = knownAs(notice.hashHex)
+        // TASK-632: a saved contact is named as the user sees it, not by the card.
         CardSheetEvent.LinkRead(
-            notice.name.ifBlank { notice.hashHex.take(8) },
+            saved?.ifBlank { null } ?: notice.name.ifBlank { notice.hashHex.take(8) },
             notice.hashHex,
-            known = isContact(notice.hashHex),
+            known = saved != null,
         )
+    }
     else -> CardSheetEvent.LinkRefused(notice)
 }
 

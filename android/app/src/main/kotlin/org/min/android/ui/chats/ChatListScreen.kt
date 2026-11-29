@@ -203,7 +203,7 @@ fun ChatListScreen(
             },
             onCardImported = nodeVm.contacts::addIntroducedChat,
             onAddContact = nodeVm.contacts::addContact,
-            isContact = nodeVm.contacts::isContact,
+            knownAs = nodeVm.contacts::knownAs,
             onNewGroup = {
                 showNewConv = false
                 onOpenGroups()
@@ -1049,7 +1049,7 @@ private fun ScanCardSheet(
         },
         onCardImported = nodeVm.contacts::addIntroducedChat,
         onAddContact = nodeVm.contacts::addContact,
-        isContact = nodeVm.contacts::isContact,
+        knownAs = nodeVm.contacts::knownAs,
     )
 }
 
