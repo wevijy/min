@@ -22,6 +22,8 @@ import kotlinx.coroutines.withContext
 import org.min.android.store.ContactStore
 import org.min.android.qr.IntroQr
 import org.min.android.qr.IntroQrAssembler
+import org.min.android.qr.IntroQrScanLog
+import org.min.android.ui.components.QR_FRAME_INTERVAL_MS
 import org.min.android.uri.IntroUri
 import org.min.android.MinApp
 import org.min.android.security.sealedContactPrefs
@@ -145,6 +147,11 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** TASK-396: the frames of the card the camera is collecting. */
     private var assembler = IntroQrAssembler()
+
+    /** TASK-637: what the camera saw of this card, for the journal. */
+    private var scanLog = newScanLog()
+
+    private fun newScanLog() = IntroQrScanLog(QR_FRAME_INTERVAL_MS) { android.os.SystemClock.elapsedRealtime() }
 
     /**
      * TASK-398: a tap is under way on this side; the role must not flip
@@ -474,13 +481,18 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun offerFrame(text: String) {
         if (_state.value.scan?.complete == true) return
+        scanLog.decoded(text)
         when (val offer = assembler.offer(text)) {
             IntroQrAssembler.Offer.Ignored -> Unit
             is IntroQrAssembler.Offer.Progress ->
                 _state.value = _state.value.copy(scan = CardScan(offer.received, offer.total))
-            IntroQrAssembler.Offer.Corrupt ->
+            IntroQrAssembler.Offer.Corrupt -> {
+                Timber.w(scanLog.line("corrupt"))
                 _state.value = _state.value.copy(scan = _state.value.scan?.copy(received = 0, corrupt = true))
+            }
             is IntroQrAssembler.Offer.Complete -> {
+                Timber.i(scanLog.line("done"))
+                scanLog = newScanLog()
                 val total = _state.value.scan?.total ?: 1
                 _state.value = _state.value.copy(scan = CardScan(total, total))
                 viewModelScope.launch { importCard(offer.card, CardSource.CAMERA) }
@@ -490,6 +502,9 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Start collecting from scratch ("Another one", or leaving the scanner). */
     fun resetScan() {
+        // TASK-637: a scan left before the card assembled is journalled too.
+        if (scanLog.started) Timber.i(scanLog.line("gave up"))
+        scanLog = newScanLog()
         assembler = IntroQrAssembler()
         _state.value = _state.value.copy(scan = null, notice = null)
     }
