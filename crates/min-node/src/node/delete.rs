@@ -152,9 +152,10 @@ pub(super) fn apply_incoming(
         // TASK-551: the message is not here — its tombstone keeps it out
         // if it comes, and there is no bubble or notification to drop, so
         // a foreign node gets no event in the unbounded reliable lane.
-        // Under a locked store the row waits for the unlock (`pending`):
-        // that one is told, with 0, since the UI still shows it.
-        Ok(erasure) if erasure.rows == 0 && !erasure.pending => {
+        // Under a locked store a row that waits for the unlock (`waiting`)
+        // is told, with 0, since the UI still shows it; with none waiting
+        // the request names nothing here either.
+        Ok(erasure) if erasure.rows == 0 && erasure.waiting == 0 => {
             debug!("delete: the peer's request names no message here")
         }
         Ok(erasure) => emit(

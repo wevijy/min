@@ -300,7 +300,8 @@ fn voice_row(store: &min_store::Store, peer: [u8; ADDRESS_LEN]) {
 /// message that is here, told once each, and the delete under a locked
 /// store: its row waits for the unlock (`Erasure::pending`), yet the UI
 /// still drops the bubble and the notification its text (TASK-505), so it
-/// is told with 0.
+/// is told with 0 — but only when there is a row waiting: a locked store
+/// must not let a foreign node choose the count either.
 #[tokio::test(start_paused = true)]
 async fn a_heard_receipt_or_delete_for_nothing_emits_nothing() {
     let me = PrivateIdentity::generate();
@@ -349,10 +350,19 @@ async fn a_heard_receipt_or_delete_for_nothing_emits_nothing() {
     target_row(&locked, peer, false);
     locked.lock();
     let delete_locked = counts(told_for(&locked, &me, delete()));
+    let mut locked_empty = min_store::Store::open_in_memory().unwrap();
+    locked_empty.lock();
+    let delete_locked_absent = counts(told_for(&locked_empty, &me, delete()));
     assert_eq!(
-        (delete_absent, delete_here, delete_locked),
-        (vec![], vec![1], vec![0]),
+        (
+            delete_absent,
+            delete_here,
+            delete_locked,
+            delete_locked_absent
+        ),
+        (vec![], vec![1], vec![0], vec![]),
         "(a delete of a message not here, of one here, of one here under a \
-         locked store): the absent one is not told"
+         locked store, of one not here under a locked store): the absent \
+         ones are not told"
     );
 }

@@ -50,6 +50,10 @@ pub struct Erasure {
     /// The store is locked: the tombstone is written, the row waits for
     /// [`Store::erase_pending`].
     pub pending: bool,
+    /// Under a locked store, the rows that wait for [`Store::erase_pending`]
+    /// (0 = the message is not here; the tombstone keeps it out if it comes).
+    /// Counted by the plain columns, which need no DEK.
+    pub waiting: usize,
     /// The peer is to be asked to delete it too ([`Store::delete_requests_due`]).
     pub notify: bool,
 }
@@ -163,6 +167,7 @@ impl Store {
             lxmf_ts: resolved.lxmf_ts,
             rows: 0,
             pending: false,
+            waiting: 0,
             notify: false,
         };
         let Some(ts) = resolved.lxmf_ts else {
@@ -194,6 +199,16 @@ impl Store {
         }
         if self.locked {
             out.pending = true;
+            let s = side(resolved.mine);
+            out.waiting = self.conn.query_row(
+                &format!(
+                    "SELECT count(*) FROM {} WHERE {} = ?1 AND lxmf_timestamp_f64 = ?2 \
+                     AND content IS NOT NULL",
+                    s.table, s.peer_col
+                ),
+                params![&peer[..], ts],
+                |r| r.get::<_, i64>(0),
+            )? as usize;
             return Ok(out);
         }
         out.rows = self.erase_tombstoned(peer, resolved.mine, ts)?;

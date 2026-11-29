@@ -399,7 +399,16 @@ fn a_locked_store_erases_after_the_unlock() {
         .erase_direct(PEER, &ChatMessage::ReceivedAt(10.0), false, 2_000)
         .unwrap();
     assert!(out.pending);
+    assert_eq!(out.waiting, 1, "the row waits for the unlock");
     assert_eq!(rows(&s, "inbox"), 1, "control: nothing erased while locked");
+    let absent = s
+        .erase_direct(PEER, &ChatMessage::ReceivedAt(11.0), false, 2_000)
+        .unwrap();
+    assert_eq!(
+        (absent.pending, absent.waiting),
+        (true, 0),
+        "a message not here waits for nothing"
+    );
     assert!(matches!(s.erase_pending(), Err(StoreError::Locked)));
 
     s.unlock(DEK);
