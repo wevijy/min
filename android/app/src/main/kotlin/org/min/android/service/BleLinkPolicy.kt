@@ -317,6 +317,27 @@ internal fun <G : Any> claimCentralLabel(
 }
 
 /**
+ * TASK-635: whether the IDENTITY label just read is already held — by another live
+ * central link, or as a label our server gave out — asked at the IDENTITY read,
+ * before any handshake step, the way the PC asks (TASK-476). The peer's server keys
+ * the label by our address, so the same label on a new connection is the same phone
+ * under another address. [claimCentralLabel] asked only after the challenge, and the
+ * challenge itself resets the peer's state for our address (`OUT_OF_ORDER`), which
+ * took the working link down (field round 2026-11-29). Claims nothing; the claim
+ * after the proof stays, for a race between two connections.
+ */
+internal fun <G : Any> centralLabelHeldElsewhere(
+    centralGatts: Map<String, G>,
+    serverLabels: Map<String, ByteArray>,
+    peerHex: String,
+    gatt: G,
+): Boolean {
+    if (serverLabels.values.any { it.bleIdHex() == peerHex }) return true
+    val holder = centralGatts[peerHex]
+    return holder != null && holder !== gatt
+}
+
+/**
  * TASK-461: how a write request to the GATT server is answered — [status] for the ATT
  * response — and what runs once it is sent ([after]: a notify, a disconnect, a report
  * to the core).

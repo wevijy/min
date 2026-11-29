@@ -1335,6 +1335,13 @@ class BleRadioManager(
             runCatching { gatt.disconnect() }
             return
         }
+        // TASK-635: a label a live link holds is the same phone under another address;
+        // no challenge is sent on this connection, it would reset the peer's state for us.
+        if (centralLabelHeldElsewhere(centralGatts, serverLabelByAddr, peerId.toHex(), gatt)) {
+            Timber.i("BLE central: IDENTITY label held by a live link — no handshake, disconnect %s", pseud(addr))
+            runCatching { gatt.disconnect() }
+            return
+        }
         pendingPeerId[addr] = peerId
         pendingChallengeNonce[addr] = auth.centralOnIdentityClaimed(addr, peerId.toHex())
         val queue = newQueue().also { centralQueues.put(addr, it)?.close() }

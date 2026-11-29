@@ -517,5 +517,36 @@ class BleRadioDecisionsTest {
         connects.gone(redmi)
         assertTrue("after the disconnect a new connection starts again", connects.connected(redmi))
     }
+
+    /**
+     * TASK-635: the label read on IDENTITY decides before any handshake step. The same
+     * label as a live central link means the same phone under another address; a label
+     * our server gave out is someone presenting it. Counterfactual: a check that
+     * answers `false` (the old order: nothing asked before the challenge) turns the
+     * first two assertions red.
+     */
+    @Test
+    fun a_held_label_stops_the_handshake_before_the_challenge() {
+        val held = Any()
+        val fresh = Any()
+        val label = "aa".repeat(BleRadioManager.ID_LEN)
+        assertTrue(
+            "a live link holds the label: no challenge on this connection",
+            centralLabelHeldElsewhere(mapOf(label to held), emptyMap(), label, fresh),
+        )
+        val ours = ByteArray(BleRadioManager.ID_LEN) { 0xAA.toByte() }
+        assertTrue(
+            "a label our server gave out",
+            centralLabelHeldElsewhere(emptyMap<String, Any>(), mapOf("AA:BB:CC:DD:EE:06" to ours), label, fresh),
+        )
+        assertFalse(
+            "control: the connection that holds it is not refused by itself",
+            centralLabelHeldElsewhere(mapOf(label to held), emptyMap(), label, held),
+        )
+        assertFalse(
+            "control: a label nobody holds goes on to the challenge",
+            centralLabelHeldElsewhere(mapOf("bb".repeat(BleRadioManager.ID_LEN) to held), emptyMap(), label, fresh),
+        )
+    }
 }
 
