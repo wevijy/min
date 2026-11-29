@@ -787,6 +787,7 @@
     <string name="verify_instruction">Compare this number with the other person over a trusted channel (in person or by call). If it matches, only the two of you can read this conversation.</string>
     <string name="verify_bad_hash">— couldn\'t get the number —</string>
     <string name="verify_qr_hint">Your contact card — when you meet, have the other person film it from Contacts → Add contact → Scan and hold until all frames are collected (the contact becomes verified by itself):</string>
+    <string name="verify_scan">Scan their QR</string>
     <string name="verify_mark_verified">Mark as verified</string>
     <string name="verify_mark_verified_sub">After you have compared the number by hand</string>
     <string name="verify_peer_address">Contact\'s address</string>
@@ -1089,6 +1090,8 @@
     <string name="card_scan_another">Another one</string>
     <string name="card_scan_camera_needed">Min needs the camera to read your friend\'s QR.</string>
     <string name="card_scan_camera_allow">Allow camera</string>
+    <string name="card_scan_camera_off">Camera is off for Min. Turn it on in the app settings.</string>
+    <string name="card_scan_camera_settings">Open settings</string>
     <string name="card_scan_viewfinder_cd">Camera viewfinder</string>
     <string name="menu_item_checked">Checked</string>
     <string name="onb_name_required">Enter a name: this is how others nearby will see you.</string>

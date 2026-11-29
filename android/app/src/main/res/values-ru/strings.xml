@@ -797,6 +797,7 @@
     <string name="verify_instruction">Сверьте это число с собеседником по доверенному каналу (личная встреча или звонок). Совпало — переписку читаете только вы двое.</string>
     <string name="verify_bad_hash">— не удалось получить число —</string>
     <string name="verify_qr_hint">Ваша визитка — при встрече пусть собеседник откроет «Контакты» → «Добавить контакт» → «Сканировать» и подержит камеру, пока не соберутся все кадры (контакт станет проверенным сам):</string>
+    <string name="verify_scan">Сканировать QR собеседника</string>
     <string name="verify_mark_verified">Отметить проверенным</string>
     <string name="verify_mark_verified_sub">После успешной сверки числа вручную</string>
     <string name="verify_peer_address">Адрес контакта</string>
@@ -1094,6 +1095,8 @@
     <string name="card_scan_another">Ещё один</string>
     <string name="card_scan_camera_needed">Чтобы прочитать QR друга, Min нужна камера.</string>
     <string name="card_scan_camera_allow">Разрешить камеру</string>
+    <string name="card_scan_camera_off">Камера для Min выключена. Включите её в настройках приложения.</string>
+    <string name="card_scan_camera_settings">Открыть настройки</string>
     <string name="card_scan_viewfinder_cd">Видоискатель камеры</string>
     <string name="menu_item_checked">Отмечено</string>
     <string name="onb_name_required">Введите имя: так вас увидят рядом.</string>

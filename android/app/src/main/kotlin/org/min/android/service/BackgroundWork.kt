@@ -110,6 +110,11 @@ fun openAutostart(context: Context) {
     if (!start(context, intent) && intent.component != null) start(context, appDetails(context))
 }
 
+/** TASK-633: Min's page in the system settings, where a permission refused for good is turned back on. */
+fun openAppDetails(context: Context) {
+    if (!start(context, appDetails(context))) Timber.w("no app details screen")
+}
+
 private fun appDetails(context: Context): Intent =
     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri(context))
 

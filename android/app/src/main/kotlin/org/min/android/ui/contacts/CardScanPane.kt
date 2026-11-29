@@ -46,6 +46,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import org.min.android.service.openAppDetails
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.core.app.ActivityCompat
 import org.min.android.R
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.MinIcons
@@ -271,12 +274,22 @@ internal fun CardPrimaryButton(icon: ImageVector, label: String, onClick: () -> 
 @Composable
 private fun Viewfinder(running: Boolean, done: Boolean, linked: Boolean, onFrame: (String) -> Unit) {
     val context = LocalContext.current
-    var granted by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED,
-        )
+    val hasCamera = {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
+    var camera by remember { mutableStateOf(if (hasCamera()) CameraAsk.GRANTED else CameraAsk.ASK) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        val activity = context.findActivity()
+        val rationale = activity != null &&
+            ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
+        camera = afterCameraAnswer(ok, rationale)
+    }
+    // TASK-633: back from the settings with the camera turned on.
+    LifecycleResumeEffect(Unit) {
+        if (camera != CameraAsk.GRANTED && hasCamera()) camera = CameraAsk.GRANTED
+        onPauseOrDispose {}
+    }
+    val granted = camera == CameraAsk.GRANTED
     val accent = MaterialTheme.minColors.accent
     val label = stringResource(R.string.card_scan_viewfinder_cd)
     Box(
@@ -319,16 +332,17 @@ private fun Viewfinder(running: Boolean, done: Boolean, linked: Boolean, onFrame
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.padding(28.dp),
             ) {
+                val forGood = camera == CameraAsk.SETTINGS
                 Text(
-                    stringResource(R.string.card_scan_camera_needed),
+                    stringResource(if (forGood) R.string.card_scan_camera_off else R.string.card_scan_camera_needed),
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center,
                 )
                 CardButton(
                     null,
-                    stringResource(R.string.card_scan_camera_allow),
-                    { ask.launch(Manifest.permission.CAMERA) },
+                    stringResource(if (forGood) R.string.card_scan_camera_settings else R.string.card_scan_camera_allow),
+                    { if (forGood) openAppDetails(context) else ask.launch(Manifest.permission.CAMERA) },
                     Modifier.padding(top = 12.dp),
                 )
             }
@@ -419,4 +433,11 @@ private fun CardScanPaneBadLinkPreview() {
             )
         }
     }
+}
+
+/** The activity behind a composable's context (a sheet wraps it). */
+private tailrec fun android.content.Context.findActivity(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

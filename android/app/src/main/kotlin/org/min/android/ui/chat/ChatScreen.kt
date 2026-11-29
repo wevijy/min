@@ -4,6 +4,8 @@ package org.min.android.ui.chat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import org.min.android.ui.components.textOrEmpty
+import org.min.android.ui.components.rememberKeptInput
 import org.min.android.ui.components.NewMessagesPill
 import org.min.android.ui.components.rememberUndoableDelete
 import android.content.Context
@@ -159,7 +161,10 @@ fun ChatScreen(
     var pendingReply by chatDraft::reply
     // MSGR-EDITDEL B5: state for EditDialog (opened by tapping Edit
     // in the Bubble menu; closed after save/cancel).
-    var editingMsg by remember(peerHashHex) { mutableStateOf<ChatMsg?>(null) }
+    // TASK-633 п.9: the edit dialog and its text outlive a rotation; the
+    // text stays out of the saved-state Bundle (KeptInput).
+    val editing = rememberKeptInput("edit-message:$peerHashHex")
+    val editingMsg = editing.target?.let { id -> messages.firstOrNull { it.id == id } }
     // TASK-417: the message whose "Delete" waits for confirmation.
     var deletingMsg by remember(peerHashHex) { mutableStateOf<ChatMsg?>(null) }
     // MSGR-ATTACH R4c (P1): system photo picker (no runtime-
@@ -555,7 +560,10 @@ fun ChatScreen(
                             // MSGR-EDITDEL B5: Edit/Delete are available only
                             // for my own messages with a wire-ts (mirror REACT).
                             onEdit = if (msg.mine && msg.lxmfTimestampF64 != null) {
-                                { editingMsg = msg }
+                                {
+                                    editing.target = msg.id
+                                    editing.open = true
+                                }
                             } else null,
                             onDelete = when {
                                 // Unit 12: a note is deleted locally by sendId —
@@ -701,10 +709,11 @@ fun ChatScreen(
 
         // MSGR-EDITDEL B5: Edit dialog (opened from Bubble long-press →
         // "Edit"). Pre-filled with the current editContent ?: text; save → sendEdit.
-        editingMsg?.let { m ->
-            var text by remember(m.id) { mutableStateOf(m.editContent ?: m.text) }
+        editingMsg?.takeIf { editing.open }?.let { m ->
+            if (editing.text == null) editing.text = m.editContent ?: m.text
+            var text by editing::textOrEmpty
             MinDialog(
-                onDismissRequest = { editingMsg = null },
+                onDismissRequest = { editing.clear() },
                 title = { Text(stringResource(R.string.chat_edit_title)) },
                 text = {
                     androidx.compose.material3.OutlinedTextField(
@@ -718,14 +727,14 @@ fun ChatScreen(
                     DialogPrimaryButton(
                         onClick = {
                             nodeVm.messaging.sendEdit(peerHashHex, m.lxmfTimestampF64, text.trim())
-                            editingMsg = null
+                            editing.clear()
                         },
                         enabled = text.trim().isNotEmpty()
                             && text.trim() != (m.editContent ?: m.text),
                     ) { Text(stringResource(R.string.chat_edit_save)) }
                 },
                 dismissButton = {
-                    DialogGhostButton(onClick = { editingMsg = null }) {
+                    DialogGhostButton(onClick = { editing.clear() }) {
                         Text(stringResource(R.string.rosters_cancel))
                     }
                 },

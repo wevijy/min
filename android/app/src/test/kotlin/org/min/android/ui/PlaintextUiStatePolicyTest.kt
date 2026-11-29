@@ -46,6 +46,7 @@ class PlaintextUiStatePolicyTest {
         "ui/identity/IdentityScreen.kt::draft" to "profile name edit — public material",
         "ui/identity/IdentityScreen.kt::tried" to "flag \"Save was pressed\" (TASK-558), not the name",
         "ui/verify/VerifyScreen.kt::verified" to "verification result flag",
+        "ui/verify/VerifyScreen.kt::scanning" to "flag \"scan sheet open\" (TASK-633), not the card",
         "ui/backup/BackupPhraseCard.kt::showGate" to "dialog flag",
         "ui/backup/BackupPhraseCard.kt::showDenied" to "dialog flag",
         "navigation/MinNavGraph.kt::tab" to "selected tab name",

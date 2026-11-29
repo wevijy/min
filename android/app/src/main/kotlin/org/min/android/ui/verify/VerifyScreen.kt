@@ -37,6 +37,11 @@ import org.min.android.identity.SafetyNumber
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.AnimatedQr
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.contacts.ContactCardSheet
+import org.min.android.ui.contacts.CardSheetState
+import org.min.android.ui.contacts.CardSheetMode
+import org.min.android.ui.contacts.CardButton
 import org.min.android.ui.components.switchRow
 import org.min.android.ui.nfc.NfcExchangeViewModel
 import org.min.android.ui.theme.MinShapes
@@ -67,6 +72,25 @@ fun VerifyScreen(
     val state by vm.state.collectAsState()
     var verified by rememberSaveable {
         mutableStateOf(nodeVm.contacts.isContactVerified(peerHashHex))
+    }
+    // TASK-633 п.3: the banner says "check via QR", so the other side's QR
+    // is scanned from here; a QR scan of this contact verifies it.
+    var scanning by rememberSaveable { mutableStateOf(false) }
+    if (scanning) {
+        ContactCardSheet(
+            initial = CardSheetState(CardSheetMode.SCAN),
+            onDismiss = { scanning = false },
+            onOpenChat = { _, _ -> scanning = false },
+            onCardImported = { hash, source ->
+                nodeVm.contacts.addIntroducedChat(hash, source)
+                if (hash == peerHashHex) {
+                    verified = nodeVm.contacts.isContactVerified(peerHashHex)
+                    scanning = false
+                }
+            },
+            onAddContact = nodeVm.contacts::addContact,
+            knownAs = nodeVm.contacts::knownAs,
+        )
     }
 
     Column(
@@ -125,6 +149,8 @@ fun VerifyScreen(
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         VerifyCardQr()
                     }
+                    Spacer(Modifier.height(16.dp))
+                    VerifyScanButton(onScan = { scanning = true })
                     Spacer(Modifier.height(20.dp))
                     Row(
                         modifier = Modifier
@@ -153,6 +179,12 @@ fun VerifyScreen(
             }
         }
     }
+}
+
+/** TASK-633 п.3: "Scan their QR" — the other half of the in-person check. */
+@Composable
+internal fun VerifyScanButton(onScan: () -> Unit) {
+    CardButton(MinIcons.Qr, stringResource(R.string.verify_scan), onScan, Modifier.fillMaxWidth())
 }
 
 /** Deriving the number is safe against an invalid hash (the UI must not crash). */

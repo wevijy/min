@@ -53,6 +53,9 @@ import com.journeyapps.barcodescanner.ScanOptions
 import java.net.InetAddress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.min.android.ui.components.textOrEmpty
+import org.min.android.ui.components.rememberKeptInput
+import org.min.android.ui.components.KeptInput
 import org.min.android.MinApp
 import org.min.android.uri.NodeUri
 import org.min.android.qr.PortraitCaptureActivity
@@ -99,7 +102,8 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     val app = remember { MinApp.from(ctx) }
 
     var nodes by remember { mutableStateOf(app.nodeAddresses) }
-    var addNodeOpen by remember { mutableStateOf(false) }
+    // TASK-633 п.9: the dialog and its text outlive a rotation.
+    val addNode = rememberKeptInput("add-node")
     // §3.8.2 item 4: removing a node is confirmed — the others keep the link.
     var nodeToDelete by remember { mutableStateOf<String?>(null) }
     // Unit 10: "relay other people's messages" (relay). Default OFF.
@@ -215,7 +219,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                         onDelete = { nodeToDelete = addr },
                     )
                 }
-                AddRow(stringResource(R.string.net_node_add)) { addNodeOpen = true }
+                AddRow(stringResource(R.string.net_node_add)) { addNode.open = true }
             }
 
             // ── MAIL STORAGE NODES ─────────────────────────────────────
@@ -302,7 +306,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
         )
     }
 
-    if (addNodeOpen) {
+    if (addNode.open) {
         val unverifiedNote = stringResource(R.string.net_node_unverified_note)
         AddDialog(
             title = stringResource(R.string.net_node_add),
@@ -328,7 +332,8 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 if (v.isNotBlank() && !nodeIsVerified(v.trim())) unverifiedNote else null
             },
             scanPrompt = stringResource(R.string.net_node_scan_prompt),
-            onDismiss = { addNodeOpen = false },
+            kept = addNode,
+            onDismiss = { addNode.clear() },
             onConfirm = { v ->
                 nodes = addNode(
                     nodes = nodes,
@@ -336,7 +341,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     save = { app.nodeAddresses = it },
                     connect = nodeVm.transport::connect,
                 )
-                addNodeOpen = false
+                addNode.clear()
             },
         )
     }
@@ -534,10 +539,11 @@ private fun AddDialog(
     refusal: (String) -> Int?,
     note: (String) -> String?,
     scanPrompt: String,
+    kept: KeptInput,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
-    var value by remember { mutableStateOf("") }
+    var value by kept::textOrEmpty
     // TASK-558: the button stays live; why the value is refused shows at
     // the field after a press, and stays live while it is corrected.
     var tried by remember { mutableStateOf(false) }
