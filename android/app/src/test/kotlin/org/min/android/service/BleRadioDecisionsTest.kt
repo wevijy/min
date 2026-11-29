@@ -475,4 +475,47 @@ class BleRadioDecisionsTest {
         val talking = mapOf("talks" to later, "silent" to t0)
         assertEquals("a link with traffic stays", "silent", quietLinkToEvict(talking, later, quiet))
     }
+
+    // ---- TASK-635: phone ↔ phone, one ACL ----
+
+    /**
+     * The field round of 2026-11-29: Redmi dialled Pixel while Pixel was
+     * already Redmi's central. The device we hold as a peripheral link is
+     * not dialled; one held as our own central link is not either.
+     * Counterfactual: the decision on the central side alone
+     * (`addr in centralAddrs`, as before) turns the first assertion red.
+     */
+    @Test
+    fun a_peer_already_linked_as_our_central_is_not_dialled() {
+        val pixel = "AA:BB:CC:DD:EE:01"
+        assertTrue(
+            "Pixel holds us as its peripheral: dialling it again opens a second link on one ACL",
+            linkedInEitherRole(pixel, centralAddrs = emptyList(), serverAddrs = setOf(pixel)),
+        )
+        assertTrue(linkedInEitherRole(pixel, centralAddrs = listOf(pixel), serverAddrs = emptySet()))
+        assertFalse(
+            "control: a device linked in neither role is dialled",
+            linkedInEitherRole(pixel, centralAddrs = listOf("AA:BB:CC:DD:EE:02"), serverAddrs = setOf("AA:BB:CC:DD:EE:03")),
+        )
+    }
+
+    /**
+     * The field round: `connection state=2` twice for one central
+     * connection, the handshake twice, the second challenge refused, the
+     * ACL dropped — 9 dials of 9 on the Redmi. The second report of an
+     * address that is up starts nothing; after its disconnect the next
+     * connection starts again. Counterfactual: `connected` returning `true`
+     * always (no guard, as before) turns the second assertion red.
+     */
+    @Test
+    fun a_second_connected_state_does_not_restart_the_handshake() {
+        val connects = CentralConnects()
+        val redmi = "AA:BB:CC:DD:EE:04"
+        assertTrue("the first report starts the handshake", connects.connected(redmi))
+        assertFalse("a repeat on the same connection starts nothing", connects.connected(redmi))
+        assertTrue("control: another device is its own connection", connects.connected("AA:BB:CC:DD:EE:05"))
+        connects.gone(redmi)
+        assertTrue("after the disconnect a new connection starts again", connects.connected(redmi))
+    }
 }
+

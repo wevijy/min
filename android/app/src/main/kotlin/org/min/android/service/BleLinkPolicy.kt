@@ -111,6 +111,36 @@ internal fun shouldDialPeer(
 ): Boolean = !alreadyConnected && activeLinks < maxLinks
 
 /**
+ * TASK-635: whether this side already has a link to the device at [addr] in
+ * either role. Two phones are each central and peripheral, and one of them
+ * dialled the other while the other held it as a central: one ACL, two GATT
+ * links. The field round of 2026-11-29 (Redmi ↔ Pixel) lost the working
+ * link that way — the second link's failed handshake dropped the shared ACL.
+ * A device that is our central already is not dialled.
+ */
+internal fun linkedInEitherRole(addr: String, centralAddrs: Collection<String>, serverAddrs: Collection<String>): Boolean =
+    addr in centralAddrs || addr in serverAddrs
+
+/**
+ * TASK-635: `STATE_CONNECTED` once per GATT client. The field round saw the
+ * central get it twice for one connection (9 dials of 9 on the Redmi) and run
+ * the handshake twice; the peer refused the second challenge
+ * (`OUT_OF_ORDER`) and the central's disconnect took the shared ACL down.
+ * [connected] is `true` for the first report of an address, until [gone].
+ */
+internal class CentralConnects {
+    private val up: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    fun connected(addr: String): Boolean = up.add(addr)
+
+    fun gone(addr: String) {
+        up.remove(addr)
+    }
+
+    fun clear() = up.clear()
+}
+
+/**
  * TASK-494: the central link that gives way when [shouldDialPeer] refuses a new
  * peer for the cap: the one whose last inbound data is oldest, and only once it
  * has been quiet for [quietMs]. `null` — none gives way, the new peer waits.

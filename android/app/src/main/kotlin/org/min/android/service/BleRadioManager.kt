@@ -149,6 +149,9 @@ class BleRadioManager(
     /** TASK-472: held central links, against a second connection from the same central. */
     private val heldLinks = HeldCentralLinks(HELD_LINK_QUIET_MS)
 
+    /** TASK-635: central connections already reported up, against a second `STATE_CONNECTED`. */
+    private val centralConnects = CentralConnects()
+
     @Volatile
     private var started = false
 
@@ -231,6 +234,7 @@ class BleRadioManager(
         serverMtu.clear()
         pendingMtu.clear()
         dialing.clear()
+        centralConnects.clear()
         pendingChallengeNonce.clear()
         pendingPeerId.clear()
         centralQueues.values.forEach { it.close() }
@@ -1029,13 +1033,13 @@ class BleRadioManager(
             // with a rotating value gave different outcomes for the same
             // pair at different times — exactly the lack of determinism the branch was written to
             // avoid. Link dedup relies on
-            // `centralConnectedByAddr` + `dialing`.
+            // `linkedInEitherRole` + `dialing`.
             // `BLE-UNBOUNDED-CONCURRENT-DIAL`: without a cap, a dense air opened
             // as many GATT clients as it managed to scan — the Android stack
             // starts returning 133/GATT_ERROR, and live links suffer
             // together with the new ones.
             if (!shouldDialPeer(
-                    alreadyConnected = centralConnectedByAddr(addr),
+                    alreadyConnected = linkedInEitherRole(addr, centralGatts.values.map { it.device.address }, serverQueues.keys),
                     activeLinks = dialing.size + centralGatts.size,
                     maxLinks = MAX_CENTRAL_LINKS,
                 )
@@ -1045,7 +1049,11 @@ class BleRadioManager(
                     addr,
                     MAX_CENTRAL_LINKS,
                 )
-                if (!centralConnectedByAddr(addr) && !dialing.containsKey(addr)) evictQuietCentralLink()
+                if (!linkedInEitherRole(addr, centralGatts.values.map { it.device.address }, serverQueues.keys) &&
+                    !dialing.containsKey(addr)
+                ) {
+                    evictQuietCentralLink()
+                }
                 return
             }
             if (dialing.putIfAbsent(addr, true) != null) return
@@ -1079,8 +1087,6 @@ class BleRadioManager(
         runCatching { gatt.disconnect() }
     }
 
-    private fun centralConnectedByAddr(addr: String): Boolean =
-        centralGatts.values.any { it.device.address == addr }
 
     private val gattClientCallback = object : android.bluetooth.BluetoothGattCallback() {
         @SuppressLint("MissingPermission")
@@ -1096,10 +1102,15 @@ class BleRadioManager(
             )
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED ->
-                    if (!gatt.requestMtu(MAX_MTU)) {
+                    if (!centralConnects.connected(gatt.device.address)) {
+                        // TASK-635: a repeat on a connection already up would run the
+                        // handshake again, and its refused challenge drops the ACL.
+                        Timber.i("BLE central: repeated connected state ignored addr=%s", pseud(gatt.device.address))
+                    } else if (!gatt.requestMtu(MAX_MTU)) {
                         Timber.w("BLE central: requestMtu refused addr=%s", pseud(gatt.device.address))
                     }
                 BluetoothProfile.STATE_DISCONNECTED -> {
+                    centralConnects.gone(gatt.device.address)
                     centralQueues.remove(gatt.device.address)?.close()
                     centralPreClaimDropLogged.remove(gatt.device.address)
                     val peerHex = centralDisconnectCleanup(
