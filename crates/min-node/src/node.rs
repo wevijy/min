@@ -537,6 +537,11 @@ const RESOURCE_RX_CHECK_PERIOD: Duration = Duration::from_millis(100);
 /// but there is no reason to pay memory for someone else's flood.
 const PATH_ANSWER_MAX_PENDING: usize = 64;
 
+/// TASK-609: how many neighbours one owed answer remembers. The answer goes
+/// to each one that asked; a neighbour past the cap asks again on its own
+/// retry. A bound against one flood of requests from many sources.
+const PATH_ANSWER_MAX_ASKERS: usize = 8;
+
 /// MSGR-EPHEMERAL (E1b-node): the period of the sweep of expired messages
 /// (`Store::purge_expired`). 60s — like `proof_gc` (disappearing —
 /// is not real-time critical; a message vanishes within a minute of its
@@ -1173,7 +1178,7 @@ pub async fn node_loop<T: Transport>(
     // has a suitable frequency, and its non-synchronisation between
     // nodes works as
     // jitter and helps one answer win over the others.
-    let pending_path_answers: HashMap<[u8; ADDRESS_LEN], std::time::Instant> = HashMap::new();
+    let pending_path_answers: HashMap<[u8; ADDRESS_LEN], state::OwedPathAnswer> = HashMap::new();
 
     // Stage-4 Phase 3c: startup replay, raising the outbox after a restart.
     // resurrect_in_flight + list_pending + emit Queued + process_outbox_row

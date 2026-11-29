@@ -16,7 +16,8 @@
 //!
 //! ## Discriminator
 //!
-//! Not all `broadcast` calls are counted, but **frames that ARE the answer**:
+//! Not all sent frames are counted (`broadcast` or, since TASK-609, `send_to`),
+//! but **frames that ARE the answer**:
 //! the payload is parsed with `AnnouncePacket::from_bytes`, and it counts the one whose
 //! `destination_hash == victim address` **and** `is_path_response == true`
 //! (exactly the flag set by `path_answer_from_table`). A relay of a foreign announce
@@ -90,7 +91,10 @@ impl Transport for RecordingTransport {
         self.sent.lock().expect("mutex").push(bytes);
         1
     }
-    async fn send_to(&self, _addr: TransportAddr, _bytes: Vec<u8>) -> io::Result<()> {
+    // TASK-609: the answer goes to the asker alone, by `send_to`; the frame
+    // is counted wherever it leaves.
+    async fn send_to(&self, _addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
+        self.sent.lock().expect("mutex").push(bytes);
         Ok(())
     }
     async fn recv(&mut self) -> Option<TransportEvent> {

@@ -41,11 +41,13 @@ pub(super) async fn on_path_retry<T: Transport>(
         .paths
         .pending_path_answers
         .iter()
-        .filter(|(_, at)| now_pa >= **at)
+        .filter(|(_, owed)| now_pa >= owed.due)
         .map(|(t, _)| *t)
         .collect();
     for target in due {
-        state.paths.pending_path_answers.remove(&target);
+        let Some(owed) = state.paths.pending_path_answers.remove(&target) else {
+            continue;
+        };
         let answer = crate::relay::path_answer_from_table(
             &min_packet::PathRequest {
                 target_hash: target,
@@ -67,23 +69,31 @@ pub(super) async fn on_path_retry<T: Transport>(
             continue;
         };
         let bytes = wire.len() as u64;
-        if !state.announce.announce_limiter.can_send(now_pa, bytes) {
-            if let Some(sink) = &events_tx {
-                sink.note_announce_tx_capped();
+        // TASK-609 (plan §0.1 П10): each neighbour that asked gets its own
+        // copy, paid from the same budget; nobody else hears it.
+        for via in owed.askers {
+            if !state.announce.announce_limiter.can_send(now_pa, bytes) {
+                if let Some(sink) = &events_tx {
+                    sink.note_announce_tx_capped();
+                }
+                tracing::debug!(
+                    target = %hex::encode(target),
+                    "F15: the path-request response was eaten by the rate cap",
+                );
+                break;
             }
-            tracing::debug!(
-                target = %hex::encode(target),
-                "F15: the path-request response was eaten by the rate cap",
-            );
-            continue;
+            match transport.send_to(via, wire.clone()).await {
+                Ok(()) => {
+                    state.announce.announce_limiter.record_sent(now_pa, bytes);
+                    tracing::debug!(
+                        target = %hex::encode(target),
+                        ?via,
+                        "F15: answered a foreign path-request from our own table",
+                    );
+                }
+                Err(e) => tracing::debug!(?via, error = %e, "F15: path answer send failed"),
+            }
         }
-        let n = transport.broadcast(wire).await;
-        state.announce.announce_limiter.record_sent(now_pa, bytes);
-        tracing::debug!(
-            target = %hex::encode(target),
-            receivers = n,
-            "F15: answered a foreign path-request from our own table",
-        );
     }
 
     let now = tokio::time::Instant::now();

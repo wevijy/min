@@ -113,13 +113,18 @@ pub(super) async fn on_path_request<T: Transport>(
         );
         let bytes = raw.len() as u64;
         if state.announce.announce_limiter.can_send(now_pr, bytes) {
-            let n = transport.broadcast(raw).await;
-            state.announce.announce_limiter.record_sent(now_pr, bytes);
-            tracing::info!(
-                ?from,
-                receivers = n,
-                "PathRequest for a rendezvous address → answered"
-            );
+            // TASK-609 (plan §0.1 П10): only the neighbour that asked hears
+            // the answer. Broadcast, every neighbour learned that this node
+            // answers on the address, and could recognise it until the
+            // period turns.
+            match transport.send_to(from, raw).await {
+                Ok(()) => {
+                    state.announce.announce_limiter.record_sent(now_pr, bytes);
+                    tracing::info!(?from, "PathRequest for a rendezvous address → answered");
+                }
+                Err(e) => tracing::debug!(?from, error = %e,
+                    "rendezvous path answer send failed"),
+            }
         } else if let Some(sink) = &events_tx {
             sink.note_announce_tx_capped();
         }
@@ -215,12 +220,18 @@ pub(super) async fn on_path_request<T: Transport>(
             our_transport_id,
         ) {
             crate::relay::PathAnswer::Send(_) => {
-                if state.paths.pending_path_answers.len() < PATH_ANSWER_MAX_PENDING {
-                    state
-                        .paths
-                        .pending_path_answers
-                        .entry(pr.target_hash)
-                        .or_insert(now_pr + crate::relay::PATH_REQUEST_GRACE);
+                let owed = &mut state.paths.pending_path_answers;
+                if owed.contains_key(&pr.target_hash) || owed.len() < PATH_ANSWER_MAX_PENDING {
+                    // TASK-609: the answer goes to whoever asked, each.
+                    let owed = owed.entry(pr.target_hash).or_insert_with(|| {
+                        super::state::OwedPathAnswer {
+                            due: now_pr + crate::relay::PATH_REQUEST_GRACE,
+                            askers: Vec::new(),
+                        }
+                    });
+                    if !owed.askers.contains(&from) && owed.askers.len() < PATH_ANSWER_MAX_ASKERS {
+                        owed.askers.push(from);
+                    }
                     tracing::debug!(
                         ?from,
                         target = %hex::encode(pr.target_hash),

@@ -15253,3 +15253,82 @@ mod received_at_event_tests {
         );
     }
 }
+
+/// TASK-609 (plan §0.1 П10): an answer owed from our table goes to each
+/// neighbour that asked, by `send_to`, and to nobody else.
+mod owed_path_answer_tests {
+    use super::delivery_tick_establish_tests::minimal_state;
+    use super::*;
+    use std::sync::Mutex;
+
+    /// What left: `Some(addr)` for a `send_to`, `None` for a broadcast.
+    #[derive(Default)]
+    struct Addressed(Mutex<Vec<Option<TransportAddr>>>);
+    impl Transport for Addressed {
+        async fn broadcast(&self, _bytes: Vec<u8>) -> usize {
+            self.0.lock().unwrap().push(None);
+            3
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, bytes: Vec<u8>) -> usize {
+            self.broadcast(bytes).await
+        }
+        async fn send_to(&self, a: TransportAddr, _bytes: Vec<u8>) -> std::io::Result<()> {
+            self.0.lock().unwrap().push(Some(a));
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn a_table_answer_for_a_rendezvous_address_goes_to_each_asker() {
+        let me = Arc::new(PrivateIdentity::generate());
+        let my_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let mut state = minimal_state(my_dest.hash);
+        let key = PrivateIdentity::generate();
+        let addr = [0x42; ADDRESS_LEN];
+        let answer = crate::handlers::build_rendezvous_path_response(
+            &key,
+            addr,
+            my_dest.name_hash,
+            Clock::real(),
+        );
+        state.paths.path_table.record(&answer, key.public());
+        let askers = [
+            TransportAddr::Tcp("127.0.0.1:1".parse().unwrap()),
+            TransportAddr::Tcp("127.0.0.1:2".parse().unwrap()),
+        ];
+        state.paths.pending_path_answers.insert(
+            addr,
+            super::super::state::OwedPathAnswer {
+                due: std::time::Instant::now(),
+                askers: askers.to_vec(),
+            },
+        );
+        let out = Addressed::default();
+        let (tx, _rx) = mpsc::channel::<NodeEvent>(8);
+        super::path_retry::on_path_retry(
+            Clock::real(),
+            &Config::default(),
+            [0xA7; ADDRESS_LEN],
+            &me,
+            &my_dest,
+            &out,
+            &Some(EventSink::test(tx)),
+            &PathfinderConfig::default(),
+            &mut state,
+        )
+        .await;
+        let sent = out.0.lock().unwrap().clone();
+        assert_eq!(
+            sent,
+            askers.iter().copied().map(Some).collect::<Vec<_>>(),
+            "one copy to each asker, no broadcast"
+        );
+        assert!(
+            state.paths.pending_path_answers.is_empty(),
+            "the debt is paid"
+        );
+    }
+}

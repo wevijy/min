@@ -59,7 +59,16 @@ pub(super) struct NodeLoopState {
 pub(super) struct PathState {
     pub(super) path_table: PathTable,
     pub(super) pending_path: HashMap<[u8; ADDRESS_LEN], PendingResolve>,
-    pub(super) pending_path_answers: HashMap<[u8; ADDRESS_LEN], std::time::Instant>,
+    pub(super) pending_path_answers: HashMap<[u8; ADDRESS_LEN], OwedPathAnswer>,
+}
+
+/// PKT-F15 / TASK-609: an answer we owe from our table — when it is due and
+/// the neighbours who asked. It goes to each of them (`send_to`), not to
+/// every neighbour: a bystander must not hear which addresses this node
+/// knows a path to, a rendezvous address above all (plan §0.1 П10).
+pub(super) struct OwedPathAnswer {
+    pub(super) due: std::time::Instant,
+    pub(super) askers: Vec<TransportAddr>,
 }
 
 /// Resource transfers: per-Link contexts, the receive budget, tracked uploads.
