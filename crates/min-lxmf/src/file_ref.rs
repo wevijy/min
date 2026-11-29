@@ -130,8 +130,8 @@ pub struct FileRef {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FileRefError {
     /// The name is empty, longer than [`MAX_FILE_REF_NAME_BYTES`], or holds
-    /// a path separator or a control character.
-    #[error("file name is empty, over {MAX_FILE_REF_NAME_BYTES} B, or holds a separator or control character")]
+    /// a path separator, a control character or a bidi control.
+    #[error("file name is empty, over {MAX_FILE_REF_NAME_BYTES} B, or holds a separator, control or bidi character")]
     Name,
     /// The MIME type is empty, longer than [`MAX_FILE_REF_MIME_BYTES`], or
     /// not of the form `type/subtype` in visible ASCII.
@@ -149,7 +149,17 @@ fn name_ok(name: &str) -> bool {
         && name.len() <= MAX_FILE_REF_NAME_BYTES
         && !name
             .chars()
-            .any(|c| c == '/' || c == '\\' || c.is_control())
+            .any(|c| c == '/' || c == '\\' || c.is_control() || is_bidi_control(c))
+}
+
+/// TASK-587 item 10: the Unicode bidi controls (`Cf`, so `is_control` lets
+/// them by). In a file name they reorder what the user reads:
+/// `photo\u{202E}gpj.apk` shows as `photokpa.jpg`.
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 fn mime_ok(mime: &str) -> bool {

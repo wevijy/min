@@ -1199,6 +1199,13 @@ pub fn bind_verified_intro_card(
         Some(r) => (r.next_hop, r.hops),
         None => (None, 0),
     };
+    // TASK-587 item 9: an older card does not roll the prekey back — the
+    // same rule as part B's `Rollback`, but the card itself still binds.
+    let held = row.and_then(|r| r.prekey);
+    let prekey = match held {
+        Some(held) if held.valid_until >= prekey.valid_until => held,
+        _ => stored_prekey(&prekey),
+    };
     store
         .known_dest_upsert(&min_store::known_dest::KnownDest {
             dest_hash,
@@ -1206,7 +1213,7 @@ pub fn bind_verified_intro_card(
             next_hop,
             hops,
             last_seen_ms: now_ms,
-            prekey: Some(stored_prekey(&prekey)),
+            prekey: Some(prekey),
         })
         .map_err(|e| IntroCardError::Store(e.to_string()))?;
 

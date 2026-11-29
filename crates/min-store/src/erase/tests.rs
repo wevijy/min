@@ -710,3 +710,23 @@ fn a_locked_store_erases_the_edit_row_after_the_unlock() {
         "the edit row outlived the unlock"
     );
 }
+
+/// TASK-587 item 5: a peer picks how many tombstones we keep — one per
+/// delete request, with or without the message, and nothing ever drops
+/// them. Edits have a bound (`held_edits.rs`); tombstones must too.
+#[test]
+#[ignore = "TASK-639: red until tombstones are bounded"]
+fn tombstones_a_peer_asks_for_are_bounded() {
+    let s = Store::open_in_memory().unwrap();
+    const ASKED: usize = 10_000;
+    for i in 0..ASKED {
+        s.erase_direct(PEER, &ChatMessage::ReceivedAt(i as f64), false, 2_000)
+            .unwrap();
+    }
+    let kept = rows(&s, "direct_tombstones");
+    assert!(kept > 0, "control: tombstones are written");
+    assert!(
+        (kept as usize) < ASKED,
+        "{kept} tombstones kept for {ASKED} requests about nothing"
+    );
+}

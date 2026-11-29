@@ -102,9 +102,11 @@ pub fn chunk_count(size: u64, chunk_len: u32) -> u64 {
     size.div_ceil(u64::from(chunk_len)).max(1)
 }
 
-/// Length of the sealed file for `size` plaintext bytes.
+/// Length of the sealed file for `size` plaintext bytes. Saturates at
+/// `u64::MAX`: a storage node computes it for a size a stranger declares,
+/// before its own limit (TASK-587 item 12), and no real file comes near.
 pub fn sealed_len(size: u64, chunk_len: u32) -> u64 {
-    size + chunk_count(size, chunk_len) * CHUNK_OVERHEAD
+    size.saturating_add(chunk_count(size, chunk_len).saturating_mul(CHUNK_OVERHEAD))
 }
 
 /// Offset of sealed chunk `index` in the sealed file.

@@ -1414,3 +1414,34 @@ fn intro_card_with_prekey_still_in_grace_is_accepted() {
     assert_eq!(bound.dest_hash, p.dest.hash);
     assert!(store.known_dest_get(p.dest.hash).unwrap().is_some());
 }
+
+/// TASK-587 item 9: a contact's older card must not roll its prekey back.
+/// The part-B path refuses an older `valid_until` (`Rollback`, above); the
+/// card path wrote whatever the card held.
+#[test]
+fn an_older_card_does_not_roll_the_prekey_back() {
+    let store = min_store::Store::open_in_memory().unwrap();
+    let mut table = PathTable::new();
+    let p = bound_peer(&store, &mut table);
+    let newer = OfflinePrekeyStore::new(T0 + 3600).current();
+    assert!(
+        newer.valid_until > p.spk.valid_until,
+        "scene: the card is older"
+    );
+    bind_verified_part_b(
+        &part_b_of(&p, &newer, [0x5A; FRESHNESS_LEN]),
+        p.dest.hash,
+        &NO_CHALLENGE,
+        &table,
+        &store,
+        NOW_MS,
+    )
+    .unwrap();
+    assert_eq!(held_prekey(&store, &p), Some(stored(&newer)), "control");
+    let _ = bind_verified_intro_card(&p.card(""), &store, NOW_MS);
+    assert_eq!(
+        held_prekey(&store, &p),
+        Some(stored(&newer)),
+        "the older card rolled the prekey back"
+    );
+}

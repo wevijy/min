@@ -308,3 +308,12 @@ fn pinned_vector() {
          db3ab509a3a0cba95bd69acbe4507d14feb73dec"
     );
 }
+
+/// TASK-587 item 12: a storage node computes the sealed length of a size a
+/// stranger declares before its size limit; at the top of `u64` the sum
+/// overflows, a panic in a debug build (tests, the simulator, dev phones).
+#[test]
+fn sealed_len_of_any_declared_size_does_not_panic() {
+    assert!(std::panic::catch_unwind(|| sealed_len(u64::MAX, CHUNK)).is_ok());
+    assert!(std::panic::catch_unwind(|| chunk_count(u64::MAX, CHUNK)).is_ok());
+}

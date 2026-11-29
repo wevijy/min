@@ -446,3 +446,65 @@ fn the_start_gate_and_the_tap() {
     assert_eq!(pulls.start_gate(&third, false, t0), StartGate::Full);
     assert!(pulls.note_queued(third), "it started since: told again");
 }
+
+/// TASK-587 item 2: two senders that answer every ask with "busy" hold
+/// both slots for good — `note_busy` resets the stall clock, the pull asks
+/// again each `BUSY_RETRY`, and a third, honest file never starts. Ten
+/// minutes of that must free a slot at some point.
+#[test]
+#[ignore = "TASK-638: red until busy answers are bounded"]
+fn busy_forever_senders_do_not_hold_the_slots_for_good() {
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    let (a, b) = ([0x21; LINK_ID_LEN], [0x22; LINK_ID_LEN]);
+    let honest = [0xF9; FILE_ID_LEN];
+    for (link, file) in [(a, [0xA1; FILE_ID_LEN]), (b, [0xB1; FILE_ID_LEN])] {
+        pulls.note_opened(link, file, SHAPE, [0x33; ADDRESS_LEN], false, t0);
+        pulls.note_asked(&link, 0, t0);
+        pulls.note_busy(&link, t0);
+    }
+    assert_eq!(
+        pulls.start_gate(&honest, false, t0),
+        StartGate::Full,
+        "control"
+    );
+    let mut asked_again = 0;
+    let mut go_at = None;
+    for step in 1..=600u64 {
+        let t = t0 + Duration::from_secs(step);
+        for (link, _) in pulls.due_again(t) {
+            asked_again += 1;
+            pulls.note_asked(&link, 0, t);
+            pulls.note_busy(&link, t);
+        }
+        pulls.take_stalled(t);
+        if pulls.start_gate(&honest, false, t) == StartGate::Go {
+            go_at = Some(step);
+            break;
+        }
+    }
+    assert!(asked_again > 0, "control: the busy pulls were asked again");
+    assert!(
+        go_at.is_some(),
+        "the honest file never got a slot in 600 s ({asked_again} busy answers)"
+    );
+}
+
+/// TASK-587 item 8: a pull that finished leaves its sender's refusal
+/// behind; the next pull of the same file then counts it, and one refusal
+/// of the holder reads as "both refused".
+#[test]
+fn a_finished_pull_leaves_no_refusal_behind() {
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    assert!(
+        !pulls.note_refused(ID, false),
+        "control: one refusal is not both"
+    );
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], true, t0);
+    assert!(pulls.end(&LINK, None).is_some(), "the pull finished");
+    assert!(
+        !pulls.note_refused(ID, true),
+        "a refusal from before the finished pull still counted"
+    );
+}

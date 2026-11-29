@@ -524,3 +524,15 @@ fn a_holder_goes_through_a_signed_message_and_back() {
     verify(&parsed, &alice.public(), &wire).unwrap();
     assert_eq!(parsed.file_ref, Some(sent));
 }
+
+/// TASK-587 item 10: a bidi override in a name shows `photo\u{202E}kpa.jpg`
+/// as `photojpg.apk` and the other way round; the name check refuses only
+/// `Cc` controls, and U+202E is `Cf`.
+#[test]
+fn a_name_with_a_bidi_control_is_refused() {
+    let with = |name: &str| FileRef::new([0; 32], [0; 32], [0; 32], 1, name, "image/jpeg");
+    assert!(with("photo.jpg").is_ok(), "control");
+    for name in ["photo\u{202E}gpj.apk", "a\u{2066}b", "a\u{200F}b"] {
+        assert_eq!(with(name), Err(FileRefError::Name), "{name:?}");
+    }
+}

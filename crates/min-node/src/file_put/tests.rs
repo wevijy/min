@@ -150,3 +150,30 @@ fn not_over_ble_runs_only_with_a_peer_that_is_not_ble() {
     ups.note_peer(tcp, false);
     assert!(!ups.may_run(UploadMode::NotOverBle));
 }
+
+/// TASK-587 item 4: a node that proves every segment but never writes it
+/// (a persistent write error answers `Upload` of the same segment again)
+/// keeps the sender sending that segment for good — each send resets the
+/// stall clock. 200 sends of one segment, 5 s apart, must end the upload.
+#[test]
+#[ignore = "TASK-638: red until one segment's resends are bounded"]
+fn an_upload_stuck_on_one_segment_ends() {
+    let t0 = Instant::now();
+    let mut ups = FileUploads::default();
+    ups.note_opened(LINK, ID, NODE, t0);
+    let mut ended = false;
+    for i in 0..200u64 {
+        let t = t0 + Duration::from_secs(5 * i);
+        ups.note_asked(&LINK, t);
+        ups.note_sent(&LINK, 0, t);
+        if !ups.take_stalled(t).is_empty() || !ups.carries(&LINK) {
+            ended = true;
+            break;
+        }
+    }
+    let sent = ups.get(&LINK).map_or(0, |u| u.segments_sent);
+    assert!(
+        ended,
+        "segment 0 was sent {sent} times and the upload goes on"
+    );
+}

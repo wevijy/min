@@ -623,6 +623,12 @@ impl FilePulls {
                 .insert((pull.file_id, pull.from_holder), now + PULL_RETRY);
             self.next_from_holder
                 .insert(pull.file_id, !pull.from_holder);
+        } else {
+            // TASK-587 item 8: a pull that ended without failing leaves no
+            // refusal, pause or turn behind for its file.
+            self.refused.remove(&pull.file_id);
+            self.retry_at.remove(&(pull.file_id, !pull.from_holder));
+            self.next_from_holder.remove(&pull.file_id);
         }
         Some(pull)
     }
