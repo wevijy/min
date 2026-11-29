@@ -179,6 +179,14 @@ fn write_segment(
     }
     std::fs::create_dir_all(dir)?;
     let partial = uploading_file_path(dir, &held.file_id);
+    let last = segment + 1 == fp::segment_count(held.size, held.chunk_len);
+    // TASK-638 item 7: the last segment renamed the partial file and the node
+    // went down before the row moved on. The held file is whole (synced
+    // before the rename); opening a new partial file would read as a gap and
+    // restart the upload from nothing.
+    if last && !partial.exists() && pn_file_path(dir, &held.file_id).exists() {
+        return Ok(Written::Segment { last });
+    }
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -191,7 +199,6 @@ fn write_segment(
     file.seek(SeekFrom::Start(range.start))?;
     file.write_all(sealed)?;
     file.sync_data()?;
-    let last = segment + 1 == fp::segment_count(held.size, held.chunk_len);
     if last {
         std::fs::rename(&partial, pn_file_path(dir, &held.file_id))?;
     }
@@ -266,5 +273,59 @@ pub(super) async fn on_segment(
     };
     if let Err(e) = result {
         warn!(error = %e, "TASK-336: upload progress not recorded");
+    }
+}
+
+#[cfg(test)]
+mod write_segment_tests {
+    use super::*;
+
+    /// TASK-638 item 7: the node went down between the rename of the last
+    /// segment and the row's advance; the upload asks for the last segment
+    /// again, and it must not read as a gap.
+    #[test]
+    fn a_last_segment_written_again_after_the_rename_is_no_gap() {
+        let dir = std::env::temp_dir().join(format!(
+            "min-pn-write-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let chunk_len = 16u32;
+        let size = u64::from(chunk_len) * (fp::SEGMENT_CHUNKS + 1);
+        let held = PnFile {
+            file_id: [0x63; min_crypto::file_seal::FILE_ID_LEN],
+            recipient: [1; min_identity::ADDRESS_LEN],
+            uploader: [2; min_identity::ADDRESS_LEN],
+            size,
+            chunk_len,
+            sealed_len: sealed_len(size, chunk_len),
+            next_segment: 0,
+            complete: false,
+            served_at_ms: None,
+        };
+        assert_eq!(
+            fp::segment_count(size, chunk_len),
+            2,
+            "control: two segments"
+        );
+        let bytes = |segment| {
+            let r = fp::segment_bytes(size, chunk_len, segment).unwrap();
+            vec![0x5Au8; (r.end - r.start) as usize]
+        };
+        assert!(matches!(
+            write_segment(&dir, &held, 0, &bytes(0)).unwrap(),
+            Written::Segment { last: false }
+        ));
+        assert!(matches!(
+            write_segment(&dir, &held, 1, &bytes(1)).unwrap(),
+            Written::Segment { last: true }
+        ));
+        let again = write_segment(&dir, &held, 1, &bytes(1)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            matches!(again, Written::Segment { last: true }),
+            "the last segment again after the rename: not a whole file"
+        );
     }
 }

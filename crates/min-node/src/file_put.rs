@@ -151,6 +151,14 @@ impl PutAnswer {
     }
 }
 
+/// TASK-638: how many times one segment may start on one Link before the
+/// upload gives up, as a stalled one does. Each start is a whole Resource
+/// with its own ARQ, so a send that failed already had its retransmits; the
+/// repeats cover a write error on the node that passes. Past them the node
+/// proves the segment and never writes it, and [`MAX_UPLOADS`] = 1 kept
+/// every other upload waiting behind it.
+pub const SEGMENT_SENDS_MAX: u32 = 4;
+
 /// One upload in flight: the Link raised to the node, and what waits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Upload {
@@ -170,6 +178,11 @@ pub struct Upload {
     pub opened_at: Instant,
     /// See [`Self::opened_at`].
     pub segments_sent: u32,
+    /// TASK-638: how many times [`Self::sent`]'s segment started in a row;
+    /// see [`SEGMENT_SENDS_MAX`].
+    pub same_segment_sends: u32,
+    /// The segment that started last, kept while a question is out.
+    pub last_sent: Option<u32>,
 }
 
 /// The uploads in flight, by the Link that carries each.
@@ -235,6 +248,8 @@ impl FileUploads {
                 waiting_since: now,
                 opened_at: now,
                 segments_sent: 0,
+                same_segment_sends: 0,
+                last_sent: None,
             },
         );
     }
@@ -242,6 +257,7 @@ impl FileUploads {
     /// The question went out on `link_id`.
     pub fn note_asked(&mut self, link_id: &[u8; LINK_ID_LEN], now: Instant) {
         if let Some(up) = self.by_link.get_mut(link_id) {
+            up.last_sent = up.sent.or(up.last_sent);
             up.sent = None;
             up.asked = true;
             up.waiting_since = now;
@@ -251,6 +267,12 @@ impl FileUploads {
     /// `segment` started on `link_id`.
     pub fn note_sent(&mut self, link_id: &[u8; LINK_ID_LEN], segment: u32, now: Instant) {
         if let Some(up) = self.by_link.get_mut(link_id) {
+            up.same_segment_sends = if up.last_sent == Some(segment) {
+                up.same_segment_sends.saturating_add(1)
+            } else {
+                1
+            };
+            up.last_sent = Some(segment);
             up.sent = Some(segment);
             up.asked = false;
             up.waiting_since = now;
@@ -299,13 +321,17 @@ impl FileUploads {
             .collect()
     }
 
-    /// The uploads stalled past [`PULL_STALL`]: removed, each paused for
-    /// [`PULL_RETRY`].
+    /// The uploads stalled past [`PULL_STALL`], or past
+    /// [`SEGMENT_SENDS_MAX`] starts of one segment (TASK-638): removed, each
+    /// paused for [`PULL_RETRY`].
     pub fn take_stalled(&mut self, now: Instant) -> Vec<Upload> {
         let stalled: Vec<_> = self
             .by_link
             .iter()
-            .filter(|(_, u)| now.saturating_duration_since(u.waiting_since) >= PULL_STALL)
+            .filter(|(_, u)| {
+                now.saturating_duration_since(u.waiting_since) >= PULL_STALL
+                    || u.same_segment_sends > SEGMENT_SENDS_MAX
+            })
             .map(|(link, _)| *link)
             .collect();
         stalled

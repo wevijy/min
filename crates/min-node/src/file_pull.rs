@@ -75,6 +75,14 @@ pub const PULL_RETRY: Duration = Duration::from_secs(30);
 /// The pause before a request the sender called busy is asked again.
 pub const BUSY_RETRY: Duration = Duration::from_secs(1);
 
+/// TASK-638: how long a pull may hear only "busy" before it gives its slot
+/// up, as a stalled one does. As long as [`PULL_STALL`]: a sender that has
+/// been busy for that long serves the pull no better than one that went
+/// silent, and two such senders held both [`MAX_PULLS`] slots for good.
+/// Measured from the first "busy" since the last progress, so a sender
+/// that keeps saying it resets nothing.
+pub const BUSY_GIVE_UP: Duration = PULL_STALL;
+
 /// TASK-420: the shortest span between two progress events of one pull told
 /// while a segment crosses. A segment is ≈ 960 KiB and BLE takes 35–55 s
 /// over one, so progress told only per segment left the bubble at 0 %; told
@@ -264,6 +272,9 @@ pub struct Pull {
     /// its next step ([`Self::take_answer`]'s caller reads the row), and
     /// tells no progress until then.
     pub paused: bool,
+    /// TASK-638: the first "busy" since the pull last made progress; see
+    /// [`BUSY_GIVE_UP`].
+    pub busy_since: Option<Instant>,
 }
 
 impl Pull {
@@ -416,6 +427,7 @@ impl FilePulls {
                 rate_from: None,
                 told_at: None,
                 paused: false,
+                busy_since: None,
             },
         );
     }
@@ -557,6 +569,7 @@ impl FilePulls {
     pub fn note_written(&mut self, link_id: &[u8; LINK_ID_LEN], bytes: u64, now: Instant) {
         if let Some(pull) = self.by_link.get_mut(link_id) {
             pull.waiting_since = now;
+            pull.busy_since = None;
             if let Some((_, written)) = pull.rate_from.as_mut() {
                 *written += bytes;
             }
@@ -569,6 +582,7 @@ impl FilePulls {
     pub fn note_alive(&mut self, link_id: &[u8; LINK_ID_LEN], now: Instant) {
         if let Some(pull) = self.by_link.get_mut(link_id) {
             pull.waiting_since = now;
+            pull.busy_since = None;
         }
     }
 
@@ -578,6 +592,7 @@ impl FilePulls {
         if let Some(pull) = self.by_link.get_mut(link_id) {
             pull.asked = None;
             pull.waiting_since = now;
+            pull.busy_since.get_or_insert(now);
         }
     }
 
@@ -594,13 +609,17 @@ impl FilePulls {
             .collect()
     }
 
-    /// The pulls stalled past [`PULL_STALL`]: removed, each paused for
-    /// [`PULL_RETRY`].
+    /// The pulls stalled past [`PULL_STALL`], or busy past
+    /// [`BUSY_GIVE_UP`] (TASK-638): removed, each paused for [`PULL_RETRY`].
     pub fn take_stalled(&mut self, now: Instant) -> Vec<Pull> {
         let stalled: Vec<_> = self
             .by_link
             .iter()
-            .filter(|(_, p)| now.saturating_duration_since(p.waiting_since) >= PULL_STALL)
+            .filter(|(_, p)| {
+                now.saturating_duration_since(p.waiting_since) >= PULL_STALL
+                    || p.busy_since
+                        .is_some_and(|at| now.saturating_duration_since(at) >= BUSY_GIVE_UP)
+            })
             .map(|(link, _)| *link)
             .collect();
         stalled

@@ -156,7 +156,6 @@ fn not_over_ble_runs_only_with_a_peer_that_is_not_ble() {
 /// keeps the sender sending that segment for good — each send resets the
 /// stall clock. 200 sends of one segment, 5 s apart, must end the upload.
 #[test]
-#[ignore = "TASK-638: red until one segment's resends are bounded"]
 fn an_upload_stuck_on_one_segment_ends() {
     let t0 = Instant::now();
     let mut ups = FileUploads::default();
@@ -176,4 +175,23 @@ fn an_upload_stuck_on_one_segment_ends() {
         ended,
         "segment 0 was sent {sent} times and the upload goes on"
     );
+}
+
+/// TASK-638, the cure's own question: an upload that moves on, one segment
+/// after another, is not counted as stuck however many segments it sends.
+#[test]
+fn an_upload_that_moves_on_is_not_stuck() {
+    let t0 = Instant::now();
+    let mut ups = FileUploads::default();
+    ups.note_opened(LINK, ID, NODE, t0);
+    for segment in 0..50u32 {
+        let t = t0 + Duration::from_secs(5 * u64::from(segment));
+        ups.note_asked(&LINK, t);
+        ups.note_sent(&LINK, segment, t);
+        // A failed send of the same segment, once: it is repeated.
+        ups.note_asked(&LINK, t);
+        ups.note_sent(&LINK, segment, t);
+        assert!(ups.take_stalled(t).is_empty(), "segment {segment}");
+    }
+    assert!(ups.carries(&LINK));
 }

@@ -452,7 +452,6 @@ fn the_start_gate_and_the_tap() {
 /// again each `BUSY_RETRY`, and a third, honest file never starts. Ten
 /// minutes of that must free a slot at some point.
 #[test]
-#[ignore = "TASK-638: red until busy answers are bounded"]
 fn busy_forever_senders_do_not_hold_the_slots_for_good() {
     let t0 = Instant::now();
     let mut pulls = FilePulls::default();
@@ -484,10 +483,32 @@ fn busy_forever_senders_do_not_hold_the_slots_for_good() {
         }
     }
     assert!(asked_again > 0, "control: the busy pulls were asked again");
-    assert!(
-        go_at.is_some(),
+    assert_eq!(
+        go_at,
+        Some(BUSY_GIVE_UP.as_secs()),
         "the honest file never got a slot in 600 s ({asked_again} busy answers)"
     );
+}
+
+/// TASK-638, the cure's own question: progress between busy answers starts
+/// the count again, so a sender that is busy now and then, and serves in
+/// between, keeps its pull.
+#[test]
+fn a_sender_busy_now_and_then_keeps_its_pull() {
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    pulls.note_opened(LINK, ID, SHAPE, [0x33; ADDRESS_LEN], false, t0);
+    for step in 0..10u64 {
+        let t = t0 + BUSY_GIVE_UP / 2 * step as u32;
+        pulls.note_asked(&LINK, 0, t);
+        pulls.note_busy(&LINK, t);
+        pulls.note_written(&LINK, 1, t + Duration::from_secs(1));
+        assert!(
+            pulls.take_stalled(t + Duration::from_secs(2)).is_empty(),
+            "step {step}"
+        );
+    }
+    assert!(pulls.carries(&LINK), "a serving sender's pull ended");
 }
 
 /// TASK-587 item 8: a pull that finished leaves its sender's refusal

@@ -147,6 +147,16 @@ fn serve_job(
     let (file_id, segment) = data
         .and_then(fp::decode_request)
         .ok_or(Refusal::NotServed)?;
+    // TASK-638 item 1: one answer at a time on a Link, for the holder too;
+    // before this a recipient could keep a holder starting Resources.
+    let busy = state
+        .resources
+        .resource_links
+        .get(&link_id)
+        .is_some_and(|r| r.has_outgoing());
+    if busy {
+        return Err(Refusal::Busy);
+    }
     if kind == Some(LinkTargetKind::Propagation) {
         return held_job(file_id, segment, asker, state);
     }
@@ -166,14 +176,6 @@ fn serve_job(
         .map_err(|_| Refusal::Busy)?
         .ok_or(Refusal::NotServed)?;
     let range = fp::segment_bytes(size, chunk_len, segment.into()).ok_or(Refusal::NotServed)?;
-    let busy = state
-        .resources
-        .resource_links
-        .get(&link_id)
-        .is_some_and(|r| r.has_outgoing());
-    if busy {
-        return Err(Refusal::Busy);
-    }
     let dir = state.store.files_dir().map_err(|_| Refusal::NotServed)?;
     Ok(ServeJob {
         path: sealed_file_path(&dir, &file_id),
@@ -1160,6 +1162,88 @@ mod request_tests {
 #[cfg(test)]
 mod serve_refusal_tests {
     use super::*;
+
+    /// TASK-638 item 1: a holder node served a file segment past the busy
+    /// check — `held_job` came before `has_outgoing` — so a recipient could
+    /// keep starting outgoing Resources on one Link without bound. The
+    /// control is the same ask on a quiet Link, which is served.
+    #[test]
+    fn a_held_file_is_not_served_past_an_outgoing_resource() {
+        use crate::link::state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
+        use min_ratchet::link_upgrade::VerifiedPeer;
+        use min_store::pn_files::PnFileRequest;
+        const LINK: [u8; min_packet::LINK_ID_LEN] = [0x4E; min_packet::LINK_ID_LEN];
+        const DK: [u8; 64] = [0x2C; 64];
+        let dir = std::env::temp_dir().join(format!("min-pn-serve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = crate::node::tests::queue_rebuild_refuses_multi_file::minimal_state(
+            [0xAA; ADDRESS_LEN],
+        );
+        state.store = min_store::Store::open(dir.join("node.db"), None).unwrap();
+
+        let asker = min_identity::PrivateIdentity::generate();
+        let asker_addr = [0x3A; ADDRESS_LEN];
+        let now = std::time::Instant::now();
+        let mut links = LinkRegistry::new();
+        let _ = links.insert(LinkSession {
+            link_id: LINK,
+            derived_key: zeroize::Zeroizing::new(DK),
+            role: LinkRole::Responder,
+            target_kind: LinkTargetKind::Propagation,
+            state: LinkState::Active,
+            activated_at: now,
+            last_inbound: now,
+            last_keepalive_sent: None,
+            awaiting_reply_since: None,
+            verified_identity: Some(asker.public_bytes()),
+            rtt: None,
+            responder_lp_wire: None,
+            source: None,
+            pq: Default::default(),
+        });
+        links.set_upgrading(&LINK, crate::link::state::UpgradeStage::AwaitDone);
+        assert!(links.upgrade(
+            &LINK,
+            &[9u8; 64],
+            VerifiedPeer {
+                address: asker_addr,
+                identity: asker.public(),
+            }
+        ));
+        state.link_registry = links;
+
+        let file_id = [0x6A; FILE_ID_LEN];
+        let (size, chunk_len) = (1024u64, 1024u32);
+        let req = PnFileRequest {
+            file_id,
+            recipient: asker_addr,
+            uploader: [0x3B; ADDRESS_LEN],
+            size,
+            chunk_len,
+            sealed_len: min_crypto::file_seal::sealed_len(size, chunk_len),
+        };
+        state.store.pn_file_reserve(&req, u64::MAX, 0, 1).unwrap();
+        state.store.pn_file_complete(&file_id, 2).unwrap();
+        let ask = fp::encode_request(&file_id, 0);
+
+        assert!(
+            serve_job(LINK, Some(&ask), &state).is_ok(),
+            "control: a quiet Link is served"
+        );
+        let mut rctx = ResourceLinkContext::new(DK, LINK, LinkRole::Responder);
+        rctx.start_send_raw(&[0x5A; 2048], &[1, 2, 3, 4], &[5, 6, 7, 8])
+            .unwrap();
+        assert!(rctx.has_outgoing(), "scene: a Resource is going out");
+        state.resources.resource_links.insert(LINK, rctx);
+        let refused = serve_job(LINK, Some(&ask), &state).err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            refused,
+            Some(Refusal::Busy),
+            "a held file served past an outgoing Resource"
+        );
+    }
 
     /// TASK-582 AC#2: a read error that may pass answers `Busy`, which the
     /// asker retries; only a file gone from the disk is `NotServed`. A
