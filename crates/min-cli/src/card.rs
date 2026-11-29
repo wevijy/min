@@ -80,15 +80,35 @@ pub(crate) fn own_address(me: &PrivateIdentity) -> Result<[u8; min_identity::ADD
 /// version 14 (81 columns with the quiet zone): the logo the phone keeps
 /// room for with level H is not drawn here. Light modules are drawn, as for
 /// `node-link`, so it reads on a dark terminal.
-pub(crate) fn render_frame(frame: &str) -> Result<String> {
+fn draw(code: &qrcode::QrCode) -> String {
     use qrcode::render::unicode::Dense1x2;
-    let code = qrcode::QrCode::with_error_correction_level(frame, qrcode::EcLevel::L)
-        .context("frame does not fit a QR code")?;
-    Ok(code
-        .render::<Dense1x2>()
+    code.render::<Dense1x2>()
         .dark_color(Dense1x2::Light)
         .light_color(Dense1x2::Dark)
-        .build())
+        .build()
+}
+
+/// All the frames of one card for the terminal, at one QR version: the
+/// least that holds the longest frame. With the least version for each, the
+/// short last frame came out smaller and the code jumped in size on the
+/// screen (TASK-575); the phone holds one version for the loop too
+/// (`qrLoopShape` in `ui/components/Qr.kt`).
+pub(crate) fn render_frames(frames: &[String]) -> Result<Vec<String>> {
+    let longest = frames
+        .iter()
+        .max_by_key(|f| f.len())
+        .context("a card has at least one frame")?;
+    let version = qrcode::QrCode::with_error_correction_level(longest, qrcode::EcLevel::L)
+        .context("frame does not fit a QR code")?
+        .version();
+    frames
+        .iter()
+        .map(|f| {
+            qrcode::QrCode::with_version(f, version, qrcode::EcLevel::L)
+                .map(|code| draw(&code))
+                .context("frame does not fit the loop's QR version")
+        })
+        .collect()
 }
 
 /// `card-show`: the link alone (`--link`) on stdout, or the frames in a loop
@@ -113,10 +133,7 @@ pub(crate) async fn show(
         println!("{}", intro_carrier::link(&card));
         return Ok(());
     }
-    let frames = intro_carrier::qr_frames(&card)?
-        .iter()
-        .map(|f| render_frame(f))
-        .collect::<Result<Vec<_>>>()?;
+    let frames = render_frames(&intro_carrier::qr_frames(&card)?)?;
     let address = Destination::single_input(&me.public(), LXMF_APP_NAME, &[DELIVERY_ASPECT])?;
     let mut err = std::io::stderr();
     // Clear once; then each frame overwrites the last from the top.

@@ -136,14 +136,13 @@ fn the_largest_cards_frames_fit_version_14() {
     let card = own_card(&pc, &store, &"Я".repeat(32), NOW_SECS).unwrap();
     let frames = intro_carrier::qr_frames(&card).unwrap();
     assert_eq!(frames.len(), 18);
-    for frame in &frames {
+    for (frame, rendered) in frames.iter().zip(render_frames(&frames).unwrap()) {
         let code = qrcode::QrCode::with_error_correction_level(frame, qrcode::EcLevel::L).unwrap();
         assert!(
             matches!(code.version(), qrcode::Version::Normal(v) if v <= 14),
             "{:?}",
             code.version()
         );
-        let rendered = render_frame(frame).unwrap();
         let width = rendered.lines().map(|l| l.chars().count()).max().unwrap();
         assert!(width <= 81, "{width} columns");
     }
@@ -163,4 +162,41 @@ fn cli_refuses_its_own_card() {
 
     let other = min_store::Store::open_in_memory().unwrap();
     add_card(&other, &link, NOW_MS, &[0x5a; min_identity::ADDRESS_LEN]).unwrap();
+}
+
+/// TASK-575: the loop shows every frame at one size. A card's last frame is
+/// shorter than the rest, and a QR of the least version for each frame drew
+/// it smaller, so the code on the screen jumped between two sizes (the
+/// phone holds one version for the loop, `qrLoopShape`). Both a short card
+/// and the largest one are rendered; the live control is the frames
+/// themselves, whose lengths differ.
+#[test]
+fn all_frames_of_the_loop_have_one_size() {
+    let pc = PrivateIdentity::generate();
+    let store = min_store::Store::open_in_memory().unwrap();
+    for label in ["", &"Я".repeat(32)] {
+        let card = own_card(&pc, &store, label, NOW_SECS).unwrap();
+        let frames = intro_carrier::qr_frames(&card).unwrap();
+        let lengths: std::collections::BTreeSet<usize> = frames.iter().map(String::len).collect();
+        assert!(
+            lengths.len() > 1,
+            "control: the frames differ in length {lengths:?}"
+        );
+        let sizes: std::collections::BTreeSet<(usize, usize)> = render_frames(&frames)
+            .unwrap()
+            .iter()
+            .map(|qr| {
+                (
+                    qr.lines().count(),
+                    qr.lines().map(|l| l.chars().count()).max().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sizes.len(),
+            1,
+            "label of {} chars: (rows, columns) {sizes:?}",
+            label.chars().count()
+        );
+    }
 }
