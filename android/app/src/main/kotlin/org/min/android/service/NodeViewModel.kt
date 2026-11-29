@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -252,14 +253,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        // TASK-536: the service's parking lost an event about content while no
-        // one listened; the lists it would have changed are read again.
-        viewModelScope.launch {
-            AppContainer.binder.collectLatest { binder ->
-                if (binder == null) return@collectLatest
-                binder.contentLost.collect(contentLoss::look)
-            }
-        }
         // Unit 11: pins are read as ONE value before the first
         // frame of the feed — otherwise after a restart the chat would drop down and jump
         // up once hydration arrives.
@@ -316,7 +309,17 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // The value from `init` was taken before that and could lag by one
                 // file edit.
                 refreshConfigFallback()
-                binder.events.collect { ev -> reduce(ev) }
+                coroutineScope {
+                    // TASK-536: the service's parking lost an event about
+                    // content while no one listened; the lists it would have
+                    // changed are read again. TASK-547: looked at only here,
+                    // after the post-bind read above has set `historyLoad`,
+                    // so a first-look reread waits for it by the order of the
+                    // code — in its own collector it raced this one on the
+                    // main thread's dispatch order when init had no identity.
+                    launch { binder.contentLost.collect(contentLoss::look) }
+                    binder.events.collect { ev -> reduce(ev) }
+                }
             }
         }
         // TASK-581: a request that came or was settled moves its chat.
