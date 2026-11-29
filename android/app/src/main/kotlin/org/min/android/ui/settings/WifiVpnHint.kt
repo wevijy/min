@@ -2,6 +2,7 @@
 package org.min.android.ui.settings
 
 import android.net.ConnectivityManager
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +50,6 @@ fun WifiVpnHintRow(modifier: Modifier = Modifier) {
         style = MaterialTheme.typography.bodySmall,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
     )
 }

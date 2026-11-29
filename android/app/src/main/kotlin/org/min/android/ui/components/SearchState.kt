@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import androidx.compose.foundation.layout.Box
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -157,7 +158,7 @@ fun NoSearchResults(search: SearchState<*>, modifier: Modifier = Modifier) {
 fun SearchMoreLine(search: SearchState<*>, modifier: Modifier = Modifier) {
     if (!search.truncated) return
     Column(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(

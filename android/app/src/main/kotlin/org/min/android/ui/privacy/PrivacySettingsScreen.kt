@@ -2,6 +2,7 @@
 package org.min.android.ui.privacy
 
 import android.os.Build
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -254,7 +255,7 @@ internal fun NotificationContentChoices(
                 stringResource(R.string.notif_content_lock_note),
                 color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
             )
         }
     }

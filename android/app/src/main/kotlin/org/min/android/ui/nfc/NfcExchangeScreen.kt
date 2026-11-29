@@ -2,6 +2,7 @@
 package org.min.android.ui.nfc
 
 import android.content.Intent
+import org.min.android.ui.theme.MinSpacing
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
@@ -63,7 +64,7 @@ internal fun NfcExchangePage(
     }
 
     ScreenHeader(title = stringResource(R.string.nfc_title), onBack = onBack)
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
         when (ui.nfc) {
             NfcState.NO_HARDWARE -> NfcUnavailable(
                 message = stringResource(R.string.nfc_no_hardware),
@@ -100,7 +101,7 @@ private fun NfcUnavailable(message: String, action: Pair<String, () -> Unit>?) {
         style = MaterialTheme.typography.bodyMedium,
     )
     if (action != null) {
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(MinSpacing.s8))
         CardButton(null, action.first, action.second, Modifier.fillMaxWidth())
     }
 }

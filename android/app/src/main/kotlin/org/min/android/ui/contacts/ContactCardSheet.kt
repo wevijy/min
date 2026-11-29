@@ -2,6 +2,7 @@
 package org.min.android.ui.contacts
 
 import androidx.activity.compose.BackHandler
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -132,9 +133,9 @@ internal fun ContactCardSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = MinSpacing.s8),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s16),
         ) {
             if (nav.tap) {
                 NfcExchangePage(vm = vm, onBack = { dispatch(CardSheetEvent.Back) }, onOpenChat = openChat)
@@ -219,7 +220,7 @@ internal fun linkAnswer(notice: NfcNotice?, knownAs: (String) -> String?): CardS
 internal fun FrameDots(total: Int, filled: Int, current: Int?, description: String) {
     Row(
         modifier = Modifier.semantics { contentDescription = description },
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         repeat(total) { i ->

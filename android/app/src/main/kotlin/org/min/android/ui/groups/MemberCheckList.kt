@@ -2,6 +2,7 @@
 package org.min.android.ui.groups
 
 import androidx.compose.foundation.layout.Row
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -49,7 +50,7 @@ internal fun MemberCheckList(
                         role = Role.Checkbox,
                         onValueChange = { onToggle(hash) },
                     )
-                    .padding(vertical = 4.dp),
+                    .padding(vertical = MinSpacing.s4),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Checkbox(checked = hash in selected, onCheckedChange = null)
@@ -57,7 +58,7 @@ internal fun MemberCheckList(
                     text = displayName,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
-                        .padding(start = 8.dp)
+                        .padding(start = MinSpacing.s8)
                         .fillMaxWidth(),
                 )
             }

@@ -2,6 +2,7 @@
 package org.min.android.ui.chats
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -77,7 +78,7 @@ fun ChatFolderTabs(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = MinSpacing.s8)
                 .selectableGroup(),
             verticalAlignment = Alignment.Bottom,
         ) {
@@ -97,9 +98,9 @@ fun ChatFolderTabs(
                     Row(
                         // The padding is the label's, so the underline below
                         // can sit on the tab's own bottom edge.
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
+                        modifier = Modifier.padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s12),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
                     ) {
                         Text(
                             text = stringResource(folder.labelRes),
@@ -116,7 +117,7 @@ fun ChatFolderTabs(
                                         else MaterialTheme.minColors.text2.copy(alpha = 0.18f),
                                     )
                                     .defaultMinSize(minWidth = 17.dp, minHeight = 17.dp)
-                                    .padding(horizontal = 5.dp),
+                                    .padding(horizontal = MinSpacing.s4),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -138,7 +139,7 @@ fun ChatFolderTabs(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .padding(horizontal = 8.dp)
+                                    .padding(horizontal = MinSpacing.s8)
                                     .fillMaxWidth()
                                     .height(3.dp)
                                     .testTag(FOLDER_INDICATOR_TAG)

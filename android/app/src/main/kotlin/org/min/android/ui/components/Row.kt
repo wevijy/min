@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import androidx.compose.foundation.clickable
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,9 +48,9 @@ fun MinRow(
         modifier = modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = if (dense) 10.dp else 12.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = if (dense) MinSpacing.s12 else MinSpacing.s12),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         left?.invoke()
         Column(modifier = Modifier.weight(1f)) {

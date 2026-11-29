@@ -2,6 +2,7 @@
 package org.min.android.ui.onboarding
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,28 +57,28 @@ internal fun OnboardingRelayStep() {
                 modifier = Modifier.size(32.dp),
             )
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(MinSpacing.s24))
         Text(
             text = stringResource(R.string.onb_relay_title),
             color = MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.headlineSmall,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(MinSpacing.s12))
         Text(
             text = stringResource(R.string.onb_relay_body),
             color = MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(MinSpacing.s12))
         Text(
             text = stringResource(R.string.onb_relay_cost, RelayConditions.DEFAULT_THRESHOLD),
             color = MaterialTheme.minColors.text2,
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(MinSpacing.s12))
         Text(
             text = stringResource(R.string.onb_relay_private),
             color = MaterialTheme.minColors.text2,
@@ -115,11 +116,11 @@ internal fun OnboardingRelayButtons(onAnswer: (Boolean) -> Unit) {
 private fun OnboardingRelayPreview() {
     MinPreviewSurface {
         Column(
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = MinSpacing.s24, vertical = MinSpacing.s24),
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s12),
         ) {
-            Box(modifier = Modifier.padding(horizontal = 8.dp)) { OnboardingRelayStep() }
-            Spacer(Modifier.height(16.dp))
+            Box(modifier = Modifier.padding(horizontal = MinSpacing.s8)) { OnboardingRelayStep() }
+            Spacer(Modifier.height(MinSpacing.s16))
             OnboardingRelayButtons(onAnswer = {})
         }
     }

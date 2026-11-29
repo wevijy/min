@@ -2,6 +2,7 @@
 package org.min.android.ui.verify
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -112,14 +113,14 @@ fun VerifyScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
                 ) {
                     Text(
                         stringResource(R.string.verify_instruction),
                         color = MaterialTheme.minColors.text2,
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(MinSpacing.s16))
                     Surface(
                         shape = MinShapes.card,
                         color = MaterialTheme.colorScheme.surface,
@@ -133,25 +134,25 @@ fun VerifyScreen(
                             textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 18.dp, horizontal = 12.dp),
+                                .padding(vertical = MinSpacing.s20, horizontal = MinSpacing.s12),
                         )
                     }
                     // TASK-470: which node the contact is, comparable with the CLI.
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(MinSpacing.s12))
                     VerifyAddresses(peerHashHex = peerHashHex, ownHashHex = s.ownDestHashHex)
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(MinSpacing.s20))
                     Text(
                         stringResource(R.string.verify_qr_hint),
                         color = MaterialTheme.minColors.text2,
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(MinSpacing.s12))
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         VerifyCardQr()
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(MinSpacing.s16))
                     VerifyScanButton(onScan = { scanning = true })
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(MinSpacing.s20))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -222,7 +223,7 @@ private fun VerifyCardQr(cardVm: NfcExchangeViewModel = viewModel()) {
             .size(VERIFY_QR)
             .clip(MinShapes.qrCard)
             .background(QrPaper)
-            .padding(14.dp),
+            .padding(MinSpacing.s16),
     ) {
         card.qrFrames?.let { AnimatedQr(frames = it, modifier = Modifier.fillMaxSize()) }
     }

@@ -2,6 +2,7 @@
 package org.min.android.ui.settings
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,7 +85,7 @@ fun SettingsScreen(
             stringResource(R.string.settings_title),
             color = MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.displaySmall,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 18.dp),
+            modifier = Modifier.padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s8, bottom = MinSpacing.s20),
         )
         // TASK-453: wrapped subtitles make the hub taller than a 360 dp screen
         // at font 1.3; it scrolls, so the last rows stay reachable.
@@ -92,7 +93,7 @@ fun SettingsScreen(
             SettingsProfileHeader(name = name, own = myAvatar, onClick = onOpenIdentity)
             NotificationsOffRow()
             PhraseCheckReminderRow(onOpen = onOpenRecoveryBackup)
-            Column(modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.surface)) {
+            Column(modifier = Modifier.padding(top = MinSpacing.s12).background(MaterialTheme.colorScheme.surface)) {
                 SettingsRow(MinIcons.User, MaterialTheme.colorScheme.primary, R.string.s_account, R.string.s_account_sub, onOpenIdentity)
                 SettingsRow(MinIcons.Sliders, MaterialTheme.minColors.ok, R.string.s_net, R.string.s_net_sub, onOpenNet)
                 SettingsRow(MinIcons.Shield, MaterialTheme.colorScheme.primary, R.string.s_privacy, R.string.s_privacy_sub, onOpenPrivacy)
@@ -128,7 +129,7 @@ private fun NotificationsOffRow() {
         onPauseOrDispose {}
     }
     if (!blocked) return
-    Column(modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.surface)) {
+    Column(modifier = Modifier.padding(top = MinSpacing.s12).background(MaterialTheme.colorScheme.surface)) {
         SettingsRow(MinIcons.BellOff, MaterialTheme.minColors.warn, R.string.s_notif_off, R.string.s_notif_off_sub) {
             ctx.startActivity(MinNotifications.settingsIntent(ctx))
         }
@@ -150,7 +151,7 @@ internal fun PhraseCheckReminderRow(onOpen: () -> Unit) {
         onPauseOrDispose {}
     }
     if (!pending) return
-    Column(modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.surface)) {
+    Column(modifier = Modifier.padding(top = MinSpacing.s12).background(MaterialTheme.colorScheme.surface)) {
         SettingsRow(MinIcons.Warning, MaterialTheme.minColors.warn, R.string.phrase_check_reminder, R.string.phrase_check_reminder_sub, onOpen)
     }
 }
@@ -166,9 +167,9 @@ internal fun SettingsProfileHeader(name: String, own: OwnAvatarLook?, onClick: (
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
-            .padding(16.dp),
+            .padding(MinSpacing.s16),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16),
     ) {
         Box(modifier = Modifier.testTag(OWN_AVATAR_TAG)) {
             Avatar(name = name, size = 56.dp, hueOverride = own?.hueOverride, photo = own?.photo, color = own?.color)
@@ -215,7 +216,7 @@ private fun DeleteAllDataRow(wipeAll: (Context) -> Boolean) {
     val ctx = LocalContext.current
     var asking by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    Column(modifier = Modifier.padding(top = 24.dp, bottom = 16.dp).background(MaterialTheme.colorScheme.surface)) {
+    Column(modifier = Modifier.padding(top = MinSpacing.s24, bottom = MinSpacing.s16).background(MaterialTheme.colorScheme.surface)) {
         Text(
             stringResource(R.string.s_delete_all),
             color = MaterialTheme.colorScheme.error,
@@ -224,14 +225,14 @@ private fun DeleteAllDataRow(wipeAll: (Context) -> Boolean) {
                 .fillMaxWidth()
                 .heightIn(min = MinDimens.touchTarget)
                 .clickable(role = Role.Button) { asking = true }
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s16),
         )
         if (failed) {
             Text(
                 stringResource(R.string.wipe_all_failed),
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                modifier = Modifier.padding(start = MinSpacing.s16, end = MinSpacing.s16, bottom = MinSpacing.s12),
             )
         }
     }

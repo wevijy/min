@@ -20,4 +20,10 @@ object MinDimens {
 
     /** Icon tile at the start of a settings row (`.row-tile`), shaped by [MinShapes.rowTile]. */
     val rowTile = 40.dp
+
+    /**
+     * Bottom padding of a list under a floating action button: the 56 dp FAB,
+     * its 20 dp margin and a 12 dp gap (TASK-190). A size, not a spacing step.
+     */
+    val fabClearance = 88.dp
 }

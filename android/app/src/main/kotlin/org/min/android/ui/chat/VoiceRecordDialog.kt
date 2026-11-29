@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import android.os.SystemClock
+import org.min.android.ui.theme.MinSpacing
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -177,7 +178,7 @@ private fun VoiceRecordBody(
                 },
             )
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(MinSpacing.s8))
         Text(
             stringResource(R.string.voice_record_hint),
             style = MaterialTheme.typography.bodySmall,
@@ -190,7 +191,7 @@ private fun VoiceRecordBody(
 @Composable
 private fun VoiceRecordBodyPreview() {
     MinPreviewSurface {
-        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        Column(Modifier.padding(MinSpacing.s24), verticalArrangement = Arrangement.spacedBy(MinSpacing.s24)) {
             VoiceRecordBody(false, null, recording = true, elapsedMs = 83_000L, limitMs = VOICE_RECORD_LIMIT_MS)
             VoiceRecordBody(false, null, recording = true, elapsedMs = 571_400L, limitMs = VOICE_RECORD_LIMIT_MS)
             VoiceRecordBody(false, VoiceFailure.MIC_BUSY, recording = false, elapsedMs = 0L, limitMs = VOICE_RECORD_LIMIT_MS)

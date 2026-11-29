@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -120,7 +121,7 @@ internal fun ImageViewerContent(image: ViewerImage, onClose: () -> Unit, onShare
                 stringResource(R.string.viewer_failed),
                 color = ViewerInk2,
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                modifier = Modifier.align(Alignment.Center).padding(MinSpacing.s24),
             )
             else -> CircularProgressIndicator(color = ViewerInk, modifier = Modifier.align(Alignment.Center))
         }
@@ -157,7 +158,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerPanels(
                 .fillMaxWidth()
                 .background(ViewerScrim)
                 .windowInsetsPadding(viewerInsets(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 24.dp),
+                .padding(start = MinSpacing.s20, end = MinSpacing.s20, top = MinSpacing.s16, bottom = MinSpacing.s24),
         ) {
             if (image.origin.caption.isNotBlank()) {
                 Text(image.origin.caption, color = ViewerInk, style = MaterialTheme.typography.bodyLarge)
@@ -170,7 +171,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerPanels(
                 meta,
                 color = ViewerInk2,
                 style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(top = if (image.origin.caption.isNotBlank()) 4.dp else 0.dp),
+                modifier = Modifier.padding(top = if (image.origin.caption.isNotBlank()) MinSpacing.s4 else 0.dp),
             )
         }
     }

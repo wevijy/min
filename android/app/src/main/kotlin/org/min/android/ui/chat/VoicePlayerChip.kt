@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import androidx.compose.foundation.Canvas
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -197,12 +198,12 @@ internal fun VoiceBubbleContent(
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
         modifier = modifier.width(VOICE_WIDTH),
     ) {
         VoiceButton(view.mode, played, rest, ink, errInk, onToggle)
         Column(
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
             modifier = Modifier.weight(1f),
         ) {
             val seekCd = stringResource(R.string.voice_seek)
@@ -261,7 +262,7 @@ internal fun VoiceBubbleContent(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
             ) {
                 Text(
                     text = text,
@@ -340,7 +341,7 @@ private fun VoiceButton(
                 contentDescription = null,
                 tint = ink,
                 // The triangle's optical centre is right of its box.
-                modifier = Modifier.padding(start = 3.dp).size(20.dp),
+                modifier = Modifier.padding(start = MinSpacing.s4).size(20.dp),
             )
         }
     }
@@ -447,7 +448,7 @@ private fun PreviewVoice(view: VoiceView, mine: Boolean, scrub: Float? = null) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 2.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s2),
         contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
         VoiceBubbleContent(
@@ -458,7 +459,7 @@ private fun PreviewVoice(view: VoiceView, mine: Boolean, scrub: Float? = null) {
             scrubPreview = scrub,
             modifier = Modifier
                 .background(bg, shape)
-                .padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
+                .padding(start = MinSpacing.s8, end = MinSpacing.s12, top = MinSpacing.s8, bottom = MinSpacing.s8),
         )
     }
 }
@@ -467,7 +468,7 @@ private fun PreviewVoice(view: VoiceView, mine: Boolean, scrub: Float? = null) {
 @Composable
 private fun VoiceStatesPreview() {
     MinPreviewSurface {
-        Column(modifier = Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.padding(vertical = MinSpacing.s8), verticalArrangement = Arrangement.spacedBy(MinSpacing.s4)) {
             val size = "324.8 KB"
             PreviewVoice(VoiceView(VoiceMode.Idle, durationMs = 94_000, wave = PREVIEW_WAVE, sizeText = size), mine = false)
             PreviewVoice(

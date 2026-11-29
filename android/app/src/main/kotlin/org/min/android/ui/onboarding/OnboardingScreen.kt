@@ -2,6 +2,7 @@
 package org.min.android.ui.onboarding
 
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.material3.Icon
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -232,7 +233,7 @@ internal fun OnboardingContent(
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 32.dp),
+                .padding(horizontal = MinSpacing.s32),
             contentAlignment = Alignment.Center,
         ) {
             when (step) {
@@ -256,8 +257,8 @@ internal fun OnboardingContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(start = MinSpacing.s24, end = MinSpacing.s24, bottom = MinSpacing.s32),
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s12),
         ) {
             // TASK-561: how far along the user is, once there is more than one step ahead.
             if (step != OnboardingStep.NAME || created) {
@@ -273,7 +274,7 @@ internal fun OnboardingContent(
                     if (ui.creating || restoring) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
                         ) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
@@ -356,21 +357,21 @@ private fun Step0(
         verticalArrangement = Arrangement.Center,
     ) {
         MinLogo(size = 80.dp)
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(MinSpacing.s28))
         Text(
             text = stringResource(R.string.onb_tag),
             color = MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.displaySmall,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(MinSpacing.s16))
         Text(
             text = stringResource(R.string.onb_pitch),
             color = MaterialTheme.minColors.text2,
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(MinSpacing.s24))
         OutlinedTextField(
             value = name,
             onValueChange = onName,
@@ -414,21 +415,21 @@ private fun StepBackup(phrase: String) {
             style = MaterialTheme.typography.headlineSmall,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(MinSpacing.s12))
         Text(
             text = stringResource(R.string.onb_backup_hint),
             color = MaterialTheme.minColors.text2,
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(MinSpacing.s20))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(MinShapes.card)
                 .background(MaterialTheme.colorScheme.surface)
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(MinSpacing.s16),
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16),
         ) {
             listOf(words.take(half), words.drop(half)).forEachIndexed { col, group ->
                 Column(modifier = Modifier.weight(1f)) {
@@ -441,14 +442,14 @@ private fun StepBackup(phrase: String) {
                             // scrolling.
                             style = if (words.size > 12) MaterialTheme.typography.bodyMedium
                                     else MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.padding(vertical = 3.dp),
+                            modifier = Modifier.padding(vertical = MinSpacing.s4),
                         )
                     }
                 }
             }
         }
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Spacer(Modifier.height(MinSpacing.s16))
+        Row(horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8)) {
             // TASK-190: an icon, not an emoji; the text next to it says it all.
             Icon(
                 MinIcons.Warning,

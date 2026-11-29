@@ -2,6 +2,7 @@
 package org.min.android.ui.settings
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -148,7 +149,7 @@ fun DataStorageSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     onSelect = { store.setSlowEtaSecs(FileLimitsStore.SLOW_ETA_CHOICES[it]); changed() },
                 )
             }
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(MinSpacing.s24))
         }
     }
 }
@@ -327,7 +328,7 @@ internal fun ChoiceRow(
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.4f)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
     ) {
         Text(title, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge)
         if (subtitle != null) {
@@ -335,12 +336,12 @@ internal fun ChoiceRow(
                 subtitle,
                 color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 2.dp),
+                modifier = Modifier.padding(top = MinSpacing.s2),
             )
         }
         ChoiceStrip(
             modifier = Modifier
-                .padding(top = 8.dp)
+                .padding(top = MinSpacing.s8)
                 .fillMaxWidth()
                 .clip(MinShapes.segment)
                 .background(MaterialTheme.minColors.surface2)
@@ -357,7 +358,7 @@ internal fun ChoiceRow(
                             role = Role.RadioButton,
                             onClick = { onSelect(i) },
                         )
-                        .padding(3.dp)
+                        .padding(MinSpacing.s4)
                         .clip(MinShapes.segmentButton)
                         .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent),
                     contentAlignment = Alignment.Center,

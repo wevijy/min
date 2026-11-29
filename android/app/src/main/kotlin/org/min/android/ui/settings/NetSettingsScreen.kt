@@ -2,6 +2,7 @@
 package org.min.android.ui.settings
 
 import android.content.res.Configuration
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.material3.Switch
 import androidx.compose.ui.tooling.preview.Preview
 import kotlinx.coroutines.launch
@@ -232,7 +233,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 stringResource(R.string.net_propagation_note),
                 color = MaterialTheme.minColors.text3,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = MinSpacing.s16, end = MinSpacing.s16, bottom = MinSpacing.s8),
             )
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                 if (ui.propagationNodes.isEmpty()) {
@@ -240,7 +241,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                         stringResource(R.string.net_propagation_empty),
                         color = MaterialTheme.minColors.text3,
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s16),
                     )
                 } else {
                     ui.propagationNodes.forEach { node ->
@@ -270,7 +271,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     stringResource(it),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
                 )
             }
 
@@ -281,7 +282,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             // the offline-message store will later be taken by ordinary min-node nodes.
             // Rust/FFI/config.toml are untouched — PC nodes are configured as
             // before, and bringing the UI back will be a pure Kotlin change.
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(MinSpacing.s20))
         }
     }
 
@@ -371,7 +372,7 @@ internal fun SectionLabel(text: String, count: Int? = null) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
+            .padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s16, bottom = MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -426,9 +427,9 @@ internal fun NodeRow(
             .fillMaxWidth()
             .heightIn(min = ROW_MIN_HEIGHT)
             .clickable(onClick = onConnect)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         StatusDot(active = connected)
         Column(modifier = Modifier.weight(1f)) {
@@ -466,9 +467,9 @@ internal fun PropagationNodeRow(node: PropagationNodeInfo, active: Boolean, onSe
             .fillMaxWidth()
             .heightIn(min = ROW_MIN_HEIGHT)
             .selectable(selected = active, role = Role.RadioButton, onClick = onSelect)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         StatusDot(active = active)
         Column(modifier = Modifier.weight(1f)) {
@@ -514,9 +515,9 @@ private fun AddRow(text: String, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 16.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s16),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Text(
             "+",
@@ -593,7 +594,7 @@ private fun AddDialog(
                 )
                 if (reason == null) {
                     note(value)?.let {
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(MinSpacing.s8))
                         Text(
                             it,
                             color = MaterialTheme.minColors.text2,
@@ -642,9 +643,9 @@ private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .switchRow(on = on, onChange = onToggle)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
         verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Box(
             modifier = Modifier
@@ -680,7 +681,7 @@ private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {
                 stringResource(R.string.net_relay_sub),
                 color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier.padding(top = MinSpacing.s4),
             )
         }
         Switch(checked = on, onCheckedChange = null)
@@ -698,9 +699,9 @@ private fun TransportRow(
         modifier = Modifier
             .fillMaxWidth()
             .switchRow(on = on, onChange = onToggle)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Box(
             modifier = Modifier
@@ -745,7 +746,7 @@ private fun NoTransportHintRow() {
         style = MaterialTheme.typography.bodySmall,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
     )
 }
 

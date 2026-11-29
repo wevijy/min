@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -27,7 +28,7 @@ fun PillButton(
     enabled: Boolean = true,
 ) {
     val shape = MinShapes.button
-    val pad = PaddingValues(horizontal = 18.dp, vertical = 12.dp)
+    val pad = PaddingValues(horizontal = MinSpacing.s20, vertical = MinSpacing.s12)
     if (primary) {
         Button(
             onClick = onClick,

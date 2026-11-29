@@ -2,6 +2,7 @@
 package org.min.android.ui.settings
 
 import androidx.annotation.StringRes
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -108,9 +109,9 @@ private fun LinkRow(@StringRes title: Int, @StringRes sub: Int, onClick: (() -> 
             .fillMaxWidth()
             .heightIn(min = MinDimens.touchTarget)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -122,7 +123,7 @@ private fun LinkRow(@StringRes title: Int, @StringRes sub: Int, onClick: (() -> 
                 stringResource(sub),
                 color = if (warn) MaterialTheme.minColors.warn else MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier.padding(top = MinSpacing.s4),
             )
         }
         if (onClick != null) {

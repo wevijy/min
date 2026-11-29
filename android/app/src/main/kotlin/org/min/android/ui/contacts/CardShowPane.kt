@@ -2,6 +2,7 @@
 package org.min.android.ui.contacts
 
 import androidx.compose.foundation.BorderStroke
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -81,7 +82,7 @@ internal fun CardShowPane(
             .aspectRatio(1f)
             .clip(MinShapes.qrCard)
             .background(QrPaper)
-            .padding(14.dp),
+            .padding(MinSpacing.s16),
     ) {
         if (frames != null) {
             AnimatedQr(frames = frames, modifier = Modifier.fillMaxSize(), onShown = { shown = it })
@@ -109,7 +110,7 @@ internal fun CardShowPane(
                 me.hashGrouped.split(" ").take(3).joinToString(" "),
                 color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier.padding(top = MinSpacing.s4),
             )
         }
     }
@@ -144,7 +145,7 @@ internal fun CardShowPane(
             if (ready.public) publicFeedback.copied() else feedback.copied()
         }
     }
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
         CardButton(MinIcons.Tap, stringResource(R.string.card_tap), onTap, Modifier.weight(1f))
         CardButton(
             MinIcons.Link,
@@ -184,7 +185,7 @@ internal fun PublicLinkBlock(
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         when (ask) {
             null -> {
@@ -222,7 +223,7 @@ internal fun PublicLinkBlock(
                             .clip(MinShapes.button)
                             .clickable(role = Role.Button) { ask = PublicAsk.REVOKE }
                             .heightIn(min = 48.dp)
-                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s16),
                     )
                 }
             }
@@ -259,7 +260,7 @@ private fun PublicQuestion(text: String, confirm: String, onConfirm: () -> Unit,
             .widthIn(max = CARD_TEXT)
             .semantics { liveRegion = LiveRegionMode.Polite },
     )
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
         CardButton(null, stringResource(R.string.card_public_cancel), onCancel, Modifier.weight(1f))
         CardButton(null, confirm, onConfirm, Modifier.weight(1f))
     }
@@ -275,8 +276,8 @@ internal fun CardButton(icon: ImageVector?, label: String, onClick: () -> Unit, 
             .background(MaterialTheme.minColors.surface2)
             .border(BorderStroke(1.dp, MaterialTheme.minColors.border), MinShapes.button)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
@@ -297,7 +298,7 @@ internal fun CardButton(icon: ImageVector?, label: String, onClick: () -> Unit, 
 @Composable
 private fun CardShowPanePreview() {
     MinPreviewSurface {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(MinSpacing.s16)) {
             CardShowPane(
                 frames = IntroQr.frames(ByteArray(7154) { (it * 31).toByte() }),
                 me = IdentityUi.Ready("Саша", "a3f9 1c27 8e40 5b6c 7d8e 9f00 1122 3344"),
@@ -314,10 +315,10 @@ private fun CardShowPanePreview() {
 @Composable
 private fun PublicLinkBlockPreview() {
     MinPreviewSurface {
-        Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(MinSpacing.s24)) {
             PublicLinkBlock(false, rememberCopyFeedback(), revokeFailed = false, onLink = {}, onRevoke = {})
             PublicLinkBlock(true, rememberCopyFeedback(), revokeFailed = true, onLink = {}, onRevoke = {})
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
                 PublicQuestion(
                     stringResource(R.string.card_public_warn),
                     stringResource(R.string.card_public_create),

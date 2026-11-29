@@ -2,6 +2,7 @@
 package org.min.android.ui.channels
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -128,9 +129,9 @@ fun ChannelDiscoveryScreen(
             }
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
                 ) {
                     OutlinedTextField(
                         value = link,
@@ -284,7 +285,7 @@ private fun SectionTitle(text: String) {
         text = text,
         color = MaterialTheme.colorScheme.onBackground,
         style = MaterialTheme.typography.labelLarge,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier.padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
     )
 }
 
@@ -294,6 +295,6 @@ private fun ErrorText(text: String) {
         text = text,
         color = MaterialTheme.colorScheme.error,
         style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(horizontal = 16.dp),
+        modifier = Modifier.padding(horizontal = MinSpacing.s16),
     )
 }

@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import androidx.activity.compose.BackHandler
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -97,7 +98,7 @@ fun MinSheet(
         // `confirmValueChange`: a sheet that refuses to hide catches it here.
         BackHandler(enabled = !dismissible) { onBlockedDismiss?.invoke() }
         Column(
-            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 22.dp),
+            modifier = Modifier.padding(start = MinSpacing.s12, end = MinSpacing.s12, bottom = MinSpacing.s24),
             content = content,
         )
     }
@@ -107,7 +108,7 @@ fun MinSheet(
 private fun SheetHandle() {
     Box(
         modifier = Modifier
-            .padding(top = 12.dp, bottom = 14.dp)
+            .padding(top = MinSpacing.s12, bottom = MinSpacing.s16)
             .size(width = 36.dp, height = 4.dp)
             .clip(MinShapes.bar)
             .background(MaterialTheme.minColors.border),
@@ -132,9 +133,9 @@ fun SheetAction(
             .heightIn(min = MinDimens.touchTarget)
             .clip(MinShapes.menuItem)
             .clickable(onClick = onClick)
-            .padding(10.dp),
+            .padding(MinSpacing.s12),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         MenuIcon(icon, stop = stop)
         Text(
@@ -174,7 +175,7 @@ fun MinDialog(
         onBlockedDismiss = if (dismissible) ({ asking = true }) else null,
     ) {
         if (title != null) {
-            Box(modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 10.dp)) {
+            Box(modifier = Modifier.padding(start = MinSpacing.s8, end = MinSpacing.s8, bottom = MinSpacing.s12)) {
                 ProvideTextStyle(
                     MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     title,
@@ -182,15 +183,15 @@ fun MinDialog(
             }
         }
         if (text != null) {
-            Box(modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 14.dp)) {
+            Box(modifier = Modifier.padding(start = MinSpacing.s8, end = MinSpacing.s8, bottom = MinSpacing.s16)) {
                 CompositionLocalProvider(LocalContentColor provides MaterialTheme.minColors.text2) {
                     ProvideTextStyle(MaterialTheme.typography.bodyMedium, text)
                 }
             }
         }
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MinSpacing.s8),
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
         ) {
             confirmButton()
             dismissButton?.invoke()
@@ -229,7 +230,7 @@ fun DialogPrimaryButton(
         modifier = modifier.fillMaxWidth().heightIn(min = MinDimens.touchTarget),
         enabled = enabled,
         shape = MinShapes.button,
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(MinSpacing.s16),
         colors = ButtonDefaults.buttonColors(
             containerColor = fill,
             contentColor = ink,
@@ -261,7 +262,7 @@ fun DialogGhostButton(
         modifier = modifier.fillMaxWidth().heightIn(min = MinDimens.touchTarget),
         enabled = enabled,
         shape = MinShapes.button,
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(MinSpacing.s16),
         border = BorderStroke(1.dp, MaterialTheme.minColors.border),
         colors = ButtonDefaults.outlinedButtonColors(
             contentColor = if (stop) MaterialTheme.colorScheme.error else MaterialTheme.minColors.text2,

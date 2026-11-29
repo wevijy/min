@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -126,13 +127,13 @@ internal fun ViewerTopBar(
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
         modifier = modifier
             .fillMaxWidth()
             .background(ViewerScrim)
             .windowInsetsPadding(viewerInsets(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .heightIn(min = 56.dp)
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = MinSpacing.s4),
     ) {
         ViewerIconButton(MinIcons.X, closeLabel, onClose)
         Column(modifier = Modifier.weight(1f)) {

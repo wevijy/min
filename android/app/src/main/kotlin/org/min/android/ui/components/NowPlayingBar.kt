@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -72,12 +73,12 @@ internal fun NowPlayingContent(
         HorizontalDivider(color = MaterialTheme.minColors.border)
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
             // TASK-555: a minimum, not a fixed height — two lines at a large
             // system font outgrew 52 dp and were cut.
             modifier = Modifier
                 .heightIn(min = 52.dp)
-                .padding(start = 2.dp, end = 4.dp),
+                .padding(start = MinSpacing.s2, end = MinSpacing.s4),
         ) {
             IconButton(onClick = onToggle) {
                 Icon(

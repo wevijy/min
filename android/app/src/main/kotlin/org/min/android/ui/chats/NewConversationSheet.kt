@@ -2,6 +2,7 @@
 package org.min.android.ui.chats
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -109,14 +110,14 @@ fun NewConversationSheet(
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
-        LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(contentPadding = PaddingValues(bottom = MinSpacing.s24)) {
             item(key = "title") {
                 Text(
                     stringResource(R.string.new_conv_title),
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleMedium,
                     // Same start inset as the rows below (20 dp), so the title lines up.
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(horizontal = MinSpacing.s20, vertical = MinSpacing.s12),
                 )
             }
             item(key = "add") {
@@ -155,7 +156,7 @@ fun NewConversationSheet(
                             .fillMaxWidth()
                             .heightIn(min = MinDimens.touchTarget)
                             .clickable(role = Role.Button, onClick = onAdd)
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                            .padding(horizontal = MinSpacing.s20, vertical = MinSpacing.s16),
                     )
                 }
             }
@@ -177,9 +178,9 @@ internal fun SheetOption(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = MinSpacing.s20, vertical = MinSpacing.s16),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16),
     ) {
         Box(
             modifier = Modifier

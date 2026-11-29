@@ -2,6 +2,7 @@
 package org.min.android.ui.verify
 
 import androidx.compose.foundation.clickable
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -77,7 +78,7 @@ private fun AddressRow(label: String, hex: String) {
                 clipboard.setText(AnnotatedString(hex))
                 feedback.copied()
             }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -97,7 +98,7 @@ private fun AddressRow(label: String, hex: String) {
             color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.bodyLarge,
             fontFamily = FontFamily.Monospace,
-            modifier = Modifier.padding(top = 4.dp),
+            modifier = Modifier.padding(top = MinSpacing.s4),
         )
     }
 }

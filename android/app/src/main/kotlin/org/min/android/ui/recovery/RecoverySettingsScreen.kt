@@ -2,6 +2,7 @@
 package org.min.android.ui.recovery
 
 import android.util.Base64
+import org.min.android.ui.theme.MinSpacing
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -212,8 +213,8 @@ internal fun RecoveryOptions(isSet: Boolean, onSet: () -> Unit, onLogout: () -> 
                 .verticalScroll(rememberScrollState())
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(MinSpacing.s16),
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
         ) {
             Text(
                 stringResource(R.string.recovery_intro_title),
@@ -225,7 +226,7 @@ internal fun RecoveryOptions(isSet: Boolean, onSet: () -> Unit, onLogout: () -> 
                 color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.bodyMedium,
             )
-            DialogPrimaryButton(onClick = onSet, modifier = Modifier.padding(top = 8.dp)) {
+            DialogPrimaryButton(onClick = onSet, modifier = Modifier.padding(top = MinSpacing.s8)) {
                 Text(stringResource(R.string.recovery_set))
             }
         }
@@ -251,7 +252,7 @@ internal fun RecoveryOptions(isSet: Boolean, onSet: () -> Unit, onLogout: () -> 
         stringResource(R.string.recovery_footer),
         color = MaterialTheme.minColors.text3,
         style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(16.dp),
+        modifier = Modifier.padding(MinSpacing.s16),
     )
 }
 

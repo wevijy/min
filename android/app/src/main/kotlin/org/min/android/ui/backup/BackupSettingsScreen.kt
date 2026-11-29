@@ -2,6 +2,7 @@
 package org.min.android.ui.backup
 
 import android.content.ContentResolver
+import org.min.android.ui.theme.MinSpacing
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -358,7 +359,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             stringResource(R.string.backup_footer),
             color = MaterialTheme.minColors.text3,
             style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(MinSpacing.s16),
         )
     }
 
@@ -491,7 +492,7 @@ private fun AcknowledgeDialog(onContinue: () -> Unit, onDismiss: () -> Unit) {
                     stringResource(R.string.backup_warn_lost),
                     color = MaterialTheme.minColors.warn,
                     style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 12.dp),
+                    modifier = Modifier.padding(top = MinSpacing.s12),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = ack, onCheckedChange = { ack = it })
@@ -693,7 +694,7 @@ private fun SecretDialog(
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier
-                            .padding(top = 8.dp)
+                            .padding(top = MinSpacing.s8)
                             .semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 }
@@ -732,7 +733,7 @@ internal fun RestoreConfirmDialog(
                         stringResource(R.string.backup_exists_body),
                         color = MaterialTheme.minColors.warn,
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(top = 12.dp),
+                        modifier = Modifier.padding(top = MinSpacing.s12),
                     )
                 }
             }
@@ -815,7 +816,7 @@ internal fun BackupNoteText(note: BackupNote) {
         color = if (note.failed) MaterialTheme.colorScheme.error else MaterialTheme.minColors.okInk,
         style = MaterialTheme.typography.bodyMedium,
         modifier = Modifier
-            .padding(16.dp)
+            .padding(MinSpacing.s16)
             .semantics { liveRegion = LiveRegionMode.Polite },
     )
 }

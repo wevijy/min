@@ -2,6 +2,7 @@
 package org.min.android.ui.about
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -109,7 +110,7 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
         Column(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(MinSpacing.s16),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(
@@ -118,7 +119,7 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(56.dp),
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(MinSpacing.s12))
             Text(
                 stringResource(R.string.app_name),
                 color = MaterialTheme.colorScheme.onBackground,
@@ -129,14 +130,14 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                 color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.bodyMedium,
             )
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(MinSpacing.s20))
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(MinSpacing.s16),
+                verticalArrangement = Arrangement.spacedBy(MinSpacing.s12),
             ) {
                 InfoRow(
                     label = stringResource(R.string.about_version),
@@ -172,10 +173,10 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(MinSpacing.s16))
             LicenceSection(onOpenLicenses)
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(MinSpacing.s16))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                 ToggleRow(
                     title = stringResource(R.string.about_journal_title),
@@ -185,14 +186,14 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                 )
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(MinSpacing.s16))
             OutlinedButton(
                 onClick = { report = BugReportRequest() },
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.about_share_log))
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MinSpacing.s8))
             OutlinedButton(
                 onClick = { confirmClear = true },
                 enabled = journalOn,

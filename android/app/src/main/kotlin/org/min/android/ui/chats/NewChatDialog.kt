@@ -2,6 +2,7 @@
 package org.min.android.ui.chats
 
 import androidx.compose.foundation.rememberScrollState
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.verticalScroll
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Column
@@ -117,14 +118,14 @@ fun NewChatDialog(
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
+                    .padding(MinSpacing.s20),
             ) {
                 Text(
                     stringResource(R.string.newchat_title),
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleLarge,
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(MinSpacing.s16))
                 OutlinedTextField(
                     value = hashInput,
                     onValueChange = { typed ->
@@ -170,7 +171,7 @@ fun NewChatDialog(
                     },
                 )
                 if (showInvalid) {
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(MinSpacing.s8))
                     Text(
                         stringResource(R.string.newchat_invalid, AddressWidth.HEX_CHARS),
                         color = MaterialTheme.colorScheme.error,
@@ -178,14 +179,14 @@ fun NewChatDialog(
                     )
                 }
                 if (staleInvite) {
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(MinSpacing.s8))
                     Text(
                         stringResource(R.string.invite_stale_format),
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(MinSpacing.s12))
                 OutlinedTextField(
                     value = nameInput,
                     onValueChange = { nameInput = it },
@@ -193,7 +194,7 @@ fun NewChatDialog(
                     singleLine = true,
                     placeholder = { Text(stringResource(R.string.newchat_name_hint)) },
                 )
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(MinSpacing.s20))
                 PillButton(
                     text = stringResource(R.string.newchat_start),
                     onClick = {
@@ -207,7 +208,7 @@ fun NewChatDialog(
                     primary = true,
                     enabled = normalized != null,
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(MinSpacing.s4))
                 TextButton(
                     onClick = onDismiss,
                     modifier = Modifier.align(Alignment.CenterHorizontally),

@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import androidx.compose.foundation.layout.PaddingValues
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -54,13 +55,13 @@ internal fun ForwardTargetList(
     onSaved: () -> Unit,
     onContact: (ContactRow) -> Unit,
 ) {
-    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(contentPadding = PaddingValues(bottom = MinSpacing.s24)) {
         item(key = "title") {
             Text(
                 stringResource(R.string.forward_title),
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = MinSpacing.s24, vertical = MinSpacing.s12),
             )
         }
         if (showSaved) {

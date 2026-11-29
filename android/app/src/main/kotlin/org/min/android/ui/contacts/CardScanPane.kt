@@ -2,6 +2,7 @@
 package org.min.android.ui.contacts
 
 import android.Manifest
+import org.min.android.ui.theme.MinSpacing
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -160,7 +161,7 @@ private fun ScanProgress(scan: CardScan?) {
             color = MaterialTheme.minColors.text2,
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 10.dp),
+            modifier = Modifier.padding(top = MinSpacing.s12),
         )
     }
 }
@@ -199,7 +200,7 @@ internal fun ScanFailure(notice: NfcNotice, source: CardSource) {
 private fun AddedCard(added: NfcNotice.Added, onWrite: (String, String) -> Unit, onAnother: () -> Unit) {
     val name = added.name.ifBlank { added.hashHex.take(8) }
     ContactRow(name, stringResource(R.string.card_scan_in_contacts, shortId(added.hashHex)))
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
         CardPrimaryButton(MinIcons.Chat, stringResource(R.string.btn_write), { onWrite(added.hashHex, name) }, Modifier.weight(1f))
         CardButton(null, stringResource(R.string.card_scan_another), onAnother, Modifier.weight(1f))
     }
@@ -213,9 +214,9 @@ internal fun ContactRow(name: String, subtitle: String, subtitleMono: Boolean = 
             .fillMaxWidth()
             .clip(MinShapes.transportCard)
             .background(MaterialTheme.minColors.surface2)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Avatar(name = name, size = 48.dp)
         Column(modifier = Modifier.weight(1f)) {
@@ -250,8 +251,8 @@ internal fun CardPrimaryButton(icon: ImageVector, label: String, onClick: () -> 
             .clip(MinShapes.button)
             .background(MaterialTheme.minColors.accent)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
@@ -330,7 +331,7 @@ private fun Viewfinder(running: Boolean, done: Boolean, linked: Boolean, onFrame
             linked -> LinkMark()
             !granted -> Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(28.dp),
+                modifier = Modifier.padding(MinSpacing.s28),
             ) {
                 val forGood = camera == CameraAsk.SETTINGS
                 Text(
@@ -343,7 +344,7 @@ private fun Viewfinder(running: Boolean, done: Boolean, linked: Boolean, onFrame
                     null,
                     stringResource(if (forGood) R.string.card_scan_camera_settings else R.string.card_scan_camera_allow),
                     { if (forGood) openAppDetails(context) else ask.launch(Manifest.permission.CAMERA) },
-                    Modifier.padding(top = 12.dp),
+                    Modifier.padding(top = MinSpacing.s12),
                 )
             }
             running -> CardScanner(onFrame = onFrame, modifier = Modifier.fillMaxSize())
@@ -355,7 +356,7 @@ private fun Viewfinder(running: Boolean, done: Boolean, linked: Boolean, onFrame
 @Composable
 private fun CardScanPaneProgressPreview() {
     MinPreviewSurface {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(MinSpacing.s16)) {
             CardScanPane(
                 scan = CardScan(received = 4, total = 15),
                 notice = null,
@@ -376,7 +377,7 @@ private fun CardScanPaneProgressPreview() {
 @Composable
 private fun CardScanPaneDonePreview() {
     MinPreviewSurface {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(MinSpacing.s16)) {
             CardScanPane(
                 scan = CardScan(received = 15, total = 15),
                 notice = NfcNotice.Added("Екатерина Константинопольская", "7c02e91a44d5bb0211223344", CardSource.CAMERA),
@@ -397,7 +398,7 @@ private fun CardScanPaneDonePreview() {
 @Composable
 private fun CardScanPaneLinkPreview() {
     MinPreviewSurface {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(MinSpacing.s16)) {
             CardScanPane(
                 scan = null,
                 notice = null,
@@ -418,7 +419,7 @@ private fun CardScanPaneLinkPreview() {
 @Composable
 private fun CardScanPaneBadLinkPreview() {
     MinPreviewSurface {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(MinSpacing.s16)) {
             CardScanPane(
                 scan = CardScan(received = 3, total = 17),
                 notice = null,

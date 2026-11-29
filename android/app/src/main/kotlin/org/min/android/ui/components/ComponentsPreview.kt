@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
@@ -26,8 +27,8 @@ import org.min.android.ui.theme.MinPreviews
 private fun SharedControlsPreview() {
     MinPreviewSurface {
         Column(
-            modifier = Modifier.padding(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(vertical = MinSpacing.s8),
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
         ) {
             ChatFolderTabs(
                 selected = ChatFolder.Direct,
@@ -35,8 +36,8 @@ private fun SharedControlsPreview() {
                 counts = mapOf(ChatFolder.All to 3, ChatFolder.Direct to 12),
             )
             Row(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = MinSpacing.s16),
+                horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PillButton(text = "Pill", onClick = {}, primary = true)
@@ -45,8 +46,8 @@ private fun SharedControlsPreview() {
                 Switch(checked = false, onCheckedChange = null)
             }
             Row(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = MinSpacing.s16),
+                horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
             ) {
                 DialogPrimaryButton(onClick = {}, modifier = Modifier.weight(1f)) { Text("OK") }
                 DialogGhostButton(onClick = {}, modifier = Modifier.weight(1f)) { Text("Cancel") }

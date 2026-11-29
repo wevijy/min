@@ -2,6 +2,7 @@
 package org.min.android.ui.channels
 
 import org.min.android.ui.takeWithoutSplitting
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.toggleable
 import androidx.annotation.StringRes
@@ -139,7 +140,7 @@ private fun InviteToChannelDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onInvite(hash) }
-                                .padding(vertical = 12.dp)
+                                .padding(vertical = MinSpacing.s12)
                                 .testTag(ChannelTags.INVITE_CANDIDATE),
                         )
                     }
@@ -204,16 +205,16 @@ fun ChannelContent(
                 text = stringResource(it),
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = Modifier.padding(horizontal = MinSpacing.s16),
             )
         }
         LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (posts.isEmpty() && loading) {
                 item {
                     Row(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(MinSpacing.s16),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         Text(
@@ -227,7 +228,7 @@ fun ChannelContent(
                     Text(
                         text = stringResource(R.string.channel_no_posts),
                         color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(MinSpacing.s16),
                     )
                 }
             }
@@ -237,15 +238,15 @@ fun ChannelContent(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
                 )
             }
         }
         if (canPublish) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(8.dp),
+                modifier = Modifier.fillMaxWidth().padding(MinSpacing.s8),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
             ) {
                 OutlinedTextField(
                     value = draft,
@@ -297,7 +298,7 @@ fun CreateChannelDialog(
         discardGuard = name.isNotEmpty() || description.isNotEmpty(),
         title = { Text(stringResource(R.string.channel_create_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(MinSpacing.s8)) {
                 OutlinedTextField(
                     value = name,
                     // TASK-558: the cut keeps an emoji whole, as the group's does.

@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import android.widget.Toast
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -112,7 +113,7 @@ internal fun ChatHeader(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
+            .padding(start = MinSpacing.s12, end = MinSpacing.s12, top = MinSpacing.s8, bottom = MinSpacing.s12),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack) {
@@ -122,7 +123,7 @@ internal fun ChatHeader(
         Box(modifier = Modifier.then(profileClick).clearAndSetSemantics {}) {
             Avatar(name = peerName, size = 38.dp, photo = peerPhoto)
         }
-        Column(modifier = Modifier.weight(1f).then(profileClick).padding(start = 10.dp)) {
+        Column(modifier = Modifier.weight(1f).then(profileClick).padding(start = MinSpacing.s12)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     peerName,
@@ -139,7 +140,7 @@ internal fun ChatHeader(
                         MinIcons.Clock,
                         stringResource(R.string.chat_ephemeral),
                         tint = MaterialTheme.minColors.text2,
-                        modifier = Modifier.padding(start = 6.dp).size(16.dp),
+                        modifier = Modifier.padding(start = MinSpacing.s8).size(16.dp),
                     )
                 }
                 if (verified) {
@@ -147,7 +148,7 @@ internal fun ChatHeader(
                         MinIcons.Check2,
                         stringResource(R.string.chat_identity_verified),
                         tint = MaterialTheme.minColors.ok,
-                        modifier = Modifier.padding(start = 6.dp).size(18.dp),
+                        modifier = Modifier.padding(start = MinSpacing.s8).size(18.dp),
                     )
                 }
             }
@@ -215,7 +216,7 @@ internal fun ChatHeader(
                 chatStatusRes(presence)?.let { status ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
                     ) {
                         Box(
                             modifier = Modifier

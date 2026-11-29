@@ -2,6 +2,7 @@
 package org.min.android.ui.settings
 
 import android.content.ActivityNotFoundException
+import org.min.android.ui.theme.MinSpacing
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -122,7 +123,7 @@ fun InterfaceSettingsScreen(onBack: () -> Unit) {
                     onChange = { store.setShowRead(it) },
                 )
             }
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(MinSpacing.s24))
         }
     }
 }
@@ -158,9 +159,9 @@ private fun LanguageRow() {
                 }
             }
             .heightIn(min = MinDimens.touchTarget)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s16),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Text(
             stringResource(R.string.iface_language),
@@ -183,9 +184,9 @@ internal fun ToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .switchRow(on = on, onChange = onChange)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s16),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(title, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge)
@@ -194,7 +195,7 @@ internal fun ToggleRow(
                     subtitle,
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 2.dp),
+                    modifier = Modifier.padding(top = MinSpacing.s2),
                 )
             }
         }
@@ -213,9 +214,9 @@ internal fun AccentRow(selected: Int, onSelect: (Int) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            .padding(start = MinSpacing.s16, end = MinSpacing.s8, top = MinSpacing.s4, bottom = MinSpacing.s4),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Text(
             stringResource(R.string.iface_accent),
@@ -234,7 +235,7 @@ internal fun AccentRow(selected: Int, onSelect: (Int) -> Unit) {
                         .clip(CircleShape)
                         .selectable(selected = i == selected, role = Role.RadioButton, onClick = { onSelect(i) })
                         .semantics { contentDescription = label }
-                        .padding(10.dp)
+                        .padding(MinSpacing.s12)
                         .clip(CircleShape)
                         .background(c)
                         .then(
@@ -270,7 +271,7 @@ internal fun SegmentRow(
     TitleBesideOrAbove(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s16),
         title = {
             Text(
                 title,
@@ -293,10 +294,10 @@ internal fun SegmentRow(
                     modifier = Modifier
                         .heightIn(min = MinDimens.touchTarget)
                         .selectable(selected = active, role = Role.RadioButton, onClick = { onSelect(i) })
-                        .padding(3.dp)
+                        .padding(MinSpacing.s4)
                         .clip(MinShapes.segmentButton)
                         .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = MinSpacing.s16),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

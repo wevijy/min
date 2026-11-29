@@ -2,6 +2,7 @@
 package org.min.android.ui.identity
 
 import androidx.compose.foundation.Canvas
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -92,9 +93,9 @@ fun AvatarColorSheet(
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         Column(
-            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+            modifier = Modifier.padding(start = MinSpacing.s24, end = MinSpacing.s24, bottom = MinSpacing.s24),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s16),
         ) {
             Text(
                 stringResource(R.string.profile_avatar_color),
@@ -158,7 +159,7 @@ private fun AutoButton(selected: Boolean, onClick: () -> Unit) {
                     Modifier
                 },
             )
-            .padding(4.dp)
+            .padding(MinSpacing.s4)
             .clip(CircleShape)
             .background(Brush.linearGradient(listOf(AutoSwatchStart, AutoSwatchEnd)))
             .clickable(onClick = onClick)

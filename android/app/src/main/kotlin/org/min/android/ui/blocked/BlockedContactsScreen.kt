@@ -2,6 +2,7 @@
 package org.min.android.ui.blocked
 
 import androidx.activity.ComponentActivity
+import org.min.android.ui.theme.MinSpacing
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -48,7 +49,7 @@ fun BlockedContactsScreen(onBack: () -> Unit) {
         ScreenHeader(title = stringResource(R.string.blocked_title), onBack = onBack)
         if (blocked.isEmpty()) {
             Box(
-                modifier = Modifier.fillMaxSize().padding(24.dp),
+                modifier = Modifier.fillMaxSize().padding(MinSpacing.s24),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

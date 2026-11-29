@@ -2,6 +2,7 @@
 package org.min.android.ui.groups
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -74,7 +75,7 @@ fun GroupsScreen(
                 Text(
                     text = stringResource(R.string.groups_empty),
                     color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(MinSpacing.s16),
                 )
             } else {
                 LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = FabClearance) {
@@ -87,7 +88,7 @@ fun GroupsScreen(
                 onClick = { showCreate = true },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(20.dp),
+                    .padding(MinSpacing.s20),
             ) {
                 Icon(
                     Icons.Default.Add,
@@ -157,7 +158,7 @@ private fun CreateGroupDialog(
                         null
                     },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(MinSpacing.s12))
                 Text(
                     stringResource(R.string.groups_members_label),
                     color = MaterialTheme.colorScheme.onSurface,
@@ -168,7 +169,7 @@ private fun CreateGroupDialog(
                         stringResource(R.string.groups_members_empty),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(top = 8.dp),
+                        modifier = Modifier.padding(top = MinSpacing.s8),
                     )
                 } else {
                     MemberCheckList(
@@ -205,9 +206,9 @@ private fun GroupRow(g: GroupSummary, onClick: () -> Unit) {
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
-            .padding(16.dp),
+            .padding(MinSpacing.s16),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(

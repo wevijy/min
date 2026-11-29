@@ -2,6 +2,7 @@
 package org.min.android.ui.groups
 
 import org.min.android.ui.components.rememberClockTime
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -193,12 +194,12 @@ fun GroupChatScreen(
                 Text(
                     text = stringResource(R.string.group_chat_empty),
                     color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(16.dp).align(Alignment.Center),
+                    modifier = Modifier.padding(MinSpacing.s16).align(Alignment.Center),
                 )
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                    modifier = Modifier.fillMaxSize().padding(horizontal = MinSpacing.s8),
                 ) {
                     items(messages, key = { it.id }) { msg ->
                         GroupBubble(
@@ -459,7 +460,7 @@ private fun GroupNoticeBanner(text: String) {
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
     )
 }
 
@@ -476,7 +477,7 @@ private fun GroupComposer(groupIdHex: String, onSend: (String) -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(8.dp),
+            .padding(MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         OutlinedTextField(
@@ -599,7 +600,7 @@ internal fun MembersRolesDialog(
                             org.min.android.group.GroupPerms.canKick(selfRole, role)
                         var menuOpen by remember(hash) { mutableStateOf(false) }
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = MinSpacing.s8),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -696,7 +697,7 @@ private fun InviteQrDialog(url: String?, failed: Boolean, onDismiss: () -> Unit)
                     stringResource(R.string.group_invite_qr_body),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(MinSpacing.s12))
                 if (url == null) {
                     Text(
                         stringResource(
@@ -804,7 +805,7 @@ internal fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?, onRetry: (
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp),
+            .padding(vertical = MinSpacing.s2),
         horizontalArrangement = if (msg.mine) Arrangement.End else Arrangement.Start,
     ) {
         Column(
@@ -820,7 +821,7 @@ internal fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?, onRetry: (
                     if (msg.failed) Modifier.clickable(onClickLabel = retryLabel, onClick = onRetry)
                     else Modifier,
                 )
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
         ) {
             if (displayName != null) {
                 Text(

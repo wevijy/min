@@ -2,6 +2,7 @@
 package org.min.android.ui.rosters
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import org.min.android.ui.theme.MinSpacing
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -181,7 +182,7 @@ internal fun RostersList(
                 Text(
                     text = stringResource(R.string.rosters_empty),
                     color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(MinSpacing.s16),
                 )
             }
         } else {
@@ -225,9 +226,9 @@ private fun RosterRow(r: RosterInfo, onClick: () -> Unit) {
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .background(MaterialTheme.colorScheme.surface)
-            .padding(16.dp),
+            .padding(MinSpacing.s16),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Box(
             modifier = Modifier

@@ -2,6 +2,7 @@
 package org.min.android.ui.nearby
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -87,14 +88,14 @@ fun NearbyScreen(
                 stringResource(R.string.nearby_title),
                 color = MaterialTheme.colorScheme.onBackground,
                 style = MaterialTheme.typography.displaySmall,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+                modifier = Modifier.padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s8, bottom = MinSpacing.s12),
             )
             RequestsSection(
                 rows = ui.requests,
                 onAccept = nodeVm.contacts::acceptRequest,
                 onDecline = nodeVm.contacts::declineRequest,
                 onBlock = nodeVm.contacts::blockRequest,
-                modifier = Modifier.padding(bottom = 12.dp),
+                modifier = Modifier.padding(bottom = MinSpacing.s12),
             )
             MinSegmented(
                 options = listOf(
@@ -103,9 +104,9 @@ fun NearbyScreen(
                 ),
                 selected = pane,
                 onSelect = { pane = it },
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = Modifier.padding(horizontal = MinSpacing.s16),
             )
-            Box(modifier = Modifier.weight(1f).padding(top = 8.dp)) {
+            Box(modifier = Modifier.weight(1f).padding(top = MinSpacing.s8)) {
                 if (pane == PANE_NEARBY) {
                     NearbyTransportPane(
                         ui = ui,

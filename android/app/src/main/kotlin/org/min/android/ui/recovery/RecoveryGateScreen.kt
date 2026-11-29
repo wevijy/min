@@ -2,6 +2,7 @@
 package org.min.android.ui.recovery
 
 import android.util.Base64
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -177,7 +178,7 @@ fun RecoveryGateScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 32.dp),
+            .padding(horizontal = MinSpacing.s32),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -187,19 +188,19 @@ fun RecoveryGateScreen(
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(48.dp),
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(MinSpacing.s16))
         Text(
             stringResource(R.string.recovery_gate_title),
             color = MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.titleLarge,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(MinSpacing.s8))
         Text(
             stringResource(R.string.recovery_gate_hint),
             color = MaterialTheme.minColors.text3,
             style = MaterialTheme.typography.bodySmall,
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(MinSpacing.s24))
         OutlinedTextField(
             value = pw,
             onValueChange = {
@@ -216,7 +217,7 @@ fun RecoveryGateScreen(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(MinSpacing.s12))
         val status = when {
             locked -> stringResource(R.string.applock_locked_for, lockRemaining)
             writeFailed -> stringResource(R.string.applock_write_failed)
@@ -231,7 +232,7 @@ fun RecoveryGateScreen(
             // TASK-555: a wrong password or the wait is announced, not only drawn.
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(MinSpacing.s16))
         Button(
             onClick = { submit() },
             enabled = !locked && !busy && pw.isNotEmpty(),

@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import androidx.compose.foundation.layout.size
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.material3.Icon
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.searchKeys
@@ -56,7 +57,7 @@ internal fun ChatSearchBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(start = 12.dp, end = 6.dp, bottom = 8.dp),
+            .padding(start = MinSpacing.s12, end = MinSpacing.s8, bottom = MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TextField(
@@ -109,7 +110,7 @@ internal fun ChatSearchResults(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
             ) {
                 Text(
                     dateLabel(ctx, hit.timeMs, todayStr, yesterdayStr) + " · " +

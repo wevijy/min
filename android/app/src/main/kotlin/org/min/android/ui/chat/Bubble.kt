@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import org.min.android.ui.components.rememberClockTime
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -144,7 +145,7 @@ fun Bubble(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 1.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s2),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
     ) {
         Column(
@@ -169,7 +170,7 @@ fun Bubble(
                     onLongClick = { menuOpen = true },
                     onClick = { menuOpen = true },
                 )
-                .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
+                .padding(start = MinSpacing.s12, end = MinSpacing.s12, top = MinSpacing.s8, bottom = MinSpacing.s4),
         ) {
             Column {
                 quote?.let { BubbleQuote(it, meta, quotedDesc, onQuoteClick) }
@@ -220,7 +221,7 @@ fun Bubble(
                             contentDescription = stringResource(R.string.chat_image_attachment),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
-                                .padding(bottom = if (msg.text.isBlank()) 0.dp else 6.dp)
+                                .padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8)
                                 .heightIn(max = 240.dp)
                                 .clip(MinShapes.media)
                                 // TASK-415: a tap opens the picture; a long press is still the menu.
@@ -238,7 +239,7 @@ fun Bubble(
                 // usual file chip (a single ▶/⏸ button). TASK-332: by the
                 // sender's mark, not the extension — an .m4a sent as a file
                 // stays a file.
-                fileRef?.invoke(Modifier.padding(bottom = if (msg.text.isBlank()) 0.dp else 6.dp))
+                fileRef?.invoke(Modifier.padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8))
                 msg.fileName?.takeIf { fileRef == null }?.let { fname ->
                     val isVoice = msg.voice
                     // PROD-ANDROID-ATTACH-RAM: size from the live bytes OR msg.fileSize
@@ -256,17 +257,17 @@ fun Bubble(
                             unheard = voiceUnheard,
                             onStart = { onVoiceStarted?.invoke() },
                             modifier = Modifier.padding(
-                                bottom = if (msg.text.isBlank()) 0.dp else 6.dp,
+                                bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8,
                             ),
                         )
                     } else {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .padding(bottom = if (msg.text.isBlank()) 0.dp else 6.dp)
+                                .padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8)
                                 .clip(MinShapes.inBubbleChip)
                                 .background(MaterialTheme.minColors.surface2)
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
                         ) {
                             Icon(
                                 MinIcons.Paperclip,
@@ -280,7 +281,7 @@ fun Bubble(
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(start = 8.dp),
+                                modifier = Modifier.padding(start = MinSpacing.s8),
                             )
                         }
                     }
@@ -296,7 +297,7 @@ fun Bubble(
                         text = stringResource(R.string.chat_msg_edited),
                         color = meta,
                         style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(top = 2.dp),
+                        modifier = Modifier.padding(top = MinSpacing.s2),
                     )
                 }
                 // MSGR-ATTACH-progress: visible only while the progress is in (0..1).
@@ -312,7 +313,7 @@ fun Bubble(
                         color = MaterialTheme.minColors.ok,
                         trackColor = MaterialTheme.minColors.surface2,
                         modifier = Modifier
-                            .padding(top = 6.dp)
+                            .padding(top = MinSpacing.s8)
                             .fillMaxWidth()
                             .height(3.dp),
                     )
@@ -323,7 +324,7 @@ fun Bubble(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 2.dp),
+                    .padding(top = MinSpacing.s2),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -361,7 +362,7 @@ private fun BubbleStatus(
     val meta = if (mine) MaterialTheme.minColors.bubbleMeMeta else MaterialTheme.minColors.text2
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
     ) {
         if (!mine && !msg.verified) {
             // TASK-190: named, so TalkBack says what the sign warns of.
@@ -496,7 +497,7 @@ private fun BubbleQuote(
     val gone = quote is QuoteView.Gone
     Row(
         modifier = Modifier
-            .padding(bottom = 4.dp)
+            .padding(bottom = MinSpacing.s4)
             .height(IntrinsicSize.Min)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     ) {
@@ -520,7 +521,7 @@ private fun BubbleQuote(
             fontStyle = if (gone) androidx.compose.ui.text.font.FontStyle.Italic else null,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 8.dp),
+            modifier = Modifier.padding(start = MinSpacing.s8),
         )
     }
 }
@@ -603,7 +604,7 @@ private fun BubbleReactions(msg: ChatMsg, modifier: Modifier = Modifier) {
     if (mine != null || theirs != null) {
         Row(
             modifier = modifier,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             mine?.let { ReactionChip(it, isMine = true) }
@@ -625,7 +626,7 @@ private fun ReactionChip(emoji: String, isMine: Boolean) {
         modifier = Modifier
             .clip(MinShapes.inBubbleChip)
             .background(bg)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = MinSpacing.s8, vertical = MinSpacing.s2),
     ) {
         Text(emoji, style = MaterialTheme.typography.labelSmall)
     }
@@ -640,8 +641,8 @@ private const val PREVIEW_TIME_MS = 1_790_685_240_000L
 private fun BubbleConversationPreview() {
     MinPreviewSurface {
         Column(
-            modifier = Modifier.padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(MinSpacing.s8),
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
         ) {
             Bubble(ChatMsg("1", mine = false, text = "Hi! Are you nearby?", timeMs = PREVIEW_TIME_MS))
             Bubble(
@@ -671,7 +672,7 @@ private fun BubbleConversationPreview() {
 @Composable
 private fun BubbleFailedPreview() {
     MinPreviewSurface {
-        Column(modifier = Modifier.padding(8.dp)) {
+        Column(modifier = Modifier.padding(MinSpacing.s8)) {
             Bubble(
                 ChatMsg("4", mine = true, text = "Not delivered", timeMs = PREVIEW_TIME_MS, status = MsgStatus.FAILED),
                 onRetry = {},
@@ -686,8 +687,8 @@ private fun BubbleFailedPreview() {
 private fun BubbleLongContentPreview(@PreviewParameter(LongTextProvider::class) text: String) {
     MinPreviewSurface {
         Column(
-            modifier = Modifier.padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(MinSpacing.s8),
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
         ) {
             Bubble(ChatMsg("1", mine = false, text = text, timeMs = PREVIEW_TIME_MS))
             Bubble(ChatMsg("2", mine = true, text = text, timeMs = PREVIEW_TIME_MS, status = MsgStatus.DELIVERED, replyQuote = text))

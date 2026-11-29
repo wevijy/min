@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import androidx.annotation.StringRes
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -28,7 +29,7 @@ import org.min.android.R
 @Composable
 fun ErrorNote(@StringRes text: Int, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     Row(
-        modifier = modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+        modifier = modifier.fillMaxWidth().padding(start = MinSpacing.s16, end = MinSpacing.s4),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

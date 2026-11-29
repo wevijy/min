@@ -2,6 +2,7 @@
 package org.min.android.ui.applock
 
 import androidx.biometric.BiometricManager
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -149,7 +150,7 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
             stringResource(R.string.applock_footer),
             color = MaterialTheme.minColors.text3,
             style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(MinSpacing.s16),
         )
     }
 
@@ -318,7 +319,7 @@ private fun PinVerifyDialog(
         title = { Text(title) },
         text = {
             Column {
-                body?.let { Text(it, modifier = Modifier.padding(bottom = 8.dp)) }
+                body?.let { Text(it, modifier = Modifier.padding(bottom = MinSpacing.s8)) }
                 NumberField(pin, {
                     pin = it
                     wrong = false

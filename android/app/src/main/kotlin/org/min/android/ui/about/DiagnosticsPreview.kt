@@ -2,6 +2,7 @@
 package org.min.android.ui.about
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -71,14 +72,14 @@ internal fun DiagnosticsPreviewDialog(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (paired) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(MinSpacing.s8))
                     Text(
                         stringResource(R.string.about_diag_pair_note),
                         color = MaterialTheme.minColors.text2,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(MinSpacing.s12))
                 // A week of journal runs to megabytes: one Text per line,
                 // composed only while on screen.
                 val lines = remember(report) { report.text.lines() }
@@ -88,7 +89,7 @@ internal fun DiagnosticsPreviewDialog(
                             .fillMaxWidth()
                             .heightIn(max = 320.dp)
                             .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .padding(8.dp),
+                            .padding(MinSpacing.s8),
                     ) {
                         items(lines) { line ->
                             Text(

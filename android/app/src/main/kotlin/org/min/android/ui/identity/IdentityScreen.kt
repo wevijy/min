@@ -2,6 +2,7 @@
 package org.min.android.ui.identity
 
 import androidx.compose.foundation.layout.Arrangement
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -84,13 +85,13 @@ fun IdentityScreen(
             is IdentityUi.Loading ->
                 Text(
                     "…",
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(MinSpacing.s16),
                     color = MaterialTheme.minColors.text2,
                 )
             is IdentityUi.Error ->
                 Text(
                     stringResource(s.message),
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(MinSpacing.s16),
                     color = MaterialTheme.colorScheme.error,
                 )
             is IdentityUi.Ready -> {
@@ -165,7 +166,7 @@ private fun IdentityBody(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(vertical = 20.dp),
+            .padding(vertical = MinSpacing.s20),
     ) {
         if (showEditName) {
             // FT-4: successful rename → close the dialog and reset the state.
@@ -193,21 +194,21 @@ private fun IdentityBody(
             color = avatarColor,
             onEditName = { showEditName = true },
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(MinSpacing.s12))
 
         // card: the local profile (status, avatar accent, photo)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
-                .padding(16.dp),
+                .padding(MinSpacing.s16),
         ) {
             Text(
                 stringResource(R.string.profile_status).uppercase(),
                 color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.labelMedium,
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(MinSpacing.s8))
             OutlinedTextField(
                 value = statusDraft,
                 onValueChange = { statusDraft = it },
@@ -237,7 +238,7 @@ private fun IdentityBody(
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MinSpacing.s8))
             AvatarColorRow(
                 name = name,
                 hueOverride = hueOverride,
@@ -258,7 +259,7 @@ private fun IdentityBody(
                 )
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MinSpacing.s8))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { pickPhoto.launch("image/*") }) {
                     Text(
@@ -267,7 +268,7 @@ private fun IdentityBody(
                     )
                 }
                 if (avatarPhoto != null) {
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(MinSpacing.s4))
                     TextButton(
                         onClick = {
                             avatarPhoto = null
@@ -288,15 +289,15 @@ private fun IdentityBody(
                     stringResource(message),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(top = 6.dp),
+                    modifier = Modifier.padding(top = MinSpacing.s8),
                 )
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(MinSpacing.s12))
 
         // card: identifier
         IdCard(hash = hash)
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(MinSpacing.s20))
     }
 }
 
@@ -313,18 +314,18 @@ private fun ProfileHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Avatar(name = name, size = 92.dp, hueOverride = hueOverride, photo = photo, color = color)
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(MinSpacing.s16))
         Text(
             name,
             color = MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.headlineSmall,
         )
         status?.let { line ->
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(MinSpacing.s2))
             Text(
                 line,
                 color = MaterialTheme.minColors.text2,
@@ -352,14 +353,14 @@ private fun IdCard(hash: String) {
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(16.dp),
+            .padding(MinSpacing.s16),
     ) {
         Text(
             stringResource(R.string.id_your_id).uppercase(),
             color = MaterialTheme.minColors.text2,
             style = MaterialTheme.typography.labelMedium,
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(MinSpacing.s8))
         Text(
             hash,
             color = MaterialTheme.colorScheme.onSurface,
@@ -412,7 +413,7 @@ private fun EditNameDialog(
                     },
                 )
                 if (renameState is RenameUi.Blocked) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(MinSpacing.s8))
                     Text(
                         stringResource(R.string.id_rename_failed),
                         color = MaterialTheme.colorScheme.error,
@@ -469,7 +470,7 @@ private fun AvatarColorRow(name: String, hueOverride: Int?, color: AvatarColor?,
             .heightIn(min = MinDimens.touchTarget)
             .clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Text(
             stringResource(R.string.profile_avatar_color),

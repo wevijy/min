@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import androidx.compose.animation.AnimatedContent
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import org.min.android.ui.components.textOrEmpty
@@ -457,7 +458,7 @@ fun ChatScreen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = MinSpacing.s12),
                 ) {
                     itemsIndexed(messages, key = { _, m -> m.id }) { index, msg ->
                         if (msg.system) {
@@ -605,7 +606,7 @@ fun ChatScreen(
                 }
             }
         }
-        NewMessagesPill(missed, listState, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+        NewMessagesPill(missed, listState, Modifier.align(Alignment.BottomCenter).padding(bottom = MinSpacing.s12))
         SnackbarHost(chatSnackbar, modifier = Modifier.align(Alignment.BottomCenter))
         }
 
@@ -622,7 +623,7 @@ fun ChatScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surface)
-                        .padding(start = 12.dp, end = 4.dp, top = 6.dp)
+                        .padding(start = MinSpacing.s12, end = MinSpacing.s4, top = MinSpacing.s8)
                         .height(IntrinsicSize.Min),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -643,7 +644,7 @@ fun ChatScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
-                            .padding(start = 8.dp),
+                            .padding(start = MinSpacing.s8),
                     )
                     IconButton(onClick = { pendingReply = null }) {
                         Icon(
@@ -918,9 +919,9 @@ private fun ChatTrustBanner(collision: Boolean, onVerify: () -> Unit) {
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onVerify)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
     ) {
         Icon(MinIcons.Shield, null, tint = tint, modifier = Modifier.size(16.dp))
         Text(
@@ -973,7 +974,7 @@ private fun SystemLine(text: String) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp, horizontal = 24.dp),
+            .padding(vertical = MinSpacing.s8, horizontal = MinSpacing.s24),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -991,14 +992,14 @@ private fun SystemLine(text: String) {
 @Composable
 private fun DatePill(label: String) {
     Box(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = MinSpacing.s8),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
                 .clip(MinShapes.toggle)
                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
-                .padding(horizontal = 13.dp, vertical = 4.dp),
+                .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s4),
         ) {
             Text(
                 text = label,

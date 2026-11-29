@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -35,7 +36,7 @@ internal fun CardTakenNote(peerName: String) {
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8)
             .semantics { liveRegion = LiveRegionMode.Polite },
     )
 }

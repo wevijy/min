@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import android.content.ActivityNotFoundException
+import org.min.android.ui.theme.MinSpacing
 import android.content.Intent
 import android.provider.Settings
 import android.widget.Toast
@@ -80,7 +81,7 @@ fun ApkInstallDialog(install: ApkInstall) {
                             stringResource(R.string.apk_writing_body, s.file.name, (fraction * 100).toInt())
                         },
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(MinSpacing.s12))
                     LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
                 }
             },

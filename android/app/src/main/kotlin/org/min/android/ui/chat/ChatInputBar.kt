@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -52,11 +53,11 @@ internal fun ChatInputBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8)
             .clip(MinShapes.inputBar)
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
             .border(1.dp, MaterialTheme.minColors.border, MinShapes.inputBar)
-            .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            .padding(start = MinSpacing.s8, end = MinSpacing.s8, top = MinSpacing.s4, bottom = MinSpacing.s4),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {

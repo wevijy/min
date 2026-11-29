@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import androidx.annotation.StringRes
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Snackbar
@@ -122,6 +123,6 @@ private fun ErrorNoticePreview() {
         }
     }
     MinPreviewSurface {
-        Box(Modifier.padding(vertical = 24.dp)) { Snackbar(data) }
+        Box(Modifier.padding(vertical = MinSpacing.s24)) { Snackbar(data) }
     }
 }

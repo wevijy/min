@@ -2,6 +2,7 @@
 package org.min.android.ui.nearby
 
 import androidx.annotation.StringRes
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -112,7 +113,7 @@ internal fun NearbyPane(
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8)
                         .semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
@@ -142,7 +143,7 @@ internal fun NearbyPane(
                     pluralStringResource(R.plurals.nearby_strangers, split.strangers, split.strangers),
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
                 )
             }
         }
@@ -173,7 +174,7 @@ internal fun ContactsPane(
                         stringResource(if (empty) R.string.nearby_contacts_empty else R.string.nearby_contacts_none_found),
                         color = MaterialTheme.minColors.text2,
                         style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
+                        modifier = Modifier.padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s24),
                     )
                 }
             }
@@ -232,14 +233,14 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
     val label = stringResource(R.string.nearby_contacts_search)
     Row(
         modifier = Modifier
-            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+            .padding(start = MinSpacing.s16, end = MinSpacing.s16, bottom = MinSpacing.s8)
             .fillMaxWidth()
             .heightIn(min = MinDimens.touchTarget)
             .clip(MinShapes.avatarTile)
             .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = MinSpacing.s16),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Icon(MinIcons.Search, contentDescription = null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(18.dp))
         Box(modifier = Modifier.weight(1f)) {
@@ -276,7 +277,7 @@ private fun SearchHero(
 ) {
     Column(
         modifier = Modifier
-            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+            .padding(start = MinSpacing.s16, end = MinSpacing.s16, bottom = MinSpacing.s8)
             .fillMaxWidth()
             .clip(MinShapes.transportCard)
             .background(MaterialTheme.colorScheme.surface)
@@ -285,10 +286,10 @@ private fun SearchHero(
                 onClickLabel = stringResource(R.string.nearby_hero_open_net),
                 onClick = onOpenNet,
             )
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(MinSpacing.s16),
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16)) {
             Radar(color = if (hero.searching) MaterialTheme.minColors.accent else MaterialTheme.minColors.text3)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -300,7 +301,7 @@ private fun SearchHero(
                     heroHint(hero.hint),
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 2.dp),
+                    modifier = Modifier.padding(top = MinSpacing.s2),
                 )
             }
             Icon(MinIcons.Chevron, contentDescription = null, tint = MaterialTheme.minColors.text3, modifier = Modifier.size(20.dp))
@@ -308,7 +309,7 @@ private fun SearchHero(
         // Equal widths, and equal heights when one label wraps at a large font.
         Row(
             modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
         ) {
             TransportPill(
                 icon = MinIcons.Wifi,
@@ -384,8 +385,8 @@ private fun TransportPill(
                 stateDescription = spoken
                 toggleableState = ToggleableState(state != PillState.OFF)
             }
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
@@ -445,7 +446,7 @@ private fun SectionLabel(text: String) {
         text.uppercase(),
         color = MaterialTheme.minColors.text2,
         style = MaterialTheme.typography.labelMedium,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+        modifier = Modifier.padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s16, bottom = MinSpacing.s4),
     )
 }
 
@@ -461,9 +462,9 @@ private fun PeerRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         avatar()
         Column(modifier = Modifier.weight(1f)) {
@@ -505,7 +506,7 @@ internal fun PillAction(label: String, outlined: Boolean, onClick: () -> Unit) {
                 },
             )
             .heightIn(min = 36.dp)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = MinSpacing.s16),
         contentAlignment = Alignment.Center,
     ) {
         Text(

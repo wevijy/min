@@ -2,6 +2,7 @@
 package org.min.android.ui.nfc
 
 import androidx.compose.animation.core.animateFloatAsState
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -68,7 +69,7 @@ internal fun ExchangePanel(
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s16),
     ) {
         ExchangeRing(progress, done = result == ExchangeResult.MUTUAL)
         ExchangeHeadline(progress, result, label)
@@ -81,7 +82,7 @@ internal fun ExchangePanel(
                 if (peer != null && label != null) PeerCard(label)
                 // TASK-414 (artboard `Tap2Done`): "Message" and "Another one" side by side.
                 // TASK-559: the card sheet's own buttons, as on the scan and link panes.
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
                     if (peer != null && label != null) {
                         CardPrimaryButton(
                             MinIcons.Chat,
@@ -158,7 +159,7 @@ private fun ExchangeHeadline(progress: ExchangeProgress?, result: ExchangeResult
     Column(
         modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
     ) {
         Text(
             title,
@@ -181,7 +182,7 @@ private enum class StageState { DONE, NOW, NEXT }
 @Composable
 private fun StageList(progress: ExchangeProgress) {
     val at = progress.number - 1
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
         progress.stages.forEachIndexed { i, stage ->
             val state = when {
                 i < at || progress.stage == ExchangeStage.DONE -> StageState.DONE
@@ -221,7 +222,7 @@ private fun StageRow(label: String, parts: String?, state: StageState) {
     Row(
         modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         StageMark(state, Modifier.clearAndSetSemantics { contentDescription = stateWord })
         Column(Modifier.weight(1f)) {
@@ -269,10 +270,10 @@ private fun PeerCard(label: String) {
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface, MinShapes.card)
             .border(1.dp, MaterialTheme.minColors.border, MinShapes.card)
-            .padding(12.dp)
+            .padding(MinSpacing.s12)
             .semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Avatar(name = label, size = 44.dp)
         Column(Modifier.weight(1f)) {
@@ -336,7 +337,7 @@ private fun ExchangePanelOldPeerPreview() {
 
 @Composable
 private fun PanelPreview(progress: ExchangeProgress?, result: ExchangeResult?, peer: NfcNotice.Added?) {
-    Column(Modifier.padding(16.dp)) {
+    Column(Modifier.padding(MinSpacing.s16)) {
         ExchangePanel(progress, result, peer, onCancel = {}, onOpenChat = { _, _ -> }, onAnother = {})
     }
 }

@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import android.app.Activity
+import org.min.android.ui.theme.MinSpacing
 import android.bluetooth.BluetoothAdapter
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -145,7 +146,7 @@ fun BleBlockerRow(blocker: BleBlocker, onFix: (BleBlocker) -> Unit, modifier: Mo
             .fillMaxWidth()
             .heightIn(min = MinDimens.touchTarget)
             .then(if (fixable) Modifier.clickable(role = Role.Button) { onFix(blocker) } else Modifier)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
     )
 }
 

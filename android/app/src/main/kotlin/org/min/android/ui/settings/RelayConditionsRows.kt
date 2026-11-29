@@ -2,6 +2,7 @@
 package org.min.android.ui.settings
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -75,7 +76,7 @@ private fun ThresholdSliderRow(threshold: Int, enabled: Boolean, onCommit: (Int)
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.4f)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
     ) {
         Text(
             stringResource(R.string.net_relay_threshold_title),
@@ -90,7 +91,7 @@ private fun ThresholdSliderRow(threshold: Int, enabled: Boolean, onCommit: (Int)
             },
             color = MaterialTheme.minColors.text2,
             style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 2.dp),
+            modifier = Modifier.padding(top = MinSpacing.s2),
         )
         Slider(
             value = shown.toFloat(),
@@ -102,7 +103,7 @@ private fun ThresholdSliderRow(threshold: Int, enabled: Boolean, onCommit: (Int)
             valueRange = range.first.toFloat()..range.last.toFloat(),
             steps = RelayConditions.THRESHOLDS.size - 2,
             enabled = enabled,
-            modifier = Modifier.padding(top = 4.dp),
+            modifier = Modifier.padding(top = MinSpacing.s4),
         )
     }
 }

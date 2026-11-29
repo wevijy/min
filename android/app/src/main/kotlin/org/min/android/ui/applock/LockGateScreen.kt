@@ -2,6 +2,7 @@
 package org.min.android.ui.applock
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -196,7 +197,7 @@ fun LockGateScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 32.dp),
+            .padding(horizontal = MinSpacing.s32),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -206,18 +207,18 @@ fun LockGateScreen(
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(48.dp),
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(MinSpacing.s16))
         Text(
             stringResource(R.string.applock_enter_pin),
             color = MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.titleLarge,
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(MinSpacing.s24))
 
         // Indicator dots (they grow as input is entered; max 12).
         val dotsLabel = stringResource(R.string.applock_digits_entered, pin.length)
         Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
             modifier = Modifier.clearAndSetSemantics { contentDescription = dotsLabel },
         ) {
             val shown = pin.length.coerceAtMost(maxLen)
@@ -235,7 +236,7 @@ fun LockGateScreen(
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(MinSpacing.s16))
         // TASK-550: a check in flight with no pause left is not a wait of
         // "0 s"; it says it is checking, in the quiet colour, not a warning.
         val status = when {
@@ -258,7 +259,7 @@ fun LockGateScreen(
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(MinSpacing.s24))
 
         // Digital keypad: 1-9, [⌫ 0 ✓].
         val rows = listOf(
@@ -288,10 +289,10 @@ fun LockGateScreen(
                     )
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(MinSpacing.s12))
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(MinSpacing.s8))
         if (bioOk && !locked) {
             TextButton(onClick = { promptBiometric() }) {
                 Text(
@@ -351,7 +352,7 @@ private fun KeypadKey(label: String, enabled: Boolean, onClick: () -> Unit) {
     val isAction = label == "del" || label == "ok"
     Box(
         modifier = Modifier
-            .padding(6.dp)
+            .padding(MinSpacing.s8)
             .size(64.dp)
             .clip(CircleShape)
             .background(

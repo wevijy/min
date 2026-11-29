@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,7 +61,7 @@ fun BottomTabBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 12.dp),
+            .padding(start = MinSpacing.s12, end = MinSpacing.s12, top = MinSpacing.s8, bottom = MinSpacing.s12),
     ) {
         Row(
             modifier = Modifier
@@ -68,7 +69,7 @@ fun BottomTabBar(
                 .clip(MinShapes.tabBar)
                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
                 .border(1.dp, MaterialTheme.minColors.border, MinShapes.tabBar)
-                .padding(top = 9.dp, bottom = 9.dp)
+                .padding(top = MinSpacing.s8, bottom = MinSpacing.s8)
                 .selectableGroup(),
         ) {
             MinTab.entries.forEach { tab ->
@@ -81,9 +82,9 @@ fun BottomTabBar(
                         // TASK-190: a tab with its selected state and a press ripple;
                         // the label below is the only name (the icon stays silent).
                         .selectable(selected = active, role = Role.Tab, onClick = { onTab(tab.route) })
-                        .padding(top = 2.dp, bottom = 2.dp),
+                        .padding(top = MinSpacing.s2, bottom = MinSpacing.s2),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
                 ) {
                     val badge = if (tab == MinTab.Nearby) contactsBadge else 0
                     Box(
@@ -93,7 +94,7 @@ fun BottomTabBar(
                                 if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
                                 else Color.Transparent,
                             )
-                            .padding(horizontal = 18.dp, vertical = 3.dp),
+                            .padding(horizontal = MinSpacing.s20, vertical = MinSpacing.s4),
                     ) {
                         Icon(
                             imageVector = tab.icon,
@@ -122,7 +123,7 @@ private fun TabBadge(count: Int, modifier: Modifier = Modifier) {
         modifier = modifier
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.primary)
-            .padding(horizontal = 5.dp)
+            .padding(horizontal = MinSpacing.s4)
             .clearAndSetSemantics { contentDescription = description },
     ) {
         Text(

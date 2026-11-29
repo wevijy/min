@@ -2,6 +2,7 @@
 package org.min.android.ui.nearby
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -47,7 +48,7 @@ internal fun RequestsSection(
     if (rows.isEmpty()) return
     Column(
         modifier = modifier
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = MinSpacing.s16)
             .fillMaxWidth()
             .clip(MinShapes.card)
             .background(MaterialTheme.colorScheme.surface)
@@ -59,14 +60,14 @@ internal fun RequestsSection(
             color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.titleSmall,
             modifier = Modifier
-                .padding(start = 16.dp, end = 16.dp, top = 12.dp)
+                .padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s12)
                 .semantics { heading() },
         )
         Text(
             stringResource(R.string.requests_hint),
             color = MaterialTheme.minColors.text2,
             style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s4),
         )
         rows.forEach { row ->
             key(row.hash) {
@@ -91,8 +92,8 @@ private fun RequestItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Avatar(name = row.name, size = REQUEST_AVATAR)
         Column(modifier = Modifier.weight(1f)) {
@@ -116,9 +117,9 @@ private fun RequestItem(
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier.padding(top = MinSpacing.s4),
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8)) {
                 PillAction(stringResource(R.string.request_accept), outlined = false, onClick = onAccept)
                 PillAction(stringResource(R.string.request_decline), outlined = true, onClick = onDecline)
                 PillAction(stringResource(R.string.request_block), outlined = true, onClick = onBlock)

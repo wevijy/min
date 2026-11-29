@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,7 +42,7 @@ fun MinSegmented(
             .fillMaxWidth()
             .clip(MinShapes.segment)
             .background(track)
-            .padding(horizontal = 2.dp)
+            .padding(horizontal = MinSpacing.s2)
             .selectableGroup(),
     ) {
         options.forEachIndexed { i, label ->
@@ -53,10 +54,10 @@ fun MinSegmented(
                     .weight(1f)
                     .heightIn(min = MinDimens.touchTarget)
                     .selectable(selected = active, role = Role.Tab, onClick = { onSelect(i) })
-                    .padding(vertical = 4.dp, horizontal = 2.dp)
+                    .padding(vertical = MinSpacing.s4, horizontal = MinSpacing.s2)
                     .clip(MinShapes.segmentButton)
                     .background(if (active) MaterialTheme.minColors.border else Color.Transparent)
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = MinSpacing.s8),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

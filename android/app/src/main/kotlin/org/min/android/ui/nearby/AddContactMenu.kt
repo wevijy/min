@@ -2,6 +2,7 @@
 package org.min.android.ui.nearby
 
 import androidx.compose.foundation.layout.Box
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,7 +37,7 @@ internal fun AddContactFab(onClick: () -> Unit, bottomInset: Dp, modifier: Modif
             contentColor = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = bottomInset + 16.dp),
+                .padding(end = MinSpacing.s16, bottom = bottomInset + MinSpacing.s16),
         ) {
             Icon(MinIcons.PersonAdd, contentDescription = stringResource(R.string.nearby_add_contact))
         }

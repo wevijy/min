@@ -2,6 +2,7 @@
 package org.min.android.ui.contacts
 
 import androidx.compose.foundation.BorderStroke
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,7 +50,7 @@ import org.min.android.ui.theme.minColors
 internal fun LinkField(link: CardLink, onPaste: (String) -> Unit, onClear: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     val bad = link is CardLink.Bad || link is CardLink.Refused
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MinSpacing.s8)) {
         Text(
             stringResource(R.string.card_link_label),
             color = MaterialTheme.minColors.text2,
@@ -65,9 +66,9 @@ internal fun LinkField(link: CardLink, onPaste: (String) -> Unit, onClear: () ->
                     BorderStroke(1.dp, if (bad) MaterialTheme.colorScheme.error else MaterialTheme.minColors.border),
                     MinShapes.button,
                 )
-                .padding(start = 14.dp, end = 6.dp),
+                .padding(start = MinSpacing.s16, end = MinSpacing.s8),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
         ) {
             val empty = link.text.isEmpty()
             Text(
@@ -102,7 +103,7 @@ private fun PasteButton(onClick: () -> Unit) {
             .clip(MinShapes.button)
             .background(MaterialTheme.minColors.accent.copy(alpha = PASTE_TINT))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = MinSpacing.s16),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -141,7 +142,7 @@ internal fun LinkedCard(link: CardLink, onConfirm: () -> Unit, onWrite: (hash: S
                 stringResource(R.string.intro_link_confirm_id, shortId(link.hash)),
                 subtitleMono = true,
             )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
                 CardPrimaryButton(MinIcons.PersonAdd, stringResource(R.string.intro_link_confirm_add), onConfirm, Modifier.weight(1f))
                 CardButton(MinIcons.Chat, stringResource(R.string.btn_write), { onWrite(link.hash, link.name) }, Modifier.weight(1f))
             }
@@ -167,7 +168,7 @@ internal fun LinkedCard(link: CardLink, onConfirm: () -> Unit, onWrite: (hash: S
 /** The viewfinder while a pasted card is shown: the link mark, the camera paused. */
 @Composable
 internal fun LinkMark() {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(MinSpacing.s16)) {
         Box(
             modifier = Modifier.size(96.dp).clip(CircleShape).background(MaterialTheme.minColors.accent),
             contentAlignment = Alignment.Center,

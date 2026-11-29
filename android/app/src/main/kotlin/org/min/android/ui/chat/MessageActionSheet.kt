@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import android.content.Context
+import org.min.android.ui.theme.MinSpacing
 import android.os.Build
 import android.widget.Toast
 import org.min.android.security.SensitiveClipboard
@@ -56,7 +57,7 @@ internal fun MessageActionSheet(
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 10.dp),
+                modifier = Modifier.padding(start = MinSpacing.s8, end = MinSpacing.s8, bottom = MinSpacing.s12),
             )
         }
         // MSGR-REACT (v9): Telegram-default emoji row. msg.lxmfTimestampF64 ==
@@ -65,7 +66,7 @@ internal fun MessageActionSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .padding(horizontal = MinSpacing.s4, vertical = MinSpacing.s4),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 for (e in REACT_EMOJI_SET) {
@@ -77,7 +78,7 @@ internal fun MessageActionSheet(
                             .clickable(
                                 onClick = act { onReact(if (msg.reactionMineEmoji == e) "" else e) },
                             )
-                            .padding(6.dp),
+                            .padding(MinSpacing.s8),
                     )
                 }
             }

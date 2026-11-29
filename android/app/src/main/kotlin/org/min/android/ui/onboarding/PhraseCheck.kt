@@ -2,6 +2,7 @@
 package org.min.android.ui.onboarding
 
 import android.content.SharedPreferences
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -109,7 +110,7 @@ internal fun PhraseCheckStep(state: PhraseCheckState) {
     SecretOnScreen() // TASK-194: the answers are words of the phrase.
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Text(
             stringResource(R.string.onb_check_title),

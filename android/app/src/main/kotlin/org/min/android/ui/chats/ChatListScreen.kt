@@ -2,6 +2,7 @@
 package org.min.android.ui.chats
 
 import androidx.activity.compose.BackHandler
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -252,12 +253,12 @@ fun ChatListScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
+                .padding(start = MinSpacing.s16, end = MinSpacing.s8, top = MinSpacing.s8, bottom = MinSpacing.s8),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
             ) {
                 Text(
                     stringResource(R.string.chats_title),
@@ -302,7 +303,7 @@ fun ChatListScreen(
                 onValueChange = { searchQuery = it },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s4),
                 singleLine = true,
                 placeholder = { Text(stringResource(R.string.search_hint)) },
                 leadingIcon = {
@@ -344,7 +345,7 @@ fun ChatListScreen(
                 if (shown == FeedMode.SEARCH) {
                     // MSGR-SEARCH: results mode. Each match → open the chat.
                     if (searchResults.isEmpty()) {
-                        NoSearchResults(search, Modifier.fillMaxSize().padding(32.dp))
+                        NoSearchResults(search, Modifier.fillMaxSize().padding(MinSpacing.s32))
                     } else {
                         val keys = remember(searchResults) {
                             searchKeys(searchResults) { "${it.peerHashHex}:${it.timeMs}:${it.mine}" }
@@ -365,7 +366,7 @@ fun ChatListScreen(
                             stringResource(chatsEmptyText()),
                             color = MaterialTheme.minColors.text2,
                             style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(32.dp),
+                            modifier = Modifier.padding(MinSpacing.s32),
                         )
                     }
                 } else {
@@ -430,7 +431,7 @@ fun ChatListScreen(
                 shape = MinShapes.fab,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(20.dp),
+                    .padding(MinSpacing.s20),
             ) {
                 Icon(
                     Icons.Default.Add,
@@ -480,7 +481,7 @@ private fun GroupInviteRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
     ) {
         Text(
             stringResource(R.string.group_invite_offered_title, invite.senderHex.take(8)),
@@ -517,7 +518,7 @@ private fun RefusedInvitesRow(count: Long, onClear: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -599,9 +600,9 @@ internal fun DirectRow(
                     onLongClickLabel = stringResource(R.string.chat_row_actions),
                     onLongClick = { menuOpen = true },
                 )
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
         ) {
             Avatar(name = item.title, size = 46.dp, photo = photo)
             Column(modifier = Modifier.weight(1f)) {
@@ -622,7 +623,7 @@ internal fun DirectRow(
             }
             Column(
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
             ) {
                 if (item.pinned) PinMark()
                 val time = formatChatTime(item.lastActivityMs)
@@ -640,7 +641,7 @@ internal fun DirectRow(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary)
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                            .padding(horizontal = MinSpacing.s8, vertical = MinSpacing.s2)
                             .clearAndSetSemantics { contentDescription = unreadDesc },
                     ) {
                         Text(
@@ -721,9 +722,9 @@ private fun FeedRow(
                     onLongClickLabel = stringResource(R.string.chat_row_actions),
                     onLongClick = { menuOpen = true },
                 )
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
         ) {
             Box(
                 modifier = Modifier
@@ -759,7 +760,7 @@ private fun FeedRow(
             }
             Column(
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
             ) {
                 if (item.pinned) PinMark()
                 val time = formatChatTime(item.lastActivityMs)
@@ -834,9 +835,9 @@ private fun SearchResultRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onOpen)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Avatar(name = hit.peerName, size = 46.dp)
         Column(modifier = Modifier.weight(1f)) {

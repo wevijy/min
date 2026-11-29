@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import androidx.compose.foundation.layout.WindowInsets
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
@@ -151,9 +152,9 @@ fun NewMessagesPill(count: Int, onClick: () -> Unit, modifier: Modifier = Modifi
             .clip(MinShapes.statusChip)
             .background(MaterialTheme.colorScheme.primary)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
     ) {
         // The chevron points right; turned, it points down to the newest.
         Icon(MinIcons.Chevron, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp).rotate(90f))

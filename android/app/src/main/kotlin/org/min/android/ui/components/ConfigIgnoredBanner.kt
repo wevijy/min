@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -54,8 +55,8 @@ fun ConfigIgnoredBanner(fallback: ConfigFallback, modifier: Modifier = Modifier)
         modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f))
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s2),
     ) {
         Text(
             text = stringResource(R.string.cfg_ignored_title),
@@ -78,13 +79,13 @@ fun ConfigIgnoredBanner(fallback: ConfigFallback, modifier: Modifier = Modifier)
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 6,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier.padding(top = MinSpacing.s4),
             )
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
         ) {
             // TASK-190: a button (role, 48 dp target), not bare clickable text.
             TextButton(onClick = { detailOpen = !detailOpen }) {

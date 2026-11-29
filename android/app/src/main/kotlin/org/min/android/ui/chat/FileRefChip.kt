@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import androidx.compose.foundation.Image
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -118,7 +119,7 @@ fun FileRefChip(
         modifier = modifier
             .clip(MinShapes.inBubbleChip)
             .background(MaterialTheme.minColors.surface2)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
     ) {
         if (previewImage != null) {
             FilePreviewTile(
@@ -140,7 +141,7 @@ fun FileRefChip(
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 8.dp),
+                    modifier = Modifier.padding(start = MinSpacing.s8),
                 )
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -182,7 +183,7 @@ fun PreparingFileChip(name: String, sizeBytes: Long, onCancel: () -> Unit, modif
         modifier = modifier
             .clip(MinShapes.inBubbleChip)
             .background(MaterialTheme.minColors.surface2)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(MinIcons.File, null, tint = secondary, modifier = Modifier.size(18.dp))
@@ -192,7 +193,7 @@ fun PreparingFileChip(name: String, sizeBytes: Long, onCancel: () -> Unit, modif
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 8.dp),
+                modifier = Modifier.padding(start = MinSpacing.s8),
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -200,13 +201,13 @@ fun PreparingFileChip(name: String, sizeBytes: Long, onCancel: () -> Unit, modif
                 LinearProgressIndicator(
                     color = MaterialTheme.minColors.ok,
                     trackColor = MaterialTheme.minColors.border,
-                    modifier = Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp),
+                    modifier = Modifier.padding(top = MinSpacing.s8).fillMaxWidth().height(3.dp),
                 )
                 Text(
                     text = stringResource(R.string.file_preparing),
                     color = secondary,
                     style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = MinSpacing.s4),
                 )
             }
             IconButton(onClick = onCancel) {
@@ -220,7 +221,7 @@ fun PreparingFileChip(name: String, sizeBytes: Long, onCancel: () -> Unit, modif
 @Composable
 private fun PreparingFileChipPreview() {
     MinPreviewSurface {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(MinSpacing.s16)) {
             PreparingFileChip("holiday-video-from-the-mountains.mp4", 198_000_000, onCancel = {})
         }
     }
@@ -244,7 +245,7 @@ private fun FileUploadLine(
             text = stringResource(text),
             color = secondary,
             style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(top = 4.dp),
+            modifier = Modifier.padding(top = MinSpacing.s4),
         )
     }
     val uploading = live is FileUploadStatus.Uploading || (live == null && stored == FileUploadState.UPLOADING)
@@ -259,13 +260,13 @@ private fun FileUploadLine(
                         progress = { percent / 100f },
                         color = MaterialTheme.minColors.ok,
                         trackColor = MaterialTheme.minColors.border,
-                        modifier = Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp),
+                        modifier = Modifier.padding(top = MinSpacing.s8).fillMaxWidth().height(3.dp),
                     )
                 } else {
                     LinearProgressIndicator(
                         color = MaterialTheme.minColors.ok,
                         trackColor = MaterialTheme.minColors.border,
-                        modifier = Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp),
+                        modifier = Modifier.padding(top = MinSpacing.s8).fillMaxWidth().height(3.dp),
                     )
                 }
                 Text(
@@ -273,7 +274,7 @@ private fun FileUploadLine(
                         ?: stringResource(R.string.file_uploading_no_percent),
                     color = secondary,
                     style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = MinSpacing.s4),
                 )
             }
             IconButton(onClick = { actions.cancelUpload(fileIdHex) }) {
@@ -301,7 +302,7 @@ private fun FilePreviewTile(image: ImageBitmap, durationMs: Long, playable: Bool
     val aspect = (image.width.toFloat() / image.height).coerceIn(PREVIEW_ASPECT_MIN, PREVIEW_ASPECT_MAX)
     Box(
         modifier = Modifier
-            .padding(bottom = 6.dp)
+            .padding(bottom = MinSpacing.s8)
             .width(PREVIEW_WIDTH)
             .aspectRatio(aspect)
             .clip(MinShapes.inBubbleChip)
@@ -321,9 +322,9 @@ private fun FilePreviewTile(image: ImageBitmap, durationMs: Long, playable: Bool
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(6.dp)
+                    .padding(MinSpacing.s8)
                     .background(Color.Black.copy(alpha = 0.5f), MinShapes.inBubbleChip)
-                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                    .padding(horizontal = MinSpacing.s4, vertical = MinSpacing.s2),
             )
         }
     }
@@ -373,7 +374,7 @@ private fun FileRefState(
                     color = MaterialTheme.minColors.ok,
                     trackColor = MaterialTheme.minColors.border,
                     modifier = Modifier
-                        .padding(top = 6.dp)
+                        .padding(top = MinSpacing.s8)
                         .fillMaxWidth()
                         .height(3.dp),
                 )
@@ -387,7 +388,7 @@ private fun FileRefState(
                     },
                     color = secondary,
                     style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = MinSpacing.s4),
                 )
             }
             IconButton(onClick = { actions.pause(fileIdHex) }) {
@@ -400,7 +401,7 @@ private fun FileRefState(
                     ?: stringResource(R.string.file_ask_slow_no_eta),
                 color = secondary,
                 style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier.padding(top = MinSpacing.s4),
             )
             TextButton(onClick = { actions.download(fileIdHex, true) }) {
                 Text(stringResource(R.string.file_continue_anyway))
@@ -417,7 +418,7 @@ private fun FileRefState(
             ),
             color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(top = 4.dp),
+            modifier = Modifier.padding(top = MinSpacing.s4),
         )
         FilePhase.WHOLE -> {
             val line = when {
@@ -432,7 +433,7 @@ private fun FileRefState(
                     text = line,
                     color = secondary,
                     style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = MinSpacing.s4),
                 )
             }
         }
@@ -440,7 +441,7 @@ private fun FileRefState(
             text = stringResource(R.string.file_gone),
             color = secondary,
             style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(top = 4.dp),
+            modifier = Modifier.padding(top = MinSpacing.s4),
         )
         FilePhase.DONE -> Unit
     }

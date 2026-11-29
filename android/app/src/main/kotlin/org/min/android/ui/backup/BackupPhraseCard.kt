@@ -2,6 +2,7 @@
 package org.min.android.ui.backup
 
 import androidx.biometric.BiometricManager
+import org.min.android.ui.theme.MinSpacing
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -133,14 +134,14 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(16.dp),
+            .padding(MinSpacing.s16),
     ) {
         Text(
             stringResource(R.string.id_backup_phrase).uppercase(),
             color = MaterialTheme.minColors.text2,
             style = MaterialTheme.typography.labelMedium,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(MinSpacing.s8))
         Button(
             onClick = { openPhrase(check = false) },
             modifier = Modifier.fillMaxWidth(),
@@ -151,11 +152,11 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
             ),
         ) {
             Icon(MinIcons.Eye, contentDescription = null, modifier = Modifier.height(16.dp))
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(MinSpacing.s8))
             Text(stringResource(R.string.id_show), style = MaterialTheme.typography.labelLarge)
         }
         if (checkPending) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MinSpacing.s8))
             Text(
                 stringResource(R.string.phrase_check_reminder_sub),
                 color = MaterialTheme.minColors.warn,
@@ -166,7 +167,7 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
             }
         }
         if (mnem is MnemonicUi.Unavailable) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MinSpacing.s8))
             Text(
                 stringResource(R.string.id_backup_unavailable),
                 color = MaterialTheme.minColors.text2,
@@ -175,15 +176,15 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
         }
         // TASK-518 (2): the phrase exists but could not be read now — not "unavailable".
         (mnem as? MnemonicUi.Failed)?.let { failed ->
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MinSpacing.s8))
             Text(
                 stringResource(failed.reason),
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Spacer(Modifier.height(MinSpacing.s12))
+        Row(horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
             Icon(MinIcons.Warning, contentDescription = null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(16.dp))
             Text(
                 stringResource(R.string.id_backup_warn),
@@ -233,7 +234,7 @@ private fun MnemonicDialog(
             color = MaterialTheme.colorScheme.surface,
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier.padding(MinSpacing.s20),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -241,8 +242,8 @@ private fun MnemonicDialog(
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleLarge,
                 )
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Spacer(Modifier.height(MinSpacing.s16))
+                Row(horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16)) {
                     listOf(words.take(half), words.drop(half)).forEachIndexed { col, group ->
                         Column {
                             group.forEachIndexed { i, w ->
@@ -253,21 +254,21 @@ private fun MnemonicDialog(
                                     // SEC-17 UI: a 24-word phrase is smaller, so that it fits.
                                     style = if (words.size > 12) MaterialTheme.typography.bodyMedium
                                             else MaterialTheme.typography.bodyLarge,
-                                    modifier = Modifier.padding(vertical = 3.dp),
+                                    modifier = Modifier.padding(vertical = MinSpacing.s4),
                                 )
                             }
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(MinSpacing.s12))
                 Text(
                     stringResource(R.string.id_backup_warn),
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(Modifier.height(MinSpacing.s12))
+                Row(horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8)) {
                     SecretCopyButton(secret = phrase)
                     TextButton(onClick = onDismiss) {
                         Text(
@@ -345,7 +346,7 @@ private fun BackupGateDialog(
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(MinSpacing.s12))
                 OutlinedTextField(
                     value = pin,
                     onValueChange = { s ->

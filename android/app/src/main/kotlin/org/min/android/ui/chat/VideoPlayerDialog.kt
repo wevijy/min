@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import androidx.annotation.OptIn
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -171,7 +172,7 @@ private fun BigPlayButton(onClick: () -> Unit, enabled: Boolean, modifier: Modif
             MinIcons.PlaySolid,
             stringResource(R.string.video_play),
             tint = ViewerInk,
-            modifier = Modifier.size(30.dp).padding(start = 3.dp),
+            modifier = Modifier.size(30.dp).padding(start = MinSpacing.s4),
         )
     }
 }
@@ -220,12 +221,12 @@ private fun VideoControls(
     val seekLabel = stringResource(R.string.video_seek)
     val accent = viewerAccent()
     Column(
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
         modifier = modifier
             .fillMaxWidth()
             .background(ViewerScrim)
             .windowInsetsPadding(viewerInsets(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-            .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 20.dp),
+            .padding(start = MinSpacing.s12, end = MinSpacing.s12, top = MinSpacing.s12, bottom = MinSpacing.s20),
     ) {
         Slider(
             value = (dragged ?: fraction).coerceIn(0f, 1f),
@@ -251,7 +252,7 @@ private fun VideoControls(
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = MinSpacing.s8)
                 .semantics { contentDescription = seekLabel },
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -273,7 +274,7 @@ private fun VideoControls(
                 sizeText,
                 color = ViewerInk2,
                 style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(end = 8.dp),
+                modifier = Modifier.padding(end = MinSpacing.s8),
             )
         }
     }

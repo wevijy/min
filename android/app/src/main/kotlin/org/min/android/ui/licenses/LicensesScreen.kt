@@ -2,6 +2,7 @@
 package org.min.android.ui.licenses
 
 import androidx.activity.compose.BackHandler
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -94,7 +95,7 @@ fun LicensesScreen(onBack: () -> Unit) {
                 stringResource(R.string.licenses_error),
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(MinSpacing.s16),
             )
             is CatalogState.Ready -> LicensesList(s.entries, onOpen = { openIndex = it })
         }
@@ -110,7 +111,7 @@ private fun LicensesList(entries: List<LicenseEntry>, onOpen: (Int) -> Unit) {
                 stringResource(R.string.licenses_intro),
                 color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
             )
         }
         for (kind in LicenseKind.entries) {
@@ -139,7 +140,7 @@ private fun GroupHeader(kind: LicenseKind, count: Int) {
         style = MaterialTheme.typography.labelLarge,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 6.dp)
+            .padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s20, bottom = MinSpacing.s8)
             .semantics { heading() },
     )
 }
@@ -153,9 +154,9 @@ private fun EntryRow(entry: LicenseEntry, onClick: () -> Unit) {
             .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
             .heightIn(min = MinDimens.touchTarget)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -184,8 +185,8 @@ private fun LicenseDetail(entry: LicenseEntry) {
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(MinSpacing.s16),
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
         ) {
             Text(
                 entry.license,
@@ -210,7 +211,7 @@ private fun LicenseDetail(entry: LicenseEntry) {
                     color = MaterialTheme.colorScheme.onBackground,
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier
-                        .padding(top = 12.dp)
+                        .padding(top = MinSpacing.s12)
                         .semantics { heading() },
                 )
                 Text(

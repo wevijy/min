@@ -2,6 +2,7 @@
 package org.min.android.ui.rosters
 
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -227,12 +228,12 @@ fun RosterViewScreen(
                 Text(
                     text = stringResource(R.string.rosters_posts_empty),
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(MinSpacing.s16),
                 )
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize().padding(8.dp),
+                    modifier = Modifier.fillMaxSize().padding(MinSpacing.s8),
                 ) {
                     items(posts, key = { it.id }) { p ->
                         PostBubble(
@@ -448,7 +449,7 @@ private fun PostBubble(post: ChannelPost, mine: Boolean, authorLabel: String?) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = MinSpacing.s4),
     ) {
         Column(
             modifier = Modifier
@@ -456,7 +457,7 @@ private fun PostBubble(post: ChannelPost, mine: Boolean, authorLabel: String?) {
                 .clip(MinShapes.post)
                 .background(MaterialTheme.colorScheme.surface)
                 .border(1.dp, MaterialTheme.minColors.border, MinShapes.post)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
         ) {
             // G-S1 attribution: "Bob:" if the post came via the owner relay.
             // TASK-190: the name comes from the member list and contacts
@@ -497,7 +498,7 @@ private fun Composer(onSend: (String) -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(8.dp),
+            .padding(MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         OutlinedTextField(
@@ -507,7 +508,7 @@ private fun Composer(onSend: (String) -> Unit) {
             placeholder = { Text(stringResource(R.string.rosters_post_hint)) },
             maxLines = 4,
         )
-        Spacer(modifier = Modifier.size(8.dp))
+        Spacer(modifier = Modifier.size(MinSpacing.s8))
         IconButton(
             onClick = {
                 if (draft.isNotBlank()) {
@@ -596,7 +597,7 @@ internal fun MembersDialog(
                     members!!.isEmpty() -> Text(stringResource(R.string.rosters_members_empty))
                     else -> members!!.forEach { mem ->
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = MinSpacing.s2),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -695,7 +696,7 @@ private fun InviteDialog(
                         sizePx = 640,
                         modifier = Modifier.size(280.dp).background(Color.White),
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(MinSpacing.s8))
                     Text(
                         text = stringResource(R.string.rosters_invite_hint),
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
@@ -748,7 +749,7 @@ private fun InviteMemberDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onInvite(hash) }
-                                .padding(vertical = 12.dp),
+                                .padding(vertical = MinSpacing.s12),
                         )
                     }
                 }
