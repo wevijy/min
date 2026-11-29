@@ -14,6 +14,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -21,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -38,18 +40,14 @@ import org.min.android.ui.theme.minColors
 
 /**
  * TASK-451: "Background work" in the network settings — whether the system
- * leaves Min out of battery optimization, re-read on every resume (back from
- * the system question), and on Xiaomi-family phones the way to MIUI's
+ * leaves Min out of battery optimization, re-read when the system question
+ * closes ([rememberReread]), and on Xiaomi-family phones the way to MIUI's
  * autostart switch.
  */
 @Composable
 internal fun BackgroundWorkSection() {
     val context = LocalContext.current
-    var exempt by remember { mutableStateOf(isBatteryExempt(context)) }
-    LifecycleResumeEffect(Unit) {
-        exempt = isBatteryExempt(context)
-        onPauseOrDispose {}
-    }
+    val exempt = rememberReread { isBatteryExempt(context) }
     val autostart = remember { autostartIntent(context) != null }
     SectionLabel(stringResource(R.string.net_background_label))
     Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
@@ -60,6 +58,28 @@ internal fun BackgroundWorkSection() {
             onOpenAutostart = { openAutostart(context) },
         )
     }
+}
+
+/**
+ * A value of the system's that a system window can change, re-read on every
+ * resume and every time the window gets its focus back. TASK-578: after
+ * "Allow" in the exemption question a Redmi (Android 11) kept the old row
+ * until the next tap; the question is a dialog over Min, and a dialog can
+ * close without pausing Min at all (which one MIUI did is UNCONFIRMED), while
+ * the focus comes back to Min's window either way.
+ */
+@Composable
+internal fun rememberReread(read: () -> Boolean): Boolean {
+    var value by remember { mutableStateOf(read()) }
+    LifecycleResumeEffect(Unit) {
+        value = read()
+        onPauseOrDispose {}
+    }
+    val focused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(focused) {
+        if (focused) value = read()
+    }
+    return value
 }
 
 @Composable
