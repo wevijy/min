@@ -149,6 +149,14 @@ pub(super) fn apply_incoming(
         ChatMessage::SentId(_) => return,
     };
     match store.erase_direct(peer, &target, false, now) {
+        // TASK-551: the message is not here — its tombstone keeps it out
+        // if it comes, and there is no bubble or notification to drop, so
+        // a foreign node gets no event in the unbounded reliable lane.
+        // Under a locked store the row waits for the unlock (`pending`):
+        // that one is told, with 0, since the UI still shows it.
+        Ok(erasure) if erasure.rows == 0 && !erasure.pending => {
+            debug!("delete: the peer's request names no message here")
+        }
         Ok(erasure) => emit(
             tx,
             NodeEvent::DeleteApplied {

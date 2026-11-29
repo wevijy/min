@@ -4926,7 +4926,11 @@ mod delete_request_recv_tests {
             chat.receive(&wire, true);
         }
         assert_eq!(chat.rows(), (1, 0, 1), "only Carol's own message went");
-        assert_eq!(chat.deletes_told(), [(true, 0), (false, 1)]);
+        assert_eq!(
+            chat.deletes_told(),
+            [(false, 1)],
+            "TASK-551: the absent one is not told"
+        );
     }
 
     /// SEC-5: an unverified request is no request.
@@ -4951,7 +4955,10 @@ mod delete_request_recv_tests {
         let wire = min_lxmf::build_delete_message(&chat.bob, chat.to_me(), 9.0, 7.0);
         chat.receive(&wire, true);
         chat.receive(&wire, true);
-        assert_eq!(chat.deletes_told(), [(false, 0), (false, 0)]);
+        assert!(
+            chat.deletes_told().is_empty(),
+            "TASK-551: a message not here is not told"
+        );
         let late = chat
             .store
             .inbox_insert_full(InboxInsertFull {

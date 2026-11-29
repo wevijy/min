@@ -210,8 +210,9 @@ pub enum NodeEvent {
     },
     /// TASK-417: the peer asked to delete a message of its chat and it is
     /// erased here; the UI drops the bubble, leaving no trace. `count` 0 =
-    /// the message is not here (yet): its tombstone keeps it out, or the
-    /// store is locked and erases it at the unlock.
+    /// the store is locked and erases it at the unlock. A request for a
+    /// message that is not here (its tombstone keeps it out if it comes) is
+    /// not told (TASK-551).
     DeleteApplied {
         /// The peer that sent the request.
         peer_hash: [u8; ADDRESS_LEN],
@@ -480,8 +481,8 @@ pub enum NodeEvent {
     },
     /// TASK-426: an incoming "heard" receipt was applied — the UI clears the
     /// dot on our voice notes to `peer_hash` whose LXMF stamp is in `heard`.
-    /// `count` = the rows newly marked (0 = all were marked before, or none
-    /// is a voice of ours).
+    /// `count` = the rows newly marked, never 0: a receipt that marked none
+    /// (all marked before, or none is a voice of ours) is not told (TASK-551).
     HeardReceiptApplied {
         /// The peer that started our voice notes.
         peer_hash: [u8; ADDRESS_LEN],

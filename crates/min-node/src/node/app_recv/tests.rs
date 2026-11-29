@@ -266,3 +266,93 @@ async fn an_edit_that_changes_nothing_emits_nothing() {
          it): only the edit that changes the row is told"
     );
 }
+
+/// TASK-551: the voice note of ours to `peer` that a "heard" receipt names.
+fn voice_row(store: &min_store::Store, peer: [u8; ADDRESS_LEN]) {
+    store
+        .outbox_insert_full(min_store::outbox::OutboxInsertFull {
+            send_id: "voice",
+            dest_hash: peer,
+            payload: b"wire",
+            payload_kind: min_store::outbox::PayloadKind::SignedLxmf,
+            title: None,
+            content: b"",
+            now_ms: ROW_TS_MS,
+            expires_at_ms: None,
+            reply_quote: None,
+            reply_to: None,
+            lxmf_timestamp_f64: Some(MSG_TS),
+            image_bytes: None,
+            image_type: None,
+            file_name: None,
+            file_bytes: None,
+            file_id: None,
+            voice: true,
+        })
+        .unwrap();
+}
+
+/// TASK-551, the rest of TASK-541: the reliable lane is unbounded, so a
+/// foreign node must not choose how many events go into it. A "heard"
+/// receipt that marks no voice note and a delete request for a message that
+/// is not here change nothing the UI shows: neither is told. The live
+/// controls are the first receipt over our voice note and the delete of a
+/// message that is here, told once each, and the delete under a locked
+/// store: its row waits for the unlock (`Erasure::pending`), yet the UI
+/// still drops the bubble and the notification its text (TASK-505), so it
+/// is told with 0.
+#[tokio::test(start_paused = true)]
+async fn a_heard_receipt_or_delete_for_nothing_emits_nothing() {
+    let me = PrivateIdentity::generate();
+    let alice = PrivateIdentity::generate();
+    let peer = delivery_hash(&alice);
+    let heard = || {
+        let wire =
+            min_lxmf::build_heard_receipt(&alice, [0x09; ADDRESS_LEN], MSG_TS + 30.0, &[MSG_TS]);
+        let parsed = min_lxmf::parse(&wire).expect("parse heard receipt");
+        crate::events::LxmfOutcome::from_parsed(parsed, true)
+    };
+    let delete = || {
+        let wire =
+            min_lxmf::build_delete_message(&alice, [0x09; ADDRESS_LEN], MSG_TS + 40.0, MSG_TS);
+        let parsed = min_lxmf::parse(&wire).expect("parse delete");
+        crate::events::LxmfOutcome::from_parsed(parsed, true)
+    };
+    let counts = |told: Vec<NodeEvent>| -> Vec<u64> {
+        told.into_iter()
+            .filter_map(|ev| match ev {
+                NodeEvent::HeardReceiptApplied { count, .. }
+                | NodeEvent::DeleteApplied { count, .. } => Some(count),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let store = min_store::Store::open_in_memory().unwrap();
+    let heard_no_voice = counts(told_for(&store, &me, heard()));
+    voice_row(&store, peer);
+    let heard_first = counts(told_for(&store, &me, heard()));
+    let heard_again = counts(told_for(&store, &me, heard()));
+    assert_eq!(
+        (heard_no_voice, heard_first, heard_again),
+        (vec![], vec![1], vec![]),
+        "(no voice of ours under the stamp, the first receipt, the same \
+         receipt again): only the receipt that marks a row is told"
+    );
+
+    let empty = min_store::Store::open_in_memory().unwrap();
+    let delete_absent = counts(told_for(&empty, &me, delete()));
+    let here = min_store::Store::open_in_memory().unwrap();
+    target_row(&here, peer, false);
+    let delete_here = counts(told_for(&here, &me, delete()));
+    let mut locked = min_store::Store::open_in_memory().unwrap();
+    target_row(&locked, peer, false);
+    locked.lock();
+    let delete_locked = counts(told_for(&locked, &me, delete()));
+    assert_eq!(
+        (delete_absent, delete_here, delete_locked),
+        (vec![], vec![1], vec![0]),
+        "(a delete of a message not here, of one here, of one here under a \
+         locked store): the absent one is not told"
+    );
+}

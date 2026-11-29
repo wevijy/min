@@ -785,13 +785,13 @@ pub enum NodeEvent {
     /// MSGR-READ: an incoming read receipt was applied — the UI must mark the
     /// outbox messages for `peer_hash_hex` with `lxmf_timestamp <=
     /// read_to_f64` as read (✓✓ blue in the Bubble). `count` =
-    /// the number of marked rows (0 = idempotent re-mark).
+    /// the number of marked rows, never 0: a re-mark is not sent (TASK-541).
     ReadReceiptApplied {
         /// The peer that read the messages, LXMF address hex.
         peer_hash_hex: String,
         /// Outgoing messages with an LXMF timestamp up to this one (Unix seconds) are read.
         read_to_f64: f64,
-        /// Rows marked read; 0 = nothing new to mark.
+        /// Rows marked read, never 0.
         count: u64,
     },
     /// TASK-426: an incoming "heard" receipt was applied — the UI clears the
@@ -802,7 +802,7 @@ pub enum NodeEvent {
         peer_hash_hex: String,
         /// The LXMF stamps of the voice notes it started, Unix seconds.
         heard: Vec<f64>,
-        /// Rows newly marked heard; 0 = nothing new to mark.
+        /// Rows newly marked heard, never 0: a receipt that marked none is not sent.
         count: u64,
     },
     /// MSGR-REACT (fresh-outbox-ts fix): right after `outbox_set_lxmf_
@@ -822,7 +822,8 @@ pub enum NodeEvent {
     /// SendReaction, or someone else's in the rare self-react case) or Theirs
     /// (the peer's). `emoji=""` ⇒ unreact (the UI removes the chip). `count`=0 ⇒
     /// the store did not find the target_ts (legacy/pre-v9 row); the UI usually
-    /// shows it optimistically.
+    /// shows it optimistically. Only our own (`Mine`) can carry 0: the peer's
+    /// reaction to a message not here is not sent (TASK-532).
     ReactionApplied {
         /// The chat peer, LXMF address hex.
         peer_hash_hex: String,
@@ -861,7 +862,7 @@ pub enum NodeEvent {
     /// MSGR-EDITDEL B3: the peer edits its message to us. The UI updates the
     /// Bubble with `lxmf_timestamp_f64 == target_ts_f64` from `peer_hash_hex`:
     /// replace the text with `new_content` and show the "(edited)" label.
-    /// `count`=0 ⇒ the store did not find the target (legacy/pre-v12 row).
+    /// `count` is never 0: an edit that changed no row is not sent (TASK-541).
     EditApplied {
         /// The peer that edited its message, LXMF address hex.
         peer_hash_hex: String,
@@ -871,7 +872,7 @@ pub enum NodeEvent {
         new_content: String,
         /// When this device applied the edit, Unix milliseconds.
         edit_at_ms: i64,
-        /// Rows updated; 0 = target not found or the edit was not applied.
+        /// Rows updated, never 0.
         count: u64,
     },
     /// TASK-417: the peer asked to delete a message of its chat with us, and
@@ -884,8 +885,8 @@ pub enum NodeEvent {
         target_ts_f64: f64,
         /// When this device applied the delete, Unix milliseconds.
         deleted_at_ms: i64,
-        /// Rows erased; 0 = the message is not here (it is kept out if it
-        /// comes), or a locked store erases it at the unlock.
+        /// Rows erased; 0 = a locked store erases it at the unlock. A request
+        /// for a message that is not here is not sent (it is kept out if it comes).
         count: u64,
         /// The message was ours (sent to the peer), not the peer's.
         mine: bool,

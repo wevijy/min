@@ -513,6 +513,10 @@ pub(super) fn apply_incoming_heard(
     heard: Vec<f64>,
 ) {
     match store.outbox_mark_heard(peer_hash, &heard, clock.unix_ms_i64()) {
+        // TASK-551: a receipt that marked no voice note changes nothing the
+        // UI shows; the reliable lane is unbounded, so a foreign node must
+        // not choose how many of these there are (TASK-541).
+        Ok(0) => debug!("TASK-426: heard receipt marked nothing"),
         Ok(count) => emit(
             tx,
             NodeEvent::HeardReceiptApplied {
