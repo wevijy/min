@@ -12,8 +12,10 @@ use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 use tracing::{debug, warn};
 
 use crate::ble::handshake::{HandshakeCrypto, Label, SystemCrypto};
@@ -24,6 +26,14 @@ use crate::ble::transport_handle::BleOutbound;
 /// the transport does the buffering and the per-peer accounting; a chunk
 /// moved into a lane keeps its accounting slot until the link drops it.
 pub const LINK_LANE_DEPTH: usize = 8;
+
+/// How long the pump waits for room in one link's full lane before it drops
+/// the chunk and marks the link stalled (TASK-640). One pump serves every
+/// link, so this is the most one stuck link can hold up the others, once per
+/// stall: while a link stays stalled its chunks are dropped at once. A link
+/// that drains takes a chunk in tens of milliseconds even at the smallest
+/// MTU, far inside this bound, so it loses nothing.
+pub const LANE_SEND_WAIT: Duration = Duration::from_secs(1);
 
 /// How many connections may wait parked at once (TASK-476), apart from the
 /// dial budget. The label that parks one is read in clear, so a device that
@@ -141,6 +151,10 @@ pub fn lock<A, C>(hub: &SharedHub<A, C>) -> std::sync::MutexGuard<'_, RadioHub<A
 /// Drain the transport's outbound queue into the lanes of the links. A chunk
 /// for a label no link carries is dropped (`no connection — chunk dropped`
 /// on Android). Returns when the transport is gone.
+///
+/// A full lane is waited on for at most [`LANE_SEND_WAIT`]; past that the
+/// link is stalled, and its chunks are dropped without waiting until its
+/// lane takes one again (TASK-640). The others are never held longer.
 pub async fn run_outbound_pump<A, C>(
     mut outbound_rx: mpsc::Receiver<BleOutbound>,
     hub: SharedHub<A, C>,
@@ -148,16 +162,43 @@ pub async fn run_outbound_pump<A, C>(
     A: Clone + Eq + Hash + fmt::Display,
     C: HandshakeCrypto,
 {
+    // The lanes found stalled. Weak, so the pump never keeps a link's lane
+    // open; a lane under a reused label is told apart by its channel.
+    let mut stalled: HashMap<Label, mpsc::WeakSender<BleOutbound>> = HashMap::new();
     while let Some(out) = outbound_rx.recv().await {
-        let lane = lock(&hub).route(&out.to);
-        match lane {
-            Some(lane) => {
-                let to = out.to;
-                if lane.send(out).await.is_err() {
-                    debug!(peer = %hex_label(&to), "BLE: link lane closed, chunk dropped");
-                }
+        let to = out.to;
+        let Some(lane) = lock(&hub).route(&to) else {
+            stalled.remove(&to);
+            debug!(peer = %hex_label(&to), "BLE: no link for peer, chunk dropped");
+            continue;
+        };
+        let out = match lane.try_send(out) {
+            Ok(()) => {
+                stalled.remove(&to);
+                continue;
             }
-            None => debug!(peer = %hex_label(&out.to), "BLE: no link for peer, chunk dropped"),
+            Err(TrySendError::Closed(_)) => {
+                debug!(peer = %hex_label(&to), "BLE: link lane closed, chunk dropped");
+                continue;
+            }
+            Err(TrySendError::Full(out)) => out,
+        };
+        let still_stalled = stalled
+            .get(&to)
+            .and_then(mpsc::WeakSender::upgrade)
+            .is_some_and(|held| held.same_channel(&lane));
+        if still_stalled {
+            debug!(peer = %hex_label(&to), "BLE: link stalled, chunk dropped");
+            continue;
+        }
+        match tokio::time::timeout(LANE_SEND_WAIT, lane.send(out)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => debug!(peer = %hex_label(&to), "BLE: link lane closed, chunk dropped"),
+            Err(_) => {
+                warn!(peer = %hex_label(&to), "BLE: link lane stayed full, chunk dropped, link stalled");
+                stalled.retain(|_, held| held.strong_count() > 0);
+                stalled.insert(to, lane.downgrade());
+            }
         }
     }
     warn!("BLE: transport outbound queue closed, pump stops");
@@ -170,3 +211,6 @@ pub async fn run_outbound_pump<A, C>(
 pub fn chunk_fits(chunk: &[u8], limit: usize) -> bool {
     chunk.len() <= limit
 }
+
+#[cfg(test)]
+mod tests;

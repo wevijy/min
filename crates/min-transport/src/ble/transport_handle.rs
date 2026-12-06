@@ -168,6 +168,19 @@ pub struct BleOutbound {
     _slot: Option<QueueSlot>,
 }
 
+impl BleOutbound {
+    /// A chunk without an accounting slot, for tests that drive the radio
+    /// side directly.
+    #[cfg(test)]
+    pub(crate) fn unaccounted(to: [u8; ADDRESS_LEN], chunk: Vec<u8>) -> Self {
+        Self {
+            to,
+            chunk,
+            _slot: None,
+        }
+    }
+}
+
 impl Clone for BleOutbound {
     /// A copy does NOT carry an accounting slot, and this is not an oversight: the slot
     /// is held
