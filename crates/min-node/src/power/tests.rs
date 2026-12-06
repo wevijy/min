@@ -284,3 +284,65 @@ fn minutes_relay_active_per_day_by_scenario() {
     // Minutes 0..=STALE_AFTER_MINS inclusive (the boundary is inclusive).
     assert_eq!(active, STALE_AFTER_MINS + 1);
 }
+
+/// TASK-648: a change of the gate's verdict is reported once, a repeat of
+/// it is not. Each transition that switches relay off silently in the field
+/// is walked: the first verdict, the battery dropping to the threshold, the
+/// reading going stale, the mode turned off.
+#[test]
+fn a_change_of_the_relay_egress_is_reported() {
+    let t0 = Instant::now();
+    let stale = Duration::from_secs(300);
+    let mut power = PowerState::new(Platform::HasBattery, t0);
+    let note = |power: &mut PowerState, mode, now| {
+        let verdict = relay_verdict(mode, power, stale, now);
+        (verdict, power.note_verdict(verdict))
+    };
+
+    let (v, changed) = note(&mut power, TransportMode::On, t0);
+    assert_eq!(v, (InterfaceSet::NONE, EgressCause::NoReading));
+    assert!(changed, "the first verdict is a change");
+    let (_, changed) = note(&mut power, TransportMode::On, t0);
+    assert!(!changed, "the same verdict again is not");
+
+    power.update(reading(false, 80, true), DEFAULT_PREFS, t0);
+    let (v, changed) = note(&mut power, TransportMode::On, t0);
+    assert_eq!(v.1, EgressCause::Battery);
+    assert!(
+        v.0.admits(InterfaceKind::Ble),
+        "80 % off the charger relays BLE"
+    );
+    assert!(changed, "a reading arrived");
+
+    // Android re-pushes every 2 min; the same verdict stays quiet.
+    let t1 = t0 + Duration::from_secs(120);
+    power.update(reading(false, 79, true), DEFAULT_PREFS, t1);
+    let (_, changed) = note(&mut power, TransportMode::On, t1);
+    assert!(
+        !changed,
+        "a lower percentage above the threshold changes nothing"
+    );
+
+    let t2 = t1 + Duration::from_secs(120);
+    power.update(reading(false, 50, true), DEFAULT_PREFS, t2);
+    let (v, changed) = note(&mut power, TransportMode::On, t2);
+    assert_eq!(v, (InterfaceSet::NONE, EgressCause::Battery));
+    assert!(changed, "the battery at the threshold switches relay off");
+
+    let t3 = t2 + stale + Duration::from_secs(1);
+    let (v, changed) = note(&mut power, TransportMode::On, t3);
+    assert_eq!(v, (InterfaceSet::NONE, EgressCause::Stale));
+    assert!(
+        changed,
+        "the cause moved from the battery to a stale reading"
+    );
+
+    let (v, changed) = note(&mut power, TransportMode::Off, t3);
+    assert_eq!(v, (InterfaceSet::NONE, EgressCause::ModeOff));
+    assert!(changed, "relay turned off by the mode");
+
+    let mut server = PowerState::new(Platform::NoBattery, t0);
+    let (v, changed) = note(&mut server, TransportMode::On, t0);
+    assert_eq!(v, (InterfaceSet::ALL, EgressCause::NoBattery));
+    assert!(changed);
+}

@@ -139,7 +139,28 @@ pub struct PowerState {
     platform: Platform,
     last_push: Option<(BatteryReading, RelayPrefs)>,
     updated_at: Instant,
+    /// TASK-648: the last verdict the relay path acted on, so a change of
+    /// it is logged once, see [`PowerState::note_verdict`].
+    last_verdict: Option<RelayVerdict>,
 }
+
+/// TASK-648: why the gate gave the set it gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EgressCause {
+    /// `TransportMode::Off`: the node does not relay.
+    ModeOff,
+    /// [`Platform::NoBattery`]: every interface.
+    NoBattery,
+    /// A battery platform that has not pushed a reading yet: none.
+    NoReading,
+    /// The last reading is older than `stale_after`: none.
+    Stale,
+    /// A fresh reading judged by [`egress_set`].
+    Battery,
+}
+
+/// TASK-648: the gate's verdict with its cause.
+pub type RelayVerdict = (InterfaceSet, EgressCause);
 
 impl PowerState {
     /// `now` seeds `updated_at` so a freshly booted `HasBattery` node reads
@@ -150,6 +171,7 @@ impl PowerState {
             platform,
             last_push: None,
             updated_at: now,
+            last_verdict: None,
         }
     }
 
@@ -171,18 +193,38 @@ impl PowerState {
     /// a relayed frame leave by. `stale_after` — `PowerConfig::stale_after_mins`,
     /// how long a reading stays valid without a refresh.
     pub fn relay_egress(&self, now: Instant, stale_after: Duration) -> InterfaceSet {
+        self.verdict(now, stale_after).0
+    }
+
+    /// [`Self::relay_egress`] with the cause of the set (TASK-648).
+    pub fn verdict(&self, now: Instant, stale_after: Duration) -> RelayVerdict {
         match self.platform {
-            Platform::NoBattery => InterfaceSet::ALL,
+            Platform::NoBattery => (InterfaceSet::ALL, EgressCause::NoBattery),
             Platform::HasBattery => {
                 let Some((reading, prefs)) = self.last_push else {
-                    return InterfaceSet::NONE; // never reported ⇒ unknown ⇒ fail-closed
+                    // never reported ⇒ unknown ⇒ fail-closed
+                    return (InterfaceSet::NONE, EgressCause::NoReading);
                 };
                 if now.saturating_duration_since(self.updated_at) > stale_after {
-                    return InterfaceSet::NONE; // stale ⇒ unknown ⇒ fail-closed
+                    // stale ⇒ unknown ⇒ fail-closed
+                    return (InterfaceSet::NONE, EgressCause::Stale);
                 }
-                egress_set(&reading, &prefs)
+                (egress_set(&reading, &prefs), EgressCause::Battery)
             }
         }
+    }
+
+    /// TASK-648: remember the verdict the relay path acts on; `true` when it
+    /// differs from the last one (the first counts as a change). The gate is
+    /// read per packet, so only its changes are worth a line in the journal:
+    /// an empty set stops relay without any other trace.
+    pub fn note_verdict(&mut self, verdict: RelayVerdict) -> bool {
+        self.last_verdict.replace(verdict) != Some(verdict)
+    }
+
+    /// The last pushed reading and prefs, for the journal line.
+    pub fn last_push(&self) -> Option<(BatteryReading, RelayPrefs)> {
+        self.last_push
     }
 }
 
@@ -198,10 +240,41 @@ pub fn relay_egress(
     stale_after: Duration,
     now: Instant,
 ) -> InterfaceSet {
+    relay_verdict(mode, power, stale_after, now).0
+}
+
+/// [`relay_egress`] with the cause of the set (TASK-648).
+pub fn relay_verdict(
+    mode: TransportMode,
+    power: &PowerState,
+    stale_after: Duration,
+    now: Instant,
+) -> RelayVerdict {
     if mode == TransportMode::Off {
-        return InterfaceSet::NONE;
+        return (InterfaceSet::NONE, EgressCause::ModeOff);
     }
-    power.relay_egress(now, stale_after)
+    power.verdict(now, stale_after)
+}
+
+/// TASK-648: [`relay_egress`] for the relay path, which also logs a change
+/// of the verdict at INFO, so the week-long journal shows when and why a
+/// node stopped or started relaying.
+pub fn relay_egress_noted(
+    mode: TransportMode,
+    power: &mut PowerState,
+    stale_after: Duration,
+    now: Instant,
+) -> InterfaceSet {
+    let verdict = relay_verdict(mode, power, stale_after, now);
+    if power.note_verdict(verdict) {
+        tracing::info!(
+            egress = ?verdict.0,
+            cause = ?verdict.1,
+            last_push = ?power.last_push(),
+            "TASK-648: relay egress changed"
+        );
+    }
+    verdict.0
 }
 
 #[cfg(test)]

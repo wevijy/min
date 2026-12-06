@@ -397,9 +397,9 @@ pub(super) async fn on_packet<T: Transport>(
     // wins outright; `On` additionally defers to the gentle-
     // relay power gate (every interface for `Platform::NoBattery`),
     // which since TASK-435 answers per egress interface.
-    let egress = crate::power::relay_egress(
+    let egress = crate::power::relay_egress_noted(
         config.transport.mode,
-        &state.device.power_state,
+        &mut state.device.power_state,
         Duration::from_secs(config.power.stale_after_mins * 60),
         clock.now(),
     );

@@ -164,9 +164,9 @@ pub(super) async fn send_next_retell<T: Transport>(
     let Some((to, wire)) = state.relay.next_retell() else {
         return;
     };
-    let egress = crate::power::relay_egress(
+    let egress = crate::power::relay_egress_noted(
         env.config.transport.mode,
-        &state.device.power_state,
+        &mut state.device.power_state,
         Duration::from_secs(env.config.power.stale_after_mins * 60),
         env.clock.now(),
     );

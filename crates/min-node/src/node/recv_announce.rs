@@ -753,9 +753,9 @@ pub(super) async fn on_held_announce_release<T: Transport>(
     );
     // `TRANSPORT-BATTERY-AWARE`: same combined gate as the main receive loop
     // (`node::node_loop`) — see its comment for the rationale.
-    let egress = crate::power::relay_egress(
+    let egress = crate::power::relay_egress_noted(
         config.transport.mode,
-        &state.device.power_state,
+        &mut state.device.power_state,
         Duration::from_secs(config.power.stale_after_mins * 60),
         clock.now(),
     );
