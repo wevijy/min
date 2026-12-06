@@ -83,6 +83,11 @@ struct Unproven {
     /// TASK-245: a group copy B showed no life for went to the storage
     /// node once; the entry stays for a verdict if B shows life later.
     parked: bool,
+    /// TASK-653: the envelope of this transfer was lost on its way (the
+    /// direct leg got no proof and no storage node took it), so it is not
+    /// with B: an ack of a later pair does not prove it, and the verdict
+    /// sends it again once B shows life.
+    leg_lost: bool,
 }
 
 impl Unproven {
@@ -262,6 +267,7 @@ impl ProofWait {
             missed: false,
             opened: false,
             parked: false,
+            leg_lost: false,
         });
         for entry in gone {
             self.forget(entry);
@@ -422,6 +428,20 @@ impl ProofWait {
         self.take_transfers(peer);
     }
 
+    /// TASK-653: the direct leg to `peer` got no proof and no storage node
+    /// took its envelopes. The transfers to `peer` not opened yet rode it,
+    /// so they are not with B: an ack of a later pair must not prove them.
+    /// They wait for the verdict, which sends them again once B shows life;
+    /// a transfer that did reach B another way comes twice, and B's dedup
+    /// drops the second.
+    pub(crate) fn note_leg_lost(&mut self, peer: &Address) {
+        for entry in self.peers.get_mut(peer).into_iter().flatten() {
+            if entry.spk.is_some() && !entry.opened {
+                entry.leg_lost = true;
+            }
+        }
+    }
+
     /// Part B came from B itself and holds `spk`. It ends the suspicion and
     /// the count starts over; the SPK found stale given again doubles the
     /// peer's threshold, so lost acks do not pull part B in a loop.
@@ -502,7 +522,12 @@ impl ProofWait {
                 let unacked = |spk: &Spk| {
                     entries
                         .iter()
-                        .filter(|u| u.spk == Some(*spk) && !u.opened && u.unproven_past_wait(now))
+                        .filter(|u| {
+                            u.spk == Some(*spk)
+                                && !u.opened
+                                && !u.leg_lost
+                                && u.unproven_past_wait(now)
+                        })
                         .count()
                 };
                 entries
@@ -565,6 +590,8 @@ impl ProofWait {
             for mut entry in entries.drain(..) {
                 match entry.spk {
                     None => taken.push(entry),
+                    // TASK-653: a lost envelope is no miss of its SPK.
+                    Some(_) if entry.leg_lost && judged(&entry) => taken.push(entry),
                     Some(_) if judged(&entry) => {
                         taken.push(Unproven {
                             key: entry.key,
@@ -578,6 +605,7 @@ impl ProofWait {
                             missed: false,
                             opened: false,
                             parked: entry.parked,
+                            leg_lost: false,
                         });
                         entry.missed = true;
                         kept.push_back(entry);
@@ -684,8 +712,9 @@ impl ProofWait {
         let Some(entries) = self.peers.get_mut(peer) else {
             return Vec::new();
         };
-        let (transfers, rest): (VecDeque<_>, VecDeque<_>) =
-            entries.drain(..).partition(|u| u.spk.is_some());
+        let (transfers, rest): (VecDeque<_>, VecDeque<_>) = entries
+            .drain(..)
+            .partition(|u| u.spk.is_some() && !u.leg_lost);
         if rest.is_empty() {
             self.peers.remove(peer);
         } else {

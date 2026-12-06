@@ -638,3 +638,45 @@ fn a_proved_group_copy_is_told_once() {
     ));
     assert!(proofs.take_proved().is_empty());
 }
+
+/// TASK-653: the envelope of a transfer lost on its direct leg (no proof,
+/// no storage node) is not with B. An ack of a later pair must not prove
+/// it; once B shows life the verdict hands its payload back to be sent
+/// again, and it is no miss of the SPK.
+#[test]
+fn a_group_copy_survives_a_failed_direct_leg() {
+    let mut proofs = ProofWait::default();
+    let start = Instant::now();
+    proofs.record_transfer(PEER, key(1), SPK, start);
+    proofs.attach_resend(&PEER, &key(1), body(10));
+    proofs.note_leg_lost(&PEER);
+
+    // B is back: it acks a later pair and shows life.
+    let back = start + PAIR_PROOF_WAIT * 6;
+    proofs.note_ack(&PEER);
+    assert_eq!(
+        proofs.transfers(&PEER),
+        1,
+        "an ack does not prove a lost envelope"
+    );
+    proofs.note_life(&PEER, back);
+    assert!(
+        proofs.stale_spks(back + PAIR_PROOF_WAIT).is_empty(),
+        "a lost leg is no stale SPK"
+    );
+
+    let dead = proofs.verdict(back + PAIR_PROOF_WAIT);
+    assert_eq!(dead.len(), 1, "the verdict takes the lost transfer");
+    assert_eq!(dead[0].resend.len(), 1, "its payload goes again");
+    assert_eq!(proofs.transfers(&PEER), 0, "and no miss stays behind");
+
+    // The control: a transfer whose leg was not lost is proved by the ack.
+    proofs.record_transfer(OTHER, key(2), SPK, start);
+    proofs.attach_resend(&OTHER, &key(2), body(10));
+    proofs.note_ack(&OTHER);
+    assert_eq!(
+        proofs.transfers(&OTHER),
+        0,
+        "an ack proves a transfer that reached B"
+    );
+}

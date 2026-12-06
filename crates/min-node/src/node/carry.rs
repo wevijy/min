@@ -151,6 +151,7 @@ pub(super) async fn carry_via_node<T: Transport>(
                     "TASK-170: direct Link got no proof and no storage node takes the envelopes"
                 );
                 client_channel::note_carry_lost(events_tx, held);
+                note_direct_leg_lost(state, &dest, &report);
                 return report_parked(events_tx, dest, report, false);
             }
         };
@@ -163,6 +164,7 @@ pub(super) async fn carry_via_node<T: Transport>(
             "TASK-170: the storage node asks a stamp above the cap, envelopes not carried"
         );
         client_channel::note_carry_lost(events_tx, held);
+        note_direct_leg_lost(state, &dest, &report);
         return report_parked(events_tx, dest, report, false);
     }
     if !stamped {
@@ -182,6 +184,7 @@ pub(super) async fn carry_via_node<T: Transport>(
         }
     }
     if bodies.is_empty() {
+        note_direct_leg_lost(state, &dest, &report);
         return report_parked(events_tx, dest, report, false);
     }
     let materials = bodies
@@ -233,6 +236,7 @@ pub(super) async fn finish_carry<T: Transport>(
         other => {
             warn!(outcome = ?other.err(), "TASK-170: carry stamp work failed");
             client_channel::note_carry_lost(events_tx, carry.bodies.len());
+            note_direct_leg_lost(state, &carry.dest, &carry.report);
             return report_parked(events_tx, carry.dest, carry.report, false);
         }
     }
@@ -284,6 +288,7 @@ async fn open_carry<T: Transport>(
             "TASK-170: no post-quantum Link to the storage node, envelopes not carried"
         );
         client_channel::note_carry_lost(events_tx, carried);
+        note_direct_leg_lost(state, &dest, &report);
         return report_parked(events_tx, dest, report, false);
     }
     report_parked(events_tx, dest, report, true);
@@ -341,6 +346,18 @@ pub(super) async fn park_on_node<T: Transport>(
 }
 
 /// TASK-245: the fate of the parked group copies `report` names, once known.
+/// TASK-653: the envelopes of a direct leg (`report` is `None`; a parked
+/// carry has one) are lost, so the transfers they carried are not with B.
+fn note_direct_leg_lost(
+    state: &mut NodeLoopState,
+    dest: &[u8; ADDRESS_LEN],
+    report: &Option<ParkReport>,
+) {
+    if report.is_none() {
+        state.pairs.proofs.note_leg_lost(dest);
+    }
+}
+
 fn report_parked(
     events_tx: &Option<EventSink>,
     peer: [u8; ADDRESS_LEN],
