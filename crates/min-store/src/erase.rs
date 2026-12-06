@@ -18,6 +18,22 @@
 //! Erasing reads the text, to find the quotes of it, and so needs the DEK.
 //! A request that arrives while the store is locked leaves a pending
 //! tombstone; [`Store::erase_pending`] finishes it after the unlock.
+//!
+//! TASK-639: a peer picks how many of its messages it asks to delete,
+//! whether they are here or not, so the tombstones of a peer's messages
+//! (`mine = 0`) are bounded, as held edits are (`held_edits.rs`):
+//!   - [`TOMBSTONES_PER_PEER`] per peer, the oldest erased going first, and
+//!     a pending one (its message still waits for the DEK) only after every
+//!     settled one;
+//!   - [`TOMBSTONES_TOTAL`] in all, a row going from the peer holding the
+//!     most, so many identities cannot push out a contact's tombstones;
+//!   - [`TOMBSTONE_TTL_MS`] from the erasure, once settled
+//!     ([`Store::tombstones_gc`]).
+//!
+//! A tombstone with a request still due to the peer (`notify = 1`) is
+//! never dropped, and neither are ours (`mine = 1`): their count is the
+//! user's own. Dropping one costs only this: a late copy of that message,
+//! if one still exists in the network, would be stored again.
 
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
@@ -57,6 +73,22 @@ pub struct Erasure {
     /// The peer is to be asked to delete it too ([`Store::delete_requests_due`]).
     pub notify: bool,
 }
+
+/// TASK-639: how long a settled tombstone of a peer's message keeps a late
+/// copy out, from the erasure: 60 days. A storage node keeps a copy 30 days
+/// from its own receipt (`min_node::propagation::PROP_TTL_MS`), which may
+/// come after ours; twice that is the node's own "seen" window for the same
+/// reason (`SEEN_TTL_MS`, which asserts the bound).
+pub const TOMBSTONE_TTL_MS: i64 = 60 * 24 * 60 * 60 * 1000;
+
+/// TASK-639: tombstones of one peer's messages kept at once. Sixteen times
+/// [`crate::held_edits::HELD_EDITS_PER_PEER`]: a tombstone is the trace of a
+/// real deletion far more often than a held edit is, and "clear the chat
+/// for both" asks for many at once; ≈ 64 KiB a peer at most.
+pub const TOMBSTONES_PER_PEER: usize = 1024;
+
+/// TASK-639: tombstones of peers' messages kept in all, ≈ 1 MiB.
+pub const TOMBSTONES_TOTAL: usize = 16 * TOMBSTONES_PER_PEER;
 
 /// The head of a delete request's send id ([`DeleteRequestDue::send_id`]).
 const DELETE_REQUEST_ID_PREFIX: &str = "delete:";
@@ -196,6 +228,16 @@ impl Store {
                 "DELETE FROM direct_held_edits WHERE peer = ?1 AND lxmf_ts = ?2",
                 params![&peer[..], ts],
             )?;
+            // TASK-639: the peer's tombstones over its cap, then everyone's.
+            self.conn.execute(
+                "DELETE FROM direct_tombstones WHERE peer = ?1 AND mine = 0 AND lxmf_ts IN ( \
+                   SELECT lxmf_ts FROM direct_tombstones \
+                   WHERE peer = ?1 AND mine = 0 AND notify = 0 \
+                   ORDER BY pending DESC, erased_at_ms DESC, lxmf_ts DESC \
+                   LIMIT -1 OFFSET ?2)",
+                params![&peer[..], TOMBSTONES_PER_PEER as i64],
+            )?;
+            trim_tombstones_total(&self.conn)?;
         }
         if self.locked {
             out.pending = true;
@@ -413,6 +455,18 @@ impl Store {
     }
 
     /// Erase the rows a tombstone names and settle it.
+    /// TASK-639: drop the settled tombstones of peers' messages older than
+    /// [`TOMBSTONE_TTL_MS`], and those over [`TOMBSTONES_TOTAL`]. Returns
+    /// the rows deleted. Runs with the held-edit GC.
+    pub fn tombstones_gc(&self, now_ms: i64) -> Result<usize> {
+        let expired = self.conn.execute(
+            "DELETE FROM direct_tombstones WHERE mine = 0 AND notify = 0 AND pending = 0 \
+             AND erased_at_ms <= ?1",
+            params![now_ms.saturating_sub(TOMBSTONE_TTL_MS)],
+        )?;
+        Ok(expired + trim_tombstones_total(&self.conn)?)
+    }
+
     fn erase_tombstoned(&self, peer: [u8; ADDRESS_LEN], mine: bool, ts: f64) -> Result<usize> {
         let s = side(mine);
         let by = format!(
@@ -555,6 +609,39 @@ impl Store {
             }
         }
         Ok(out)
+    }
+}
+
+/// TASK-639: bring the droppable tombstones (peers' messages, no request
+/// due) down to [`TOMBSTONES_TOTAL`], one row at a time from the peer
+/// holding the most; among equals, the peer that began holding last loses
+/// its oldest settled row first. Returns the rows deleted.
+fn trim_tombstones_total(conn: &rusqlite::Connection) -> Result<usize> {
+    let mut deleted = 0;
+    loop {
+        let rows: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM direct_tombstones WHERE mine = 0 AND notify = 0",
+            [],
+            |r| r.get(0),
+        )?;
+        if rows <= TOMBSTONES_TOTAL as i64 {
+            return Ok(deleted);
+        }
+        let excess = rows - TOMBSTONES_TOTAL as i64;
+        // From the peer holding the most, as many as it is over the next
+        // one or the excess, whichever is fewer: one statement per peer
+        // instead of one per row.
+        deleted += conn.execute(
+            "DELETE FROM direct_tombstones WHERE (peer, mine, lxmf_ts) IN ( \
+               SELECT t.peer, t.mine, t.lxmf_ts FROM direct_tombstones t \
+               JOIN (SELECT peer, COUNT(*) AS n, MIN(erased_at_ms) AS first \
+                     FROM direct_tombstones WHERE mine = 0 AND notify = 0 \
+                     GROUP BY peer ORDER BY n DESC, first DESC, peer DESC LIMIT 1) c \
+                 ON c.peer = t.peer \
+               WHERE t.mine = 0 AND t.notify = 0 \
+               ORDER BY t.pending, t.erased_at_ms, t.lxmf_ts LIMIT ?1)",
+            params![excess.min(64)],
+        )?;
     }
 }
 

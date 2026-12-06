@@ -715,7 +715,6 @@ fn a_locked_store_erases_the_edit_row_after_the_unlock() {
 /// delete request, with or without the message, and nothing ever drops
 /// them. Edits have a bound (`held_edits.rs`); tombstones must too.
 #[test]
-#[ignore = "TASK-639: red until tombstones are bounded"]
 fn tombstones_a_peer_asks_for_are_bounded() {
     let s = Store::open_in_memory().unwrap();
     const ASKED: usize = 10_000;
@@ -729,4 +728,103 @@ fn tombstones_a_peer_asks_for_are_bounded() {
         (kept as usize) < ASKED,
         "{kept} tombstones kept for {ASKED} requests about nothing"
     );
+    assert_eq!(kept as usize, TOMBSTONES_PER_PEER);
+}
+
+/// TASK-639, the cure's own question: the bound keeps what a tombstone is
+/// for. After a flood of requests about nothing, the newest deletion still
+/// keeps a late copy of its message out; ours and those with a request
+/// still due to the peer are never dropped.
+#[test]
+fn a_bounded_tombstone_still_keeps_a_late_copy_out() {
+    let s = Store::open_in_memory().unwrap();
+    received(&s, PEER, "ours to keep out", 5_000_000.0, None).unwrap();
+    sent(&s, PEER, "s1", "mine", Some(7.0), None);
+    s.erase_direct(PEER, &ChatMessage::SentId("s1".into()), true, 1_000)
+        .unwrap();
+    for i in 0..(TOMBSTONES_PER_PEER + 100) {
+        s.erase_direct(
+            PEER,
+            &ChatMessage::ReceivedAt(i as f64 + 100.0),
+            false,
+            2_000,
+        )
+        .unwrap();
+    }
+    s.erase_direct(PEER, &ChatMessage::ReceivedAt(5_000_000.0), false, 3_000)
+        .unwrap();
+    assert_eq!(rows(&s, "inbox"), 0, "control: the message was erased");
+    assert!(
+        received(&s, PEER, "ours to keep out", 5_000_000.0, None).is_none(),
+        "a late copy of the newest deletion came back"
+    );
+    let ours: i64 = s
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM direct_tombstones WHERE mine = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ours, 1, "our own tombstone was dropped");
+}
+
+/// TASK-639: settled tombstones of a peer's messages age out after
+/// [`TOMBSTONE_TTL_MS`]; one still pending its erasure does not.
+#[test]
+fn settled_tombstones_age_out() {
+    let s = Store::open_in_memory().unwrap();
+    s.erase_direct(PEER, &ChatMessage::ReceivedAt(10.0), false, 1_000)
+        .unwrap();
+    s.conn
+        .execute(
+            "INSERT INTO direct_tombstones (peer, mine, lxmf_ts, erased_at_ms, pending, notify) \
+             VALUES (?1, 0, 11.0, 1000, 1, 0)",
+            params![&PEER[..]],
+        )
+        .unwrap();
+    assert_eq!(s.tombstones_gc(1_000 + TOMBSTONE_TTL_MS - 1).unwrap(), 0);
+    assert_eq!(s.tombstones_gc(1_000 + TOMBSTONE_TTL_MS).unwrap(), 1);
+    assert_eq!(rows(&s, "direct_tombstones"), 1, "the pending one stays");
+}
+
+/// TASK-639: many identities over the total give way from the one holding
+/// the most; a contact's few tombstones stay.
+#[test]
+fn the_total_bound_takes_from_the_peer_holding_the_most() {
+    let s = Store::open_in_memory().unwrap();
+    s.erase_direct(OTHER, &ChatMessage::ReceivedAt(1.0), false, 500)
+        .unwrap();
+    // The flood written straight in, a full cap per identity: erasing them
+    // one by one takes a minute and asks nothing more of the trim.
+    let tx = s.conn.unchecked_transaction().unwrap();
+    let mut peer = [0u8; ADDRESS_LEN];
+    for p in 0..16u8 {
+        peer[0] = 0x80 | p;
+        for i in 0..TOMBSTONES_PER_PEER {
+            tx.execute(
+                "INSERT INTO direct_tombstones (peer, mine, lxmf_ts, erased_at_ms, pending, notify) \
+                 VALUES (?1, 0, ?2, 1000, 0, 0)",
+                params![&peer[..], i as f64],
+            )
+            .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    assert_eq!(
+        rows(&s, "direct_tombstones") as usize,
+        TOMBSTONES_TOTAL + 1,
+        "control: one over the total"
+    );
+    assert_eq!(s.tombstones_gc(2_000).unwrap(), 1);
+    assert_eq!(rows(&s, "direct_tombstones") as usize, TOMBSTONES_TOTAL);
+    let contact: i64 = s
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM direct_tombstones WHERE peer = ?1",
+            params![&OTHER[..]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(contact, 1, "the contact's tombstone was pushed out");
 }

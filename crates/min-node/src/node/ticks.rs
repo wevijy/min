@@ -39,6 +39,7 @@ pub(super) fn on_ephemeral(clock: Clock, tx: &Option<EventSink>, state: &mut Nod
         Err(e) => warn!(error = %e, "ephemeral purge failed"),
     }
     held_edits_gc(clock, state);
+    tombstones_gc(clock, state);
 }
 
 /// TASK-520: one `MessageExpired` per received message an ephemeral sweep
@@ -63,6 +64,16 @@ fn held_edits_gc(clock: Clock, state: &mut NodeLoopState) {
         Ok(n) if n > 0 => tracing::debug!(removed = n, "held edits GC"),
         Ok(_) => {}
         Err(e) => warn!(error = %e, "held_edits_gc failed"),
+    }
+}
+
+/// TASK-639: tombstones of peers' messages, settled past their time or over
+/// the cap. Runs with [`held_edits_gc`].
+fn tombstones_gc(clock: Clock, state: &mut NodeLoopState) {
+    match state.store.tombstones_gc(clock.unix_ms_i64()) {
+        Ok(n) if n > 0 => tracing::debug!(removed = n, "tombstones GC"),
+        Ok(_) => {}
+        Err(e) => warn!(error = %e, "tombstones_gc failed"),
     }
 }
 
@@ -493,6 +504,7 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
         }
     }
     held_edits_gc(clock, state);
+    tombstones_gc(clock, state);
 }
 
 /// `proof_gc_tick`, second half (TASK-331): a sealed file goes once no live

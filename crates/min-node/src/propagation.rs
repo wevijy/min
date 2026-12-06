@@ -728,6 +728,10 @@ const _: () = assert!(
     "the seen table must outlive two queue lifetimes"
 );
 
+// TASK-639: a settled tombstone keeps a late copy out as long as the node's
+// own "seen" window does, for the same reason.
+const _: () = assert!(min_store::erase::TOMBSTONE_TTL_MS >= SEEN_TTL_MS);
+
 /// `transient_id` of the envelope — the first 16 bytes of the `SHA-256` of its bytes
 /// (design `PROP-PEER-SYNC`).
 ///
