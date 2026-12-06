@@ -72,7 +72,7 @@ use rand::RngExt;
 use serde::Serialize;
 
 use crate::clock::VIRTUAL_CLOCK_TICK_US;
-use crate::net::{NodeId, PktMeta};
+use crate::net::PktMeta;
 use crate::trace::{PktClass, PktCtx};
 
 /// Parameters of the shared radio medium. `None` in [`crate::Scenario::medium`] =
@@ -257,7 +257,7 @@ impl MediumModel {
 pub(crate) struct Frame {
     pub bytes: Vec<u8>,
     pub meta: PktMeta,
-    pub targets: Vec<NodeId>,
+    pub targets: Vec<crate::net::Hop>,
 }
 
 /// Reception going on right now. `collided` is shared with the delivery task:

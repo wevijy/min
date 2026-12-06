@@ -36,8 +36,8 @@ impl Transport for SimInterface {
     }
 
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
-        let except_id = self.net.resolve_addr(except);
-        self.net.broadcast(self.id, except_id, bytes).await
+        let except_hop = self.net.resolve_addr(except);
+        self.net.broadcast(self.id, except_hop, bytes).await
     }
 
     /// TASK-435: one node's edges may stand for different interfaces
@@ -48,9 +48,9 @@ impl Transport for SimInterface {
         bytes: Vec<u8>,
         egress: InterfaceSet,
     ) -> usize {
-        let except_id = self.net.resolve_addr(except);
+        let except_hop = self.net.resolve_addr(except);
         self.net
-            .broadcast_over(self.id, except_id, bytes, egress)
+            .broadcast_over(self.id, except_hop, bytes, egress)
             .await
     }
 
