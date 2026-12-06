@@ -21,6 +21,8 @@
 // not a debug trace: the print lint is lifted per-file.
 #![allow(clippy::print_stderr)]
 
+use std::sync::{Arc, Mutex};
+
 use min_sim::random_graph::{
     check, generate, replay_command, run, Arm, GraphSpec, Limits, Observation, Violation,
 };
@@ -62,6 +64,38 @@ const SWEEP_LIMITS: Limits = Limits {
     repeats_floor: 0,
 };
 
+/// TASK-601: the node log a run keeps, so that a red run, rare and seen
+/// only in the gate, names its mechanism. Only these targets: the whole
+/// `min_node=debug` would be the bulk of the run's time.
+const RUN_LOG_FILTER: &str = "warn,min_sim=info,min_node::node::delivery=debug,\
+    min_node::node::secure_establish=debug,min_node::node::secure_send=debug,\
+    min_node::node::path_retry=debug,min_node::node::recv=debug";
+
+/// A log held in memory, shared with the subscriber of one run.
+#[derive(Clone, Default)]
+struct RunLog(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for RunLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("run log").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The run's virtual time, in milliseconds since the runtime started: the
+/// wall clock says nothing about a paused runtime.
+struct VirtualMs(tokio::time::Instant);
+
+impl tracing_subscriber::fmt::time::FormatTime for VirtualMs {
+    fn format_time(&self, w: &mut tracing_subscriber::fmt::format::Writer<'_>) -> std::fmt::Result {
+        write!(w, "{:>9}ms", self.0.elapsed().as_millis())
+    }
+}
+
 /// One seed on a fresh paused runtime, so its virtual clock starts at zero.
 fn run_seed(seed: u64, arm: Arm, limits: Limits) -> (Observation, Vec<Violation>) {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -69,10 +103,40 @@ fn run_seed(seed: u64, arm: Arm, limits: Limits) -> (Observation, Vec<Violation>
         .start_paused(true)
         .build()
         .expect("runtime");
-    let graph = generate(seed, SPEC);
-    let (obs, _report) = rt.block_on(run(&graph, arm)).expect("run");
-    let violations = check(&obs, limits);
+    let start = rt.block_on(async { tokio::time::Instant::now() });
+    let log = RunLog::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(RUN_LOG_FILTER))
+        .with_ansi(false)
+        .with_timer(VirtualMs(start))
+        .with_writer(move || writer.clone())
+        .finish();
+    let (obs, violations) = tracing::subscriber::with_default(subscriber, || {
+        let graph = generate(seed, SPEC);
+        let (obs, _report) = rt.block_on(run(&graph, arm)).expect("run");
+        let violations = check(&obs, limits);
+        (obs, violations)
+    });
+    // An arm breaks the run on purpose; its red needs no log.
+    let broken_on_purpose = format!("{arm:?}") != format!("{:?}", Arm::default());
+    if !violations.is_empty() && !broken_on_purpose {
+        keep_red_log(seed, &log);
+    }
     (obs, violations)
+}
+
+/// TASK-601: the log of a red run goes to a file the failure names.
+fn keep_red_log(seed: u64, log: &RunLog) {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "random-graph-red-seed{seed}-{}.log",
+        std::process::id()
+    ));
+    let bytes = log.0.lock().expect("run log");
+    match std::fs::write(&path, &*bytes) {
+        Ok(()) => eprintln!("TASK-601: node log of the red run: {}", path.display()),
+        Err(e) => eprintln!("TASK-601: node log not written to {}: {e}", path.display()),
+    }
 }
 
 /// The numbers a seed is judged by, on one line.
