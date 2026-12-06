@@ -148,7 +148,7 @@ pub(super) fn apply_incoming(
         ChatMessage::SentAt(ts) | ChatMessage::ReceivedAt(ts) => ts,
         ChatMessage::SentId(_) => return,
     };
-    match store.erase_direct(peer, &target, false, now) {
+    match store.erase_direct_for_peer(peer, &target, now) {
         // TASK-551: the message is not here — its tombstone keeps it out
         // if it comes, and there is no bubble or notification to drop, so
         // a foreign node gets no event in the unbounded reliable lane.

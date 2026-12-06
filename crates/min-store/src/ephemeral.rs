@@ -76,8 +76,8 @@ impl Store {
         };
         tx.execute(
             "INSERT OR IGNORE INTO direct_tombstones \
-             (peer, mine, lxmf_ts, erased_at_ms, pending, notify) \
-             SELECT from_hash, 0, lxmf_timestamp_f64, ?1, 0, 0 FROM inbox \
+             (peer, mine, lxmf_ts, erased_at_ms, pending, notify, by_peer) \
+             SELECT from_hash, 0, lxmf_timestamp_f64, ?1, 0, 0, 1 FROM inbox \
              WHERE expires_at_ms IS NOT NULL AND expires_at_ms < ?1 \
                AND lxmf_timestamp_f64 IS NOT NULL",
             params![now_ms],

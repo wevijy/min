@@ -719,7 +719,7 @@ fn tombstones_a_peer_asks_for_are_bounded() {
     let s = Store::open_in_memory().unwrap();
     const ASKED: usize = 10_000;
     for i in 0..ASKED {
-        s.erase_direct(PEER, &ChatMessage::ReceivedAt(i as f64), false, 2_000)
+        s.erase_direct_for_peer(PEER, &ChatMessage::ReceivedAt(i as f64), 2_000)
             .unwrap();
     }
     let kept = rows(&s, "direct_tombstones");
@@ -743,15 +743,10 @@ fn a_bounded_tombstone_still_keeps_a_late_copy_out() {
     s.erase_direct(PEER, &ChatMessage::SentId("s1".into()), true, 1_000)
         .unwrap();
     for i in 0..(TOMBSTONES_PER_PEER + 100) {
-        s.erase_direct(
-            PEER,
-            &ChatMessage::ReceivedAt(i as f64 + 100.0),
-            false,
-            2_000,
-        )
-        .unwrap();
+        s.erase_direct_for_peer(PEER, &ChatMessage::ReceivedAt(i as f64 + 100.0), 2_000)
+            .unwrap();
     }
-    s.erase_direct(PEER, &ChatMessage::ReceivedAt(5_000_000.0), false, 3_000)
+    s.erase_direct_for_peer(PEER, &ChatMessage::ReceivedAt(5_000_000.0), 3_000)
         .unwrap();
     assert_eq!(rows(&s, "inbox"), 0, "control: the message was erased");
     assert!(
@@ -774,12 +769,13 @@ fn a_bounded_tombstone_still_keeps_a_late_copy_out() {
 #[test]
 fn settled_tombstones_age_out() {
     let s = Store::open_in_memory().unwrap();
-    s.erase_direct(PEER, &ChatMessage::ReceivedAt(10.0), false, 1_000)
+    s.erase_direct_for_peer(PEER, &ChatMessage::ReceivedAt(10.0), 1_000)
         .unwrap();
     s.conn
         .execute(
-            "INSERT INTO direct_tombstones (peer, mine, lxmf_ts, erased_at_ms, pending, notify) \
-             VALUES (?1, 0, 11.0, 1000, 1, 0)",
+            "INSERT INTO direct_tombstones \
+             (peer, mine, lxmf_ts, erased_at_ms, pending, notify, by_peer) \
+             VALUES (?1, 0, 11.0, 1000, 1, 0, 1)",
             params![&PEER[..]],
         )
         .unwrap();
@@ -788,12 +784,67 @@ fn settled_tombstones_age_out() {
     assert_eq!(rows(&s, "direct_tombstones"), 1, "the pending one stays");
 }
 
+/// TASK-646: the bounds take only what a peer asked for. The user erased
+/// a message of the peer's (delete for me); the peer's flood of requests
+/// over its cap, and the TTL, leave that tombstone, so a late copy of the
+/// message stays out. Before the origin was recorded, the flood pushed it
+/// out like any of the peer's own.
+#[test]
+fn a_peer_flood_does_not_evict_the_users_own_erasure() {
+    let s = Store::open_in_memory().unwrap();
+    received(&s, PEER, "the user deleted this", 7.0, None).unwrap();
+    s.erase_direct(PEER, &ChatMessage::ReceivedAt(7.0), false, 1_000)
+        .unwrap();
+    for i in 0..(TOMBSTONES_PER_PEER + 100) {
+        s.erase_direct_for_peer(PEER, &ChatMessage::ReceivedAt(i as f64 + 100.0), 2_000)
+            .unwrap();
+    }
+    s.tombstones_gc(2_000 + TOMBSTONE_TTL_MS).unwrap();
+    assert_eq!(
+        rows(&s, "direct_tombstones"),
+        1,
+        "control: the peer's flood was trimmed and aged out"
+    );
+    assert!(
+        received(&s, PEER, "the user deleted this", 7.0, None).is_none(),
+        "a late copy of a message the user deleted came back"
+    );
+}
+
+/// The user's erasure and a peer's request for one message: the row stays
+/// the user's, whichever came first.
+#[test]
+fn a_peer_request_does_not_take_over_the_users_tombstone() {
+    let s = Store::open_in_memory().unwrap();
+    s.erase_direct(PEER, &ChatMessage::ReceivedAt(7.0), false, 1_000)
+        .unwrap();
+    s.erase_direct_for_peer(PEER, &ChatMessage::ReceivedAt(7.0), 2_000)
+        .unwrap();
+    s.erase_direct_for_peer(PEER, &ChatMessage::ReceivedAt(8.0), 2_000)
+        .unwrap();
+    s.erase_direct(PEER, &ChatMessage::ReceivedAt(8.0), false, 3_000)
+        .unwrap();
+    let by_peer: i64 = s
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM direct_tombstones WHERE by_peer = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows(&s, "direct_tombstones"), 2, "control: two tombstones");
+    assert_eq!(
+        by_peer, 0,
+        "a peer's request took over the user's tombstone"
+    );
+}
+
 /// TASK-639: many identities over the total give way from the one holding
 /// the most; a contact's few tombstones stay.
 #[test]
 fn the_total_bound_takes_from_the_peer_holding_the_most() {
     let s = Store::open_in_memory().unwrap();
-    s.erase_direct(OTHER, &ChatMessage::ReceivedAt(1.0), false, 500)
+    s.erase_direct_for_peer(OTHER, &ChatMessage::ReceivedAt(1.0), 500)
         .unwrap();
     // The flood written straight in, a full cap per identity: erasing them
     // one by one takes a minute and asks nothing more of the trim.
@@ -803,8 +854,9 @@ fn the_total_bound_takes_from_the_peer_holding_the_most() {
         peer[0] = 0x80 | p;
         for i in 0..TOMBSTONES_PER_PEER {
             tx.execute(
-                "INSERT INTO direct_tombstones (peer, mine, lxmf_ts, erased_at_ms, pending, notify) \
-                 VALUES (?1, 0, ?2, 1000, 0, 0)",
+                "INSERT INTO direct_tombstones \
+                 (peer, mine, lxmf_ts, erased_at_ms, pending, notify, by_peer) \
+                 VALUES (?1, 0, ?2, 1000, 0, 0, 1)",
                 params![&peer[..], i as f64],
             )
             .unwrap();

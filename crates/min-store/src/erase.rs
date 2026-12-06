@@ -20,8 +20,9 @@
 //! tombstone; [`Store::erase_pending`] finishes it after the unlock.
 //!
 //! TASK-639: a peer picks how many of its messages it asks to delete,
-//! whether they are here or not, so the tombstones of a peer's messages
-//! (`mine = 0`) are bounded, as held edits are (`held_edits.rs`):
+//! whether they are here or not, so the tombstones a peer asks for
+//! (`by_peer = 1`, TASK-646; disappearing messages count too) are bounded,
+//! as held edits are (`held_edits.rs`):
 //!   - [`TOMBSTONES_PER_PEER`] per peer, the oldest erased going first, and
 //!     a pending one (its message still waits for the DEK) only after every
 //!     settled one;
@@ -31,8 +32,9 @@
 //!     ([`Store::tombstones_gc`]).
 //!
 //! A tombstone with a request still due to the peer (`notify = 1`) is
-//! never dropped, and neither are ours (`mine = 1`): their count is the
-//! user's own. Dropping one costs only this: a late copy of that message,
+//! never dropped, and neither is any the user left (`by_peer = 0`), ours
+//! or the peer's message: their count is the user's own, and a peer's flood
+//! must not push one out (TASK-646). Dropping one costs only this: a late copy of that message,
 //! if one still exists in the network, would be stored again.
 
 use min_identity::ADDRESS_LEN;
@@ -193,6 +195,30 @@ impl Store {
         notify_peer: bool,
         now_ms: i64,
     ) -> Result<Erasure> {
+        self.erase_direct_as(peer, target, notify_peer, false, now_ms)
+    }
+
+    /// Erase one message of the chat with `peer` because the peer asked to
+    /// (its delete request). The tombstone counts against the bounds of
+    /// TASK-639; one the user left for the same message is never weakened
+    /// by it (TASK-646).
+    pub fn erase_direct_for_peer(
+        &self,
+        peer: [u8; ADDRESS_LEN],
+        target: &ChatMessage,
+        now_ms: i64,
+    ) -> Result<Erasure> {
+        self.erase_direct_as(peer, target, false, true, now_ms)
+    }
+
+    fn erase_direct_as(
+        &self,
+        peer: [u8; ADDRESS_LEN],
+        target: &ChatMessage,
+        notify_peer: bool,
+        by_peer: bool,
+        now_ms: i64,
+    ) -> Result<Erasure> {
         let resolved = self.resolve(peer, target)?;
         let mut out = Erasure {
             mine: resolved.mine,
@@ -216,11 +242,13 @@ impl Store {
         };
         out.notify = notify_peer && resolved.may_have_left;
         self.conn.execute(
-            "INSERT INTO direct_tombstones (peer, mine, lxmf_ts, erased_at_ms, pending, notify) \
-             VALUES (?1, ?2, ?3, ?4, 1, ?5) \
+            "INSERT INTO direct_tombstones \
+             (peer, mine, lxmf_ts, erased_at_ms, pending, notify, by_peer) \
+             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6) \
              ON CONFLICT (peer, mine, lxmf_ts) DO UPDATE SET pending = 1, \
-             notify = max(notify, excluded.notify)",
-            params![&peer[..], resolved.mine, ts, now_ms, out.notify],
+             notify = max(notify, excluded.notify), \
+             by_peer = min(by_peer, excluded.by_peer)",
+            params![&peer[..], resolved.mine, ts, now_ms, out.notify, by_peer],
         )?;
         // TASK-436: an edit held for the message goes with it.
         if !resolved.mine {
@@ -228,11 +256,15 @@ impl Store {
                 "DELETE FROM direct_held_edits WHERE peer = ?1 AND lxmf_ts = ?2",
                 params![&peer[..], ts],
             )?;
+        }
+        if by_peer {
             // TASK-639: the peer's tombstones over its cap, then everyone's.
+            // Only those a peer asked for (TASK-646): the user's own are
+            // the user's count, like ours.
             self.conn.execute(
-                "DELETE FROM direct_tombstones WHERE peer = ?1 AND mine = 0 AND lxmf_ts IN ( \
+                "DELETE FROM direct_tombstones WHERE peer = ?1 AND by_peer = 1 AND lxmf_ts IN ( \
                    SELECT lxmf_ts FROM direct_tombstones \
-                   WHERE peer = ?1 AND mine = 0 AND notify = 0 \
+                   WHERE peer = ?1 AND by_peer = 1 AND notify = 0 \
                    ORDER BY pending DESC, erased_at_ms DESC, lxmf_ts DESC \
                    LIMIT -1 OFFSET ?2)",
                 params![&peer[..], TOMBSTONES_PER_PEER as i64],
@@ -455,12 +487,12 @@ impl Store {
     }
 
     /// Erase the rows a tombstone names and settle it.
-    /// TASK-639: drop the settled tombstones of peers' messages older than
+    /// TASK-639: drop the settled tombstones peers asked for older than
     /// [`TOMBSTONE_TTL_MS`], and those over [`TOMBSTONES_TOTAL`]. Returns
     /// the rows deleted. Runs with the held-edit GC.
     pub fn tombstones_gc(&self, now_ms: i64) -> Result<usize> {
         let expired = self.conn.execute(
-            "DELETE FROM direct_tombstones WHERE mine = 0 AND notify = 0 AND pending = 0 \
+            "DELETE FROM direct_tombstones WHERE by_peer = 1 AND notify = 0 AND pending = 0 \
              AND erased_at_ms <= ?1",
             params![now_ms.saturating_sub(TOMBSTONE_TTL_MS)],
         )?;
@@ -612,7 +644,7 @@ impl Store {
     }
 }
 
-/// TASK-639: bring the droppable tombstones (peers' messages, no request
+/// TASK-639: bring the droppable tombstones (asked for by peers, no request
 /// due) down to [`TOMBSTONES_TOTAL`], one row at a time from the peer
 /// holding the most; among equals, the peer that began holding last loses
 /// its oldest settled row first. Returns the rows deleted.
@@ -620,7 +652,7 @@ fn trim_tombstones_total(conn: &rusqlite::Connection) -> Result<usize> {
     let mut deleted = 0;
     loop {
         let rows: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM direct_tombstones WHERE mine = 0 AND notify = 0",
+            "SELECT COUNT(*) FROM direct_tombstones WHERE by_peer = 1 AND notify = 0",
             [],
             |r| r.get(0),
         )?;
@@ -635,10 +667,10 @@ fn trim_tombstones_total(conn: &rusqlite::Connection) -> Result<usize> {
             "DELETE FROM direct_tombstones WHERE (peer, mine, lxmf_ts) IN ( \
                SELECT t.peer, t.mine, t.lxmf_ts FROM direct_tombstones t \
                JOIN (SELECT peer, COUNT(*) AS n, MIN(erased_at_ms) AS first \
-                     FROM direct_tombstones WHERE mine = 0 AND notify = 0 \
+                     FROM direct_tombstones WHERE by_peer = 1 AND notify = 0 \
                      GROUP BY peer ORDER BY n DESC, first DESC, peer DESC LIMIT 1) c \
                  ON c.peer = t.peer \
-               WHERE t.mine = 0 AND t.notify = 0 \
+               WHERE t.by_peer = 1 AND t.notify = 0 \
                ORDER BY t.pending, t.erased_at_ms, t.lxmf_ts LIMIT ?1)",
             params![excess.min(64)],
         )?;

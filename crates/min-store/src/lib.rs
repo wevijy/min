@@ -276,7 +276,7 @@ pub(crate) struct MemorySidecars {
 
 /// Last migration number. Tests check against it rather than a literal —
 /// otherwise every new migration would edit a dozen `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 75;
+pub const LATEST_SCHEMA_VERSION: i64 = 76;
 
 /// Address width that `0021_address_width_cutover.sql` was written for.
 ///
@@ -441,6 +441,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         75,
         include_str!("migrations/0075_mailbox_delete_commit.sql"),
     ),
+    (76, include_str!("migrations/0076_tombstone_origin.sql")),
 ];
 
 /// DB file permissions. `messages.db` without a DEK keeps message bodies
