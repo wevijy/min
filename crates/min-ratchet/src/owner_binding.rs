@@ -15,7 +15,7 @@
 
 use min_identity::{ADDRESS_LEN, ED25519_PUB_LEN};
 use openmls::prelude::{
-    Capabilities, Credential, Extension, ExtensionType, Extensions, GroupContext,
+    Capabilities, Credential, CredentialType, Extension, ExtensionType, Extensions, GroupContext,
     RequiredCapabilitiesExtension, UnknownExtension,
 };
 
@@ -141,9 +141,13 @@ pub(crate) fn require_credential_is_signature_key(
 
 /// Capabilities of every leaf this build creates: both GroupContext extension
 /// types, so a KeyPackage can join an owned group (valn0502, valn1415) and
-/// satisfy the required capabilities the registry needs.
+/// satisfy the required capabilities the registry needs. Since openmls 0.10
+/// a list left unset is empty, not a default (TASK-645), so the ciphersuite
+/// and the credential type of our leaves are named here too.
 pub(crate) fn leaf_capabilities() -> Capabilities {
     Capabilities::builder()
+        .ciphersuites(vec![crate::BASELINE_CIPHERSUITE])
+        .credentials(vec![CredentialType::Basic])
         .extensions(vec![
             ExtensionType::Unknown(OWNER_BINDING_EXTENSION_TYPE),
             ExtensionType::Unknown(ROLE_REGISTRY_EXTENSION_TYPE),

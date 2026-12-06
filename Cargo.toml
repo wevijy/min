@@ -106,12 +106,15 @@ rusqlite = { version = "0.40", features = ["bundled-sqlcipher"] }
 uniffi = { version = "=0.32.2" }
 uniffi_build = { version = "=0.32.2" }
 
-# A-S1 (RATCHET-1, baseline 1:1): MLS through openmls 0.9. Pure-Rust deps,
-# zero C/NDK (cross-compile-safe).
-openmls = "0.9"
-openmls_rust_crypto = "0.6"
-openmls_traits = "0.6"
-openmls_basic_credential = "0.6"
+# A-S1 (RATCHET-1, baseline 1:1): MLS through openmls. Pure-Rust deps,
+# zero C/NDK (cross-compile-safe). The 0.10 release candidate, not 0.9
+# (TASK-645, decision 2026-12-06): every 0.9/0.6 crate still pulls
+# ed25519-dalek 2 and with it curve25519-dalek 4.x (RUSTSEC-2026-0620).
+# Move to the stable 0.10 once it is published.
+openmls = "=0.10.0-rc.1"
+openmls_rust_crypto = "=0.7.0-rc.1"
+openmls_traits = "=0.7.0-rc.1"
+openmls_basic_credential = "=0.7.0-rc.1"
 tls_codec = { version = "0.5", features = ["derive"] }
 # A-S2 (PQXDH): NIST FIPS-203 ML-KEM (Kyber). Pure-Rust RustCrypto.
 ml-kem = "0.3"

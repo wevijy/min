@@ -417,8 +417,12 @@ fn short_group_text_size_on_the_wire() {
 /// capabilities (it sits behind the draft PQ feature), 2 B per leaf again:
 /// 1891 / 1147 B. Restoring the 0.8 list in `leaf_capabilities` brings back
 /// 1903 / 1151.
-const WELCOME_6_B: usize = 1891;
-const COMMIT_6_B: usize = 1147;
+///
+/// TASK-645, openmls 0.10: capabilities have no defaults, and
+/// `leaf_capabilities` names our one ciphersuite instead of 0.9's default
+/// list, so every leaf is shorter: 1867 / 1139 B.
+const WELCOME_6_B: usize = 1867;
+const COMMIT_6_B: usize = 1139;
 
 /// A tool, not an arithmetic check: it pins the MEASURED headroom of Welcome and
 /// Commit up to the field caps. While headroom exists, `GROUP-WIRE-NO-SIZE-GATE` for
@@ -503,6 +507,8 @@ fn welcome_and_commit_headroom_is_measured() {
 /// (6309 against 4756), the figure §7.2 derived for it on bare openmls.
 /// openmls 0.9 dropped X-Wing from the default leaf capabilities, 2 B per
 /// leaf: 3605 / 6271 / 4718, the registry still 1553 B of the Welcome.
+/// openmls 0.10 (TASK-645): a leaf lists our one ciphersuite, not 0.9's
+/// default list: 3601 / 6195 / 4642, the registry still 1553 B.
 /// Pinned, not bounded: a moved number is a changed registry encoding, and
 /// what it costs is read here before the pin is bumped.
 #[test]
@@ -519,7 +525,7 @@ fn a_full_role_registry_rides_under_the_single_packet_caps() {
             full.next_welcome,
             empty.next_welcome
         ),
-        (3605, 6271, 4718),
+        (3601, 6195, 4642),
         "the measured sizes moved off the pin"
     );
     assert!(

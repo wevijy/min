@@ -572,6 +572,8 @@ pub fn binding_extensions(payload: Vec<u8>) -> Vec<Extension> {
 
 fn capabilities(extension_types: &[u16]) -> Capabilities {
     Capabilities::builder()
+        .ciphersuites(vec![min_ratchet::BASELINE_CIPHERSUITE])
+        .credentials(vec![openmls::prelude::CredentialType::Basic])
         .extensions(
             extension_types
                 .iter()

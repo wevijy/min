@@ -29,15 +29,6 @@ ignore = [
   # ── No upgrade cures these; each is assessed against the code (TASK-586,
   #    2026-11-13). Re-read the reason when the named version moves. ────────
 
-  # crypto-bigint 0.5.5, timing variability in operations meant to be
-  # constant-time. The fix is 0.7.6, semver-incompatible; the crate arrives
-  # only through elliptic-curve 0.13.8 (`cargo tree -i crypto-bigint`), the
-  # generic layer of NIST-curve crates. Min's suite is X25519 / Ed25519 /
-  # ChaCha20-Poly1305 (`BASELINE_CIPHERSUITE`,
-  # crates/min-ratchet/src/lib.rs), and no p256/k256/p384 is named anywhere under crates/: no
-  # secret scalar of ours goes through these operations.
-  "RUSTSEC-2026-0387",
-
   # libsqlite3-sys 0.38.2 (bundled SQLCipher 4.14.0 / SQLite 3.51.3), C SQLite
   # CVE in the WAL-open path. REACHABLE in principle: the path runs on every
   # open that finds a `-wal` file, whatever journal mode we set. It needs a
@@ -59,6 +50,12 @@ ignore = [
 # an invalid pointer in `fmt::Pointer`) were removed by a lock-file bump on
 # 2026-08-22. The rule for next time: `ignore` takes only what
 # an update cannot fix.
+#
+# RUSTSEC-2026-0387 (crypto-bigint 0.5.5) left on 2026-12-06 with the move to
+# openmls 0.10.0-rc.1 (TASK-645): its elliptic-curve 0.14 takes crypto-bigint
+# 0.7.11, past the fix, and cargo-deny reported the entry as not encountered.
+# That move also cleared RUSTSEC-2026-0620 (curve25519-dalek AVX-512) with no
+# ignore: the lock holds curve25519-dalek 5.1.0 only.
 #
 # The three libcrux entries that lived here (RUSTSEC-2026-0207, -0208, -0212)
 # left on 2026-11-13: the lock now holds libcrux-sha3 0.0.10 and

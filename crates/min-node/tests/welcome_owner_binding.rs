@@ -74,7 +74,10 @@ const LXMF_HEADER_LEN: usize = 2 * ADDRESS_LEN + 64;
 ///
 /// TASK-348: a single packet leaves the LXMF destination to its header,
 /// −24 B (2467 → 2443).
-const OWNER_BURST_WIRE_B: usize = 2443;
+///
+/// TASK-645, openmls 0.10: each leaf lists our one ciphersuite instead of
+/// 0.9's default list, −20 B (2443 → 2423).
+const OWNER_BURST_WIRE_B: usize = 2423;
 
 struct MockTransport {
     broadcasts: Arc<Mutex<Vec<Vec<u8>>>>,
