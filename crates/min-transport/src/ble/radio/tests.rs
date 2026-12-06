@@ -50,8 +50,8 @@ async fn a_slow_ble_link_does_not_stall_the_others() {
 }
 
 /// The other half: a link that is slow but drains loses nothing. Its
-/// reader takes one chunk per 20 ms, well inside [`LANE_SEND_WAIT`], and
-/// every chunk of a burst three lanes deep arrives, in order.
+/// reader takes one chunk per 20 ms, and every chunk of a burst three lanes
+/// deep (within its lane plus [`LINK_FORWARD_DEPTH`]) arrives, in order.
 #[tokio::test]
 async fn a_link_that_drains_slowly_loses_no_chunk() {
     let (out_tx, mut rx_a, _rx_b) = two_links();
@@ -75,4 +75,45 @@ async fn a_link_that_drains_slowly_loses_no_chunk() {
     }
     let seen = reader.await.unwrap();
     assert_eq!(seen, (0..burst as u8).collect::<Vec<_>>());
+}
+
+/// Security review of `347ce775`: a link that frees one slot now and then
+/// must not hold the others up. Peer A reads one chunk per 900 ms, inside
+/// the 1 s wait that commit allowed per chunk, so every chunk to A cost the
+/// shared pump most of a second and B's chunks trailed far behind. B's three
+/// chunks, each behind a run of A's, must all arrive within 3 s.
+#[tokio::test]
+async fn a_trickling_link_does_not_win_back_the_wait() {
+    let (out_tx, mut rx_a, mut rx_b) = two_links();
+    tokio::spawn(async move {
+        while rx_a.recv().await.is_some() {
+            tokio::time::sleep(Duration::from_millis(900)).await;
+        }
+    });
+    let feeder = tokio::spawn(async move {
+        for round in 0..3u8 {
+            for i in 0..3 * LINK_LANE_DEPTH {
+                out_tx
+                    .send(BleOutbound::unaccounted(PEER_A, vec![i as u8]))
+                    .await
+                    .unwrap();
+            }
+            out_tx
+                .send(BleOutbound::unaccounted(PEER_B, vec![0xB0 + round]))
+                .await
+                .unwrap();
+        }
+        out_tx
+    });
+    let got = tokio::time::timeout(Duration::from_secs(3), async {
+        let mut got = Vec::new();
+        while got.len() < 3 {
+            got.push(rx_b.recv().await.expect("B's lane closed").chunk[0]);
+        }
+        got
+    })
+    .await
+    .expect("B's chunks trail behind a trickling A");
+    assert_eq!(got, vec![0xB0, 0xB1, 0xB2]);
+    drop(feeder);
 }

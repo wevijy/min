@@ -12,7 +12,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
@@ -20,20 +19,18 @@ use tracing::{debug, warn};
 
 use crate::ble::handshake::{HandshakeCrypto, Label, SystemCrypto};
 use crate::ble::peripheral::{hex_label, PeripheralCore};
-use crate::ble::transport_handle::BleOutbound;
+use crate::ble::transport_handle::{BleOutbound, WORST_CHUNKS_PER_PACKET};
 
 /// Depth of one link's outbound lane. Small on purpose: the shared queue of
 /// the transport does the buffering and the per-peer accounting; a chunk
 /// moved into a lane keeps its accounting slot until the link drops it.
 pub const LINK_LANE_DEPTH: usize = 8;
 
-/// How long the pump waits for room in one link's full lane before it drops
-/// the chunk and marks the link stalled (TASK-640). One pump serves every
-/// link, so this is the most one stuck link can hold up the others, once per
-/// stall: while a link stays stalled its chunks are dropped at once. A link
-/// that drains takes a chunk in tens of milliseconds even at the smallest
-/// MTU, far inside this bound, so it loses nothing.
-pub const LANE_SEND_WAIT: Duration = Duration::from_secs(1);
+/// How many chunks one link may have waiting behind its lane, in its own
+/// forwarder (TASK-640): one worst-case packet, so a burst to a link that
+/// drains is never cut. Past it the link is a whole packet behind and its
+/// chunks are dropped; no other link waits for it.
+pub const LINK_FORWARD_DEPTH: usize = WORST_CHUNKS_PER_PACKET;
 
 /// How many connections may wait parked at once (TASK-476), apart from the
 /// dial budget. The label that parks one is read in clear, so a device that
@@ -152,9 +149,12 @@ pub fn lock<A, C>(hub: &SharedHub<A, C>) -> std::sync::MutexGuard<'_, RadioHub<A
 /// for a label no link carries is dropped (`no connection — chunk dropped`
 /// on Android). Returns when the transport is gone.
 ///
-/// A full lane is waited on for at most [`LANE_SEND_WAIT`]; past that the
-/// link is stalled, and its chunks are dropped without waiting until its
-/// lane takes one again (TASK-640). The others are never held longer.
+/// The pump never waits on a link (TASK-640): each link has its own
+/// forwarder, a queue of [`LINK_FORWARD_DEPTH`] chunks with a task that
+/// moves them into the lane, and the pump only hands a chunk over. A link
+/// whose writes stall, or that reads a chunk now and then, fills its own
+/// forwarder and loses its own chunks; it holds up no one else. The
+/// forwarders end with the pump.
 pub async fn run_outbound_pump<A, C>(
     mut outbound_rx: mpsc::Receiver<BleOutbound>,
     hub: SharedHub<A, C>,
@@ -162,46 +162,74 @@ pub async fn run_outbound_pump<A, C>(
     A: Clone + Eq + Hash + fmt::Display,
     C: HandshakeCrypto,
 {
-    // The lanes found stalled. Weak, so the pump never keeps a link's lane
-    // open; a lane under a reused label is told apart by its channel.
-    let mut stalled: HashMap<Label, mpsc::WeakSender<BleOutbound>> = HashMap::new();
+    let mut forwarders: HashMap<Label, Forwarder> = HashMap::new();
     while let Some(out) = outbound_rx.recv().await {
         let to = out.to;
         let Some(lane) = lock(&hub).route(&to) else {
-            stalled.remove(&to);
+            forwarders.remove(&to);
             debug!(peer = %hex_label(&to), "BLE: no link for peer, chunk dropped");
             continue;
         };
-        let out = match lane.try_send(out) {
-            Ok(()) => {
-                stalled.remove(&to);
-                continue;
+        if !forwarders.get(&to).is_some_and(|f| f.serves(&lane)) {
+            forwarders.retain(|_, f| f.alive());
+            forwarders.insert(to, Forwarder::spawn(&lane));
+        }
+        let Some(forwarder) = forwarders.get(&to) else {
+            continue;
+        };
+        match forwarder.tx.try_send(out) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                debug!(peer = %hex_label(&to), "BLE: link a whole packet behind, chunk dropped");
             }
             Err(TrySendError::Closed(_)) => {
                 debug!(peer = %hex_label(&to), "BLE: link lane closed, chunk dropped");
-                continue;
-            }
-            Err(TrySendError::Full(out)) => out,
-        };
-        let still_stalled = stalled
-            .get(&to)
-            .and_then(mpsc::WeakSender::upgrade)
-            .is_some_and(|held| held.same_channel(&lane));
-        if still_stalled {
-            debug!(peer = %hex_label(&to), "BLE: link stalled, chunk dropped");
-            continue;
-        }
-        match tokio::time::timeout(LANE_SEND_WAIT, lane.send(out)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) => debug!(peer = %hex_label(&to), "BLE: link lane closed, chunk dropped"),
-            Err(_) => {
-                warn!(peer = %hex_label(&to), "BLE: link lane stayed full, chunk dropped, link stalled");
-                stalled.retain(|_, held| held.strong_count() > 0);
-                stalled.insert(to, lane.downgrade());
             }
         }
     }
     warn!("BLE: transport outbound queue closed, pump stops");
+}
+
+/// One link's forwarder: a queue in front of its lane and the task that
+/// drains it. It holds the lane weakly, and strongly only while a send is
+/// in flight, so a lane its link's owner drops still closes.
+struct Forwarder {
+    lane: mpsc::WeakSender<BleOutbound>,
+    tx: mpsc::Sender<BleOutbound>,
+}
+
+impl Forwarder {
+    fn spawn(lane: &mpsc::Sender<BleOutbound>) -> Self {
+        let (tx, mut rx) = mpsc::channel::<BleOutbound>(LINK_FORWARD_DEPTH);
+        let weak = lane.downgrade();
+        let task_lane = weak.clone();
+        tokio::spawn(async move {
+            while let Some(out) = rx.recv().await {
+                let Some(lane) = task_lane.upgrade() else {
+                    break;
+                };
+                if lane.send(out).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Self { lane: weak, tx }
+    }
+
+    /// Whether this forwarder still feeds `lane` (a label can come back
+    /// on a new link, with a new lane).
+    fn serves(&self, lane: &mpsc::Sender<BleOutbound>) -> bool {
+        !self.tx.is_closed()
+            && self
+                .lane
+                .upgrade()
+                .is_some_and(|held| held.same_channel(lane))
+    }
+
+    /// Whether its link is still held by anyone but the forwarder itself.
+    fn alive(&self) -> bool {
+        !self.tx.is_closed() && self.lane.strong_count() > 0
+    }
 }
 
 /// `true` if a chunk fits one ATT operation of a link whose backend takes at
