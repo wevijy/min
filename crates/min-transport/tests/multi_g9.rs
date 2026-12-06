@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Step 6 S2.5: G9 tunnel table — anti-loop on dual-transport relay.
+//! Step 6 S2.5, revised by TASK-643: the relay fan-out of a node with two
+//! interfaces repeats what it is given.
 //!
-//! Checks at the boundary of `MultiTransport::broadcast_except`
-//! (== the relay path node.rs:499/508/520):
-//!  (1) N=1 ⇒ G9 is transparent (S0 invariant: the same packet is relayed
-//!      every time — Reticulum anti-loops a single iface by itself);
-//!  (2) N≥2 ⇒ the same packet again (a loop through another iface)
-//!      is suppressed (return 0), a different one is relayed;
-//!  (3) `broadcast` (the self-announce path) is NOT deduplicated even at
-//!      N≥2 — legitimate retransmissions survive.
+//! The G9 loop table that sat here dropped any frame byte-identical to one
+//! relayed in the last 30 s. A loop copy is never byte-identical (it has
+//! travelled more hops), so all it dropped was the initiator's repeat of a
+//! lost frame. Loops are cut by the node's `PacketDedup` on `hops`.
+//!
+//! Checks at the boundary of `MultiTransport::broadcast_except`:
+//!  (1) N=1: the same packet is relayed every time;
+//!  (2) N≥2: the same packet again is relayed again (TASK-643);
+//!  (3) `broadcast` (the self-announce path) at N≥2 goes out every time.
 
 use min_identity::ADDRESS_LEN;
 use min_transport::{
-    start_ble_transport, BleInbound, BleTransportHandle, Iface, MultiTransport, Transport,
-    TransportAddr,
+    start_ble_transport, BleInbound, BleTransportHandle, Iface, InterfaceSet, MultiTransport,
+    Transport, TransportAddr,
 };
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -55,46 +57,40 @@ async fn g9_transparent_at_n1() {
     let h = handle_with_peer([0x11; ADDRESS_LEN]).await;
     let mt = MultiTransport::new(vec![Iface::Ble(h)]);
 
-    // N=1: the same packet is relayed EVERY time (G9 is inactive).
+    // N=1: the same packet is relayed EVERY time.
     assert_eq!(mt.broadcast_except(other_addr(), b"pkt".to_vec()).await, 1);
     assert_eq!(mt.broadcast_except(other_addr(), b"pkt".to_vec()).await, 1);
     assert_eq!(mt.broadcast_except(other_addr(), b"pkt".to_vec()).await, 1);
 }
 
+/// TASK-643: the initiator heals a lost frame by sending it again, byte for
+/// byte. A relay with two interfaces must carry the repeat on, as it
+/// carried the first copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn g9_dedups_relay_at_n2() {
+async fn a_retransmit_crosses_a_two_interface_relay() {
     let h1 = handle_with_peer([0x11; ADDRESS_LEN]).await;
     let h2 = handle_with_peer([0x22; ADDRESS_LEN]).await;
     let mt = MultiTransport::new(vec![Iface::Ble(h1), Iface::Ble(h2)]);
 
     // First relay of the packet: fan-out to both ifaces (1 peer each) = 2.
     assert_eq!(
-        mt.broadcast_except(other_addr(), b"loop-pkt".to_vec())
+        mt.broadcast_except(other_addr(), b"repeat-pkt".to_vec())
             .await,
         2
     );
-    // The same packet came back via a loop through another iface ⇒ G9 suppressed it.
+    // The initiator's repeat, byte-identical: relayed again.
     assert_eq!(
-        mt.broadcast_except(other_addr(), b"loop-pkt".to_vec())
+        mt.broadcast_except(other_addr(), b"repeat-pkt".to_vec())
             .await,
-        0
+        2,
+        "the repeat of a relayed frame must be relayed again"
     );
+    // The narrowed relay path (power gate) carries it too.
     assert_eq!(
-        mt.broadcast_except(other_addr(), b"loop-pkt".to_vec())
+        mt.broadcast_except_over(other_addr(), b"repeat-pkt".to_vec(), InterfaceSet::ALL)
             .await,
-        0
-    );
-    // A different packet — relayed normally.
-    assert_eq!(
-        mt.broadcast_except(other_addr(), b"other-pkt".to_vec())
-            .await,
-        2
-    );
-    // And it is now under dedup too.
-    assert_eq!(
-        mt.broadcast_except(other_addr(), b"other-pkt".to_vec())
-            .await,
-        0
+        2,
+        "the narrowed relay path must carry the repeat too"
     );
 }
 

@@ -11,14 +11,10 @@
 //! N=1 ⇒ a transparent forwarder (wire-neutral — proven by
 //! the green `attachment_e2e`/`ifac_e2e`/`resource_e2e`/`propagation_*`).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::future::{poll_fn, Future};
 use std::io;
-use std::sync::Mutex;
 use std::task::Poll;
-use std::time::{Duration, Instant};
-
-use sha2::{Digest, Sha256};
 
 use crate::iface::Iface;
 use crate::interface_kind::InterfaceSet;
@@ -27,197 +23,6 @@ use crate::transport::{Transport, TransportAddr, TransportEvent};
 mod switch;
 pub use switch::{Applied, IfaceSwitch, TransportGone};
 use switch::{IfaceChange, SwitchRequest};
-
-/// LRU cap of the table (BLE rate is slow — memory is not under pressure).
-const TUNNEL_CAP: usize = 256;
-/// Entry TTL: longer — false drops of legitimate traffic; shorter — a loop
-/// gets through twice. ~30s covers the relay RTT of a heterogeneous mesh with margin.
-const TUNNEL_TTL: Duration = Duration::from_secs(30);
-
-/// G9 tunnel-table: anti-loop for a heterogeneous relay (BLE↔Wi-Fi).
-///
-/// Activated **only when `ifaces.len() ≥ 2`** and **only on the
-/// relay path** (`broadcast_except` — node.rs:499/508/520
-/// `prepare_relayed_*`; self-announce goes through `broadcast` and is NOT
-/// deduplicated ⇒ legitimate retransmissions survive). N=1 ⇒ transparent
-/// (S0 invariant: Reticulum hop-limit/`broadcast_except(from)`/
-/// `our_transport_id` already anti-loop single-iface).
-///
-/// Key = trunc-16 SHA-256 of the raw relay packet (Reticulum trunc-hash
-/// convention). The same packet arriving via a loop ⇒ the same hash ⇒ relay
-/// is suppressed (the RNS semantics of "transport has already processed the packet").
-#[derive(Default)]
-pub struct TunnelTable {
-    /// NOT an address: the key is a truncated SHA-256 of the relay packet itself, it stays
-    /// 16 bytes when the address is extended.
-    seen: HashMap<[u8; 16], Instant>,
-}
-
-impl TunnelTable {
-    /// `true` ⇒ this packet has already been relayed within the TTL (a loop —
-    /// do not relay again). `false` ⇒ first time (recorded, relay).
-    ///
-    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: expiry is read **at its own
-    /// entry**, not by an unconditional `retain` of the whole map on every
-    /// relay packet. The previous order made two full passes per packet:
-    /// `retain` (46% of the call) and `min_by_key` on eviction (30%) — against 20%
-    /// for the mandatory SHA-256; on an occupied table the share of `retain` grew
-    /// 0.121 → 0.329 → 0.759 at occupancy 16 → 64 → 256 (release, N=100 000,
-    /// 7 repetitions, median).
-    ///
-    /// The comment "cheap at cap=256" described ONE pass and was correct about
-    /// it: the cost is not in the size of the map, but in the fact that there are as many passes
-    /// as there are packets. The decision did not change — an entry past its TTL
-    /// is read here exactly as it was read by the absence left after `retain`.
-    fn already_relayed(&mut self, bytes: &[u8]) -> bool {
-        let now = Instant::now();
-        let digest = Sha256::digest(bytes);
-        let mut key = [0u8; 16];
-        key.copy_from_slice(&digest[..16]);
-
-        if let Some(seen_at) = self.seen.get_mut(&key) {
-            if now.duration_since(*seen_at) < TUNNEL_TTL {
-                return true;
-            }
-            // The entry has expired — this is the same case as "never seen".
-            *seen_at = now;
-            return false;
-        }
-        self.make_room(now);
-        self.seen.insert(key, now);
-        false
-    }
-
-    /// Free space for a new entry: first remove the expired ones, and only if
-    /// that did not help — evict the oldest. Both full passes live here,
-    /// that is, once per [`TUNNEL_CAP`] insertions, not once per packet.
-    fn make_room(&mut self, now: Instant) {
-        if self.seen.len() < TUNNEL_CAP {
-            return;
-        }
-        self.seen.retain(|_, t| now.duration_since(*t) < TUNNEL_TTL);
-        if self.seen.len() >= TUNNEL_CAP {
-            if let Some(oldest) = self.seen.iter().min_by_key(|(_, t)| **t).map(|(k, _)| *k) {
-                self.seen.remove(&oldest);
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tunnel_table_tests {
-    use super::*;
-
-    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: moving expiry to the entry does not
-    /// change decisions. A duplicate within the window is suppressed, a unique packet passes,
-    /// and the table does not outgrow the cap.
-    #[test]
-    fn dedup_decision_survives_the_lazy_expiry() {
-        let mut t = TunnelTable::default();
-        assert!(!t.already_relayed(b"first"), "first time — relay");
-        assert!(t.already_relayed(b"first"), "loop copy — suppress");
-        assert!(!t.already_relayed(b"second"), "another packet passes");
-    }
-
-    #[test]
-    fn table_stays_within_the_cap() {
-        let mut t = TunnelTable::default();
-        let probes = TUNNEL_CAP * 4;
-        for i in 0..probes {
-            assert!(
-                !t.already_relayed(&i.to_be_bytes()),
-                "packet {i} is unique — must pass"
-            );
-            assert!(t.seen.len() <= TUNNEL_CAP, "ceiling breached at {i}");
-        }
-        // Execution proof: the insertion path was passed by each of the probes
-        // iterations, that is, the cap was held, not "zero attempts".
-        assert_eq!(t.seen.len(), TUNNEL_CAP);
-        assert_eq!(probes, TUNNEL_CAP * 4);
-    }
-
-    /// The entry key, computed WITHOUT a call to [`TunnelTable::already_relayed`].
-    ///
-    /// Otherwise checking "is the entry there" would be impossible: the predicate itself on a
-    /// miss INSERTS the entry and thereby evicts another — the instrument would change
-    /// what it measures. The formula is repeated by hand (a literal tripwire): a change
-    /// of the key in the code must turn red here, not be inherited.
-    fn key_of(bytes: &[u8]) -> [u8; 16] {
-        let digest = Sha256::digest(bytes);
-        let mut key = [0u8; 16];
-        key.copy_from_slice(&digest[..16]);
-        key
-    }
-
-    /// `TUNNEL-CAP-EVICTION-UNMEASURED`: the cost of the cap — measured, not estimated.
-    ///
-    /// **What exactly is measured.** The backlog entry asked "do 257
-    /// distinct packets give relay loops". The instrument here answers half of it,
-    /// the part that lives in this module: **how many suppression entries are lost, and
-    /// at which packet number**. It does not show the topological consequence
-    /// and does not pretend that it does.
-    ///
-    /// **The result is a window in packets, not in seconds.** Eviction
-    /// is one-for-one: each packet beyond the cap removes exactly one earlier
-    /// entry, while the TTL is alive. That is, loop suppression holds not
-    /// by [`TUNNEL_TTL`] but by `TUNNEL_CAP` relay packets — whichever is shorter, that one
-    /// applies.
-    ///
-    /// Both arms are required: without the first, a table that loses entries before
-    /// the cap would be green; without the second, a table that does not lose them at all.
-    #[test]
-    fn suppression_window_is_the_cap_in_packets_not_the_ttl() {
-        // Literal tripwire: the numbers are written out by hand, not taken from the same
-        // constants the code computes with — otherwise the test would follow them and would
-        // not turn red on a value change. The rate above which the window is capped by the cap
-        // rather than by the TTL is also read from here: 256 / 30 s ≈ 8.5 relay packets
-        // per second.
-        assert_eq!(TUNNEL_CAP, 256);
-        assert_eq!(TUNNEL_TTL, Duration::from_secs(30));
-
-        let mut t = TunnelTable::default();
-        let victim: &[u8] = b"echo of a relayed packet";
-        assert!(!t.already_relayed(victim), "first encounter — relay");
-
-        // Arm 1: the cap minus one entry — the victim is still in place.
-        let mut inserted = 0usize;
-        for i in 0..TUNNEL_CAP - 1 {
-            assert!(!t.already_relayed(&(i as u64).to_be_bytes()));
-            inserted += 1;
-        }
-        assert_eq!(
-            inserted,
-            TUNNEL_CAP - 1,
-            "reference: this many inserts passed"
-        );
-        assert_eq!(t.seen.len(), TUNNEL_CAP);
-        assert!(
-            t.seen.contains_key(&key_of(victim)),
-            "before the ceiling the entry must live: TTL {TUNNEL_TTL:?} has not expired"
-        );
-
-        // Arm 2: one more foreign packet — and the victim is evicted, although its TTL is intact.
-        assert!(!t.already_relayed(&(u64::MAX).to_be_bytes()));
-        assert_eq!(t.seen.len(), TUNNEL_CAP, "the ceiling did not move");
-        assert!(
-            !t.seen.contains_key(&key_of(victim)),
-            "the entry survived the {TUNNEL_CAP}th packet — the window is wider than the ceiling"
-        );
-
-        // The consequence the measurement was for: the same byte-for-byte frame,
-        // arriving via the loop, is now relayed a SECOND time.
-        assert!(
-            !t.already_relayed(victim),
-            "suppression lost — this is the price of eviction"
-        );
-        // Exactly a second time, not endlessly: the repeat insertion restored
-        // the entry, and a third copy is suppressed again. The duplicate is bounded.
-        assert!(
-            t.already_relayed(victim),
-            "after re-learning — suppressed again"
-        );
-    }
-}
 
 /// A node holds several interfaces at once (Step 6: BLE +
 /// AutoInterface). The send methods fan out to all of them; `recv` merges
@@ -230,10 +35,6 @@ pub struct MultiTransport {
     /// TASK-269: interfaces whose event stream ended, in the order of
     /// `ifaces`. `recv` skips them and ends only when all have.
     closed: Vec<bool>,
-    /// G9. A `Mutex` because `broadcast_except` = `&self` (trait); it is locked
-    /// BRIEFLY (sync hash+check), the guard is dropped BEFORE the async fan-out —
-    /// no holding across an await.
-    tunnel: Mutex<TunnelTable>,
     /// TASK-477: the peers each interface has reported up and not yet down,
     /// in the order of `ifaces`. A detached interface reports nothing more,
     /// so these are the peers its detach reports down for it.
@@ -277,7 +78,6 @@ impl MultiTransport {
             peers: vec![HashSet::new(); ifaces.len()],
             ifaces,
             next: 0,
-            tunnel: Mutex::new(TunnelTable::default()),
             pending: VecDeque::new(),
             switch_rx: None,
         }
@@ -495,16 +295,12 @@ impl Transport for MultiTransport {
     }
 
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
-        // G9 (dual-transport only): `broadcast_except` = the relay path
-        // (node.rs prepare_relayed_*). With ≥2 ifaces the same packet can
-        // come back via a loop through another iface ⇒ dedup by hash. N=1 ⇒
-        // transparent (S0 invariant). The lock is BRIEF — sync, before the await.
-        if self.ifaces.len() >= 2 {
-            let mut t = self.tunnel.lock().expect("tunnel mutex poisoned");
-            if t.already_relayed(&bytes) {
-                return 0; // a loop — this packet has already been relayed.
-            }
-        }
+        // TASK-643: no loop table here. A copy that comes back around a loop
+        // has travelled more hops, so its bytes differ from the first one;
+        // a frame byte-identical to one relayed before is the initiator's
+        // repeat, and the node's `PacketDedup` (by `hops`) lets it through
+        // on purpose. Dropping it here swallowed the cure of a lost frame
+        // on every node with two interfaces.
         // Each Iface matches the `except` variant itself: on the source iface
         // the echo peer is excluded, on the others — a full broadcast (this is
         // the correct relay fan-out; the anti-loop seam is already in the impls
@@ -526,9 +322,8 @@ impl Transport for MultiTransport {
         }
     }
 
-    /// TASK-435: the relay fan-out over the admitted interfaces only. The G9
-    /// loop table is consulted exactly as in [`Self::broadcast_except`]: this
-    /// is the same relay path, narrowed.
+    /// TASK-435: the relay fan-out over the admitted interfaces only: the
+    /// same relay path as [`Self::broadcast_except`], narrowed.
     async fn broadcast_except_over(
         &self,
         except: TransportAddr,
@@ -537,12 +332,6 @@ impl Transport for MultiTransport {
     ) -> usize {
         if egress.is_empty() {
             return 0;
-        }
-        if self.ifaces.len() >= 2 {
-            let mut t = self.tunnel.lock().expect("tunnel mutex poisoned");
-            if t.already_relayed(&bytes) {
-                return 0;
-            }
         }
         match self.ifaces.len() {
             0 => 0,

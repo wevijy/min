@@ -40,7 +40,7 @@ pub use ifac::{
 };
 pub use iface::Iface;
 pub use interface_kind::{InterfaceKind, InterfaceSet};
-pub use multi::{Applied, IfaceSwitch, MultiTransport, TransportGone, TunnelTable};
+pub use multi::{Applied, IfaceSwitch, MultiTransport, TransportGone};
 pub use obfs::{ClientObfs, ObfsParams, ServerObfs, TlsTarget, WrapperError};
 pub use tcp_client::{
     connect_persistent, connect_supervised, connect_supervised_obfs, note_parse_failure,

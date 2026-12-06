@@ -136,8 +136,8 @@ impl NodeApi {
     /// transports in ONE `node_loop` — TCP-client `and` Wi-Fi(AutoInterface) `and`
     /// BLE at the same time (`MultiTransport[Iface::Client?, Iface::Auto?, Iface::Ble?]`).
     /// Removes the mutual exclusion TCP↔Wi-Fi/BLE: connecting to a fixed node no longer
-    /// shuts down the local mesh — a packet from any iface is relayed to the others (G9
-    /// anti-loop).
+    /// shuts down the local mesh — a packet from any iface is relayed to the others
+    /// (loops are cut by the node's `PacketDedup` on `hops`, TASK-643).
     ///
     /// Generalizes [`start_client`]/[`start_ble`]:
     /// `tcp_peers`/`wifi`/`ble` are independent. `wifi=true` requires `device` (interface
