@@ -96,6 +96,10 @@ struct Reading {
     delivered_at: Vec<u64>,
     pair_dead: u64,
     pair_resent: u64,
+    /// When B first held the group (`GroupCreated` at B), ms.
+    b_joined_at: Option<u64>,
+    /// B's group messages dropped for a group B does not hold.
+    b_unknown_group: u64,
 }
 
 fn run(seed: u64, preset: &str, until_ms: u64) -> Reading {
@@ -117,11 +121,15 @@ fn run(seed: u64, preset: &str, until_ms: u64) -> Reading {
             let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
             run.set_trace(trace_tx);
             let mut delivered_at = Vec::new();
+            let mut b_joined_at = None;
             let deadline = Duration::from_millis(loaded.scenario.duration_ms);
             let _ = tokio::time::timeout(deadline, async {
                 while let Some((who, at, ev)) = run.next_event().await {
                     if who.0 == B && matches!(ev, NodeEvent::GroupMessageReceived { .. }) {
                         delivered_at.push(at);
+                    }
+                    if who.0 == B && matches!(ev, NodeEvent::GroupCreated { .. }) {
+                        b_joined_at.get_or_insert(at);
                     }
                 }
             })
@@ -170,6 +178,8 @@ fn run(seed: u64, preset: &str, until_ms: u64) -> Reading {
                 delivered_at,
                 pair_dead: a.pair_dead,
                 pair_resent: a.pair_resent,
+                b_joined_at,
+                b_unknown_group: report.node_metrics[B as usize].group_msg_unknown_group,
             }
         })
 }
@@ -188,7 +198,8 @@ fn proof_latency_and_the_share_of_the_wait() {
                 .collect();
             println!(
                 "{preset} seed {seed}: proof samples={} min={:?} median={:?} max={:?}; \
-                 delivered after return +{:?} ms; delivered in all={}; pair_dead={} resent={}",
+                 delivered after return +{:?} ms; delivered in all={}; pair_dead={} resent={}; \
+                 B joined at {:?} ms; B unknown-group drops={}",
                 r.proof_ms.len(),
                 r.proof_ms.first(),
                 r.proof_ms.get(r.proof_ms.len() / 2),
@@ -197,6 +208,8 @@ fn proof_latency_and_the_share_of_the_wait() {
                 r.delivered_at.len(),
                 r.pair_dead,
                 r.pair_resent,
+                r.b_joined_at,
+                r.b_unknown_group,
             );
             assert!(
                 !r.proof_ms.is_empty(),
