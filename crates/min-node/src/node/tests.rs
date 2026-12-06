@@ -147,7 +147,7 @@ mod queue1_blocked_send_drops {
     /// `drive_blocked_sends` takes `state: &mut NodeLoopState` whole —
     /// a fresh minimum modeled on `promote_bob_to_admin` (`command.rs`), with the
     /// five fields of this module parameterised, the rest defaulted.
-    fn scene_state(
+    pub(super) fn scene_state(
         blocked_sends: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
         bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], super::BundlePull>,
         path_table: PathTable,
@@ -15281,6 +15281,108 @@ mod owed_path_answer_tests {
         assert!(
             state.paths.pending_path_answers.is_empty(),
             "the debt is paid"
+        );
+    }
+}
+
+/// TASK-650: a unicast relay toward a neighbour whose queue is full must not
+/// hold the node loop. On BLE `send_to` waits for room up to
+/// `SEND_ENQUEUE_TIMEOUT` (5 s), and the relay ran it inside `node_loop`,
+/// so every relayed frame to a stalled BLE neighbour stopped the node,
+/// TCP and Wi-Fi relay included.
+#[cfg(test)]
+mod relay_unicast_stall_tests {
+    use super::queue1_blocked_send_drops::scene_state;
+    use crate::relay::LinkSide;
+    use min_packet::DataPacket;
+    use min_path::PathTable;
+    use min_transport::{IncomingPacket, InterfaceSet, Transport, TransportAddr, TransportEvent};
+    use std::collections::HashMap;
+    use std::io;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// The stall a full BLE queue gives `send_to` (`SEND_ENQUEUE_TIMEOUT`).
+    const STALL: Duration = Duration::from_secs(5);
+
+    /// A transport whose BLE neighbour's queue is full: `send_to` waits
+    /// [`STALL`] and fails, `try_send_to` refuses at once, as the BLE handle
+    /// does.
+    #[derive(Default)]
+    struct StalledBle {
+        waited: AtomicUsize,
+        refused: AtomicUsize,
+    }
+
+    impl Transport for StalledBle {
+        async fn broadcast(&self, _b: Vec<u8>) -> usize {
+            0
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, _b: Vec<u8>) -> usize {
+            0
+        }
+        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> io::Result<()> {
+            self.waited.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(STALL).await;
+            Err(io::Error::new(io::ErrorKind::TimedOut, "queue stalled"))
+        }
+        async fn try_send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> io::Result<()> {
+            self.refused.fetch_add(1, Ordering::SeqCst);
+            Err(io::Error::new(io::ErrorKind::WouldBlock, "queue full"))
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    /// TASK-650 AC#1.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_ble_neighbour_does_not_hold_up_relay() {
+        let store = min_store::Store::open(":memory:", None).unwrap();
+        let mut state = scene_state(
+            HashMap::new(),
+            HashMap::new(),
+            PathTable::new(),
+            store,
+            HashMap::new(),
+        );
+        let link_id = [0x65; min_packet::LINK_ID_LEN];
+        let tcp_side = TransportAddr::Tcp("127.0.0.1:4242".parse().unwrap());
+        let ble_side = TransportAddr::Ble([0xB1; min_identity::ADDRESS_LEN]);
+        let now = std::time::Instant::now();
+        state
+            .relay
+            .link_paths
+            .record(link_id, LinkSide::Initiator, tcp_side, now);
+        state
+            .relay
+            .link_paths
+            .record(link_id, LinkSide::Responder, ble_side, now);
+        let packet = IncomingPacket::Data(DataPacket::new_for_link(link_id, vec![0xAB; 64], 0));
+
+        let transport = StalledBle::default();
+        let started = tokio::time::Instant::now();
+        super::super::relay_forward::relay_packet(
+            &transport,
+            &None,
+            tcp_side,
+            &packet,
+            InterfaceSet::ALL,
+            now,
+            &mut state,
+        )
+        .await;
+        let took = started.elapsed();
+
+        // The scene ran: the frame was handed to the BLE side one way or the other.
+        assert_eq!(
+            transport.waited.load(Ordering::SeqCst) + transport.refused.load(Ordering::SeqCst),
+            1,
+            "scene: the link-path relay must try the BLE neighbour once"
+        );
+        assert!(
+            took < Duration::from_millis(100),
+            "a relayed frame to a stalled BLE neighbour held the loop for {took:?}"
         );
     }
 }

@@ -173,7 +173,7 @@ pub(super) async fn send_next_retell<T: Transport>(
     if egress_refused(egress, &to, RelayHopKind::PathRequest) {
         return;
     }
-    match transport.send_to(to, wire).await {
+    match transport.try_send_to(to, wire).await {
         Ok(()) => tracing::debug!(?to, "TASK-610: retold a waiting path request"),
         Err(e) => tracing::debug!(?to, error = %e, "TASK-610: retelling failed"),
     }
@@ -195,6 +195,11 @@ fn egress_refused(egress: InterfaceSet, via: &TransportAddr, kind: RelayHopKind)
 
 /// `egress` — the interfaces the power gate lets a relayed frame leave by
 /// (`power::relay_egress`); the caller has already checked it is not empty.
+///
+/// TASK-650: a unicast relay uses `try_send_to`. A frame for a neighbour
+/// whose queue is full is dropped, as a broadcast drops it; with `send_to`
+/// a stalled BLE neighbour held the whole node loop for
+/// `SEND_ENQUEUE_TIMEOUT` per relayed frame. Recovery is the ends' job.
 pub(super) async fn relay_packet<T: Transport>(
     transport: &T,
     events_tx: &Option<EventSink>,
@@ -321,7 +326,7 @@ pub(super) async fn relay_packet<T: Transport>(
                     match r.target.as_link() {
                         Some(link_id) => match relay.link_paths.next_hop(link_id, &from, now) {
                             Some(via) if egress_refused(egress, &via, RelayHopKind::Data) => {}
-                            Some(via) => match transport.send_to(via, wire).await {
+                            Some(via) => match transport.try_send_to(via, wire).await {
                                 Ok(()) => tracing::debug!(
                                     ?from,
                                     ?via,
@@ -462,7 +467,7 @@ pub(super) async fn relay_packet<T: Transport>(
                     if egress_refused(egress, &via, RelayHopKind::LinkProof) {
                         return;
                     }
-                    match transport.send_to(via, r.to_bytes()).await {
+                    match transport.try_send_to(via, r.to_bytes()).await {
                         Ok(()) => tracing::debug!(
                             ?from,
                             ?via,
@@ -495,7 +500,7 @@ pub(super) async fn relay_packet<T: Transport>(
                     if egress_refused(egress, &via, RelayHopKind::Proof) {
                         return;
                     }
-                    match transport.send_to(via, r.to_bytes()).await {
+                    match transport.try_send_to(via, r.to_bytes()).await {
                         Ok(()) => tracing::debug!(
                             ?from,
                             ?via,

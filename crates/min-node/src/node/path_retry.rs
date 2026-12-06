@@ -72,7 +72,8 @@ pub(super) async fn on_path_retry<T: Transport>(
                 );
                 break;
             }
-            match transport.send_to(via, wire.clone()).await {
+            // TASK-650: an answer to a stalled neighbour must not hold the loop.
+            match transport.try_send_to(via, wire.clone()).await {
                 Ok(()) => {
                     state.announce.announce_limiter.record_sent(now_pa, bytes);
                     tracing::debug!(
