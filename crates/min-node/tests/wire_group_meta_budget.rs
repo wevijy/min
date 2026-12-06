@@ -250,9 +250,10 @@ fn group_meta_frag_overhead_is_measured() {
 fn group_meta_frag_chunk_is_the_exact_boundary() {
     let chunk = min_node::GROUP_META_FRAG_CHUNK_BYTES;
     assert_eq!(
-        chunk, 222,
+        chunk, 246,
         "split chunk (measured 2026-10-14, u16 index, envelope v3, no destination; \
-         198 with the destination inside, before TASK-348)"
+         222 before TASK-636 gave back the relay reserve, 198 with the destination \
+         inside, before TASK-348)"
     );
 
     // The worst case for indexing — we measure with it, and it is also the longest.
@@ -280,8 +281,8 @@ fn group_meta_frag_chunk_is_the_exact_boundary() {
         - mtu::SINGLE_ENVELOPE_OVERHEAD;
     assert_eq!(
         (parts_needed(w6, chunk), parts_needed(c6, chunk)),
-        (9, 6),
-        "split parts: Welcome@6 / Commit@6 (10 / 7 before TASK-348)",
+        (8, 6),
+        "split parts: Welcome@6 / Commit@6 (9 / 6 before TASK-636, 10 / 7 before TASK-348)",
     );
     // The measured classes are two orders of magnitude below the parts ceiling.
     assert!(
@@ -351,8 +352,8 @@ fn carried_caps_fit_the_segmented_carrier() {
     // looked the same before this line.
     assert_eq!(
         (parts, min_node::MAX_GROUP_META_FRAG_PARTS - parts),
-        (815, 209),
-        "burst parts at the ceilings and the margin to the index ceiling (913, 111 before \
-         TASK-348)",
+        (735, 289),
+        "burst parts at the ceilings and the margin to the index ceiling (815, 209 before \
+         TASK-636; 913, 111 before TASK-348)",
     );
 }

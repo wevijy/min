@@ -93,7 +93,8 @@ fn seal_under_pair(recipient: &PublicIdentity, plaintext: &[u8]) -> Vec<u8> {
 const RELAY_CEILING_BYTES: usize = 499;
 
 /// The originator's frame budget, hardcoded as a literal for the same reason.
-const ORIGINATOR_BUDGET_BYTES: usize = 475;
+/// Equal to the relay's since TASK-636: our relay grows no frame (475 before).
+const ORIGINATOR_BUDGET_BYTES: usize = 499;
 
 /// The length of `BUNDLE_REQUEST` on the wire — the first message of the PQXDH handshake:
 /// `1 (subtype) + 24 (dest_hash) + 1601 (bundle = 1 + 32 + 1568)`.
@@ -183,7 +184,7 @@ fn the_measured_length_decomposes_without_remainder() {
             mtu::RELAYED_WIRE_MAX,
             mtu::ORIGINATOR_WIRE_MAX,
         ),
-        (19, 42, 24, RELAY_CEILING_BYTES, ORIGINATOR_BUDGET_BYTES),
+        (19, 42, 0, RELAY_CEILING_BYTES, ORIGINATOR_BUDGET_BYTES),
         "the widths changed — recompute the layout below by eye",
     );
     assert_eq!(

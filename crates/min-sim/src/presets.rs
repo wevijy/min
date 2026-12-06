@@ -236,9 +236,11 @@ mod tests {
         // // survives relaying (`min-resource/src/consts.rs`, `SDU == LINK_MDU`).
         let part_wire = mtu::HEADER_MINSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD + mtu::LINK_MDU;
         // // A literal, not a name: the test must go red on a CHANGE OF VALUE, not
-        // // follow it. 475 is the measured width of the part in the trace above.
+        // // follow it. 475 is the measured width of the part in the trace above;
+        // // TASK-636 widened the part to 499 B (19 + 42 + 438), and a wider part
+        // // only moves further past a LoRa frame.
         assert_eq!(
-            part_wire, 475,
+            part_wire, 499,
             "the Resource-part width on the wire changed; the measurement in the header              (475 B, 101 records) no longer describes this code"
         );
 

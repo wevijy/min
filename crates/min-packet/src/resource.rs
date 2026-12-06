@@ -63,7 +63,7 @@ pub const ADV_OVERHEAD: usize = 134;
 /// **431 here is RNS's `Link.MDU`, and this is NOT a typo.** The number lives on
 /// the wire: `HASHMAP_MAX_LEN` determines the size of the advertisement field and is
 /// pinned against python-rns (`resource_compat.rs`). Our own `SDU` with `PKT-F12b`
-/// equals `mtu::LINK_MDU` = 414, but THIS constant must not be recalculated from it —
+/// equals `mtu::LINK_MDU` = 438 (TASK-636), but THIS constant must not be recalculated from it —
 /// interop would break. There is no link between them: here it is a literal, and the
 /// derivation is given as a provenance note.
 pub const HASHMAP_MAX_LEN: usize = 74;

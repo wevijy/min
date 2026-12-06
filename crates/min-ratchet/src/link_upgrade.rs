@@ -320,7 +320,7 @@ pub const LINK_PQ_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// `min_packet::resource::RANDOM_HASH_SIZE`: random prefix before the payload.
 pub const RESOURCE_RANDOM_PREFIX_LEN: usize = 4;
 /// `min_resource::consts::SDU` = `min_packet::mtu::LINK_MDU`.
-pub const RESOURCE_SDU: usize = 414;
+pub const RESOURCE_SDU: usize = 438;
 /// `min_packet::resource::compose_adv_flags(true, false, false, false, false,
 /// false)`: the only flag byte an upgrade advertisement may carry.
 pub const RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY: u8 = 1 << 0;

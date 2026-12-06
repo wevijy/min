@@ -824,7 +824,7 @@ pub fn build_mls_commit(
 /// split of a larger, already-signed `min:` message (Welcome/
 /// Commit/burst), made on the send side of node.rs when its wire length
 /// exceeds the honest originator budget (`min_packet::mtu::ORIGINATOR_WIRE_MAX`
-/// = 475 B on MTU 500). `chunk` — an opaque piece of the original signed wire;
+/// = 499 B on MTU 500). `chunk` — an opaque piece of the original signed wire;
 /// `blob_id` groups the fragments of one split, `index`/`total` set the
 /// order and completeness. Empty content/title (mirror of the other meta messages).
 /// `fields[0xFD]={"min:group_meta_frag": [blob_id, index, total, chunk]}`.

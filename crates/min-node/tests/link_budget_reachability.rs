@@ -224,10 +224,12 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
          is built — the MEASUREMENT is fixed, that is the acceptance of the cure"
     );
     // The markup is reachable and matches the independent measurement of cost
-    // (link_markup_budget: 154.9 MiB), up to the lower bound of the formula.
+    // (link_markup_budget), up to the lower bound of the formula. The formula
+    // gives 135.6 MiB at SDU 438: fewer parts per receiver than the 143 MiB at
+    // SDU 414 that the old 140 MiB bound was set under (TASK-636).
     assert!(
-        markup >= 140 * 1024 * 1024,
-        "markup {markup} B < 140 MiB — the product through the live node \
+        markup >= 132 * 1024 * 1024,
+        "markup {markup} B < 132 MiB — the product through the live node \
          is unreachable at the expected volume, the slice premise is in doubt"
     );
     // No receiver must hit the BYTE budget: each one, on its own Link, fits into

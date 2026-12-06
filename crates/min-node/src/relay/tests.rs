@@ -99,6 +99,35 @@ fn data_with_token(len: usize) -> DataPacket {
     DataPacket::new([9; ADDRESS_LEN], vec![0xAB; len], 0x00)
 }
 
+/// TASK-636: the originator's budget holds no reserve for the relay. Our
+/// relay changes only the header bit (TASK-625), so a frame built right at
+/// [`min_packet::mtu::ORIGINATOR_WIRE_MAX`] goes through
+/// [`prepare_relayed_data`] at the same length and within the relay's
+/// ceiling. The frame is serialized, not added up from constants: were the
+/// relay to grow it again, the lengths would part here.
+#[test]
+fn a_frame_at_the_originator_budget_passes_the_relay_ceiling() {
+    let base = data_with_token(0).to_bytes().len();
+    let own = data_with_token(min_packet::mtu::ORIGINATOR_WIRE_MAX - base);
+    let own_wire = own.to_bytes();
+    assert_eq!(own_wire.len(), min_packet::mtu::ORIGINATOR_WIRE_MAX);
+    assert!(min_packet::mtu::ensure_relayable(&own_wire).is_ok());
+
+    let relayed = prepare_relayed_data(&own).expect("a frame at the originator budget is relayed");
+    let relayed_wire = relayed.to_bytes();
+    assert_eq!(
+        relayed_wire.len(),
+        own_wire.len(),
+        "the relay grows the frame"
+    );
+    assert!(min_packet::mtu::ensure_within_mtu(&relayed_wire).is_ok());
+    assert_eq!(
+        min_packet::mtu::ORIGINATOR_WIRE_MAX,
+        min_packet::mtu::RELAYED_WIRE_MAX,
+        "a reserve is left that no relay uses"
+    );
+}
+
 /// Exceeding the budget is **visible** — exactly at the boundary, not "somewhere near".
 ///
 /// Both halves are required. A frame at the ceiling must stay silent; otherwise

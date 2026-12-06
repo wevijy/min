@@ -72,8 +72,8 @@ pub const SDU_MIN: usize = 64;
 ///
 /// `RES-INCOMING-UNCAPPED`: this is a **secondary** guard, and it was deliberately
 /// left wide. The primary one is [`MAX_TRANSFER_SIZE`] on `adv.t`, and it is tight:
-/// with the working [`SDU`] = 414 the honest maximum is 2533 parts, while here it is
-/// 16 385. The 6.5× difference is not a defect but a separation of roles: `sdu` does
+/// with the working [`SDU`] = 438 the honest maximum is 2395 parts, while here it is
+/// 16 385. The 6.8× difference is not a defect but a separation of roles: `sdu` does
 /// NOT come from the advertisement but from the caller (Link MDU), so an adversary does not
 /// control it. `MAX_PARTS` guards not against an adversary but against incorrect use of the
 /// sans-io API — a call with a tiny `sdu`, under which a bounded `t` would still give an
@@ -551,24 +551,26 @@ mod tests {
         let own = mtu::HEADER_MINSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD + super::SDU;
         assert!(own <= mtu::MTU - mtu::IFAC_MIN_SIZE);
 
-        // And — this is why the change was made — it survives a transit node that
-        // appends `transport_id`. With `SDU = 431` here it was 516 > 500,
-        // that is, the part went beyond the frame on the VERY FIRST relay.
+        // And — this is why the number was chosen — it survives a transit node.
+        // Under RNS a relay appended `transport_id` and `SDU = 431` came out at
+        // 516 > 500 on the very first hop. Ours appends nothing (TASK-625), so
+        // the part keeps its length (TASK-636: `RELAY_GROWTH` = 0).
         let relayed = own + mtu::RELAY_GROWTH;
         assert!(
-            relayed <= mtu::MTU,
-            "relayed part {relayed} B does not fit into MTU {}",
-            mtu::MTU
+            relayed <= mtu::RELAYED_WIRE_MAX,
+            "relayed part {relayed} B does not fit the relay ceiling {}",
+            mtu::RELAYED_WIRE_MAX
         );
 
-        // Control arm: the RNS 431 does NOT pass on this same scene —
-        // otherwise "fits" would be true for any value and would mean nothing.
-        let rns_relayed =
-            mtu::HEADER_MINSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD + 431 + mtu::RELAY_GROWTH;
+        // Control arm: one byte more per part does NOT pass on this same
+        // scene — otherwise "fits" would be true for any value and would mean
+        // nothing.
+        let one_more = own + 1 + mtu::RELAY_GROWTH;
         assert!(
-            rns_relayed > mtu::MTU,
-            "scene must distinguish 431 and {}: otherwise the test guards nothing",
-            super::SDU
+            one_more > mtu::RELAYED_WIRE_MAX,
+            "scene must distinguish {} and {}: otherwise the test guards nothing",
+            super::SDU,
+            super::SDU + 1
         );
 
         // The budget is chosen tightly, with no unspent margin.

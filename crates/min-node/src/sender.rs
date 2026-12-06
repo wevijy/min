@@ -42,7 +42,8 @@ pub enum SenderError {
 /// The refusal lives on — at the ceiling of `min_resource::consts::MAX_EFFICIENT_SIZE`.
 ///
 /// `SECURE-BODY-GATE-PAST-RELAY-MTU`: the gate is the packet budget, derived:
-/// `mtu::LINK_MDU` minus the measured MLS overhead, 268 B of LXMF wire. It was
+/// `mtu::LINK_MDU` minus the measured MLS overhead, 292 B of LXMF wire (268
+/// before TASK-636 reclaimed the relay reserve). It was
 /// 440 B, kept while exceeding it meant a refusal; once it meant a Resource and
 /// the relay began to drop oversize packets (`RELAY-OVERSIZE`), a body of
 /// 269..440 B went as one packet of 476..647 B, crossed no relay and was
@@ -114,7 +115,7 @@ pub const SECURE_RETRY_FRAME_MAX: usize =
 /// "the first transfer stalled at zero".
 ///
 /// The threshold is [`SECURE_RETRY_FRAME_MAX`], not the `mtu` budget: an ordinary message at the
-/// gate yields 501 B of its wire against a budget of 475 and must be retried as
+/// gate yields at most the originator budget (499 B) of its wire and must be retried as
 /// before. What must be rejected is not "larger than the MTU" but "was carried by a
 /// Resource" — the difference between them is three orders of magnitude.
 pub fn build_ratchet_datapacket_checked(
@@ -232,7 +233,8 @@ mod tests {
             .take_while(|&n| mtu::ensure_relayable(&build(&vec![b'x'; n])).is_ok())
             .last()
             .expect("an empty text fits");
-        assert_eq!(text_max, 263);
+        // 263 while the relay reserve stood; TASK-636 gave the 24 B back.
+        assert_eq!(text_max, 287);
         assert!(mtu::ensure_relayable(&build(&vec![b'x'; text_max + 1])).is_err());
     }
 }

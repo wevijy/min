@@ -50,9 +50,9 @@ const PROFILE_V2_OVERHEAD: usize = 1 + 2 + 2 + 2;
 /// RECEIVE ceiling `announce::MAX_APP_DATA_LEN` = 512, and they fit into it: 391 B.
 /// But the receive ceiling answers another question: it concerns a foreign packet. The wire
 /// budget is stricter: the whole card = 175 B of header + `app_data`, and the relay must
-/// fit it into [`min_packet::mtu::ORIGINATOR_WIRE_MAX`] = 475 B (MTU minus
-/// the IFAC byte minus 24 B of transport_id, which the relay APPENDS). 175 + 391 =
-/// 566 — 91 B more than we ourselves are ready to carry further.
+/// fit it into [`min_packet::mtu::ORIGINATOR_WIRE_MAX`] = 499 B (MTU minus
+/// the IFAC byte; our relay appends nothing, TASK-625/636). 175 + 391 =
+/// 566 — 67 B more than we ourselves are ready to carry further.
 ///
 /// Computed from the constants, not written as a number: if the MTU or the card header
 /// shifts, the budget shifts with it and does not silently drift apart.
@@ -510,22 +510,23 @@ mod tests {
     /// (`min_packet`, a crate BELOW in the dependency order — it cannot refer to us)
     /// and what our sender is actually able to emit.
     ///
-    /// The numbers are spelled out: 1 B tag + (2+128) name + (2+165) status + (2+0)
-    /// of pre-key = 300 B against a receive ceiling of 512. Raise [`MAX_NAME_BYTES`]
+    /// The numbers are spelled out: 1 B tag + (2+128) name + (2+189) status + (2+0)
+    /// of pre-key = 324 B against a receive ceiling of 512 (300 B and a 165 B
+    /// status while the relay reserve stood, before TASK-636). Raise [`MAX_NAME_BYTES`]
     /// by more than this margin and our own cards stop being accepted by the network;
     /// the test will say so, not the user.
     ///
     /// `ANNOUNCE-SEND-NO-MTU-GATE`: it was 391 B, because the status was cut by the
     /// ceiling of 256, chosen against the receive ceiling. Now it is cut by the
-    /// WIRE BUDGET ([`ANNOUNCE_APP_DATA_BUDGET`] = 300), and the worst case hits
+    /// WIRE BUDGET ([`ANNOUNCE_APP_DATA_BUDGET`] = 324), and the worst case hits
     /// exactly that — and `worst_case_announce_fits_the_relay_budget` guards this
     /// from the side of the assembled packet.
     #[test]
     fn worst_case_profile_fits_announce_app_data_cap() {
         let enc = encode(&"x".repeat(1000), &"y".repeat(1000), None);
-        assert_eq!(enc.len(), 300);
+        assert_eq!(enc.len(), 324);
         assert_eq!(enc.len(), ANNOUNCE_APP_DATA_BUDGET);
-        assert_eq!(enc.len(), PROFILE_V2_OVERHEAD + MAX_NAME_BYTES + 165);
+        assert_eq!(enc.len(), PROFILE_V2_OVERHEAD + MAX_NAME_BYTES + 189);
         assert_eq!(min_packet::announce::MAX_APP_DATA_LEN, 512);
         assert!(enc.len() < min_packet::announce::MAX_APP_DATA_LEN);
 

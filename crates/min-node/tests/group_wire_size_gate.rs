@@ -391,8 +391,9 @@ fn short_group_text_size_on_the_wire() {
         }
     }
     assert_eq!(
-        largest_fitting, 69,
-        "the text ceiling in one packet has shifted (budget {budget} B; 46 B with the \
+        largest_fitting, 93,
+        "the text ceiling in one packet has shifted (budget {budget} B; 69 B before \
+         TASK-636; 46 B with the \
          destination inside, before TASK-348; 54 B before the v3 envelope, 63 B before \
          the live message header of TASK-170)"
     );

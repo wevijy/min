@@ -174,19 +174,20 @@ fn single_packet_text_budget_is_measured() {
     // (`group_wire_size_gate.rs` searches it with a live MLS session).
     let per_msg = GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MAX + ovh_bin8;
 
-    // The sender's budget: the packet must survive a relay (HEADER_1 → HEADER_2
-    // adds transport_id), therefore the ceiling is 475, not 500.
+    // The sender's budget: the packet must survive a relay. Ours adds no byte
+    // (TASK-625), so the ceiling is the relay's own, 499 (475 before TASK-636).
     let budget = mtu::ORIGINATOR_WIRE_MAX;
-    assert_eq!(budget, 475, "ORIGINATOR_WIRE_MAX");
+    assert_eq!(budget, 499, "ORIGINATOR_WIRE_MAX");
 
     let max_text = budget - per_msg;
     assert_eq!(
-        max_text, 69,
-        "text ceiling in one packet — 69 B (46 with the destination inside, before TASK-348; \
+        max_text, 93,
+        "text ceiling in one packet — 93 B (69 before TASK-636; 46 with the destination \
+         inside, before TASK-348; \
          54 before envelope v3, 63 before the TASK-170 header)",
     );
 
-    // The check is not by arithmetic but by assembly: 69 B of text fit, 70 do not.
+    // The check is not by arithmetic but by assembly: 93 B of text fit, 94 do not.
     let fits = wire_len_for_ciphertext(max_text + GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MAX);
     let overflows =
         wire_len_for_ciphertext(max_text + 1 + GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MAX);

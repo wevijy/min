@@ -317,7 +317,7 @@ impl ResourceReceiver {
     /// ([`crate::consts::SDU`] for Min↔Min; the value is not duplicated — it is derived from
     /// `min_packet::mtu::LINK_MDU`, and a copy in a comment would not be recalculated: this one
     /// has already drifted, promising RNS's 431
-    /// while the actual is 414).
+    /// while the actual was 414, and is 438 since TASK-636).
     pub fn accept(adv: &ResourceAdvertisement, sdu: usize) -> Result<Self, ReceiverError> {
         if sdu == 0 {
             return Err(ReceiverError::InvalidAdvertisement("sdu==0"));

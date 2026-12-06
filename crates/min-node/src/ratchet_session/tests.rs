@@ -2297,10 +2297,11 @@ fn secure_path_overhead_is_measured() {
     // of the same measurement, not a separate number.
     assert_eq!(max_ovh - non_mls, MLS_APP_OVERHEAD_MAX);
 
-    // Verdict: the gate is the packet budget. 268 B of body with a 127-byte empty
-    // LXMF — is ≈141 bytes of user text; a longer body goes as a Resource.
+    // Verdict: the gate is the packet budget. 292 B of body with a 127-byte empty
+    // LXMF — is ≈165 bytes of user text (268 and ≈141 while the relay reserve
+    // stood, before TASK-636); a longer body goes as a Resource.
     let gate = crate::sender::SECURE_BODY_LXMF_MAX;
-    assert_eq!(gate, 268);
+    assert_eq!(gate, 292);
     assert_eq!(gate + max_ovh, mtu::ORIGINATOR_WIRE_MAX);
     let RatchetAction::SendOnLink { plain: ct, .. } = a
         .reg

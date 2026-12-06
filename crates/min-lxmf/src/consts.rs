@@ -439,8 +439,9 @@ pub(crate) const MIN_MLS_APP_MSG_KEY: &str = "min:mls_app_msg";
 
 /// DoS-resistance cap for `min:mls_app_msg.ciphertext`: protection of the DECODER, not
 /// the sender's budget. The real ceiling is set by the MTU: a group app message on
-/// the wire = `plaintext + 412` B at `ORIGINATOR_WIRE_MAX` = 475, so
-/// text longer than ≈63 bytes already travels as an oversized packet (measurement `09bd54b`).
+/// the wire = `plaintext + 412` B at `ORIGINATOR_WIRE_MAX` = 475 then, so
+/// text longer than ≈63 bytes already travelled as an oversized packet (measurement
+/// `09bd54b`; today's ceiling is pinned by `group_wire_size_gate.rs`).
 /// Over TCP/BLE such a packet passes; on an RNS interface with MTU 500 it is lost.
 /// Cutting by Resource: the carry `GROUP-WIRE-RESOURCE-CUT`.
 pub const MAX_GROUP_MSG_BYTES: u64 = 65_536;
@@ -465,7 +466,7 @@ pub const GROUP_META_FRAG_ID_LEN: usize = 8;
 
 /// DoS-resistance cap of one chunk of [`MIN_GROUP_META_FRAG_KEY`]. With a margin above the
 /// real budget of the originator packet (`min_packet::mtu::ORIGINATOR_WIRE_MAX`
-/// = 475 B minus the header/envelope/LXMF wrapping of this same field): the sender
+/// = 499 B minus the header/envelope/LXMF wrapping of this same field): the sender
 /// splits noticeably less, and the cap here is the decoder's protection from an adversarial
 /// huge value, not the sender's budget.
 pub const MAX_GROUP_META_FRAG_CHUNK_BYTES: u64 = 512;

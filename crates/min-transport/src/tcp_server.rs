@@ -58,7 +58,8 @@ const MAX_PENDING_FRAME: usize = 64 * 1024;
 ///
 /// 512 = 255 (one whole message) × 2, so that a second slice arriving while
 /// the first one is draining does not push out the first. The cost is named:
-/// 512 × `ORIGINATOR_WIRE_MAX` (475 B) ≈ 243 KB per peer, against ≈ 30 KB before.
+/// 512 × `ORIGINATOR_WIRE_MAX` (499 B since TASK-636) ≈ 255 KB per peer,
+/// against ≈ 30 KB before.
 ///
 /// ⚠️ `GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX` raised the slice ceiling to
 /// 1024 parts (a volley at the ceilings — 877), and the rule "message × 2" no longer

@@ -254,7 +254,7 @@ mod tests {
         assert!(encode(true, 1, 10, 1, &"x".repeat(200)).len() <= PN_MIN_LEN + MAX_NODE_NAME_BYTES);
         // `ANNOUNCE-SEND-NO-MTU-GATE`: the second producer of the card's `app_data` —
         // and its worst case fits the wire budget (175 + 152 = 327 at
-        // 475). It is checked here, not by eye: the user profile's same calculation
+        // 499, 475 before TASK-636). It is checked here, not by eye: the user profile's same calculation
         // diverged from the budget by 91 B and was a defect.
         let worst = PN_MIN_LEN + MAX_NODE_NAME_BYTES;
         assert!(

@@ -24,9 +24,9 @@
 //! is not `MTU` but [`ORIGINATOR_WIRE_MAX`]: the packet must fit AFTER the relay. This
 //! is exactly what RNS's `MDU = MTU - HEADER_MAXSIZE - IFAC_MIN_SIZE` encodes.
 //!
-//! TASK-625: our relay appends nothing — only the header bit changes. The
-//! [`RELAY_GROWTH`] reserve still stands in every budget below; reclaiming it moves
-//! every MDU, SDU and card budget pinned on it, and is its own task (TASK-636).
+//! TASK-625: our relay appends nothing — only the header bit changes. So
+//! [`RELAY_GROWTH`] is zero (TASK-636), [`ORIGINATOR_WIRE_MAX`] equals
+//! [`RELAYED_WIRE_MAX`], and the budgets below count no reserve for it.
 //!
 //! # What these constants do NOT promise
 //!
@@ -34,9 +34,9 @@
 //! assumed (`sender::tests`, `ratchet_session::tests`):
 //!
 //! - opportunistic SINGLE-LXMF: overhead `100` B (header 27 + envelope 73),
-//!   an empty LXMF body — 127 B ⇒ about 248 bytes remain for the text;
+//!   an empty LXMF body — 127 B ⇒ 287 bytes of text fit (`sender::tests`);
 //! - the secure path (MLS-over-Link): overhead **206** B fixed
-//!   (header 19 + Link seal 42 + MLS ≈ 145) ⇒ about 141 bytes remain for the text.
+//!   (header 19 + Link seal 42 + MLS ≈ 145) ⇒ about 165 bytes remain for the text.
 //!
 //! Therefore `ensure_*` here is arithmetic and its check, NOT permission to send.
 //! Who exactly drops the send, and who only records the excess in the log,
@@ -62,9 +62,11 @@ pub const PRE_TARGET_LEN: usize = 2;
 pub const CONTEXT_LEN: usize = 1;
 
 /// The reserve an originator leaves for a transit node's HEADER_1 → HEADER_2
-/// rewrite: RNS's `transport_id`. TASK-625: our relay appends nothing, the
-/// reserve is kept until TASK-636 reclaims it.
-pub const RELAY_GROWTH: usize = ADDRESS_LEN;
+/// rewrite. RNS appends its `transport_id` there; our relay appends nothing,
+/// only the header bit changes (TASK-625), so the reserve is zero (TASK-636).
+/// Kept as a name so a relay that ever grows the frame again has one place
+/// to say so, and every budget below follows.
+pub const RELAY_GROWTH: usize = 0;
 
 /// HEADER_1 to a SINGLE addressee: `flags + hops + destination_hash + context`.
 pub const HEADER_MINSIZE_SINGLE: usize = PRE_TARGET_LEN + ADDRESS_LEN + CONTEXT_LEN;
@@ -181,16 +183,19 @@ mod tests {
         assert_eq!(LINK_ID_LEN, 16, "link_id changed width — recompute below");
         assert_eq!(MTU, 500);
         assert_eq!(HEADER_MINSIZE_SINGLE, 27);
-        assert_eq!(HEADER_MAXSIZE_SINGLE, 51);
+        // TASK-636: no relay reserve, so HEADER_2 is as long as HEADER_1.
+        assert_eq!(RELAY_GROWTH, 0);
+        assert_eq!(HEADER_MAXSIZE_SINGLE, 27);
         assert_eq!(HEADER_MINSIZE_LINK, 19);
-        assert_eq!(HEADER_MAXSIZE_LINK, 43);
+        assert_eq!(HEADER_MAXSIZE_LINK, 19);
         assert_eq!(AEAD_WIRE_OVERHEAD, 41);
         assert_eq!(SINGLE_ENVELOPE_OVERHEAD, 81);
         assert_eq!(LINK_ENVELOPE_OVERHEAD, 42);
-        assert_eq!(MDU, 448);
-        assert_eq!(ENCRYPTED_MDU, 367);
-        assert_eq!(LINK_MDU, 414);
-        assert_eq!(ORIGINATOR_WIRE_MAX, 475);
+        // 500 − 27 − 1 = 472; 472 − 81 = 391; 500 − 19 − 1 − 42 = 438; 500 − 1 = 499.
+        assert_eq!(MDU, 472);
+        assert_eq!(ENCRYPTED_MDU, 391);
+        assert_eq!(LINK_MDU, 438);
+        assert_eq!(ORIGINATOR_WIRE_MAX, 499);
     }
 
     /// The originator's budget — exactly the one after which the relay takes the packet beyond the

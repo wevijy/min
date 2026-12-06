@@ -436,8 +436,10 @@ mod tests {
         assert_eq!(over.to_bytes().len(), mtu::ORIGINATOR_WIRE_MAX + 1);
     }
 
-    /// A relayed packet is measured by the MTU: the same payload that passed at the
-    /// originator's is already at the boundary at the transit node.
+    /// A relayed packet is measured by the MTU. Our relay adds no byte
+    /// (TASK-625), so since TASK-636 the originator's budget is the same
+    /// ceiling: a payload at the boundary passes on both sides, one byte more
+    /// on neither.
     #[test]
     fn relayed_packet_is_measured_against_mtu_not_the_relay_budget() {
         let payload = mtu::MTU - 1 - mtu::HEADER_MINSIZE_SINGLE;
@@ -445,9 +447,10 @@ mod tests {
         pkt.relayed = true;
         assert_eq!(pkt.to_bytes_checked().unwrap().len(), mtu::MTU - 1);
         pkt.relayed = false;
-        assert!(
-            pkt.to_bytes_checked().is_err(),
-            "the originator's budget is tighter"
+        assert_eq!(
+            pkt.to_bytes_checked().unwrap().len(),
+            mtu::MTU - 1,
+            "the originator keeps no reserve for the relay"
         );
 
         let mut over = DataPacket::new([0x11; ADDRESS_LEN], dummy_token(payload + 1), CONTEXT_NONE);

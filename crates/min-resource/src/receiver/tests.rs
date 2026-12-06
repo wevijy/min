@@ -1264,7 +1264,8 @@ fn the_cap_names_the_price_of_one_receiver_before_the_first_byte() {
     let honest = honest_parts * per_part;
     let widest = crate::consts::MAX_PARTS * per_part;
 
-    assert_eq!(honest_parts, 2533, "honest maximum of parts at SDU = 414");
+    // (1 MiB − 1 + 4) / 438, rounded up (TASK-636; it was 2533 at SDU = 414).
+    assert_eq!(honest_parts, 2395, "honest maximum of parts at SDU = 438");
     assert!(
         widest / honest >= 6,
         "the secondary ceiling is no longer wider than the primary ({widest} vs {honest}) — so the guard roles got mixed"

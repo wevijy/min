@@ -292,8 +292,9 @@ const A: u32 = 0;
 const B: u32 = 2;
 
 /// The originator's frame budget, as a literal: a name would follow the
-/// constant and never turn red when the budget moves.
-const ORIGINATOR_BUDGET_BYTES: u64 = 475;
+/// constant and never turn red when the budget moves. 499 since TASK-636 gave
+/// back the relay reserve (475 before).
+const ORIGINATOR_BUDGET_BYTES: u64 = 499;
 
 // The scenes' group texts are 72 B: a group message under the pair then
 // cuts into three frames, two parts and their parity, which the tables
@@ -828,8 +829,10 @@ fn the_group_message_lost_to_an_offline_peer_arrives_on_return() {
     }
 }
 
-/// The three proofs of the group message at 120 s: one per frame, measured.
-const PROOFS_OF_ONE_MESSAGE: usize = 3;
+/// The proofs of the group message at 120 s: one per frame, measured. Its
+/// 72 B payload makes a 478 B frame (the scene log); it went as three frames
+/// while the budget was 475 and goes as one at 499 (TASK-636).
+const PROOFS_OF_ONE_MESSAGE: usize = 1;
 
 /// (s) B's proofs of the message at 120 s are lost on R → A, the pair is
 /// alive. The proof of the message at 140 s is life after an unproven send,

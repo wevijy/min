@@ -95,8 +95,10 @@ fn add_burst_never_fits_one_packet() {
     // +74 B for the named forwarders (3 × 24 B in one bin). TASK-348: −24 B,
     // the LXMF destination left to the packet header (1990 / 3346 before).
     assert_eq!((b2, b6), (1966, 3322), "burst on the wire: 2 / 6 members");
+    // At least four frames' worth: 1966 B against 3 × 499 (TASK-636 raised the
+    // budget from 475, where it was over 4 ×).
     assert!(
-        b2 > budget * 4,
+        b2 > budget * 3,
         "the minimal burst of {b2} B must be a multiple over the budget {budget}",
     );
     assert!(
@@ -112,9 +114,10 @@ fn add_burst_takes_a_handful_of_resource_parts() {
     let b2 = burst_wire_len(WELCOME_ARTIFACT_2, COMMIT_ARTIFACT_2);
     let b6 = burst_wire_len(WELCOME_ARTIFACT_6, COMMIT_ARTIFACT_6);
     assert_eq!(
-        // TASK-234: the forwarders' 74 B tip the 6-member burst over a part.
+        // TASK-234: the forwarders' 74 B tipped the 6-member burst over a part
+        // (9 at SDU 414); TASK-636's SDU 438 takes it back to 8: 3322 / 438.
         (b2.div_ceil(sdu), b6.div_ceil(sdu)),
-        (5, 9),
+        (5, 8),
         "Resource parts per burst: 2 / 6 members at SDU {sdu}",
     );
 }

@@ -101,9 +101,9 @@ const PROP_SYNC_V1: u8 = 0x01;
 ///
 /// Not "just in case", but arithmetic: REQUEST/RESPONSE travel **in one
 /// packet** over the Link (we have no Resource promotion of a response), and the budget of the
-/// packet is `min_packet::mtu::ORIGINATOR_WIRE_MAX` = 475 B, of which the Link
+/// packet is `min_packet::mtu::ORIGINATOR_WIRE_MAX` = 499 B, of which the Link
 /// header is 19 B, the AEAD envelope 41 B and the msgpack wrapper of REQUEST ≈ 31 B.
-/// Leaves ≈ 384 B; a list record is 20 B (16 + 4), a want record 16 B.
+/// Leaves ≈ 408 B; a list record is 20 B (16 + 4), a want record 16 B.
 /// 16 records = 320 B of list ⇒ fits with margin in either form.
 /// The rest of the queue the client takes on the next page ([`MAX_SYNC_ROUNDS`]).
 pub const MAX_SYNC_IDS: usize = 16;
