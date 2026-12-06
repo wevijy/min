@@ -117,12 +117,17 @@ async fn received_within(node: &mut Node, window: Duration) -> Option<Duration> 
 
 /// Runs the scene; `lost` is the A–R interface that drops. Returns how
 /// long B's message to A and then A's message to B took after the drop.
-async fn after_losing(lost: InterfaceKind) -> (Option<Duration>, Option<Duration>) {
+async fn after_losing(lost: InterfaceKind, direct: bool) -> (Option<Duration>, Option<Duration>) {
     let net = SimNet::new(652);
     let ifaces: Vec<_> = (0..3).map(|_| net.add_node().1).collect();
-    net.connect_via(A, R, link(), InterfaceKind::Ble);
-    net.connect_via(A, R, link(), InterfaceKind::Tcp);
-    net.connect_via(R, B, link(), InterfaceKind::Tcp);
+    // `direct`: A and B are the two phones, both radios in common; R stays
+    // apart. Otherwise A shares both with R, and R reaches B over TCP.
+    let near = if direct { B } else { R };
+    net.connect_via(A, near, link(), InterfaceKind::Ble);
+    net.connect_via(A, near, link(), InterfaceKind::Tcp);
+    if !direct {
+        net.connect_via(R, B, link(), InterfaceKind::Tcp);
+    }
     let mut nodes: Vec<Node> = ifaces
         .into_iter()
         .zip([("a", false), ("r", true), ("b", false)])
@@ -140,7 +145,7 @@ async fn after_losing(lost: InterfaceKind) -> (Option<Duration>, Option<Duration
     let setup = received_within(&mut nodes[B.0 as usize], SETUP_WINDOW).await;
     assert!(setup.is_some(), "scene: the first message must reach B");
 
-    net.disconnect_via(A, R, lost);
+    net.disconnect_via(A, near, lost);
     tokio::time::sleep(GAP).await;
 
     nodes[B.0 as usize]
@@ -155,7 +160,7 @@ async fn after_losing(lost: InterfaceKind) -> (Option<Duration>, Option<Duration
         .await
         .expect("send");
     let forth = received_within(&mut nodes[B.0 as usize], WATCH_WINDOW).await;
-    println!("TASK-652 lost={lost:?}: B to A took {back:?}, A to B took {forth:?}");
+    println!("TASK-652 direct={direct} lost={lost:?}: B to A took {back:?}, A to B took {forth:?}");
 
     for node in nodes {
         node.cancel.cancel();
@@ -181,7 +186,7 @@ fn heals((back, forth): (Option<Duration>, Option<Duration>)) -> bool {
 /// TASK-652 p.1: the A–R BLE edge drops, TCP stays.
 #[test]
 fn a_link_survives_losing_the_ble_of_a_dual_neighbour() {
-    let took = paused().block_on(after_losing(InterfaceKind::Ble));
+    let took = paused().block_on(after_losing(InterfaceKind::Ble, false));
     assert!(
         heals(took),
         "{took:?}, expected both within {HEAL_WINDOW:?}"
@@ -191,7 +196,18 @@ fn a_link_survives_losing_the_ble_of_a_dual_neighbour() {
 /// TASK-652 p.1: the A–R TCP edge drops, BLE stays.
 #[test]
 fn a_link_survives_losing_the_tcp_of_a_dual_neighbour() {
-    let took = paused().block_on(after_losing(InterfaceKind::Tcp));
+    let took = paused().block_on(after_losing(InterfaceKind::Tcp, false));
+    assert!(
+        heals(took),
+        "{took:?}, expected both within {HEAL_WINDOW:?}"
+    );
+}
+
+/// TASK-654: two phones with both radios in common talk directly; the BLE
+/// edge the Link went over drops, Wi-Fi stays.
+#[test]
+fn a_direct_link_survives_losing_the_ble_of_a_dual_neighbour() {
+    let took = paused().block_on(after_losing(InterfaceKind::Ble, true));
     assert!(
         heals(took),
         "{took:?}, expected both within {HEAL_WINDOW:?}"
