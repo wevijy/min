@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.coroutine
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,5 +24,12 @@ import timber.log.Timber
  */
 internal fun CoroutineScope.launchFfi(label: String, block: suspend () -> Unit): Job =
     launch(Dispatchers.IO) {
-        runCatching { block() }.onFailure { Timber.tag(label).w(it, "FFI call failed") }
+        try {
+            block()
+        } catch (e: CancellationException) {
+            // TASK-641 14e: cancellation is the scope going away, not a failure.
+            throw e
+        } catch (e: Throwable) {
+            Timber.tag(label).w(e, "FFI call failed")
+        }
     }
