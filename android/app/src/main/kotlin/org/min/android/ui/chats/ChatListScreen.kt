@@ -71,7 +71,8 @@ import org.min.android.ui.components.ConfigIgnoredBanner
 import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
-import org.min.android.ui.components.FabClearance
+import org.min.android.ui.components.UnderGlassBar
+import org.min.android.ui.components.fabClearance
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.NoSearchResults
@@ -335,7 +336,11 @@ fun ChatListScreen(
         }
         val filteredFeed = feed.inFolder(folder)
         val invites = shownGroupInvites(ui.pendingGroupInvites, ui.refusedGroupInvites)
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        // TASK-644: the list runs under the tab bar, whose glass blurs it.
+        UnderGlassBar(
+            ground = MaterialTheme.colorScheme.background,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            content = { barHeight ->
             val mode = when {
                 searchQuery.isNotBlank() -> FeedMode.SEARCH
                 !chatListHasRows(filteredFeed.size, invites.pending.size, invites.refused) -> FeedMode.EMPTY
@@ -345,12 +350,12 @@ fun ChatListScreen(
                 if (shown == FeedMode.SEARCH) {
                     // MSGR-SEARCH: results mode. Each match → open the chat.
                     if (searchResults.isEmpty()) {
-                        NoSearchResults(search, Modifier.fillMaxSize().padding(MinSpacing.s32))
+                        NoSearchResults(search, Modifier.fillMaxSize().padding(bottom = barHeight).padding(MinSpacing.s32))
                     } else {
                         val keys = remember(searchResults) {
                             searchKeys(searchResults) { "${it.peerHashHex}:${it.timeMs}:${it.mine}" }
                         }
-                        LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = FabClearance) {
+                        LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = fabClearance(barHeight)) {
                             itemsIndexed(searchResults, key = { i, _ -> keys[i] }) { _, hit ->
                                 SearchResultRow(
                                     hit = hit,
@@ -361,7 +366,7 @@ fun ChatListScreen(
                         }
                     }
                 } else if (shown == FeedMode.EMPTY) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.fillMaxSize().padding(bottom = barHeight), contentAlignment = Alignment.Center) {
                         Text(
                             stringResource(chatsEmptyText()),
                             color = MaterialTheme.minColors.text2,
@@ -370,7 +375,7 @@ fun ChatListScreen(
                         )
                     }
                 } else {
-                    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = FabClearance) {
+                    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = fabClearance(barHeight)) {
                         // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: invitations
                         // nobody pinned are questions, not chats — the node has
                         // joined nothing yet. They sit at the top of the list and
@@ -431,6 +436,7 @@ fun ChatListScreen(
                 shape = MinShapes.fab,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .padding(bottom = barHeight)
                     .padding(MinSpacing.s20),
             ) {
                 Icon(
@@ -438,8 +444,10 @@ fun ChatListScreen(
                     contentDescription = stringResource(R.string.new_conv_title),
                 )
             }
+            },
+        ) { backdrop ->
+            BottomTabBar(current = current, onTab = onTab, backdrop = backdrop)
         }
-        BottomTabBar(current = current, onTab = onTab)
     }
 }
 

@@ -149,6 +149,43 @@ class ThemeContrastTest {
     }
 
     /**
+     * TASK-644: captions on the bottom bars' glass. Content scrolls under the
+     * bar, so the ground is the tint over anything from black to white; the
+     * composite's luminance is monotone in the backdrop's, so its extremes
+     * bound every case once the ink lies outside that range. Both the glass
+     * tint and the backing without blur are checked; the inactive icon needs
+     * 3:1. The active icon sits on its accent pill and is not held here: the
+     * dark "stop" accent reads 2.5:1 on it over pure white (TASK-644 notes).
+     */
+    @Test
+    fun glass_captions_are_readable() {
+        val glyph = 3.0
+        val failures = mutableListOf<String>()
+        var considered = 0
+        for (dark in listOf(false, true)) {
+            val glass = minGlass(dark)
+            for ((fillName, fill) in listOf("tint" to glass.tint, "backing" to glass.backing)) {
+                val onBlack = fill.compositeOver(Color.Black)
+                val onWhite = fill.compositeOver(Color.White)
+                val lo = minOf(onBlack.luminance(), onWhite.luminance())
+                val hi = maxOf(onBlack.luminance(), onWhite.luminance())
+                fun worst(ink: Color) = minOf(contrast(ink, onBlack), contrast(ink, onWhite))
+                fun check(name: String, ink: Color, floor: Double) {
+                    considered++
+                    if (ink.luminance() in lo..hi) failures += "dark=$dark $fillName $name inside the ground's range"
+                    val ratio = worst(ink)
+                    if (ratio < floor) failures += "dark=$dark $fillName $name %.2f".format(ratio)
+                }
+                check("ink", glass.ink, aa)
+                check("ink2", glass.ink2, aa)
+                check("inactive icon text2", minPalette(dark).text2, glyph)
+            }
+        }
+        assertTrue("considered $considered", considered == 2 * 2 * 3)
+        assertTrue("below floor: $failures", failures.isEmpty())
+    }
+
+    /**
      * TASK-454: the transport pills of the Nearby card — accent ink on the
      * accent's soft fill for every pick, error ink on the error's soft fill,
      * text2 on surface2 — laid on the card's surface. The light amber accent

@@ -662,6 +662,49 @@ Shipped in the app (present on a debug or release runtime/compile classpath; 152
   org.jetbrains:annotations:23.0.0 -- The Apache Software License, Version 2.0
   org.jspecify:jspecify:1.0.0 -- The Apache License, Version 2.0
 
+Shipped in the app, added after the inventory above (2026-12-07, TASK-644:
+io.github.kyant0:backdrop 2.0.1, the glass of the bottom bars, and what it
+brings; read from the git diff of android/app/gradle.lockfile, licences
+from each POM as above). The org.jetbrains.compose.* and
+org.jetbrains.androidx.* entries are Compose Multiplatform's Android
+redirects onto the androidx artifacts already listed; no androidx
+version moved. None of these names matches
+reticulum/kaonic/rns-vpn/rns-tun/beechat:
+  io.github.kyant0:backdrop-android:2.0.1 -- The Apache License, Version 2.0
+  io.github.kyant0:backdrop:2.0.1 -- The Apache License, Version 2.0
+  io.github.kyant0:shapes-android:1.2.1 -- The Apache License, Version 2.0
+  io.github.kyant0:shapes:1.2.1 -- The Apache License, Version 2.0
+  org.jetbrains.androidx.lifecycle:lifecycle-common:2.9.6 -- The Apache Software License, Version 2.0
+  org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose:2.9.6 -- The Apache Software License, Version 2.0
+  org.jetbrains.androidx.lifecycle:lifecycle-runtime:2.9.6 -- The Apache Software License, Version 2.0
+  org.jetbrains.androidx.savedstate:savedstate-compose:1.3.6 -- The Apache Software License, Version 2.0
+  org.jetbrains.androidx.savedstate:savedstate:1.3.6 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.animation:animation-android:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.animation:animation-core-android:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.animation:animation-core:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.animation:animation:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.foundation:foundation-android:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.foundation:foundation-layout-android:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.foundation:foundation-layout:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.foundation:foundation:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.runtime:runtime-android:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.runtime:runtime-saveable-android:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.runtime:runtime-saveable:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.runtime:runtime:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.ui:ui-android:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.ui:ui-geometry-android:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.ui:ui-geometry:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.ui:ui-graphics-android:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.ui:ui-graphics:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.ui:ui-text-android:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.ui:ui-text:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.ui:ui-unit-android:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.ui:ui-unit:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.ui:ui-util-android:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.ui:ui-util:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains.compose.ui:ui:1.12.0 -- The Apache Software License, Version 2.0
+  org.jetbrains:annotations:26.1.0 -- The Apache Software License, Version 2.0
+
 Build-tooling only -- Kotlin compiler, Compose mapping and Android Lint classpaths, not packaged into the APK (86 coordinates):
   androidx.compose.material:material-icons-core-desktop:1.7.8 -- The Apache Software License, Version 2.0
   com.android.tools.analytics-library:protos:32.4.1 -- The Apache Software License, Version 2.0

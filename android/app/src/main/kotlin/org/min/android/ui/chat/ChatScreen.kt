@@ -8,6 +8,7 @@ import androidx.compose.material3.SnackbarHostState
 import org.min.android.ui.components.textOrEmpty
 import org.min.android.ui.components.rememberKeptInput
 import org.min.android.ui.components.NewMessagesPill
+import org.min.android.ui.components.UnderGlassBar
 import org.min.android.ui.components.rememberUndoableDelete
 import android.content.Context
 import org.min.android.ui.components.sameDay
@@ -428,7 +429,11 @@ fun ChatScreen(
         if (pqBinding == uniffi.min_ffi.PqBinding.CARD_TAKEN) CardTakenNote(peerName)
 
         // TASK-564: the list area also holds the "N new" pill and the Undo snackbar.
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        // TASK-644: the feed runs under the input bar, whose glass blurs it.
+        UnderGlassBar(
+            ground = chatWallpaperColor(iface.wallpaper, MaterialTheme.colorScheme.background),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            content = { barHeight ->
         val mode = when {
             searchOpen && searchQuery.isNotBlank() -> FeedMode.RESULTS
             messages.isEmpty() -> FeedMode.EMPTY
@@ -447,7 +452,7 @@ fun ChatScreen(
                     modifier = Modifier.fillMaxSize(),
                 )
             } else if (shown == FeedMode.EMPTY) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxSize().padding(bottom = barHeight), contentAlignment = Alignment.Center) {
                     Text(
                         stringResource(R.string.chat_empty),
                         color = MaterialTheme.minColors.text2,
@@ -458,7 +463,10 @@ fun ChatScreen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = MinSpacing.s12),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        top = MinSpacing.s12,
+                        bottom = MinSpacing.s12 + barHeight,
+                    ),
                 ) {
                     itemsIndexed(messages, key = { _, m -> m.id }) { index, msg ->
                         if (msg.system) {
@@ -606,9 +614,10 @@ fun ChatScreen(
                 }
             }
         }
-        NewMessagesPill(missed, listState, Modifier.align(Alignment.BottomCenter).padding(bottom = MinSpacing.s12))
-        SnackbarHost(chatSnackbar, modifier = Modifier.align(Alignment.BottomCenter))
-        }
+        NewMessagesPill(missed, listState, Modifier.align(Alignment.BottomCenter).padding(bottom = MinSpacing.s12 + barHeight))
+        SnackbarHost(chatSnackbar, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = barHeight))
+        },
+        ) { backdrop ->
 
         // Unit 13: in search mode the composer is hidden entirely. Leaving it
         // would allow sending a message to a chat whose feed is not currently
@@ -678,6 +687,7 @@ fun ChatScreen(
                 },
                 onPickFile = { pickFile.launch("*/*") },
                 onVoice = { showVoiceDialog = true },
+                backdrop = backdrop,
                 hint = if (isSaved) {
                     stringResource(R.string.saved_hint)
                 } else {
@@ -706,6 +716,7 @@ fun ChatScreen(
                     }
                 },
             )
+        }
         }
 
         // MSGR-EDITDEL B5: Edit dialog (opened from Bubble long-press →

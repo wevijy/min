@@ -3,7 +3,6 @@ package org.min.android.ui.components
 
 import androidx.compose.foundation.background
 import org.min.android.ui.theme.MinSpacing
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +32,7 @@ import androidx.compose.ui.res.stringResource
 import org.min.android.R
 import org.min.android.di.AppContainer
 import org.min.android.ui.chats.unreadBadge
+import com.kyant.backdrop.Backdrop
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
@@ -45,16 +45,19 @@ enum class MinTab(val route: String, val icon: ImageVector, val labelRes: Int) {
 
 /**
  * UI-REDESIGN M1: liquid-glass bottom bar (design track) — a floating
- * rounded panel with a semi-transparent background, a thin border and an active pill under
- * the icon. True backdrop blur is not cheap in Compose → we approximate it with a
- * semi-transparent surface over the background (visually close). The signature is unchanged
- * — the component is rendered by three tab screens without changing their calls.
+ * rounded panel with a thin border and an active pill under the icon.
+ *
+ * TASK-644: the panel is [glassPanel] — blur over [backdrop] (the chat list
+ * passes one from [UnderGlassBar]), the translucent backing without it. Labels
+ * take the glass inks, as in Material's navigation bar: the active one `ink`,
+ * the rest `ink2`; the accent stays on the icon and its pill.
  */
 @Composable
 fun BottomTabBar(
     current: String,
     onTab: (String) -> Unit,
     modifier: Modifier = Modifier,
+    backdrop: Backdrop? = null,
     // TASK-581: the open requests for a conversation, on the Contacts tab.
     contactsBadge: Int = AppContainer.requests.peers.collectAsState().value.size,
 ) {
@@ -63,12 +66,11 @@ fun BottomTabBar(
             .fillMaxWidth()
             .padding(start = MinSpacing.s12, end = MinSpacing.s12, top = MinSpacing.s8, bottom = MinSpacing.s12),
     ) {
+        val glass = currentGlass()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(MinShapes.tabBar)
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
-                .border(1.dp, MaterialTheme.minColors.border, MinShapes.tabBar)
+                .glassPanel(glass, backdrop, MinShapes.tabBar)
                 .padding(top = MinSpacing.s8, bottom = MinSpacing.s8)
                 .selectableGroup(),
         ) {
@@ -106,7 +108,7 @@ fun BottomTabBar(
                     }
                     Text(
                         text = stringResource(tab.labelRes),
-                        color = tint,
+                        color = if (active) glass.ink else glass.ink2,
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }

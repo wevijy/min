@@ -116,6 +116,62 @@ class ThemeTokensPolicyTest {
         assertEquals(stock.extraLarge, MinMaterialShapes.extraLarge)
     }
 
+    /**
+     * TASK-644: the glass of the bottom bars has one owner, [MinGlass] in
+     * `ui/theme/Glass.kt`, and one place that draws it, `GlassBar.kt`. A bar
+     * that paints its own `surface.copy(alpha = …)` again, or a screen that
+     * calls the backdrop library itself, escapes the [GLASS_ENABLED] switch.
+     */
+    @Test
+    fun glass_tokens_live_in_the_theme() {
+        val bars = listOf("ui/components/BottomTabBar.kt", "ui/chat/ChatInputBar.kt")
+        val ownBacking = Regex("""\bsurface\s*\.\s*copy\s*\(\s*alpha""")
+        val panel = Regex("""\bglassPanel\s*\(""")
+        val library = Regex("""\b(drawBackdrop|layerBackdrop|rememberLayerBackdrop|drawPlainBackdrop)\s*\(""")
+        val drawer = "ui/components/GlassBar.kt"
+        var files = 0
+        var inDrawer = 0
+        val offenders = mutableListOf<String>()
+        for (file in MainSourceTree.files()) {
+            files++
+            val text = file.readText()
+            val mask = MainSourceTree.masked(text)
+            val rel = MainSourceTree.relative(file)
+            val calls = library.findAll(mask).toList()
+            if (rel == drawer) {
+                inDrawer += calls.size
+                if (!mask.contains("GLASS_ENABLED")) offenders += "$rel: the switch is not read"
+            } else {
+                calls.forEach { offenders += "$rel:${MainSourceTree.lineAt(text, it.range.first)} calls the backdrop library" }
+            }
+            if (rel in bars) {
+                if (!panel.containsMatchIn(mask)) offenders += "$rel: no glassPanel"
+                ownBacking.findAll(mask).forEach {
+                    offenders += "$rel:${MainSourceTree.lineAt(text, it.range.first)} paints its own backing"
+                }
+            }
+        }
+        // Live controls: the matchers see the forms they ban, the drawer shows
+        // the library calls, the walk read the tree.
+        assertTrue("backing matcher is blind", ownBacking.containsMatchIn("colorScheme.surface.copy(alpha = 0.92f)"))
+        assertTrue("library calls in $drawer: $inDrawer", inDrawer >= 3)
+        assertTrue("the walk read too few files ($files)", files >= MIN_FILES)
+        assertEquals("glass outside its owner (of $files files)", emptyList<String>(), offenders)
+
+        // The token itself: a translucent tint over a blur, a denser backing
+        // without it, and a solid fill for the contrast setting.
+        for (dark in listOf(false, true)) {
+            val glass = minGlass(dark)
+            assertTrue("dark=$dark blur", glass.blur.value > 0f)
+            assertTrue("dark=$dark tint below backing", glass.tint.alpha < glass.backing.alpha)
+            assertTrue("dark=$dark backing translucent", glass.backing.alpha < 1f)
+            val solid = glass.opaqueGlass()
+            assertEquals("dark=$dark opaque tint", 1f, solid.tint.alpha)
+            assertEquals("dark=$dark opaque backing", 1f, solid.backing.alpha)
+            assertEquals("dark=$dark opaque blur", 0f, solid.blur.value)
+        }
+    }
+
     private companion object {
         /** The tree holds well over this many sources; fewer means the walk broke. */
         const val MIN_FILES = 100

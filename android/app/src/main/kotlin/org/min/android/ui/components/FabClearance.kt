@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.unit.Dp
 import org.min.android.ui.theme.MinDimens
 
 /**
@@ -10,3 +11,6 @@ import org.min.android.ui.theme.MinDimens
  * under the FAB with no way to scroll it out (TASK-190).
  */
 val FabClearance = PaddingValues(bottom = MinDimens.fabClearance)
+
+/** TASK-644: [FabClearance] for a list that also runs under a floating bar [below] tall. */
+fun fabClearance(below: Dp): PaddingValues = PaddingValues(bottom = MinDimens.fabClearance + below)

@@ -3,10 +3,13 @@ package org.min.android.ui.chat
 
 import androidx.compose.foundation.background
 import org.min.android.ui.theme.MinSpacing
-import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -26,8 +29,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import org.min.android.R
+import com.kyant.backdrop.Backdrop
 import org.min.android.ui.components.MenuIcon
+import org.min.android.ui.components.UnderGlassBar
+import org.min.android.ui.components.currentGlass
+import org.min.android.ui.components.glassPanel
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
@@ -35,6 +44,9 @@ import org.min.android.ui.theme.minColors
  * FT-QR-STARTCHAT-CRASH: the bottom input panel of the chat, extracted from [ChatScreen]
  * (glass-pill, UI-REDESIGN M2). State hoisted into [ChatScreen]. Extraction is
  * part of reducing ChatScreen register pressure below the ART limit of 256.
+ *
+ * TASK-644: the pill is [glassPanel] over [backdrop] (from [UnderGlassBar] in
+ * [ChatScreen]); typed text and the hint take the glass inks.
  */
 @Composable
 internal fun ChatInputBar(
@@ -49,14 +61,14 @@ internal fun ChatInputBar(
     // Unit 12: input field label. In the Saved chat it is "Note to self…" —
     // the only visible sign that the text will go nowhere.
     hint: String,
+    backdrop: Backdrop? = null,
 ) {
+    val glass = currentGlass()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8)
-            .clip(MinShapes.inputBar)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
-            .border(1.dp, MaterialTheme.minColors.border, MinShapes.inputBar)
+            .glassPanel(glass, backdrop, MinShapes.inputBar)
             .padding(start = MinSpacing.s8, end = MinSpacing.s8, top = MinSpacing.s4, bottom = MinSpacing.s4),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -102,6 +114,10 @@ internal fun ChatInputBar(
                 unfocusedContainerColor = Color.Transparent,
                 focusedIndicatorColor = Color.Transparent,
                 unfocusedIndicatorColor = Color.Transparent,
+                focusedTextColor = glass.ink,
+                unfocusedTextColor = glass.ink,
+                focusedPlaceholderColor = glass.ink2,
+                unfocusedPlaceholderColor = glass.ink2,
             ),
         )
         val canSend = draft.isNotBlank()
@@ -136,3 +152,40 @@ internal fun ChatInputBar(
         }
     }
 }
+
+/** TASK-644: a line of text and a white block (a photo at its worst) under the input pill. */
+@MinPreviews
+@Composable
+private fun ChatInputBarGlassPreview() {
+    MinPreviewSurface {
+        UnderGlassBar(
+            ground = MaterialTheme.colorScheme.background,
+            modifier = Modifier.height(PREVIEW_HEIGHT),
+            content = {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(MinSpacing.s16),
+                    verticalArrangement = Arrangement.Bottom,
+                ) {
+                    Text("Anna: see you at the station at six", color = MaterialTheme.colorScheme.onBackground)
+                    Box(Modifier.fillMaxWidth().height(PREVIEW_BLOCK).background(Color.White))
+                }
+            },
+        ) { backdrop ->
+            ChatInputBar(
+                draft = "",
+                onDraftChange = {},
+                attachMenu = false,
+                onAttachMenu = {},
+                onPickImage = {},
+                onPickFile = {},
+                onVoice = {},
+                onSend = {},
+                hint = stringResource(R.string.chat_input),
+                backdrop = backdrop,
+            )
+        }
+    }
+}
+
+private val PREVIEW_HEIGHT = 200.dp
+private val PREVIEW_BLOCK = 72.dp
