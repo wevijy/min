@@ -14,6 +14,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 
 /**
  * TASK-186: durations of Min's motion. Call sites take a token from here,
@@ -50,6 +52,12 @@ object MinMotion {
 
     /** Something arriving: the prototype's `sheet-in` (220 ms). */
     const val ENTER_MS = 220
+
+    /**
+     * TASK-658: how far an incoming message rises into its place as it fades
+     * in. A sent one rises from the input bar instead, by the bar's height.
+     */
+    val ArrivalRise: Dp = 16.dp
 
     /** The `sheet-in` curve, `cubic-bezier(.2,.8,.2,1)`: arrives fast, settles soft. */
     val EnterEasing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)

@@ -14,15 +14,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import org.min.android.ui.components.OneWaySwipe
 import org.min.android.ui.components.oneWaySwipe
+import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.MinSpacing
+import org.min.android.ui.theme.rememberMinHaptics
 import kotlin.math.roundToInt
 
 /**
@@ -76,13 +76,13 @@ internal fun rememberReplySwipe(onReply: (() -> Unit)?): ReplySwipe? {
     if (onReply == null) return null
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberMinHaptics()
     val reply by rememberUpdatedState(onReply)
     return remember(scope, density) {
         with(density) { ReplySwipe(scope, REPLY_THRESHOLD.toPx(), REPLY_MAX.toPx()) }
     }.apply {
         this.onReply = { reply() }
-        onArmed = { haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) }
+        onArmed = { haptics.play(MinHaptic.SwipeThreshold) }
     }
 }
 

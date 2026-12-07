@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.groups
 
+import org.min.android.ui.theme.MinHaptic
+import org.min.android.ui.theme.rememberMinHaptics
 import org.min.android.ui.components.rememberClockTime
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
@@ -473,6 +475,7 @@ private fun GroupNoticeBanner(text: String) {
 private fun GroupComposer(groupIdHex: String, onSend: (String) -> Unit) {
     val groupDraft = rememberDraft<Nothing>(DraftChatKind.GROUP, groupIdHex, null)
     var draft by groupDraft::text
+    val haptics = rememberMinHaptics()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -492,6 +495,8 @@ private fun GroupComposer(groupIdHex: String, onSend: (String) -> Unit) {
             onClick = {
                 val text = draft.trim()
                 if (text.isNotEmpty()) {
+                    // TASK-658: the send is felt as well as seen.
+                    haptics.play(MinHaptic.Send)
                     onSend(text)
                     draft = ""
                 }

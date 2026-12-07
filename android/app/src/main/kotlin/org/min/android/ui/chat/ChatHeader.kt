@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import org.min.android.ui.components.SharedAvatar
 import android.widget.Toast
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.clickable
@@ -69,6 +70,8 @@ internal fun chatStatusRes(presence: Presence): Int? = when (presence) {
 internal fun ChatHeader(
     peerName: String,
     peerPhoto: ByteArray?,
+    /** TASK-658: the key the avatar flies into the profile under (`sharedAvatarKey`). */
+    avatarKey: String? = null,
     // Unit 12: the Saved chat. No counterpart ⇒ no link status, neither
     // verification, nor a secured session, nor disappearing messages. Showing these
     // elements would promise something nonexistent — the same class that unit 10
@@ -121,7 +124,7 @@ internal fun ChatHeader(
         }
         // The avatar is the same target as the name: one stop for TalkBack.
         Box(modifier = Modifier.then(profileClick).clearAndSetSemantics {}) {
-            Avatar(name = peerName, size = 38.dp, photo = peerPhoto)
+            SharedAvatar(avatarKey) { Avatar(name = peerName, size = 38.dp, photo = peerPhoto) }
         }
         Column(modifier = Modifier.weight(1f).then(profileClick).padding(start = MinSpacing.s12)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

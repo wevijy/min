@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.verify
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.min.android.ui.components.Avatar
+import org.min.android.ui.components.SharedAvatar
+import org.min.android.ui.components.sharedAvatarKey
 import androidx.compose.foundation.background
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Box
@@ -104,6 +108,14 @@ fun VerifyScreen(
             subtitle = peerName,
             onBack = onBack,
         )
+        // TASK-658: the contact's avatar; the chat header's one flies into it.
+        val photo = nodeVm.state.collectAsStateWithLifecycle().value.peerAvatars[peerHashHex]
+        SharedAvatar(
+            sharedAvatarKey(peerHashHex),
+            Modifier.align(Alignment.CenterHorizontally).padding(top = MinSpacing.s12),
+        ) {
+            Avatar(name = peerName, size = PROFILE_AVATAR, photo = photo)
+        }
         when (val s = state) {
             is VerifyUi.Loading -> Centered(stringResource(R.string.verify_loading))
             is VerifyUi.Error -> Centered(stringResource(s.message))
@@ -230,3 +242,6 @@ private fun VerifyCardQr(cardVm: NfcExchangeViewModel = viewModel()) {
 }
 
 private val VERIFY_QR = 240.dp
+
+/** TASK-658: the contact's avatar at the top of its profile. */
+private val PROFILE_AVATAR = 72.dp

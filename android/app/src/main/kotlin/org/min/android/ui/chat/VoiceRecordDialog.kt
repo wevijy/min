@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import org.min.android.ui.theme.HapticOnTurn
+import org.min.android.ui.theme.MinHaptic
+import org.min.android.ui.theme.rememberMinHaptics
 import android.os.SystemClock
 import org.min.android.ui.theme.MinSpacing
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -64,6 +67,11 @@ fun VoiceRecordDialog(
     var elapsedMs by remember { mutableLongStateOf(0L) }
     // TASK-518 (3): a microphone that would not start, or an empty clip, is said here.
     var failure by remember { mutableStateOf<VoiceFailure?>(null) }
+    // TASK-658: the microphone opening, the stop to send, a thrown-away
+    // recording and a failure are each felt.
+    val haptics = rememberMinHaptics()
+    HapticOnTurn(recording, MinHaptic.RecordStart)
+    HapticOnTurn(failure != null, MinHaptic.Failure)
 
     val askPerm = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -122,6 +130,7 @@ fun VoiceRecordDialog(
         confirmButton = {
             DialogPrimaryButton(
                 onClick = {
+                    haptics.play(MinHaptic.RecordStop)
                     session.finish()
                     ended()
                 },
@@ -129,7 +138,12 @@ fun VoiceRecordDialog(
             ) { Text(stringResource(R.string.voice_record_send)) }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) {
+            DialogGhostButton(
+                onClick = {
+                    if (recording) haptics.play(MinHaptic.RecordCancel)
+                    onDismiss()
+                },
+            ) {
                 Text(stringResource(android.R.string.cancel))
             }
         },

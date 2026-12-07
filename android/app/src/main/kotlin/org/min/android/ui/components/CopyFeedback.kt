@@ -16,8 +16,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -27,7 +25,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.min.android.R
 import org.min.android.security.SensitiveClipboard
+import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.MinMotion
+import org.min.android.ui.theme.rememberMinHaptics
 import kotlin.time.Duration.Companion.seconds
 
 /** How long a copy button reads "Copied" after a tap (TASK-391). */
@@ -76,11 +76,11 @@ private const val PULSE_PEAK = 1.08f
 @Composable
 fun rememberCopyFeedback(): CopyFeedback {
     val feedback = remember { CopyFeedback() }
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberMinHaptics()
     val still = rememberReduceMotion()
     LaunchedEffect(feedback.taps) {
         if (feedback.taps == 0) return@LaunchedEffect
-        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+        haptics.play(MinHaptic.Copy)
         if (!still) {
             launch {
                 animate(feedback.pulse, PULSE_PEAK, animationSpec = MinMotion.tap()) { v, _ -> feedback.pulse = v }

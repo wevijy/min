@@ -6,8 +6,10 @@ import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -34,6 +36,8 @@ import org.min.android.ui.chats.ChatListScreen
 import org.min.android.ui.components.ErrorNoticeHost
 import org.min.android.ui.components.InlineErrors
 import org.min.android.ui.components.LocalInlineErrors
+import org.min.android.ui.components.LocalNavAnimatedScope
+import org.min.android.ui.components.LocalSharedTransitionScope
 import org.min.android.ui.components.MinTab
 import org.min.android.ui.components.NowPlayingBar
 import org.min.android.ui.desync.DesyncDialog
@@ -176,10 +180,13 @@ fun MinNavGraph(
             if (!inChat) navController.navigate("${Routes.CHAT}/${chat.hash}/${Uri.encode(chat.name)}")
         },
     )
+    // TASK-658: the chat header's avatar flies into the contact's profile.
+    SharedTransitionLayout(Modifier.weight(1f)) {
+    CompositionLocalProvider(LocalSharedTransitionScope provides this) {
     NavHost(
         navController = navController,
         startDestination = if (isOnboarded) Routes.MAIN else Routes.ONBOARDING,
-        modifier = Modifier.weight(1f),
+        modifier = Modifier.fillMaxSize(),
         // TASK-605: the library default is a 700 ms fade.
         enterTransition = { MinMotion.screenEnter() },
         exitTransition = { MinMotion.screenExit() },
@@ -393,29 +400,35 @@ fun MinNavGraph(
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             val hash = entry.arguments?.getString("hash").orEmpty()
             val name = Uri.decode(entry.arguments?.getString("name").orEmpty())
-            ChatScreen(
-                peerHashHex = hash,
-                peerName = name,
-                onBack = { navController.popBackStack() },
-                onVerify = {
-                    navController.navigate("${Routes.VERIFY}/$hash/${Uri.encode(name)}")
-                },
-                nodeVm = nodeVm,
-                onOpenChannel = { channelHex -> navController.navigate("${Routes.CHANNEL}/$channelHex") },
-            )
+            CompositionLocalProvider(LocalNavAnimatedScope provides this) {
+                ChatScreen(
+                    peerHashHex = hash,
+                    peerName = name,
+                    onBack = { navController.popBackStack() },
+                    onVerify = {
+                        navController.navigate("${Routes.VERIFY}/$hash/${Uri.encode(name)}")
+                    },
+                    nodeVm = nodeVm,
+                    onOpenChannel = { channelHex -> navController.navigate("${Routes.CHANNEL}/$channelHex") },
+                )
+            }
         }
         composable("${Routes.VERIFY}/{hash}/{name}") { entry ->
             val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             val hash = entry.arguments?.getString("hash").orEmpty()
             val name = Uri.decode(entry.arguments?.getString("name").orEmpty())
-            VerifyScreen(
-                peerHashHex = hash,
-                peerName = name,
-                onBack = { navController.popBackStack() },
-                nodeVm = nodeVm,
-            )
+            CompositionLocalProvider(LocalNavAnimatedScope provides this) {
+                VerifyScreen(
+                    peerHashHex = hash,
+                    peerName = name,
+                    onBack = { navController.popBackStack() },
+                    nodeVm = nodeVm,
+                )
+            }
         }
+    }
+    }
     }
     }
         // A-S1-S4b: the global desync prompt over the current screen.

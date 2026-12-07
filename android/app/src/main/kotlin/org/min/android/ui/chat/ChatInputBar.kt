@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import org.min.android.ui.theme.MinHaptic
+import org.min.android.ui.theme.rememberMinHaptics
 import androidx.compose.foundation.background
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
@@ -66,6 +68,7 @@ internal fun ChatInputBar(
     backdrop: Backdrop? = null,
 ) {
     val glass = currentGlass()
+    val haptics = rememberMinHaptics()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -131,7 +134,15 @@ internal fun ChatInputBar(
         val voice = !canSend
         val active = canSend || voice
         IconButton(
-            onClick = if (voice) onVoice else onSend,
+            onClick = if (voice) {
+                onVoice
+            } else {
+                {
+                    // TASK-658: the send is felt as well as seen.
+                    haptics.play(MinHaptic.Send)
+                    onSend()
+                }
+            },
             enabled = active,
         ) {
             Box(

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import org.min.android.ui.components.sharedAvatarKey
 import androidx.compose.animation.AnimatedContent
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.material3.SnackbarHost
@@ -338,6 +339,8 @@ fun ChatScreen(
     // FT-net4-6: when the keyboard opens, the list is scrolled to the bottom. Padding is NOT
     // touched (root already insets safeDrawing together with ime — otherwise an empty strip).
     // TASK-190: new messages are followed only from the bottom or when mine.
+    // TASK-658: a long-pressed message lifts out of the dimmed chat.
+    val spotlight = rememberMessageSpotlight()
     val missed = FollowNewest(
         listState = listState,
         count = messages.size,
@@ -348,7 +351,8 @@ fun ChatScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(chatWallpaperColor(iface.wallpaper, MaterialTheme.colorScheme.background)),
+            .background(chatWallpaperColor(iface.wallpaper, MaterialTheme.colorScheme.background))
+            .spotlightHost(spotlight),
     ) {
         // header — extracted into ChatHeader (FT-QR-STARTCHAT-CRASH: the monolithic
         // ChatScreen exceeded 256 registers → ART VerifyError on class load;
@@ -359,6 +363,7 @@ fun ChatScreen(
             peerName = peerName,
             // Unit 16: the counterpart's photo, if they sent one.
             peerPhoto = ui.peerAvatars[peerHashHex],
+            avatarKey = sharedAvatarKey(peerHashHex),
             isSaved = isSaved,
             peerStatus = peerStatus,
             verified = verified,
@@ -439,6 +444,8 @@ fun ChatScreen(
             messages.isEmpty() -> FeedMode.EMPTY
             else -> FeedMode.FEED
         }
+        // TASK-658: new messages arrive in motion, a sent one out of the input bar.
+        val arrivals = rememberFeedArrivals(messages)
         AnimatedContent(mode, Modifier.fillMaxSize(), transitionSpec = { MinMotion.contentSwap() }, label = "chat-feed") { shown ->
             if (shown == FeedMode.RESULTS) {
                 // Results mode: the chat feed is replaced by matches. Neither
@@ -479,6 +486,8 @@ fun ChatScreen(
                         }
                         Bubble(
                             msg,
+                            modifier = Modifier.arrival(arrivals, msg.id, if (msg.mine) barHeight else MinMotion.ArrivalRise),
+                            spotlight = spotlight,
                             ephemeral = ttlSel != null,
                             // IFACE-BACKING: read-receipt visibility + detail
                             // of the delivery status from the persistent settings.

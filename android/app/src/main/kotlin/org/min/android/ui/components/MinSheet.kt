@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +67,9 @@ fun MinSheet(
     dismissible: Boolean = true,
     secure: Boolean = false,
     onBlockedDismiss: (() -> Unit)? = null,
+    // TASK-658: the message sheet leaves the dim to the chat, which keeps the
+    // lifted message bright (`MessageSpotlight`).
+    scrimColor: Color = BottomSheetDefaults.ScrimColor,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // Read through state: the sheet state keeps the first lambda it is given,
@@ -73,6 +78,7 @@ fun MinSheet(
     val blocked by rememberUpdatedState(onBlockedDismiss)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        scrimColor = scrimColor,
         // The sheet is its own window: FLAG_SECURE of the activity does not
         // cover it, so a secret shown here sets the flag itself (TASK-194).
         properties = ModalBottomSheetProperties(

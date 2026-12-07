@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import org.min.android.ui.theme.MinHaptic
+import org.min.android.ui.theme.rememberMinHaptics
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,6 +23,12 @@ internal fun DeleteMessageDialog(
     onDelete: (forEveryone: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    // TASK-658: a confirmed delete answers with a touch.
+    val haptics = rememberMinHaptics()
+    val delete = { forEveryone: Boolean ->
+        haptics.play(MinHaptic.Delete)
+        onDelete(forEveryone)
+    }
     MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.chat_msg_delete_title)) },
@@ -32,10 +40,10 @@ internal fun DeleteMessageDialog(
             )
         },
         confirmButton = {
-            DialogPrimaryButton(stop = true, onClick = { onDelete(false) }) {
+            DialogPrimaryButton(stop = true, onClick = { delete(false) }) {
                 Text(stringResource(R.string.chat_msg_delete_for_me))
             }
-            DialogGhostButton(stop = true, onClick = { onDelete(true) }) {
+            DialogGhostButton(stop = true, onClick = { delete(true) }) {
                 Text(stringResource(R.string.chat_msg_delete_for_everyone))
             }
         },

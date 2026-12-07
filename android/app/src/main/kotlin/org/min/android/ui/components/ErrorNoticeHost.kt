@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.components
 
+import org.min.android.ui.theme.MinHaptic
+import org.min.android.ui.theme.rememberMinHaptics
 import androidx.annotation.StringRes
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Box
@@ -88,11 +90,14 @@ fun ErrorNoticeHost(
     val shown by rememberUpdatedState(onShown)
     val host = remember { SnackbarHostState() }
     var notice by remember { mutableStateOf<Int?>(null) }
+    // TASK-658: a failure or refusal shown here is felt as well.
+    val haptics = rememberMinHaptics()
     // Keyed on the error alone: a screen that showed it inline and then
     // closed does not hand it over as a late snackbar.
     LaunchedEffect(error) {
         if (error == null || error in inline) return@LaunchedEffect
         notice = error
+        haptics.play(MinHaptic.Failure)
         shown()
     }
     LaunchedEffect(notice) {

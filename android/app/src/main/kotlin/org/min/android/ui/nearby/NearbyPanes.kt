@@ -67,11 +67,13 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.rememberClockFormat
 import org.min.android.ui.components.rowStamp
 import org.min.android.ui.theme.MinDimens
+import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.minItemMotion
+import org.min.android.ui.theme.rememberMinHaptics
 import org.min.android.ui.theme.softFill
 import uniffi.min_ffi.PeerLink
 
@@ -368,6 +370,8 @@ private fun TransportPill(
     val offLabel = if (onLongTap != null) stringResource(R.string.nearby_pill_turn_off) else null
     val stateStyle = MaterialTheme.typography.labelMedium.toSpanStyle()
     val separator = stringResource(R.string.nearby_pill_separator)
+    // TASK-658: the long press that turns the transport off answers with a touch.
+    val haptics = rememberMinHaptics()
     Row(
         modifier = modifier
             .heightIn(min = MinDimens.touchTarget)
@@ -377,7 +381,13 @@ private fun TransportPill(
                 role = Role.Switch,
                 onClickLabel = fixLabel,
                 onLongClickLabel = offLabel,
-                onLongClick = onLongTap,
+                hapticFeedbackEnabled = false,
+                onLongClick = onLongTap?.let { turnOff ->
+                    {
+                        haptics.play(MinHaptic.PillLongPress)
+                        turnOff()
+                    }
+                },
                 onClick = onTap,
             )
             .semantics {

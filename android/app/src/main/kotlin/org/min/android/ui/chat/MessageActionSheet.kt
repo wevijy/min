@@ -11,10 +11,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -31,6 +34,7 @@ import org.min.android.ui.theme.minColors
  * [Bubble], which sits near the register ceiling (`check-compose-registers`).
  * A `null` callback hides its row, as the dropdown did.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MessageActionSheet(
     msg: ChatMsg,
@@ -43,13 +47,15 @@ internal fun MessageActionSheet(
     onDelete: (() -> Unit)?,
     onForward: (() -> Unit)?,
     onCopy: (() -> Unit)? = null,
+    // TASK-658: the chat dims around the lifted bubble itself; the sheet adds no scrim.
+    chatDims: Boolean = false,
 ) {
     // Every action closes the sheet first, then acts.
     fun act(action: () -> Unit): () -> Unit = {
         onDismiss()
         action()
     }
-    MinSheet(onDismiss = onDismiss) {
+    MinSheet(onDismiss = onDismiss, scrimColor = if (chatDims) Color.Transparent else BottomSheetDefaults.ScrimColor) {
         if (msg.text.isNotBlank()) {
             Text(
                 msg.text,

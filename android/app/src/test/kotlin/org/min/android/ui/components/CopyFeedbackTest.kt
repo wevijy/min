@@ -12,9 +12,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.hapticfeedback.HapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
@@ -33,6 +30,9 @@ import org.min.android.R
 import org.min.android.security.SensitiveClipboard
 import org.min.android.ui.contacts.CardShowPane
 import org.min.android.ui.nfc.NfcNotice
+import org.min.android.ui.theme.LocalMinHaptics
+import org.min.android.ui.theme.MinHaptic
+import org.min.android.ui.theme.MinHapticPlayer
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -133,18 +133,18 @@ class CopyFeedbackTest {
 
     // --- TASK-416: a repeated tap is confirmed too -------------------------
 
-    private class CountingHaptics : HapticFeedback {
-        val performed = mutableListOf<HapticFeedbackType>()
-        override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
-            performed += hapticFeedbackType
+    private class CountingHaptics : MinHapticPlayer {
+        val performed = mutableListOf<MinHaptic>()
+        override fun play(event: MinHaptic) {
+            performed += event
         }
     }
 
     private lateinit var feedback: CopyFeedback
 
-    private fun setCopyButton(haptics: HapticFeedback) {
+    private fun setCopyButton(haptics: MinHapticPlayer) {
         compose.setContent {
-            CompositionLocalProvider(LocalHapticFeedback provides haptics) {
+            CompositionLocalProvider(LocalMinHaptics provides haptics) {
                 MinTheme {
                     feedback = rememberCopyFeedback()
                     TextButton(onClick = feedback::copied) {
@@ -169,7 +169,7 @@ class CopyFeedbackTest {
             1,
             compose.onAllNodesWithText(DONE).fetchSemanticsNodes().size,
         )
-        assertEquals(listOf(HapticFeedbackType.Confirm, HapticFeedbackType.Confirm), haptics.performed)
+        assertEquals(listOf(MinHaptic.Copy, MinHaptic.Copy), haptics.performed)
     }
 
     @Test
@@ -193,7 +193,7 @@ class CopyFeedbackTest {
         compose.onNodeWithText(IDLE).performClick()
         compose.mainClock.advanceTimeBy(PULSE_PROBE_MS)
         assertEquals(1f, feedback.pulse)
-        assertEquals("execution proof: the tap was taken", listOf(HapticFeedbackType.Confirm), haptics.performed)
+        assertEquals("execution proof: the tap was taken", listOf(MinHaptic.Copy), haptics.performed)
     }
 
     private companion object {

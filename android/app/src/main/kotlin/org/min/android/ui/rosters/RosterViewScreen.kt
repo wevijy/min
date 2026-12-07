@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.rosters
 
+import org.min.android.ui.theme.MinHaptic
+import org.min.android.ui.theme.rememberMinHaptics
 import androidx.compose.foundation.background
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.border
@@ -494,6 +496,7 @@ private fun PostBubble(post: ChannelPost, mine: Boolean, authorLabel: String?) {
 @Composable
 private fun Composer(onSend: (String) -> Unit) {
     var draft by remember { mutableStateOf("") }
+    val haptics = rememberMinHaptics()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -512,6 +515,8 @@ private fun Composer(onSend: (String) -> Unit) {
         IconButton(
             onClick = {
                 if (draft.isNotBlank()) {
+                    // TASK-658: the post is felt as well as seen.
+                    haptics.play(MinHaptic.Send)
                     onSend(draft.trim())
                     draft = ""
                 }

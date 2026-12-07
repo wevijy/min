@@ -54,7 +54,10 @@ import org.min.android.channel.ChannelJoinState
 import org.min.android.uri.ChannelUri
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.theme.HapticOnTurn
+import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.theme.rememberMinHaptics
 import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.AttachmentBlob
 import org.min.android.ui.theme.MinPreviewSurface
@@ -77,6 +80,7 @@ import androidx.compose.ui.tooling.preview.PreviewParameter
 @Composable
 fun Bubble(
     msg: ChatMsg,
+    modifier: Modifier = Modifier,
     ephemeral: Boolean = false,
     // IFACE-BACKING: whether to show the read state (blue ✓✓ read receipts). When false
     // a read message looks visually the same as a delivered one.
@@ -132,12 +136,24 @@ fun Bubble(
     // TASK-433: a tap on the quote scrolls to its target; `null` = the
     // target is not in the loaded window, the quote is not clickable.
     onQuoteClick: (() -> Unit)? = null,
+    // TASK-658: lifts the bubble out of the dimmed chat while its menu is open.
+    spotlight: MessageSpotlight? = null,
 ) {
     val mine = msg.mine
     val canRetry = mine && msg.status == MsgStatus.FAILED && onRetry != null
     val hasMenu = canRetry || onReply != null || onReact != null
         || onEdit != null || onDelete != null
     var menuOpen by remember { mutableStateOf(false) }
+    // TASK-658: a long press answers with a touch; a tap opens the same menu quietly.
+    val haptics = rememberMinHaptics()
+    val openMenu: () -> Unit = {
+        menuOpen = true
+        spotlight?.lift(msg.id)
+    }
+    val longPressMenu: () -> Unit = {
+        haptics.play(MinHaptic.MessageMenu)
+        openMenu()
+    }
     val shape = if (mine) MinShapes.bubbleMine else MinShapes.bubbleTheirs
     val bg = if (mine) MaterialTheme.minColors.bubbleMe else MaterialTheme.minColors.bubbleThem
     // TASK-190: secondary text on the mine bubble takes its own ink (AA there).
@@ -149,7 +165,7 @@ fun Bubble(
     val replySwipe = rememberReplySwipe(onReply)
     val replyIcon = rememberVectorPainter(MinIcons.Reply)
     Row(
-        modifier = Modifier
+        modifier = modifier
             .replySwipe(
                 replySwipe,
                 replyIcon,
@@ -168,6 +184,7 @@ fun Bubble(
                 .fillMaxWidth(0.78f)
                 .wrapContentWidth(if (mine) Alignment.End else Alignment.Start)
                 .width(IntrinsicSize.Max)
+                .liftable(spotlight, msg.id, shape)
                 .background(bg, shape)
                 // Retry lives in the menu, not on a bare tap: a tap on a
                 // failed message opens the menu so the action is still one
@@ -179,72 +196,17 @@ fun Bubble(
                     enabled = hasMenu,
                     onClickLabel = actionsLabel,
                     onLongClickLabel = actionsLabel,
-                    onLongClick = { menuOpen = true },
-                    onClick = { menuOpen = true },
+                    hapticFeedbackEnabled = false,
+                    onLongClick = longPressMenu,
+                    onClick = openMenu,
                 )
                 .padding(start = MinSpacing.s12, end = MinSpacing.s12, top = MinSpacing.s8, bottom = MinSpacing.s4),
         ) {
             Column {
                 quote?.let { BubbleQuote(it, meta, quotedDesc, onQuoteClick) }
-                // MSGR-ATTACH R4c (P1) + PROD-ANDROID-ATTACH-RAM: image.
-                // Bytes come from live rx/send (msg.imageBytes) OR lazily from history
-                // (msg.imageType set, no bytes → produceState loads off-Main;
-                // off-screen bubbles do not hold bytes/bitmap — OOM fix). Decode
-                // keyed by msg.id (re-decode only when the bubble changes / a new one arrives).
+                // MSGR-ATTACH R4c (P1) + PROD-ANDROID-ATTACH-RAM: image ([BubbleImage]).
                 if (msg.imageBytes != null || msg.imageType != null) {
-                    // See LINT-APP-GATE-8-ERRORS: the rule `ProduceStateDoesNotAssignValue`
-                    // does not understand the `produceState` overload with keys — narrowed by five
-                    // hand-rolled cases (without a key it does not fail; with a key it fails
-                    // for any type and any form of call).
-                    // The key is required in substance: re-decode
-                    // when the bubble changes. We silence the rule, rather than drop the key.
-                    @Suppress("ProduceStateDoesNotAssignValue")
-                    val imgBytes: ByteArray? = if (msg.imageBytes != null) {
-                        msg.imageBytes
-                    } else {
-                        produceState<ByteArray?>(initialValue = null, key1 = msg.id) {
-                            value = loadAttachment?.invoke()?.imageBytes
-                        }.value
-                    }
-                    // Decode off the composition thread (Dispatchers.Default) —
-                    // BitmapFactory on large images blocked the frame (PROD-POLISH).
-                    @Suppress("ProduceStateDoesNotAssignValue")
-                    val bmp = produceState<ImageBitmap?>(
-                        initialValue = null,
-                        key1 = msg.id,
-                        key2 = imgBytes != null,
-                    ) {
-                        value = imgBytes?.let { bytes ->
-                            withContext(Dispatchers.Default) {
-                                runCatching {
-                                    // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: the bytes
-                                    // arrived over the network; without Options the allocation went
-                                    // by the sizes from the header.
-                                    org.min.android.media.ImageAttachment
-                                        .decodeInbound(bytes)
-                                        ?.asImageBitmap()
-                                }.getOrNull()
-                            }
-                        }
-                    }.value
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = stringResource(R.string.chat_image_attachment),
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8)
-                                .heightIn(max = 240.dp)
-                                .clip(MinShapes.media)
-                                // TASK-415: a tap opens the picture; a long press is still the menu.
-                                .combinedClickable(
-                                    enabled = onOpenImage != null && imgBytes != null,
-                                    onClickLabel = stringResource(R.string.viewer_open),
-                                    onLongClick = if (hasMenu) ({ menuOpen = true }) else null,
-                                    onClick = { imgBytes?.let { onOpenImage?.invoke(it) } },
-                                ),
-                        )
-                    }
+                    BubbleImage(msg, loadAttachment, onOpenImage, onLongPress = if (hasMenu) longPressMenu else null)
                 }
                 // MSGR-FILE R4d (P2): file chip (icon + name + size).
                 // MSGR-VOICE: a voice note gets a chip player instead of the
@@ -253,50 +215,7 @@ fun Bubble(
                 // stays a file.
                 fileRef?.invoke(Modifier.padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8))
                 msg.fileName?.takeIf { fileRef == null }?.let { fname ->
-                    val isVoice = msg.voice
-                    // PROD-ANDROID-ATTACH-RAM: size from the live bytes OR msg.fileSize
-                    // (history — without reading the blob). Voice loads bytes lazily
-                    // (on-screen only, VoiceAttachment); the usual file chip does NOT load
-                    // bytes at all (it shows the name and size).
-                    val size = humanSize(LocalContext.current, ((msg.fileBytes?.size ?: msg.fileSize) ?: 0).toLong())
-                    if (isVoice) {
-                        // TASK-415: no file name — the generated "voice_<ts>.ogg" says nothing.
-                        VoiceAttachment(
-                            msg = msg,
-                            sizeText = size,
-                            loadAttachment = loadAttachment,
-                            chat = voiceChat,
-                            unheard = voiceUnheard,
-                            onStart = { onVoiceStarted?.invoke() },
-                            modifier = Modifier.padding(
-                                bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8,
-                            ),
-                        )
-                    } else {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8)
-                                .clip(MinShapes.inBubbleChip)
-                                .background(MaterialTheme.minColors.surface2)
-                                .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
-                        ) {
-                            Icon(
-                                MinIcons.Paperclip,
-                                null,
-                                tint = MaterialTheme.minColors.text2,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "$fname  ·  $size",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(start = MinSpacing.s8),
-                            )
-                        }
-                    }
+                    BubbleFile(msg, fname, loadAttachment, voiceChat, voiceUnheard, onVoiceStarted)
                 }
                 // MSGR-EDITDEL (v12): edited → editContent + a label; otherwise
                 // the original. A deleted message has no bubble (TASK-417).
@@ -348,7 +267,10 @@ fun Bubble(
                 MessageActionSheet(
                     msg = msg,
                     canRetry = canRetry,
-                    onDismiss = { menuOpen = false },
+                    onDismiss = {
+                        menuOpen = false
+                        spotlight?.drop()
+                    },
                     onRetry = onRetry,
                     onReply = onReply,
                     onReact = onReact,
@@ -356,8 +278,140 @@ fun Bubble(
                     onDelete = onDelete,
                     onForward = onForward,
                     onCopy = onCopy,
+                    chatDims = spotlight != null,
                 )
             }
+        }
+    }
+}
+
+/**
+ * MSGR-ATTACH R4c (P1) + PROD-ANDROID-ATTACH-RAM: the picture of [msg].
+ * Bytes come from live rx/send (msg.imageBytes) OR lazily from history
+ * (msg.imageType set, no bytes → produceState loads off-Main; off-screen
+ * bubbles do not hold bytes/bitmap — OOM fix). Decode keyed by msg.id.
+ * Its own composable, out of [Bubble], for the register ceiling (TASK-658).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BubbleImage(
+    msg: ChatMsg,
+    loadAttachment: (suspend () -> AttachmentBlob?)?,
+    onOpenImage: ((ByteArray) -> Unit)?,
+    onLongPress: (() -> Unit)?,
+) {
+    // See LINT-APP-GATE-8-ERRORS: the rule `ProduceStateDoesNotAssignValue`
+    // does not understand the `produceState` overload with keys — narrowed by five
+    // hand-rolled cases (without a key it does not fail; with a key it fails
+    // for any type and any form of call).
+    // The key is required in substance: re-decode
+    // when the bubble changes. We silence the rule, rather than drop the key.
+    @Suppress("ProduceStateDoesNotAssignValue")
+    val imgBytes: ByteArray? = if (msg.imageBytes != null) {
+        msg.imageBytes
+    } else {
+        produceState<ByteArray?>(initialValue = null, key1 = msg.id) {
+            value = loadAttachment?.invoke()?.imageBytes
+        }.value
+    }
+    // Decode off the composition thread (Dispatchers.Default) —
+    // BitmapFactory on large images blocked the frame (PROD-POLISH).
+    @Suppress("ProduceStateDoesNotAssignValue")
+    val bmp = produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = msg.id,
+        key2 = imgBytes != null,
+    ) {
+        value = imgBytes?.let { bytes ->
+            withContext(Dispatchers.Default) {
+                runCatching {
+                    // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: the bytes
+                    // arrived over the network; without Options the allocation went
+                    // by the sizes from the header.
+                    org.min.android.media.ImageAttachment
+                        .decodeInbound(bytes)
+                        ?.asImageBitmap()
+                }.getOrNull()
+            }
+        }
+    }.value
+    if (bmp != null) {
+        Image(
+            bitmap = bmp,
+            contentDescription = stringResource(R.string.chat_image_attachment),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8)
+                .heightIn(max = 240.dp)
+                .clip(MinShapes.media)
+                // TASK-415: a tap opens the picture; a long press is still the menu.
+                .combinedClickable(
+                    enabled = onOpenImage != null && imgBytes != null,
+                    onClickLabel = stringResource(R.string.viewer_open),
+                    hapticFeedbackEnabled = false,
+                    onLongClick = onLongPress,
+                    onClick = { imgBytes?.let { onOpenImage?.invoke(it) } },
+                ),
+        )
+    }
+}
+
+/**
+ * MSGR-FILE R4d (P2) / MSGR-VOICE: the file chip of [msg] named [fname], or
+ * the voice player for a voice note. Its own composable, out of [Bubble],
+ * for the register ceiling (TASK-658).
+ */
+@Composable
+private fun BubbleFile(
+    msg: ChatMsg,
+    fname: String,
+    loadAttachment: (suspend () -> AttachmentBlob?)?,
+    voiceChat: org.min.android.media.VoiceChat?,
+    voiceUnheard: Boolean,
+    onVoiceStarted: (() -> Unit)?,
+) {
+    val isVoice = msg.voice
+    // PROD-ANDROID-ATTACH-RAM: size from the live bytes OR msg.fileSize
+    // (history — without reading the blob). Voice loads bytes lazily
+    // (on-screen only, VoiceAttachment); the usual file chip does NOT load
+    // bytes at all (it shows the name and size).
+    val size = humanSize(LocalContext.current, ((msg.fileBytes?.size ?: msg.fileSize) ?: 0).toLong())
+    if (isVoice) {
+        // TASK-415: no file name — the generated "voice_<ts>.ogg" says nothing.
+        VoiceAttachment(
+            msg = msg,
+            sizeText = size,
+            loadAttachment = loadAttachment,
+            chat = voiceChat,
+            unheard = voiceUnheard,
+            onStart = { onVoiceStarted?.invoke() },
+            modifier = Modifier.padding(
+                bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8,
+            ),
+        )
+    } else {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8)
+                .clip(MinShapes.inBubbleChip)
+                .background(MaterialTheme.minColors.surface2)
+                .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
+        ) {
+            Icon(
+                MinIcons.Paperclip,
+                null,
+                tint = MaterialTheme.minColors.text2,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = "$fname  ·  $size",
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = MinSpacing.s8),
+            )
         }
     }
 }
@@ -372,6 +426,8 @@ private fun BubbleStatus(
 ) {
     val mine = msg.mine
     val meta = if (mine) MaterialTheme.minColors.bubbleMeMeta else MaterialTheme.minColors.text2
+    // TASK-658: one of mine failing while on screen is felt, not only seen.
+    HapticOnTurn(mine && msg.status == MsgStatus.FAILED, MinHaptic.Failure)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),

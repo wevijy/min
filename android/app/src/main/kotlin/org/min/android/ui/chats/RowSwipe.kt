@@ -29,7 +29,9 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import org.min.android.ui.components.OneWaySwipe
 import org.min.android.ui.components.oneWaySwipe
+import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.MinSpacing
+import org.min.android.ui.theme.rememberMinHaptics
 import kotlin.math.roundToInt
 
 /** TASK-656: a released row stays open once it has shown half its actions. */
@@ -59,7 +61,14 @@ internal class RowSwipe(scope: CoroutineScope, private val revealPx: Float) : On
 
     override fun takes(overSlop: Float): Boolean = overSlop > 0f || isOpen
 
-    override fun next(current: Float, delta: Float): Float = (current + delta).coerceIn(0f, revealPx)
+    /** TASK-658: the drag crossed the point where letting go leaves the row open. */
+    var onArmed: () -> Unit = {}
+
+    override fun next(current: Float, delta: Float): Float {
+        val moved = (current + delta).coerceIn(0f, revealPx)
+        if (!rowSwipeOpens(current, revealPx) && rowSwipeOpens(moved, revealPx)) onArmed()
+        return moved
+    }
 
     override fun restAt(offset: Float): Float = if (rowSwipeOpens(offset, revealPx)) revealPx else 0f
 
@@ -70,9 +79,10 @@ internal class RowSwipe(scope: CoroutineScope, private val revealPx: Float) : On
 internal fun rememberRowSwipe(actions: Int): RowSwipe {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val haptics = rememberMinHaptics()
     return remember(scope, density, actions) {
         with(density) { RowSwipe(scope, (ACTION_WIDTH * actions).toPx()) }
-    }
+    }.apply { onArmed = { haptics.play(MinHaptic.SwipeThreshold) } }
 }
 
 /** The row follows [swipe] over its actions; give it an opaque background after this. */

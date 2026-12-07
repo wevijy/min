@@ -90,12 +90,15 @@ import org.min.android.ui.draft.DirectDrafts
 import org.min.android.ui.nearby.contactRows
 import org.min.android.ui.takeWithoutSplitting
 import org.min.android.ui.theme.LongTextProvider
+import org.min.android.ui.theme.MinHaptic
+import org.min.android.ui.theme.MinHapticPlayer
 import org.min.android.ui.theme.MinMotion
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.minItemMotion
+import org.min.android.ui.theme.rememberMinHaptics
 import org.min.android.uri.InviteUri
 import uniffi.min_ffi.SearchCursor
 
@@ -550,6 +553,9 @@ internal fun DirectRow(
     onDelete: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    // TASK-658: the long press, the pin and the confirmed delete answer with a touch.
+    val haptics = rememberMinHaptics()
+    val togglePin = pinWithHaptic(haptics, item.pinned, onTogglePin)
     var renameOpen by remember { mutableStateOf(false) }
     var deleteOpen by remember { mutableStateOf(false) }
     var blockOpen by remember { mutableStateOf(false) }
@@ -584,6 +590,7 @@ internal fun DirectRow(
             confirmButton = {
                 DialogPrimaryButton(stop = true, onClick = {
                     deleteOpen = false
+                    haptics.play(MinHaptic.Delete)
                     onDelete()
                 }) {
                     Text(stringResource(R.string.chat_delete_confirm))
@@ -598,7 +605,7 @@ internal fun DirectRow(
     }
     // TASK-656: a drag toward the end edge shows Pin and Delete, two of the menu's four.
     val swipeActions = listOf(
-        pinAction(item.pinned, onTogglePin),
+        pinAction(item.pinned, togglePin),
         RowAction(
             label = stringResource(R.string.chat_delete_confirm),
             icon = MinIcons.Trash,
@@ -619,7 +626,11 @@ internal fun DirectRow(
                     // An open row closes on a tap instead of opening the chat.
                     onClick = { if (swipe.isOpen) swipe.close() else onOpen() },
                     onLongClickLabel = stringResource(R.string.chat_row_actions),
-                    onLongClick = { menuOpen = true },
+                    hapticFeedbackEnabled = false,
+                    onLongClick = {
+                        haptics.play(MinHaptic.RowMenu)
+                        menuOpen = true
+                    },
                 )
                 .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
             verticalAlignment = Alignment.CenterVertically,
@@ -682,7 +693,7 @@ internal fun DirectRow(
                 pinned = item.pinned,
                 onClick = {
                     menuOpen = false
-                    onTogglePin()
+                    togglePin()
                 },
             )
             DropdownMenuItem(
@@ -729,12 +740,14 @@ private fun FeedRow(
     onTogglePin: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val haptics = rememberMinHaptics()
+    val togglePin = pinWithHaptic(haptics, item.pinned, onTogglePin)
     // UI-TELEGRAM-POLISH-V1: the prototype tints the channel tile "idle" (calm,
     // teal) unlike the group (accent) — avatar(…, {tile:'megaphone',
     // idle:true}) vs avatar(…, {tile:'users'}) in app.js.
     val tone = if (item is FeedItem.Channel) MaterialTheme.minColors.idle else MaterialTheme.colorScheme.primary
     // TASK-656: a drag toward the end edge shows Pin, the menu's one item.
-    val swipeActions = listOf(pinAction(item.pinned, onTogglePin))
+    val swipeActions = listOf(pinAction(item.pinned, togglePin))
     val swipe = rememberRowSwipe(swipeActions.size)
     Box {
         RowSwipeActions(swipe, swipeActions, Modifier.matchParentSize())
@@ -746,7 +759,11 @@ private fun FeedRow(
                 .combinedClickable(
                     onClick = { if (swipe.isOpen) swipe.close() else onClick() },
                     onLongClickLabel = stringResource(R.string.chat_row_actions),
-                    onLongClick = { menuOpen = true },
+                    hapticFeedbackEnabled = false,
+                    onLongClick = {
+                        haptics.play(MinHaptic.RowMenu)
+                        menuOpen = true
+                    },
                 )
                 .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
             verticalAlignment = Alignment.CenterVertically,
@@ -807,11 +824,17 @@ private fun FeedRow(
                 pinned = item.pinned,
                 onClick = {
                     menuOpen = false
-                    onTogglePin()
+                    togglePin()
                 },
             )
         }
     }
+}
+
+/** TASK-658: [onTogglePin] that answers with the pin's touch first. */
+private fun pinWithHaptic(haptics: MinHapticPlayer, pinned: Boolean, onTogglePin: () -> Unit): () -> Unit = {
+    haptics.play(if (pinned) MinHaptic.Unpin else MinHaptic.Pin)
+    onTogglePin()
 }
 
 /** TASK-656: the swipe twin of [PinMenuItem]. */
