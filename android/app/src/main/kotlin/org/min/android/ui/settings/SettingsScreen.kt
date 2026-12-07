@@ -96,7 +96,6 @@ fun SettingsScreen(
             NotificationsOffRow()
             PhraseCheckReminderRow(onOpen = onOpenRecoveryBackup)
             Column(modifier = Modifier.padding(top = MinSpacing.s12).background(MaterialTheme.colorScheme.surface)) {
-                SettingsRow(MinIcons.User, MaterialTheme.colorScheme.primary, R.string.s_account, R.string.s_account_sub, onOpenIdentity)
                 SettingsRow(MinIcons.Sliders, MaterialTheme.minColors.ok, R.string.s_net, R.string.s_net_sub, onOpenNet)
                 SettingsRow(MinIcons.Shield, MaterialTheme.colorScheme.primary, R.string.s_privacy, R.string.s_privacy_sub, onOpenPrivacy)
                 SettingsRow(MinIcons.Eye, MaterialTheme.minColors.accent, R.string.s_interface, R.string.s_interface_sub, onOpenInterface)
@@ -161,7 +160,11 @@ internal fun PhraseCheckReminderRow(onOpen: () -> Unit) {
 /** Test tag of the own avatar in [SettingsProfileHeader]. */
 internal const val OWN_AVATAR_TAG = "settings-own-avatar"
 
-/** The profile row on top of Settings: own avatar, name, chevron to Account. */
+/**
+ * The profile row on top of Settings: own avatar, name, what is behind it,
+ * chevron. The only way into Account (decided 2026-12-07: a second "Account &
+ * identity" row did the same, as Telegram has one).
+ */
 @Composable
 internal fun SettingsProfileHeader(name: String, own: OwnAvatarLook?, onClick: () -> Unit) {
     Row(
@@ -176,12 +179,19 @@ internal fun SettingsProfileHeader(name: String, own: OwnAvatarLook?, onClick: (
         Box(modifier = Modifier.testTag(OWN_AVATAR_TAG)) {
             Avatar(name = name, size = 56.dp, hueOverride = own?.hueOverride, photo = own?.photo, color = own?.color)
         }
-        Text(
-            name,
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.weight(1f),
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                name,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleLarge,
+            )
+            Text(
+                stringResource(R.string.s_account_sub),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = MinSpacing.s2),
+            )
+        }
         Icon(MinIcons.Chevron, null, tint = MaterialTheme.minColors.text3)
     }
 }

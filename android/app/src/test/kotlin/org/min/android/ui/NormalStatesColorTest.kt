@@ -64,7 +64,7 @@ class NormalStatesColorTest {
     @Test
     fun normalStatesNotErrorColored() {
         val rows = listOf(
-            R.string.s_account, R.string.s_net, R.string.s_privacy, R.string.s_interface,
+            R.string.s_net, R.string.s_privacy, R.string.s_interface,
             R.string.s_data, R.string.s_recovery_backup, R.string.s_about,
         )
         val probe = mutableStateOf(false)
