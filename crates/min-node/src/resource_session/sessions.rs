@@ -208,7 +208,7 @@ impl ResourceLinkState {
         }
         // MSGR-ATTACH-progress: each REQ batch advances sent_parts.
         out.outgoing_progress = Some((req.hash.clone(), sender.progress() as f32));
-        out.outgoing_confirmed = Some((req.hash.clone(), confirmed));
+        out.outgoing_confirmed = Some((req.hash.clone(), confirmed, act.awaiting_proof));
     }
 
     fn on_part(&mut self, part: &[u8], out: &mut RouterOut, now: f64) {

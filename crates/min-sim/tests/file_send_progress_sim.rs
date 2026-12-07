@@ -5,8 +5,9 @@
 //! sender's line started late and trailed the recipient's.
 //!
 //! The scene records both series on one run, by the scene's clock, and
-//! prints them: when each side first shows a share of the file, and by how
-//! much the sender's figure trails the recipient's at each of its reports.
+//! prints them: when each side first shows a share of the file, by how much
+//! the sender's figure trails the recipient's at each of its reports, and
+//! how long the sender takes to catch up with each of them.
 
 #![allow(clippy::print_stdout)]
 
@@ -38,6 +39,23 @@ const SEGMENT_PLAIN: u64 = min_node::file_pull::SEGMENT_CHUNKS * 64 * 1024;
 const WINDOW_PARTS: u64 = 75;
 const WINDOW_BYTES: u64 = WINDOW_PARTS * min_packet::mtu::LINK_MDU as u64;
 
+/// The wire of the scene.
+const LATENCY_MS: u64 = 10;
+const BANDWIDTH_BPS: u64 = 10_000_000;
+
+/// The recipient's cadence (`min_node::file_pull::PROGRESS_EVERY`), which
+/// the sender follows too.
+fn every_ms() -> u64 {
+    min_node::file_pull::PROGRESS_EVERY.as_millis() as u64
+}
+
+/// How long the sender may take to tell a figure the recipient reported:
+/// one cadence, and the round of one window on this wire, for the request
+/// that comes after the cadence opens.
+fn catch_up_bound_ms() -> u64 {
+    every_ms() + WINDOW_BYTES * 8 * 1000 / BANDWIDTH_BPS + 2 * LATENCY_MS
+}
+
 /// TASK-592: the nodes run as the app does.
 fn config() -> Config {
     let mut c = Config::default();
@@ -54,8 +72,8 @@ fn scenario(from: NodeId, to: NodeId) -> Scenario {
         nodes: 2,
         topology: Topology::Line,
         default_link: LinkModel {
-            latency_ms: 10,
-            bandwidth_bps: 10_000_000,
+            latency_ms: LATENCY_MS,
+            bandwidth_bps: BANDWIDTH_BPS,
             loss: LossModel::Uniform { p: 0.0 },
             dup_p: 0.0,
             reorder_p: 0.0,
@@ -120,6 +138,25 @@ impl Series {
             .collect()
     }
 
+    /// How long after the recipient reported `received` at `at_ms` the
+    /// sender's figure came within one window of it; `None` if never.
+    fn catch_up_ms(&self, at_ms: u64, received: u64) -> Option<u64> {
+        self.sender
+            .iter()
+            .find(|(_, b)| b + WINDOW_BYTES >= received)
+            .map(|(ms, _)| ms.saturating_sub(at_ms))
+    }
+
+    /// The sender's reports inside segment `segment` (none on its boundary),
+    /// by scene ms.
+    fn sender_inside(&self, segment: u64) -> Vec<u64> {
+        self.sender
+            .iter()
+            .filter(|(_, b)| b / SEGMENT_PLAIN == segment && b % SEGMENT_PLAIN != 0)
+            .map(|(ms, _)| *ms)
+            .collect()
+    }
+
     fn print(&self) {
         let pct = |b: u64| b as f64 * 100.0 / FILE_BYTES as f64;
         let first = |v: &[(u64, u64)], nonzero: bool| {
@@ -142,19 +179,25 @@ impl Series {
             first(&self.sender, true),
         );
         let mut worst = 0u64;
+        let mut worst_catch_up = 0u64;
         for (ms, r, s) in self.lags() {
             let lag = r.saturating_sub(s.unwrap_or(0));
             worst = worst.max(lag);
+            let catch_up = self.catch_up_ms(ms, r);
+            worst_catch_up = worst_catch_up.max(catch_up.unwrap_or(u64::MAX));
             println!(
-                "  t={ms:>6} ms  recipient {:>5.1}%  sender {:>5}  lag {lag:>8} B",
+                "  t={ms:>6} ms  recipient {:>5.1}%  sender {:>5}  lag {lag:>8} B  \
+                 caught up in {catch_up:?} ms",
                 pct(r),
                 s.map_or_else(|| "—".to_string(), |s| format!("{:.1}%", pct(s))),
             );
         }
         println!(
-            "worst lag {worst} B = {:.1}% of the file, {:.1} windows",
+            "worst lag {worst} B = {:.1}% of the file, {:.1} windows; \
+             worst catch-up {worst_catch_up} ms (bound {} ms)",
             pct(worst),
-            worst as f64 / WINDOW_BYTES as f64
+            worst as f64 / WINDOW_BYTES as f64,
+            catch_up_bound_ms()
         );
     }
 }
@@ -218,8 +261,8 @@ async fn record() -> Series {
 }
 
 /// TASK-669 AC#2: the sender's figure moves from the first segment on, and
-/// at every report of the recipient it trails it by no more than one
-/// Resource window.
+/// every figure the recipient reports the sender tells too, within one
+/// Resource window of it, at most one cadence and one window's round later.
 #[tokio::test(start_paused = true)]
 async fn sender_progress_starts_with_the_transfer() {
     let series = record().await;
@@ -244,12 +287,46 @@ async fn sender_progress_starts_with_the_transfer() {
         "the sender's figure first moved at {sender_moved:?} ms, the recipient wrote its \
          first segment at {first_written} ms: the sender shows nothing of the first segment"
     );
-    for (ms, r, s) in series.lags() {
-        let lag = r.saturating_sub(s.unwrap_or(0));
+    for (ms, r, _) in series.lags() {
+        let catch_up = series.catch_up_ms(ms, r);
         assert!(
-            lag <= WINDOW_BYTES,
-            "at {ms} ms the recipient held {r} B and its sender said {s:?}: \
-             {lag} B behind, more than one window ({WINDOW_BYTES} B)"
+            catch_up.is_some_and(|c| c <= catch_up_bound_ms()),
+            "at {ms} ms the recipient held {r} B; its sender came within one window \
+             ({WINDOW_BYTES} B) of it {catch_up:?} ms later, bound {} ms",
+            catch_up_bound_ms()
         );
     }
+}
+
+/// TASK-669: the sender tells the recipient's progress at the recipient's
+/// own cadence, not once per window: inside a segment its reports are at
+/// least `PROGRESS_EVERY` apart, but for the segment's last one, told
+/// whatever the cadence so the last figure is never dropped.
+#[tokio::test(start_paused = true)]
+async fn sender_progress_reports_at_the_receivers_cadence() {
+    let series = record().await;
+    series.print();
+    let mut pairs = 0;
+    for segment in 0..FILE_BYTES.div_ceil(SEGMENT_PLAIN) {
+        let inside = series.sender_inside(segment);
+        let Some((_, paced)) = inside.split_last() else {
+            continue;
+        };
+        for gap in paced.windows(2) {
+            pairs += 1;
+            assert!(
+                gap[1] - gap[0] >= every_ms(),
+                "segment {segment}: the sender reported at {} ms and again at {} ms, \
+                 inside the recipient's cadence of {} ms ({} reports inside it)",
+                gap[0],
+                gap[1],
+                every_ms(),
+                inside.len()
+            );
+        }
+    }
+    assert!(
+        pairs > 0,
+        "no two paced reports inside any segment: the cadence was not examined"
+    );
 }

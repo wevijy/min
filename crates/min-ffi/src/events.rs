@@ -746,7 +746,8 @@ pub enum NodeEvent {
     },
     /// TASK-334: the recipient of a file this device sent holds `received`
     /// of `size` bytes, read off its request for the next segment and
-    /// (TASK-669) for the next window of the segment crossing; keyed by the
+    /// (TASK-669) for the windows of the segment crossing, at most once a
+    /// second and at the segment's last window; keyed by the
     /// `file_id_hex` the sent message named.
     FilePeerProgress {
         /// The file, hex.

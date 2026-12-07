@@ -431,8 +431,9 @@ pub enum NodeEvent {
     /// TASK-334: the recipient of a file this node sent asked for its next
     /// segment, so it holds `received` of `size` bytes. Derived from the
     /// request, nothing extra on the wire. TASK-669: told also as the
-    /// segment crosses, at each request for its next window, so the figure
-    /// trails the recipient's own by at most one window.
+    /// segment crosses, from the requests for its windows, at the
+    /// recipient's own cadence (`file_pull::PROGRESS_EVERY`) and always at
+    /// the segment's last window.
     FilePeerProgress {
         /// The file this node sent.
         file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],

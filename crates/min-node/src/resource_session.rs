@@ -135,8 +135,9 @@ pub struct RouterOut {
     /// TASK-669: on a request, the share of the outgoing Resource
     /// (rhash, [0.0..1.0]) handed out BEFORE it — what the receiver asking
     /// for the next window has confirmed, where `outgoing_progress` counts
-    /// the window just sent as well.
-    pub outgoing_confirmed: Option<(Vec<u8>, f64)>,
+    /// the window just sent as well — and whether every part is now handed
+    /// out (the request was for the last window).
+    pub outgoing_confirmed: Option<(Vec<u8>, f64, bool)>,
     /// PKT-F1: an incoming part was answered with a REPEATED `RESOURCE_PRF` from
     /// a TIME_WAIT trace — that is, the mechanism repairing a one-shot proof really
     /// fired (not merely enabled). A metric, not an action.
@@ -397,8 +398,9 @@ pub struct ResourceLinkContext {
     outgoing_stages: HashMap<Vec<u8>, [u8; 32]>,
     /// TASK-669: file segments served on this Link
     /// ([`Self::start_send_served`]), each with the most its recipient was
-    /// told to hold. Pruned against `state.outgoing`, as the stages are.
-    outgoing_served: HashMap<Vec<u8>, (crate::file_pull::Served, u64)>,
+    /// told to hold and when (`now`, s). Pruned against `state.outgoing`, as
+    /// the stages are.
+    outgoing_served: HashMap<Vec<u8>, ServedTold>,
     /// `LINK-PQ-UPGRADE`: set while the Link upgrades (§3.6 I2); `None` on
     /// every other Link, where the context behaves as before.
     upgrade_gate: Option<UpgradeGate>,
@@ -569,6 +571,16 @@ enum PendingOutgoing {
         /// Sent by [`ResourceLinkContext::start_send_served`].
         served: Option<crate::file_pull::Served>,
     },
+}
+
+/// TASK-669: a served file segment and what its sender was last told of it.
+struct ServedTold {
+    served: crate::file_pull::Served,
+    /// Plaintext bytes the recipient was last told to hold.
+    received: u64,
+    /// When that was told (the driver's `now`, s); `None` before the first
+    /// figure inside the segment.
+    at: Option<f64>,
 }
 
 /// Length of the token a watched send is proved by: the proof registry keys
@@ -1179,8 +1191,14 @@ impl ResourceLinkContext {
     fn follow_served(&mut self, rhash: Vec<u8>, served: crate::file_pull::Served) {
         let live = &self.state.outgoing;
         self.outgoing_served.retain(|h, _| live.contains_key(h));
-        self.outgoing_served
-            .insert(rhash, (served, served.received(0.0)));
+        self.outgoing_served.insert(
+            rhash,
+            ServedTold {
+                served,
+                received: served.received(0.0),
+                at: None,
+            },
+        );
     }
 
     /// Routing of an incoming RESOURCE DataPacket-over-Link. Link-
@@ -1343,13 +1361,22 @@ impl ResourceLinkContext {
             }
         }
         // TASK-669: a served segment's request is its recipient's progress,
-        // told only when it moved (a repeated request confirms nothing new).
-        if let Some((rh, confirmed)) = r.outgoing_confirmed {
-            if let Some((served, told)) = self.outgoing_served.get_mut(&rh) {
-                let received = served.received(confirmed);
-                if received > *told {
-                    *told = received;
-                    out.served_progress = Some((*served, received));
+        // told only when it moved (a repeated request confirms nothing new),
+        // at the recipient's own cadence (`PROGRESS_EVERY`); the request for
+        // the last window is told whatever the cadence, so the segment's last
+        // figure is never dropped (the next segment's start is told by
+        // `serve`).
+        if let Some((rh, confirmed, last)) = r.outgoing_confirmed {
+            if let Some(told) = self.outgoing_served.get_mut(&rh) {
+                let received = told.served.received(confirmed);
+                let due = last
+                    || told.at.is_none_or(|at| {
+                        now - at >= crate::file_pull::PROGRESS_EVERY.as_secs_f64()
+                    });
+                if received > told.received && due {
+                    told.received = received;
+                    told.at = Some(now);
+                    out.served_progress = Some((told.served, received));
                 }
             }
         }
