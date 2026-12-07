@@ -40,9 +40,18 @@ class TransportActions internal constructor(
     private val scope: CoroutineScope,
     private val state: MutableStateFlow<NodeUiState>,
     private val nearbyRoster: NearbyRoster,
+    // Seams for tests: whether the service is bound with an identity, and
+    // the Wi-Fi interface lookup (a blocking syscall, hence IO).
+    private val ready: () -> Boolean = { AppContainer.binder.value != null && app.activeIdentity != null },
+    private val wifiInterface: suspend () -> String? = { withContext(Dispatchers.IO) { pickWifiInterface() } },
 ) {
     // Endpoint hints already probed, as `key@host:port`.
     private val triedHints = mutableSetOf<String>()
+
+    // TASK-641 14c: the number of the latest transport intent. An intent that
+    // waited for the Wi-Fi lookup while a later one was made is dropped, so
+    // the last tap wins. Read and written on the main thread.
+    private var latestIntent = 0L
 
     /**
      * ANDROID-TCP-CLIENT: connect to a node at host:port via an outgoing
@@ -82,14 +91,14 @@ class TransportActions internal constructor(
         ble: Boolean,
         tcpNodes: List<String>,
     ) {
-        val identity = app.activeIdentity
-        if (AppContainer.binder.value == null || identity == null) {
+        if (!ready()) {
             state.update { it.copy(error = R.string.err_service_connecting) }
             return
         }
+        val ticket = ++latestIntent
         scope.launch {
-            val device: String? =
-                if (wifi) withContext(Dispatchers.IO) { pickWifiInterface() } else null
+            val device: String? = if (wifi) wifiInterface() else null
+            if (ticket != latestIntent) return@launch
             if (wifi && device == null) {
                 state.update { it.copy(error = R.string.err_wifi_iface_missing) }
                 return@launch

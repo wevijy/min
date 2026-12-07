@@ -985,14 +985,16 @@ class MinService : Service() {
                 }
                 if (wanted && identity != null && !transportArmed && !transportUp) {
                     transportArmed = true
-                    val device = if (wifi) pickWifiInterface() else null
-                    if (wifi && device == null) {
-                        Timber.w("transport reapply: wifi without interface — skipping the Wi-Fi half")
-                    }
                     // applyTransport itself turns off the Wi-Fi half when device==null and
                     // brings up the others; an empty set never gets there (guard above).
                     scope.launchFfi("reapplyTransport") {
                         try {
+                            // TASK-641 14d: the interface lookup is a blocking syscall,
+                            // so it runs here on IO, not in onStartCommand on the main thread.
+                            val device = if (wifi) pickWifiInterface() else null
+                            if (wifi && device == null) {
+                                Timber.w("transport reapply: wifi without interface — skipping the Wi-Fi half")
+                            }
                             // TASK-500: a process restarted in the background (START_STICKY,
                             // the NFC card service) gets no ON_STOP; the start needs the
                             // key, so the key locks once it is over.
