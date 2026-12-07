@@ -556,27 +556,17 @@ class MinApp : Application() {
      * Unit 10: "relay other people's messages" — the node works as a relay
      * for neighbours (`[transport] mode = "on"`, Rust `TransportMode`). Default
      * ON since TASK-579 (decided 2026-12-07: a fresh account helps the network,
-     * TASK-570 landed new accounts on no network). A new account still answers
-     * the onboarding question, which can turn it off; the battery threshold
-     * ([relayConditions]) turns it off by itself.
+     * TASK-570 landed new accounts on no network), and with no full off: "you
+     * help the network, and in Settings you can limit it by battery and mobile
+     * data". Onboarding says so; [relayConditions] are the limits. An off-state
+     * an earlier version stored is not read.
      *
-     * Lives in `config.toml`, not in an FFI command, because `node_loop` reads the
-     * mode from `Config` at start: the setter writes the file, and applying it is a node
-     * restart ([org.min.android.service.TransportActions.setTransport] does a
-     * bare stop + `start_combined`, which rereads the config). A side
-     * benefit over a runtime command: the setting survives a service restart on its own,
-     * without a re-push (cf. [backgroundDelivery]).
-     *
-     * There are exactly two states: the `auto` variant was removed on 2026-08-23. The battery
-     * and network conditions are not a third state but [relayConditions], applied by the
-     * power push (`TRANSPORT-BATTERY-AWARE`, TASK-435).
+     * Lives in `config.toml` (written at every start), because `node_loop`
+     * reads the mode from `Config` at start. The battery and network limits
+     * are [relayConditions], applied by the power push
+     * (`TRANSPORT-BATTERY-AWARE`, TASK-435) without a node restart.
      */
-    var relayForwarding: Boolean
-        get() = prefs.getBoolean(KEY_RELAY_FORWARDING, true)
-        set(value) {
-            prefs.edit().putBoolean(KEY_RELAY_FORWARDING, value).apply()
-            NodeConfig.write(filesDir, value)
-        }
+    val relayForwarding: Boolean get() = true
 
     /**
      * TASK-435: when relay may run — "only while charging", the battery
@@ -909,7 +899,6 @@ class MinApp : Application() {
         const val KEY_CLIPBOARD_CLEAR_S = "clipboard_clear_s" // TASK-595 (default 60)
         const val KEY_SELF_SCRSEC = "self_screen_security" // SCRSEC-2 B (default OFF)
         const val KEY_BACKGROUND_DELIVERY = "background_delivery" // FT-net4 (default ON)
-        const val KEY_RELAY_FORWARDING = "relay_forwarding" // unit 10 (default ON, TASK-579)
         const val KEY_RELAY_ONLY_CHARGING = "relay_only_charging" // TASK-435 (default OFF)
         const val KEY_RELAY_MIN_BATTERY = "relay_min_battery" // TASK-435 (default 20, TASK-579)
         const val KEY_RELAY_TCP_METERED = "relay_tcp_metered" // TASK-435 (default OFF)

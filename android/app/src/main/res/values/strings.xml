@@ -15,13 +15,12 @@
     <string name="onb_backup_title">Your recovery phrase</string>
     <string name="onb_backup_hint">This is the only way to recover your account. Write the words down offline, in order, and keep them safe.</string>
     <string name="onb_backup_saved">I wrote it down</string>
-    <string name="onb_relay_title">Help the network?</string>
-    <string name="onb_relay_body">Your phone can pass neighbours\' messages further along the network, so they reach places a direct link cannot.</string>
+    <string name="onb_relay_title">You help the network</string>
+    <string name="onb_relay_body">Your phone passes neighbours\' messages further along the network, so they reach places a direct link cannot.</string>
     <string name="onb_relay_cost">It uses battery and data: off the charger only while the battery is above %1$d%%, and to an internet node only over an unmetered network.</string>
     <string name="onb_relay_private">Your phone cannot read the messages it passes on.</string>
-    <string name="onb_relay_hint">You can change this in Settings → Network.</string>
-    <string name="onb_relay_yes">Help the network</string>
-    <string name="onb_relay_no">Not now</string>
+    <string name="onb_relay_hint">You can limit it by battery and mobile data in Settings → Network.</string>
+    <string name="onb_relay_ok">Got it</string>
     <!-- SEC-17 UI: opt-in 24-word high-security identity -->
 
     <!-- identity -->
@@ -204,7 +203,7 @@
 
     <string name="net_relay_label">Help the network</string>
     <string name="net_relay_title">Relay other people\'s messages</string>
-    <string name="net_relay_sub">Your phone will pass neighbours\' messages further along the network, so it reaches places a direct link cannot. Uses battery and data. Your phone still cannot read those messages.</string>
+    <string name="net_relay_sub">Your phone passes neighbours\' messages further along the network, so it reaches places a direct link cannot. Your phone still cannot read those messages. It does not turn off completely: below are the limits by battery and mobile data.</string>
     <string name="net_relay_charging_title">Only while charging</string>
     <string name="net_relay_charging_sub_on">Off the charger your phone relays nothing</string>
     <string name="net_relay_charging_sub_off">Off the charger too, while the battery is above %1$d%%</string>
@@ -249,9 +248,6 @@
     <string name="svc_limit_text">Android lets Min work in the background over the internet for 6 hours a day. Open Min to get messages again.</string>
     <string name="svc_peers">Nearby: %1$d</string>
     <string name="svc_reconnecting">Reconnecting…</string>
-    <string name="svc_shade_locked">Open Min to switch</string>
-    <string name="svc_shade_wifi_failed">Wi-Fi did not turn on: the phone is not connected to a Wi-Fi network</string>
-    <string name="svc_shade_start_failed">Did not turn on. Open Min and try again</string>
     <string name="svc_stop">Stop</string>
     <string name="svc_channel">Min background activity</string>
 

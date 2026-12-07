@@ -75,17 +75,12 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * TASK-435: the onboarding answer to "help the network?" sets the relay
-     * toggle of Settings → Network. Written before onboarding ends, so the
-     * node's first start already reads it from `config.toml`.
+     * TASK-435, decided 2026-12-07: the onboarding step says that the phone helps
+     * the network and where to limit it; there is nothing to answer, relay is
+     * always on ([MinApp.relayForwarding]). "Got it" ends onboarding.
      */
-    fun answerRelay(want: Boolean) {
-        if (_state.value.relayAnswered) return
-        val app = getApplication<MinApp>()
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { app.relayForwarding = want }
-            _state.update { it.copy(relayAnswered = true) }
-        }
+    fun acknowledgeRelay() {
+        _state.update { it.copy(relayAnswered = true) }
     }
 
     fun complete(name: String) {

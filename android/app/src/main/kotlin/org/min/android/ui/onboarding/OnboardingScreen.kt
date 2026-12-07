@@ -159,7 +159,7 @@ fun OnboardingScreen(
             check = null
             step = OnboardingStep.CHECK
         },
-        onRelayAnswer = vm::answerRelay,
+        onRelayAnswer = vm::acknowledgeRelay,
         onRestore = {
             restoreNote = null
             restore.start()
@@ -201,7 +201,7 @@ internal fun OnboardingContent(
     onName: (String) -> Unit,
     onStart: () -> Unit,
     onSaved: () -> Unit,
-    onRelayAnswer: (Boolean) -> Unit,
+    onRelayAnswer: () -> Unit,
     onRestore: () -> Unit = {},
     restoring: Boolean = false,
     restoreNote: BackupNote? = null,
@@ -312,7 +312,7 @@ internal fun OnboardingContent(
                     }
                     restoreNote?.let { BackupNoteText(it) }
                 }
-                OnboardingStep.RELAY -> OnboardingRelayButtons(onAnswer = onRelayAnswer)
+                OnboardingStep.RELAY -> OnboardingRelayButtons(onContinue = onRelayAnswer)
                 OnboardingStep.CHECK -> {
                     PillButton(
                         text = stringResource(R.string.onb_check_ok),

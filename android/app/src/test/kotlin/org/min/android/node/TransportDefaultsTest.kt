@@ -49,4 +49,19 @@ class TransportDefaultsTest {
         assertTrue("Bluetooth", app.bleOn)
         assertFalse("Wi-Fi keeps the user's choice", app.wifiOn)
     }
+
+    /**
+     * Decided 2026-12-07: everyone helps the network; Settings offer limits
+     * (battery, mobile data), not a full off. A "Not now" an earlier version
+     * stored does not survive the update, and the node's file says relay on.
+     */
+    @Test
+    fun stored_relay_off_does_not_survive_the_update() {
+        app.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("relay_forwarding", false)
+            .commit()
+        assertTrue("help the network", app.relayForwarding)
+        NodeConfig.write(app.filesDir, app.relayForwarding)
+        assertEquals("[transport]\nmode = \"on\"\n", File(app.filesDir, NodeConfig.FILE_NAME).readText())
+    }
 }

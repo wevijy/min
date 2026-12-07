@@ -107,8 +107,6 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     val addNode = rememberKeptInput("add-node")
     // §3.8.2 item 4: removing a node is confirmed — the others keep the link.
     var nodeToDelete by remember { mutableStateOf<String?>(null) }
-    // Unit 10: "relay other people's messages" (relay). Default ON (TASK-579).
-    var relay by remember { mutableStateOf(app.relayForwarding) }
     // TASK-435: when relay may run; applied by a power push, no node restart.
     var relayConditions by remember { mutableStateOf(app.relayConditions) }
     // TASK-190: the chosen mail node is snapshot state, unsealed once off the
@@ -175,26 +173,10 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             // ── NETWORK HELP ─────────────────────────────────────────────
             SectionLabel(stringResource(R.string.net_relay_label))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                RelayRow(on = relay) { want ->
-                    // Order matters: the setter rewrites config.toml, and only
-                    // after that the node restarts — `start_combined` rereads the file.
-                    // When the transports are off the node is stopped, there is no restart, and
-                    // the setting will apply itself at the next start.
-                    // TASK-190: the file is written off the main thread, and
-                    // the restart still waits for it.
-                    relay = want
-                    scope.launch {
-                        withContext(Dispatchers.IO) { app.relayForwarding = want }
-                        if (ui.wifiOn || ui.bleOn || ui.tcpOn) {
-                            nodeVm.transport.setTransport(wifi = ui.wifiOn, ble = ui.bleOn)
-                        }
-                    }
-                }
-                if (relay) {
-                    RelayConditionsRows(relayConditions) { next ->
-                        relayConditions = next
-                        scope.launch { withContext(Dispatchers.IO) { app.relayConditions = next } }
-                    }
+                RelayRow()
+                RelayConditionsRows(relayConditions) { next ->
+                    relayConditions = next
+                    scope.launch { withContext(Dispatchers.IO) { app.relayConditions = next } }
                 }
             }
 
@@ -254,8 +236,8 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                             active = propagationNode
                                 ?.equals(node.destinationHashHex, ignoreCase = true) == true,
                             onSelect = {
-                                // Applying the choice requires a node restart —
-                                // the same path as `RelayRow` above.
+                                // Applying the choice requires a node restart:
+                                // `start_combined` rereads config.toml.
                                 propagationNode = node.destinationHashHex
                                 scope.launch {
                                     withContext(Dispatchers.IO) {
@@ -457,8 +439,8 @@ internal fun NodeRow(
 
 /**
  * `PROP-ACK-MVP`: one discovered propagation node. Tap selects it as the
- * node this client stores/fetches mail from (config write + node restart,
- * same path as [RelayRow]'s toggle). The badge for `enabled=false` is
+ * node this client stores/fetches mail from (config write + node restart).
+ * The badge for `enabled=false` is
  * informational only — the node-side gate already fails closed on its own,
  * so this row never blocks the tap.
  */
@@ -623,9 +605,11 @@ private fun AddDialog(
 }
 
 /**
- * Unit 10: the relay toggle. A separate row (not a third [TransportRow]) —
- * it is not a transport but the node's role in the network, and it needs a caption: an enabled
- * relay spends battery and traffic on other people's messages.
+ * Unit 10: the relay row. A separate row (not a third [TransportRow]) —
+ * it is not a transport but the node's role in the network, and it needs a caption: relay
+ * spends battery and traffic on other people's messages. Decided 2026-12-07: no
+ * switch — everyone helps the network, and [RelayConditionsRows] below are
+ * the limits.
  *
  * Its own markup, not [org.min.android.ui.components.MinRow]: that one cuts
  * the caption into ONE line with an ellipsis. The smoke test caught this — the uiautomator dump
@@ -642,11 +626,10 @@ private fun AddDialog(
  * ([RelayConditionsRows]), not as a third state.
  */
 @Composable
-private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {
+private fun RelayRow() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .switchRow(on = on, onChange = onToggle)
             .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
@@ -655,23 +638,13 @@ private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {
             modifier = Modifier
                 .size(MinDimens.rowTile)
                 .clip(MinShapes.rowTile)
-                .background(
-                    if (on) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
-                    } else {
-                        MaterialTheme.minColors.surface2
-                    },
-                ),
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 MinIcons.ViaRelay,
                 null,
-                tint = if (on) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.minColors.text3
-                },
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -688,7 +661,6 @@ private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {
                 modifier = Modifier.padding(top = MinSpacing.s4),
             )
         }
-        Switch(checked = on, onCheckedChange = null)
     }
 }
 

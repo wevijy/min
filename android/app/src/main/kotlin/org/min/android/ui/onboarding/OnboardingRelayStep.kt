@@ -31,11 +31,11 @@ import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.minColors
 
 /**
- * TASK-435: the onboarding question "help the network?". It says what relay
+ * TASK-435: the onboarding step "you help the network". It says what relay
  * gives, what it costs and under which conditions, and that the phone cannot
- * read what it passes on; the answer sets the relay toggle of Settings →
- * Network. The default conditions are named because they are what the user
- * agrees to.
+ * read what it passes on. Decided 2026-12-07: relay has no full off, only
+ * limits in Settings → Network, so this is a statement, not a question. The
+ * default conditions are named because they are what the user agrees to.
  */
 @Composable
 internal fun OnboardingRelayStep() {
@@ -88,19 +88,14 @@ internal fun OnboardingRelayStep() {
     }
 }
 
-/** The answer buttons under [OnboardingRelayStep]; [onAnswer] gets the wish to relay. */
+/** The button under [OnboardingRelayStep]: "Got it" ends onboarding. */
 @Composable
-internal fun OnboardingRelayButtons(onAnswer: (Boolean) -> Unit) {
+internal fun OnboardingRelayButtons(onContinue: () -> Unit) {
     PillButton(
-        text = stringResource(R.string.onb_relay_yes),
-        onClick = { onAnswer(true) },
+        text = stringResource(R.string.onb_relay_ok),
+        onClick = onContinue,
         modifier = Modifier.fillMaxWidth(),
         primary = true,
-    )
-    PillButton(
-        text = stringResource(R.string.onb_relay_no),
-        onClick = { onAnswer(false) },
-        modifier = Modifier.fillMaxWidth(),
     )
     Text(
         text = stringResource(R.string.onb_relay_hint),
@@ -121,7 +116,7 @@ private fun OnboardingRelayPreview() {
         ) {
             Box(modifier = Modifier.padding(horizontal = MinSpacing.s8)) { OnboardingRelayStep() }
             Spacer(Modifier.height(MinSpacing.s16))
-            OnboardingRelayButtons(onAnswer = {})
+            OnboardingRelayButtons(onContinue = {})
         }
     }
 }

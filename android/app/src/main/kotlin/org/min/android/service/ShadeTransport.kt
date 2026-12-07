@@ -70,13 +70,6 @@ private fun wifiIcon(state: PillState): Int =
 private fun bleIcon(state: PillState): Int =
     if (state == PillState.DOWN) R.drawable.ic_shade_ble_down else R.drawable.ic_shade_ble_on
 
-/**
- * The transports after a tap on the [wifi] button (else the Bluetooth one):
- * that one flips, the other stays — the pills' `setTransport(!wifiOn, bleOn)`.
- */
-fun shadeToggle(wifi: Boolean, wifiOn: Boolean, bleOn: Boolean): Pair<Boolean, Boolean> =
-    if (wifi) !wifiOn to bleOn else wifiOn to !bleOn
-
 /** The button's text, as the pill writes it: "Wi-Fi · on". */
 fun shadeLabel(context: Context, button: ShadeButton): String =
     context.getString(button.name) + context.getString(R.string.nearby_pill_separator) + context.getString(button.state)
