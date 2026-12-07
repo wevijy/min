@@ -415,6 +415,10 @@
     <string name="voice_stop">Остановить</string>
     <!-- TASK-426: точка на нашем голосовом, которое собеседник ещё не запускал. -->
     <string name="voice_unheard">Не прослушано</string>
+    <!-- TASK-662: скорость голосовых и видео. -->
+    <string name="playback_speed_cd">Скорость воспроизведения %1$s</string>
+    <string name="playback_speed_change">Сменить скорость</string>
+    <string name="playback_speed_choose">Выбрать скорость</string>
     <string name="voice_open_chat">Открыть чат</string>
     <!-- MSGR-APPLOCK: экран-замок (honest: PIN — deterrent поверх SEC-1,
          recovery нет; сброс снимает замок, сообщения целы) -->

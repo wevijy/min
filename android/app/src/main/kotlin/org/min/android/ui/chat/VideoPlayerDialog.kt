@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -29,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -42,8 +45,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -58,11 +63,17 @@ import androidx.media3.ui.compose.state.rememberProgressStateWithTickInterval
 import org.min.android.R
 import org.min.android.media.MediaOrigin
 import org.min.android.media.OpenVideo
+import org.min.android.media.PlaybackSpeeds
 import org.min.android.media.durationText
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.SpeedChip
+import org.min.android.ui.components.glassPanel
+import org.min.android.ui.components.speedLabel
 import org.min.android.ui.theme.MinMotion
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
+import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.theme.minGlass
 import org.min.android.ui.theme.viewerAccent
 import org.min.android.ui.theme.ViewerGround
 import org.min.android.ui.theme.ViewerInk
@@ -82,6 +93,7 @@ import timber.log.Timber
  * belongs to `MediaViewer` — it survives rotation
  * and is released by closing, the app lock or logout, not by this
  * composition. A video Media3 cannot play calls [onUnplayable].
+ * TASK-662: [speed] is the viewer's video speed, [onSpeed] picks another.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -91,6 +103,8 @@ fun VideoPlayerDialog(
     onUnplayable: () -> Unit,
     onShare: () -> Unit,
     onSave: () -> Unit,
+    speed: Float,
+    onSpeed: (Float) -> Unit,
 ) {
     val player = open.handle.player ?: return
     val unplayable by rememberUpdatedState(onUnplayable)
@@ -149,6 +163,8 @@ fun VideoPlayerDialog(
                     player,
                     playPause,
                     sizeText = humanSize(LocalContext.current, open.video.size),
+                    speed = speed,
+                    onSpeed = onSpeed,
                     onTouched = panels::touched,
                     modifier = Modifier,
                 )
@@ -184,6 +200,8 @@ private fun PlayerControls(
     player: Player,
     playPause: PlayPauseButtonState,
     sizeText: String,
+    speed: Float,
+    onSpeed: (Float) -> Unit,
     onTouched: () -> Unit,
     modifier: Modifier,
 ) {
@@ -196,12 +214,18 @@ private fun PlayerControls(
         durationMs = progress.durationMs.coerceAtLeast(0L),
         sizeText = sizeText,
         onSeek = player::seekTo,
+        speed = speed,
+        onSpeed = onSpeed,
         onTouched = onTouched,
         modifier = modifier,
     )
 }
 
-/** The seek bar, then play/pause, the position over the length, and the size. */
+/**
+ * The seek bar, then play/pause, the position over the length, the speed
+ * and the size. TASK-662: the speed pill opens [VideoSpeedOptions] above the
+ * seek bar; a pick closes it.
+ */
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VideoControls(
@@ -212,10 +236,14 @@ private fun VideoControls(
     durationMs: Long,
     sizeText: String,
     onSeek: (Long) -> Unit,
+    speed: Float,
+    onSpeed: (Float) -> Unit,
     onTouched: () -> Unit,
     modifier: Modifier,
+    speedsOpen: Boolean = false,
 ) {
     var dragged by remember { mutableStateOf<Float?>(null) }
+    var choosing by remember { mutableStateOf(speedsOpen) }
     val fraction = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f
     val shownMs = dragged?.let { (it * durationMs).toLong() } ?: positionMs
     val seekLabel = stringResource(R.string.video_seek)
@@ -228,6 +256,18 @@ private fun VideoControls(
             .windowInsetsPadding(viewerInsets(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
             .padding(start = MinSpacing.s12, end = MinSpacing.s12, top = MinSpacing.s12, bottom = MinSpacing.s20),
     ) {
+        AnimatedVisibility(
+            choosing,
+            enter = MinMotion.enter(),
+            exit = MinMotion.exit(),
+            modifier = Modifier.align(Alignment.End),
+        ) {
+            VideoSpeedOptions(speed) {
+                onSpeed(it)
+                choosing = false
+                onTouched()
+            }
+        }
         Slider(
             value = (dragged ?: fraction).coerceIn(0f, 1f),
             onValueChange = {
@@ -270,12 +310,60 @@ private fun VideoControls(
                 style = MaterialTheme.typography.bodySmall,
             )
             Spacer(Modifier.weight(1f))
+            SpeedChip(
+                speed = speed,
+                ink = ViewerInk,
+                ground = ViewerTrack,
+                onClickLabel = stringResource(R.string.playback_speed_choose),
+                onClick = {
+                    choosing = !choosing
+                    onTouched()
+                },
+                modifier = Modifier.padding(end = MinSpacing.s4),
+            )
             Text(
                 sizeText,
                 color = ViewerInk2,
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(end = MinSpacing.s8),
             )
+        }
+    }
+}
+
+/**
+ * TASK-662: the video speeds on a glass capsule (TASK-644's glass; over the
+ * video there is nothing it can blur, so it is the glass's dark backing). The
+ * chosen one is in the accent; each is a radio button for TalkBack.
+ */
+@Composable
+private fun VideoSpeedOptions(speed: Float, onPick: (Float) -> Unit) {
+    val accent = viewerAccent()
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .padding(bottom = MinSpacing.s4)
+            .glassPanel(minGlass(dark = true), backdrop = null, shape = MinShapes.tabBar)
+            .padding(horizontal = MinSpacing.s4)
+            .selectableGroup(),
+    ) {
+        PlaybackSpeeds.VIDEO.forEach { option ->
+            val chosen = option == speed
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .selectable(selected = chosen, role = Role.RadioButton, onClick = { onPick(option) })
+                    .padding(horizontal = MinSpacing.s8),
+            ) {
+                Text(
+                    speedLabel(option),
+                    color = if (chosen) accent else ViewerInk2,
+                    fontWeight = if (chosen) FontWeight.SemiBold else null,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -307,8 +395,11 @@ private fun VideoPlayerChromePreview() {
                 durationMs = 135_000,
                 sizeText = "18.6 MB",
                 onSeek = {},
+                speed = 1.25f,
+                onSpeed = {},
                 onTouched = {},
                 modifier = Modifier.align(Alignment.BottomCenter),
+                speedsOpen = true,
             )
         }
     }

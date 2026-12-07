@@ -55,7 +55,17 @@ interface VideoHandle {
     val player: Player?
     fun pause()
     fun release()
+    fun positionMs(): Long
+
+    /** `<= 0` while unknown. */
+    fun durationMs(): Long
+
+    /** Play at [speed]; the pitch stays. */
+    fun setSpeed(speed: Float)
 }
+
+/** TASK-662: where a video starts and how fast it plays. */
+data class VideoStart(val positionMs: Long = 0, val speed: Float = PlaybackSpeeds.NORMAL)
 
 class OpenVideo(val video: PlayableVideo, val origin: MediaOrigin, val handle: VideoHandle)
 
@@ -71,6 +81,9 @@ class OpenVideo(val video: PlayableVideo, val origin: MediaOrigin, val handle: V
  * - [purge] (app lock in the background, `resetNode`) erases the picture's
  *   pixels and releases the video's player with its buffers. A decode that
  *   ends after a close or a purge erases what it made instead of showing it.
+ * - TASK-662: a closed video leaves its position in [positions] (memory only,
+ *   forgotten by [purge]) and opens there again; [videoSpeed] is the speed of
+ *   this run of the app, for the open video and the next ones.
  *
  * Main thread only.
  */
@@ -78,13 +91,19 @@ class MediaViewer(
     private val scope: CoroutineScope,
     private val decode: suspend (ByteArray) -> ViewerPicture?,
     private val pauseVoice: () -> Unit,
-    private val videoFactory: (PlayableVideo) -> VideoHandle,
+    private val videoFactory: (PlayableVideo, VideoStart) -> VideoHandle,
 ) {
     private val _image = MutableStateFlow<ViewerImage?>(null)
     val image: StateFlow<ViewerImage?> = _image.asStateFlow()
 
     private val _video = MutableStateFlow<OpenVideo?>(null)
     val video: StateFlow<OpenVideo?> = _video.asStateFlow()
+
+    private val _videoSpeed = MutableStateFlow(PlaybackSpeeds.NORMAL)
+    val videoSpeed: StateFlow<Float> = _videoSpeed.asStateFlow()
+
+    /** Keyed by the file id, which never leaves the process from here. */
+    private val positions = ResumePositions()
 
     /** Bumped by every open and close: a decode of an older one is stale. */
     private var imageGeneration = 0
@@ -113,13 +132,21 @@ class MediaViewer(
     fun openVideo(video: PlayableVideo, origin: MediaOrigin) {
         closeVideo()
         pauseVoice()
-        _video.value = OpenVideo(video, origin, videoFactory(video))
+        val start = VideoStart(positions.startOf(video.fileIdHex), _videoSpeed.value)
+        _video.value = OpenVideo(video, origin, videoFactory(video, start))
     }
 
     fun closeVideo() {
         val open = _video.value ?: return
         _video.value = null
+        positions.record(open.video.fileIdHex, open.handle.positionMs(), open.handle.durationMs())
         open.handle.release()
+    }
+
+    /** The speed of the open video and of the next ones. */
+    fun setVideoSpeed(speed: Float) {
+        _videoSpeed.value = speed
+        _video.value?.handle?.setSpeed(speed)
     }
 
     /**
@@ -133,5 +160,6 @@ class MediaViewer(
     fun purge() {
         closeImage()
         closeVideo()
+        positions.clear()
     }
 }

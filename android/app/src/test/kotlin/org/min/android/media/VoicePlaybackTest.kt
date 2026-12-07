@@ -174,6 +174,37 @@ class VoicePlaybackTest {
         assertEquals("purge keeps the failure marks", emptySet<String>(), p.failed.value)
     }
 
+    // ── TASK-662: one voice speed for the whole app ─────────────────────
+
+    @Test
+    fun the_voice_speed_cycles_one_one_and_a_half_two_and_is_saved() = runTest {
+        val saved = mutableListOf<Float>()
+        val p = VoicePlayback(engineFactory = { engine }, scope = backgroundScope, saveSpeed = { saved += it })
+        assertEquals("control: a fresh install plays at 1x", 1f, p.speed.value)
+        p.toggle(voice("a"))
+        p.cycleSpeed()
+        assertEquals(1.5f, p.speed.value)
+        assertEquals("the playing voice did not speed up", 1.5f, engine.lastSpeed)
+        p.cycleSpeed()
+        p.cycleSpeed()
+        assertEquals(listOf(1.5f, 2f, 1f), saved)
+        assertEquals(1f, engine.lastSpeed)
+    }
+
+    @Test
+    fun a_new_voice_starts_at_the_chosen_speed() = runTest {
+        val p = VoicePlayback(engineFactory = { engine }, scope = backgroundScope, initialSpeed = 2f)
+        p.toggle(voice("a"))
+        p.toggle(voice("b"))
+        assertEquals(listOf(2f, 2f), engine.startSpeeds)
+    }
+
+    @Test
+    fun a_saved_speed_off_the_cycle_falls_back_to_one() = runTest {
+        val p = VoicePlayback(engineFactory = { engine }, scope = backgroundScope, initialSpeed = 3.7f)
+        assertEquals(1f, p.speed.value)
+    }
+
     @Test
     fun stop_clears_now() = runTest {
         val p = playback()

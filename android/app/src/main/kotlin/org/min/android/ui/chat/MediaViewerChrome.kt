@@ -65,6 +65,7 @@ internal fun MediaViewerHost(
 ) {
     val image by viewer.image.collectAsState()
     val video by viewer.video.collectAsState()
+    val videoSpeed by viewer.videoSpeed.collectAsState()
     image?.let { open ->
         ImageViewerDialog(
             open,
@@ -84,6 +85,8 @@ internal fun MediaViewerHost(
             },
             onShare = { files.share(id) },
             onSave = { files.save(id) },
+            speed = videoSpeed,
+            onSpeed = viewer::setVideoSpeed,
         )
     }
 }

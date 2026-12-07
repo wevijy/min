@@ -414,6 +414,11 @@
     <string name="voice_open_chat">Open the chat</string>
     <!-- TASK-426: the dot on our voice note the peer has not started. -->
     <string name="voice_unheard">Not heard yet</string>
+    <!-- TASK-662: playback speed of voice notes and videos. -->
+    <string name="playback_speed" translatable="false">%1$s×</string>
+    <string name="playback_speed_cd">Playback speed %1$s</string>
+    <string name="playback_speed_change">Change the speed</string>
+    <string name="playback_speed_choose">Choose the speed</string>
     <!-- MSGR-APPLOCK: lock screen (honest: PIN = deterrent over SEC-1,
          no recovery; reset removes the lock, messages stay intact) -->
     <string name="applock_enter_pin">Enter PIN</string>

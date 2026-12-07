@@ -86,7 +86,7 @@ class A11yStateTest {
     fun nowPlayingBarFitsLargeFont() {
         val now = VoiceNow("k", "Konstantin Konstantinopolsky", chat = null, positionMs = 61_000, durationMs = 125_000, playing = true)
         show(fontScale = LARGEST) {
-            Column(Modifier.width(360.dp)) { NowPlayingContent(now = now, onToggle = {}, onStop = {}, onOpen = {}) }
+            Column(Modifier.width(360.dp)) { NowPlayingContent(now = now, speed = 1.5f, onToggle = {}, onSpeed = {}, onStop = {}, onOpen = {}) }
         }
         val cut = mutableListOf<String>()
         var texts = 0

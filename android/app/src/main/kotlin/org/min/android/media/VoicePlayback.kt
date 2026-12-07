@@ -61,6 +61,9 @@ interface VoiceEngine {
     fun pause()
     fun seekTo(ms: Long)
 
+    /** Play at [speed] from now on, this clip and the next ones; the pitch stays. */
+    fun setSpeed(speed: Float)
+
     /** Drop the clip and free the decoder. */
     fun stop()
     fun positionMs(): Long
@@ -78,14 +81,24 @@ interface VoiceEngine {
  *
  * One engine for all clips, so starting a voice stops the previous one by
  * construction; the engine takes audio focus for the clip it plays.
+ *
+ * TASK-662: one [speed] for every voice of the app, cycled by [cycleSpeed]
+ * from the bubble or the "now playing" bar. It says nothing about any clip,
+ * so it is a plain preference: [initialSpeed] is the stored one, [saveSpeed]
+ * stores a new one.
  */
 class VoicePlayback(
     engineFactory: () -> VoiceEngine,
     private val scope: CoroutineScope,
     private val tickMs: Long = 100,
+    initialSpeed: Float = PlaybackSpeeds.NORMAL,
+    private val saveSpeed: (Float) -> Unit = {},
 ) {
     private val _now = MutableStateFlow<VoiceNow?>(null)
     val now: StateFlow<VoiceNow?> = _now.asStateFlow()
+
+    private val _speed = MutableStateFlow(PlaybackSpeeds.voiceOrNormal(initialSpeed))
+    val speed: StateFlow<Float> = _speed.asStateFlow()
 
     /** Clips whose last attempt failed; a new attempt clears the mark. */
     private val _failed = MutableStateFlow<Set<String>>(emptySet())
@@ -150,6 +163,14 @@ class VoicePlayback(
         _failed.value = emptySet()
     }
 
+    /** 1× → 1.5× → 2× → 1×: the voice that plays speeds up at once, and so does every next one. */
+    fun cycleSpeed() {
+        val next = PlaybackSpeeds.nextVoice(_speed.value)
+        _speed.value = next
+        if (engineLazy.isInitialized()) engine.setSpeed(next)
+        saveSpeed(next)
+    }
+
     fun resume() {
         val cur = _now.value ?: return
         engine.resume()
@@ -160,7 +181,10 @@ class VoicePlayback(
     private fun begin(voice: VoiceSource, fromMs: Long) {
         _failed.update { it - voice.key }
         stopTicker()
-        val started = runCatching { engine.start(voice.bytes, fromMs) }
+        val started = runCatching {
+            engine.setSpeed(_speed.value)
+            engine.start(voice.bytes, fromMs)
+        }
         if (started.isFailure) {
             fail(voice.key, started.exceptionOrNull())
             return

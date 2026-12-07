@@ -3,10 +3,12 @@ package org.min.android.media
 
 import android.content.Context
 import androidx.annotation.OptIn
+import androidx.annotation.VisibleForTesting
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ByteArrayDataSource
@@ -33,6 +35,9 @@ class ExoVoiceEngine(context: Context) : VoiceEngine {
     /** The decrypted clip; dropped on [stop], so a released engine holds no voice. */
     @Volatile
     private var clip: ByteArray? = null
+
+    /** TASK-662: kept across clips; a new player takes it in [build]. */
+    private var speed = PlaybackSpeeds.NORMAL
 
     override fun listen(listener: VoiceEngine.Listener) {
         this.listener = listener
@@ -61,6 +66,15 @@ class ExoVoiceEngine(context: Context) : VoiceEngine {
         player?.seekTo(ms)
     }
 
+    override fun setSpeed(speed: Float) {
+        this.speed = speed
+        player?.setPlaybackSpeed(speed)
+    }
+
+    /** What the player plays at, for the test that reads the pitch back; `null` with no clip. */
+    @VisibleForTesting
+    internal fun playbackParameters(): PlaybackParameters? = player?.playbackParameters
+
     override fun stop() {
         player?.release()
         player = null
@@ -83,7 +97,11 @@ class ExoVoiceEngine(context: Context) : VoiceEngine {
             )
             .setHandleAudioBecomingNoisy(true)
             .build()
-            .also { it.addListener(Events()) }
+            .also {
+                it.addListener(Events())
+                // Speed only: the pitch stays at 1, so a fast voice does not turn into a cartoon.
+                it.setPlaybackSpeed(speed)
+            }
 
     private inner class Events : Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {

@@ -17,10 +17,15 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
  * engine holds focus too) or another app's music pauses instead of sounding
  * under the video, and it pauses when the headphones are pulled out.
  *
- * Starts playing on creation; [MediaViewer] owns it and [release]s it.
+ * Starts playing on creation at [start] (TASK-662: the position it was left
+ * at and the chosen speed); [MediaViewer] owns it and [release]s it.
  */
 @OptIn(UnstableApi::class)
-class ExoVideoHandle(context: Context, video: PlayableVideo) : VideoHandle {
+class ExoVideoHandle(
+    context: Context,
+    video: PlayableVideo,
+    start: VideoStart = VideoStart(),
+) : VideoHandle {
     override val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext)
         .setAudioAttributes(
             AudioAttributes.Builder()
@@ -42,7 +47,10 @@ class ExoVideoHandle(context: Context, video: PlayableVideo) : VideoHandle {
                             .setMimeType(video.mime)
                             .build(),
                     ),
+                    start.positionMs,
             )
+            // Speed only: the pitch stays at 1.
+            setPlaybackSpeed(start.speed)
             playWhenReady = true
             prepare()
         }
@@ -53,5 +61,13 @@ class ExoVideoHandle(context: Context, video: PlayableVideo) : VideoHandle {
 
     override fun release() {
         player.release()
+    }
+
+    override fun positionMs(): Long = player.currentPosition
+
+    override fun durationMs(): Long = player.duration.takeIf { it != C.TIME_UNSET } ?: 0
+
+    override fun setSpeed(speed: Float) {
+        player.setPlaybackSpeed(speed)
     }
 }

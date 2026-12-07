@@ -95,7 +95,7 @@ class ViewerSystemBarsTest {
         try {
             val open = OpenVideo(video, MediaOrigin("Alexandra", 0L, ""), handle)
             compose.setContent {
-                MinTheme { VideoPlayerDialog(open, onClose = {}, onUnplayable = {}, onShare = {}, onSave = {}) }
+                MinTheme { VideoPlayerDialog(open, onClose = {}, onUnplayable = {}, onShare = {}, onSave = {}, speed = 1f, onSpeed = {}) }
             }
             compose.waitForIdle()
             val window = dialogWindow()
@@ -125,7 +125,7 @@ class ViewerSystemBarsTest {
         try {
             val open = OpenVideo(video, MediaOrigin("Alexandra", 0L, ""), handle)
             compose.setContent {
-                MinTheme { VideoPlayerDialog(open, onClose = {}, onUnplayable = {}, onShare = {}, onSave = {}) }
+                MinTheme { VideoPlayerDialog(open, onClose = {}, onUnplayable = {}, onShare = {}, onSave = {}, speed = 1f, onSpeed = {}) }
             }
             compose.waitForIdle()
             val views = allViews(dialogWindow().decorView)

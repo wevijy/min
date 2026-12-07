@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.R
+import org.min.android.media.PlaybackSpeeds
 import org.min.android.media.VoiceChat
 import org.min.android.media.VoiceNow
 import org.min.android.ui.chat.LocalVoicePlayback
@@ -45,9 +46,12 @@ import org.min.android.ui.theme.minColors
 fun NowPlayingBar(onOpenChat: (VoiceChat) -> Unit, modifier: Modifier = Modifier) {
     val playback = LocalVoicePlayback.current ?: return
     val now = playback.now.collectAsState().value ?: return
+    val speed = playback.speed.collectAsState().value
     NowPlayingContent(
         now = now,
+        speed = speed,
         onToggle = { if (now.playing) playback.pause() else playback.resume() },
+        onSpeed = playback::cycleSpeed,
         onStop = playback::stop,
         onOpen = { now.chat?.let(onOpenChat) },
         modifier = modifier,
@@ -57,7 +61,9 @@ fun NowPlayingBar(onOpenChat: (VoiceChat) -> Unit, modifier: Modifier = Modifier
 @Composable
 internal fun NowPlayingContent(
     now: VoiceNow,
+    speed: Float,
     onToggle: () -> Unit,
+    onSpeed: () -> Unit,
     onStop: () -> Unit,
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
@@ -114,6 +120,15 @@ internal fun NowPlayingContent(
                     maxLines = 1,
                 )
             }
+            // TASK-662: the same app-wide voice speed as the bubble's chip.
+            val speedInk = if (speed == PlaybackSpeeds.NORMAL) MaterialTheme.minColors.text2 else MaterialTheme.colorScheme.primary
+            SpeedChip(
+                speed = speed,
+                ink = speedInk,
+                ground = speedInk.copy(alpha = SPEED_GROUND_ALPHA),
+                onClickLabel = stringResource(R.string.playback_speed_change),
+                onClick = onSpeed,
+            )
             IconButton(onClick = onStop) {
                 Icon(
                     MinIcons.X,
@@ -147,7 +162,9 @@ private fun NowPlayingPreview() {
                 durationMs = 94_000,
                 playing = true,
             ),
+            speed = 1.5f,
             onToggle = {},
+            onSpeed = {},
             onStop = {},
             onOpen = {},
         )

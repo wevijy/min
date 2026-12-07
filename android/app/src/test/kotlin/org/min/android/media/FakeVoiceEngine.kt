@@ -28,6 +28,7 @@ class FakeVoiceEngine : VoiceEngine {
         position = fromMs
         playing = true
         starts++
+        startSpeeds += lastSpeed
     }
 
     override fun resume() {
@@ -47,6 +48,16 @@ class FakeVoiceEngine : VoiceEngine {
         loaded = null
         playing = false
         stops++
+    }
+
+    /** The playback speed the engine was last given. */
+    var lastSpeed = 1f
+
+    /** The speed the clip of each [start] began at, in order. */
+    val startSpeeds = mutableListOf<Float>()
+
+    override fun setSpeed(speed: Float) {
+        lastSpeed = speed
     }
 
     override fun positionMs(): Long = position

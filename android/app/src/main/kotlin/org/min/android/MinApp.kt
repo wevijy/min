@@ -441,6 +441,9 @@ class MinApp : Application() {
         org.min.android.media.VoicePlayback(
             engineFactory = { org.min.android.media.ExoVoiceEngine(this) },
             scope = kotlinx.coroutines.MainScope(),
+            // TASK-662: the voice speed says nothing about any clip — a plain preference.
+            initialSpeed = prefs.getFloat(KEY_VOICE_SPEED, org.min.android.media.PlaybackSpeeds.NORMAL),
+            saveSpeed = { prefs.edit().putFloat(KEY_VOICE_SPEED, it).apply() },
         )
     }
     val voicePlayback: org.min.android.media.VoicePlayback by voicePlaybackLazy
@@ -462,7 +465,7 @@ class MinApp : Application() {
                 }
             },
             pauseVoice = { if (voicePlaybackLazy.isInitialized()) voicePlayback.pause() },
-            videoFactory = { video -> org.min.android.media.ExoVideoHandle(this, video) },
+            videoFactory = { video, start -> org.min.android.media.ExoVideoHandle(this, video, start) },
         )
     }
     val mediaViewer: org.min.android.media.MediaViewer by mediaViewerLazy
@@ -899,6 +902,7 @@ class MinApp : Application() {
         const val KEY_CLIPBOARD_CLEAR_S = "clipboard_clear_s" // TASK-595 (default 60)
         const val KEY_SELF_SCRSEC = "self_screen_security" // SCRSEC-2 B (default OFF)
         const val KEY_BACKGROUND_DELIVERY = "background_delivery" // FT-net4 (default ON)
+        const val KEY_VOICE_SPEED = "voice_speed" // TASK-662 (default 1x)
         const val KEY_RELAY_ONLY_CHARGING = "relay_only_charging" // TASK-435 (default OFF)
         const val KEY_RELAY_MIN_BATTERY = "relay_min_battery" // TASK-435 (default 20, TASK-579)
         const val KEY_RELAY_TCP_METERED = "relay_tcp_metered" // TASK-435 (default OFF)

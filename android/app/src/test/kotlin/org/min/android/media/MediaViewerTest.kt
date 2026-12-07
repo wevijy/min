@@ -34,15 +34,23 @@ class MediaViewerTest {
         }
     }
 
-    private class FakeVideo : VideoHandle {
+    private class FakeVideo(val start: VideoStart) : VideoHandle {
         override val player: androidx.media3.common.Player? = null
         var paused = false
         var released = false
+        var position = start.positionMs
+        var duration = 0L
+        var lastSpeed = start.speed
         override fun pause() {
             paused = true
         }
         override fun release() {
             released = true
+        }
+        override fun positionMs(): Long = position
+        override fun durationMs(): Long = duration
+        override fun setSpeed(speed: Float) {
+            lastSpeed = speed
         }
     }
 
@@ -62,7 +70,7 @@ class MediaViewerTest {
         scope = backgroundScope,
         decode = decode,
         pauseVoice = voice::pause,
-        videoFactory = { FakeVideo().also(videos::add) },
+        videoFactory = { _, start -> FakeVideo(start).also(videos::add) },
     )
 
     @Test
@@ -181,6 +189,84 @@ class MediaViewerTest {
         runCurrent()
         assertTrue(pictures[0].erased)
         assertFalse(pictures[1].erased)
+    }
+
+    // ── TASK-662: speed and resume ────────────────────────────────────────
+
+    /** Open [video], let it reach [positionMs] of [durationMs], close it. */
+    private fun MediaViewer.watch(positionMs: Long, durationMs: Long) {
+        openVideo(this@MediaViewerTest.video, origin)
+        videos.last().position = positionMs
+        videos.last().duration = durationMs
+        closeVideo()
+    }
+
+    @Test
+    fun a_long_video_reopens_where_it_was_left() = runTest {
+        val v = viewer()
+        v.watch(positionMs = 40_000, durationMs = 135_000)
+        v.openVideo(video, origin)
+        assertEquals(40_000L, videos.last().start.positionMs)
+    }
+
+    @Test
+    fun resume_position_restarts_after_the_end() = runTest {
+        val v = viewer()
+        v.watch(positionMs = 40_000, durationMs = 135_000)
+        v.openVideo(video, origin)
+        assertEquals("control: the position was kept", 40_000L, videos.last().start.positionMs)
+        videos.last().position = 135_000
+        videos.last().duration = 135_000
+        v.closeVideo()
+        v.openVideo(video, origin)
+        assertEquals("a video seen to the end opened at its end", 0L, videos.last().start.positionMs)
+    }
+
+    @Test
+    fun a_short_video_or_one_barely_started_opens_from_the_start() = runTest {
+        val v = viewer()
+        v.watch(positionMs = 30_000, durationMs = 45_000)
+        v.openVideo(video, origin)
+        assertEquals("a 45 s clip resumed", 0L, videos.last().start.positionMs)
+        v.closeVideo()
+        v.watch(positionMs = 3_000, durationMs = 135_000)
+        v.openVideo(video, origin)
+        assertEquals("3 s in counts as not started", 0L, videos.last().start.positionMs)
+    }
+
+    @Test
+    fun the_lock_and_the_purge_forget_every_position() = runTest {
+        val v = viewer()
+        v.watch(positionMs = 40_000, durationMs = 135_000)
+        v.background(locked = true)
+        v.openVideo(video, origin)
+        assertEquals("a position outlived the lock", 0L, videos.last().start.positionMs)
+        v.closeVideo()
+        v.watch(positionMs = 40_000, durationMs = 135_000)
+        v.purge()
+        v.openVideo(video, origin)
+        assertEquals("a position outlived the purge", 0L, videos.last().start.positionMs)
+    }
+
+    @Test
+    fun the_background_without_the_lock_keeps_the_position() = runTest {
+        val v = viewer()
+        v.watch(positionMs = 40_000, durationMs = 135_000)
+        v.background(locked = false)
+        v.openVideo(video, origin)
+        assertEquals(40_000L, videos.last().start.positionMs)
+    }
+
+    @Test
+    fun the_video_speed_applies_to_the_open_video_and_the_next() = runTest {
+        val v = viewer()
+        v.openVideo(video, origin)
+        assertEquals("control: a first video plays at 1x", 1f, videos.last().lastSpeed)
+        v.setVideoSpeed(1.5f)
+        assertEquals(1.5f, videos.last().lastSpeed)
+        assertEquals(1.5f, v.videoSpeed.value)
+        v.openVideo(video, origin)
+        assertEquals(1.5f, videos.last().start.speed)
     }
 
     // ── MinApp wires the purge where the voice's purge already is ────────

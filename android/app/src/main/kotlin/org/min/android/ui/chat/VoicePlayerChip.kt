@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.min.android.R
+import org.min.android.media.PlaybackSpeeds
 import org.min.android.media.VoiceChat
 import org.min.android.media.VoiceInfo
 import org.min.android.media.VoiceInfos
@@ -60,6 +62,8 @@ import org.min.android.media.durationText
 import org.min.android.media.poolMax
 import org.min.android.media.voiceKey
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.SPEED_GROUND_ALPHA
+import org.min.android.ui.components.SpeedChip
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
@@ -92,6 +96,8 @@ internal data class VoiceView(
     val sizeText: String,
     /** TASK-426: a voice note not heard yet ([showsUnheardDot]); a dot at rest. */
     val unheard: Boolean = false,
+    /** TASK-662: the app's voice speed; its chip shows while this voice plays or is paused. */
+    val speed: Float = PlaybackSpeeds.NORMAL,
 )
 
 /**
@@ -159,6 +165,7 @@ fun VoicePlayerChip(
         wave = measured?.wave,
         sizeText = sizeText,
         unheard = unheard,
+        speed = playback?.speed?.collectAsState()?.value ?: PlaybackSpeeds.NORMAL,
     )
     val title = if (mine) stringResource(R.string.voice_author_you) else chat?.name.orEmpty()
     val source = remember(measured, bytes, title, chat) {
@@ -170,6 +177,7 @@ fun VoicePlayerChip(
         mine = mine,
         onToggle = { source?.let { playback?.toggle(it) } },
         onSeek = { f -> source?.let { playback?.seek(it, f) } },
+        onSpeed = { playback?.cycleSpeed() },
         modifier = modifier,
     )
 }
@@ -182,6 +190,7 @@ internal fun VoiceBubbleContent(
     onToggle: () -> Unit,
     onSeek: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    onSpeed: () -> Unit = {},
     scrubPreview: Float? = null,
 ) {
     val played = if (mine) MaterialTheme.minColors.bubbleMeInk else MaterialTheme.colorScheme.primary
@@ -263,6 +272,7 @@ internal fun VoiceBubbleContent(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
                     text = text,
@@ -285,9 +295,31 @@ internal fun VoiceBubbleContent(
                             .semantics { contentDescription = unheardCd },
                     )
                 }
+                if (view.mode == VoiceMode.Playing || view.mode == VoiceMode.Paused) {
+                    Spacer(Modifier.weight(1f))
+                    VoiceSpeedChip(view.speed, played, meta, onSpeed)
+                }
             }
         }
     }
+}
+
+/**
+ * TASK-662: the voice speed at the end of the meta line, as in Telegram: in
+ * the meta colour at 1×, in the played colour when faster. The line keeps its
+ * height — the pill is no taller than the text beside it.
+ */
+@Composable
+private fun VoiceSpeedChip(speed: Float, played: Color, meta: Color, onSpeed: () -> Unit) {
+    val ink = if (speed == PlaybackSpeeds.NORMAL) meta else played
+    SpeedChip(
+        speed = speed,
+        ink = ink,
+        ground = ink.copy(alpha = SPEED_GROUND_ALPHA),
+        onClickLabel = stringResource(R.string.playback_speed_change),
+        onClick = onSpeed,
+        fullTarget = false,
+    )
 }
 
 @Composable
@@ -488,6 +520,17 @@ private fun VoiceStatesPreview() {
             )
             PreviewVoice(
                 VoiceView(VoiceMode.Paused, positionMs = 8_000, durationMs = 27_000, wave = PREVIEW_WAVE, sizeText = "92.4 KB"),
+                mine = true,
+            )
+            PreviewVoice(
+                VoiceView(
+                    VoiceMode.Playing,
+                    positionMs = 8_000,
+                    durationMs = 27_000,
+                    wave = PREVIEW_WAVE,
+                    sizeText = "92.4 KB",
+                    speed = 1.5f,
+                ),
                 mine = true,
             )
             PreviewVoice(VoiceView(VoiceMode.Idle, durationMs = 94_000, wave = null, sizeText = size), mine = false)
