@@ -911,7 +911,7 @@ class MinApp : Application() {
         const val KEY_BACKGROUND_DELIVERY = "background_delivery" // FT-net4 (default ON)
         const val KEY_RELAY_FORWARDING = "relay_forwarding" // unit 10 (default ON, TASK-579)
         const val KEY_RELAY_ONLY_CHARGING = "relay_only_charging" // TASK-435 (default OFF)
-        const val KEY_RELAY_MIN_BATTERY = "relay_min_battery" // TASK-435 (default 50)
+        const val KEY_RELAY_MIN_BATTERY = "relay_min_battery" // TASK-435 (default 20, TASK-579)
         const val KEY_RELAY_TCP_METERED = "relay_tcp_metered" // TASK-435 (default OFF)
         const val KEY_BACKGROUND_RESEND = "background_resend" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_READ_RECEIPTS = "send_read_receipts" // MSGR-DELIVERY (default ON)
