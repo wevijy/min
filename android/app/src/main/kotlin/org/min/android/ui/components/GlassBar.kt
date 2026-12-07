@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -104,8 +105,34 @@ fun UnderGlassBar(
 
 /** The layer the glass blurs; none where this device draws no glass. */
 @Composable
-private fun rememberGlassBackdrop(): LayerBackdrop? =
-    if (GLASS_ENABLED && isRenderEffectSupported()) rememberLayerBackdrop() else null
+private fun rememberGlassBackdrop(): LayerBackdrop? {
+    val effects = GLASS_ENABLED && isRenderEffectSupported()
+    NoteGlassChoiceOnce(effects)
+    return if (effects) rememberLayerBackdrop() else null
+}
+
+/**
+ * TASK-644: a phone that shows no glass (decided 2026-12-07, Android 16) says
+ * why in its bug report: the release, whether render effects run, and the
+ * two system wishes that make the glass solid. Once per process.
+ */
+@Composable
+private fun NoteGlassChoiceOnce(effects: Boolean) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        if (glassChoiceNoted.compareAndSet(false, true)) {
+            Timber.i(
+                "glass: sdk %d effects %b contrast %b contrast text %b",
+                Build.VERSION.SDK_INT,
+                effects,
+                asksMoreContrast(context),
+                asksHighContrastText(context),
+            )
+        }
+    }
+}
+
+private val glassChoiceNoted = java.util.concurrent.atomic.AtomicBoolean(false)
 
 private fun Modifier.glassSource(backdrop: LayerBackdrop?): Modifier =
     if (backdrop == null) this else layerBackdrop(backdrop)
@@ -232,13 +259,16 @@ private fun systemAsksForContrast(): Boolean {
     return asks
 }
 
-private fun readContrastWish(context: Context): Boolean {
-    val moreContrast = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+private fun readContrastWish(context: Context): Boolean =
+    asksMoreContrast(context) || asksHighContrastText(context)
+
+private fun asksMoreContrast(context: Context): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
         (context.getSystemService(UiModeManager::class.java)?.contrast ?: 0f) > 0f
-    val highContrastText = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+
+private fun asksHighContrastText(context: Context): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
         context.getSystemService(AccessibilityManager::class.java)?.isHighContrastTextEnabled == true
-    return moreContrast || highContrastText
-}
 
 /**
  * Rows, a white block (a photo at its worst) and an accent block run under
