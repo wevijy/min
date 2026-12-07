@@ -31,47 +31,46 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ShadeNoticeShotTest {
 
-    /** TASK-480 AC#3: a hot Wi-Fi start that failed: BLE runs, Wi-Fi reads off, the line says why. */
+    /** TASK-579: Wi-Fi switched off in Settings → Network; Bluetooth has no off. */
     @Test
     @Config(qualifiers = "ru-w360dp-notnight")
-    fun wifi_failed_light() = shot("shade_wifi_failed_light", wifiOn = false, bleOn = true, ShadeOutcome.WIFI_FAILED)
+    fun wifi_off_light() = shot("shade_wifi_off_light", wifiOn = false, bleBlocker = null)
 
     @Test
     @Config(qualifiers = "ru-w360dp-night")
-    fun wifi_failed_dark() = shot("shade_wifi_failed_dark", wifiOn = false, bleOn = true, ShadeOutcome.WIFI_FAILED)
+    fun wifi_off_dark() = shot("shade_wifi_off_dark", wifiOn = false, bleBlocker = null)
 
     @Test
     @Config(qualifiers = "ru-w360dp-notnight")
-    fun wifi_failed_light_font_1_3() {
+    fun wifi_off_light_font_1_3() {
         RuntimeEnvironment.setFontScale(FONT_SCALE)
-        shot("shade_wifi_failed_light_font1.3", wifiOn = false, bleOn = true, ShadeOutcome.WIFI_FAILED)
+        shot("shade_wifi_off_light_font1.3", wifiOn = false, bleBlocker = null)
     }
 
-    /** TASK-479 AC#3: the node runs with nothing on: not connected, and how to connect. */
+    /** TASK-579: Bluetooth switched off on the phone: the indicator says "not working". */
     @Test
     @Config(qualifiers = "ru-w360dp-notnight")
-    fun nothing_on_light() = shot("shade_nothing_on_light", wifiOn = false, bleOn = false, refusal = null)
+    fun ble_down_light() = shot("shade_ble_down_light", wifiOn = true, bleBlocker = BleBlocker.ADAPTER_OFF)
 
     @Test
     @Config(qualifiers = "ru-w360dp-night")
-    fun nothing_on_dark() = shot("shade_nothing_on_dark", wifiOn = false, bleOn = false, refusal = null)
+    fun ble_down_dark() = shot("shade_ble_down_dark", wifiOn = true, bleBlocker = BleBlocker.ADAPTER_OFF)
 
     @Test
     @Config(qualifiers = "ru-w360dp-night")
-    fun nothing_on_dark_font_1_3() {
+    fun ble_down_dark_font_1_3() {
         RuntimeEnvironment.setFontScale(FONT_SCALE)
-        shot("shade_nothing_on_dark_font1.3", wifiOn = false, bleOn = false, refusal = null)
+        shot("shade_ble_down_dark_font1.3", wifiOn = true, bleBlocker = BleBlocker.ADAPTER_OFF)
     }
 
-    private fun shot(name: String, wifiOn: Boolean, bleOn: Boolean, refusal: ShadeOutcome?) {
+    private fun shot(name: String, wifiOn: Boolean, bleBlocker: BleBlocker?) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
             Configuration.UI_MODE_NIGHT_YES
-        val anyOn = wifiOn || bleOn
         val notice = ServiceNotice(
-            serviceNoticeTitle(activity, anyOn),
-            serviceNoticeLine(activity, anyOn, refusal, reconnecting = false, peers = 0),
-            shadeButtons(wifiOn, bleOn, bleBlocker = null),
+            activity.getString(R.string.svc_notif_title),
+            serviceNoticeLine(activity, reconnecting = false, peers = 0),
+            shadeButtons(wifiOn, bleBlocker),
         )
         val tap = PendingIntent.getService(activity, 0, Intent(), PendingIntent.FLAG_IMMUTABLE)
         val column = LinearLayout(activity).apply {

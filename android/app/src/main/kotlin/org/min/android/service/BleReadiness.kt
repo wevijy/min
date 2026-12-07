@@ -111,6 +111,36 @@ fun blePermissions(sdk: Int = Build.VERSION.SDK_INT): Array<String> =
         arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
+/**
+ * TASK-579: the last answer to a BLE permission request refused a
+ * permission for good — after a second refusal or "Don't ask again" the
+ * system answers a new request with "no" at once and shows nothing, so the
+ * Bluetooth gate sends the person to Min's page in the settings instead.
+ * Set by every BLE request (the start's and the gate's), cleared once the
+ * grant is in place.
+ */
+object BlePermissionAnswer {
+    private val forGoodFlow = MutableStateFlow(false)
+    val refusedForGood: StateFlow<Boolean> = forGoodFlow.asStateFlow()
+
+    /** [answer] is the request's result; [rationale] is `shouldShowRequestPermissionRationale` after it. */
+    fun record(answer: Map<String, Boolean>, rationale: (String) -> Boolean) {
+        forGoodFlow.value = refusedForGood(answer, rationale)
+    }
+
+    fun clear() {
+        forGoodFlow.value = false
+    }
+}
+
+/**
+ * A refusal the system would still ask about again has its rationale set; a
+ * refusal for good has not (the pattern of TASK-633's camera). An empty
+ * [answer] — the request was cancelled — refuses nothing.
+ */
+internal fun refusedForGood(answer: Map<String, Boolean>, rationale: (String) -> Boolean): Boolean =
+    answer.any { (permission, granted) -> !granted && !rationale(permission) }
+
 /** The [blePermissions] this app does not hold yet. */
 fun missingBlePermissions(context: Context, sdk: Int = Build.VERSION.SDK_INT): List<String> =
     blePermissions(sdk).filter {

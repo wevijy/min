@@ -101,4 +101,19 @@ class TransportSwitchTest {
         )
         assertEquals(R.string.err_node_connect, transportErrorText("link-local on wlan0"))
     }
+
+    /**
+     * TASK-579: a switch to the same set still brings up a BLE radio that gave
+     * up (no permission or Bluetooth off at its start). The permission granted
+     * from the system settings comes back to Min as exactly this switch, and
+     * it left the radio down: the gate went away over a dead Bluetooth.
+     */
+    @Test
+    fun a_switch_brings_up_a_ble_radio_that_gave_up() {
+        assertEquals(BleSwitchMove.SPAWN, bleSwitchMove(wasBle = true, wantBle = true, radioRunning = false))
+        assertEquals(BleSwitchMove.KEEP, bleSwitchMove(wasBle = true, wantBle = true, radioRunning = true))
+        assertEquals(BleSwitchMove.SPAWN, bleSwitchMove(wasBle = false, wantBle = true, radioRunning = false))
+        assertEquals(BleSwitchMove.STOP, bleSwitchMove(wasBle = true, wantBle = false, radioRunning = true))
+        assertEquals(BleSwitchMove.KEEP, bleSwitchMove(wasBle = false, wantBle = false, radioRunning = false))
+    }
 }

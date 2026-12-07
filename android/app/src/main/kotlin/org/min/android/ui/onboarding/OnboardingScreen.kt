@@ -91,9 +91,10 @@ internal object OnboardingStep {
  *  RELAY — "help the network?": the answer sets the relay toggle → onComplete.
  *
  * A repeated entry without a mnemonic skips the rest: the relay setting
- * stays what it was (default off). Should the process die after the
- * account exists, it is already onboarded and the app starts in the main
- * screen with relay off — the side that needs consent.
+ * stays what it was (default on since TASK-579). Should the process die
+ * after the account exists, it is already onboarded and the app starts in
+ * the main screen with relay on, as a restore from a copy does (decided
+ * 2026-12-07: a fresh account helps the network).
  *
  * The former decorative steps "identity ready" (NodesArt) and the fake "scan QR"
  * (FakeQr; both buttons led to onComplete anyway) were removed as filler — adding

@@ -36,6 +36,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import org.min.android.di.AppContainer
 import org.min.android.navigation.MinNavGraph
 import org.min.android.navigation.GatedApp
@@ -43,6 +46,7 @@ import org.min.android.security.AppLockVault
 import org.min.android.security.IdentityDek
 import org.min.android.security.ScreenSecurityPolicy
 import org.min.android.security.sealedContactPrefs
+import org.min.android.service.BlePermissionAnswer
 import org.min.android.service.MinBinder
 import org.min.android.service.MinService
 import org.min.android.service.NodeViewModel
@@ -58,6 +62,8 @@ import org.min.android.store.GroupStore
 import org.min.android.store.InterfaceStore
 import org.min.android.ui.applock.LockGateScreen
 import org.min.android.ui.components.BatteryExemptionSheet
+import org.min.android.ui.gate.BluetoothGateScreen
+import org.min.android.ui.gate.rememberBluetoothGateBlocker
 import org.min.android.ui.recovery.RecoveryGateScreen
 import org.min.android.ui.theme.MinTheme
 import timber.log.Timber
@@ -88,8 +94,10 @@ class MainActivity : FragmentActivity() {
     // Step 6 S4: BLE permissions ([blePermissions]). The grant itself needs no
     // handling: the activity resumes and [restartBleOnceUnblocked] reads it.
     // TASK-450: the answer moves the start on to the Bluetooth question.
+    // TASK-579: a refusal for good sends the Bluetooth gate to the settings.
     private val blePermission =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { answer ->
+            BlePermissionAnswer.record(answer, ::shouldShowRequestPermissionRationale)
             maybeAskBluetoothEnable()
         }
 
@@ -126,6 +134,10 @@ class MainActivity : FragmentActivity() {
     // Settings → recomposition of the gate).
     private val appLockVault by lazy { AppLockVault.real(MinApp.from(this).prefs) }
     private val lockEnabled = mutableStateOf(false)
+
+    // TASK-579: the Bluetooth gate stands only after onboarding. The pref is
+    // not reactive; this field recomposes the gate when onboarding completes.
+    private val onboarded = mutableStateOf(false)
 
     // IDEXPORT #1: the same singleton as Settings-logout and RecoveryGate
     // (MinApp.recoverySession). `requires` StateFlow → the gate recomposes
@@ -228,6 +240,7 @@ class MainActivity : FragmentActivity() {
         // when the node first starts ([onOnboardingComplete]), which needs them.
         if (MinApp.from(this).isOnboarded) askStartupPermissions()
         lockEnabled.value = appLockVault.isEnabled()
+        onboarded.value = MinApp.from(this).isOnboarded
         consumeChatExtra()
         consumeIntroLink()
         // A fresh start asks for the BLE grant anyway (above).
@@ -284,6 +297,13 @@ class MainActivity : FragmentActivity() {
                     // the same "bring the node up" semantics; the flag is already cleared
                     // completeReauth → canRunNode=true).
                     val requires by recoverySession.requires.collectAsState()
+                    // TASK-579: Bluetooth is a condition of using Min ("as in
+                    // Bitchat"). Read here, above every gate, so it goes away
+                    // by itself when the cause is fixed. It stands after the
+                    // PIN: the lock is the security boundary and comes first,
+                    // the Bluetooth gate is a condition of working, not of access.
+                    val bleGate = rememberBluetoothGateBlocker()
+                        ?.takeIf { onboarded.value && MinApp.from(this@MainActivity).isOnboarded }
                     // TASK-553: the back stack outlives a gate ([GatedApp]).
                     val gate: (@Composable () -> Unit)? = if (requires) {
                         {
@@ -313,6 +333,8 @@ class MainActivity : FragmentActivity() {
                                 },
                             )
                         }
+                    } else if (bleGate != null) {
+                        { BluetoothGateScreen(bleGate) }
                     } else {
                         null
                     }
@@ -356,6 +378,7 @@ class MainActivity : FragmentActivity() {
         // (return from background / enabled in Settings) → recomposition of the gate.
         // The relock is done by ProcessLifecycleOwner ON_STOP (AppContainer.lock()).
         lockEnabled.value = appLockVault.isEnabled()
+        onboarded.value = MinApp.from(this).isOnboarded
         // SEC-9 bug-A fix: ON_STOP ALWAYS zeroes the DEK (protection against a memory
         // dump). Restoration (`unlockDek`) was tied ONLY to
         // LockGate.onUnlocked — i.e. it fired only when a PIN was set. Without a
@@ -392,6 +415,7 @@ class MainActivity : FragmentActivity() {
 
     /** Called by the nav graph when onboarding completes: bring up and bind the node. */
     fun onOnboardingComplete() {
+        onboarded.value = true
         MinApp.from(this).startNodeService()
         bindNode()
         askStartupPermissions()
@@ -566,13 +590,21 @@ class MainActivity : FragmentActivity() {
      * Bluetooth off, and nothing started it again, so the toggle showed "on"
      * over a dead radio. Back from the permission dialog or the system
      * Bluetooth settings with the blocker gone, the transport starts again.
+     *
+     * TASK-579: back from the system settings (the Bluetooth gate's "Open
+     * settings") the activity was stopped, so its bind is new and the binder
+     * not yet there; the restart waits for it instead of failing with "Min is
+     * still starting" and leaving the radio down.
      */
     private fun restartBleOnceUnblocked() {
         val app = MinApp.from(this)
         val blocked = app.bleOn && bleBlocker(this) != null
         if (bleBlockedAtResume && !blocked && app.bleOn) {
-            ViewModelProvider(this)[NodeViewModel::class.java]
-                .transport.setTransport(wifi = app.wifiOn, ble = true)
+            lifecycleScope.launch {
+                AppContainer.binder.first { it != null }
+                ViewModelProvider(this@MainActivity)[NodeViewModel::class.java]
+                    .transport.setTransport(wifi = app.wifiOn, ble = true)
+            }
         }
         bleBlockedAtResume = blocked
     }

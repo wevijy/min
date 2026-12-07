@@ -52,7 +52,10 @@ class OnboardingRelayTest {
 
     @Test
     fun yes_turns_relay_on_and_writes_it_for_the_node() {
-        assertFalse("premise: relay is off before the question", app.relayForwarding)
+        // Control: start from "off" (TASK-579 made "on" the default), so an on
+        // below is the answer, not the default.
+        app.relayForwarding = false
+        assertEquals("", configToml())
         answer(OnboardingViewModel(app), want = true)
         assertTrue(app.relayForwarding)
         assertEquals("[transport]\nmode = \"on\"\n", configToml())

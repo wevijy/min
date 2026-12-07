@@ -198,8 +198,9 @@
     <string name="net_peer_hint">127.0.0.1:4242 or 192.168.1.5:4242</string>
     <string name="net_connect">Connect</string>
     <string name="net_disconnect">Disconnect</string>
-    <string name="net_transport_off_hint">Min is not connected to anything. Turn on Wi-Fi or Bluetooth to find people nearby.</string>
     <string name="net_wifi_vpn_hint">A VPN is on, and it keeps Min from finding people nearby over Wi-Fi. Open the VPN app (an ad blocker can be one too) and exclude Min in its list of apps.</string>
+    <string name="net_wifi_sub">Finds people on the same Wi-Fi network. Turned off, Min reaches them only over Bluetooth or through an internet node.</string>
+    <string name="net_ble_sub">Always on: over it Min finds people nearby and works without the internet.</string>
 
     <string name="net_relay_label">Help the network</string>
     <string name="net_relay_title">Relay other people\'s messages</string>
@@ -244,8 +245,6 @@
     <!-- foreground service -->
     <string name="svc_notif_title">Min is running</string>
     <string name="svc_notif_idle">Waiting for connection</string>
-    <string name="svc_notif_title_off">Min is not connected to anything</string>
-    <string name="svc_notif_off">Not connected — turn on Wi-Fi or Bluetooth</string>
     <string name="svc_limit_title">Min stopped in the background</string>
     <string name="svc_limit_text">Android lets Min work in the background over the internet for 6 hours a day. Open Min to get messages again.</string>
     <string name="svc_peers">Nearby: %1$d</string>
@@ -1008,9 +1007,19 @@
     <string name="ble_blocker_no_adapter">This phone has no Bluetooth.</string>
     <string name="ble_blocker_location_off">Bluetooth cannot find anyone: location is off on this phone. Tap to turn it on.</string>
     <string name="ble_blocker_radio_failed">Bluetooth is not running: the phone would not start it. Tap, then switch Bluetooth off and on.</string>
-    <string name="nearby_hero_off_title">Search is off</string>
+    <string name="ble_gate_title">Min needs Bluetooth</string>
+    <string name="ble_gate_body">Over Bluetooth Min finds people nearby and passes messages without the internet. Without it Min does not work.</string>
+    <string name="ble_gate_ask_nearby">Allow Min to find nearby devices.</string>
+    <string name="ble_gate_ask_location">Allow Min to use Bluetooth. Android asks for this as access to location; Min does not learn where you are.</string>
+    <string name="ble_gate_denied_nearby">The permission is turned off. In Min\'s settings open Permissions and allow Nearby devices.</string>
+    <string name="ble_gate_denied_location">The permission is turned off. In Min\'s settings open Permissions and allow Location; Min does not learn where you are.</string>
+    <string name="ble_gate_adapter_off">Bluetooth is off on this phone.</string>
+    <string name="ble_gate_location_off">On this phone Bluetooth finds no one while location is off. Min does not learn where you are.</string>
+    <string name="ble_gate_btn_allow">Allow</string>
+    <string name="ble_gate_btn_settings">Open settings</string>
+    <string name="ble_gate_btn_enable">Turn on Bluetooth</string>
+    <string name="ble_gate_btn_location">Turn on location</string>
     <!-- TASK-454: the search card with the Wi-Fi and Bluetooth pills. -->
-    <string name="nearby_hero_hint_off">Turn on Wi-Fi or Bluetooth so your contacts nearby can find you.</string>
     <string name="nearby_hero_hint_on">A contact next to you shows up here on their own.</string>
     <string name="nearby_hero_hint_ble_down_wifi">Searching over Wi-Fi. Bluetooth is not working: %1$s.</string>
     <string name="nearby_hero_hint_ble_down">Bluetooth is not working: %1$s.</string>
@@ -1026,7 +1035,6 @@
     <string name="nearby_pill_down">not working</string>
     <string name="nearby_pill_down_state">not working: %1$s</string>
     <string name="nearby_pill_fix">fix</string>
-    <string name="nearby_pill_turn_off">turn off</string>
     <string name="nearby_hero_open_net">open network settings</string>
     <!-- TASK-593: other Min devices next to the phone, never listed by name. -->
     <plurals name="nearby_strangers">

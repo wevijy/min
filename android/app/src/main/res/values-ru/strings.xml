@@ -198,8 +198,9 @@
     <string name="net_peer_hint">127.0.0.1:4242 или 192.168.1.5:4242</string>
     <string name="net_connect">Подключиться</string>
     <string name="net_disconnect">Отключить</string>
-    <string name="net_transport_off_hint">Min ни к чему не подключён. Включите Wi-Fi или Bluetooth, чтобы находить людей рядом.</string>
     <string name="net_wifi_vpn_hint">Включён VPN — из-за него Min не находит соседей по Wi-Fi. Откройте приложение VPN (им бывает и блокировщик рекламы) и исключите в нём Min из списка приложений.</string>
+    <string name="net_wifi_sub">Находит людей в той же сети Wi-Fi. Если выключить, Min достанет их только по Bluetooth или через интернет-узел.</string>
+    <string name="net_ble_sub">Всегда включён: по нему Min находит людей рядом и работает без интернета.</string>
 
     <string name="net_relay_label">Помощь сети</string>
     <string name="net_relay_title">Передавать чужие сообщения</string>
@@ -244,8 +245,6 @@
     <!-- foreground service -->
     <string name="svc_notif_title">Min работает</string>
     <string name="svc_notif_idle">Ожидание подключения</string>
-    <string name="svc_notif_title_off">Min ни к чему не подключён</string>
-    <string name="svc_notif_off">Не подключён — включите Wi-Fi или Bluetooth</string>
     <string name="svc_limit_title">Min остановлен в фоне</string>
     <string name="svc_limit_text">Android разрешает Min работать в фоне через интернет 6 часов в сутки. Откройте Min, чтобы снова получать сообщения.</string>
     <string name="svc_peers">Рядом: %1$d</string>
@@ -1016,8 +1015,18 @@
     <string name="ble_blocker_no_adapter">На этом телефоне нет Bluetooth.</string>
     <string name="ble_blocker_location_off">Bluetooth никого не найдёт: на телефоне выключено местоположение. Нажмите, чтобы включить.</string>
     <string name="ble_blocker_radio_failed">Bluetooth не работает: телефон не дал его запустить. Нажмите, затем выключите и снова включите Bluetooth.</string>
-    <string name="nearby_hero_off_title">Поиск выключен</string>
-    <string name="nearby_hero_hint_off">Включите Wi-Fi или Bluetooth, чтобы контакты рядом вас нашли.</string>
+    <string name="ble_gate_title">Min нужен Bluetooth</string>
+    <string name="ble_gate_body">По Bluetooth Min находит людей рядом и передаёт сообщения без интернета. Без него Min не работает.</string>
+    <string name="ble_gate_ask_nearby">Разрешите Min находить устройства поблизости.</string>
+    <string name="ble_gate_ask_location">Разрешите Min пользоваться Bluetooth. Android спрашивает это как доступ к местоположению; где вы, Min не узнаёт.</string>
+    <string name="ble_gate_denied_nearby">Разрешение выключено. В настройках Min откройте «Разрешения» и разрешите «Устройства поблизости».</string>
+    <string name="ble_gate_denied_location">Разрешение выключено. В настройках Min откройте «Разрешения» и разрешите «Местоположение»; где вы, Min не узнаёт.</string>
+    <string name="ble_gate_adapter_off">Bluetooth на телефоне выключен.</string>
+    <string name="ble_gate_location_off">На этом телефоне Bluetooth никого не находит, пока выключено местоположение. Где вы, Min не узнаёт.</string>
+    <string name="ble_gate_btn_allow">Разрешить</string>
+    <string name="ble_gate_btn_settings">Открыть настройки</string>
+    <string name="ble_gate_btn_enable">Включить Bluetooth</string>
+    <string name="ble_gate_btn_location">Включить местоположение</string>
     <string name="nearby_hero_hint_on">Контакт рядом с вами появится здесь сам.</string>
     <string name="nearby_hero_hint_ble_down_wifi">Ищем по Wi-Fi. Bluetooth не работает — %1$s.</string>
     <string name="nearby_hero_hint_ble_down">Bluetooth не работает — %1$s.</string>
@@ -1031,7 +1040,6 @@
     <string name="nearby_pill_down">не работает</string>
     <string name="nearby_pill_down_state">не работает: %1$s</string>
     <string name="nearby_pill_fix">исправить</string>
-    <string name="nearby_pill_turn_off">выключить</string>
     <string name="nearby_hero_open_net">открыть настройки сети</string>
     <!-- TASK-593: другие устройства Min рядом с телефоном, без имён. -->
     <plurals name="nearby_strangers">

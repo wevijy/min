@@ -97,7 +97,7 @@ class BleBlockerFollowTest {
         compose.waitForIdle()
         assertEquals(BleBlocker.RADIO_FAILED, blocker)
         compose.onNodeWithText(app.getString(R.string.ble_blocker_radio_failed)).assertHasClickAction()
-        val hero = searchHero(wifiOn = false, bleOn = true, bleBlocker = blocker)
+        val hero = searchHero(wifiOn = false, bleBlocker = blocker)
         assertEquals("the Nearby pill is down, not on", PillState.DOWN, hero.ble)
         assertEquals(HeroHint.BleDown(BleBlocker.RADIO_FAILED, viaWifi = false), hero.hint)
         BleRadioHealth.started()

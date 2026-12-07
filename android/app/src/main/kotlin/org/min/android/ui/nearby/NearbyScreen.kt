@@ -111,7 +111,6 @@ fun NearbyScreen(
                         ui = ui,
                         split = split,
                         bleBlocker = bleBlocker,
-                        setTransport = nodeVm.transport::setTransport,
                         onOpenChat = onOpenChat,
                         onOpenNet = onOpenNet,
                         // TASK-450: the system question, the permission dialog or the
@@ -159,29 +158,26 @@ fun NearbyScreen(
 }
 
 /**
- * The Nearby pane wired to the node state: the pills call [setTransport]
- * (TASK-454: the same call as the toggles of the network screen), and the
- * error it leaves shows under the card.
+ * The Nearby pane wired to the node state: the pills show the transports
+ * (TASK-579: indicators, the Wi-Fi switch is on the network screen), and a
+ * transport error left there shows under the card.
  */
 @Composable
 internal fun NearbyTransportPane(
     ui: NodeUiState,
     split: NearbySplit,
     bleBlocker: BleBlocker?,
-    setTransport: (wifi: Boolean, ble: Boolean) -> Unit,
     onOpenChat: (String, String) -> Unit,
     onOpenNet: () -> Unit,
     onFixBle: () -> Unit,
 ) {
     NearbyPane(
         split = split,
-        hero = searchHero(ui.wifiOn, ui.bleOn, bleBlocker),
+        hero = searchHero(ui.wifiOn, bleBlocker),
         onOpenChat = onOpenChat,
         onOpenNet = onOpenNet,
-        onToggleWifi = { setTransport(!ui.wifiOn, ui.bleOn) },
-        onToggleBle = { setTransport(ui.wifiOn, !ui.bleOn) },
         onFixBle = onFixBle,
-        // TASK-462: a failed pill tap says why, as the network screen does.
+        // TASK-462: a failed transport start says why, as the network screen does.
         error = ui.error?.takeIf { it in SET_TRANSPORT_ERRORS },
     )
 }

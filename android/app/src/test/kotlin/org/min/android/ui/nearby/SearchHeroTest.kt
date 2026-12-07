@@ -1,24 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.nearby
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
-import androidx.compose.ui.test.assertIsOff
-import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.longClick
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTouchInput
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -31,9 +26,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 /**
- * TASK-454: the transports switch from the Nearby card as often as wanted,
- * and the rest of the card always leads to the network screen. Before, the
- * card took a tap only with both transports off or Bluetooth down.
+ * TASK-454: the Nearby card and its transport pills. TASK-579: the pills are
+ * indicators, not switches — Bluetooth has no switch, and Wi-Fi's is in the
+ * network settings, where a tap on a pill or on the card leads. A blocked
+ * Bluetooth pill removes its blocker on a tap.
  */
 @RunWith(RobolectricTestRunner::class)
 class SearchHeroTest {
@@ -45,10 +41,11 @@ class SearchHeroTest {
 
     private val noone = NearbySplit(contacts = emptyList(), strangers = 0)
 
+    private val isButton = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
     private val isSwitch = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
 
     private fun pill(name: Int): SemanticsNodeInteraction =
-        compose.onNode(hasContentDescription(str(name)) and isSwitch)
+        compose.onNode(hasContentDescription(str(name)) and isButton)
 
     /**
      * TASK-576 (decided 2026-11-26): on and off are told by the pill's fill, not
@@ -60,62 +57,55 @@ class SearchHeroTest {
             MinTheme {
                 NearbyPane(
                     split = noone,
-                    hero = searchHero(wifiOn = false, bleOn = true, bleBlocker = BleBlocker.ADAPTER_OFF),
+                    hero = searchHero(wifiOn = false, bleBlocker = BleBlocker.ADAPTER_OFF),
                     onOpenChat = { _, _ -> },
                     onOpenNet = {},
-                    onToggleWifi = {},
                 )
             }
         }
         val sep = str(R.string.nearby_pill_separator)
         val wifi = str(R.string.nearby_link_wifi)
         val ble = str(R.string.nearby_link_ble)
-        val down = str(R.string.nearby_pill_down).replace(' ', '\u00A0')
+        val down = str(R.string.nearby_pill_down).replace(' ', ' ')
         compose.onNodeWithText(wifi, useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithText(wifi + sep + str(R.string.nearby_pill_off), useUnmergedTree = true)
             .assertDoesNotExist()
         compose.onNodeWithText(ble + sep + down, useUnmergedTree = true).assertIsDisplayed()
-        pill(R.string.nearby_link_wifi).assertIsOff()
+        pill(R.string.nearby_link_wifi)
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, str(R.string.nearby_pill_off)))
     }
 
+    /** No pill is a switch; each tap opens the network screen, where the Wi-Fi switch is. */
     @Test
-    fun the_wifi_pill_turns_wifi_off_and_back_on() {
-        var wifi by mutableStateOf(true)
-        var toggles = 0
+    fun the_pills_are_indicators_and_lead_to_the_network_screen() {
         var opened = 0
         compose.setContent {
             MinTheme {
                 NearbyPane(
                     split = noone,
-                    hero = searchHero(wifiOn = wifi, bleOn = true, bleBlocker = null),
+                    hero = searchHero(wifiOn = true, bleBlocker = null),
                     onOpenChat = { _, _ -> },
                     onOpenNet = { opened++ },
-                    onToggleWifi = {
-                        toggles++
-                        wifi = !wifi
-                    },
                 )
             }
         }
+        compose.onAllNodes(isSwitch).assertCountEquals(0)
+        compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ToggleableState)).assertCountEquals(0)
         val wifiPill = pill(R.string.nearby_link_wifi)
-        wifiPill.assertIsOn().assertHeightIsAtLeast(MinDimens.touchTarget)
+        wifiPill.assertHeightIsAtLeast(MinDimens.touchTarget)
         wifiPill.performClick()
-        wifiPill.assertIsOff()
-        wifiPill.performClick()
-        wifiPill.assertIsOn()
-        assertEquals(2, toggles)
-        assertEquals("a pill tap is not a tap on the card", 0, opened)
+        pill(R.string.nearby_link_ble).performClick()
+        assertEquals(2, opened)
     }
 
     @Test
-    fun the_card_outside_the_pills_opens_the_network_screen_with_both_on() {
+    fun the_card_outside_the_pills_opens_the_network_screen() {
         var opened = 0
         compose.setContent {
             MinTheme {
                 NearbyPane(
                     split = noone,
-                    hero = searchHero(wifiOn = true, bleOn = true, bleBlocker = null),
+                    hero = searchHero(wifiOn = true, bleBlocker = null),
                     onOpenChat = { _, _ -> },
                     onOpenNet = { opened++ },
                 )
@@ -126,19 +116,18 @@ class SearchHeroTest {
         assertEquals(2, opened)
     }
 
-    /** A tap fixes what stops the radio; a long tap turns Bluetooth off in Min. */
+    /** A tap fixes what stops the radio; there is no long tap that turns Bluetooth off any more. */
     @Test
-    fun the_bluetooth_pill_when_down_fixes_on_tap_and_turns_off_on_long_tap() {
+    fun the_bluetooth_pill_when_down_fixes_on_tap_and_has_no_off() {
         var fixes = 0
-        var toggles = 0
+        var opened = 0
         compose.setContent {
             MinTheme {
                 NearbyPane(
                     split = noone,
-                    hero = searchHero(wifiOn = true, bleOn = true, bleBlocker = BleBlocker.ADAPTER_OFF),
+                    hero = searchHero(wifiOn = true, bleBlocker = BleBlocker.ADAPTER_OFF),
                     onOpenChat = { _, _ -> },
-                    onOpenNet = {},
-                    onToggleBle = { toggles++ },
+                    onOpenNet = { opened++ },
                     onFixBle = { fixes++ },
                 )
             }
@@ -151,10 +140,9 @@ class SearchHeroTest {
                     .getString(R.string.nearby_pill_down_state, str(R.string.nearby_ble_reason_off)),
             ),
         )
+        blePill.assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnLongClick))
         blePill.performClick()
-        assertEquals(1 to 0, fixes to toggles)
-        blePill.performTouchInput { longClick() }
-        assertEquals(1 to 1, fixes to toggles)
+        assertEquals(1 to 0, fixes to opened)
     }
 
     @Test
@@ -163,7 +151,7 @@ class SearchHeroTest {
             MinTheme {
                 NearbyPane(
                     split = noone,
-                    hero = searchHero(wifiOn = true, bleOn = true, bleBlocker = BleBlocker.NO_PERMISSION),
+                    hero = searchHero(wifiOn = true, bleBlocker = BleBlocker.NO_PERMISSION),
                     onOpenChat = { _, _ -> },
                     onOpenNet = {},
                 )

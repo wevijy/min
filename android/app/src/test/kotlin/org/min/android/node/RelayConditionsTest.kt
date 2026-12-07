@@ -2,7 +2,7 @@
 package org.min.android.node
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.MinApp
@@ -22,7 +22,8 @@ class RelayConditionsTest {
         val app = RuntimeEnvironment.getApplication() as MinApp
         assertEquals(RelayConditions(false, 20, false), app.relayConditions)
         assertEquals(RelayConditions(), app.relayConditions)
-        assertFalse("relay itself still needs consent", app.relayForwarding)
+        // TASK-579 (decided 2026-12-07): relay itself is on for a fresh account.
+        assertTrue("relay itself", app.relayForwarding)
     }
 
     /**

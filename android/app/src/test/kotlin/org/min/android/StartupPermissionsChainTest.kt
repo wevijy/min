@@ -82,7 +82,7 @@ class StartupPermissionsChainTest {
         val shadowApp = shadowOf(app)
         if (notifications) shadowApp.grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         shadowApp.grantPermissions(*blePermissions(35))
-        MinApp.from(app).bleOn = true
+        // TASK-579: Bluetooth is always on in Min; nothing to switch on here.
         val manager = app.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         shadowOf(manager.adapter).setEnabled(false)
     }
@@ -164,6 +164,8 @@ class StartupPermissionsChainTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java)
         val app = controller.get().application
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS, *blePermissions(35))
+        // TASK-579: Bluetooth is always on in Min, so "nothing to ask" needs it on in the phone too.
+        shadowOf((app.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter).setEnabled(true)
         MinApp.from(app).isOnboarded = true
         assertTrue(controller.create().get().batterySheetShown)
     }

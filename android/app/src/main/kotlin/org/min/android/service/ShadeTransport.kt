@@ -16,11 +16,14 @@ import org.min.android.ui.nearby.PillState
 import org.min.android.ui.nearby.pillStateText
 import org.min.android.ui.nearby.searchHero
 
-/** TASK-456: what a transport button of the service notification does on a tap. */
+/**
+ * TASK-456: what a transport button of the service notification does on a
+ * tap. TASK-579: the buttons are indicators, not switches — Bluetooth has
+ * no switch, and Wi-Fi's lives only in Settings → Network.
+ */
 sealed interface ShadeTap {
-    data object ToggleWifi : ShadeTap
-
-    data object ToggleBle : ShadeTap
+    /** Open Min. */
+    data object OpenMin : ShadeTap
 
     /** Bluetooth is on in Min but [blocker] stops it: remove the blocker. */
     data class FixBle(val blocker: BleBlocker) : ShadeTap
@@ -43,15 +46,16 @@ internal data class ServiceNotice(val title: String, val text: String, val butto
 
 /**
  * TASK-456: the Wi-Fi and Bluetooth buttons, read off the same model as the
- * Nearby pills ([searchHero]), so the two never disagree: Bluetooth on but
- * blocked reads "not working", and its tap removes the blocker.
+ * Nearby pills ([searchHero]), so the two never disagree: Bluetooth blocked
+ * reads "not working", and its tap removes the blocker. Any other tap opens
+ * Min (TASK-579).
  */
-fun shadeButtons(wifiOn: Boolean, bleOn: Boolean, bleBlocker: BleBlocker?): List<ShadeButton> {
-    val hero = searchHero(wifiOn, bleOn, bleBlocker)
+fun shadeButtons(wifiOn: Boolean, bleBlocker: BleBlocker?): List<ShadeButton> {
+    val hero = searchHero(wifiOn, bleBlocker)
     val blocker = hero.bleBlocker
-    val bleTap = if (hero.bleFixable && blocker != null) ShadeTap.FixBle(blocker) else ShadeTap.ToggleBle
+    val bleTap = if (hero.bleFixable && blocker != null) ShadeTap.FixBle(blocker) else ShadeTap.OpenMin
     return listOf(
-        ShadeButton(R.string.nearby_link_wifi, pillStateText(hero.wifi), wifiIcon(hero.wifi), ShadeTap.ToggleWifi),
+        ShadeButton(R.string.nearby_link_wifi, pillStateText(hero.wifi), wifiIcon(hero.wifi), ShadeTap.OpenMin),
         ShadeButton(R.string.nearby_link_ble, pillStateText(hero.ble), bleIcon(hero.ble), bleTap),
     )
 }
@@ -63,11 +67,8 @@ private fun wifiIcon(state: PillState): Int =
     if (state == PillState.OFF) R.drawable.ic_shade_wifi_off else R.drawable.ic_shade_wifi_on
 
 @DrawableRes
-private fun bleIcon(state: PillState): Int = when (state) {
-    PillState.ON -> R.drawable.ic_shade_ble_on
-    PillState.OFF -> R.drawable.ic_shade_ble_off
-    PillState.DOWN -> R.drawable.ic_shade_ble_down
-}
+private fun bleIcon(state: PillState): Int =
+    if (state == PillState.DOWN) R.drawable.ic_shade_ble_down else R.drawable.ic_shade_ble_on
 
 /**
  * The transports after a tap on the [wifi] button (else the Bluetooth one):
@@ -81,33 +82,14 @@ fun shadeLabel(context: Context, button: ShadeButton): String =
     context.getString(button.name) + context.getString(R.string.nearby_pill_separator) + context.getString(button.state)
 
 /**
- * TASK-479: the service notification's title. With nothing on ([anyOn]
- * false: no Wi-Fi, no Bluetooth, no TCP node) the node may run, but Min is
- * connected to nothing, and the title says that rather than "running".
+ * The service notification's line: the link state. TASK-579: Bluetooth is
+ * always on in Min, so the "nothing on, turn something on" line of TASK-479
+ * and the failed-tap lines of TASK-480 have nothing left to say.
  */
-internal fun serviceNoticeTitle(context: Context, anyOn: Boolean): String =
-    context.getString(if (anyOn) R.string.svc_notif_title else R.string.svc_notif_title_off)
-
-/**
- * The service notification's line. TASK-471 / TASK-480: a refused or failed
- * notification-button tap says why ([refusal], see [shadeRefusalText]) until
- * a later tap applies or Min is opened; otherwise the link state, and with
- * nothing on (TASK-479) what to turn on.
- */
-internal fun serviceNoticeLine(
-    context: Context,
-    anyOn: Boolean,
-    refusal: ShadeOutcome?,
-    reconnecting: Boolean,
-    peers: Int,
-): String {
-    shadeRefusalText(refusal)?.let { return context.getString(it) }
-    return when {
-        !anyOn -> context.getString(R.string.svc_notif_off)
-        reconnecting -> context.getString(R.string.svc_reconnecting)
-        peers == 0 -> context.getString(R.string.svc_notif_idle)
-        else -> context.getString(R.string.svc_peers, peers)
-    }
+internal fun serviceNoticeLine(context: Context, reconnecting: Boolean, peers: Int): String = when {
+    reconnecting -> context.getString(R.string.svc_reconnecting)
+    peers == 0 -> context.getString(R.string.svc_notif_idle)
+    else -> context.getString(R.string.svc_peers, peers)
 }
 
 /** TASK-456: the notification's [layout] (collapsed or expanded) filled from [notice]. */
@@ -132,6 +114,11 @@ internal fun shadeViews(
     setContentDescription(R.id.notif_stop, context.getString(R.string.svc_stop))
     setOnClickPendingIntent(R.id.notif_stop, stopIntent)
 }
+
+/** TASK-579: where a tap on an indicator leads — Min, brought to the front as it was left. */
+fun shadeOpenIntent(context: Context): Intent =
+    Intent(context, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
 /**
  * TASK-456: where a tap removes [blocker], as the Nearby pill does

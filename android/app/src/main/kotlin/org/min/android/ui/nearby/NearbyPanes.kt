@@ -7,7 +7,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,8 +50,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.semantics.toggleableState
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,13 +64,11 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.rememberClockFormat
 import org.min.android.ui.components.rowStamp
 import org.min.android.ui.theme.MinDimens
-import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.minItemMotion
-import org.min.android.ui.theme.rememberMinHaptics
 import org.min.android.ui.theme.softFill
 import uniffi.min_ffi.PeerLink
 
@@ -92,8 +87,6 @@ internal fun NearbyPane(
     hero: SearchHeroModel,
     onOpenChat: (String, String) -> Unit,
     onOpenNet: () -> Unit,
-    onToggleWifi: () -> Unit = {},
-    onToggleBle: () -> Unit = {},
     onFixBle: () -> Unit = {},
     @StringRes error: Int? = null,
 ) {
@@ -102,8 +95,6 @@ internal fun NearbyPane(
             SearchHero(
                 hero = hero,
                 onOpenNet = onOpenNet,
-                onToggleWifi = onToggleWifi,
-                onToggleBle = onToggleBle,
                 onFixBle = onFixBle,
             )
         }
@@ -263,18 +254,16 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
 
 /**
  * "Searching nearby": a still radar (artboard `Segmented`), what the radios
- * do, and a pill per transport (TASK-454, variant A). A pill tap switches its
- * transport in place; a tap anywhere else opens the network settings, in
- * every state. Bluetooth that is on but blocked (TASK-395) shows "not
- * working": a tap removes the blocker (TASK-450: the system question to turn
- * Bluetooth on), a long tap turns Bluetooth off in Min.
+ * do, and a pill per transport (TASK-454, variant A). TASK-579: the pills are
+ * indicators, not switches — Bluetooth has no switch, and Wi-Fi's lives in
+ * the network settings, where a tap on the card or a pill leads. Bluetooth
+ * that is blocked (TASK-395) shows "not working", and its tap removes the
+ * blocker instead (TASK-450: the system question to turn Bluetooth on).
  */
 @Composable
 private fun SearchHero(
     hero: SearchHeroModel,
     onOpenNet: () -> Unit,
-    onToggleWifi: () -> Unit,
-    onToggleBle: () -> Unit,
     onFixBle: () -> Unit,
 ) {
     Column(
@@ -295,7 +284,7 @@ private fun SearchHero(
             Radar(color = if (hero.searching) MaterialTheme.minColors.accent else MaterialTheme.minColors.text3)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    stringResource(if (hero.off) R.string.nearby_hero_off_title else R.string.nearby_hero_title),
+                    stringResource(R.string.nearby_hero_title),
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleSmall,
                 )
@@ -318,19 +307,19 @@ private fun SearchHero(
                 name = R.string.nearby_link_wifi,
                 state = hero.wifi,
                 blocker = null,
-                onTap = onToggleWifi,
-                onLongTap = null,
+                fixes = false,
+                onTap = onOpenNet,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
-            // Nothing to fix about a missing adapter: the tap turns Bluetooth off.
+            // Nothing to fix about a missing adapter: the tap opens the settings.
             val fixable = hero.bleFixable
             TransportPill(
                 icon = MinIcons.Bluetooth,
                 name = R.string.nearby_link_ble,
                 state = hero.ble,
                 blocker = hero.bleBlocker,
-                onTap = if (fixable) onFixBle else onToggleBle,
-                onLongTap = if (fixable) onToggleBle else null,
+                fixes = fixable,
+                onTap = if (fixable) onFixBle else onOpenNet,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
@@ -338,8 +327,8 @@ private fun SearchHero(
 }
 
 /**
- * TASK-454: one transport as a switch — "Wi-Fi · on". [onLongTap] is set only
- * while a tap does something else than switching (a blocker to remove).
+ * TASK-454: one transport — "Wi-Fi · on". TASK-579: an indicator; a tap
+ * removes the blocker when [fixes], else opens the network settings.
  */
 @Composable
 private fun TransportPill(
@@ -347,8 +336,8 @@ private fun TransportPill(
     @StringRes name: Int,
     state: PillState,
     blocker: BleBlocker?,
+    fixes: Boolean,
     onTap: () -> Unit,
-    onLongTap: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val label = stringResource(name)
@@ -366,34 +355,18 @@ private fun TransportPill(
     val spoken = blocker?.takeIf { state == PillState.DOWN }
         ?.let { stringResource(R.string.nearby_pill_down_state, stringResource(bleReason(it))) }
         ?: shown
-    val fixLabel = if (onLongTap != null) stringResource(R.string.nearby_pill_fix) else null
-    val offLabel = if (onLongTap != null) stringResource(R.string.nearby_pill_turn_off) else null
+    val tapLabel = stringResource(if (fixes) R.string.nearby_pill_fix else R.string.nearby_hero_open_net)
     val stateStyle = MaterialTheme.typography.labelMedium.toSpanStyle()
     val separator = stringResource(R.string.nearby_pill_separator)
-    // TASK-658: the long press that turns the transport off answers with a touch.
-    val haptics = rememberMinHaptics()
     Row(
         modifier = modifier
             .heightIn(min = MinDimens.touchTarget)
             .clip(CircleShape)
             .background(fill)
-            .combinedClickable(
-                role = Role.Switch,
-                onClickLabel = fixLabel,
-                onLongClickLabel = offLabel,
-                hapticFeedbackEnabled = false,
-                onLongClick = onLongTap?.let { turnOff ->
-                    {
-                        haptics.play(MinHaptic.PillLongPress)
-                        turnOff()
-                    }
-                },
-                onClick = onTap,
-            )
+            .clickable(role = Role.Button, onClickLabel = tapLabel, onClick = onTap)
             .semantics {
                 contentDescription = label
                 stateDescription = spoken
-                toggleableState = ToggleableState(state != PillState.OFF)
             }
             .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8, Alignment.CenterHorizontally),
@@ -432,7 +405,6 @@ private fun Radar(color: Color) {
 
 @Composable
 private fun heroHint(hint: HeroHint): String = when (hint) {
-    HeroHint.Off -> stringResource(R.string.nearby_hero_hint_off)
     HeroHint.Searching -> stringResource(R.string.nearby_hero_hint_on)
     is HeroHint.BleDown -> stringResource(
         if (hint.viaWifi) R.string.nearby_hero_hint_ble_down_wifi else R.string.nearby_hero_hint_ble_down,
@@ -549,7 +521,7 @@ private fun NearbyPanePreview() {
     }
 }
 
-/** TASK-462: a Wi-Fi pill tap that failed, with nobody heard yet. */
+/** TASK-462: a transport error left by the network screen, with nobody heard yet. */
 @MinPreviews
 @Composable
 private fun NearbyPaneErrorPreview() {
@@ -571,8 +543,8 @@ private fun SearchHeroStatesPreview() {
     MinPreviewSurface {
         Column {
             listOf(
-                SearchHeroModel(PillState.ON, PillState.OFF, HeroHint.Searching),
-                SearchHeroModel(PillState.OFF, PillState.OFF, HeroHint.Off),
+                SearchHeroModel(PillState.ON, PillState.ON, HeroHint.Searching),
+                SearchHeroModel(PillState.OFF, PillState.ON, HeroHint.Searching),
                 SearchHeroModel(
                     PillState.ON,
                     PillState.DOWN,
@@ -585,7 +557,7 @@ private fun SearchHeroStatesPreview() {
                     HeroHint.BleDown(BleBlocker.LOCATION_OFF, viaWifi = false),
                     BleBlocker.LOCATION_OFF,
                 ),
-            ).forEach { SearchHero(hero = it, onOpenNet = {}, onToggleWifi = {}, onToggleBle = {}, onFixBle = {}) }
+            ).forEach { SearchHero(hero = it, onOpenNet = {}, onFixBle = {}) }
         }
     }
 }

@@ -31,6 +31,22 @@ internal data class AppliedTransport(val identity: String, val set: TransportSet
 internal fun switchesHot(running: AppliedTransport?, identity: String, target: TransportSet): Boolean =
     running != null && running.identity == identity
 
+/** TASK-579: what a switch does to the BLE radio. */
+internal enum class BleSwitchMove { KEEP, SPAWN, STOP }
+
+/**
+ * TASK-579: the BLE radio after a switch from [wasBle] to [wantBle]. A radio
+ * that gave up at its start ([radioRunning] false: no permission, Bluetooth
+ * off) is replaced by a fresh one even when BLE stays on — the grant from
+ * the system settings comes back as a switch to the same set, and keeping
+ * the dead radio left Bluetooth down behind a gate that went away.
+ */
+internal fun bleSwitchMove(wasBle: Boolean, wantBle: Boolean, radioRunning: Boolean): BleSwitchMove = when {
+    wasBle && !wantBle -> BleSwitchMove.STOP
+    wantBle && (!wasBle || !radioRunning) -> BleSwitchMove.SPAWN
+    else -> BleSwitchMove.KEEP
+}
+
 /** TASK-613: the TCP nodes of [target] the [running] node does not have yet. */
 internal fun addedTcpNodes(running: TransportSet, target: TransportSet): List<String> =
     target.tcpNodes.filterNot { it in running.tcpNodes }

@@ -122,8 +122,11 @@ class HapticsPolicyTest {
         /** The minSdk of the app. */
         const val MIN_SDK = 29
 
-        /** Long-press clickables on 2026-12-07: two bubble, two chat-row, one Nearby pill. */
-        const val MIN_CLICKABLES = 5
+        /**
+         * Long-press clickables on 2026-12-07: two bubble, two chat-row. The
+         * Nearby pill's went with its switch (TASK-579).
+         */
+        const val MIN_CLICKABLES = 4
 
         /** Vocabulary plays wired by TASK-658; fewer means an event lost its call. */
         const val MIN_PLAYS = 12

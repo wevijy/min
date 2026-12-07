@@ -155,6 +155,9 @@ class BleRadioManager(
     @Volatile
     private var started = false
 
+    /** TASK-579: the radio came up; `false` after a start that gave up or a stop. */
+    val isStarted: Boolean get() = started
+
     /** `true` if the runtime permissions BLE needs are held ([blePermissions]). */
     private fun hasBlePerms(): Boolean = missingBlePermissions(context).isEmpty()
 

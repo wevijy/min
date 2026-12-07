@@ -36,7 +36,6 @@ class NearbyStrangersTest {
                     ui = NodeUiState(wifiOn = true, bleOn = true),
                     split = split,
                     bleBlocker = null,
-                    setTransport = { _, _ -> },
                     onOpenChat = { _, _ -> },
                     onOpenNet = {},
                     onFixBle = {},

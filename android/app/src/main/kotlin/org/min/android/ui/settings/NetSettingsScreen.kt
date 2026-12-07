@@ -107,7 +107,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     val addNode = rememberKeptInput("add-node")
     // §3.8.2 item 4: removing a node is confirmed — the others keep the link.
     var nodeToDelete by remember { mutableStateOf<String?>(null) }
-    // Unit 10: "relay other people's messages" (relay). Default OFF.
+    // Unit 10: "relay other people's messages" (relay). Default ON (TASK-579).
     var relay by remember { mutableStateOf(app.relayForwarding) }
     // TASK-435: when relay may run; applied by a power push, no node restart.
     var relayConditions by remember { mutableStateOf(app.relayConditions) }
@@ -145,24 +145,28 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             // ── TRANSPORTS ──────────────────────────────────────────────
             SectionLabel(stringResource(R.string.net_transports))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                // TASK-579: the only transport switch in Min, and it names
+                // what turning it off costs.
                 TransportRow(
                     MinIcons.Wifi,
                     "Wi-Fi",
+                    sub = stringResource(R.string.net_wifi_sub),
                     on = ui.wifiOn,
                     onToggle = { nodeVm.transport.setTransport(wifi = it, ble = ui.bleOn) },
                 )
                 // TASK-474: a VPN over Min drops what the Wi-Fi neighbours send.
                 if (wifiVpnHint(ui.wifiOn, vpnCovers)) WifiVpnHintRow()
+                // TASK-579: Bluetooth is a condition of using Min, shown, not switched.
                 TransportRow(
                     MinIcons.Bluetooth,
                     "Bluetooth",
+                    sub = stringResource(R.string.net_ble_sub),
                     on = ui.bleOn,
-                    onToggle = { nodeVm.transport.setTransport(wifi = ui.wifiOn, ble = it) },
+                    onToggle = null,
                 )
-                // TASK-395: the toggle alone said "on" while the radio gave up.
+                // TASK-395: what stops the radio; the gate screen covers the
+                // causes a person fixes, so here it is the rest (radio refused).
                 bleBlocker?.let { BleBlockerRow(blocker = it, onFix = bleFix) }
-                // TASK-479: the node may still run, but on nothing.
-                if (!ui.wifiOn && !ui.bleOn && !ui.tcpOn) NoTransportHintRow()
             }
 
             // ── BACKGROUND WORK ─────────────────────────────────────────
@@ -688,17 +692,23 @@ private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {
     }
 }
 
+/**
+ * One transport: icon, name, what it does ([sub]) and its switch. TASK-579:
+ * without [onToggle] the row only shows the transport (Bluetooth, which has
+ * no switch).
+ */
 @Composable
 private fun TransportRow(
     icon: ImageVector,
     name: String,
+    sub: String,
     on: Boolean,
-    onToggle: (Boolean) -> Unit,
+    onToggle: ((Boolean) -> Unit)?,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .switchRow(on = on, onChange = onToggle)
+            .then(if (onToggle != null) Modifier.switchRow(on = on, onChange = onToggle) else Modifier)
             .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
@@ -723,44 +733,33 @@ private fun TransportRow(
                 modifier = Modifier.size(20.dp),
             )
         }
-        Text(
-            name,
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.weight(1f),
-        )
-        Switch(checked = on, onCheckedChange = null)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                name,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                sub,
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = MinSpacing.s4),
+            )
+        }
+        if (onToggle != null) Switch(checked = on, onCheckedChange = null)
     }
 }
 
-/**
- * TASK-479: under the transport toggles when Wi-Fi, Bluetooth and every
- * TCP node are off: Min is connected to nothing, and what to turn on. A
- * normal state, not an error, so in the quiet colour.
- */
-@Composable
-private fun NoTransportHintRow() {
-    Text(
-        stringResource(R.string.net_transport_off_hint),
-        color = MaterialTheme.minColors.text2,
-        style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
-    )
-}
-
-/** TASK-479: the transports block with everything off. */
+/** TASK-579: the transports block — Wi-Fi off by the user, Bluetooth with no switch. */
 @MinPreviews
 @Preview(name = "ru-light", widthDp = 360, locale = "ru", uiMode = Configuration.UI_MODE_NIGHT_NO)
 @Preview(name = "ru-dark", widthDp = 360, locale = "ru", uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
-private fun TransportsAllOffPreview() {
+private fun TransportsWifiOffPreview() {
     MinPreviewSurface {
         Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-            TransportRow(MinIcons.Wifi, "Wi-Fi", on = false, onToggle = {})
-            TransportRow(MinIcons.Bluetooth, "Bluetooth", on = false, onToggle = {})
-            NoTransportHintRow()
+            TransportRow(MinIcons.Wifi, "Wi-Fi", stringResource(R.string.net_wifi_sub), on = false, onToggle = {})
+            TransportRow(MinIcons.Bluetooth, "Bluetooth", stringResource(R.string.net_ble_sub), on = true, onToggle = null)
         }
     }
 }
@@ -771,9 +770,9 @@ private fun TransportsAllOffPreview() {
 private fun TransportsWithVpnPreview() {
     MinPreviewSurface {
         Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-            TransportRow(MinIcons.Wifi, "Wi-Fi", on = true, onToggle = {})
+            TransportRow(MinIcons.Wifi, "Wi-Fi", stringResource(R.string.net_wifi_sub), on = true, onToggle = {})
             WifiVpnHintRow()
-            TransportRow(MinIcons.Bluetooth, "Bluetooth", on = false, onToggle = {})
+            TransportRow(MinIcons.Bluetooth, "Bluetooth", stringResource(R.string.net_ble_sub), on = true, onToggle = null)
         }
     }
 }

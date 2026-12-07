@@ -555,8 +555,10 @@ class MinApp : Application() {
     /**
      * Unit 10: "relay other people's messages" — the node works as a relay
      * for neighbours (`[transport] mode = "on"`, Rust `TransportMode`). Default
-     * OFF: the threat model §Layer 2 does not allow forwarding others' traffic without explicit
-     * consent, and this also saves battery.
+     * ON since TASK-579 (decided 2026-12-07: a fresh account helps the network,
+     * TASK-570 landed new accounts on no network). A new account still answers
+     * the onboarding question, which can turn it off; the battery threshold
+     * ([relayConditions]) turns it off by itself.
      *
      * Lives in `config.toml`, not in an FFI command, because `node_loop` reads the
      * mode from `Config` at start: the setter writes the file, and applying it is a node
@@ -570,7 +572,7 @@ class MinApp : Application() {
      * power push (`TRANSPORT-BATTERY-AWARE`, TASK-435).
      */
     var relayForwarding: Boolean
-        get() = prefs.getBoolean(KEY_RELAY_FORWARDING, false)
+        get() = prefs.getBoolean(KEY_RELAY_FORWARDING, true)
         set(value) {
             prefs.edit().putBoolean(KEY_RELAY_FORWARDING, value).apply()
             NodeConfig.write(filesDir, value)
@@ -832,12 +834,16 @@ class MinApp : Application() {
      * re-derived on reapply).
      */
     var wifiOn: Boolean
-        get() = prefs.getBoolean(KEY_WIFI_ON, false)
+        get() = prefs.getBoolean(KEY_WIFI_ON, true)
         set(value) = prefs.edit().putBoolean(KEY_WIFI_ON, value).apply()
 
-    var bleOn: Boolean
-        get() = prefs.getBoolean(KEY_BLE_ON, false)
-        set(value) = prefs.edit().putBoolean(KEY_BLE_ON, value).apply()
+    /**
+     * TASK-579 (decided 2026-12-07, "as in Bitchat"): Bluetooth is a condition of
+     * using Min, not a setting — there is no switch, and an off-state an older
+     * version stored is not read. What stops the radio is the system's
+     * (permission, adapter), and the Bluetooth gate screen asks to fix it.
+     */
+    val bleOn: Boolean get() = true
 
     /**
      * TASK-450: the last answer to the system "turn Bluetooth on?" was "No".
@@ -903,7 +909,7 @@ class MinApp : Application() {
         const val KEY_CLIPBOARD_CLEAR_S = "clipboard_clear_s" // TASK-595 (default 60)
         const val KEY_SELF_SCRSEC = "self_screen_security" // SCRSEC-2 B (default OFF)
         const val KEY_BACKGROUND_DELIVERY = "background_delivery" // FT-net4 (default ON)
-        const val KEY_RELAY_FORWARDING = "relay_forwarding" // unit 10 (default OFF)
+        const val KEY_RELAY_FORWARDING = "relay_forwarding" // unit 10 (default ON, TASK-579)
         const val KEY_RELAY_ONLY_CHARGING = "relay_only_charging" // TASK-435 (default OFF)
         const val KEY_RELAY_MIN_BATTERY = "relay_min_battery" // TASK-435 (default 50)
         const val KEY_RELAY_TCP_METERED = "relay_tcp_metered" // TASK-435 (default OFF)
@@ -911,8 +917,7 @@ class MinApp : Application() {
         const val KEY_SEND_READ_RECEIPTS = "send_read_receipts" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_TYPING = "send_typing_markers" // MSGR-TYPING (default ON)
         const val KEY_ASK_NO_FORWARD = "ask_no_forward" // FWD-POLICY (default OFF)
-        const val KEY_WIFI_ON = "wifi_on" // FT-net4 bug-3 (default OFF)
-        const val KEY_BLE_ON = "ble_on" // FT-net4 bug-3 (default OFF)
+        const val KEY_WIFI_ON = "wifi_on" // FT-net4 bug-3 (default ON, TASK-579)
         const val KEY_BT_ENABLE_DECLINED = "bt_enable_declined" // TASK-450 (default OFF)
         const val KEY_BATTERY_ASK_DECLINED = "battery_ask_declined" // TASK-451 (default OFF)
         const val KEY_TCP_ON = "tcp_on" // ANDROID-TCP-CLIENT (default OFF)
