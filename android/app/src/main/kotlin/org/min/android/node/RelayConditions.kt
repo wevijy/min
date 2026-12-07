@@ -27,13 +27,18 @@ data class RelayConditions(
         /**
          * The thresholds the slider offers, percent, every [THRESHOLD_STEP]
          * (decided 2026-10-21: the user picks, not three fixed values). The
-         * comparison is strict ("above").
+         * comparison is strict ("above"). Decided 2026-12-07: no higher than
+         * 40 %, so that a phone does not stop helping the network at 90 %
+         * charge; a value stored before the cap reads as the default.
          */
-        val THRESHOLD_RANGE = 10..90
+        val THRESHOLD_RANGE = 0..40
         const val THRESHOLD_STEP = 5
 
-        /** The threshold before the user picks one — the gate's former fixed 50 %. */
-        const val DEFAULT_THRESHOLD = 50
+        /**
+         * The threshold before the user picks one. An assumption until the
+         * battery is measured on a phone (TASK-579 AC#1).
+         */
+        const val DEFAULT_THRESHOLD = 20
 
         /** Every value the slider can produce. */
         val THRESHOLDS: List<Int> = THRESHOLD_RANGE.step(THRESHOLD_STEP).toList()

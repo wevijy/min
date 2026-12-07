@@ -89,7 +89,7 @@ class OnboardingRelayTest {
     @Test
     fun the_question_states_the_conditions() {
         compose.setContent { MinTheme { OnboardingRelayStep() } }
-        compose.onNodeWithText(app.getString(R.string.onb_relay_cost, 50)).assertExists()
+        compose.onNodeWithText(app.getString(R.string.onb_relay_cost, 20)).assertExists()
         compose.onNodeWithText(app.getString(R.string.onb_relay_private)).assertExists()
     }
 }

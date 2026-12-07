@@ -16,18 +16,22 @@ import org.robolectric.RuntimeEnvironment
 @RunWith(RobolectricTestRunner::class)
 class RelayConditionsTest {
 
-    /** A fresh install: off the charger above 50 %, TCP only over an unmetered network. */
+    /** A fresh install: off the charger above 20 %, TCP only over an unmetered network. */
     @Test
     fun defaults_are_the_former_gate_minus_the_wifi_demand() {
         val app = RuntimeEnvironment.getApplication() as MinApp
-        assertEquals(RelayConditions(false, 50, false), app.relayConditions)
+        assertEquals(RelayConditions(false, 20, false), app.relayConditions)
         assertEquals(RelayConditions(), app.relayConditions)
         assertFalse("relay itself still needs consent", app.relayForwarding)
     }
 
+    /**
+     * Decided 2026-12-07: the threshold goes no higher than 40 %, so that a
+     * phone does not stop helping the network at 90 % charge.
+     */
     @Test
-    fun the_slider_offers_ten_to_ninety_by_five_and_the_default_among_them() {
-        assertEquals((10..90 step 5).toList(), RelayConditions.THRESHOLDS)
+    fun the_slider_offers_zero_to_forty_by_five_and_the_default_among_them() {
+        assertEquals((0..40 step 5).toList(), RelayConditions.THRESHOLDS)
         assert(RelayConditions.DEFAULT_THRESHOLD in RelayConditions.THRESHOLDS)
     }
 
@@ -38,9 +42,9 @@ class RelayConditionsTest {
         for (c in listOf(
             RelayConditions(onlyWhenCharging = true),
             RelayConditions(minBatteryPercent = 30),
-            RelayConditions(minBatteryPercent = 70),
+            RelayConditions(minBatteryPercent = 40),
             RelayConditions(tcpOverMetered = true),
-            RelayConditions(true, 70, true),
+            RelayConditions(true, 35, true),
         )) {
             app.relayConditions = c
             assertEquals(c, app.relayConditions)
@@ -51,11 +55,12 @@ class RelayConditionsTest {
     @Test
     fun an_unknown_stored_threshold_reads_as_the_default() {
         val app = RuntimeEnvironment.getApplication() as MinApp
-        for (stored in listOf(0, 5, 49, 51, 100, 255, -1)) {
+        // 45..90 were offered before the 40 % cap: such a stored value falls back too.
+        for (stored in listOf(-1, 3, 19, 21, 45, 50, 90, 100, 255)) {
             app.prefs.edit().putInt(MinApp.KEY_RELAY_MIN_BATTERY, stored).commit()
-            assertEquals("stored $stored", 50, app.relayConditions.minBatteryPercent)
+            assertEquals("stored $stored", 20, app.relayConditions.minBatteryPercent)
         }
-        // Control: an offered value is read as stored, so the 50 above is not a constant.
+        // Control: an offered value is read as stored, so the 20 above is not a constant.
         for (offered in RelayConditions.THRESHOLDS) {
             app.prefs.edit().putInt(MinApp.KEY_RELAY_MIN_BATTERY, offered).commit()
             assertEquals(offered, app.relayConditions.minBatteryPercent)
@@ -64,13 +69,13 @@ class RelayConditionsTest {
 
     @Test
     fun the_ffi_record_carries_every_field() {
-        val prefs = RelayConditions(onlyWhenCharging = true, minBatteryPercent = 70, tcpOverMetered = true).toFfi()
+        val prefs = RelayConditions(onlyWhenCharging = true, minBatteryPercent = 35, tcpOverMetered = true).toFfi()
         assertEquals(true, prefs.onlyWhenCharging)
-        assertEquals(70.toUByte(), prefs.minBatteryPercent)
+        assertEquals(35.toUByte(), prefs.minBatteryPercent)
         assertEquals(true, prefs.tcpOverMetered)
         val defaults = RelayConditions().toFfi()
         assertEquals(false, defaults.onlyWhenCharging)
-        assertEquals(50.toUByte(), defaults.minBatteryPercent)
+        assertEquals(20.toUByte(), defaults.minBatteryPercent)
         assertEquals(false, defaults.tcpOverMetered)
     }
 }
