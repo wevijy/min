@@ -1636,6 +1636,7 @@ pub async fn node_loop<T: Transport>(
                 }
                 TransportEvent::PeerDisconnected(addr) => {
                     info!(?addr, "peer disconnected");
+                    let stranded = state.link_registry.routes().bound_to(&addr);
                     state.link_registry.forget_peer(&addr);
                     // TASK-488: a BLE label names one connection and never
                     // comes back, so what the relay keeps under it is dead.
@@ -1646,6 +1647,15 @@ pub async fn node_loop<T: Transport>(
                     }
                     state.file_uploads.note_peer(addr, false);
                     nearby::on_disconnected(&addr, &mut state);
+                    ratchet_link::relink_stranded_sessions(
+                        &addr,
+                        &stranded,
+                        env.me,
+                        &transport,
+                        &events_tx,
+                        &mut state,
+                    )
+                    .await;
                     emit(&events_tx, NodeEvent::PeerDisconnected { addr });
                 }
                 TransportEvent::Packet { from, packet } => {

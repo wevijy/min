@@ -42,6 +42,16 @@ impl LinkRoutes {
         self.lock().retain(|_, bound| !same_peer(bound, peer));
     }
 
+    /// TASK-654: the Links whose traffic goes to `peer`, matched as
+    /// [`Self::forget_peer`] matches.
+    pub(crate) fn bound_to(&self, peer: &TransportAddr) -> Vec<[u8; LINK_ID_LEN]> {
+        self.lock()
+            .iter()
+            .filter(|(_, bound)| same_peer(bound, peer))
+            .map(|(link_id, _)| *link_id)
+            .collect()
+    }
+
     pub(crate) fn get(&self, link_id: &[u8; LINK_ID_LEN]) -> Option<TransportAddr> {
         self.lock().get(link_id).copied()
     }

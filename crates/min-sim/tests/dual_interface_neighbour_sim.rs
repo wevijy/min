@@ -35,6 +35,9 @@ const B: NodeId = NodeId(2);
 const SETUP_WINDOW: Duration = Duration::from_secs(180);
 /// A pause after the drop, before B writes.
 const GAP: Duration = Duration::from_secs(2);
+/// TASK-654: how long a message may take once its Link is raised again at
+/// the drop: a handshake and a send, not the TASK-371 window.
+const RELINK_WINDOW: Duration = Duration::from_secs(5);
 /// How long a message after the gap may take.
 const HEAL_WINDOW: Duration = Duration::from_secs(60);
 /// How long the scene waits for it at all, so a red arm says how late.
@@ -183,13 +186,19 @@ fn heals((back, forth): (Option<Duration>, Option<Duration>)) -> bool {
         .all(|t| t.is_some_and(|t| t <= HEAL_WINDOW))
 }
 
-/// TASK-652 p.1: the A–R BLE edge drops, TCP stays.
+/// TASK-652 p.1, TASK-654 AC#1: the A–R BLE edge, the one the Link went
+/// over, drops; TCP stays. Before TASK-654 the first writer waited for the
+/// TASK-371 window, 31.5–37.5 s; now A raises the restore-Link at the drop,
+/// and B, writing [`GAP`] later, goes over it.
 #[test]
 fn a_link_survives_losing_the_ble_of_a_dual_neighbour() {
-    let took = paused().block_on(after_losing(InterfaceKind::Ble, false));
+    let (back, forth) = paused().block_on(after_losing(InterfaceKind::Ble, false));
     assert!(
-        heals(took),
-        "{took:?}, expected both within {HEAL_WINDOW:?}"
+        [back, forth]
+            .iter()
+            .all(|t| t.is_some_and(|t| t <= RELINK_WINDOW)),
+        "{:?}, expected both within {RELINK_WINDOW:?}",
+        (back, forth)
     );
 }
 
