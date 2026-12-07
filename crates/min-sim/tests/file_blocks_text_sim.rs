@@ -783,6 +783,41 @@ struct ProgressReading {
     took_ms: u64,
 }
 
+/// Parts delivered to the recipient that can move its progress: the
+/// pull's, the texts here fit one packet each. TASK-655: a part that
+/// follows the recipient's proof of its Resource, with no new
+/// advertisement in between, is the sender re-sending the last part
+/// because that proof was lost: the bytes are held already, and no
+/// progress is due for them. Counted, it made a lost re-ask's honest
+/// silence (~15 s) read as a mute bubble while parts crossed.
+fn progress_bearing_parts(trace: &[TraceRecord]) -> Vec<u64> {
+    let mut proved = false;
+    let mut parts = Vec::new();
+    for r in trace {
+        let TraceEvent::Pkt {
+            from,
+            to,
+            ctx: Some(ctx),
+            outcome,
+            ..
+        } = &r.event
+        else {
+            continue;
+        };
+        match (from, to, ctx) {
+            (1, 0, PktCtx::ResourceProof) => proved = true,
+            (0, 1, PktCtx::ResourceAdv) => proved = false,
+            (0, 1, PktCtx::ResourcePart)
+                if !proved && matches!(outcome, PktOutcome::Ok | PktOutcome::Dup) =>
+            {
+                parts.push(r.t)
+            }
+            _ => {}
+        }
+    }
+    parts
+}
+
 fn progress_reading(o: &Outcome) -> ProgressReading {
     let start = o.download_ms.unwrap_or(FILE_AT_MS);
     let done = o.file_done_ms.unwrap_or(start);
@@ -794,24 +829,7 @@ fn progress_reading(o: &Outcome) -> ProgressReading {
         .filter(|at| first.is_some_and(|(from, _)| at >= from))
         .collect();
     marks.push(done);
-    // Parts delivered to the recipient: the pull's, the texts here fit one
-    // packet each.
-    let parts: Vec<u64> = o
-        .trace
-        .iter()
-        .filter(|r| {
-            matches!(
-                &r.event,
-                TraceEvent::Pkt {
-                    to: 1,
-                    ctx: Some(PktCtx::ResourcePart),
-                    outcome: PktOutcome::Ok | PktOutcome::Dup,
-                    ..
-                }
-            )
-        })
-        .map(|r| r.t)
-        .collect();
+    let parts = progress_bearing_parts(&o.trace);
     assert!(
         o.file_done_ms.is_none() || !parts.is_empty(),
         "execution proof: the scene is traced"
@@ -932,4 +950,48 @@ async fn a_pull_shows_progress_while_a_segment_crosses() {
         }
     }
     assert!(red.is_empty(), "{red:#?}");
+}
+
+/// TASK-655: the red of `a_pull_shows_progress_while_a_segment_crosses`
+/// (`ble seed 1`, about 1 run in 6), replayed from its trace. The last part
+/// of a segment arrives and the segment is told; the recipient's proof is
+/// lost, its next ask is refused busy and the re-ask is lost too. The
+/// sender re-sends the last part, the recipient proves it again, and the
+/// lost re-ask waits ~15 s for its retry. That re-sent part carries no new
+/// bytes: it must not make the silence read as parts crossing. A part
+/// after the next advertisement counts again.
+#[test]
+fn a_part_resent_after_its_proof_moves_no_progress() {
+    fn pkt(t: u64, from: u32, to: u32, ctx: PktCtx, outcome: PktOutcome) -> TraceRecord {
+        TraceRecord {
+            t,
+            event: TraceEvent::Pkt {
+                from,
+                to,
+                bytes: 0,
+                outcome,
+                delay_ms: 0,
+                class: min_sim::trace::PktClass::Data,
+                hops: None,
+                ctx: Some(ctx),
+            },
+        }
+    }
+    use PktCtx::{ResourceAdv, ResourcePart, ResourceProof};
+    use PktOutcome::{Loss, Ok};
+    let trace = [
+        pkt(207_000, 0, 1, ResourceAdv, Ok),
+        pkt(207_747, 0, 1, ResourcePart, Ok),
+        pkt(207_750, 0, 1, ResourcePart, Ok),
+        pkt(207_750, 1, 0, ResourceProof, Loss),
+        pkt(209_032, 0, 1, ResourcePart, Ok),
+        pkt(209_067, 1, 0, ResourceProof, Ok),
+        pkt(224_071, 0, 1, ResourceAdv, Ok),
+        pkt(224_143, 0, 1, ResourcePart, Ok),
+    ];
+    assert_eq!(
+        progress_bearing_parts(&trace),
+        vec![207_747, 207_750, 224_143],
+        "the part re-sent after its proof is not progress"
+    );
 }
