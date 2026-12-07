@@ -97,7 +97,7 @@ fun VideoPlayerDialog(
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                Timber.w(error, "video playback failed: %s", error.errorCodeName)
+                Timber.w(error, "video playback failed: code %d", error.errorCode)
                 unplayable()
             }
         }

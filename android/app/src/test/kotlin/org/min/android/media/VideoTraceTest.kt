@@ -13,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.min.android.diag.DiagTree
 import timber.log.Timber
 
 /**
@@ -67,10 +68,42 @@ class VideoTraceTest {
             },
         )
         assertEquals(5, lines.size)
-        assertTrue(lines[0], lines[0].contains("OMX.MTK.VIDEO.DECODER.AVC"))
-        assertTrue(lines[1], lines[1].contains("video/avc") && lines[1].contains("1280x720"))
+        assertTrue(lines[0], lines[0].contains("HARDWARE MTK"))
+        assertTrue(lines[1], lines[1].contains("H264 profile 100 level 31") && lines[1].contains("1280x720"))
         assertTrue(lines[2], lines[2].contains("first frame at 41000 ms"))
         assertTrue(lines[4], lines[4].contains("rendered 0, dropped 7"))
         assertTrue("every line is tagged", lines.all { it.startsWith("TASK-577 ") })
+    }
+
+    /**
+     * The bug report reads the journal, and [DiagTree] hides every string
+     * argument. The trace is only worth a phone run if the decoder kind and
+     * the format survive that filter.
+     */
+    @Test
+    fun the_trace_survives_the_bug_report_filter() {
+        val journal = mutableListOf<String>()
+        val diag = DiagTree { _, _, text -> journal += text }
+        Timber.plant(diag)
+        try {
+            val trace = VideoTrace()
+            trace.onVideoDecoderInitialized(at, "OMX.MTK.VIDEO.DECODER.AVC", 0L, 12L)
+            trace.onVideoInputFormatChanged(
+                at,
+                Format.Builder()
+                    .setSampleMimeType(MimeTypes.VIDEO_H264)
+                    .setCodecs("avc1.64001F")
+                    .setWidth(1280)
+                    .setHeight(720)
+                    .build(),
+                null,
+            )
+        } finally {
+            Timber.uproot(diag)
+        }
+        assertEquals(2, journal.size)
+        assertTrue(journal.toString(), journal.none { it.contains(DiagTree.HIDDEN_ARG) })
+        assertTrue(journal[0], journal[0].contains("HARDWARE") && journal[0].contains("MTK"))
+        assertTrue(journal[1], journal[1].contains("H264") && journal[1].contains("profile 100 level 31"))
     }
 }
