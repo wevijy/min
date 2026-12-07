@@ -47,6 +47,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -66,12 +69,10 @@ import org.min.android.service.NodeUiState
 import org.min.android.service.NodeViewModel
 import org.min.android.service.PendingGroupInvite
 import org.min.android.ui.components.Avatar
-import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.ConfigIgnoredBanner
 import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
-import org.min.android.ui.components.UnderGlassBar
 import org.min.android.ui.components.fabClearance
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
@@ -112,13 +113,13 @@ import uniffi.min_ffi.SearchCursor
 @Composable
 fun ChatListScreen(
     nodeVm: NodeViewModel,
-    current: String,
-    onTab: (String) -> Unit,
     onOpenChat: (String, String) -> Unit,
     onOpenGroup: (String, String) -> Unit,
     onOpenChannel: (String, String) -> Unit,
     onNewChannel: () -> Unit,
     onOpenGroups: () -> Unit,
+    // TASK-656: the height of the tab bar floating over the bottom of this screen.
+    barHeight: Dp = 0.dp,
 ) {
     val ui by nodeVm.state.collectAsStateWithLifecycle()
     val feed by nodeVm.unifiedFeed.collectAsStateWithLifecycle()
@@ -337,10 +338,9 @@ fun ChatListScreen(
         val filteredFeed = feed.inFolder(folder)
         val invites = shownGroupInvites(ui.pendingGroupInvites, ui.refusedGroupInvites)
         // TASK-644: the list runs under the tab bar, whose glass blurs it.
-        UnderGlassBar(
-            ground = MaterialTheme.colorScheme.background,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            content = { barHeight ->
+        // TASK-656: the bar and its glass belong to the tab pager around this
+        // screen ([org.min.android.navigation.MainTabs]); [barHeight] is its height.
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val mode = when {
                 searchQuery.isNotBlank() -> FeedMode.SEARCH
                 !chatListHasRows(filteredFeed.size, invites.pending.size, invites.refused) -> FeedMode.EMPTY
@@ -444,9 +444,6 @@ fun ChatListScreen(
                     contentDescription = stringResource(R.string.new_conv_title),
                 )
             }
-            },
-        ) { backdrop ->
-            BottomTabBar(current = current, onTab = onTab, backdrop = backdrop)
         }
     }
 }
@@ -599,12 +596,28 @@ internal fun DirectRow(
             },
         )
     }
+    // TASK-656: a drag toward the end edge shows Pin and Delete, two of the menu's four.
+    val swipeActions = listOf(
+        pinAction(item.pinned, onTogglePin),
+        RowAction(
+            label = stringResource(R.string.chat_delete_confirm),
+            icon = MinIcons.Trash,
+            fill = MaterialTheme.colorScheme.error,
+            ink = MaterialTheme.colorScheme.onError,
+            onClick = { deleteOpen = true },
+        ),
+    )
+    val swipe = rememberRowSwipe(swipeActions.size)
     Box {
+        RowSwipeActions(swipe, swipeActions, Modifier.matchParentSize())
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .rowSwipe(swipe, rtl = LocalLayoutDirection.current == LayoutDirection.Rtl)
+                .background(MaterialTheme.colorScheme.background)
                 .combinedClickable(
-                    onClick = onOpen,
+                    // An open row closes on a tap instead of opening the chat.
+                    onClick = { if (swipe.isOpen) swipe.close() else onOpen() },
                     onLongClickLabel = stringResource(R.string.chat_row_actions),
                     onLongClick = { menuOpen = true },
                 )
@@ -720,13 +733,18 @@ private fun FeedRow(
     // teal) unlike the group (accent) — avatar(…, {tile:'megaphone',
     // idle:true}) vs avatar(…, {tile:'users'}) in app.js.
     val tone = if (item is FeedItem.Channel) MaterialTheme.minColors.idle else MaterialTheme.colorScheme.primary
+    // TASK-656: a drag toward the end edge shows Pin, the menu's one item.
+    val swipeActions = listOf(pinAction(item.pinned, onTogglePin))
+    val swipe = rememberRowSwipe(swipeActions.size)
     Box {
+        RowSwipeActions(swipe, swipeActions, Modifier.matchParentSize())
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .rowSwipe(swipe, rtl = LocalLayoutDirection.current == LayoutDirection.Rtl)
                 .background(MaterialTheme.colorScheme.background)
                 .combinedClickable(
-                    onClick = onClick,
+                    onClick = { if (swipe.isOpen) swipe.close() else onClick() },
                     onLongClickLabel = stringResource(R.string.chat_row_actions),
                     onLongClick = { menuOpen = true },
                 )
@@ -795,6 +813,16 @@ private fun FeedRow(
         }
     }
 }
+
+/** TASK-656: the swipe twin of [PinMenuItem]. */
+@Composable
+private fun pinAction(pinned: Boolean, onTogglePin: () -> Unit) = RowAction(
+    label = stringResource(if (pinned) R.string.chat_unpin else R.string.chat_pin),
+    icon = MinIcons.Pin,
+    fill = MaterialTheme.colorScheme.primary,
+    ink = MaterialTheme.colorScheme.onPrimary,
+    onClick = onTogglePin,
+)
 
 /**
  * Unit 11: one menu item for all three kinds of chat. The text toggles

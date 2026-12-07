@@ -108,7 +108,7 @@ class ScreenShotTest(private val screen: Screen, private val variant: Variant) {
     ) {
         CHAT_LIST("chat_list", { it.getString(R.string.chats_title) }, content = { vm ->
             ChatListScreen(
-                nodeVm = vm, current = "chats", onTab = {},
+                nodeVm = vm,
                 onOpenChat = { _, _ -> }, onOpenGroup = { _, _ -> }, onOpenChannel = { _, _ -> },
                 onNewChannel = {}, onOpenGroups = {},
             )
@@ -118,7 +118,7 @@ class ScreenShotTest(private val screen: Screen, private val variant: Variant) {
         }),
         SETTINGS("settings", { it.getString(R.string.settings_title) }, content = {
             SettingsScreen(
-                current = "settings", onTab = {}, onOpenIdentity = {}, onOpenNet = {}, onOpenPrivacy = {},
+                onOpenIdentity = {}, onOpenNet = {}, onOpenPrivacy = {},
                 onOpenInterface = {}, onOpenData = {}, onOpenRecoveryBackup = {}, onOpenAbout = {},
             )
         }),

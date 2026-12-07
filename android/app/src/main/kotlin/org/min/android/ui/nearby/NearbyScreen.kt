@@ -5,7 +5,9 @@ import androidx.compose.foundation.background
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -20,16 +22,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.service.BleBlocker
 import org.min.android.service.NodeUiState
 import org.min.android.service.NodeViewModel
 import org.min.android.service.SET_TRANSPORT_ERRORS
-import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinSegmented
 import org.min.android.ui.components.ShowsErrorsInline
 import org.min.android.ui.components.rememberBleBlocker
@@ -51,18 +51,17 @@ import org.min.android.ui.contacts.ContactCardSheet
 @Composable
 fun NearbyScreen(
     nodeVm: NodeViewModel,
-    current: String,
-    onTab: (String) -> Unit,
     onOpenChat: (String, String) -> Unit,
     onOpenNet: () -> Unit,
     introLink: String? = null,
     onIntroLinkTaken: () -> Unit = {},
+    // TASK-656: the height of the tab bar the pager floats over this screen.
+    barHeight: Dp = 0.dp,
 ) {
     val ui by nodeVm.state.collectAsState()
     var pane by rememberSaveable { mutableIntStateOf(PANE_NEARBY) }
     var sheet by remember { mutableStateOf<CardSheetState?>(null) }
     var sheetLink by remember { mutableStateOf<String?>(null) }
-    var tabBarPx by remember { mutableIntStateOf(0) }
     LaunchedEffect(introLink) {
         if (introLink != null) {
             sheetLink = introLink
@@ -130,18 +129,14 @@ fun NearbyScreen(
                     )
                 }
             }
-            BottomTabBar(
-                current = current,
-                onTab = onTab,
-                modifier = Modifier.onSizeChanged { tabBarPx = it.height },
-            )
+            Spacer(Modifier.height(barHeight))
         }
         AddContactFab(
             onClick = {
                 sheetLink = null
                 sheet = CardSheetState.ADD_CONTACT
             },
-            bottomInset = with(LocalDensity.current) { tabBarPx.toDp() },
+            bottomInset = barHeight,
         )
     }
     sheet?.let { opened ->

@@ -43,7 +43,7 @@ class SettingsDeleteAllTest {
         compose.setContent {
             MinTheme {
                 SettingsScreen(
-                    current = "settings", onTab = {}, onOpenIdentity = {}, onOpenNet = {},
+                    onOpenIdentity = {}, onOpenNet = {},
                     onOpenPrivacy = {}, onOpenInterface = {}, onOpenData = {},
                     onOpenRecoveryBackup = {}, onOpenAbout = {},
                     wipeAll = {

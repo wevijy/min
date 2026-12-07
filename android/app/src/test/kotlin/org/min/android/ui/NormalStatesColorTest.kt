@@ -75,7 +75,7 @@ class NormalStatesColorTest {
                     Text("████", color = MaterialTheme.colorScheme.error)
                 } else {
                     SettingsScreen(
-                        current = "settings", onTab = {}, onOpenIdentity = {}, onOpenNet = {},
+                        onOpenIdentity = {}, onOpenNet = {},
                         onOpenPrivacy = {}, onOpenInterface = {}, onOpenData = {},
                         onOpenRecoveryBackup = {}, onOpenAbout = {},
                     )

@@ -2,6 +2,7 @@
 package org.min.android.navigation
 
 import android.net.Uri
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -182,8 +183,13 @@ fun MinNavGraph(
         // TASK-605: the library default is a 700 ms fade.
         enterTransition = { MinMotion.screenEnter() },
         exitTransition = { MinMotion.screenExit() },
-        popEnterTransition = { MinMotion.screenEnter() },
-        popExitTransition = { MinMotion.screenExit() },
+        // TASK-656: going back, the leaving screen slides off over the one
+        // under it, which stays still; the predictive back gesture drives it.
+        popEnterTransition = { MinMotion.screenPopEnter() },
+        popExitTransition = { MinMotion.screenPopExit() },
+        // The library's own predictive transitions shrink the screen in place.
+        predictivePopEnterTransition = { MinMotion.screenPopEnter() },
+        predictivePopExitTransition = { edge -> MinMotion.screenPopExit(towardLeft = edge == BackEventCompat.EDGE_RIGHT) },
     ) {
         composable(Routes.ONBOARDING) {
             OnboardingScreen(
@@ -212,37 +218,37 @@ fun MinNavGraph(
             val openChannel: (String, String) -> Unit = { rid, name ->
                 navController.navigate("${Routes.ROSTER_VIEW}/$rid/${Uri.encode(name)}")
             }
-            when (tab) {
-                "chats" -> ChatListScreen(
-                    nodeVm = nodeVm,
-                    current = tab,
-                    onTab = { tab = it },
-                    onOpenChat = openChat,
-                    onOpenGroup = openGroup,
-                    onOpenChannel = openChannel,
-                    onNewChannel = { navController.navigate("${Routes.CHANNEL_DISCOVERY}?${Routes.CHANNEL_CREATE_ARG}=true") },
-                    onOpenGroups = { navController.navigate(Routes.GROUPS) },
-                )
-                "nearby" -> NearbyScreen(
-                    nodeVm = nodeVm,
-                    current = tab,
-                    onTab = { tab = it },
-                    onOpenChat = openChat,
-                    onOpenNet = { navController.navigate(Routes.NET) },
-                    introLink = introLink,
-                    onIntroLinkTaken = { introLink = null },
-                )
-                else -> SettingsScreen(
-                    current = tab,
-                    onTab = { tab = it },
-                    onOpenIdentity = { navController.navigate(Routes.IDENTITY) },
-                    onOpenNet = { navController.navigate(Routes.NET) },
-                    onOpenPrivacy = { navController.navigate(Routes.PRIVACY) },
-                    onOpenInterface = { navController.navigate(Routes.INTERFACE) },
-                    onOpenData = { navController.navigate(Routes.DATA) },
-                    onOpenRecoveryBackup = { navController.navigate(Routes.RECOVERY_BACKUP) },
-                    onOpenAbout = { navController.navigate(Routes.ABOUT) },
-                )
+            // TASK-656: the tabs sit side by side in a pager, a swipe moves between them.
+            MainTabs(tab = tab, onTab = { tab = it }) { page, barHeight ->
+                when (page) {
+                    MinTab.Chats -> ChatListScreen(
+                        nodeVm = nodeVm,
+                        onOpenChat = openChat,
+                        onOpenGroup = openGroup,
+                        onOpenChannel = openChannel,
+                        onNewChannel = { navController.navigate("${Routes.CHANNEL_DISCOVERY}?${Routes.CHANNEL_CREATE_ARG}=true") },
+                        onOpenGroups = { navController.navigate(Routes.GROUPS) },
+                        barHeight = barHeight,
+                    )
+                    MinTab.Nearby -> NearbyScreen(
+                        nodeVm = nodeVm,
+                        onOpenChat = openChat,
+                        onOpenNet = { navController.navigate(Routes.NET) },
+                        introLink = introLink,
+                        onIntroLinkTaken = { introLink = null },
+                        barHeight = barHeight,
+                    )
+                    MinTab.Settings -> SettingsScreen(
+                        onOpenIdentity = { navController.navigate(Routes.IDENTITY) },
+                        onOpenNet = { navController.navigate(Routes.NET) },
+                        onOpenPrivacy = { navController.navigate(Routes.PRIVACY) },
+                        onOpenInterface = { navController.navigate(Routes.INTERFACE) },
+                        onOpenData = { navController.navigate(Routes.DATA) },
+                        onOpenRecoveryBackup = { navController.navigate(Routes.RECOVERY_BACKUP) },
+                        onOpenAbout = { navController.navigate(Routes.ABOUT) },
+                        barHeight = barHeight,
+                    )
+                }
             }
         }
         composable(Routes.IDENTITY) {

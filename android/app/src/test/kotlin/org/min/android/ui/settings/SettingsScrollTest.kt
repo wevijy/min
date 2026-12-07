@@ -43,8 +43,6 @@ class SettingsScrollTest {
             CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale = 1.3f)) {
                 MinTheme {
                     SettingsScreen(
-                        current = "settings",
-                        onTab = {},
                         onOpenIdentity = {},
                         onOpenNet = {},
                         onOpenPrivacy = {},

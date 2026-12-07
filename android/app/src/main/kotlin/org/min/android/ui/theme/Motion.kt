@@ -10,6 +10,7 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.ui.Modifier
@@ -28,7 +29,8 @@ import androidx.compose.ui.Modifier
  * - something appears → [enter]; it leaves → [exit] (shorter, accelerating);
  * - one state's content replaces another (loading → content) → [contentSwap];
  * - screen to screen → [screenEnter] / [screenExit] on the nav host, which
- *   otherwise falls back to the library's 700 ms fade.
+ *   otherwise falls back to the library's 700 ms fade; going back →
+ *   [screenPopEnter] / [screenPopExit].
  */
 object MinMotion {
     /** A control changing state: switch knob, segment (`.toggle` transitions, .18s). */
@@ -78,6 +80,22 @@ object MinMotion {
 
     /** A screen leaving the nav host. */
     fun screenExit(): ExitTransition = exit()
+
+    /**
+     * TASK-656: the screen under the one going back. It stays put: the
+     * predictive back gesture shows it under the leaving screen.
+     */
+    fun screenPopEnter(): EnterTransition = EnterTransition.None
+
+    /**
+     * TASK-656: a screen going back slides off sideways, the one exception to
+     * "no slides": the predictive back gesture drives this transition by the
+     * finger, and the user asked that the chat move away with it. It leaves
+     * the way the finger pulls: to the right, or to the left for a swipe from
+     * the right edge ([towardLeft]).
+     */
+    fun screenPopExit(towardLeft: Boolean = false): ExitTransition =
+        slideOutHorizontally(enterSpec()) { width -> if (towardLeft) -width else width }
 }
 
 /**

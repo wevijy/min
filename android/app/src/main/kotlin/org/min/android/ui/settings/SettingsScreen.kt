@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import android.content.Context
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import org.min.android.ui.onboarding.PhraseCheckFlag
@@ -46,7 +49,6 @@ import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.service.MinNotifications
 import org.min.android.store.OwnAvatarLook
 import org.min.android.ui.components.Avatar
-import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.theme.MinDimens
@@ -55,8 +57,6 @@ import org.min.android.ui.theme.minColors
 
 @Composable
 fun SettingsScreen(
-    current: String,
-    onTab: (String) -> Unit,
     onOpenIdentity: () -> Unit,
     onOpenNet: () -> Unit,
     onOpenPrivacy: () -> Unit,
@@ -66,6 +66,8 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit,
     /** TASK-563: the eraser; a test hands in a counter instead of the real one. */
     wipeAll: (Context) -> Boolean = ::wipeAllData,
+    /** TASK-656: the height of the tab bar the pager floats over this screen. */
+    barHeight: Dp = 0.dp,
 ) {
     val ctx = LocalContext.current
     val name = MinApp.from(ctx).activeIdentity ?: "—"
@@ -110,7 +112,7 @@ fun SettingsScreen(
             }
             DeleteAllDataRow(wipeAll)
         }
-        BottomTabBar(current = current, onTab = onTab)
+        Spacer(Modifier.height(barHeight))
     }
 }
 

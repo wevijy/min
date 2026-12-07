@@ -37,7 +37,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -142,8 +145,17 @@ fun Bubble(
     val time = rememberClockTime(msg.timeMs)
     val quotedDesc = stringResource(R.string.chat_reply_quoted)
     val actionsLabel = stringResource(R.string.chat_msg_actions)
+    // TASK-656: drag the bubble toward the start edge to reply; the menu keeps "Reply" for TalkBack.
+    val replySwipe = rememberReplySwipe(onReply)
+    val replyIcon = rememberVectorPainter(MinIcons.Reply)
     Row(
         modifier = Modifier
+            .replySwipe(
+                replySwipe,
+                replyIcon,
+                MaterialTheme.minColors.text2,
+                rtl = LocalLayoutDirection.current == LayoutDirection.Rtl,
+            )
             .fillMaxWidth()
             .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s2),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
