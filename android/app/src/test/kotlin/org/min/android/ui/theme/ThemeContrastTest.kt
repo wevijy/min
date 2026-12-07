@@ -2,6 +2,7 @@
 package org.min.android.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertTrue
@@ -149,40 +150,74 @@ class ThemeContrastTest {
     }
 
     /**
-     * TASK-644: captions on the bottom bars' glass. Content scrolls under the
-     * bar, so the ground is the tint over anything from black to white; the
-     * composite's luminance is monotone in the backdrop's, so its extremes
-     * bound every case once the ink lies outside that range. Both the glass
-     * tint and the backing without blur are checked; the inactive icon needs
-     * 3:1. The active icon sits on its accent pill and is not held here: the
-     * dark "stop" accent reads 2.5:1 on it over pure white (TASK-644 notes).
+     * TASK-644: captions on the bottom bars' glass, over the worst photo.
+     *
+     * Decided 2026-12-07 chose a light tint (35–45 %), so the content shows
+     * through and no ink reads on the tint alone: the captions are held by
+     * the halo ([MinGlass.halo], laid under every glyph by `glassInk`). The
+     * ground next to a glyph is therefore halo over tint over the backdrop as
+     * the glass filters it ([backdropMatrix], the very matrix the panel uses).
+     * The backdrop runs over a 17-step grid of the whole RGB cube — pure white
+     * and pure black included; the blur only averages such colours, and the
+     * filter is affine, so a blurred photo stays inside what the grid spans.
+     *
+     * Model: next to a stroke the halo is at its full alpha — `glassInk`
+     * pushes the blurred glyph alpha up by [MinGlass.haloSpread] and clamps it
+     * before the halo alpha applies. An emulator screenshot checks this.
+     *
+     * Without blur (below API 31, the switch off) the backing carries no halo
+     * and the inks must read on it bare. Text needs 4.5:1, an icon 3:1. The
+     * active tab's icon is `onPrimary` on a solid accent pill: the photo
+     * cannot reach it, so it is held against the pill for every accent (it read
+     * 2.5:1 with the dark "stop" accent on the old 20 % pill over white).
      */
     @Test
     fun glass_captions_are_readable() {
         val glyph = 3.0
         val failures = mutableListOf<String>()
         var considered = 0
+        val steps = 17
+        val levels = (0 until steps).map { it / (steps - 1f) }
+        val photo = levels.flatMap { r -> levels.flatMap { g -> levels.map { b -> Color(r, g, b) } } }
         for (dark in listOf(false, true)) {
             val glass = minGlass(dark)
-            for ((fillName, fill) in listOf("tint" to glass.tint, "backing" to glass.backing)) {
-                val onBlack = fill.compositeOver(Color.Black)
-                val onWhite = fill.compositeOver(Color.White)
-                val lo = minOf(onBlack.luminance(), onWhite.luminance())
-                val hi = maxOf(onBlack.luminance(), onWhite.luminance())
-                fun worst(ink: Color) = minOf(contrast(ink, onBlack), contrast(ink, onWhite))
-                fun check(name: String, ink: Color, floor: Double) {
+            assertTrue("dark=$dark tint ${glass.tint.alpha} is not the user's 35–45 %", glass.tint.alpha in 0.35f..0.45f)
+            assertTrue("dark=$dark the halo is a backing", glass.halo.alpha < 1f)
+            val matrix = glass.backdropMatrix()
+            val nearGlyph = photo.map { glass.halo.compositeOver(glass.tint.compositeOver(matrix.filter(it))) }
+            val bare = photo.map { glass.backing.compositeOver(it) }
+            for ((ground, grounds) in listOf("halo on tint" to nearGlyph, "backing" to bare)) {
+                for ((name, ink, floor) in listOf(
+                    Triple("ink", glass.ink, aa),
+                    Triple("ink2", glass.ink2, aa),
+                    Triple("inactive icon ink2", glass.ink2, glyph),
+                )) {
                     considered++
-                    if (ink.luminance() in lo..hi) failures += "dark=$dark $fillName $name inside the ground's range"
-                    val ratio = worst(ink)
-                    if (ratio < floor) failures += "dark=$dark $fillName $name %.2f".format(ratio)
+                    val ratio = grounds.minOf { contrast(ink, it) }
+                    if (ratio < floor) failures += "dark=$dark $ground $name %.2f".format(ratio)
                 }
-                check("ink", glass.ink, aa)
-                check("ink2", glass.ink2, aa)
-                check("inactive icon text2", minPalette(dark).text2, glyph)
+            }
+            val count = (if (dark) AccentChoicesDark else AccentChoicesLight).size
+            for (index in 0 until count) {
+                val scheme = minColorScheme(dark, index)
+                considered++
+                val ratio = contrast(scheme.onPrimary, scheme.primary)
+                if (ratio < glyph) failures += "dark=$dark accent=$index active icon on its pill %.2f".format(ratio)
             }
         }
-        assertTrue("considered $considered", considered == 2 * 2 * 3)
+        assertTrue("considered $considered", considered == 2 * (2 * 3 + 4))
         assertTrue("below floor: $failures", failures.isEmpty())
+    }
+
+    /** Android's colour-matrix arithmetic: offsets in 0..255, the result clamped. */
+    private fun ColorMatrix.filter(c: Color): Color {
+        val m = values
+        fun row(i: Int): Float {
+            val v = m[i * 5] * c.red + m[i * 5 + 1] * c.green + m[i * 5 + 2] * c.blue +
+                m[i * 5 + 3] * c.alpha + m[i * 5 + 4] / 255f
+            return v.coerceIn(0f, 1f)
+        }
+        return Color(row(0), row(1), row(2), row(3))
     }
 
     /**

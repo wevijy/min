@@ -34,7 +34,6 @@ import org.min.android.di.AppContainer
 import org.min.android.ui.chats.unreadBadge
 import com.kyant.backdrop.Backdrop
 import org.min.android.ui.theme.MinShapes
-import org.min.android.ui.theme.minColors
 
 /** Bottom navigation routes (Min.html TabBar): chats / nearby / settings. */
 enum class MinTab(val route: String, val icon: ImageVector, val labelRes: Int) {
@@ -48,9 +47,11 @@ enum class MinTab(val route: String, val icon: ImageVector, val labelRes: Int) {
  * rounded panel with a thin border and an active pill under the icon.
  *
  * TASK-644: the panel is [glassPanel] — blur over [backdrop] (the chat list
- * passes one from [UnderGlassBar]), the translucent backing without it. Labels
- * take the glass inks, as in Material's navigation bar: the active one `ink`,
- * the rest `ink2`; the accent stays on the icon and its pill.
+ * passes one from [UnderGlassBar]), the translucent backing without it; its
+ * captions carry the [glassInk] halo. Labels take the glass inks, as in
+ * Material's navigation bar: the active one `ink`, the rest `ink2`. The active
+ * icon sits on a solid accent pill in `onPrimary`, so it reads the same over
+ * any photo; the inactive icons take `ink2`.
  */
 @Composable
 fun BottomTabBar(
@@ -71,13 +72,13 @@ fun BottomTabBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .glassPanel(glass, backdrop, MinShapes.tabBar)
+                .glassInk(glass, backdrop)
                 .padding(top = MinSpacing.s8, bottom = MinSpacing.s8)
                 .selectableGroup(),
         ) {
             MinTab.entries.forEach { tab ->
                 val active = current == tab.route
-                val tint =
-                    if (active) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text2
+                val tint = if (active) MaterialTheme.colorScheme.onPrimary else glass.ink2
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -93,8 +94,7 @@ fun BottomTabBar(
                         modifier = Modifier
                             .clip(MinShapes.tabPill)
                             .background(
-                                if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-                                else Color.Transparent,
+                                if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
                             )
                             .padding(horizontal = MinSpacing.s20, vertical = MinSpacing.s4),
                     ) {
@@ -104,7 +104,7 @@ fun BottomTabBar(
                             tint = tint,
                             modifier = Modifier.size(22.dp),
                         )
-                        if (badge > 0) TabBadge(badge, Modifier.align(Alignment.TopEnd))
+                        if (badge > 0) TabBadge(badge, onPill = active, Modifier.align(Alignment.TopEnd))
                     }
                     Text(
                         text = stringResource(tab.labelRes),
@@ -117,20 +117,24 @@ fun BottomTabBar(
     }
 }
 
-/** TASK-581: a count on a tab's icon, read out in words. */
+/**
+ * TASK-581: a count on a tab's icon, read out in words. On the active tab's
+ * solid accent pill ([onPill]) the colours swap, or the badge would vanish.
+ */
 @Composable
-private fun TabBadge(count: Int, modifier: Modifier = Modifier) {
+private fun TabBadge(count: Int, onPill: Boolean, modifier: Modifier = Modifier) {
     val description = pluralStringResource(R.plurals.tab_requests_cd, count, count)
+    val scheme = MaterialTheme.colorScheme
     Box(
         modifier = modifier
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primary)
+            .background(if (onPill) scheme.onPrimary else scheme.primary)
             .padding(horizontal = MinSpacing.s4)
             .clearAndSetSemantics { contentDescription = description },
     ) {
         Text(
             unreadBadge(count),
-            color = MaterialTheme.colorScheme.onPrimary,
+            color = if (onPill) scheme.primary else scheme.onPrimary,
             style = MaterialTheme.typography.labelSmall,
         )
     }

@@ -33,6 +33,7 @@ import com.kyant.backdrop.Backdrop
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.UnderGlassBar
 import org.min.android.ui.components.currentGlass
+import org.min.android.ui.components.glassInk
 import org.min.android.ui.components.glassPanel
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.MinPreviewSurface
@@ -46,7 +47,8 @@ import org.min.android.ui.theme.minColors
  * part of reducing ChatScreen register pressure below the ART limit of 256.
  *
  * TASK-644: the pill is [glassPanel] over [backdrop] (from [UnderGlassBar] in
- * [ChatScreen]); typed text and the hint take the glass inks.
+ * [ChatScreen]); typed text, the hint and the attach icon take the glass inks
+ * and carry the [glassInk] halo.
  */
 @Composable
 internal fun ChatInputBar(
@@ -69,6 +71,7 @@ internal fun ChatInputBar(
             .fillMaxWidth()
             .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8)
             .glassPanel(glass, backdrop, MinShapes.inputBar)
+            .glassInk(glass, backdrop)
             .padding(start = MinSpacing.s8, end = MinSpacing.s8, top = MinSpacing.s4, bottom = MinSpacing.s4),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -77,7 +80,7 @@ internal fun ChatInputBar(
                 Icon(
                     MinIcons.Paperclip,
                     stringResource(R.string.chat_attach_cd),
-                    tint = MaterialTheme.minColors.text2,
+                    tint = glass.ink2,
                 )
             }
             DropdownMenu(

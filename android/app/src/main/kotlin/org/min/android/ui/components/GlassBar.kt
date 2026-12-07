@@ -3,6 +3,9 @@ package org.min.android.ui.components
 
 import android.app.UiModeManager
 import android.content.Context
+import android.graphics.BlendMode
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Shader
 import android.os.Build
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.background
@@ -28,8 +31,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.annotation.RequiresApi
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -43,14 +50,17 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.colorControls
+import com.kyant.backdrop.effects.colorFilter
 import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.isRenderEffectSupported
+import com.kyant.backdrop.shadow.Shadow
 import org.min.android.ui.theme.GLASS_ENABLED
 import org.min.android.ui.theme.MinGlass
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinSpacing
+import org.min.android.ui.theme.backdropMatrix
 import org.min.android.ui.theme.minGlass
 import org.min.android.ui.theme.opaqueGlass
 import timber.log.Timber
@@ -111,38 +121,79 @@ fun currentGlass(): MinGlass {
 }
 
 /**
- * The panel of a floating bar in [shape]: blur, saturation and (API 33+) a
- * lens at the rim over [backdrop]; the backing where there is no backdrop or
- * the glass has no blur. No shadow and no specular highlight — calm, not shiny.
+ * The panel of a floating bar in [shape]: saturation, blur and (API 33+) a
+ * lens at the rim over [backdrop], under the glass tint, with a specular
+ * highlight along the edge and a soft shadow; the backing and its rim where
+ * there is no backdrop or the glass has no blur. Put [glassInk] right after
+ * it, before the padding, so the captions get their halo.
  */
-fun Modifier.glassPanel(glass: MinGlass, backdrop: Backdrop?, shape: Shape): Modifier {
-    val panel = if (backdrop != null && glass.blur.value > 0f) {
+fun Modifier.glassPanel(glass: MinGlass, backdrop: Backdrop?, shape: Shape): Modifier =
+    if (backdrop != null && glass.blurs()) {
         drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
             effects = {
-                colorControls(saturation = glass.saturation)
+                colorFilter(ColorFilter.colorMatrix(glass.backdropMatrix()))
                 blur(glass.blur.toPx())
                 // A no-op below API 33 (no runtime shaders there). A shader the
                 // device's compiler refuses (Robolectric's Skia does) leaves the
                 // blur alone instead of taking the screen down; lens() trims the
                 // padding before it builds the shader, so that is put back.
                 val blurPadding = padding
-                runCatching { lens(glass.lensHeight.toPx(), glass.lensAmount.toPx()) }
+                runCatching { lens(glass.lensHeight.toPx(), glass.lensAmount.toPx(), /* depthEffect = */ true) }
                     .onFailure {
                         padding = blurPadding
                         Timber.w(it, "glass: lens shader refused, blur only")
                     }
             },
-            highlight = null,
-            shadow = null,
+            highlight = { Highlight(width = glass.specularWidth, alpha = glass.specularAlpha) },
+            shadow = { Shadow() },
             onDrawSurface = { drawRect(glass.tint) },
         )
     } else {
-        clip(shape).background(glass.backing)
+        clip(shape).background(glass.backing).border(glass.edgeWidth, glass.edge, shape)
     }
-    return panel.border(glass.edgeWidth, glass.edge, shape)
+
+/**
+ * The halo of the captions on a blurred panel: everything drawn inside —
+ * labels, icons, typed text, the cursor — gets a dilated copy of itself in
+ * [MinGlass.halo] underneath. A no-op where [glassPanel] draws the backing:
+ * the inks read on it without help.
+ */
+fun Modifier.glassInk(glass: MinGlass, backdrop: Backdrop?): Modifier =
+    if (backdrop != null && glass.blurs() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        graphicsLayer { renderEffect = haloEffect(glass.halo, glass.haloRadius.toPx(), glass.haloSpread) }
+    } else {
+        this
+    }
+
+private fun MinGlass.blurs(): Boolean = blur.value > 0f
+
+/**
+ * Blur the content's alpha, push it toward full by [spread] (clamped), paint
+ * it [halo]'s colour at [halo]'s alpha, and draw the content over it.
+ */
+@RequiresApi(Build.VERSION_CODES.S)
+private fun haloEffect(halo: Color, radiusPx: Float, spread: Float): androidx.compose.ui.graphics.RenderEffect {
+    val recolour = android.graphics.ColorMatrix(
+        floatArrayOf(
+            0f, 0f, 0f, 0f, halo.red * CHANNEL_MAX,
+            0f, 0f, 0f, 0f, halo.green * CHANNEL_MAX,
+            0f, 0f, 0f, 0f, halo.blue * CHANNEL_MAX,
+            0f, 0f, 0f, spread, 0f,
+        ),
+    )
+    val fade = android.graphics.ColorMatrix().apply { setScale(1f, 1f, 1f, halo.alpha) }
+    val blurred = android.graphics.RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.DECAL)
+    val solid = android.graphics.RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(recolour), blurred)
+    val faded = android.graphics.RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(fade), solid)
+    val content = android.graphics.RenderEffect.createOffsetEffect(0f, 0f)
+    return android.graphics.RenderEffect.createBlendModeEffect(faded, content, BlendMode.SRC_OVER)
+        .asComposeRenderEffect()
 }
+
+/** Offsets of an Android colour matrix are in 0..255. */
+private const val CHANNEL_MAX = 255f
 
 /**
  * Android names no "reduce transparency" setting (none in SDK 37). The two
