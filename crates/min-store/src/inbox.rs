@@ -491,6 +491,24 @@ impl Store {
         )
     }
 
+    /// TASK-668: the incoming rows of the chat with `peer` received in
+    /// `from_ms..=to_ms`, newest first and without the attachment bytes, as
+    /// [`Store::inbox_list_lite`]: the stretch a search hit older than the
+    /// loaded part of the chat needs. The other half is
+    /// [`Store::outbox_list_lite_chat_between`].
+    pub fn inbox_list_lite_chat_between(
+        &self,
+        peer: [u8; ADDRESS_LEN],
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<Vec<InboxEntry>> {
+        self.inbox_select(
+            false,
+            "from_hash = ?2 AND received_at_ms BETWEEN ?3 AND ?4",
+            params![-1_i64, &peer[..], from_ms, to_ms],
+        )
+    }
+
     fn inbox_list_inner(
         &self,
         limit: usize,

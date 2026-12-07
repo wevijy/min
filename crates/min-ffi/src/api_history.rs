@@ -221,75 +221,46 @@ impl NodeApi {
             );
         }
         for e in inbox {
-            items.push(HistoryItem {
-                peer_hash_hex: hex::encode(e.from_hash),
-                mine: false,
-                text: String::from_utf8_lossy(&e.content).into_owned(),
-                title: e.title.map(|t| String::from_utf8_lossy(&t).into_owned()),
-                timestamp_ms: e.received_at_ms,
-                status: MsgStatus::Delivered,
-                send_id: None,
-                verified: true,
-                read: e.read,
-                reply_quote: reply_quote_of(&store, e.from_hash, e.reply_to, e.reply_quote),
-                reply_to: e.reply_to.map(ReplyRef::from),
-                read_at_ms: None,
-                heard_at_ms: e.heard_at_ms,
-                lxmf_timestamp_f64: e.lxmf_timestamp_f64,
-                reaction_mine_emoji: e.reaction_mine_emoji,
-                reaction_theirs_emoji: e.reaction_theirs_emoji,
-                edit_content: e
-                    .edit_content
-                    .map(|c| String::from_utf8_lossy(&c).into_owned()),
-                edit_at_ms: e.edit_at_ms,
-                deleted_at_ms: e.deleted_at_ms,
-                // PROD-ANDROID-ATTACH-RAM: only metadata + size; bytes
-                // are loaded lazily via attachment_for (lite-list without blob).
-                image_type: e.image_type,
-                file_name: file_name_of(&store, e.file_name, e.file_id),
-                image_size: e.image_size,
-                file_size: e.file_size,
-                file_id_hex: e.file_id.map(hex::encode),
-                voice: e.voice,
-            });
+            items.push(inbox_item(&store, e));
         }
         for e in store
             .outbox_list_lite_per_chat(n)
             .map_err(|e| FfiError::Store(e.to_string()))?
         {
-            // outbox_list already filters content IS NOT NULL.
-            let content = e.content.unwrap_or_default();
-            items.push(HistoryItem {
-                peer_hash_hex: hex::encode(e.dest_hash),
-                mine: true,
-                text: String::from_utf8_lossy(&content).into_owned(),
-                title: e.title.map(|t| String::from_utf8_lossy(&t).into_owned()),
-                timestamp_ms: e.created_at_ms,
-                status: map_status(e.status, e.waiting_peer_since_ms),
-                send_id: e.send_id,
-                verified: true,
-                read: true,
-                reply_quote: reply_quote_of(&store, e.dest_hash, e.reply_to, e.reply_quote),
-                reply_to: e.reply_to.map(ReplyRef::from),
-                read_at_ms: e.read_at_ms,
-                heard_at_ms: e.heard_at_ms,
-                lxmf_timestamp_f64: e.lxmf_timestamp_f64,
-                reaction_mine_emoji: e.reaction_mine_emoji,
-                reaction_theirs_emoji: e.reaction_theirs_emoji,
-                edit_content: e
-                    .edit_content
-                    .map(|c| String::from_utf8_lossy(&c).into_owned()),
-                edit_at_ms: e.edit_at_ms,
-                deleted_at_ms: e.deleted_at_ms,
-                // PROD-ANDROID-ATTACH-RAM: only metadata + size; bytes
-                // are loaded lazily via attachment_for (lite-list without blob).
-                image_type: e.image_type,
-                file_name: file_name_of(&store, e.file_name, e.file_id),
-                image_size: e.image_size,
-                file_size: e.file_size,
-                file_id_hex: e.file_id.map(hex::encode),
-                voice: e.voice,
-            });
+            items.push(outbox_item(&store, e));
+        }
+        items.sort_by_key(|i| i.timestamp_ms);
+        Ok(items)
+    }
+
+    /// TASK-668: the messages of the chat with `peer_hash_hex` dated
+    /// `from_ms..=to_ms`, both sides, as [`Self::history`] gives them and
+    /// sorted the same way. The app reads the stretch between a search hit
+    /// and the oldest message it holds, so the hit's chat can be scrolled to
+    /// it; [`Self::history`] holds only the last messages of each chat.
+    pub fn history_chat_between(
+        &self,
+        identity: String,
+        peer_hash_hex: String,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<Vec<HistoryItem>, FfiError> {
+        let peer = parse_dest_hash(&peer_hash_hex)?;
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let mut items: Vec<HistoryItem> = Vec::new();
+        for e in store
+            .inbox_list_lite_chat_between(peer, from_ms, to_ms)
+            .map_err(|e| FfiError::Store(e.to_string()))?
+        {
+            items.push(inbox_item(&store, e));
+        }
+        for e in store
+            .outbox_list_lite_chat_between(peer, from_ms, to_ms)
+            .map_err(|e| FfiError::Store(e.to_string()))?
+        {
+            items.push(outbox_item(&store, e));
         }
         items.sort_by_key(|i| i.timestamp_ms);
         Ok(items)
@@ -490,4 +461,76 @@ fn reply_quote_of(
         tracing::warn!(error = %e, "TASK-433: reply target unreadable");
         None
     })
+}
+
+/// One incoming row as the history gives it.
+fn inbox_item(store: &min_store::Store, e: min_store::inbox::InboxEntry) -> HistoryItem {
+    HistoryItem {
+        peer_hash_hex: hex::encode(e.from_hash),
+        mine: false,
+        text: String::from_utf8_lossy(&e.content).into_owned(),
+        title: e.title.map(|t| String::from_utf8_lossy(&t).into_owned()),
+        timestamp_ms: e.received_at_ms,
+        status: MsgStatus::Delivered,
+        send_id: None,
+        verified: true,
+        read: e.read,
+        reply_quote: reply_quote_of(store, e.from_hash, e.reply_to, e.reply_quote),
+        reply_to: e.reply_to.map(ReplyRef::from),
+        read_at_ms: None,
+        heard_at_ms: e.heard_at_ms,
+        lxmf_timestamp_f64: e.lxmf_timestamp_f64,
+        reaction_mine_emoji: e.reaction_mine_emoji,
+        reaction_theirs_emoji: e.reaction_theirs_emoji,
+        edit_content: e
+            .edit_content
+            .map(|c| String::from_utf8_lossy(&c).into_owned()),
+        edit_at_ms: e.edit_at_ms,
+        deleted_at_ms: e.deleted_at_ms,
+        // PROD-ANDROID-ATTACH-RAM: only metadata + size; bytes
+        // are loaded lazily via attachment_for (lite-list without blob).
+        image_type: e.image_type,
+        file_name: file_name_of(store, e.file_name, e.file_id),
+        image_size: e.image_size,
+        file_size: e.file_size,
+        file_id_hex: e.file_id.map(hex::encode),
+        voice: e.voice,
+    }
+}
+
+/// One outgoing row as the history gives it.
+fn outbox_item(store: &min_store::Store, e: min_store::outbox::OutboxEntry) -> HistoryItem {
+    // outbox_list already filters content IS NOT NULL.
+    let content = e.content.unwrap_or_default();
+    HistoryItem {
+        peer_hash_hex: hex::encode(e.dest_hash),
+        mine: true,
+        text: String::from_utf8_lossy(&content).into_owned(),
+        title: e.title.map(|t| String::from_utf8_lossy(&t).into_owned()),
+        timestamp_ms: e.created_at_ms,
+        status: map_status(e.status, e.waiting_peer_since_ms),
+        send_id: e.send_id,
+        verified: true,
+        read: true,
+        reply_quote: reply_quote_of(store, e.dest_hash, e.reply_to, e.reply_quote),
+        reply_to: e.reply_to.map(ReplyRef::from),
+        read_at_ms: e.read_at_ms,
+        heard_at_ms: e.heard_at_ms,
+        lxmf_timestamp_f64: e.lxmf_timestamp_f64,
+        reaction_mine_emoji: e.reaction_mine_emoji,
+        reaction_theirs_emoji: e.reaction_theirs_emoji,
+        edit_content: e
+            .edit_content
+            .map(|c| String::from_utf8_lossy(&c).into_owned()),
+        edit_at_ms: e.edit_at_ms,
+        deleted_at_ms: e.deleted_at_ms,
+        // PROD-ANDROID-ATTACH-RAM: only metadata + size; bytes
+        // are loaded lazily via attachment_for (lite-list without blob).
+        image_type: e.image_type,
+        file_name: file_name_of(store, e.file_name, e.file_id),
+        image_size: e.image_size,
+        file_size: e.file_size,
+        file_id_hex: e.file_id.map(hex::encode),
+        voice: e.voice,
+    }
 }

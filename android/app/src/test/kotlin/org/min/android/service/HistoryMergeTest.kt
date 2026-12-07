@@ -182,4 +182,24 @@ class HistoryMergeTest {
         mergeHistory(listOf(voice), msgMap, chatMap, emptySet(), { it.take(4) }, labels)
         assertEquals("🎤 Voice message", chatMap.getValue(alice).lastText)
     }
+
+    /**
+     * TASK-668: the older stretch read for a search hit goes in front of the
+     * chat, oldest first; the row on its newest edge, which the chat already
+     * shows, is not doubled, and another chat's row is not taken.
+     */
+    @Test
+    fun older_history_goes_in_front_without_doubling_the_edge() {
+        mergeHistory(listOf(row(alice, 10, lxmfTs = 10.5), row(alice, 11, mine = true)), msgMap, chatMap, emptySet(), { it }, labels)
+        val older = listOf(
+            row(alice, 5, lxmfTs = 5.5),
+            row(bob, 6, lxmfTs = 6.5),
+            row(alice, 7, mine = true),
+            row(alice, 10, lxmfTs = 10.5),
+        )
+        prependHistory(older, msgMap, alice)
+        val chat = msgMap.getValue(alice)
+        assertEquals(listOf(5L, 7L, 10L, 11L), chat.map { it.timeMs })
+        assertEquals("ids stay unique", chat.size, chat.map { it.id }.toSet().size)
+    }
 }

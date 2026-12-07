@@ -56,43 +56,7 @@ internal fun mergeHistory(
         val id =
             if (h.mine) h.sendId ?: "snd-hist-${h.timestampMs}-${list.size}"
             else "rx-${h.timestampMs}-${h.peerHashHex.take(8)}-${list.size}"
-        list.add(
-            shownLive ?: ChatMsg(
-                id = id,
-                mine = h.mine,
-                text = h.text,
-                timeMs = h.timestampMs,
-                sendId = if (h.mine) h.sendId else null,
-                status = mapStatus(h.status),
-                verified = h.verified,
-                // MSGR-REPLY-persist (v7): the quote survives a UI restart.
-                replyQuote = h.replyQuote,
-                // TASK-433: the reply's target, quoted from this device's copy.
-                replyTo = h.replyTo?.let { ReplyTarget(it.lxmfTimestampF64, it.mine) },
-                // MSGR-READ (v8): "read" survives a restart.
-                readAtMs = h.readAtMs,
-                // TASK-426 (v60): "heard" survives a restart.
-                heardAtMs = h.heardAtMs,
-                // MSGR-REACT (v9): identifier for the wire react +
-                // persisted slots survive a restart.
-                lxmfTimestampF64 = h.lxmfTimestampF64,
-                reactionMineEmoji = h.reactionMineEmoji,
-                reactionTheirsEmoji = h.reactionTheirsEmoji,
-                // MSGR-EDITDEL (v12): an edit survives a restart.
-                editContent = h.editContent,
-                editAtMs = h.editAtMs,
-                // PROD-ANDROID-ATTACH-RAM: history() gives ONLY
-                // metadata + size; the picture/file bytes are loaded
-                // lazily in the Bubble via loadAttachment (OOM fix —
-                // bytes of ≤500 rows no longer hang in messages).
-                imageType = h.imageType,
-                fileName = h.fileName,
-                imageSize = h.imageSize?.toInt(),
-                fileSize = h.fileSize?.toInt(),
-                voice = h.voice,
-                fileIdHex = h.fileIdHex,
-            ),
-        )
+        list.add(shownLive ?: h.toChatMsg(id))
         val prev = chatMap[h.peerHashHex]
         chatMap[h.peerHashHex] = ChatPreview(
             peerHashHex = h.peerHashHex,
@@ -158,3 +122,67 @@ internal fun rereadHistory(
     }
     mergeHistory(items, msgMap, chatMap, blockedPeers, nameFor, labels)
 }
+
+/**
+ * TASK-668: older rows of the chat [peer], read for a search hit before the
+ * part of it this device holds, go in front of what the chat holds. A row the
+ * chat already shows (the stretch's newest edge) is not added twice; a
+ * deleted one shows no bubble, as in [mergeHistory].
+ */
+internal fun prependHistory(
+    items: List<HistoryItem>,
+    msgMap: MutableMap<String, MutableList<ChatMsg>>,
+    peer: String,
+) {
+    val list = msgMap.getOrPut(peer) { mutableListOf() }
+    val held = list.mapTo(HashSet()) { it.historyKey() }
+    val older = items
+        .filter { it.peerHashHex == peer && it.deletedAtMs == null }
+        .mapIndexed { i, h ->
+            val id = if (h.mine) h.sendId ?: "snd-old-${h.timestampMs}-$i" else "rx-old-${h.timestampMs}-${peer.take(8)}-$i"
+            h.toChatMsg(id)
+        }
+        .filter { it.historyKey() !in held }
+    list.addAll(0, older)
+}
+
+/** What names one message across a history read and the live chat. */
+private fun ChatMsg.historyKey(): Any =
+    if (mine) sendId ?: lxmfTimestampF64 ?: "t$timeMs:$text" else lxmfTimestampF64 ?: "t$timeMs:$text"
+
+/** One history row as a bubble of the chat; [id] is its key in the feed. */
+private fun HistoryItem.toChatMsg(id: String): ChatMsg = ChatMsg(
+    id = id,
+    mine = mine,
+    text = text,
+    timeMs = timestampMs,
+    sendId = if (mine) sendId else null,
+    status = mapStatus(status),
+    verified = verified,
+    // MSGR-REPLY-persist (v7): the quote survives a UI restart.
+    replyQuote = replyQuote,
+    // TASK-433: the reply's target, quoted from this device's copy.
+    replyTo = replyTo?.let { ReplyTarget(it.lxmfTimestampF64, it.mine) },
+    // MSGR-READ (v8): "read" survives a restart.
+    readAtMs = readAtMs,
+    // TASK-426 (v60): "heard" survives a restart.
+    heardAtMs = heardAtMs,
+    // MSGR-REACT (v9): identifier for the wire react +
+    // persisted slots survive a restart.
+    lxmfTimestampF64 = lxmfTimestampF64,
+    reactionMineEmoji = reactionMineEmoji,
+    reactionTheirsEmoji = reactionTheirsEmoji,
+    // MSGR-EDITDEL (v12): an edit survives a restart.
+    editContent = editContent,
+    editAtMs = editAtMs,
+    // PROD-ANDROID-ATTACH-RAM: history() gives ONLY
+    // metadata + size; the picture/file bytes are loaded
+    // lazily in the Bubble via loadAttachment (OOM fix —
+    // bytes of ≤500 rows no longer hang in messages).
+    imageType = imageType,
+    fileName = fileName,
+    imageSize = imageSize?.toInt(),
+    fileSize = fileSize?.toInt(),
+    voice = voice,
+    fileIdHex = fileIdHex,
+)

@@ -220,3 +220,41 @@ fn history_keeps_the_last_messages_of_every_chat() {
         "the list stays sorted by time"
     );
 }
+
+/// TASK-668: a search hit older than the window is reached by reading its
+/// chat between the hit and the oldest message shown: both sides of that
+/// chat, the bounds included, nothing of another chat and nothing outside.
+#[test]
+fn history_chat_between_reads_one_chat_over_a_stretch_of_time() {
+    let (api, dir) = api_with_identity("between");
+    let scene: Vec<Row> = (1..=12)
+        .map(|at_s| Row {
+            peer: if at_s % 3 == 0 { CAROL } else { A },
+            mine: at_s % 2 == 0,
+            at_s,
+        })
+        .collect();
+    write(&dir, &scene);
+
+    let items = api
+        .history_chat_between("alice".to_string(), hex::encode(A), 4_000, 10_000)
+        .unwrap();
+    let due: BTreeSet<(i64, bool)> = scene
+        .iter()
+        .filter(|r| r.peer == A && (4..=10).contains(&r.at_s))
+        .map(|r| (r.at_s, r.mine))
+        .collect();
+    assert_eq!(
+        due.len(),
+        5,
+        "execution proof: the stretch holds rows of both sides"
+    );
+    assert_eq!(shown_of(&items, A), due);
+    assert_eq!(items.len(), due.len(), "no row of another chat");
+    assert!(
+        items
+            .windows(2)
+            .all(|w| w[0].timestamp_ms <= w[1].timestamp_ms),
+        "oldest first, as history()"
+    );
+}

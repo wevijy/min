@@ -161,7 +161,13 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// address-book snapshot from a store a restore has just written, before
 /// the restored node starts — no node runs on that store. The node never
 /// reads or writes `account_state`: no `NodeLoopState` field mirrors it.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 60;
+///
+/// 2026-12-07, TASK-668: +1, `history_chat_between`. It reads one chat's
+/// inbox and outbox rows over a stretch of time, as `history` reads the
+/// last rows of every chat and `search_messages_in_chat` reads one chat's:
+/// the node writes those rows, this site writes nothing, and no
+/// `NodeLoopState` field mirrors them.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 61;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {

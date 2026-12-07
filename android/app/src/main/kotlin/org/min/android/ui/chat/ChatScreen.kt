@@ -69,6 +69,7 @@ import uniffi.min_ffi.DraftChatKind
 import org.min.android.policy.peerTypingVisible
 import org.min.android.media.readAtMost
 import org.min.android.service.MessageActions
+import org.min.android.service.MsgSearchResult
 import org.min.android.service.pictureExport
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.about.PairCode
@@ -295,10 +296,17 @@ fun ChatScreen(
     // The search query is user text, just like the draft
     // (usually a name or a phrase from the conversation); see the comment on `draft`.
     var searchQuery by remember(peerHashHex) { mutableStateOf("") }
+    // TASK-668: the result whose message the feed shows after a tap on it;
+    // the query stays, and Back or a new query returns to the results.
+    var shownHit by remember(peerHashHex) { mutableStateOf<MsgSearchResult?>(null) }
     // TASK-190: Back closes the search before it leaves the chat.
     BackHandler(enabled = searchOpen) {
-        searchOpen = false
-        searchQuery = ""
+        if (shownHit != null) {
+            shownHit = null
+        } else {
+            searchOpen = false
+            searchQuery = ""
+        }
     }
     // Debounce as in the chat list: decode-on-query decrypts bodies, and calling
     // FFI on every character is expensive.
@@ -348,6 +356,9 @@ fun ChatScreen(
     val spotlight = rememberMessageSpotlight()
     // TASK-665: the mini-player leads back to its voice's row.
     VoiceFocusEffect(messages, listState)
+    // TASK-668: the message a search hit leads to is lit for a moment.
+    val highlight = rememberFeedHighlight()
+    val keyboardGone = rememberKeyboardGone()
     val missed = FollowNewest(
         listState = listState,
         count = messages.size,
@@ -423,8 +434,14 @@ fun ChatScreen(
         if (searchOpen) {
             ChatSearchBar(
                 query = searchQuery,
-                onQueryChange = { searchQuery = it },
-                onClear = { searchQuery = "" },
+                onQueryChange = {
+                    searchQuery = it
+                    shownHit = null
+                },
+                onClear = {
+                    searchQuery = ""
+                    shownHit = null
+                },
             )
         }
 
@@ -447,23 +464,37 @@ fun ChatScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             content = { barHeight ->
         val mode = when {
-            searchOpen && searchQuery.isNotBlank() -> FeedMode.RESULTS
+            searchOpen && searchQuery.isNotBlank() && shownHit == null -> FeedMode.RESULTS
             messages.isEmpty() -> FeedMode.EMPTY
             else -> FeedMode.FEED
         }
         // TASK-658: new messages arrive in motion, a sent one out of the input bar.
         val arrivals = rememberFeedArrivals(messages)
+        val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = HIGHLIGHT_ALPHA)
         AnimatedContent(mode, Modifier.fillMaxSize(), transitionSpec = { MinMotion.contentSwap() }, label = "chat-feed") { shown ->
             if (shown == FeedMode.RESULTS) {
-                // Results mode: the chat feed is replaced by matches. Neither
-                // highlighting nor jumping to the message in the feed exists in v1 — the match
-                // is read directly in the result row (the honest remainder is named in the
-                // report of unit 13).
+                // Results mode: the chat feed is replaced by matches. TASK-668:
+                // a tap on one shows the feed at its message, lit for a moment;
+                // older history is read first when the chat does not hold it.
                 ChatSearchResults(
                     search = search,
                     todayStr = todayStr,
                     yesterdayStr = yesterdayStr,
                     modifier = Modifier.fillMaxSize(),
+                    query = searchQuery,
+                    onHit = { hit ->
+                        shownHit = hit
+                        pickScope.launch {
+                            jumpToHit(
+                                hit,
+                                { latestMessages },
+                                { from -> nodeVm.messaging.loadChatBack(peerHashHex, from) },
+                                listState,
+                                highlight,
+                                keyboardGone,
+                            )
+                        }
+                    },
                 )
             } else if (shown == FeedMode.EMPTY) {
                 Box(modifier = Modifier.fillMaxSize().padding(bottom = barHeight), contentAlignment = Alignment.Center) {
@@ -493,7 +524,9 @@ fun ChatScreen(
                         }
                         Bubble(
                             msg,
-                            modifier = Modifier.arrival(arrivals, msg.id, if (msg.mine) barHeight else MinMotion.ArrivalRise),
+                            modifier = Modifier
+                                .highlighted(highlight, msg.id, highlightColor)
+                                .arrival(arrivals, msg.id, if (msg.mine) barHeight else MinMotion.ArrivalRise),
                             spotlight = spotlight,
                             ephemeral = ttlSel != null,
                             // IFACE-BACKING: read-receipt visibility + detail

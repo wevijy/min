@@ -40,7 +40,8 @@ data class NearbyPeer(
  * MSGR-SEARCH: one match of the global search over message bodies of 1:1 chats.
  * `peerName` — the already resolved chat name (for display), `peerHashHex` — the key
  * to open the chat, `mine` — direction, `text` — decrypted body, `timeMs`
- * — message time.
+ * — message time. TASK-668: `lxmfTimestampF64` — the wire stamp that names
+ * the message in its chat, for the jump to it; `null` for a note.
  */
 data class MsgSearchResult(
     val peerHashHex: String,
@@ -48,6 +49,7 @@ data class MsgSearchResult(
     val mine: Boolean,
     val text: String,
     val timeMs: Long,
+    val lxmfTimestampF64: Double? = null,
 )
 
 /**

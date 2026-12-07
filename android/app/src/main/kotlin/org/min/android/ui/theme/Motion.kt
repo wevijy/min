@@ -62,6 +62,15 @@ object MinMotion {
     /** The `sheet-in` curve, `cubic-bezier(.2,.8,.2,1)`: arrives fast, settles soft. */
     val EnterEasing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
 
+    /**
+     * TASK-668: how long a message reached from search stays lit before its
+     * light fades — with the rise and the fade, about 1.4 s, as in Telegram.
+     */
+    const val HIGHLIGHT_HOLD_MS = 700
+
+    /** TASK-668: the fade of that light. */
+    const val HIGHLIGHT_FADE_MS = 500
+
     /** Easing-standard tween of [STATE_MS]; no overshoot. */
     fun <T> state(): FiniteAnimationSpec<T> = tween(STATE_MS)
 
@@ -73,6 +82,13 @@ object MinMotion {
 
     /** [EXIT_MS], accelerating: the spec of anything leaving. */
     fun <T> exitSpec(): FiniteAnimationSpec<T> = tween(EXIT_MS, easing = FastOutLinearInEasing)
+
+    /**
+     * TASK-668: a lit message going dark: [HIGHLIGHT_HOLD_MS] held, then
+     * [HIGHLIGHT_FADE_MS]. Both scale with the system's animation speed, so
+     * with animations off it ends at once.
+     */
+    fun <T> highlightFade(): FiniteAnimationSpec<T> = tween(HIGHLIGHT_FADE_MS, delayMillis = HIGHLIGHT_HOLD_MS)
 
     /** Fade in on [enterSpec]. */
     fun enter(): EnterTransition = fadeIn(enterSpec())

@@ -121,6 +121,26 @@ class MessageActions internal constructor(
         return toPagedHits(page)
     }
 
+    /**
+     * TASK-668: the chat [peerHashHex] read back from the store to [fromMs],
+     * for a search hit older than the part of it the chat holds ([NodeViewModel]
+     * reads only the last messages of each chat). The rows between [fromMs] and
+     * the oldest message held go in front of it. Call on Main: the chat maps
+     * live there (PROD-ANDROID-CONC); the read itself goes off it.
+     */
+    suspend fun loadChatBack(peerHashHex: String, fromMs: Long) {
+        val identity = app.activeIdentity ?: return
+        val oldest = msgMap[peerHashHex]?.firstOrNull { !it.system }?.timeMs ?: return
+        if (fromMs >= oldest) return
+        val items = withContext(Dispatchers.IO) {
+            runCatching {
+                app.nodeRepository.historyChatBetween(identity, peerHashHex, fromMs, oldest)
+            }.onFailure { Timber.w(it, "older history read failed") }.getOrNull()
+        } ?: return
+        prependHistory(items, msgMap, peerHashHex)
+        publish()
+    }
+
     private fun toPagedHits(page: SearchPage): PagedHits<MsgSearchResult, SearchCursor> =
         PagedHits(
             hits = page.hits.map {
@@ -130,6 +150,7 @@ class MessageActions internal constructor(
                     mine = it.mine,
                     text = it.text,
                     timeMs = it.timestampMs,
+                    lxmfTimestampF64 = it.lxmfTimestampF64,
                 )
             },
             scanned = page.scanned.toInt(),

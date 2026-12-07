@@ -1109,6 +1109,23 @@ impl Store {
         )
     }
 
+    /// TASK-668: the outgoing rows of the chat with `peer` written in
+    /// `from_ms..=to_ms`, oldest → newest and without the attachment bytes,
+    /// as [`Store::outbox_list_lite`]. The other half is
+    /// [`Store::inbox_list_lite_chat_between`].
+    pub fn outbox_list_lite_chat_between(
+        &self,
+        peer: [u8; ADDRESS_LEN],
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<Vec<OutboxEntry>> {
+        // `LIMIT -1`: the stretch is bounded by time, not by count.
+        self.outbox_select_lite(
+            "dest_hash = ?2 AND created_at_ms BETWEEN ?3 AND ?4",
+            params![-1_i64, &peer[..], from_ms, to_ms],
+        )
+    }
+
     /// The rows with content that `filter` selects, at most `?1` of the
     /// newest, oldest → newest. A row whose erase waits for the unlock is
     /// not listed (TASK-508).
