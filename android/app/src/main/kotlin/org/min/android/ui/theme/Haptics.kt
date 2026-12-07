@@ -43,6 +43,9 @@ enum class MinHaptic {
     /** The microphone started recording a voice note. */
     RecordStart,
 
+    /** TASK-670: a held voice recording was slid up and goes on without the finger. */
+    RecordLock,
+
     /** The voice recording stopped to be sent. */
     RecordStop,
 
@@ -66,7 +69,7 @@ object MinHaptics {
     fun constantFor(event: MinHaptic, sdk: Int = Build.VERSION.SDK_INT): Int = when (event) {
         MinHaptic.Send -> HapticFeedbackConstants.KEYBOARD_TAP
         MinHaptic.MessageMenu, MinHaptic.RowMenu -> HapticFeedbackConstants.LONG_PRESS
-        MinHaptic.SwipeThreshold ->
+        MinHaptic.SwipeThreshold, MinHaptic.RecordLock ->
             if (sdk >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
             } else {

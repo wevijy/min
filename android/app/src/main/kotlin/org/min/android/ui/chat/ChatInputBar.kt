@@ -9,9 +9,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -41,7 +44,8 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
-import org.min.android.ui.theme.minColors
+import org.min.android.ui.theme.MinDimens
+import org.min.android.ui.theme.MinGlass
 
 /**
  * FT-QR-STARTCHAT-CRASH: the bottom input panel of the chat, extracted from [ChatScreen]
@@ -60,7 +64,7 @@ internal fun ChatInputBar(
     onAttachMenu: (Boolean) -> Unit,
     onPickImage: () -> Unit,
     onPickFile: () -> Unit,
-    onVoice: () -> Unit,
+    voice: VoiceHold,
     onSend: () -> Unit,
     // Unit 12: input field label. In the Saved chat it is "Note to self…" —
     // the only visible sign that the text will go nowhere.
@@ -69,15 +73,83 @@ internal fun ChatInputBar(
 ) {
     val glass = currentGlass()
     val haptics = rememberMinHaptics()
+    val recording = voice.phase != VoiceHoldPhase.Idle
+    VoiceHoldEffects(voice)
+    Box(Modifier.fillMaxWidth().padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8)) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8)
             .glassPanel(glass, backdrop, MinShapes.inputBar)
             .glassInk(glass, backdrop)
             .padding(start = MinSpacing.s8, end = MinSpacing.s8, top = MinSpacing.s4, bottom = MinSpacing.s4),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // TASK-670: while a voice note records, the glass shows its time and
+        // wave instead of the field; the field comes back as it was.
+        if (recording) {
+            VoiceRecordingPanel(voice, glass, Modifier.weight(1f).heightIn(min = TextFieldDefaults.MinHeight))
+        } else {
+            InputField(draft, onDraftChange, attachMenu, onAttachMenu, onPickImage, onPickFile, hint, glass)
+        }
+        // The send or mic button lies over this slot, beside the glass rather
+        // than in it: the glass clips, and the held mic grows past the bar.
+        Spacer(Modifier.size(MinDimens.touchTarget))
+    }
+    val end = Modifier.align(Alignment.CenterEnd).padding(end = MinSpacing.s8)
+    if (draft.isNotBlank()) {
+        IconButton(
+            onClick = {
+                // TASK-658: the send is felt as well as seen.
+                haptics.play(MinHaptic.Send)
+                onSend()
+            },
+            modifier = end,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    MinIcons.Send,
+                    stringResource(R.string.chat_send_cd),
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    } else {
+        // TASK-182 item 9: an empty field turns send into mic (prototype
+        // `.input-bar` without `has-text`), the voice recorder (TASK-457: in
+        // the Saved chat too). Decided 2026-10-31: this is its only entry, the
+        // attach menu does not repeat it. TASK-670: held, it records.
+        // The mic comes last: drawn over the lock it is slid up to.
+        VoiceAboveMic(
+            voice,
+            glass,
+            backdrop,
+            Modifier.align(Alignment.TopEnd).padding(end = MinSpacing.s8 + MinDimens.touchTarget / 2),
+        )
+        VoiceTipBubble(voice, glass, backdrop, Modifier.align(Alignment.TopEnd))
+        VoiceMicButton(voice, end)
+    }
+    }
+}
+
+/** The paperclip with its menu and the text field: the bar when no voice note records. */
+@Composable
+private fun RowScope.InputField(
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    attachMenu: Boolean,
+    onAttachMenu: (Boolean) -> Unit,
+    onPickImage: () -> Unit,
+    onPickFile: () -> Unit,
+    hint: String,
+    glass: MinGlass,
+) {
         Box {
             IconButton(onClick = { onAttachMenu(true) }) {
                 Icon(
@@ -126,45 +198,6 @@ internal fun ChatInputBar(
                 unfocusedPlaceholderColor = glass.ink2,
             ),
         )
-        val canSend = draft.isNotBlank()
-        // TASK-182 item 9: an empty field turns send into mic (prototype
-        // `.input-bar` without `has-text`), which opens the voice recorder
-        // (TASK-457: in the Saved chat too). Decided 2026-10-31: this is its only
-        // entry, the attach menu does not repeat it.
-        val voice = !canSend
-        val active = canSend || voice
-        IconButton(
-            onClick = if (voice) {
-                onVoice
-            } else {
-                {
-                    // TASK-658: the send is felt as well as seen.
-                    haptics.play(MinHaptic.Send)
-                    onSend()
-                }
-            },
-            enabled = active,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (active) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.minColors.surface2,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    if (voice) MinIcons.Mic else MinIcons.Send,
-                    stringResource(if (voice) R.string.chat_voice_cd else R.string.chat_send_cd),
-                    tint = if (active) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.minColors.text3,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-    }
 }
 
 /** TASK-644: a line of text and a white block (a photo at its worst) under the input pill. */
@@ -192,7 +225,7 @@ private fun ChatInputBarGlassPreview() {
                 onAttachMenu = {},
                 onPickImage = {},
                 onPickFile = {},
-                onVoice = {},
+                voice = rememberVoiceHold { _, _ -> },
                 onSend = {},
                 hint = stringResource(R.string.chat_input),
                 backdrop = backdrop,

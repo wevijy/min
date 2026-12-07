@@ -11,12 +11,16 @@ internal interface VoiceCapture {
     fun stop(): Pair<String, ByteArray>?
 
     fun cancel()
+
+    /** TASK-670: the loudest sound since the last call, 0..1, for the live wave. */
+    fun level(): Float = 0f
 }
 
 internal fun VoiceRecorder.asCapture(): VoiceCapture = object : VoiceCapture {
     override fun start() = this@asCapture.start()
     override fun stop() = this@asCapture.stop()
     override fun cancel() = this@asCapture.cancel()
+    override fun level() = this@asCapture.level()
 }
 
 /**

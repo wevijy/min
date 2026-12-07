@@ -405,6 +405,11 @@
     <string name="voice_record_left">%1$s left — then it sends by itself</string>
     <string name="voice_record_hint">Tap «Send» when you\'re done.</string>
     <string name="voice_record_send">Send</string>
+    <string name="voice_record_delete">Delete</string>
+    <string name="voice_hold_tip">Hold to record</string>
+    <string name="voice_slide_cancel">‹ Slide to cancel</string>
+    <string name="voice_drop_title">Delete this recording?</string>
+    <string name="voice_keep_recording">Keep recording</string>
     <string name="voice_record_perm_denied">Microphone unavailable — grant access in settings.</string>
     <string name="voice_play">Play</string>
     <string name="voice_pause">Pause</string>

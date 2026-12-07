@@ -6,6 +6,7 @@ import android.media.MediaRecorder
 import android.os.Build
 import timber.log.Timber
 import java.io.File
+import kotlin.math.sqrt
 
 /**
  * MSGR-VOICE: a thin wrapper over `MediaRecorder` for voice notes.
@@ -132,6 +133,15 @@ class VoiceRecorder(private val ctx: Context) {
         return "voice_$ts.$ext" to bytes
     }
 
+    /**
+     * TASK-670: the loudest sample since the last call, 0..1, on a square-root
+     * scale so speech fills the wave; 0 when nothing records.
+     */
+    fun level(): Float {
+        val amplitude = recorder?.runCatching { maxAmplitude }?.getOrNull() ?: return 0f
+        return sqrt(amplitude.toFloat() / MAX_AMPLITUDE).coerceIn(0f, 1f)
+    }
+
     /** Emergency teardown without save (the dialog was dismissed). */
     fun cancel() {
         recorder?.runCatching { stop() }
@@ -145,6 +155,9 @@ class VoiceRecorder(private val ctx: Context) {
     private companion object {
         /** The extension in case the profile was lost: the previous behaviour. */
         const val DEFAULT_EXT = "m4a"
+
+        /** The ceiling of `MediaRecorder.getMaxAmplitude`: a 16-bit sample. */
+        const val MAX_AMPLITUDE = 32_767f
 
         /**
          * The order of steps: the cheap one on air first, the old AAC last.

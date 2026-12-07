@@ -407,6 +407,11 @@
     <string name="voice_record_left">Осталось %1$s — потом отправится само</string>
     <string name="voice_record_hint">Нажмите «Отправить» когда закончите.</string>
     <string name="voice_record_send">Отправить</string>
+    <string name="voice_record_delete">Удалить</string>
+    <string name="voice_hold_tip">Удерживайте, чтобы записать</string>
+    <string name="voice_slide_cancel">‹ Влево — отмена</string>
+    <string name="voice_drop_title">Удалить запись?</string>
+    <string name="voice_keep_recording">Продолжить запись</string>
     <string name="voice_record_perm_denied">Микрофон недоступен — разрешите доступ в настройках.</string>
     <string name="voice_play">Воспроизвести</string>
     <string name="voice_pause">Пауза</string>

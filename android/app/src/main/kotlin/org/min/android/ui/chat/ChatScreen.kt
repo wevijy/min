@@ -288,7 +288,18 @@ fun ChatScreen(
         )
     }
     var attachMenu by remember { mutableStateOf(false) }
-    var showVoiceDialog by remember { mutableStateOf(false) }
+    // MSGR-VOICE: a voice note, voice_<ts>.ogg (fallback .m4a). TASK-670: held on
+    // the mic of the input bar, Telegram's way, instead of a modal dialog.
+    // TASK-332: it goes as sendVoice, marked as a note; the note carries no
+    // caption, so the draft stays in the field.
+    val voiceHold = rememberVoiceHold { filename, bytes ->
+        guardedSend {
+            nodeVm.messaging.attach(
+                peerHashHex, isSaved, "", pendingReply, file = filename to bytes, voice = true,
+            )
+            pendingReply = null
+        }
+    }
     val listState = rememberLazyListState()
     // Unit 13: search WITHIN this chat. State is per-chat (key
     // peerHashHex), like ttlSel — changing the chat must reset it.
@@ -696,7 +707,7 @@ fun ChatScreen(
                     )
                 },
                 onPickFile = { pickFile.launch("*/*") },
-                onVoice = { showVoiceDialog = true },
+                voice = voiceHold,
                 backdrop = backdrop,
                 hint = if (isSaved) {
                     stringResource(R.string.saved_hint)
@@ -770,23 +781,6 @@ fun ChatScreen(
                     deletingMsg = null
                 },
                 onDismiss = { deletingMsg = null },
-            )
-        }
-
-        // MSGR-VOICE: modal recorder (filename voice_<ts>.ogg, fallback .m4a).
-        // TASK-332: on "Send" — sendVoice, marked as a note; the note carries
-        // no caption, so the draft stays in the field.
-        if (showVoiceDialog) {
-            VoiceRecordDialog(
-                onSend = { filename, bytes ->
-                    guardedSend {
-                        nodeVm.messaging.attach(
-                            peerHashHex, isSaved, "", pendingReply, file = filename to bytes, voice = true,
-                        )
-                        pendingReply = null
-                    }
-                },
-                onDismiss = { showVoiceDialog = false },
             )
         }
 

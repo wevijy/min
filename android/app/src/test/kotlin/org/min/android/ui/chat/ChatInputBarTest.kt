@@ -39,7 +39,7 @@ class ChatInputBarTest {
                     onAttachMenu = {},
                     onPickImage = {},
                     onPickFile = {},
-                    onVoice = {},
+                    voice = rememberVoiceHold { _, _ -> },
                     onSend = {},
                     hint = "",
                 )
