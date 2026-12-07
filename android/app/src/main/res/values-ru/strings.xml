@@ -328,6 +328,11 @@
     <string name="chat_reply_cancel">Отменить ответ</string>
     <string name="chat_reply_target_gone">Сообщение удалено или недоступно</string>
     <string name="chat_reply_quoted">Цитируемое сообщение</string>
+    <!-- TASK-667: what a quote says for a message without a caption. -->
+    <string name="chat_quote_photo">Фото</string>
+    <string name="chat_quote_video">Видео</string>
+    <string name="chat_quote_voice">Голосовое сообщение</string>
+    <string name="chat_quote_file">Файл</string>
     <string name="chat_msg_actions">Действия с сообщением</string>
     <string name="chat_row_actions">Действия с чатом</string>
     <plurals name="chat_unread_cd">

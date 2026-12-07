@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -140,6 +139,8 @@ fun Bubble(
     onQuoteClick: (() -> Unit)? = null,
     // TASK-658: lifts the bubble out of the dimmed chat while its menu is open.
     spotlight: MessageSpotlight? = null,
+    // TASK-667: where the quote's thumbnail comes from; `null` = icons only.
+    quoteThumbs: QuoteThumbs? = null,
 ) {
     val mine = msg.mine
     val canRetry = mine && msg.status == MsgStatus.FAILED && onRetry != null
@@ -205,7 +206,7 @@ fun Bubble(
                 .padding(start = MinSpacing.s12, end = MinSpacing.s12, top = MinSpacing.s8, bottom = MinSpacing.s4),
         ) {
             Column {
-                quote?.let { BubbleQuote(it, meta, quotedDesc, onQuoteClick) }
+                quote?.let { BubbleQuote(it, meta, quotedDesc, onQuoteClick, quoteThumbs) }
                 // MSGR-ATTACH R4c (P1) + PROD-ANDROID-ATTACH-RAM: image ([BubbleImage]).
                 if (msg.imageBytes != null || msg.imageType != null) {
                     BubbleImage(msg, loadAttachment, onOpenImage, onLongPress = if (hasMenu) longPressMenu else null)
@@ -558,6 +559,7 @@ private fun BubbleStatus(
 /**
  * TASK-433: the quote strip of a reply. A gone target is said so in
  * italics, never with the sender's text; [onClick] scrolls to the target.
+ * TASK-667: a picture, video or file shows its thumbnail or icon ([QuoteBody]).
  */
 @Composable
 private fun BubbleQuote(
@@ -565,36 +567,16 @@ private fun BubbleQuote(
     color: androidx.compose.ui.graphics.Color,
     quotedDesc: String,
     onClick: (() -> Unit)?,
+    thumbs: QuoteThumbs?,
 ) {
-    val gone = quote is QuoteView.Gone
     Row(
         modifier = Modifier
             .padding(bottom = MinSpacing.s4)
             .height(IntrinsicSize.Min)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     ) {
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .fillMaxHeight()
-                .background(
-                    MaterialTheme.colorScheme.primary,
-                    MinShapes.bar,
-                )
-                .semantics { contentDescription = quotedDesc },
-        )
-        Text(
-            text = when (quote) {
-                is QuoteView.Text -> quote.text
-                QuoteView.Gone -> stringResource(R.string.chat_reply_target_gone)
-            },
-            color = color,
-            style = MaterialTheme.typography.bodySmall,
-            fontStyle = if (gone) androidx.compose.ui.text.font.FontStyle.Italic else null,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = MinSpacing.s8),
-        )
+        QuoteBar(Modifier.semantics { contentDescription = quotedDesc })
+        QuoteBody(quote, color, maxLines = 2, thumbs)
     }
 }
 

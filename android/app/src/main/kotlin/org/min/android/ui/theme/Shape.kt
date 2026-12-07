@@ -18,6 +18,9 @@ object MinShapes {
     /** Sheet drag handle and the 3 dp reply bars (`.sheet-handle`, `.reply-compose .bar`). */
     val bar = RoundedCornerShape(2.dp)
 
+    /** TASK-667: the thumbnail or icon tile in a reply's quote, small as Telegram's. */
+    val quoteThumb = RoundedCornerShape(4.dp)
+
     /** Underline of the selected chat folder (`.folder-tab::after`). */
     val folderIndicator = RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)
 

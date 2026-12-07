@@ -23,20 +23,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,7 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -70,6 +64,7 @@ import org.min.android.media.MediaOrigin
 import org.min.android.R
 import org.min.android.ui.draft.rememberDraft
 import org.min.android.ui.theme.MinMotion
+import uniffi.min_ffi.AttachmentBlob
 import uniffi.min_ffi.DraftChatKind
 import org.min.android.policy.peerTypingVisible
 import org.min.android.media.readAtMost
@@ -281,6 +276,14 @@ fun ChatScreen(
             upload = files::upload,
             cancelUpload = files::cancelUpload,
             uploadByHand = files::uploadByHand,
+        )
+    }
+    // TASK-667: the thumbnails of reply quotes, from the chat as it is now.
+    val quoteThumbs = remember(nodeVm, peerHashHex, isSaved) {
+        QuoteThumbs(
+            find = { id -> latestMessages.firstOrNull { it.id == id } },
+            attachment = { m -> nodeVm.messaging.attachmentLoader(peerHashHex, isSaved, m) },
+            fileInfo = nodeVm.files::info,
         )
     }
     var attachMenu by remember { mutableStateOf(false) }
@@ -566,11 +569,12 @@ fun ChatScreen(
                                 }
                             },
                             onReply = {
-                                pendingReply = PendingReply(msg.text, msg.asReplyTarget())
+                                pendingReply = msg.pendingReply()
                             },
                             // TASK-433: the quote comes from the target in this
                             // chat; a tap scrolls to it when it is loaded.
                             quote = quoteView(msg, messages),
+                            quoteThumbs = quoteThumbs,
                             onQuoteClick = replyScroll(msg, messages) { i ->
                                 pickScope.launch { listState.animateScrollToItem(i) }
                             },
@@ -616,13 +620,7 @@ fun ChatScreen(
                             // bytes = history). Row key = lxmfTimestampF64;
                             // null ⇒ no lazy path (Bubble falls back to live bytes).
                             // TASK-457: a note has no stamp; it reads by its send id.
-                            loadAttachment = if (isSaved) {
-                                msg.sendId?.let { sid -> { nodeVm.messaging.loadNoteAttachment(sid) } }
-                            } else {
-                                msg.lxmfTimestampF64?.let { ts ->
-                                    { nodeVm.messaging.loadAttachment(peerHashHex, msg.mine, ts) }
-                                }
-                            },
+                            loadAttachment = nodeVm.messaging.attachmentLoader(peerHashHex, isSaved, msg),
                         )
                     }
                 }
@@ -640,44 +638,9 @@ fun ChatScreen(
         if (!searchOpen) {
             // MSGR-REPLY R3: quote strip above the composer. pendingReply
             // is truncated in send() (single-cap) — here it is ellipsized to 1 line.
-            pendingReply?.quote?.let { quote ->
-                val cancelDesc = stringResource(R.string.chat_reply_cancel)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(start = MinSpacing.s12, end = MinSpacing.s4, top = MinSpacing.s8)
-                        .height(IntrinsicSize.Min),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(3.dp)
-                            .fillMaxHeight()
-                            .background(
-                                MaterialTheme.colorScheme.primary,
-                                MinShapes.bar,
-                            ),
-                    )
-                    Text(
-                        text = quote,
-                        color = MaterialTheme.minColors.text2,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(start = MinSpacing.s8),
-                    )
-                    IconButton(onClick = { pendingReply = null }) {
-                        Icon(
-                            MinIcons.X,
-                            contentDescription = cancelDesc,
-                            tint = MaterialTheme.minColors.text2,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
+            // TASK-667: with the thumbnail or icon of what the target carries.
+            pendingReply?.let { reply ->
+                ReplyComposerStrip(reply.quoteView(), quoteThumbs, onCancel = { pendingReply = null })
             }
             // input — UI-REDESIGN M2: glass-pill (design-track). Extracted into
             // ChatInputBar (FT-QR-STARTCHAT-CRASH register pressure, see header).
@@ -867,6 +830,21 @@ private fun MessageActions.attach(
     } else {
         send(peerHashHex, text, reply, image = image, file = file, voice = voice)
     }
+}
+
+/**
+ * PROD-ANDROID-ATTACH-RAM: the lazy loader of [msg]'s attachment bytes, by
+ * its stamp; TASK-457: a note has no stamp and reads by its send id. `null`
+ * when the row can be named neither way.
+ */
+private fun MessageActions.attachmentLoader(
+    peerHashHex: String,
+    isSaved: Boolean,
+    msg: ChatMsg,
+): (suspend () -> AttachmentBlob?)? = if (isSaved) {
+    msg.sendId?.let { sid -> { loadNoteAttachment(sid) } }
+} else {
+    msg.lxmfTimestampF64?.let { ts -> { loadAttachment(peerHashHex, msg.mine, ts) } }
 }
 
 /**
