@@ -32,6 +32,8 @@ class ExoVideoHandle(context: Context, video: PlayableVideo) : VideoHandle {
         .setHandleAudioBecomingNoisy(true)
         .build()
         .apply {
+            // TASK-577: the instrument that names where a picture is lost.
+            addAnalyticsListener(VideoTrace())
             setMediaSource(
                 ProgressiveMediaSource.Factory(SealedFileDataSource.factory(video.size, video.fetch))
                     .createMediaSource(
