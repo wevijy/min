@@ -17,7 +17,7 @@ use std::net::Ipv6Addr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use min_identity::{Destination, PrivateIdentity};
+use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::config::Config;
 use min_node::handlers::build_path_response_announce;
 use min_node::{node_loop, EventSink, NodeContext, NodeEvent};
@@ -109,14 +109,20 @@ impl Scene {
     /// The same with an announce cap of `cap_percent`; `0` is a node silent
     /// on purpose.
     async fn start_with(capacity_bps: u64, cap_percent: f32) -> Self {
+        Self::start_as(capacity_bps, cap_percent, true).await
+    }
+
+    /// The same, `personal` saying whether the node puts its address on
+    /// the air unasked (a service) or not (a person, the default).
+    async fn start_as(capacity_bps: u64, cap_percent: f32, personal: bool) -> Self {
         let me = PrivateIdentity::generate();
         let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
         let our_dest = my_lxmf_dest.hash;
         let mut config = Config::default();
         // TASK-626, class "permanent address": the scene asks for our permanent
         // address and counts the neighbour cards the node answers with.
-        config.announce.personal = true;
-        config.announce.answers_permanent = true;
+        config.announce.personal = personal;
+        config.announce.answers_permanent = personal;
         config.announce.self_interval_secs = 3600;
         config.announce.capacity_bps = capacity_bps;
         config.announce.rate_cap_percent = cap_percent;
@@ -318,4 +324,49 @@ async fn a_silent_node_sends_no_neighbour_card() {
     );
     let silent = cards_for_hello_and_new_neighbour(0.0).await;
     assert_eq!(silent, 0, "a silent node sent {silent} neighbour cards");
+}
+
+/// TASK-495: a person's phone hands no card to a neighbour it meets over
+/// BLE, and answers none to a neighbour's hello: a sensor nearby must not
+/// tie the phone's rotating BLE address to its permanent address and name.
+/// The user chose (2026-12-07) that contacts are exchanged by QR, NFC or
+/// link only. The gate is `announce.personal`, off for a person by default
+/// (UNLINK-1, TASK-592); the control is the same two events on a service
+/// node, which answers both.
+#[tokio::test(start_paused = true)]
+async fn a_person_hands_no_card_to_a_new_ble_neighbour() {
+    async fn cards(personal: bool) -> usize {
+        let mut scene = Scene::start_as(
+            min_node::config::DEFAULT_ANNOUNCE_CAPACITY_BPS,
+            min_node::config::DEFAULT_ANNOUNCE_RATE_CAP_PERCENT,
+            personal,
+        )
+        .await;
+        let met = TransportAddr::Ble([0xB1; ADDRESS_LEN]);
+        let greeted = TransportAddr::Ble([0xB2; ADDRESS_LEN]);
+        scene
+            .feed(greeted, hello_from(&PrivateIdentity::generate()))
+            .await;
+        scene
+            .tx
+            .send(TransportEvent::PeerConnected(met))
+            .await
+            .unwrap();
+        scene.barrier().await;
+        scene.cards_to(|a| *a == met || *a == greeted).0
+    }
+    assert!(
+        !min_node::config::Config::default().announce.personal,
+        "a person's node is the default"
+    );
+    assert_eq!(
+        cards(true).await,
+        2,
+        "execution proof: a service node answers the hello and greets the new neighbour"
+    );
+    let person = cards(false).await;
+    assert_eq!(
+        person, 0,
+        "a person's phone handed out {person} cards over BLE"
+    );
 }
