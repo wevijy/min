@@ -280,6 +280,10 @@ dependencies {
     // by range through the core.
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-ui-compose:1.11.1")
+    // TASK-665: voice notes play on in the background — MediaSessionService,
+    // the media notification and the lock screen controls. User approval
+    // 2026-12-07; the same version as the rest of media3.
+    implementation("androidx.media3:media3-session:1.11.1")
     // TASK-644: the glass of the bottom bars (blur from API 31, lens from 33).
     // Decision 2026-12-06. 2.0.1, not 2.0.2: 2.0.2 is built against
     // Compose 1.13 and would lift the whole Compose graph above our BOM (1.12.1).

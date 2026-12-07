@@ -3893,8 +3893,8 @@
   {
    "kind": "maven",
    "name": "androidx.concurrent:concurrent-futures",
-   "version": "1.1.0",
-   "source": "https://mvnrepository.com/artifact/androidx.concurrent/concurrent-futures/1.1.0",
+   "version": "1.2.0",
+   "source": "https://mvnrepository.com/artifact/androidx.concurrent/concurrent-futures/1.2.0",
    "license": "Apache-2.0",
    "texts": [
     {
@@ -4230,6 +4230,19 @@
   },
   {
    "kind": "maven",
+   "name": "androidx.lifecycle:lifecycle-service",
+   "version": "2.11.0",
+   "source": "https://mvnrepository.com/artifact/androidx.lifecycle/lifecycle-service/2.11.0",
+   "license": "Apache-2.0",
+   "texts": [
+    {
+     "file": "Apache-2.0 (standard text)",
+     "id": "c71d239df917"
+    }
+   ]
+  },
+  {
+   "kind": "maven",
    "name": "androidx.lifecycle:lifecycle-viewmodel",
    "version": "2.11.0",
    "source": "https://mvnrepository.com/artifact/androidx.lifecycle/lifecycle-viewmodel/2.11.0",
@@ -4438,9 +4451,35 @@
   },
   {
    "kind": "maven",
+   "name": "androidx.media3:media3-session",
+   "version": "1.11.1",
+   "source": "https://mvnrepository.com/artifact/androidx.media3/media3-session/1.11.1",
+   "license": "Apache-2.0",
+   "texts": [
+    {
+     "file": "Apache-2.0 (standard text)",
+     "id": "c71d239df917"
+    }
+   ]
+  },
+  {
+   "kind": "maven",
    "name": "androidx.media3:media3-ui-compose",
    "version": "1.11.1",
    "source": "https://mvnrepository.com/artifact/androidx.media3/media3-ui-compose/1.11.1",
+   "license": "Apache-2.0",
+   "texts": [
+    {
+     "file": "Apache-2.0 (standard text)",
+     "id": "c71d239df917"
+    }
+   ]
+  },
+  {
+   "kind": "maven",
+   "name": "androidx.media:media",
+   "version": "1.7.0",
+   "source": "https://mvnrepository.com/artifact/androidx.media/media/1.7.0",
    "license": "Apache-2.0",
    "texts": [
     {

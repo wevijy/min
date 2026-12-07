@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.media
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +24,10 @@ data class VoiceChat(val hash: String, val name: String)
  * from history; [durationMs] is the receiver's own measure, `0` if unknown.
  * [onStart] runs each time the clip starts from rest (TASK-426: the moment a
  * voice note counts as heard), not on a resume and not on a failed start.
+ *
+ * TASK-665: [messageId] is the chat row the mini-player leads back to; [next]
+ * loads the voice that plays after this one (the next unheard voice of the
+ * same chat), `null` when there is none.
  */
 class VoiceSource(
     val key: String,
@@ -29,6 +36,8 @@ class VoiceSource(
     val title: String,
     val chat: VoiceChat?,
     val onStart: () -> Unit = {},
+    val messageId: String? = null,
+    val next: (suspend () -> VoiceSource?)? = null,
 )
 
 /** The voice that holds the player: playing, or paused and still resumable. */
@@ -39,6 +48,8 @@ data class VoiceNow(
     val positionMs: Long,
     val durationMs: Long,
     val playing: Boolean,
+    /** TASK-665: the chat row of this voice, see [VoiceSource.messageId]. */
+    val messageId: String? = null,
 )
 
 /**
@@ -82,6 +93,11 @@ interface VoiceEngine {
  * One engine for all clips, so starting a voice stops the previous one by
  * construction; the engine takes audio focus for the clip it plays.
  *
+ * TASK-665: a voice with a [VoiceSource.next] loads the next one as soon as it
+ * starts — one ahead, so the bytes are in memory before the key is locked in
+ * the background — and plays it when it ends, without dropping [now] between
+ * the two. A stop, a purge or another voice started by hand drops the queue.
+ *
  * TASK-662: one [speed] for every voice of the app, cycled by [cycleSpeed]
  * from the bubble or the "now playing" bar. It says nothing about any clip,
  * so it is a plain preference: [initialSpeed] is the stored one, [saveSpeed]
@@ -105,6 +121,19 @@ class VoicePlayback(
     val failed: StateFlow<Set<String>> = _failed.asStateFlow()
 
     private var ticker: Job? = null
+
+    /**
+     * TASK-665: the row the mini-player was tapped for; the chat that holds it
+     * scrolls there and calls [focusDone].
+     */
+    private val _focus = MutableStateFlow<String?>(null)
+    val focus: StateFlow<String?> = _focus.asStateFlow()
+
+    /** TASK-665: the next voice of the queue, loading or loaded. */
+    private var upNext: Deferred<VoiceSource?>? = null
+
+    /** TASK-665: waits for [upNext] after the end of a voice. */
+    private var queueJob: Job? = null
 
     private val engineLazy = lazy { engineFactory().also { it.listen(EngineEvents()) } }
     private val engine: VoiceEngine by engineLazy
@@ -137,6 +166,23 @@ class VoicePlayback(
         if (!cur.playing) resume()
     }
 
+    /** TASK-665: lead the current voice's chat to its row ([focus]). */
+    fun requestFocus() {
+        _focus.value = _now.value?.messageId
+    }
+
+    fun focusDone(messageId: String) {
+        if (_focus.value == messageId) _focus.value = null
+    }
+
+    /** TASK-665: move the current voice to [ms], as the shade's seek bar asks; a pause stays a pause. */
+    fun seekTo(ms: Long) {
+        val cur = _now.value ?: return
+        val at = if (cur.durationMs > 0) ms.coerceIn(0, cur.durationMs) else ms.coerceAtLeast(0)
+        engine.seekTo(at)
+        _now.value = cur.copy(positionMs = at)
+    }
+
     fun pause() {
         val cur = _now.value ?: return
         engine.pause()
@@ -147,6 +193,7 @@ class VoicePlayback(
     /** Drop the current voice: the bar goes, its bubble returns to rest. */
     fun stop() {
         stopTicker()
+        dropQueue()
         if (_now.value == null) return
         _now.value = null
         engine.stop()
@@ -161,6 +208,7 @@ class VoicePlayback(
         // stop() skips the engine when no voice is current: a failed start may still hold its clip.
         if (engineLazy.isInitialized()) engine.stop()
         _failed.value = emptySet()
+        _focus.value = null
     }
 
     /** 1× → 1.5× → 2× → 1×: the voice that plays speeds up at once, and so does every next one. */
@@ -181,6 +229,7 @@ class VoicePlayback(
     private fun begin(voice: VoiceSource, fromMs: Long) {
         _failed.update { it - voice.key }
         stopTicker()
+        dropQueue()
         val started = runCatching {
             engine.setSpeed(_speed.value)
             engine.start(voice.bytes, fromMs)
@@ -196,9 +245,40 @@ class VoicePlayback(
             positionMs = fromMs,
             durationMs = voice.durationMs,
             playing = true,
+            messageId = voice.messageId,
         )
         startTicker()
         voice.onStart()
+        upNext = voice.next?.let { load ->
+            scope.async {
+                runCatching { load() }
+                    .onFailure { if (it is CancellationException) throw it else Timber.w(it, "next voice not loaded") }
+                    .getOrNull()
+            }
+        }
+    }
+
+    /**
+     * The voice ended: the loaded next one plays, or playback ends. While the
+     * next one still loads, the ended voice stays on the bar at its end.
+     */
+    private fun ended() {
+        val pending = upNext ?: return stop()
+        upNext = null
+        stopTicker()
+        _now.value?.let { _now.value = it.copy(playing = false, positionMs = it.durationMs) }
+        queueJob = scope.launch {
+            val next = pending.await()
+            queueJob = null
+            if (next != null) begin(next, fromMs = 0) else stop()
+        }
+    }
+
+    private fun dropQueue() {
+        upNext?.cancel()
+        upNext = null
+        queueJob?.cancel()
+        queueJob = null
     }
 
     private fun fail(key: String, cause: Throwable?) {
@@ -232,7 +312,7 @@ class VoicePlayback(
             _now.value = cur.copy(playing = playing, positionMs = engine.positionMs())
         }
 
-        override fun onEnded() = stop()
+        override fun onEnded() = ended()
 
         override fun onError(cause: Throwable) {
             val key = _now.value?.key ?: return

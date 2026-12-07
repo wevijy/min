@@ -2,6 +2,7 @@
 package org.min.android.media
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -203,6 +204,102 @@ class VoicePlaybackTest {
     fun a_saved_speed_off_the_cycle_falls_back_to_one() = runTest {
         val p = VoicePlayback(engineFactory = { engine }, scope = backgroundScope, initialSpeed = 3.7f)
         assertEquals(1f, p.speed.value)
+    }
+
+    // ── TASK-665: the next voice of the chat plays after this one ─────────
+
+    /** How many times each voice's [VoiceSource.next] was asked. */
+    private val nextAsked = mutableListOf<String>()
+
+    private fun queued(key: String, next: VoiceSource?) = VoiceSource(
+        key = key,
+        bytes = key.toByteArray(),
+        durationMs = 10_000,
+        title = "Alexandra",
+        chat = VoiceChat(hash = "ab".repeat(16), name = "Alexandra"),
+        messageId = "m-$key",
+        onStart = { startedFromRest += key },
+        next = {
+            nextAsked += key
+            next
+        },
+    )
+
+    @Test
+    fun the_next_voice_of_the_chat_plays_after_this_one() = runTest {
+        val p = playback()
+        p.toggle(queued("a", next = queued("b", next = null)))
+        runCurrent()
+        assertEquals("the next one is loaded while this one plays", listOf("a"), nextAsked)
+        engine.listener!!.onEnded()
+        runCurrent()
+        assertEquals("b", p.now.value?.key)
+        assertEquals("m-b", p.now.value?.messageId)
+        assertTrue(p.now.value!!.playing)
+        assertEquals("b", engine.loaded?.decodeToString())
+        assertEquals("the queued voice counts as heard", listOf("a", "b"), startedFromRest)
+        engine.listener!!.onEnded()
+        runCurrent()
+        assertNull("control: the end of the queue ends playback", p.now.value)
+    }
+
+    @Test
+    fun the_queue_moves_on_without_dropping_the_bar() = runTest {
+        val p = playback()
+        val seen = mutableListOf<String?>()
+        backgroundScope.launch { p.now.collect { seen += it?.key } }
+        runCurrent()
+        p.toggle(queued("a", next = queued("b", next = null)))
+        runCurrent()
+        engine.listener!!.onEnded()
+        runCurrent()
+        assertEquals("the bar blinked out between two voices", listOf(null, "a", "b"), seen.distinct())
+    }
+
+    @Test
+    fun stopping_by_hand_or_another_voice_drops_the_queue() = runTest {
+        val p = playback()
+        p.toggle(queued("a", next = queued("b", next = null)))
+        runCurrent()
+        p.stop()
+        runCurrent()
+        assertNull(p.now.value)
+        p.toggle(queued("c", next = queued("d", next = null)))
+        runCurrent()
+        p.toggle(voice("x"))
+        engine.listener!!.onEnded()
+        runCurrent()
+        assertNull("a voice started by hand inherited the old queue", p.now.value)
+        assertEquals(listOf("a", "c", "x"), startedFromRest)
+    }
+
+    @Test
+    fun the_mini_player_leads_to_the_row_of_the_voice_once() = runTest {
+        val p = playback()
+        p.requestFocus()
+        assertNull("control: no voice, nowhere to lead", p.focus.value)
+        p.toggle(queued("a", next = null))
+        p.requestFocus()
+        assertEquals("m-a", p.focus.value)
+        p.focusDone("m-other")
+        assertEquals("another row's done does not consume it", "m-a", p.focus.value)
+        p.focusDone("m-a")
+        assertNull(p.focus.value)
+        p.requestFocus()
+        p.purge()
+        assertNull("the purge kept a row id", p.focus.value)
+    }
+
+    @Test
+    fun purge_drops_the_loaded_next_voice() = runTest {
+        val p = playback()
+        p.toggle(queued("a", next = queued("b", next = null)))
+        runCurrent()
+        p.purge()
+        engine.listener?.onEnded()
+        runCurrent()
+        assertNull(p.now.value)
+        assertEquals(listOf("a"), startedFromRest)
     }
 
     @Test

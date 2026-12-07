@@ -124,6 +124,8 @@ fun ChatScreen(
     // because it is addressed to nobody and must be kept even when
     // the transport is off and the node is not running.
     val isSaved = peerHashHex.equals(ui.savedChatHash, ignoreCase = true)
+    // TASK-665: the next unheard voice of this chat plays after the current one.
+    val voiceQueue = rememberChatVoiceQueue(messages, peerHashHex, isSaved, voiceChat, nodeVm)
     // ONBOARD-PQ-BOUND-NOT-IN-UI: we re-read on every new announce —
     // the peer's key is fetched exactly by it, and without a re-read the "key still is being
     // fetched" label would linger after the key has already been fetched.
@@ -341,6 +343,8 @@ fun ChatScreen(
     // TASK-190: new messages are followed only from the bottom or when mine.
     // TASK-658: a long-pressed message lifts out of the dimmed chat.
     val spotlight = rememberMessageSpotlight()
+    // TASK-665: the mini-player leads back to its voice's row.
+    VoiceFocusEffect(messages, listState)
     val missed = FollowNewest(
         listState = listState,
         count = messages.size,
@@ -519,6 +523,7 @@ fun ChatScreen(
                             onJoinChannel = { link -> nodeVm.channels.introduceChannel(link) },
                             onOpenChannel = onOpenChannel,
                             voiceChat = voiceChat,
+                            voiceQueue = voiceQueue,
                             // TASK-426: the dot on ours follows the read ✓✓ (the
                             // same setting); TASK-446: the dot on theirs is the
                             // user's own and goes on the start. The Saved chat

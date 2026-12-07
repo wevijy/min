@@ -45,6 +45,10 @@
     <!-- API34+ FGS type for holding BLE connections. -->
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- TASK-665: a voice note plays on when the user leaves the app or the
+         screen goes off (VoicePlaybackService). -->
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <!-- ONBOARD-1-NFC: business-card exchange by tap. Beam (NDEF push) was removed in
          API 34 ⇒ there is one live path — HCE + reader mode. -->
@@ -126,6 +130,15 @@
             android:name=".service.MinService"
             android:exported="false"
             android:foregroundServiceType="dataSync|connectedDevice" />
+
+        <!-- TASK-665: the media session of the voice player — the shade, the lock
+             screen, Bluetooth controls. Not exported: only Min binds it; the
+             system reaches the session through the platform token, and its
+             metadata names nothing ("Voice message"). -->
+        <service
+            android:name=".media.VoicePlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <!-- ONBOARD-1-NFC: the HCE "show" side. exported=true + BIND_NFC_
              SERVICE are mandatory — the service is bound by the system NFC stack, and without

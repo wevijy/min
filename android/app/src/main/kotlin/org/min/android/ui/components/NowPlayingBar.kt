@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -22,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -35,12 +35,17 @@ import org.min.android.ui.chat.LocalVoicePlayback
 import org.min.android.ui.chat.voicePositionText
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
-import org.min.android.ui.theme.minColors
+import org.min.android.ui.theme.MinShapes
 
 /**
  * TASK-415: the "now playing" strip across the whole app (decided 2026-10-20:
  * as in Telegram, a voice keeps playing outside its chat). It shows while a
  * voice holds [LocalVoicePlayback]; the title leads back to the chat, ✕ stops.
+ *
+ * TASK-665: the mini-player sits on the glass of the bottom bars (TASK-644),
+ * a capsule over the top of every screen. Nothing scrolls under it, so it
+ * shows the glass's backing, not a blur. A tap on the title opens the chat at
+ * the voice's own row ([VoicePlayback.requestFocus]).
  */
 @Composable
 fun NowPlayingBar(onOpenChat: (VoiceChat) -> Unit, modifier: Modifier = Modifier) {
@@ -53,7 +58,10 @@ fun NowPlayingBar(onOpenChat: (VoiceChat) -> Unit, modifier: Modifier = Modifier
         onToggle = { if (now.playing) playback.pause() else playback.resume() },
         onSpeed = playback::cycleSpeed,
         onStop = playback::stop,
-        onOpen = { now.chat?.let(onOpenChat) },
+        onOpen = {
+            now.chat?.let(onOpenChat)
+            playback.requestFocus()
+        },
         modifier = modifier,
     )
 }
@@ -70,13 +78,14 @@ internal fun NowPlayingContent(
 ) {
     val region = stringResource(R.string.voice_now_playing)
     val fraction = if (now.durationMs > 0) (now.positionMs.toFloat() / now.durationMs).coerceIn(0f, 1f) else 0f
+    val glass = currentGlass()
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
+            .padding(start = MinSpacing.s8, end = MinSpacing.s8, top = MinSpacing.s4, bottom = MinSpacing.s4)
+            .glassPanel(glass, backdrop = null, shape = MinShapes.inputBar)
             .semantics { paneTitle = region },
     ) {
-        HorizontalDivider(color = MaterialTheme.minColors.border)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
@@ -105,7 +114,7 @@ internal fun NowPlayingContent(
             ) {
                 Text(
                     text = now.title,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = glass.ink,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -115,13 +124,13 @@ internal fun NowPlayingContent(
                         R.string.voice_now_playing_line,
                         voicePositionText(now.positionMs, now.durationMs),
                     ),
-                    color = MaterialTheme.minColors.text2,
+                    color = glass.ink2,
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
                 )
             }
             // TASK-662: the same app-wide voice speed as the bubble's chip.
-            val speedInk = if (speed == PlaybackSpeeds.NORMAL) MaterialTheme.minColors.text2 else MaterialTheme.colorScheme.primary
+            val speedInk = if (speed == PlaybackSpeeds.NORMAL) glass.ink2 else MaterialTheme.colorScheme.primary
             SpeedChip(
                 speed = speed,
                 ink = speedInk,
@@ -133,12 +142,20 @@ internal fun NowPlayingContent(
                 Icon(
                     MinIcons.X,
                     contentDescription = stringResource(R.string.voice_stop),
-                    tint = MaterialTheme.minColors.text2,
+                    tint = glass.ink2,
                     modifier = Modifier.size(20.dp),
                 )
             }
         }
-        Box(modifier = Modifier.fillMaxWidth().height(2.dp).background(MaterialTheme.minColors.border)) {
+        // Inset from the rounded ends, so the line is not cut by the capsule.
+        Box(
+            modifier = Modifier
+                .padding(start = MinSpacing.s20, end = MinSpacing.s20, bottom = MinSpacing.s4)
+                .fillMaxWidth()
+                .height(2.dp)
+                .clip(MinShapes.bar)
+                .background(glass.edge),
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(fraction)

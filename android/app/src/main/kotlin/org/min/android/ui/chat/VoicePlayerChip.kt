@@ -135,9 +135,12 @@ fun VoicePlayerChip(
     unavailable: Boolean = false,
     unheard: Boolean = false,
     onStart: () -> Unit = {},
+    messageId: String? = null,
+    next: (suspend () -> VoiceSource?)? = null,
 ) {
     val playback = LocalVoicePlayback.current
     val started by rememberUpdatedState(onStart)
+    val upNext by rememberUpdatedState(next)
     // See LINT-APP-GATE-8-ERRORS in Bubble: the rule does not understand the keyed overload.
     @Suppress("ProduceStateDoesNotAssignValue")
     val info by produceState<VoiceInfo?>(initialValue = null, bytes) {
@@ -168,9 +171,22 @@ fun VoicePlayerChip(
         speed = playback?.speed?.collectAsState()?.value ?: PlaybackSpeeds.NORMAL,
     )
     val title = if (mine) stringResource(R.string.voice_author_you) else chat?.name.orEmpty()
-    val source = remember(measured, bytes, title, chat) {
-        if (measured == null || bytes == null) null
-        else VoiceSource(measured.key, bytes, measured.durationMs, title, chat, onStart = { started() })
+    val source = remember(measured, bytes, title, chat, messageId) {
+        if (measured == null || bytes == null) {
+            null
+        } else {
+            VoiceSource(
+                measured.key,
+                bytes,
+                measured.durationMs,
+                title,
+                chat,
+                onStart = { started() },
+                messageId = messageId,
+                // TASK-665: read when the voice starts, so a queue made later still counts.
+                next = { upNext?.invoke() },
+            )
+        }
     }
     VoiceBubbleContent(
         view = view,
@@ -435,6 +451,7 @@ internal fun VoiceAttachment(
     modifier: Modifier = Modifier,
     unheard: Boolean = false,
     onStart: () -> Unit = {},
+    queue: ChatVoiceQueue? = null,
 ) {
     // See LINT-APP-GATE-8-ERRORS in Bubble: the rule does not understand the keyed overload.
     @Suppress("ProduceStateDoesNotAssignValue")
@@ -455,6 +472,8 @@ internal fun VoiceAttachment(
         unheard = unheard,
         onStart = onStart,
         modifier = modifier,
+        messageId = msg.id,
+        next = queue?.let { q -> { q.after(msg.id) } },
     )
 }
 

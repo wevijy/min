@@ -20,6 +20,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.di.AppContainer
@@ -438,13 +440,22 @@ class MinApp : Application() {
      * decoded until the first clip ([org.min.android.media.ExoVoiceEngine]).
      */
     private val voicePlaybackLazy = lazy {
+        val scope = kotlinx.coroutines.MainScope()
         org.min.android.media.VoicePlayback(
             engineFactory = { org.min.android.media.ExoVoiceEngine(this) },
-            scope = kotlinx.coroutines.MainScope(),
+            scope = scope,
             // TASK-662: the voice speed says nothing about any clip — a plain preference.
             initialSpeed = prefs.getFloat(KEY_VOICE_SPEED, org.min.android.media.PlaybackSpeeds.NORMAL),
             saveSpeed = { prefs.edit().putFloat(KEY_VOICE_SPEED, it).apply() },
-        )
+        ).also { playback ->
+            // TASK-665: a voice that begins brings up its media session (shade,
+            // lock screen); the service takes itself down when the voice is gone.
+            scope.launch {
+                playback.now.map { it?.key }.distinctUntilChanged().collect { key ->
+                    if (key != null) org.min.android.media.VoicePlaybackService.start(this@MinApp)
+                }
+            }
+        }
     }
     val voicePlayback: org.min.android.media.VoicePlayback by voicePlaybackLazy
 

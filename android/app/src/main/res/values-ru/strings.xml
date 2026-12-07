@@ -419,6 +419,9 @@
     <string name="playback_speed_cd">Скорость воспроизведения %1$s</string>
     <string name="playback_speed_change">Сменить скорость</string>
     <string name="playback_speed_choose">Выбрать скорость</string>
+    <!-- TASK-665: медиасессия и её уведомление — нейтрально намеренно. -->
+    <string name="voice_session_title">Голосовое сообщение</string>
+    <string name="voice_channel">Воспроизведение голосовых</string>
     <string name="voice_open_chat">Открыть чат</string>
     <!-- MSGR-APPLOCK: экран-замок (honest: PIN — deterrent поверх SEC-1,
          recovery нет; сброс снимает замок, сообщения целы) -->

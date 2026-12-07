@@ -128,6 +128,8 @@ fun Bubble(
     voiceUnheard: Boolean = false,
     // TASK-426: the peer's voice note started playing; `null` = nothing to report.
     onVoiceStarted: (() -> Unit)? = null,
+    // TASK-665: the voices of this chat in the order they play.
+    voiceQueue: ChatVoiceQueue? = null,
     // TASK-415: a tap on the picture opens it full screen with these bytes.
     onOpenImage: ((ByteArray) -> Unit)? = null,
     // TASK-433: the quote strip, taken from the target in this chat
@@ -215,7 +217,7 @@ fun Bubble(
                 // stays a file.
                 fileRef?.invoke(Modifier.padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8))
                 msg.fileName?.takeIf { fileRef == null }?.let { fname ->
-                    BubbleFile(msg, fname, loadAttachment, voiceChat, voiceUnheard, onVoiceStarted)
+                    BubbleFile(msg, fname, loadAttachment, voiceChat, voiceUnheard, onVoiceStarted, voiceQueue)
                 }
                 // MSGR-EDITDEL (v12): edited → editContent + a label; otherwise
                 // the original. A deleted message has no bubble (TASK-417).
@@ -369,6 +371,7 @@ private fun BubbleFile(
     voiceChat: org.min.android.media.VoiceChat?,
     voiceUnheard: Boolean,
     onVoiceStarted: (() -> Unit)?,
+    voiceQueue: ChatVoiceQueue?,
 ) {
     val isVoice = msg.voice
     // PROD-ANDROID-ATTACH-RAM: size from the live bytes OR msg.fileSize
@@ -385,6 +388,7 @@ private fun BubbleFile(
             chat = voiceChat,
             unheard = voiceUnheard,
             onStart = { onVoiceStarted?.invoke() },
+            queue = voiceQueue,
             modifier = Modifier.padding(
                 bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8,
             ),

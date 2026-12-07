@@ -419,6 +419,10 @@
     <string name="playback_speed_cd">Playback speed %1$s</string>
     <string name="playback_speed_change">Change the speed</string>
     <string name="playback_speed_choose">Choose the speed</string>
+    <!-- TASK-665: the media session and its notification. Neutral on purpose:
+         the lock screen, a car and apps with notification access see it. -->
+    <string name="voice_session_title">Voice message</string>
+    <string name="voice_channel">Voice playback</string>
     <!-- MSGR-APPLOCK: lock screen (honest: PIN = deterrent over SEC-1,
          no recovery; reset removes the lock, messages stay intact) -->
     <string name="applock_enter_pin">Enter PIN</string>
