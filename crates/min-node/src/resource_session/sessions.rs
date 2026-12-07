@@ -196,6 +196,9 @@ impl ResourceLinkState {
         let Some(sender) = self.outgoing.get_mut(&req.hash) else {
             return;
         };
+        // TASK-669: the parts handed out before this request are the ones
+        // the receiver confirmed by asking for the next window.
+        let confirmed = sender.progress();
         let act = sender.on_request(&req);
         for p in act.parts {
             out.sends.push((RESOURCE_CONTEXT, p));
@@ -205,6 +208,7 @@ impl ResourceLinkState {
         }
         // MSGR-ATTACH-progress: each REQ batch advances sent_parts.
         out.outgoing_progress = Some((req.hash.clone(), sender.progress() as f32));
+        out.outgoing_confirmed = Some((req.hash.clone(), confirmed));
     }
 
     fn on_part(&mut self, part: &[u8], out: &mut RouterOut, now: f64) {

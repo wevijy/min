@@ -40,6 +40,7 @@ struct ServeJob {
     /// Plaintext the asker holds: the segments before this one.
     asker_holds: u64,
     size: u64,
+    chunk_len: u32,
     /// TASK-336: served from what this node holds for a recipient; the
     /// last segment marks it served.
     held_last: Option<bool>,
@@ -56,6 +57,7 @@ pub(super) async fn serve<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let mut served_whole = None;
+    let mut served = None;
     let (answer, peer_progress) = match serve_job(link_id, data, state) {
         Ok(job) => {
             let progress = match job.held_last {
@@ -65,19 +67,30 @@ pub(super) async fn serve<T: Transport>(
                     served_whole = last.then_some(job.file_id);
                     None
                 }
-                None => Some(NodeEvent::FilePeerProgress {
-                    file_id: job.file_id,
-                    peer: job.asker,
-                    received: job.asker_holds,
-                    size: job.size,
-                }),
+                None => {
+                    // TASK-669: its requests tell the recipient's progress
+                    // while the segment crosses.
+                    served = Some(fp::Served {
+                        file_id: job.file_id,
+                        peer: job.asker,
+                        segment: job.segment,
+                        size: job.size,
+                        chunk_len: job.chunk_len,
+                    });
+                    Some(NodeEvent::FilePeerProgress {
+                        file_id: job.file_id,
+                        peer: job.asker,
+                        received: job.asker_holds,
+                        size: job.size,
+                    })
+                }
             };
             (read_segment(job).await, progress)
         }
         Err(refusal) => (Err(refusal), None),
     };
     let refusal = match answer {
-        Ok(answer) if start_segment(link_id, &answer, transport, state).await => {
+        Ok(answer) if start_segment(link_id, &answer, served, transport, state).await => {
             info!(
                 link_id = %hex::encode(link_id),
                 bytes = answer.len(),
@@ -185,6 +198,7 @@ fn serve_job(
         asker,
         asker_holds: fp::bytes_before(size, chunk_len, segment.into()),
         size,
+        chunk_len,
         held_last: None,
     })
 }
@@ -214,6 +228,7 @@ fn held_job(
         asker,
         asker_holds: fp::bytes_before(held.size, held.chunk_len, segment.into()),
         size: held.size,
+        chunk_len: held.chunk_len,
         held_last: Some(u64::from(segment) + 1 == fp::segment_count(held.size, held.chunk_len)),
     })
 }
@@ -247,9 +262,12 @@ fn read_refusal(e: std::io::Error) -> Refusal {
 }
 
 /// Start `answer` as a Resource on `link_id`; `false` when it did not start.
+/// TASK-669: a segment `served` to its file's recipient is followed, so its
+/// requests tell the recipient's progress.
 async fn start_segment<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     answer: &[u8],
+    served: Option<fp::Served>,
     transport: &T,
     state: &mut NodeLoopState,
 ) -> bool {
@@ -268,7 +286,11 @@ async fn start_segment<T: Transport>(
     // A start fails only on a resource-hash collision, which fresh
     // randomness resolves.
     for _ in 0..3 {
-        match rctx.start_send_raw(answer, &random4(), &random4()) {
+        let started = match served {
+            Some(served) => rctx.start_send_served(answer, &random4(), &random4(), served),
+            None => rctx.start_send_raw(answer, &random4(), &random4()),
+        };
+        match started {
             Ok(Some((ctx, payload))) => {
                 let pkt = DataPacket::new_for_link(link_id, payload, ctx);
                 transport.broadcast(pkt.to_bytes()).await;

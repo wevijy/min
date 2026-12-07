@@ -122,6 +122,42 @@ pub fn bytes_before(size: u64, chunk_len: u32, next_segment: u64) -> u64 {
     (chunks * u64::from(chunk_len)).min(size)
 }
 
+/// TASK-420, TASK-669: plaintext bytes held when `fraction` of `segment`'s
+/// answer has crossed: the segments before it and that share of this one,
+/// never as much as its end before it is written. One formula for both
+/// sides, so the sender's figure and the recipient's are on one scale.
+pub fn received_at(size: u64, chunk_len: u32, segment: u64, fraction: f64) -> u64 {
+    let held = bytes_before(size, chunk_len, segment);
+    let plain = bytes_before(size, chunk_len, segment + 1) - held;
+    held + ((fraction * plain as f64) as u64).min(plain.saturating_sub(1))
+}
+
+/// TASK-669: a segment this node serves to the recipient of its file. Its
+/// Resource tells the sender, request by request, how much of the file the
+/// recipient holds ([`Self::received`]), so the sender's bubble moves while
+/// the segment crosses instead of once per segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Served {
+    /// The file served.
+    pub file_id: [u8; FILE_ID_LEN],
+    /// The recipient: the address its Link proved.
+    pub peer: [u8; ADDRESS_LEN],
+    /// The segment served.
+    pub segment: u32,
+    /// Plaintext bytes of the file.
+    pub size: u64,
+    /// Plaintext bytes of a chunk.
+    pub chunk_len: u32,
+}
+
+impl Served {
+    /// Plaintext bytes the recipient holds once it confirmed `fraction` of
+    /// this segment's answer.
+    pub fn received(&self, fraction: f64) -> u64 {
+        received_at(self.size, self.chunk_len, self.segment.into(), fraction)
+    }
+}
+
 /// The chunk indices of `segment`; `None` past the last.
 pub fn segment_chunks(size: u64, chunk_len: u32, segment: u64) -> Option<Range<u64>> {
     let chunks = chunk_count(size, chunk_len);
@@ -468,10 +504,8 @@ impl FilePulls {
             return None;
         }
         let FileShape { size, chunk_len } = pull.shape;
-        let held = bytes_before(size, chunk_len, segment);
-        let plain = bytes_before(size, chunk_len, segment + 1) - held;
         let sealed = segment_bytes(size, chunk_len, segment).map_or(0, |r| r.end - r.start);
-        let received = held + ((fraction * plain as f64) as u64).min(plain.saturating_sub(1));
+        let received = received_at(size, chunk_len, segment, fraction);
         let (from, written) = pull.rate_from?;
         let crossed = written as f64 + fraction * sealed as f64;
         let secs = now.saturating_duration_since(from).as_secs_f64().max(0.001);

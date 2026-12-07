@@ -132,6 +132,11 @@ pub struct RouterOut {
     /// if this routing advanced the send. None — progress
     /// did not change (nothing posted).
     pub outgoing_progress: Option<(Vec<u8>, f32)>,
+    /// TASK-669: on a request, the share of the outgoing Resource
+    /// (rhash, [0.0..1.0]) handed out BEFORE it — what the receiver asking
+    /// for the next window has confirmed, where `outgoing_progress` counts
+    /// the window just sent as well.
+    pub outgoing_confirmed: Option<(Vec<u8>, f64)>,
     /// PKT-F1: an incoming part was answered with a REPEATED `RESOURCE_PRF` from
     /// a TIME_WAIT trace — that is, the mechanism repairing a one-shot proof really
     /// fired (not merely enabled). A metric, not an action.
@@ -302,6 +307,10 @@ pub struct ResourceRouteOutcome {
     /// this packet advanced reception. The receiver has no send_id (the sender assigned it);
     /// the UI uses rhash_hex as the placeholder key.
     pub incoming_progress: Option<(String, f32)>,
+    /// TASK-669: a request moved a served file segment
+    /// ([`ResourceLinkContext::start_send_served`]) on: the segment, and the
+    /// plaintext bytes its recipient holds by what it confirmed.
+    pub served_progress: Option<(crate::file_pull::Served, u64)>,
     /// TASK-420: see [`RouterOut::incoming_data_len`].
     pub incoming_data_len: Option<u64>,
     /// PKT-F1: answered with a repeat proof from a TIME_WAIT trace (a metric).
@@ -386,6 +395,10 @@ pub struct ResourceLinkContext {
     /// its bytes for [`ResourceRouteOutcome::delivered_stage`]. Pruned against
     /// `state.outgoing`, so a finished or failed stage needs no removal.
     outgoing_stages: HashMap<Vec<u8>, [u8; 32]>,
+    /// TASK-669: file segments served on this Link
+    /// ([`Self::start_send_served`]), each with the most its recipient was
+    /// told to hold. Pruned against `state.outgoing`, as the stages are.
+    outgoing_served: HashMap<Vec<u8>, (crate::file_pull::Served, u64)>,
     /// `LINK-PQ-UPGRADE`: set while the Link upgrades (§3.6 I2); `None` on
     /// every other Link, where the context behaves as before.
     upgrade_gate: Option<UpgradeGate>,
@@ -553,6 +566,8 @@ enum PendingOutgoing {
         watch: Option<[u8; WATCH_TOKEN_LEN]>,
         /// Sent by [`ResourceLinkContext::start_send_raw`].
         raw: bool,
+        /// Sent by [`ResourceLinkContext::start_send_served`].
+        served: Option<crate::file_pull::Served>,
     },
 }
 
@@ -577,6 +592,7 @@ impl ResourceLinkContext {
             role,
             outgoing_pending: VecDeque::new(),
             outgoing_stages: HashMap::new(),
+            outgoing_served: HashMap::new(),
             upgrade_gate: None,
             seen: SeenNonces::default(),
         }
@@ -626,6 +642,7 @@ impl ResourceLinkContext {
                 stage,
                 watch,
                 raw,
+                served,
             } => if raw {
                 self.state
                     .start_send_uncompressed(&data, &prefix_random, &resource_random)
@@ -636,6 +653,9 @@ impl ResourceLinkContext {
             .map(|(rhash, adv)| {
                 if let Some(token) = watch {
                     self.outgoing_watched.insert(rhash.clone(), token);
+                }
+                if let Some(served) = served {
+                    self.follow_served(rhash.clone(), served);
                 }
                 if stage {
                     self.outgoing_stages
@@ -986,7 +1006,15 @@ impl ResourceLinkContext {
         prefix_random: &[u8],
         resource_random: &[u8],
     ) -> Result<Option<OutPacket>, String> {
-        self.start_untracked(data, prefix_random, resource_random, false, None, false)
+        self.start_untracked(
+            data,
+            prefix_random,
+            resource_random,
+            false,
+            None,
+            false,
+            None,
+        )
     }
 
     /// TASK-333: an untracked send with the compression bit clear — a file
@@ -998,7 +1026,37 @@ impl ResourceLinkContext {
         prefix_random: &[u8],
         resource_random: &[u8],
     ) -> Result<Option<OutPacket>, String> {
-        self.start_untracked(data, prefix_random, resource_random, false, None, true)
+        self.start_untracked(
+            data,
+            prefix_random,
+            resource_random,
+            false,
+            None,
+            true,
+            None,
+        )
+    }
+
+    /// TASK-669: [`Self::start_send_raw`] of a file segment served to its
+    /// recipient: each of its requests comes back as
+    /// [`ResourceRouteOutcome::served_progress`], so the sender sees the
+    /// recipient's progress while the segment crosses.
+    pub fn start_send_served(
+        &mut self,
+        data: &[u8],
+        prefix_random: &[u8],
+        resource_random: &[u8],
+        served: crate::file_pull::Served,
+    ) -> Result<Option<OutPacket>, String> {
+        self.start_untracked(
+            data,
+            prefix_random,
+            resource_random,
+            false,
+            None,
+            true,
+            Some(served),
+        )
     }
 
     /// TASK-336: [`Self::start_send_raw`] whose proof the caller waits for
@@ -1018,6 +1076,7 @@ impl ResourceLinkContext {
             false,
             Some(token),
             true,
+            None,
         )
     }
 
@@ -1039,6 +1098,7 @@ impl ResourceLinkContext {
             false,
             Some(token),
             false,
+            None,
         )
     }
 
@@ -1053,9 +1113,18 @@ impl ResourceLinkContext {
         prefix_random: &[u8],
         resource_random: &[u8],
     ) -> Result<Option<OutPacket>, String> {
-        self.start_untracked(data, prefix_random, resource_random, true, None, false)
+        self.start_untracked(
+            data,
+            prefix_random,
+            resource_random,
+            true,
+            None,
+            false,
+            None,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_untracked(
         &mut self,
         data: &[u8],
@@ -1064,6 +1133,7 @@ impl ResourceLinkContext {
         stage: bool,
         watch: Option<[u8; WATCH_TOKEN_LEN]>,
         raw: bool,
+        served: Option<crate::file_pull::Served>,
     ) -> Result<Option<OutPacket>, String> {
         let behind_stage = !stage && self.stage_in_flight();
         if behind_stage || (serialize_outgoing_measurement() && !self.state.outgoing.is_empty()) {
@@ -1080,6 +1150,7 @@ impl ResourceLinkContext {
                 stage,
                 watch,
                 raw,
+                served,
             });
             return Ok(None);
         }
@@ -1093,11 +1164,23 @@ impl ResourceLinkContext {
         if let Some(token) = watch {
             self.outgoing_watched.insert(rhash.clone(), token);
         }
+        if let Some(served) = served {
+            self.follow_served(rhash.clone(), served);
+        }
         if stage {
             self.outgoing_stages
                 .insert(rhash, sha2::Sha256::digest(data).into());
         }
         Ok(Some((ctx, self.outer_seal(&adv_plain))))
+    }
+
+    /// TASK-669: follow the served segment `rhash`. Its recipient holds the
+    /// segments before it, which its sender has already been told.
+    fn follow_served(&mut self, rhash: Vec<u8>, served: crate::file_pull::Served) {
+        let live = &self.state.outgoing;
+        self.outgoing_served.retain(|h, _| live.contains_key(h));
+        self.outgoing_served
+            .insert(rhash, (served, served.received(0.0)));
     }
 
     /// Routing of an incoming RESOURCE DataPacket-over-Link. Link-
@@ -1257,6 +1340,17 @@ impl ResourceLinkContext {
         if let Some((rh, p)) = r.outgoing_progress {
             if let Some((send_id, _)) = self.outgoing_ids.get(&rh) {
                 out.progress = Some((send_id.clone(), p));
+            }
+        }
+        // TASK-669: a served segment's request is its recipient's progress,
+        // told only when it moved (a repeated request confirms nothing new).
+        if let Some((rh, confirmed)) = r.outgoing_confirmed {
+            if let Some((served, told)) = self.outgoing_served.get_mut(&rh) {
+                let received = served.received(confirmed);
+                if received > *told {
+                    *told = received;
+                    out.served_progress = Some((*served, received));
+                }
             }
         }
         // MSGR-ATTACH-progress-rx: the receiver has no mapping to send_ids

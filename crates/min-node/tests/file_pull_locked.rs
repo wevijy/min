@@ -223,12 +223,15 @@ impl Scene {
         let (requests_tx, requests) = mpsc::unbounded_channel();
         let (got_tx, got) = mpsc::unbounded_channel();
         let sent_id = sent.file_id;
+        // TASK-669: Alice is also told while a segment crosses; what she is
+        // told of a request for a segment sits on a segment's boundary.
+        let segment_plain = min_node::file_pull::SEGMENT_CHUNKS * u64::from(sent.chunk_len);
         let requests_a = tokio::spawn(async move {
             while let Some(ev) = eva_rx.recv().await {
                 match ev {
                     NodeEvent::FilePeerProgress {
                         file_id, received, ..
-                    } if file_id == sent_id => {
+                    } if file_id == sent_id && received % segment_plain == 0 => {
                         let _ = requests_tx.send(received);
                     }
                     NodeEvent::FileDownloadedByPeer { file_id, .. } if file_id == sent_id => {

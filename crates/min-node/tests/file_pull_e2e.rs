@@ -384,15 +384,17 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
         );
     }
     assert!(read == plain, "the pulled file reads back as sent");
-    // Alice heard of Bob's progress once per segment asked, from Bob, never
-    // past what he held and never for a file she did not send him.
+    // Alice heard of Bob's progress per segment asked and (TASK-669) per
+    // window while it crossed, from Bob, never past what he held and never
+    // for a file she did not send him.
     assert!(!told_a.is_empty(), "alice told of bob's progress");
     for &(file_id, peer, received, size) in &told_a {
         assert_eq!((file_id, peer), (sent.file_id, bob_dest_hash));
         assert_eq!(size, plain.len() as u64);
         assert!(received < size, "{told_a:?}");
     }
-    let told: Vec<u64> = told_a.iter().map(|t| t.2).collect();
+    // TASK-669: a request for a segment is told on a segment's boundary.
+    let told: Vec<u64> = told_a.iter().map(|t| t.2).filter(|&r| written(r)).collect();
     assert_eq!(told.first(), Some(&0), "the first request holds nothing");
     assert_eq!(
         told.last(),

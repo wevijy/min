@@ -745,8 +745,9 @@ pub enum NodeEvent {
         status: FileTransferStatus,
     },
     /// TASK-334: the recipient of a file this device sent holds `received`
-    /// of `size` bytes, read off its request for the next segment; keyed by
-    /// the `file_id_hex` the sent message named.
+    /// of `size` bytes, read off its request for the next segment and
+    /// (TASK-669) for the next window of the segment crossing; keyed by the
+    /// `file_id_hex` the sent message named.
     FilePeerProgress {
         /// The file, hex.
         file_id_hex: String,

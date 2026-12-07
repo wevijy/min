@@ -1558,6 +1558,19 @@ pub(super) async fn on_resource_data<T: Transport>(
             },
         );
     }
+    // TASK-669: a request for the next window of a served file segment is
+    // its recipient's progress, told as the segment crosses.
+    if let Some((served, received)) = r.served_progress {
+        emit(
+            events_tx,
+            NodeEvent::FilePeerProgress {
+                file_id: served.file_id,
+                peer: served.peer,
+                received,
+                size: served.size,
+            },
+        );
+    }
     // MSGR-ATTACH-progress-rx: emit after each
     // part that advances the transfer. The UI keys the placeholder
     // by rhash_hex.
