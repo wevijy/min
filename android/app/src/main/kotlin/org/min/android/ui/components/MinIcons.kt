@@ -431,6 +431,12 @@ object MinIcons {
         moveTo(13.8f, 4.5f); horizontalLineToRelative(4.2f); verticalLineToRelative(15f); horizontalLineToRelative(-4.2f); close()
     }
 
+    /** TASK-664: the player's picture-in-picture button, a small window in the screen's corner. */
+    val PictureInPicture: ImageVector = stroke("picture_in_picture") {
+        moveTo(3.5f, 5f); horizontalLineTo(20.5f); verticalLineTo(19f); horizontalLineTo(3.5f); close()
+        moveTo(12f, 12f); horizontalLineTo(17.5f); verticalLineTo(16f); horizontalLineTo(12f); close()
+    }
+
     /** TASK-415: share from the media viewer (boards `ImageViewer`, `VideoPlayer`). */
     val Share: ImageVector = stroke("share") {
         moveTo(12f, 15f); verticalLineTo(3f)

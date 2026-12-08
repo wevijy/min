@@ -930,6 +930,7 @@
     <string name="apk_ok">OK</string>
     <string name="video_play">Play</string>
     <string name="video_pause">Pause</string>
+    <string name="video_picture_in_picture">Picture in picture</string>
     <string name="video_close">Close the player</string>
     <string name="video_seek">Position in the video</string>
     <string name="video_position" translatable="false">%1$s / %2$s</string>

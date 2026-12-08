@@ -937,6 +937,7 @@
     <string name="apk_ok">Понятно</string>
     <string name="video_play">Воспроизвести</string>
     <string name="video_pause">Пауза</string>
+    <string name="video_picture_in_picture">Картинка в картинке</string>
     <string name="video_close">Закрыть плеер</string>
     <string name="video_seek">Позиция в видео</string>
     <string name="viewer_close">Закрыть</string>

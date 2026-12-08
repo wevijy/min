@@ -55,6 +55,8 @@ import java.util.Date
  * chat. A video Media3 cannot play is closed and handed to another app.
  * TASK-445: the picture is shared and saved by [onSharePicture] and
  * [onSavePicture], the file's own ways out.
+ * TASK-664: while the activity is in the picture-in-picture window the
+ * player dialog steps aside; the root shows the video ([PictureInPictureVideo]).
  */
 @Composable
 internal fun MediaViewerHost(
@@ -66,6 +68,7 @@ internal fun MediaViewerHost(
     val image by viewer.image.collectAsState()
     val video by viewer.video.collectAsState()
     val videoSpeed by viewer.videoSpeed.collectAsState()
+    val pip = LocalVideoPictureInPicture.current
     image?.let { open ->
         ImageViewerDialog(
             open,
@@ -74,7 +77,7 @@ internal fun MediaViewerHost(
             onSave = { onSavePicture(open) },
         )
     }
-    video?.let { open ->
+    video?.takeUnless { pip?.inWindow == true }?.let { open ->
         val id = open.video.fileIdHex
         VideoPlayerDialog(
             open = open,
@@ -87,6 +90,8 @@ internal fun MediaViewerHost(
             onSave = { files.save(id) },
             speed = videoSpeed,
             onSpeed = viewer::setVideoSpeed,
+            onPictureInPicture = pip?.takeIf { it.supported }?.let { it::enter },
+            onVideoFrame = pip?.let { it::frameBounds },
         )
     }
 }

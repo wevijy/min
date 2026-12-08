@@ -50,7 +50,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -107,6 +109,9 @@ import kotlin.math.roundToInt
  * and is released by closing, the app lock or logout, not by this
  * composition. A video Media3 cannot play calls [onUnplayable].
  * TASK-662: [speed] is the viewer's video speed, [onSpeed] picks another.
+ * TASK-664: [onPictureInPicture] sends the video to the picture-in-picture
+ * window; `null` where the device has none. [onVideoFrame] gets where the
+ * video is drawn, for the window's opening animation.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -118,6 +123,8 @@ fun VideoPlayerDialog(
     onSave: () -> Unit,
     speed: Float,
     onSpeed: (Float) -> Unit,
+    onPictureInPicture: (() -> Unit)? = null,
+    onVideoFrame: ((android.graphics.Rect) -> Unit)? = null,
 ) {
     val player = open.handle.player ?: return
     val unplayable by rememberUpdatedState(onUnplayable)
@@ -152,13 +159,24 @@ fun VideoPlayerDialog(
             // the chat under the player showed around the video.
             ContentFrame(
                 player,
-                Modifier.fillMaxSize().align(Alignment.Center),
+                Modifier
+                    .fillMaxSize()
+                    .align(Alignment.Center)
+                    .onGloballyPositioned { coords ->
+                        onVideoFrame?.let { report ->
+                            val b = coords.boundsInWindow()
+                            report(android.graphics.Rect(b.left.roundToInt(), b.top.roundToInt(), b.right.roundToInt(), b.bottom.roundToInt()))
+                        }
+                    },
                 surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
             )
             val enter = fadeIn(MinMotion.state())
             val exit = fadeOut(MinMotion.state())
             AnimatedVisibility(panels.shown, enter = enter, exit = exit, modifier = Modifier.align(Alignment.TopCenter)) {
                 ViewerTopBar(open.origin, stringResource(R.string.video_close), onClose) {
+                    onPictureInPicture?.let {
+                        ViewerIconButton(MinIcons.PictureInPicture, stringResource(R.string.video_picture_in_picture), it)
+                    }
                     ViewerIconButton(MinIcons.Share, stringResource(R.string.file_share), onShare)
                     ViewerIconButton(MinIcons.Download, stringResource(R.string.file_save), onSave)
                 }
@@ -460,6 +478,7 @@ private fun VideoPlayerChromePreview() {
                 onClose = {},
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
+                ViewerIconButton(MinIcons.PictureInPicture, stringResource(R.string.video_picture_in_picture)) {}
                 ViewerIconButton(MinIcons.Share, stringResource(R.string.file_share)) {}
                 ViewerIconButton(MinIcons.Download, stringResource(R.string.file_save)) {}
             }

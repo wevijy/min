@@ -135,6 +135,9 @@ class MainActivity : FragmentActivity() {
     private val appLockVault by lazy { AppLockVault.real(MinApp.from(this).prefs) }
     private val lockEnabled = mutableStateOf(false)
 
+    /** TASK-664: the open video in the picture-in-picture window. */
+    private val videoPip = org.min.android.ui.chat.VideoPictureInPicture(this)
+
     // TASK-579: the Bluetooth gate stands only after onboarding. The pref is
     // not reactive; this field recomposes the gate when onboarding completes.
     private val onboarded = mutableStateOf(false)
@@ -262,6 +265,7 @@ class MainActivity : FragmentActivity() {
                 // TASK-415: the app-scoped voice player for every bubble and the bar.
                 androidx.compose.runtime.CompositionLocalProvider(
                     org.min.android.ui.chat.LocalVoicePlayback provides MinApp.from(this).voicePlayback,
+                    org.min.android.ui.chat.LocalVideoPictureInPicture provides videoPip,
                 ) {
                 Surface(
                     // FT-7: the Surface fills the whole screen WITHOUT an inset — the brand
@@ -365,6 +369,13 @@ class MainActivity : FragmentActivity() {
                             )
                         }
                     }
+                    // TASK-664: over everything, the video alone while Min is
+                    // in the picture-in-picture window; blank behind a gate.
+                    org.min.android.ui.chat.PictureInPictureVideo(
+                        pip = videoPip,
+                        viewer = MinApp.from(this@MainActivity).mediaViewer,
+                        locked = requires || (enabled && !unlocked),
+                    )
                     }
                 }
                 }
