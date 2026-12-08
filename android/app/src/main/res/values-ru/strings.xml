@@ -403,12 +403,8 @@
     <string name="chat_send_cd">Отправить</string>
     <string name="chat_attach_cd">Прикрепить</string>
     <string name="chat_voice_cd">Записать голосовое</string>
-    <string name="voice_record_title">Запись голосового</string>
-    <string name="voice_record_starting">Подготовка…</string>
     <string name="voice_record_start_failed">Микрофон не включился. Возможно, его занимает другое приложение.</string>
     <string name="voice_record_empty">Ничего не записалось. Голосовое сообщение не отправлено.</string>
-    <string name="voice_record_left">Осталось %1$s — потом отправится само</string>
-    <string name="voice_record_hint">Нажмите «Отправить» когда закончите.</string>
     <string name="voice_record_send">Отправить</string>
     <string name="voice_record_delete">Удалить</string>
     <string name="voice_hold_tip">Удерживайте, чтобы записать</string>

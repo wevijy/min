@@ -403,12 +403,8 @@
     <string name="chat_send_cd">Send</string>
     <string name="chat_attach_cd">Attach</string>
     <string name="chat_voice_cd">Record a voice message</string>
-    <string name="voice_record_title">Recording voice note</string>
-    <string name="voice_record_starting">Preparing…</string>
     <string name="voice_record_start_failed">The microphone did not turn on. Another app may be using it.</string>
     <string name="voice_record_empty">Nothing was recorded. The voice message was not sent.</string>
-    <string name="voice_record_left">%1$s left — then it sends by itself</string>
-    <string name="voice_record_hint">Tap «Send» when you\'re done.</string>
     <string name="voice_record_send">Send</string>
     <string name="voice_record_delete">Delete</string>
     <string name="voice_hold_tip">Hold to record</string>
