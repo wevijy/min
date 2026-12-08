@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.min.android.service.ContactRequests
 import org.min.android.service.MinBinder
+import org.min.android.ui.components.FeedPositions
 
 /**
  * A process-singleton holder of the link with MinService. MainActivity manages the
@@ -56,4 +57,10 @@ object AppContainer {
      * service (it silences their notifications) and the screens.
      */
     val requests = ContactRequests()
+
+    /**
+     * TASK-672: where the reader left each chat, so it reopens there; the
+     * active account's, cleared with it.
+     */
+    val feedPositions = FeedPositions()
 }

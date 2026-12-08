@@ -167,6 +167,20 @@ object ImageAttachment {
     }
 
     /**
+     * TASK-672: the size, in px, [decodeInbound] will give [bytes] — read
+     * from the header alone, so the bubble can hold the picture's place before
+     * the decode. `null` — the bytes do not read as an image.
+     */
+    fun inboundSize(bytes: ByteArray, maxEdge: Int = MAX_INBOUND_EDGE): android.util.Size? {
+        if (bytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val sample = inboundSampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
+        return android.util.Size(bounds.outWidth / sample, bounds.outHeight / sample)
+    }
+
+    /**
      * Decode untrusted bytes with a ceiling on pixels. `null` — the bytes
      * do not read as an image.
      *

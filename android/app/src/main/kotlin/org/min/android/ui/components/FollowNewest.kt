@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -16,7 +17,6 @@ import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -68,6 +68,7 @@ fun FollowNewest(
     lastKey: Any?,
     lastIsMine: Boolean,
     followKeyboard: Boolean = true,
+    place: FeedPlace? = null,
 ): Int {
     var seen by remember { mutableIntStateOf(0) }
     var missed by remember { mutableIntStateOf(0) }
@@ -80,12 +81,25 @@ fun FollowNewest(
             .distinctUntilChanged()
             .collect { atNewest -> if (atNewest) missed = 0 }
     }
+    // TASK-672: rows that grow after the jump (pictures decoding) must not
+    // carry a reader at the newest up into the history.
+    LaunchedEffect(listState) { StayAtNewest(listState) }
+    val latestPlace by rememberUpdatedState(place)
+    DisposableEffect(listState, place?.chat) {
+        // The chat being left, not the one [place] may name by now.
+        val leaving = place
+        onDispose { leaving?.let { it.positions[it.chat] = spotOf(listState) } }
+    }
     LaunchedEffect(lastKey) {
         val prev = seen
         seen = count
         if (count == 0) return@LaunchedEffect
         if (prev == 0) {
-            listState.scrollToItem(count - 1)
+            // TASK-672: back where the reader left this chat; at the newest
+            // when they left it there, or when that entry is gone.
+            val spot = latestPlace?.let { it.positions[it.chat] } as? FeedSpot.At
+            val at = spot?.let { latestPlace?.indexOf?.invoke(it.key) } ?: -1
+            if (spot != null && at >= 0) listState.scrollToItem(at, spot.offset) else listState.scrollToItem(count - 1)
             return@LaunchedEffect
         }
         val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
@@ -104,27 +118,98 @@ fun FollowNewest(
     return missed
 }
 
+/** Where [list] stands now, to come back to (TASK-672). */
+private fun spotOf(list: LazyListState): FeedSpot {
+    if (!list.canScrollForward) return FeedSpot.Newest
+    val first = list.layoutInfo.visibleItemsInfo.firstOrNull() ?: return FeedSpot.Newest
+    return FeedSpot.At(first.key, list.firstVisibleItemScrollOffset)
+}
+
+/** One layout of the list, as [StayAtNewest] compares them. */
+private data class ListFrame(val first: Int, val offset: Int, val total: Int, val below: Boolean)
+
+/**
+ * TASK-672: keeps a reader who is at the newest entry there while rows grow.
+ * The list holds its first visible row in place, so a picture that decodes
+ * after the jump pushes the newest rows off the bottom. A layout that has
+ * entries below the screen where the one before had none, with the same
+ * first row at the same offset and the same entries, is that growth — no
+ * scroll made it, neither the reader's nor a jump's — and the list goes back
+ * to its end. A new entry (the count changes) is left to [FollowNewest].
+ */
+private suspend fun StayAtNewest(list: LazyListState) {
+    var before: ListFrame? = null
+    snapshotFlow {
+        ListFrame(
+            list.firstVisibleItemIndex,
+            list.firstVisibleItemScrollOffset,
+            list.layoutInfo.totalItemsCount,
+            list.canScrollForward,
+        )
+    }.collect { now ->
+        val was = before
+        before = now
+        val grew = was != null && !was.below && now.below &&
+            now.first == was.first && now.offset == was.offset && now.total == was.total
+        if (grew && !list.isScrollInProgress) list.toEnd()
+    }
+}
+
+/** Scrolls to the very end, the last entry's bottom included when it is taller than the screen. */
+private suspend fun LazyListState.toEnd() {
+    val last = layoutInfo.totalItemsCount - 1
+    if (last < 0) return
+    scrollToItem(last)
+    var rounds = 0
+    while (canScrollForward && rounds++ < END_ROUNDS) {
+        scrollBy(layoutInfo.viewportSize.height.toFloat().coerceAtLeast(1f))
+    }
+}
+
+/** A last entry taller than this many screens is not followed to its bottom. */
+private const val END_ROUNDS = 4
+
 /**
  * [imeBottom] — the keyboard's height in px, which the root takes off the
- * bottom of the list; read inside a flow only. Every change scrolls the
- * list by the same amount, so its bottom edge keeps its entry.
+ * bottom of the list; read inside a flow only. While the keyboard moves,
+ * the list keeps its entries as far from its bottom edge as they stood
+ * before it moved, so the bottom edge keeps its entry.
+ *
+ * TASK-672: the list is set back to where it stood, rather than moved by the
+ * keyboard's change. A closing keyboard leaves room the list fills from
+ * above by itself when it has no more entries below, and a move by the full
+ * height on top of that threw a reader at the newest up into the history;
+ * on a device that fill comes in the same frame as the new height, so how
+ * far the list moved by itself cannot be told from the keyboard's events.
  */
 @Composable
 internal fun FollowKeyboard(listState: LazyListState, imeBottom: () -> Int) {
     LaunchedEffect(listState) {
-        var last = imeBottom()
-        snapshotFlow { imeBottom() }
-            .distinctUntilChanged()
-            .collect { now ->
-                val delta = now - last
-                last = now
-                if (delta == 0) return@collect
-                // The root's padding reaches the list's layout on the next
-                // frame; scrolled before it, the newest entry has nowhere to
-                // go yet and the move is lost.
-                withFrameNanos {}
-                listState.scrollBy(delta.toFloat())
+        // How far each entry stood from the bottom edge, at the last layout
+        // that neither the keyboard nor a new height had touched.
+        var settled: Map<Any, Int> = emptyMap()
+        var settledIme = imeBottom()
+        var lastHeight = -1
+        var lastIme = settledIme
+        snapshotFlow { listState.layoutInfo }.collect { info ->
+            val height = info.viewportSize.height
+            val ime = imeBottom()
+            val resized = lastHeight >= 0 && height != lastHeight
+            val still = !resized && ime == lastIme
+            lastHeight = height
+            lastIme = ime
+            if (still) {
+                settled = info.visibleItemsInfo.associate { it.key to info.viewportEndOffset - it.offset }
+                settledIme = ime
+                return@collect
             }
+            // A new height the keyboard did not make is left alone.
+            if (!resized || ime == settledIme) return@collect
+            val back = info.visibleItemsInfo.firstNotNullOfOrNull { item ->
+                settled[item.key]?.let { it - (info.viewportEndOffset - item.offset) }
+            } ?: return@collect
+            if (back != 0) listState.scrollBy(back.toFloat())
+        }
     }
 }
 

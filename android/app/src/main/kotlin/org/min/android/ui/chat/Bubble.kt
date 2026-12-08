@@ -33,6 +33,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
@@ -308,13 +312,14 @@ private fun BubbleImage(
     // The key is required in substance: re-decode
     // when the bubble changes. We silence the rule, rather than drop the key.
     @Suppress("ProduceStateDoesNotAssignValue")
-    val imgBytes: ByteArray? = if (msg.imageBytes != null) {
-        msg.imageBytes
+    val loaded: LoadedBytes? = if (msg.imageBytes != null) {
+        LoadedBytes(msg.imageBytes)
     } else {
-        produceState<ByteArray?>(initialValue = null, key1 = msg.id) {
-            value = loadAttachment?.invoke()?.imageBytes
+        produceState<LoadedBytes?>(initialValue = null, key1 = msg.id) {
+            value = LoadedBytes(loadAttachment?.invoke()?.imageBytes)
         }.value
     }
+    val imgBytes = loaded?.bytes
     // Decode off the composition thread (Dispatchers.Default) —
     // BitmapFactory on large images blocked the frame (PROD-POLISH).
     // TASK-671: a GIF decodes as an animation ([decodeBubblePicture]).
@@ -329,7 +334,14 @@ private fun BubbleImage(
                 runCatching { decodeBubblePicture(bytes) }.getOrNull()
             }
         }
-    }.value ?: return
+    }.value
+    // TASK-672: the picture holds its place before it decodes — its size from
+    // the header once the bytes are here, a 4:3 guess while they load — so the
+    // rows below do not jump when it appears. Bytes that never came, or do
+    // not read as a picture, take no place.
+    val box = remember(imgBytes) { imgBytes?.let { org.min.android.media.ImageAttachment.inboundSize(it) } }
+    val placeholderColor = MaterialTheme.minColors.surface2
+    if (picture == null && box == null && loaded != null) return
     val modifier = Modifier
         .padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8)
         .heightIn(max = 240.dp)
@@ -350,8 +362,42 @@ private fun BubbleImage(
             contentScale = ContentScale.Fit,
             modifier = modifier,
         )
+        null -> Image(
+            painter = remember(box, placeholderColor) {
+                PhotoPlaceholder(box?.let { Size(it.width.toFloat(), it.height.toFloat()) } ?: PHOTO_GUESS, placeholderColor)
+            },
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = modifier,
+        )
     }
 }
+
+/** TASK-672: a picture's bytes as loaded; [bytes] `null` = the load gave none. */
+private class LoadedBytes(val bytes: ByteArray?)
+
+/**
+ * TASK-672: the place of a picture not decoded yet — the picture's own size
+ * in px, so the same `Image` modifiers lay it out exactly as the picture.
+ */
+private class PhotoPlaceholder(size: Size, private val color: Color) : Painter() {
+    override val intrinsicSize: Size = size
+
+    override fun DrawScope.onDraw() {
+        drawRect(color)
+    }
+}
+
+/**
+ * TASK-672: the size assumed while a history picture's bytes load: the long
+ * edge pictures are sent at, 4:3 — most photos are.
+ */
+private val PHOTO_GUESS = Size(
+    org.min.android.media.ImageAttachment.MAX_EDGE.toFloat(),
+    org.min.android.media.ImageAttachment.MAX_EDGE * PHOTO_GUESS_RATIO,
+)
+
+private const val PHOTO_GUESS_RATIO = 0.75f
 
 /**
  * MSGR-FILE R4d (P2) / MSGR-VOICE: the file chip of [msg] named [fname], or

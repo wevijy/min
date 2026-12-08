@@ -323,6 +323,8 @@ class MinApp : Application() {
         // TASK-581/619 security review: so do the open requests; restore
         // writes the identity pointer past the [activeIdentity] setter.
         AppContainer.requests.reset()
+        // TASK-672: so do the spots the old account's chats were left at.
+        AppContainer.feedPositions.clear()
         // TASK-572 security review: and the drafts of the account that is gone.
         org.min.android.ui.draft.DirectDrafts.clear()
     }
@@ -536,7 +538,10 @@ class MinApp : Application() {
         set(value) {
             // TASK-581/619 security review: the open requests are the
             // active identity's; another one starts from its own store.
-            if (value != activeIdentity) AppContainer.requests.reset()
+            if (value != activeIdentity) {
+                AppContainer.requests.reset()
+                AppContainer.feedPositions.clear()
+            }
             putSealed(KEY_ACTIVE_ID, value)
         }
 

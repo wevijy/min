@@ -75,6 +75,8 @@ import org.min.android.service.NodeViewModel
 import org.min.android.ui.about.PairCode
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.FollowNewest
+import org.min.android.ui.components.rememberFeedPlace
+import org.min.android.di.AppContainer
 import org.min.android.ui.nearby.ContactRow
 import org.min.android.ui.nearby.contactRows
 import org.min.android.ui.nearby.presenceOf
@@ -375,6 +377,8 @@ fun ChatScreen(
         count = messages.size,
         lastKey = messages.lastOrNull()?.id,
         lastIsMine = messages.lastOrNull()?.mine == true,
+        // TASK-672: the chat reopens where the reader left it.
+        place = rememberFeedPlace(AppContainer.feedPositions, peerHashHex.lowercase(), messages) { it.id },
     )
 
     Column(
