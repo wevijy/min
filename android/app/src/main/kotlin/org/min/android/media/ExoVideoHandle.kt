@@ -55,11 +55,15 @@ class ExoVideoHandle(
             prepare()
         }
 
+    /** TASK-663: read through the same core read as the player; memory only. */
+    override val seekFrames = SeekFrames(video.size, video.fetch)
+
     override fun pause() {
         player.pause()
     }
 
     override fun release() {
+        seekFrames.release()
         player.release()
     }
 

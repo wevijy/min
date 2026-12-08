@@ -57,6 +57,9 @@ object MinShapes {
     /** TASK-671: the «GIF» label over a picture in a bubble; no prototype selector. */
     val mediaBadge = RoundedCornerShape(6.dp)
 
+    /** TASK-663: the frame over the player's seek bar while the thumb is dragged; no prototype selector. */
+    val seekFrame = RoundedCornerShape(8.dp)
+
     /**
      * Flat message card: a channel post and a group message
      * (`.msg--post .bubble`; group messages use it too instead of `.bubble`).

@@ -79,6 +79,9 @@ interface VideoHandle {
 
     /** Play at [speed]; the pitch stays. */
     fun setSpeed(speed: Float)
+
+    /** TASK-663: frames for the seek bar, released with the player; `null` in tests. */
+    val seekFrames: SeekFrames? get() = null
 }
 
 /** TASK-662: where a video starts and how fast it plays. */

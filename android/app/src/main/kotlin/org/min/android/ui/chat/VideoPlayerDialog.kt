@@ -6,6 +6,7 @@ import org.min.android.ui.theme.MinSpacing
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -42,6 +43,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -49,6 +58,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -64,7 +74,9 @@ import org.min.android.R
 import org.min.android.media.MediaOrigin
 import org.min.android.media.OpenVideo
 import org.min.android.media.PlaybackSpeeds
+import org.min.android.media.SeekFrames
 import org.min.android.media.durationText
+import org.min.android.media.seekFrameTimeMs
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.SpeedChip
 import org.min.android.ui.components.glassPanel
@@ -83,6 +95,7 @@ import org.min.android.ui.theme.ViewerPlayRim
 import org.min.android.ui.theme.ViewerScrim
 import org.min.android.ui.theme.ViewerTrack
 import timber.log.Timber
+import kotlin.math.roundToInt
 
 /**
  * TASK-335 / TASK-415: the in-app player, full screen (board `VideoPlayer`):
@@ -166,6 +179,7 @@ fun VideoPlayerDialog(
                     speed = speed,
                     onSpeed = onSpeed,
                     onTouched = panels::touched,
+                    frames = open.handle.seekFrames,
                     modifier = Modifier,
                 )
             }
@@ -203,9 +217,13 @@ private fun PlayerControls(
     speed: Float,
     onSpeed: (Float) -> Unit,
     onTouched: () -> Unit,
+    frames: SeekFrames?,
     modifier: Modifier,
 ) {
     val progress = rememberProgressStateWithTickInterval(player, PROGRESS_TICK_MS)
+    val frameAt: (suspend (Long) -> ImageBitmap?)? = remember(frames) {
+        frames?.let { f -> { atMs -> f.frameAt(atMs)?.asImageBitmap() } }
+    }
     VideoControls(
         showPlay = playPause.showPlay,
         playEnabled = playPause.isEnabled,
@@ -218,13 +236,15 @@ private fun PlayerControls(
         onSpeed = onSpeed,
         onTouched = onTouched,
         modifier = modifier,
+        frameAt = frameAt,
     )
 }
 
 /**
  * The seek bar, then play/pause, the position over the length, the speed
  * and the size. TASK-662: the speed pill opens [VideoSpeedOptions] above the
- * seek bar; a pick closes it.
+ * seek bar; a pick closes it. TASK-663: while the thumb is dragged,
+ * [frameAt] gives the frame shown above it ([SeekFramePreview]).
  */
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -241,8 +261,10 @@ private fun VideoControls(
     onTouched: () -> Unit,
     modifier: Modifier,
     speedsOpen: Boolean = false,
+    frameAt: (suspend (Long) -> ImageBitmap?)? = null,
+    draggedAt: Float? = null,
 ) {
-    var dragged by remember { mutableStateOf<Float?>(null) }
+    var dragged by remember { mutableStateOf(draggedAt) }
     var choosing by remember { mutableStateOf(speedsOpen) }
     val fraction = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f
     val shownMs = dragged?.let { (it * durationMs).toLong() } ?: positionMs
@@ -268,33 +290,36 @@ private fun VideoControls(
                 onTouched()
             }
         }
-        Slider(
-            value = (dragged ?: fraction).coerceIn(0f, 1f),
-            onValueChange = {
-                dragged = it
-                onTouched()
-            },
-            onValueChangeFinished = {
-                dragged?.let { onSeek((it * durationMs).toLong()) }
-                dragged = null
-            },
-            enabled = durationMs > 0,
-            thumb = { Box(Modifier.size(14.dp).background(accent, CircleShape)) },
-            track = { state ->
-                Box(Modifier.fillMaxWidth().height(4.dp).background(ViewerTrack, CircleShape)) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth(state.value.coerceIn(0f, 1f))
-                            .fillMaxHeight()
-                            .background(accent, CircleShape),
-                    )
-                }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = MinSpacing.s8)
-                .semantics { contentDescription = seekLabel },
-        )
+        Box(Modifier.fillMaxWidth().padding(horizontal = MinSpacing.s8)) {
+            Slider(
+                value = (dragged ?: fraction).coerceIn(0f, 1f),
+                onValueChange = {
+                    dragged = it
+                    onTouched()
+                },
+                onValueChangeFinished = {
+                    dragged?.let { onSeek((it * durationMs).toLong()) }
+                    dragged = null
+                },
+                enabled = durationMs > 0,
+                thumb = { Box(Modifier.size(SEEK_THUMB).background(accent, CircleShape)) },
+                track = { state ->
+                    Box(Modifier.fillMaxWidth().height(4.dp).background(ViewerTrack, CircleShape)) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(state.value.coerceIn(0f, 1f))
+                                .fillMaxHeight()
+                                .background(accent, CircleShape),
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = seekLabel },
+            )
+            val at = dragged
+            if (at != null && frameAt != null) SeekFramePreview(frameAt, at, durationMs)
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onPlayPause, enabled = playEnabled) {
                 Icon(
@@ -368,8 +393,60 @@ private fun VideoSpeedOptions(speed: Float, onPick: (Float) -> Unit) {
     }
 }
 
+/**
+ * TASK-663: the frame at the dragged thumb, floating just above it. It keeps
+ * the last frame while the next decodes, and shows nothing until the first
+ * is there, so a quick tap on the bar flashes no empty box. Decorative for
+ * TalkBack: the position is read from the bar and the time beside it.
+ */
+@Composable
+private fun SeekFramePreview(frameAt: suspend (Long) -> ImageBitmap?, fraction: Float, durationMs: Long) {
+    val atMs = seekFrameTimeMs(fraction, durationMs) ?: return
+    var shown by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(atMs) { frameAt(atMs)?.let { shown = it } }
+    val frame = shown ?: return
+    val ratio = frame.width.toFloat() / frame.height
+    val size = if (ratio >= 1f) {
+        DpSize(SEEK_FRAME_EDGE, SEEK_FRAME_EDGE / ratio)
+    } else {
+        DpSize(SEEK_FRAME_EDGE * ratio, SEEK_FRAME_EDGE)
+    }
+    Image(
+        frame,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .aboveThumb(fraction)
+            .size(size)
+            .clip(MinShapes.seekFrame)
+            .border(1.dp, ViewerPlayRim, MinShapes.seekFrame),
+    )
+}
+
+/**
+ * Places the frame centred over the thumb at [fraction] (the thumb's centre
+ * runs from half a thumb to the bar's width less half a thumb), kept inside
+ * the bar's width, a gap above it. It takes no room: the frame floats over
+ * the video, and the panel does not grow while dragging.
+ */
+private fun Modifier.aboveThumb(fraction: Float): Modifier = layout { measurable, constraints ->
+    val frame = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+    val bar = constraints.maxWidth
+    val half = SEEK_THUMB.roundToPx() / 2
+    val centre = half + (fraction.coerceIn(0f, 1f) * (bar - 2 * half)).roundToInt()
+    val x = (centre - frame.width / 2).coerceIn(0, maxOf(0, bar - frame.width))
+    val y = -(frame.height + MinSpacing.s8.roundToPx())
+    layout(0, 0) { frame.place(x, y) }
+}
+
 /** How often the position under the slider moves. */
 private const val PROGRESS_TICK_MS = 250L
+
+/** The seek bar's thumb; [Modifier.aboveThumb] centres the frame on it. */
+private val SEEK_THUMB = 14.dp
+
+/** The longer side of the frame over the seek bar. */
+private val SEEK_FRAME_EDGE = 96.dp
 
 /** The board's chrome over a blank frame: no player runs in a preview. */
 @MinPreviews
@@ -400,6 +477,35 @@ private fun VideoPlayerChromePreview() {
                 onTouched = {},
                 modifier = Modifier.align(Alignment.BottomCenter),
                 speedsOpen = true,
+            )
+        }
+    }
+}
+
+/** TASK-663: the frame over the bar while the thumb is dragged; a flat frame stands in for the video. */
+@MinPreviews
+@Composable
+private fun VideoSeekFramePreview() {
+    val ink = ViewerInk2
+    val frame = remember {
+        ImageBitmap(160, 90).also { Canvas(it).drawRect(Rect(0f, 0f, 160f, 90f), Paint().apply { color = ink }) }
+    }
+    MinPreviewSurface {
+        Box(Modifier.size(360.dp, 360.dp).background(ViewerGround)) {
+            VideoControls(
+                showPlay = false,
+                playEnabled = true,
+                onPlayPause = {},
+                positionMs = 41_000,
+                durationMs = 135_000,
+                sizeText = "18.6 MB",
+                onSeek = {},
+                speed = 1f,
+                onSpeed = {},
+                onTouched = {},
+                modifier = Modifier.align(Alignment.BottomCenter),
+                frameAt = { frame },
+                draggedAt = 0.3f,
             )
         }
     }
