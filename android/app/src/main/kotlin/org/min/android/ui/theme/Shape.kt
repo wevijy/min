@@ -54,6 +54,9 @@ object MinShapes {
     /** Photo inside a bubble (`.photo-thumb`). */
     val media = RoundedCornerShape(12.dp)
 
+    /** TASK-671: the «GIF» label over a picture in a bubble; no prototype selector. */
+    val mediaBadge = RoundedCornerShape(6.dp)
+
     /**
      * Flat message card: a channel post and a group message
      * (`.msg--post .bubble`; group messages use it too instead of `.bubble`).

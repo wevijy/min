@@ -2,6 +2,7 @@
 package org.min.android.media
 
 import android.graphics.Bitmap
+import android.graphics.drawable.AnimatedImageDrawable
 import androidx.media3.common.Player
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +33,22 @@ class BitmapPicture(
 ) : ViewerPicture {
     override fun erase() {
         if (bitmap.isMutable) bitmap.eraseColor(0)
+    }
+}
+
+/**
+ * TASK-671: an animated GIF or WebP, played full screen. Its frames live in
+ * the decoder, out of reach; [erase] stops it and makes every later draw
+ * transparent, so a held reference shows nothing once the viewer is purged.
+ */
+class AnimatedPicture(
+    val drawable: AnimatedImageDrawable,
+    override val sourceWidth: Int,
+    override val sourceHeight: Int,
+) : ViewerPicture {
+    override fun erase() {
+        drawable.stop()
+        drawable.alpha = 0
     }
 }
 

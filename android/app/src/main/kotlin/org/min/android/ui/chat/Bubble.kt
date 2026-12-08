@@ -33,8 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
@@ -319,42 +317,38 @@ private fun BubbleImage(
     }
     // Decode off the composition thread (Dispatchers.Default) —
     // BitmapFactory on large images blocked the frame (PROD-POLISH).
+    // TASK-671: a GIF decodes as an animation ([decodeBubblePicture]).
     @Suppress("ProduceStateDoesNotAssignValue")
-    val bmp = produceState<ImageBitmap?>(
+    val picture = produceState<BubblePicture?>(
         initialValue = null,
         key1 = msg.id,
         key2 = imgBytes != null,
     ) {
         value = imgBytes?.let { bytes ->
             withContext(Dispatchers.Default) {
-                runCatching {
-                    // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: the bytes
-                    // arrived over the network; without Options the allocation went
-                    // by the sizes from the header.
-                    org.min.android.media.ImageAttachment
-                        .decodeInbound(bytes)
-                        ?.asImageBitmap()
-                }.getOrNull()
+                runCatching { decodeBubblePicture(bytes) }.getOrNull()
             }
         }
-    }.value
-    if (bmp != null) {
-        Image(
-            bitmap = bmp,
+    }.value ?: return
+    val modifier = Modifier
+        .padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8)
+        .heightIn(max = 240.dp)
+        .clip(MinShapes.media)
+        // TASK-415: a tap opens the picture; a long press is still the menu.
+        .combinedClickable(
+            enabled = onOpenImage != null && imgBytes != null,
+            onClickLabel = stringResource(R.string.viewer_open),
+            hapticFeedbackEnabled = false,
+            onLongClick = onLongPress,
+            onClick = { imgBytes?.let { onOpenImage?.invoke(it) } },
+        )
+    when (picture) {
+        is BubblePicture.Moving -> BubbleGif(picture.drawable, modifier)
+        is BubblePicture.Still -> Image(
+            bitmap = picture.bitmap,
             contentDescription = stringResource(R.string.chat_image_attachment),
             contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8)
-                .heightIn(max = 240.dp)
-                .clip(MinShapes.media)
-                // TASK-415: a tap opens the picture; a long press is still the menu.
-                .combinedClickable(
-                    enabled = onOpenImage != null && imgBytes != null,
-                    onClickLabel = stringResource(R.string.viewer_open),
-                    hapticFeedbackEnabled = false,
-                    onLongClick = onLongPress,
-                    onClick = { imgBytes?.let { onOpenImage?.invoke(it) } },
-                ),
+            modifier = modifier,
         )
     }
 }

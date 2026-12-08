@@ -41,6 +41,8 @@ import androidx.compose.ui.geometry.center
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
@@ -60,10 +62,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 import org.min.android.R
+import org.min.android.media.AnimatedPicture
 import org.min.android.media.BitmapPicture
 import org.min.android.media.MediaOrigin
 import org.min.android.media.ViewerImage
+import org.min.android.media.ViewerPicture
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.rememberReduceMotion
 import org.min.android.ui.theme.MinMotion
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
@@ -108,10 +113,10 @@ internal fun ImageViewerContent(image: ViewerImage, onClose: () -> Unit, onShare
     // The ground fades as the swipe carries the picture away.
     val ground = (1f - abs(zoom.dismissDrag) / (dismissPx * 4)).coerceIn(0.4f, 1f)
     Box(modifier = Modifier.fillMaxSize().background(ViewerGround.copy(alpha = ground))) {
-        val picture = image.picture as? BitmapPicture
+        val painter = viewerPainter(image.picture)
         when {
-            picture != null -> ZoomableImage(
-                picture = picture,
+            painter != null -> ZoomableImage(
+                painter = painter,
                 zoom = zoom,
                 dismissPx = dismissPx,
                 onToggleChrome = { chrome = !chrome },
@@ -177,16 +182,27 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerPanels(
     }
 }
 
+/**
+ * What the viewer draws of [picture]: the still, or the GIF playing
+ * (TASK-671; "Remove animations" leaves its first frame). `null` while
+ * decoding and when it failed.
+ */
+@Composable
+private fun viewerPainter(picture: ViewerPicture?): Painter? = when (picture) {
+    is BitmapPicture -> remember(picture) { BitmapPainter(picture.bitmap.asImageBitmap()) }
+    is AnimatedPicture -> rememberAnimatedPainter(picture.drawable, play = !rememberReduceMotion())
+    else -> null
+}
+
 @Composable
 private fun ZoomableImage(
-    picture: BitmapPicture,
+    painter: Painter,
     zoom: ZoomState,
     dismissPx: Float,
     onToggleChrome: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val bitmap = remember(picture) { picture.bitmap.asImageBitmap() }
-    val content = remember(bitmap) { Size(bitmap.width.toFloat(), bitmap.height.toFloat()) }
+    val content = painter.intrinsicSize
     val scope = rememberCoroutineScope()
     var viewport by remember { mutableStateOf(Size.Zero) }
     fun animateTo(target: ZoomTarget) {
@@ -207,7 +223,7 @@ private fun ZoomableImage(
     val controlsLabel = stringResource(R.string.viewer_controls)
     val zoomLabel = stringResource(if (zoom.zoomed) R.string.viewer_zoom_out else R.string.viewer_zoom_in)
     Image(
-        bitmap = bitmap,
+        painter = painter,
         contentDescription = stringResource(R.string.chat_image_attachment),
         contentScale = ContentScale.Fit,
         modifier = Modifier

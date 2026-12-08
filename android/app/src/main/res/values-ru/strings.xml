@@ -391,6 +391,7 @@
     <string name="desync_reset">Сбросить</string>
     <string name="desync_dismiss">Позже</string>
     <string name="chat_image_attachment">Изображение-вложение</string>
+    <string name="chat_gif_attachment">GIF-анимация</string>
     <!-- A-S4d: Secure-session indicator. Tap by gray = init handshake. -->
     <string name="chat_secure_session">Защищённая связь</string>
     <string name="attach_image">Изображение</string>

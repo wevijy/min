@@ -81,6 +81,14 @@ object ImageAttachment {
      * the picture bigger "for uniformity" is pure airtime loss.
      */
     fun recompress(source: ByteArray): Encoded? {
+        // TASK-671: an animated GIF or WebP leaves as it is. Shrinking goes
+        // through one Bitmap, i.e. the first frame: a 7.5 KB GIF left as a
+        // 1.8 KB still WebP (measured on the emulator), and the dialog
+        // offered that as the default.
+        if (AnimatedImage.isAnimated(source)) {
+            Timber.d("image animated %s %d B kept as is", typeOf(source), source.size)
+            return Encoded(typeOf(source), source, recompressed = false)
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(source, 0, source.size, bounds)
         val srcW = bounds.outWidth
@@ -260,6 +268,10 @@ object ImageAttachment {
     /** The source extension from its signature — needed when the original is handed out. */
     internal fun typeOf(bytes: ByteArray): String = when {
         bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte() -> "png"
+        // TASK-671: "GIF8" (GIF87a / GIF89a). Without it a GIF sent as the
+        // original was tagged "jpg", and saved or shared as one.
+        bytes.size >= 6 && bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() &&
+            bytes[2] == 0x46.toByte() && bytes[3] == 0x38.toByte() -> "gif"
         bytes.size >= 12 && bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() -> "webp"
         else -> "jpg"
     }

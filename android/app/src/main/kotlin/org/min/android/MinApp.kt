@@ -470,7 +470,7 @@ class MinApp : Application() {
             scope = kotlinx.coroutines.MainScope(),
             decode = { bytes ->
                 withContext(Dispatchers.Default) {
-                    runCatching { org.min.android.media.ImageAttachment.decodeForViewer(bytes) }
+                    runCatching { org.min.android.media.AnimatedImage.decodeForViewer(bytes) }
                         .onFailure { Timber.w(it, "viewer decode failed") }
                         .getOrNull()
                 }
