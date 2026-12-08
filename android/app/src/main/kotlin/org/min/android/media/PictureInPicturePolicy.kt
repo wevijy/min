@@ -8,12 +8,23 @@ package org.min.android.media
 object PictureInPicturePolicy {
 
     /**
-     * Leaving Min (home, recents) sends the video to the window only while
-     * it plays, and never from behind the app lock: a locked Min shows
-     * nothing of itself, in a window or out of it.
+     * Whether the window is offered at all — the button, the move on leaving.
+     * Not while the app lock is on ([lockEnabled]: the setting, not the
+     * session's state). The lock locks the session when the process goes to
+     * the background, and an activity in the window is paused, not stopped:
+     * with the PIN on, "home" during a video left Min in the window with its
+     * session open, one tap from the whole app without the PIN (security
+     * review of TASK-664, `PictureInPictureLockTest`).
      */
-    fun entersOnLeave(videoOpen: Boolean, playing: Boolean, locked: Boolean): Boolean =
-        videoOpen && playing && !locked
+    fun offered(lockEnabled: Boolean): Boolean = !lockEnabled
+
+    /**
+     * Leaving Min (home, recents) sends the video to the window only while
+     * it plays, never from behind the lock screen ([locked]), and never
+     * while the app lock is on ([offered]).
+     */
+    fun entersOnLeave(videoOpen: Boolean, playing: Boolean, locked: Boolean, lockEnabled: Boolean): Boolean =
+        offered(lockEnabled) && videoOpen && playing && !locked
 
     /**
      * The window shows the picture only while a video is open and Min is not

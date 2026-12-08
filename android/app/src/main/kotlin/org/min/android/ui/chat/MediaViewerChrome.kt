@@ -90,7 +90,8 @@ internal fun MediaViewerHost(
             onSave = { files.save(id) },
             speed = videoSpeed,
             onSpeed = viewer::setVideoSpeed,
-            onPictureInPicture = pip?.takeIf { it.supported }?.let { it::enter },
+            // Not while the app lock is on: the window would hold the session open.
+            onPictureInPicture = pip?.takeIf { it.offered }?.let { it::enter },
             onVideoFrame = pip?.let { it::frameBounds },
         )
     }

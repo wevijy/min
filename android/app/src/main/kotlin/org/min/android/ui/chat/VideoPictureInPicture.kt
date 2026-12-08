@@ -37,9 +37,12 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.ContentFrame
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
+import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.di.AppContainer
 import org.min.android.media.MediaViewer
 import org.min.android.media.PictureInPicturePolicy
+import org.min.android.security.AppLockVault
 import org.min.android.ui.theme.ViewerGround
 import timber.log.Timber
 import kotlin.math.roundToInt
@@ -56,9 +59,16 @@ import kotlin.math.roundToInt
  *   user-leave hint below it. The decision is [PictureInPicturePolicy].
  * - In the window: play/pause (a [RemoteAction]) and the system's close.
  *   Closing stops the activity, and the video closes with it.
- * - The app lock: the window does not open from behind it, and a lock
- *   while the window is up (the screen goes off, the session locks, the
- *   viewer is purged) leaves the window blank.
+ * - The app lock: while it is on (the setting, [AppLockVault.isEnabled])
+ *   the window is not offered at all — no button, no move on leaving,
+ *   [PictureInPicturePolicy.offered]. An activity in the window is paused,
+ *   not stopped, so the lock that comes with the process's ON_STOP would
+ *   never come, and the window would expand into the whole app without the
+ *   PIN (security review). Should the window open with the lock on anyway
+ *   (parameters published before the lock was turned on), the session locks
+ *   there and then and the video closes.
+ * - A lock while the window is up without the setting's change (the screen
+ *   goes off, the session locks, the viewer is purged) leaves it blank.
  */
 class VideoPictureInPicture(private val activity: ComponentActivity) {
 
@@ -97,9 +107,20 @@ class VideoPictureInPicture(private val activity: ComponentActivity) {
     /** Where the player draws the video on screen, for the window's opening animation. */
     private var frame: Rect? = null
 
+    /** The app lock's setting, read at every decision: it can change between two. */
+    private val vault by lazy { AppLockVault.real(MinApp.from(activity).prefs) }
+
+    /** Whether the window may be offered now: the device has it and the app lock is off. */
+    val offered: Boolean get() = supported && PictureInPicturePolicy.offered(vault.isEnabled())
+
     init {
         activity.addOnPictureInPictureModeChangedListener { info ->
             inWindow = info.isInPictureInPictureMode
+            if (inWindow && vault.isEnabled()) {
+                Timber.w("picture-in-picture opened under the app lock: locking")
+                AppContainer.lock()
+                onClosed()
+            }
             // Out of the window and stopped, not started: closed with its ✕, not expanded.
             if (!inWindow && activity.lifecycle.currentState == Lifecycle.State.CREATED) onClosed()
         }
@@ -139,10 +160,11 @@ class VideoPictureInPicture(private val activity: ComponentActivity) {
     private fun publish() {
         if (!supported) return
         val open = player != null
-        enterOnLeave = PictureInPicturePolicy.entersOnLeave(open, playing, locked)
+        val lockEnabled = vault.isEnabled()
+        enterOnLeave = PictureInPicturePolicy.entersOnLeave(open, playing, locked, lockEnabled)
         val builder = PictureInPictureParams.Builder()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) builder.setAutoEnterEnabled(enterOnLeave)
-        val shown = PictureInPicturePolicy.showsPicture(open, locked)
+        val shown = PictureInPicturePolicy.offered(lockEnabled) && PictureInPicturePolicy.showsPicture(open, locked)
         if (shown) {
             builder.setActions(listOf(playPause(playing)))
             val width = (size.width * size.pixelWidthHeightRatio).toInt()
@@ -179,6 +201,7 @@ class VideoPictureInPicture(private val activity: ComponentActivity) {
 
     /** The player's button: the video goes to the window. */
     fun enter() {
+        if (!offered) return
         val p = params ?: return
         runCatching { activity.enterPictureInPictureMode(p) }
             // The person turned the window off for Min in the system settings.

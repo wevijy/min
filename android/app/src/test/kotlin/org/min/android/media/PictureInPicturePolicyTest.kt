@@ -12,10 +12,47 @@ class PictureInPicturePolicyTest {
 
     @Test
     fun leaving_while_playing_enters_picture_in_picture() {
-        assertTrue(PictureInPicturePolicy.entersOnLeave(videoOpen = true, playing = true, locked = false))
-        assertFalse("paused stays in Min", PictureInPicturePolicy.entersOnLeave(videoOpen = true, playing = false, locked = false))
-        assertFalse("no video, no window", PictureInPicturePolicy.entersOnLeave(videoOpen = false, playing = false, locked = false))
-        assertFalse("not from behind the lock", PictureInPicturePolicy.entersOnLeave(videoOpen = true, playing = true, locked = true))
+        assertTrue(PictureInPicturePolicy.entersOnLeave(videoOpen = true, playing = true, locked = false, lockEnabled = false))
+        assertFalse(
+            "paused stays in Min",
+            PictureInPicturePolicy.entersOnLeave(videoOpen = true, playing = false, locked = false, lockEnabled = false),
+        )
+        assertFalse(
+            "no video, no window",
+            PictureInPicturePolicy.entersOnLeave(videoOpen = false, playing = false, locked = false, lockEnabled = false),
+        )
+        assertFalse(
+            "not from behind the lock screen",
+            PictureInPicturePolicy.entersOnLeave(videoOpen = true, playing = true, locked = true, lockEnabled = false),
+        )
+    }
+
+    @Test
+    fun pip_is_not_offered_while_the_app_lock_is_on() {
+        assertFalse(PictureInPicturePolicy.offered(lockEnabled = true))
+        assertTrue("control: the lock off offers the window", PictureInPicturePolicy.offered(lockEnabled = false))
+        assertFalse(
+            "a playing video, unlocked session, PIN on: no window on leaving",
+            PictureInPicturePolicy.entersOnLeave(videoOpen = true, playing = true, locked = false, lockEnabled = true),
+        )
+        assertTrue(
+            "control: the same with the lock off goes to the window",
+            PictureInPicturePolicy.entersOnLeave(videoOpen = true, playing = true, locked = false, lockEnabled = false),
+        )
+    }
+
+    @Test
+    fun with_the_app_lock_off_the_leave_decision_is_unchanged() {
+        var cases = 0
+        for (videoOpen in listOf(false, true)) for (playing in listOf(false, true)) for (locked in listOf(false, true)) {
+            assertEquals(
+                "open=$videoOpen playing=$playing locked=$locked",
+                videoOpen && playing && !locked,
+                PictureInPicturePolicy.entersOnLeave(videoOpen, playing, locked, lockEnabled = false),
+            )
+            cases++
+        }
+        assertEquals(8, cases)
     }
 
     @Test
