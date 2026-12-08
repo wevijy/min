@@ -210,9 +210,11 @@
     <string name="net_relay_threshold_title">Battery threshold</string>
     <string name="net_relay_threshold_sub">Off the charger, relays while the battery is above %1$d%%</string>
     <string name="net_relay_threshold_sub_unused">Not used: your phone relays only while charging</string>
-    <string name="net_relay_tcp_metered_title">Via an internet node over mobile data</string>
-    <string name="net_relay_tcp_metered_sub_off">To an internet node only over an unmetered network, usually Wi-Fi. Over Bluetooth and the local Wi-Fi your phone relays anyway</string>
-    <string name="net_relay_tcp_metered_sub_on">To an internet node over mobile data too — this uses your data allowance</string>
+    <string name="net_relay_metered_title">Mobile data for others</string>
+    <string name="net_relay_metered_field">MB per day</string>
+    <string name="net_relay_metered_sub">Through an internet node over mobile data, up to this much of other people\'s traffic a day; after that, only over Wi-Fi. Your own messages are not limited. Over Bluetooth and the local Wi-Fi your phone relays anyway</string>
+    <string name="net_relay_metered_sub_zero">Through an internet node only over an unmetered network, usually Wi-Fi. Your own messages are not limited. Over Bluetooth and the local Wi-Fi your phone relays anyway</string>
+    <string name="net_relay_metered_spent">Used today: %1$s MB</string>
 
     <string name="net_nodes_label">Nodes for connecting over the internet</string>
     <string name="net_node_add">Add node</string>

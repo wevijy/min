@@ -210,9 +210,11 @@
     <string name="net_relay_threshold_title">Порог заряда</string>
     <string name="net_relay_threshold_sub">Без зарядки передаёт, пока заряд выше %1$d %%</string>
     <string name="net_relay_threshold_sub_unused">Не нужен: телефон передаёт только на зарядке</string>
-    <string name="net_relay_tcp_metered_title">Через интернет-узел по мобильным данным</string>
-    <string name="net_relay_tcp_metered_sub_off">На интернет-узел — только по безлимитной сети, обычно Wi-Fi. Через Bluetooth и локальный Wi-Fi телефон передаёт и так</string>
-    <string name="net_relay_tcp_metered_sub_on">На интернет-узел и по мобильным данным — расходует трафик</string>
+    <string name="net_relay_metered_title">Мобильный трафик на чужое</string>
+    <string name="net_relay_metered_field">МБ в сутки</string>
+    <string name="net_relay_metered_sub">Через интернет-узел по мобильным данным — не больше этого чужого трафика за сутки, потом только по Wi-Fi. Свои сообщения не ограничены. Через Bluetooth и локальный Wi-Fi телефон передаёт и так</string>
+    <string name="net_relay_metered_sub_zero">Через интернет-узел — только по безлимитной сети, обычно Wi-Fi. Свои сообщения не ограничены. Через Bluetooth и локальный Wi-Fi телефон передаёт и так</string>
+    <string name="net_relay_metered_spent">Потрачено сегодня: %1$s МБ</string>
 
     <string name="net_nodes_label">Узлы для связи через интернет</string>
     <string name="net_node_add">Добавить узел</string>

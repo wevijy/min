@@ -16,11 +16,14 @@ import org.robolectric.RuntimeEnvironment
 @RunWith(RobolectricTestRunner::class)
 class RelayConditionsTest {
 
-    /** A fresh install: off the charger above 20 %, TCP only over an unmetered network. */
+    /**
+     * A fresh install: off the charger above 20 %, and TASK-666 50 MB a day
+     * of other people's traffic over mobile data.
+     */
     @Test
     fun defaults_are_the_former_gate_minus_the_wifi_demand() {
         val app = RuntimeEnvironment.getApplication() as MinApp
-        assertEquals(RelayConditions(false, 20, false), app.relayConditions)
+        assertEquals(RelayConditions(false, 20, 50), app.relayConditions)
         assertEquals(RelayConditions(), app.relayConditions)
         // TASK-579 (decided 2026-12-07): relay itself is on for a fresh account.
         assertTrue("relay itself", app.relayForwarding)
@@ -44,8 +47,9 @@ class RelayConditionsTest {
             RelayConditions(onlyWhenCharging = true),
             RelayConditions(minBatteryPercent = 30),
             RelayConditions(minBatteryPercent = 40),
-            RelayConditions(tcpOverMetered = true),
-            RelayConditions(true, 35, true),
+            RelayConditions(meteredBudgetMb = 0),
+            RelayConditions(meteredBudgetMb = 200),
+            RelayConditions(true, 35, 0),
         )) {
             app.relayConditions = c
             assertEquals(c, app.relayConditions)
@@ -70,13 +74,50 @@ class RelayConditionsTest {
 
     @Test
     fun the_ffi_record_carries_every_field() {
-        val prefs = RelayConditions(onlyWhenCharging = true, minBatteryPercent = 35, tcpOverMetered = true).toFfi()
+        val prefs = RelayConditions(onlyWhenCharging = true, minBatteryPercent = 35, meteredBudgetMb = 7).toFfi()
         assertEquals(true, prefs.onlyWhenCharging)
         assertEquals(35.toUByte(), prefs.minBatteryPercent)
-        assertEquals(true, prefs.tcpOverMetered)
+        assertEquals(7_000_000uL, prefs.meteredBudgetBytes)
         val defaults = RelayConditions().toFfi()
         assertEquals(false, defaults.onlyWhenCharging)
         assertEquals(20.toUByte(), defaults.minBatteryPercent)
-        assertEquals(false, defaults.tcpOverMetered)
+        assertEquals(50_000_000uL, defaults.meteredBudgetBytes)
+    }
+
+    /** TASK-666: a stored budget outside the field's range reads as the default. */
+    @Test
+    fun an_unknown_stored_budget_reads_as_the_default() {
+        val app = RuntimeEnvironment.getApplication() as MinApp
+        for (stored in listOf(-1, 100_000, Int.MAX_VALUE)) {
+            app.prefs.edit().putInt(MinApp.KEY_RELAY_METERED_BUDGET_MB, stored).commit()
+            assertEquals("stored $stored", 50, app.relayConditions.meteredBudgetMb)
+        }
+        // Control: the field's own bounds read as stored.
+        for (offered in listOf(0, 1, 99_999)) {
+            app.prefs.edit().putInt(MinApp.KEY_RELAY_METERED_BUDGET_MB, offered).commit()
+            assertEquals(offered, app.relayConditions.meteredBudgetMb)
+        }
+    }
+
+    /**
+     * TASK-666: a push hands the node the kept count only for the day it is
+     * of; a new day starts from nothing.
+     */
+    @Test
+    fun the_metered_seed_is_the_kept_count_of_today_only() {
+        assertEquals(1234L, RelayConditions.meteredSeed(savedDay = 20_429, savedBytes = 1234, today = 20_429))
+        assertEquals(0L, RelayConditions.meteredSeed(savedDay = 20_428, savedBytes = 1234, today = 20_429))
+        assertEquals(0L, RelayConditions.meteredSeed(savedDay = -1, savedBytes = 0, today = 20_429))
+    }
+
+    /** TASK-666: the node's answer is kept and read back as today's count. */
+    @Test
+    fun the_node_answer_is_kept_for_today() {
+        val app = RuntimeEnvironment.getApplication() as MinApp
+        val today = java.time.LocalDate.now().toEpochDay()
+        app.noteRelayMeteredToday(today, 4_321)
+        assertEquals(4_321L, app.relayMeteredToday.value)
+        app.noteRelayMeteredToday(today - 1, 9_999)
+        assertEquals("yesterday's count is not today's", 0L, app.relayMeteredToday.value)
     }
 }

@@ -109,6 +109,8 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     var nodeToDelete by remember { mutableStateOf<String?>(null) }
     // TASK-435: when relay may run; applied by a power push, no node restart.
     var relayConditions by remember { mutableStateOf(app.relayConditions) }
+    // TASK-666: other people's bytes over mobile data today, as the node answers.
+    val meteredToday by app.relayMeteredToday.collectAsState()
     // TASK-190: the chosen mail node is snapshot state, unsealed once off the
     // main thread; it was unsealed per row on every recomposition, and a tap
     // moved the mark only if something else happened to recompose the list.
@@ -174,7 +176,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             SectionLabel(stringResource(R.string.net_relay_label))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                 RelayRow()
-                RelayConditionsRows(relayConditions) { next ->
+                RelayConditionsRows(relayConditions, meteredToday) { next ->
                     relayConditions = next
                     scope.launch { withContext(Dispatchers.IO) { app.relayConditions = next } }
                 }

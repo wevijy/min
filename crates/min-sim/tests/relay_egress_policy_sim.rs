@@ -122,11 +122,19 @@ async fn delivered(r_to_c: InterfaceKind, reading: Reading) -> bool {
                 charging: false,
                 battery_percent: 80,
                 metered: reading.metered,
+                local_day: 0,
+                relayed_metered_today: 0,
             },
             prefs: RelayPrefs {
                 only_when_charging: false,
                 min_battery_percent: 50,
-                tcp_over_metered: reading.tcp_over_metered,
+                // TASK-666: the setting is now a daily budget; this scene
+                // relays one message, far under it.
+                metered_budget_bytes: if reading.tcp_over_metered {
+                    u64::MAX
+                } else {
+                    0
+                },
             },
         })
         .await

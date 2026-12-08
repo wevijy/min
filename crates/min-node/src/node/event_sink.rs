@@ -1259,6 +1259,8 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::FilePeerProgress { .. } => (Band::Droppable, "FilePeerProgress"),
         // TASK-338: the bubble's last word on a sent file.
         NodeEvent::FileDownloadedByPeer { .. } => (Band::Reliable, "FileDownloadedByPeer"),
+        // TASK-666: the next power push answers again, two minutes later.
+        NodeEvent::RelayMeteredToday { .. } => (Band::Droppable, "RelayMeteredToday"),
         // TASK-492 (3): the bubbles' "downloaded" is wrong until they read again.
         NodeEvent::FilesDropped { .. } => (Band::Reliable, "FilesDropped"),
         // TASK-336: progress is redrawn by the next segment; the rest is the

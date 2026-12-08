@@ -20,6 +20,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -584,7 +587,8 @@ class MinApp : Application() {
 
     /**
      * TASK-435: when relay may run — "only while charging", the battery
-     * threshold, TCP over metered data. Not in `config.toml`: they travel with
+     * threshold, TASK-666 the daily budget over metered data. Not in
+     * `config.toml`: they travel with
      * every power push ([setPowerStateAsync]), so a change applies at once,
      * without a node restart.
      */
@@ -594,16 +598,49 @@ class MinApp : Application() {
             minBatteryPercent = RelayConditions.threshold(
                 prefs.getInt(KEY_RELAY_MIN_BATTERY, RelayConditions.DEFAULT_THRESHOLD),
             ),
-            tcpOverMetered = prefs.getBoolean(KEY_RELAY_TCP_METERED, false),
+            meteredBudgetMb = RelayConditions.budget(
+                prefs.getInt(KEY_RELAY_METERED_BUDGET_MB, RelayConditions.DEFAULT_BUDGET_MB),
+            ),
         )
         set(value) {
             prefs.edit()
                 .putBoolean(KEY_RELAY_ONLY_CHARGING, value.onlyWhenCharging)
                 .putInt(KEY_RELAY_MIN_BATTERY, value.minBatteryPercent)
-                .putBoolean(KEY_RELAY_TCP_METERED, value.tcpOverMetered)
+                .putInt(KEY_RELAY_METERED_BUDGET_MB, value.meteredBudgetMb)
                 .apply()
             pushPowerStateNow()
         }
+
+    /** TASK-666: today's local date, the day the metered budget counts. */
+    private fun localDay(): Long = java.time.LocalDate.now().toEpochDay()
+
+    /** TASK-666: today's kept count, as the node last answered. */
+    private fun keptMeteredToday(): Long = RelayConditions.meteredSeed(
+        prefs.getLong(KEY_RELAY_METERED_DAY, -1L),
+        prefs.getLong(KEY_RELAY_METERED_BYTES, 0L),
+        localDay(),
+    )
+
+    private val _relayMeteredToday by lazy { MutableStateFlow(keptMeteredToday()) }
+
+    /**
+     * TASK-666: bytes of other people's traffic relayed over mobile data
+     * today, as the node last answered a power push. Seeded from prefs, so
+     * Settings shows the count before the node answers.
+     */
+    val relayMeteredToday: StateFlow<Long> get() = _relayMeteredToday.asStateFlow()
+
+    /**
+     * TASK-666: the node's answer to a power push. Kept, so a restarted node
+     * counts on from it ([setPowerStateAsync]) instead of from nothing.
+     */
+    fun noteRelayMeteredToday(day: Long, bytes: Long) {
+        prefs.edit()
+            .putLong(KEY_RELAY_METERED_DAY, day)
+            .putLong(KEY_RELAY_METERED_BYTES, bytes)
+            .apply()
+        _relayMeteredToday.value = RelayConditions.meteredSeed(day, bytes, localDay())
+    }
 
     /**
      * SCRSEC-2 A (screen policy): the toggle "ask contacts not to screenshot
@@ -710,12 +747,17 @@ class MinApp : Application() {
     fun setPowerStateAsync(reading: PowerReading) {
         val api = _nodeApi ?: return
         val conditions = relayConditions.toFfi()
+        // TASK-666: the day the budget counts, and what was counted of it.
+        val today = localDay()
+        val seed = keptMeteredToday()
         sec9Scope.launch {
             runCatching {
                 api.setPowerState(
                     reading.charging,
                     reading.batteryPercent.toUByte(),
                     reading.metered,
+                    today.toUInt(),
+                    seed.toULong(),
                     conditions,
                 )
             }.onFailure { Timber.w(it, "setPowerState failed") }
@@ -916,7 +958,9 @@ class MinApp : Application() {
         const val KEY_VOICE_SPEED = "voice_speed" // TASK-662 (default 1x)
         const val KEY_RELAY_ONLY_CHARGING = "relay_only_charging" // TASK-435 (default OFF)
         const val KEY_RELAY_MIN_BATTERY = "relay_min_battery" // TASK-435 (default 20, TASK-579)
-        const val KEY_RELAY_TCP_METERED = "relay_tcp_metered" // TASK-435 (default OFF)
+        const val KEY_RELAY_METERED_BUDGET_MB = "relay_metered_budget_mb" // TASK-666 (default 50)
+        const val KEY_RELAY_METERED_DAY = "relay_metered_day" // TASK-666: epoch day of the count
+        const val KEY_RELAY_METERED_BYTES = "relay_metered_bytes" // TASK-666: the node's last count
         const val KEY_BACKGROUND_RESEND = "background_resend" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_READ_RECEIPTS = "send_read_receipts" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_TYPING = "send_typing_markers" // MSGR-TYPING (default ON)

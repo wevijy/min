@@ -14,7 +14,8 @@
 //! - battery: `charging ∨ (¬only_when_charging ∧ battery > threshold)`, both
 //!   knobs the user's ([`RelayPrefs`]);
 //! - BLE and AutoInterface (the local Wi-Fi/LAN segment): the battery alone;
-//! - TCP: also an unmetered network, unless the user allowed metered data.
+//! - TCP: also an unmetered network, or, over a metered one, other people's
+//!   traffic within the user's daily budget (TASK-666).
 //!
 //! The verdict is the set of interfaces a relayed frame may leave by
 //! ([`InterfaceSet`]); a frame sent to several interfaces at once is cut to
@@ -27,6 +28,19 @@
 //! kept `"auto"` a bare parse-time alias of `"on"` with no battery condition
 //! baked into the enum; this module adds the condition as a second,
 //! orthogonal gate evaluated at relay time, not at config-parse time.
+//!
+//! # The metered budget (TASK-666)
+//!
+//! Over a metered network a TCP egress stays open while the bytes this node
+//! relayed onto TCP peers today are under [`RelayPrefs::metered_budget_bytes`]
+//! ([`PowerState::note_relayed`] counts them, the relay path calls it). Only
+//! relayed frames count, and only they stop: this node's own traffic never
+//! passes this gate. "Today" is the device's local date
+//! ([`BatteryReading::local_day`]): the count starts again at local midnight,
+//! with the first push of the new day, as Android's own data counters do. The
+//! device keeps the count across node restarts and hands it back with each
+//! push ([`BatteryReading::relayed_metered_today`]); the node counts on from
+//! the larger of the two.
 //!
 //! The reading is judged per packet, against the latest push: a phone that
 //! moves from Wi-Fi to mobile data stops relaying onto TCP at the next push
@@ -90,6 +104,13 @@ pub struct BatteryReading {
     /// network at all (Android's `isActiveNetworkMetered`: not knowing reads
     /// as metered, the fail-closed side for TCP).
     pub metered: bool,
+    /// TASK-666: the device's local date, days since 1970-01-01 in its own
+    /// time zone: the day the metered budget counts.
+    pub local_day: u32,
+    /// TASK-666: what the device recorded of today's metered relay before
+    /// this push (it outlives a node restart); `0` for a day it has no
+    /// record of.
+    pub relayed_metered_today: u64,
 }
 
 /// TASK-435: the user's relay conditions (Android "Network" settings),
@@ -100,8 +121,9 @@ pub struct RelayPrefs {
     pub only_when_charging: bool,
     /// Off the charger, relay while the battery is above this percentage.
     pub min_battery_percent: u8,
-    /// Relay onto TCP peers over a metered network too.
-    pub tcp_over_metered: bool,
+    /// TASK-666: bytes of other people's traffic this node may relay onto
+    /// TCP peers over a metered network per local day; `0` relays none.
+    pub metered_budget_bytes: u64,
 }
 
 /// TASK-435: does the battery condition hold? Interface-independent.
@@ -111,23 +133,33 @@ pub fn battery_allows(reading: &BatteryReading, prefs: &RelayPrefs) -> bool {
 }
 
 /// TASK-435: may a relayed frame leave by an interface of `kind`, given a
-/// fresh reading? The policy, as one pure function.
-pub fn egress_allowed(reading: &BatteryReading, prefs: &RelayPrefs, kind: InterfaceKind) -> bool {
+/// fresh reading and (TASK-666) the bytes relayed over a metered network
+/// today? The policy, as one pure function.
+pub fn egress_allowed(
+    reading: &BatteryReading,
+    prefs: &RelayPrefs,
+    metered_spent: u64,
+    kind: InterfaceKind,
+) -> bool {
     if !battery_allows(reading, prefs) {
         return false;
     }
     match kind {
         // A neighbour on the radio or the local segment: no traffic bill.
         InterfaceKind::Ble | InterfaceKind::Auto => true,
-        InterfaceKind::Tcp => !reading.metered || prefs.tcp_over_metered,
+        InterfaceKind::Tcp => !reading.metered || metered_spent < prefs.metered_budget_bytes,
     }
 }
 
 /// TASK-435: the set of interfaces [`egress_allowed`] admits.
-pub fn egress_set(reading: &BatteryReading, prefs: &RelayPrefs) -> InterfaceSet {
+pub fn egress_set(
+    reading: &BatteryReading,
+    prefs: &RelayPrefs,
+    metered_spent: u64,
+) -> InterfaceSet {
     InterfaceKind::ALL
         .iter()
-        .filter(|kind| egress_allowed(reading, prefs, **kind))
+        .filter(|kind| egress_allowed(reading, prefs, metered_spent, **kind))
         .fold(InterfaceSet::NONE, |set, kind| set.with(*kind))
 }
 
@@ -142,6 +174,18 @@ pub struct PowerState {
     /// TASK-648: the last verdict the relay path acted on, so a change of
     /// it is logged once, see [`PowerState::note_verdict`].
     last_verdict: Option<RelayVerdict>,
+    /// TASK-666: the local day counted and the bytes relayed onto TCP peers
+    /// over a metered network on it.
+    metered: MeteredDay,
+}
+
+/// TASK-666: what this node relayed over a metered network on one local day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MeteredDay {
+    /// [`BatteryReading::local_day`] of the count.
+    pub local_day: u32,
+    /// Bytes relayed onto TCP peers over a metered network on that day.
+    pub bytes: u64,
 }
 
 /// TASK-648: why the gate gave the set it gave.
@@ -172,6 +216,7 @@ impl PowerState {
             last_push: None,
             updated_at: now,
             last_verdict: None,
+            metered: MeteredDay::default(),
         }
     }
 
@@ -186,7 +231,39 @@ impl PowerState {
         now: Instant,
     ) -> Option<(BatteryReading, RelayPrefs)> {
         self.updated_at = now;
+        // TASK-666: a new local day counts from what the device recorded of
+        // it; the same day keeps the larger of the two counts.
+        let seed = reading.relayed_metered_today;
+        if reading.local_day == self.metered.local_day {
+            self.metered.bytes = self.metered.bytes.max(seed);
+        } else {
+            self.metered = MeteredDay {
+                local_day: reading.local_day,
+                bytes: seed,
+            };
+        }
         self.last_push.replace((reading, prefs))
+    }
+
+    /// TASK-666: whether relayed bytes onto TCP peers count now: a battery
+    /// platform whose last push said the network is metered.
+    pub fn counts_metered(&self) -> bool {
+        self.platform == Platform::HasBattery && self.last_push.is_some_and(|(r, _)| r.metered)
+    }
+
+    /// TASK-666: `bytes` of a relayed frame left by an interface of `kind`.
+    /// Onto a TCP peer while [`Self::counts_metered`], they count against the
+    /// day's budget; anything else costs no traffic bill.
+    pub fn note_relayed(&mut self, kind: InterfaceKind, bytes: usize) {
+        if kind == InterfaceKind::Tcp && self.counts_metered() {
+            self.metered.bytes = self.metered.bytes.saturating_add(bytes as u64);
+        }
+    }
+
+    /// TASK-666: the day counted and what was relayed over a metered network
+    /// on it.
+    pub fn metered_today(&self) -> MeteredDay {
+        self.metered
     }
 
     /// The gentle-relay verdict: the interfaces the current power state lets
@@ -209,7 +286,10 @@ impl PowerState {
                     // stale ⇒ unknown ⇒ fail-closed
                     return (InterfaceSet::NONE, EgressCause::Stale);
                 }
-                (egress_set(&reading, &prefs), EgressCause::Battery)
+                (
+                    egress_set(&reading, &prefs, self.metered.bytes),
+                    EgressCause::Battery,
+                )
             }
         }
     }
@@ -271,6 +351,7 @@ pub fn relay_egress_noted(
             egress = ?verdict.0,
             cause = ?verdict.1,
             last_push = ?power.last_push(),
+            metered_today = ?power.metered_today(),
             "TASK-648: relay egress changed"
         );
     }

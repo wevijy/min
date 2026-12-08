@@ -207,11 +207,19 @@ impl NodeApi {
     /// TASK-435: `metered` — `ConnectivityManager.isActiveNetworkMetered`
     /// (no network reads as metered); `prefs` — the user's relay conditions
     /// from the "Network" settings, pushed with every reading.
+    ///
+    /// TASK-666: `local_day` — the device's local date, days since
+    /// 1970-01-01, the day the metered budget counts; `relayed_metered_today`
+    /// — the count the device kept of that day from the last
+    /// `RelayMeteredToday` event (`0` for a day it has none of). The node
+    /// answers each push with `RelayMeteredToday`.
     pub async fn set_power_state(
         &self,
         charging: bool,
         battery_percent: u8,
         metered: bool,
+        local_day: u32,
+        relayed_metered_today: u64,
         prefs: RelayPrefs,
     ) -> Result<(), FfiError> {
         let guard = self.state.lock().await;
@@ -223,6 +231,8 @@ impl NodeApi {
                         charging,
                         battery_percent,
                         metered,
+                        local_day,
+                        relayed_metered_today,
                     },
                     prefs: prefs.into(),
                 })
@@ -289,8 +299,10 @@ pub struct RelayPrefs {
     pub only_when_charging: bool,
     /// Off the charger, relay while the battery is above this percentage.
     pub min_battery_percent: u8,
-    /// Relay onto TCP peers over a metered network (mobile data) too.
-    pub tcp_over_metered: bool,
+    /// TASK-666: bytes of other people's traffic the node may relay onto
+    /// TCP peers over a metered network (mobile data) per local day; `0`
+    /// relays none.
+    pub metered_budget_bytes: u64,
 }
 
 impl From<RelayPrefs> for min_node::power::RelayPrefs {
@@ -298,7 +310,7 @@ impl From<RelayPrefs> for min_node::power::RelayPrefs {
         Self {
             only_when_charging: p.only_when_charging,
             min_battery_percent: p.min_battery_percent,
-            tcp_over_metered: p.tcp_over_metered,
+            metered_budget_bytes: p.metered_budget_bytes,
         }
     }
 }

@@ -230,7 +230,17 @@ pub(super) async fn on_command<T: Transport>(
             // TASK-367: Android re-pushes every 2 min; only a change of what the
             // relay gate reads first (charger, metered network, the user's
             // conditions) is worth a line in the week-long journal.
-            let egress = crate::power::egress_set(&reading, &prefs);
+            let today = state.device.power_state.metered_today();
+            let egress = crate::power::egress_set(&reading, &prefs, today.bytes);
+            // TASK-666: the device keeps today's count across restarts and
+            // shows it beside the budget.
+            emit(
+                events_tx,
+                NodeEvent::RelayMeteredToday {
+                    local_day: today.local_day,
+                    bytes: today.bytes,
+                },
+            );
             if previous.is_none_or(|(r, p)| {
                 r.charging != reading.charging || r.metered != reading.metered || p != prefs
             }) {
@@ -238,6 +248,7 @@ pub(super) async fn on_command<T: Transport>(
                     ?reading,
                     ?prefs,
                     ?egress,
+                    ?today,
                     "TRANSPORT-BATTERY-AWARE: power state pushed"
                 );
             } else {

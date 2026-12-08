@@ -784,6 +784,16 @@ pub enum NodeEvent {
         /// The recipient, LXMF address hex.
         peer_hash_hex: String,
     },
+    /// TASK-666: other people's bytes relayed over a metered network today.
+    // The answer to each power push. The app shows it beside the daily
+    // budget and hands it back with the next push, so the count outlives a
+    // node restart.
+    RelayMeteredToday {
+        /// Local date, days since 1970-01-01.
+        local_day: u32,
+        /// Bytes relayed.
+        bytes: u64,
+    },
     /// MSGR-READ: an incoming read receipt was applied — the UI must mark the
     /// outbox messages for `peer_hash_hex` with `lxmf_timestamp <=
     /// read_to_f64` as read (✓✓ blue in the Bubble). `count` =

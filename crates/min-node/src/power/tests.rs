@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 
-/// The defaults Android ships (`MinApp`): off the charger above 50 %, TCP
-/// only over an unmetered network.
+/// Off the charger above 50 %, TCP only over an unmetered network (no
+/// metered budget).
 const DEFAULT_PREFS: RelayPrefs = RelayPrefs {
     only_when_charging: false,
     min_battery_percent: 50,
-    tcp_over_metered: false,
+    metered_budget_bytes: 0,
 };
+
+/// TASK-666: a local day for the readings of these tests.
+const DAY: u32 = 20_429;
 
 fn reading(charging: bool, battery_percent: u8, metered: bool) -> BatteryReading {
     BatteryReading {
         charging,
         battery_percent,
         metered,
+        local_day: DAY,
+        relayed_metered_today: 0,
     }
 }
 
@@ -78,25 +83,26 @@ fn staleness_boundary_is_inclusive_and_closes_every_interface() {
 #[test]
 fn off_wifi_above_threshold_relays_ble_and_auto_not_tcp() {
     let r = reading(false, 80, true);
-    assert!(egress_allowed(&r, &DEFAULT_PREFS, InterfaceKind::Ble));
-    assert!(egress_allowed(&r, &DEFAULT_PREFS, InterfaceKind::Auto));
-    assert!(!egress_allowed(&r, &DEFAULT_PREFS, InterfaceKind::Tcp));
+    assert!(egress_allowed(&r, &DEFAULT_PREFS, 0, InterfaceKind::Ble));
+    assert!(egress_allowed(&r, &DEFAULT_PREFS, 0, InterfaceKind::Auto));
+    assert!(!egress_allowed(&r, &DEFAULT_PREFS, 0, InterfaceKind::Tcp));
 }
 
-/// The TCP setting opens TCP over metered data, and only TCP is affected.
+/// TASK-666: a budget left opens TCP over metered data, and only TCP is
+/// affected.
 #[test]
 fn tcp_over_metered_setting_opens_tcp_only() {
     let r = reading(false, 80, true);
     let prefs = RelayPrefs {
-        tcp_over_metered: true,
+        metered_budget_bytes: 1,
         ..DEFAULT_PREFS
     };
-    assert_eq!(egress_set(&r, &prefs), InterfaceSet::ALL);
+    assert_eq!(egress_set(&r, &prefs, 0), InterfaceSet::ALL);
     let unmetered = reading(false, 80, false);
     assert_eq!(
-        egress_set(&unmetered, &DEFAULT_PREFS),
+        egress_set(&unmetered, &DEFAULT_PREFS, 0),
         InterfaceSet::ALL,
-        "unmetered: TCP needs no setting"
+        "unmetered: TCP needs no budget"
     );
 }
 
@@ -105,11 +111,11 @@ fn tcp_over_metered_setting_opens_tcp_only() {
 #[test]
 fn below_threshold_off_charger_relays_nothing() {
     let prefs = RelayPrefs {
-        tcp_over_metered: true,
+        metered_budget_bytes: u64::MAX,
         ..DEFAULT_PREFS
     };
     assert_eq!(
-        egress_set(&reading(false, 30, false), &prefs),
+        egress_set(&reading(false, 30, false), &prefs, 0),
         InterfaceSet::NONE
     );
 }
@@ -123,11 +129,11 @@ fn only_when_charging_ignores_the_threshold() {
         ..DEFAULT_PREFS
     };
     assert_eq!(
-        egress_set(&reading(false, 100, false), &prefs),
+        egress_set(&reading(false, 100, false), &prefs, 0),
         InterfaceSet::NONE
     );
     assert_eq!(
-        egress_set(&reading(true, 5, false), &prefs),
+        egress_set(&reading(true, 5, false), &prefs, 0),
         InterfaceSet::ALL
     );
 }
@@ -156,26 +162,31 @@ fn truth_table_matches_the_stated_policy() {
             for metered in [false, true] {
                 for only_when_charging in [false, true] {
                     for min_battery_percent in [30u8, 50, 70] {
-                        for tcp_over_metered in [false, true] {
+                        for (metered_budget_bytes, spent) in
+                            [(0u64, 0u64), (2, 0), (2, 1), (2, 2), (2, 3)]
+                        {
                             let r = reading(charging, battery_percent, metered);
                             let prefs = RelayPrefs {
                                 only_when_charging,
                                 min_battery_percent,
-                                tcp_over_metered,
+                                metered_budget_bytes,
                             };
                             let battery = charging
                                 || (!only_when_charging && battery_percent > min_battery_percent);
                             for kind in InterfaceKind::ALL {
                                 let network = match kind {
-                                    InterfaceKind::Tcp => !metered || tcp_over_metered,
+                                    InterfaceKind::Tcp => !metered || spent < metered_budget_bytes,
                                     InterfaceKind::Ble | InterfaceKind::Auto => true,
                                 };
                                 assert_eq!(
-                                    egress_allowed(&r, &prefs, kind),
+                                    egress_allowed(&r, &prefs, spent, kind),
                                     battery && network,
-                                    "{r:?} {prefs:?} {kind:?}"
+                                    "{r:?} {prefs:?} {spent} {kind:?}"
                                 );
-                                assert_eq!(egress_set(&r, &prefs).admits(kind), battery && network);
+                                assert_eq!(
+                                    egress_set(&r, &prefs, spent).admits(kind),
+                                    battery && network
+                                );
                             }
                         }
                     }
@@ -345,4 +356,86 @@ fn a_change_of_the_relay_egress_is_reported() {
     let (v, changed) = note(&mut server, TransportMode::On, t0);
     assert_eq!(v, (InterfaceSet::ALL, EgressCause::NoBattery));
     assert!(changed);
+}
+
+/// TASK-666: only bytes relayed onto a TCP peer over a metered network count,
+/// on a battery platform; once the day's budget is reached the TCP egress
+/// closes and the radio and the local segment stay open.
+#[test]
+fn the_metered_budget_counts_tcp_over_metered_and_closes_tcp() {
+    let now = Instant::now();
+    let stale = Duration::from_secs(300);
+    let prefs = RelayPrefs {
+        metered_budget_bytes: 1_000,
+        ..DEFAULT_PREFS
+    };
+    let mut power = fresh(reading(false, 80, true), prefs, now);
+    power.note_relayed(InterfaceKind::Ble, 5_000);
+    power.note_relayed(InterfaceKind::Auto, 5_000);
+    assert_eq!(power.metered_today().bytes, 0, "no traffic bill off TCP");
+    assert_eq!(power.relay_egress(now, stale), InterfaceSet::ALL);
+    power.note_relayed(InterfaceKind::Tcp, 999);
+    assert_eq!(power.relay_egress(now, stale), InterfaceSet::ALL);
+    power.note_relayed(InterfaceKind::Tcp, 1);
+    assert_eq!(power.metered_today().bytes, 1_000);
+    assert_eq!(
+        power.relay_egress(now, stale),
+        InterfaceSet::NONE
+            .with(InterfaceKind::Ble)
+            .with(InterfaceKind::Auto)
+    );
+    // Unmetered, TCP is open again and costs nothing.
+    power.update(reading(false, 80, false), prefs, now);
+    power.note_relayed(InterfaceKind::Tcp, 7);
+    assert_eq!(power.metered_today().bytes, 1_000);
+    assert_eq!(power.relay_egress(now, stale), InterfaceSet::ALL);
+    // No battery platform: nothing is ever counted.
+    let mut desktop = PowerState::new(Platform::NoBattery, now);
+    desktop.note_relayed(InterfaceKind::Tcp, 7);
+    assert_eq!(desktop.metered_today().bytes, 0);
+}
+
+/// TASK-666: the count is per local day. A push of the next day starts it
+/// from what the device recorded of that day; a push of the same day keeps
+/// the larger of the node's count and the device's record (a restarted node
+/// counts on from the device's).
+#[test]
+fn the_metered_count_is_per_local_day_and_outlives_a_restart() {
+    let now = Instant::now();
+    let prefs = RelayPrefs {
+        metered_budget_bytes: 1_000,
+        ..DEFAULT_PREFS
+    };
+    let mut power = fresh(reading(false, 80, true), prefs, now);
+    power.note_relayed(InterfaceKind::Tcp, 600);
+    power.update(reading(false, 80, true), prefs, now);
+    assert_eq!(
+        power.metered_today(),
+        MeteredDay {
+            local_day: DAY,
+            bytes: 600
+        },
+        "a push of the same day with no record keeps the node's count"
+    );
+    let next_day = BatteryReading {
+        local_day: DAY + 1,
+        ..reading(false, 80, true)
+    };
+    power.update(next_day, prefs, now);
+    assert_eq!(
+        power.metered_today(),
+        MeteredDay {
+            local_day: DAY + 1,
+            bytes: 0
+        }
+    );
+    let restarted = BatteryReading {
+        relayed_metered_today: 900,
+        ..next_day
+    };
+    let mut fresh_node = fresh(restarted, prefs, now);
+    assert_eq!(fresh_node.metered_today().bytes, 900);
+    fresh_node.note_relayed(InterfaceKind::Tcp, 100);
+    fresh_node.update(restarted, prefs, now);
+    assert_eq!(fresh_node.metered_today().bytes, 1_000);
 }

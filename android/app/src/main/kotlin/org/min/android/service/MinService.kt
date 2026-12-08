@@ -812,6 +812,10 @@ class MinService : Service() {
             // TASK-619: a profile is sent once per change and Link — kept here
             // so it is not lost while no screen listens.
             if (ev is NodeEvent.ProfileReceived) keepPeerProfile(contacts, ev)
+            // TASK-666: the count outlives a node restart and shows in Settings.
+            if (ev is NodeEvent.RelayMeteredToday) {
+                MinApp.from(this).noteRelayMeteredToday(ev.localDay.toLong(), ev.bytes.toLong())
+            }
             // LxmfReceived / BackgroundMessageSpooled (FT-net4 bug-2/7: DEK
             // locked, the content will arrive on drain after unlock) — per sender;
             // TASK-182 item 13: a group message and a channel post — per chat, with
@@ -1478,6 +1482,7 @@ internal fun expendableWhenParked(event: NodeEvent): Boolean = when (event) {
     is NodeEvent.ResourceSendProgress,
     is NodeEvent.ResourceReceiveProgress,
     is NodeEvent.FilePeerProgress,
+    is NodeEvent.RelayMeteredToday,
     -> true
     else -> false
 }

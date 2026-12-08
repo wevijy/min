@@ -453,6 +453,16 @@ pub enum NodeEvent {
         /// The recipient.
         peer: [u8; ADDRESS_LEN],
     },
+    /// TASK-666: the answer to each power push (`NodeCommand::SetPowerState`):
+    /// what this node relayed onto TCP peers over a metered network on the
+    /// device's local day, against the user's daily budget. The device keeps
+    /// it across node restarts and hands it back with the next push.
+    RelayMeteredToday {
+        /// The device's local date, days since 1970-01-01.
+        local_day: u32,
+        /// Bytes of other people's traffic relayed over a metered network.
+        bytes: u64,
+    },
     /// TASK-492 (3): the keep-files period dropped the content of `files`
     /// files on the GC tick. The rows stay as "dropped"; a "downloaded"
     /// the UI holds from a live event no longer stands.
