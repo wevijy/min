@@ -90,3 +90,45 @@ private fun writeSubBlocks(out: ByteArrayOutputStream, data: ByteArray) {
     }
     out.write(0)
 }
+
+/**
+ * TASK-671 security review: a GIF whose header names a logical screen of
+ * [screenWidth]×[screenHeight] while each of its [frames] frames is 1×1 px —
+ * a few bytes that ask the decoder for gigabytes.
+ */
+internal fun headerBombGif(screenWidth: Int, screenHeight: Int, frames: Int = 2): ByteArray {
+    val out = ByteArrayOutputStream()
+    fun u16(v: Int) {
+        out.write(v and 0xFF)
+        out.write((v shr 8) and 0xFF)
+    }
+    out.write(byteArrayOf(0x47, 0x49, 0x46, 0x38, 0x39, 0x61))
+    u16(screenWidth)
+    u16(screenHeight)
+    out.write(0xF1)
+    out.write(0)
+    out.write(0)
+    for (c in listOf(0xD03030, 0x3050D0, 0x30D050, 0xD0D030)) {
+        out.write((c shr 16) and 0xFF)
+        out.write((c shr 8) and 0xFF)
+        out.write(c and 0xFF)
+    }
+    out.write(byteArrayOf(0x21, 0xFF.toByte(), 0x0B))
+    out.write(byteArrayOf(0x4E, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2E, 0x30))
+    out.write(byteArrayOf(0x03, 0x01, 0x00, 0x00, 0x00))
+    repeat(frames) { index ->
+        out.write(byteArrayOf(0x21, 0xF9.toByte(), 0x04, 0x04))
+        u16(10)
+        out.write(byteArrayOf(0x00, 0x00))
+        out.write(0x2C)
+        u16(0)
+        u16(0)
+        u16(1)
+        u16(1)
+        out.write(0)
+        out.write(2)
+        writeSubBlocks(out, lzwSolid(index % 4, 1))
+    }
+    out.write(0x3B)
+    return out.toByteArray()
+}

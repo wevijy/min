@@ -143,6 +143,14 @@ object ImageAttachment {
     const val MAX_INBOUND_EDGE = 1024
 
     /**
+     * TASK-671: the largest screen, in pixels, that a GIF or WebP header may
+     * declare and still be played. Ninety bytes of GIF can name 65535×65535;
+     * above this ceiling the picture goes to the still decoders, which sample
+     * by their own caps, and is shown as one frame.
+     */
+    const val MAX_ANIMATION_PIXELS = 4096L * 4096L
+
+    /**
      * A power of two that GUARANTEES the frame is no longer than [maxEdge].
      *
      * It differs from [sampleSizeFor] on purpose and in the other direction: that one

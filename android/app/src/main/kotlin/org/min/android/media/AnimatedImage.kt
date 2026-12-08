@@ -3,6 +3,7 @@ package org.min.android.media
 
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
+import timber.log.Timber
 import java.nio.ByteBuffer
 
 /**
@@ -43,17 +44,37 @@ object AnimatedImage {
 
     private class Decoded(val drawable: AnimatedImageDrawable, val width: Int, val height: Int)
 
+    private class HeaderTooLarge(width: Int, height: Int) :
+        IllegalStateException("header names a ${width}x$height screen")
+
+    private fun ceilDiv(value: Int, divisor: Int): Int = (value + divisor - 1) / divisor
+
     private fun decodeSampled(bytes: ByteArray, sampleSize: (Int, Int) -> Int): Decoded? {
         if (!mayAnimate(bytes)) return null
         var width = 0
         var height = 0
+        var sample = 1
         val drawable = runCatching {
             ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
                 width = info.size.width
                 height = info.size.height
-                decoder.setTargetSampleSize(sampleSize(width, height))
+                // The header is all an untrusted picture has said so far:
+                // a screen past the ceiling is refused before any frame is
+                // allocated, and the caller falls back to the still decoders.
+                if (width.toLong() * height > ImageAttachment.MAX_ANIMATION_PIXELS) {
+                    throw HeaderTooLarge(width, height)
+                }
+                sample = sampleSize(width, height)
+                decoder.setTargetSampleSize(sample)
             }
-        }.getOrNull() as? AnimatedImageDrawable ?: return null
+        }.onFailure { if (it is HeaderTooLarge) Timber.w("animation refused: %s", it.message) }
+            .getOrNull() as? AnimatedImageDrawable ?: return null
+        // The decoder is trusted to honour the sample only as far as it is checked.
+        if (drawable.intrinsicWidth > ceilDiv(width, sample) || drawable.intrinsicHeight > ceilDiv(height, sample)) {
+            Timber.w("animation refused: %dx%d decoded from %dx%d at 1/%d",
+                drawable.intrinsicWidth, drawable.intrinsicHeight, width, height, sample)
+            return null
+        }
         // Telegram loops every GIF, whatever count its file names.
         drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
         return Decoded(drawable, width, height)

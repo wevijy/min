@@ -6,6 +6,7 @@ import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -83,6 +84,44 @@ class AnimatedGifTest {
     @Test
     fun a_gif_is_named_gif() {
         assertEquals("gif", ImageAttachment.typeOf(gif))
+    }
+
+    @Test
+    fun a_header_naming_a_huge_screen_is_not_played() {
+        // Security review of f9b0aa68: the header of an untrusted GIF names
+        // a 65535×65535 screen over 1×1 frames. Above the declared-area
+        // ceiling no path decodes it as an animation; the bubble and the
+        // viewer fall back to the still decoders, which sample by their caps.
+        for (frames in listOf(2, 2000)) {
+            val bomb = headerBombGif(65535, 65535, frames)
+            val label = "${bomb.size} B, $frames frames"
+            val decoded = AnimatedImage.decode(bomb)
+            val animated = AnimatedImage.isAnimated(bomb)
+            val drawn = decodeBubblePicture(bomb)
+            val viewed = AnimatedImage.decodeForViewer(bomb)
+            // The measurement, red or green: what each path made of it.
+            println(
+                "bomb $label: decode=${decoded?.let { "${it.intrinsicWidth}x${it.intrinsicHeight}" }} " +
+                    "isAnimated=$animated bubble=${drawn?.javaClass?.simpleName} " +
+                    "viewer=${viewed?.let { "${it.javaClass.simpleName} ${it.sourceWidth}x${it.sourceHeight}" }}",
+            )
+            assertNull("bubble animation of $label", decoded)
+            assertFalse("send path took $label for an animation", animated)
+            assertFalse("bubble of $label: ${drawn?.javaClass?.simpleName}", drawn is BubblePicture.Moving)
+            (drawn as? BubblePicture.Still)?.let {
+                assertTrue("bubble still of $label", maxOf(it.bitmap.width, it.bitmap.height) <= ImageAttachment.MAX_INBOUND_EDGE)
+            }
+            assertFalse("viewer of $label: ${viewed?.javaClass?.simpleName}", viewed is AnimatedPicture)
+            (viewed as? BitmapPicture)?.let {
+                assertTrue("viewer still of $label", it.bitmap.width.toLong() * it.bitmap.height <= ImageAttachment.MAX_VIEWER_PIXELS)
+            }
+        }
+        // Live control of the same form: a screen at the ceiling still plays.
+        val atCeiling = headerBombGif(4096, 4096)
+        assertTrue(4096L * 4096L <= ImageAttachment.MAX_ANIMATION_PIXELS)
+        val played = AnimatedImage.decode(atCeiling)
+        assertNotNull("a 4096x4096 screen is an animation", played)
+        assertTrue(maxOf(played!!.intrinsicWidth, played.intrinsicHeight) <= ImageAttachment.MAX_INBOUND_EDGE)
     }
 
     @Test
