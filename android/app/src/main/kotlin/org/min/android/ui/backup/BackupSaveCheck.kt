@@ -46,7 +46,13 @@ internal class CreateBackupDocument : ActivityResultContract<String, SavePick>()
     override fun parseResult(resultCode: Int, intent: Intent?): SavePick {
         val uri = intent?.data.takeIf { resultCode == Activity.RESULT_OK }
         if (uri == null) {
-            Timber.w("backup save picker gave no file result=%d data=%b", resultCode, intent != null)
+            // uri=true with a non-OK code: the picker created a file and still answered "cancel".
+            Timber.w(
+                "backup save picker gave no file result=%d data=%b uri=%b",
+                resultCode,
+                intent != null,
+                intent?.data != null,
+            )
         } else {
             Timber.i("backup save picker gave %s", uri.authority)
         }

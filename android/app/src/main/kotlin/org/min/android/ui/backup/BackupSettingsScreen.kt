@@ -194,6 +194,8 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         val uri = pick.uri
         if (uri == null) {
             // TASK-567: a cancel is silent; an OK without a file is a save that did not happen.
+            // The line proves the picker's answer reached this screen, which a relock can prevent.
+            Timber.w("backup save callback got no file ok=%b", pick.ok)
             if (pick.ok) note = BackupNote(resources.getString(R.string.backup_not_saved), failed = true)
             return@rememberLauncherForActivityResult
         }
