@@ -15,9 +15,16 @@ import org.junit.runner.RunWith
 import org.min.android.ui.LARGE_FONT_SCALE
 import org.min.android.ui.WithFontScale
 import org.min.android.ui.assertWholeText
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.SettingsGroup
+import org.min.android.ui.layoutOf
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+
+/** A 1080 px wide phone at 420 dpi: the emulator of TASK-674's screenshots. */
+private const val PHONE_1080_PX = "w411dp-h914dp-420dpi"
 
 /**
  * TASK-453 AC#2: on a 360 dp screen at font scale 1.3 the segment strip of
@@ -85,6 +92,40 @@ class SegmentRowWrapTest {
         val options = listOf("Как в телефоне", "Светлая", "Тёмная")
         narrowLargeFont("Тема", options)
         options.forEach { compose.assertWholeText(it) }
+    }
+
+    /**
+     * TASK-675 (2): on a 1080 px phone (411 dp) at font 1.0, «Как в телефоне»
+     * broke into two lines inside the theme row of «Appearance», and its
+     * segment stood taller than its neighbours. The row is built as on the
+     * screen: in its group, with its glyph.
+     */
+    @Test
+    @Config(qualifiers = PHONE_1080_PX)
+    fun the_russian_theme_choices_take_one_line_each_on_a_1080_px_phone_at_font_1_0() {
+        themeRowOnAPhone("Тема", listOf("Как в телефоне", "Светлая", "Тёмная"))
+    }
+
+    @Test
+    @Config(qualifiers = PHONE_1080_PX)
+    fun the_english_theme_choices_take_one_line_each_on_a_1080_px_phone_at_font_1_0() {
+        themeRowOnAPhone("Theme", listOf("As on the phone", "Light", "Dark"))
+    }
+
+    /** One line each, side by side in one strip: a stacked strip has one line each too. */
+    private fun themeRowOnAPhone(title: String, options: List<String>) {
+        compose.setContent {
+            MinTheme {
+                SettingsGroup {
+                    SegmentRow(title = title, icon = MinIcons.Contrast, options = options, selected = 0, onSelect = {})
+                }
+            }
+        }
+        options.forEach { assertEquals("«$it» lines", 1, compose.layoutOf(it).lineCount) }
+        val rows = options.map {
+            compose.onNodeWithText(it, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.center.y
+        }
+        assertEquals("segments stacked: $rows", 1, rows.distinct().size)
     }
 
     @Test

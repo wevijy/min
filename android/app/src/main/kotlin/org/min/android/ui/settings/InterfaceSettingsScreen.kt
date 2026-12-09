@@ -430,7 +430,9 @@ private fun SegmentStrip(
                         .clip(MinShapes.segmentButton)
                         .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
                         .heightIn(min = SegmentInner)
-                        .padding(horizontal = MinSpacing.s12),
+                        // TASK-675 (2): with 12 dp a side «Как в телефоне» broke
+                        // into two lines on a 411 dp phone at font 1.0.
+                        .padding(horizontal = MinSpacing.s8),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
