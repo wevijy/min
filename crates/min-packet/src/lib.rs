@@ -27,8 +27,8 @@ pub mod resource;
 pub use announce::{AnnouncePacket, AnnounceParseError, AnnounceVerifyError};
 pub use channel::{
     decode_channel_proof, encode_channel_proof, ChannelCodecError, Envelope, StreamDataMessage,
-    CHANNEL_CONTEXT, CHANNEL_PROOF_CONTEXT, CHANNEL_PROOF_LEN, MSGTYPE_RESERVED, SMT_STREAM_DATA,
-    STREAM_ID_MAX,
+    CHANNEL_CONTEXT, CHANNEL_PROOF_CONTEXT, CHANNEL_PROOF_LEN, CHANNEL_PROOF_TAG, MSGTYPE_RESERVED,
+    SMT_STREAM_DATA, STREAM_ID_MAX,
 };
 pub use data::{
     DataPacket, DataParseError, DataTarget, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NEARBY,

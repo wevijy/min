@@ -240,6 +240,52 @@ fn the_link_drops_mid_window_and_the_unproved_message_fails_by_name() {
     );
 }
 
+/// The context byte travels in clear and is not in the Link AAD, so an
+/// on-path attacker can relabel any genuine packet of the peer as a Channel
+/// proof. The peer's upload verdict (`PROPAGATION_VERDICT_CONTEXT`) has a
+/// 2-byte body; relabelled, it must not ack the frame its bytes spell as a
+/// sequence — that frame was never received, and a false ack ends its resends.
+#[test]
+fn a_relabelled_two_byte_packet_does_not_ack_a_channel_frame() {
+    let now = Instant::now();
+    let mut a = End::new(LinkRole::Initiator, now);
+    let mut b = End::new(LinkRole::Responder, now);
+    let verdict = min_node::propagation::UploadVerdict::Accepted;
+    let spelled = u16::from_be_bytes(min_node::propagation::encode_upload_verdict(verdict));
+
+    // Bring the sender's next sequence to the one the verdict's body spells.
+    for _ in 0..spelled {
+        let (_, pkts) = a.send(b"filler", now);
+        let at_b = b.take(&single(pkts));
+        assert!(a.take(&b.proof_of(&at_b)).channel_proved.is_some(), "scene");
+    }
+    let (target, _never_arrives) = a.send(b"target", now);
+
+    let genuine = min_node::propagation::build_upload_verdict_packet(
+        LINK_ID,
+        &KEY,
+        LinkRole::Responder.tx_dir(),
+        verdict,
+    );
+    let relabelled = DataPacket::new_for_link(
+        LINK_ID,
+        genuine.encrypted_token.clone(),
+        min_packet::CHANNEL_PROOF_CONTEXT,
+    );
+    let at_a = a.take(&relabelled);
+    println!(
+        "MEASURE relabelled verdict (sequence 0x{spelled:04x}) ⇒ channel_proved={:?}, \
+         target={target:?}",
+        at_a.channel_proved
+    );
+    assert_eq!(at_a.channel_proved, None, "a forged ack acked {target:?}");
+    assert_eq!(
+        a.registry.channel(&LINK_ID).unwrap().in_flight(),
+        1,
+        "the target stays in flight, so it is resent"
+    );
+}
+
 /// A Link that closes takes its Channel along: nothing outlives the session,
 /// and a send names the reason.
 #[test]

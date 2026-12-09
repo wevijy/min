@@ -24,7 +24,8 @@
 //! more.
 //!
 //! **Proofs** ride in [`CHANNEL_PROOF_CONTEXT`] packets under the Link AEAD,
-//! carrying the proved Envelope `sequence` (see that constant for why not
+//! a domain tag ahead of the proved Envelope `sequence`
+//! (`min_packet::CHANNEL_PROOF_TAG`: see it and that constant for why not
 //! upstream's signed `PROOF`). Which frames are proved is the core's call:
 //! [`min_channel::Channel::proves`].
 //!
