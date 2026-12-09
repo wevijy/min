@@ -520,6 +520,7 @@
     <string name="backup_save_name">min-backup.mbk</string>
     <string name="backup_saved_size">Резервная копия сохранена: %1$s</string>
     <string name="backup_not_saved">Копия не сохранена: файл получился пустым. Выберите другую папку, например Download/Min.</string>
+    <string name="backup_not_saved_locked">Копия не сохранена: Min заблокировался, пока было открыто окно выбора файла. Сохраните ещё раз.</string>
     <string name="backup_export_fail">Не удалось создать копию. Проверьте, что на телефоне есть место, и попробуйте ещё раз.</string>
     <string name="backup_too_big">Файл слишком большой для копии Min. Выберите файл, который сохранил Min.</string>
     <string name="backup_secret_title">Пароль аккаунта и слова</string>

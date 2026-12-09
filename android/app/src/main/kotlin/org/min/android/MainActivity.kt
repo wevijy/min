@@ -61,6 +61,8 @@ import org.min.android.store.ContactStore
 import org.min.android.store.GroupStore
 import org.min.android.store.InterfaceStore
 import org.min.android.ui.applock.LockGateScreen
+import org.min.android.ui.backup.BackupSaveWatch
+import org.min.android.ui.backup.discardDocument
 import org.min.android.ui.components.BatteryExemptionSheet
 import org.min.android.ui.gate.BluetoothGateScreen
 import org.min.android.ui.gate.rememberBluetoothGateBlocker
@@ -565,7 +567,25 @@ class MainActivity : FragmentActivity() {
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        MinApp.from(this).backupSaveWatch.started(requestCode, intent.action == Intent.ACTION_CREATE_DOCUMENT)
         holdingTheLock { super.startActivityForResult(intent, requestCode, options) }
+    }
+
+    /**
+     * TASK-567: the PIN screen can replace the backup screen while the save
+     * picker is open; the answer then reaches no screen and the picker's file
+     * stays empty. The activity outlives the lock: it removes that file, and
+     * the next backup screen says the save did not happen ([BackupSaveWatch]).
+     */
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val document = data?.data?.takeIf { resultCode == RESULT_OK }
+        if (MinApp.from(this).backupSaveWatch.unclaimed(requestCode, document != null)) {
+            Timber.w("backup save answer reached no screen; removing the picker's file")
+            discardDocument(contentResolver, document!!)
+        }
     }
 
     @Deprecated("Deprecated in Java")

@@ -522,6 +522,7 @@
     <string name="backup_save_name">min-backup.mbk</string>
     <string name="backup_saved_size">Backup saved: %1$s</string>
     <string name="backup_not_saved">Backup not saved: the file came out empty. Choose another folder, for example Download/Min.</string>
+    <string name="backup_not_saved_locked">Backup not saved: Min locked while the file picker was open. Save it again.</string>
     <string name="backup_export_fail">Could not create the backup. Check that the phone has free space and try again.</string>
     <string name="backup_too_big">This file is too large to be a Min backup. Pick the file Min saved.</string>
     <string name="backup_secret_title">Account password and words</string>

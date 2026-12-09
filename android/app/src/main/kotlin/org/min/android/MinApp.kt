@@ -54,6 +54,7 @@ import org.min.android.store.FileLimitsStore
 import org.min.android.store.InterfaceStore
 import org.min.android.store.ProfileStore
 import org.min.android.ui.applock.ExternalResultHold
+import org.min.android.ui.backup.BackupSaveWatch
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
@@ -214,6 +215,9 @@ class MinApp : Application() {
 
     /** TASK-567: the picker Min opened for a result, see [ExternalResultHold]. */
     val externalResultHold = ExternalResultHold()
+
+    /** TASK-567: the backup save picker followed past the lock, see [BackupSaveWatch]. */
+    val backupSaveWatch = BackupSaveWatch()
     private val relockHandler = Handler(Looper.getMainLooper())
 
     /** META-1: sealing view of [prefs] for the [SEALED_PREF_KEYS] scalars. */
