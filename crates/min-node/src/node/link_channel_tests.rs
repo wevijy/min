@@ -94,7 +94,7 @@ async fn a_channel_frame_is_proved_back_the_way_it_came() {
 
     on_link_data(
         data,
-        from.clone(),
+        from,
         Clock::real(),
         &config,
         &Arc::new(me),
