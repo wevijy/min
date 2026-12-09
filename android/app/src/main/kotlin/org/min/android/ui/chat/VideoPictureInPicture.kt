@@ -35,6 +35,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.ui.compose.ContentFrame
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import org.min.android.MinApp
@@ -91,9 +92,11 @@ class VideoPictureInPicture(private val activity: ComponentActivity) {
     internal var onClosed: () -> Unit = {}
 
     private val actions = object : BroadcastReceiver() {
+        @OptIn(UnstableApi::class)
         override fun onReceive(context: Context, intent: Intent) {
             val p = player ?: return
-            if (p.isPlaying) p.pause() else p.play()
+            // media3's own rule, as the player's button: a finished video starts over.
+            Util.handlePlayPauseButtonAction(p)
         }
     }
 
@@ -116,6 +119,11 @@ class VideoPictureInPicture(private val activity: ComponentActivity) {
     init {
         activity.addOnPictureInPictureModeChangedListener { info ->
             inWindow = info.isInPictureInPictureMode
+            // A finished video has no frame for the window's new surface: show its start, paused.
+            if (inWindow) player?.takeIf { it.playbackState == Player.STATE_ENDED }?.let {
+                it.pause()
+                it.seekToDefaultPosition()
+            }
             if (inWindow && vault.isEnabled()) {
                 Timber.w("picture-in-picture opened under the app lock: locking")
                 AppContainer.lock()
