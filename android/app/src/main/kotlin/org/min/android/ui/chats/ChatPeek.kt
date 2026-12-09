@@ -146,6 +146,7 @@ internal fun rememberChatPeek(nodeVm: NodeViewModel): (String) -> ChatPeekSource
     val readOnlyFiles = remember(nodeVm) {
         FileRefActions(
             info = nodeVm.files::info,
+            localPreview = nodeVm.files::localPreview,
             download = { _, _ -> },
             pause = {},
             open = {},

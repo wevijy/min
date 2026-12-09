@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,7 +36,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.media.ImageAttachment
 import org.min.android.media.durationText
+import org.min.android.media.isVideoFile
 import org.min.android.service.FileLive
 import org.min.android.service.FilePhase
 import org.min.android.service.FileTransferReducer
@@ -52,6 +56,9 @@ import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.FileMeta
+import uniffi.min_ffi.FilePreview
+import uniffi.min_ffi.FilePull
+import uniffi.min_ffi.FilePullState
 import uniffi.min_ffi.FileRefusal
 import uniffi.min_ffi.FileUploadState
 import uniffi.min_ffi.FileUploadStatus
@@ -60,6 +67,8 @@ import uniffi.min_ffi.FileUploadStatus
 @Stable
 class FileRefActions(
     val info: suspend (fileIdHex: String) -> FileMeta?,
+    /** TASK-634: the preview of a downloaded video whose reference brought none. */
+    val localPreview: suspend (fileIdHex: String) -> FilePreview?,
     val download: (fileIdHex: String, acceptSlow: Boolean) -> Unit,
     val pause: (fileIdHex: String) -> Unit,
     val open: (fileIdHex: String) -> Unit,
@@ -106,13 +115,19 @@ fun FileRefChip(
     val ctx = LocalContext.current
     val sizeText = size?.let { humanSize(ctx, it) }
     val whole = shown?.phase == FilePhase.WHOLE || shown?.phase == FilePhase.DONE
-    val isVideo = meta?.mime?.startsWith("video/") == true
-    val preview = meta?.preview
+    val isVideo = meta?.let { isVideoFile(it.name, it.mime) } == true
+    // TASK-634: a video whose reference brought no preview (the CLI's `/file`)
+    // gets one from the file itself once it is here.
+    val buildHere = whole && isVideo && meta?.preview == null
+    val built by produceState<FilePreview?>(initialValue = null, key1 = fileIdHex, key2 = buildHere) {
+        value = if (buildHere) actions.localPreview(fileIdHex) else null
+    }
+    val preview = meta?.preview ?: built
     val previewImage = remember(preview?.image) {
         preview?.image?.let { ImageAttachment.decodeInbound(it)?.asImageBitmap() }
     }
-    // Without a frame to carry it, the length joins the name line.
-    val durationLine = preview?.durationMs?.takeIf { previewImage == null && it > 0u }
+    // A video's tile carries its length; anything else without a frame puts it on the name line.
+    val durationLine = preview?.durationMs?.takeIf { !isVideo && previewImage == null && it > 0u }
         ?.let { durationText(it.toLong()) }
     var menuOpen by remember { mutableStateOf(false) }
     Column(
@@ -121,7 +136,7 @@ fun FileRefChip(
             .background(MaterialTheme.minColors.surface2)
             .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
     ) {
-        if (previewImage != null) {
+        if (previewImage != null || isVideo) {
             FilePreviewTile(
                 image = previewImage,
                 durationMs = preview?.durationMs?.toLong() ?: 0L,
@@ -228,6 +243,56 @@ private fun PreparingFileChipPreview() {
 }
 
 /**
+ * TASK-634: a video that came without a preview, in its bubble before the
+ * download and after it, the frame and length built from the file.
+ */
+@MinPreviews
+@Composable
+private fun VideoWithoutPreviewPreview() {
+    MinPreviewSurface {
+        // The theme's own colour, read inside it: outside, M3's stock purple.
+        val frameColor = MaterialTheme.colorScheme.primary.toArgb()
+        val frame = remember(frameColor) {
+            val bitmap = android.graphics.Bitmap.createBitmap(PREVIEW_FRAME_W, PREVIEW_FRAME_H, android.graphics.Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(frameColor)
+            java.io.ByteArrayOutputStream().also { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        }
+        Column(modifier = Modifier.padding(MinSpacing.s8), verticalArrangement = Arrangement.spacedBy(MinSpacing.s4)) {
+            listOf(FilePullState.ASK_TO_DOWNLOAD, FilePullState.DONE).forEachIndexed { i, state ->
+                val actions = previewFileActions(
+                    FileMeta("pc-test-40s.mp4", "video/mp4", PREVIEW_VIDEO_BYTES, FilePull(state, 0uL), false, false, null, null),
+                    FilePreview(PREVIEW_VIDEO_MS, frame),
+                )
+                Bubble(
+                    ChatMsg("v$i", mine = false, text = "", timeMs = PREVIEW_VIDEO_TIME_MS),
+                    fileRef = { m -> FileRefChip("ab".repeat(32), null, false, null, null, false, null, 0, actions, m) },
+                )
+            }
+        }
+    }
+}
+
+private fun previewFileActions(meta: FileMeta, built: FilePreview) = FileRefActions(
+    info = { meta },
+    localPreview = { built },
+    download = { _, _ -> },
+    pause = {},
+    open = {},
+    play = {},
+    share = {},
+    save = {},
+    upload = {},
+    cancelUpload = {},
+    uploadByHand = { true },
+)
+
+private const val PREVIEW_FRAME_W = 32
+private const val PREVIEW_FRAME_H = 18
+private const val PREVIEW_VIDEO_BYTES = 26_000_000uL
+private const val PREVIEW_VIDEO_MS = 40_000u
+private const val PREVIEW_VIDEO_TIME_MS = 1_790_685_240_000L
+
+/**
  * TASK-336: where the upload of a sent file to the node stands: progress
  * with a cross, on the node, refused; by hand, the button that starts it.
  * [live] (the node's events) overrides [stored] once it arrives.
@@ -295,24 +360,31 @@ private fun FileUploadLine(
 
 /**
  * TASK-335: the frame the sender attached, with the length over it; a tap
- * plays the video once it is downloaded.
+ * plays the video once it is downloaded. TASK-634: without a frame (none
+ * came, none built yet) the tile stands on a plain field, so a video still
+ * reads as a video.
  */
 @Composable
-private fun FilePreviewTile(image: ImageBitmap, durationMs: Long, playable: Boolean, onPlay: () -> Unit) {
-    val aspect = (image.width.toFloat() / image.height).coerceIn(PREVIEW_ASPECT_MIN, PREVIEW_ASPECT_MAX)
+private fun FilePreviewTile(image: ImageBitmap?, durationMs: Long, playable: Boolean, onPlay: () -> Unit) {
+    val aspect = image?.let { (it.width.toFloat() / it.height).coerceIn(PREVIEW_ASPECT_MIN, PREVIEW_ASPECT_MAX) }
+        ?: VIDEO_ASPECT_NO_FRAME
     Box(
         modifier = Modifier
+            .testTag(VIDEO_TILE_TAG)
             .padding(bottom = MinSpacing.s8)
             .width(PREVIEW_WIDTH)
             .aspectRatio(aspect)
             .clip(MinShapes.inBubbleChip)
+            .background(MaterialTheme.minColors.border)
             .clickable(enabled = playable, onClick = onPlay),
     ) {
-        Image(image, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        if (image != null) {
+            Image(image, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize().testTag(VIDEO_FRAME_TAG))
+        }
         Icon(
             MinIcons.Play,
             if (playable) stringResource(R.string.video_play) else null,
-            tint = Color.White,
+            tint = if (image != null) Color.White else MaterialTheme.minColors.text2,
             modifier = Modifier.align(Alignment.Center).size(36.dp),
         )
         if (durationMs > 0) {
@@ -330,9 +402,18 @@ private fun FilePreviewTile(image: ImageBitmap, durationMs: Long, playable: Bool
     }
 }
 
+/** TASK-634: the tile of a video in its bubble, with or without a frame. */
+internal const val VIDEO_TILE_TAG = "file_video_tile"
+
+/** TASK-634: the frame on that tile. */
+internal const val VIDEO_FRAME_TAG = "file_video_frame"
+
 private val PREVIEW_WIDTH = 200.dp
 private const val PREVIEW_ASPECT_MIN = 0.5f
 private const val PREVIEW_ASPECT_MAX = 2f
+
+/** A video's tile before it has a frame: the common 16:9. */
+private const val VIDEO_ASPECT_NO_FRAME = 16f / 9f
 
 /** The line under the name: a button, the progress, or why not. */
 @Composable

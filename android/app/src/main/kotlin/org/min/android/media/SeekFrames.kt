@@ -150,7 +150,7 @@ class SeekFrames(
  * core ([BlockReader]); nothing is written. The retriever may read from a
  * thread of its own, so reads are serialised.
  */
-private class SealedMediaDataSource(
+internal class SealedMediaDataSource(
     private val length: Long,
     fetch: (offset: Long, len: Int) -> ByteArray,
 ) : MediaDataSource() {

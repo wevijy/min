@@ -487,7 +487,10 @@ class MinApp : Application() {
     val mediaViewer: org.min.android.media.MediaViewer by mediaViewerLazy
 
     /** Logout, restore and its rollback: nothing of the old account stays open. */
-    private fun purgeMedia() = onMain { if (mediaViewerLazy.isInitialized()) mediaViewer.purge() }
+    private fun purgeMedia() = onMain {
+        org.min.android.media.LocalVideoPreviews.clear()
+        if (mediaViewerLazy.isInitialized()) mediaViewer.purge()
+    }
 
     /** The process went to the background: behind the lock the viewer is purged. */
     private fun backgroundMedia(locked: Boolean) =
