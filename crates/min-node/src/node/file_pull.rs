@@ -281,7 +281,9 @@ async fn start_segment<T: Transport>(
         .resources
         .resource_links
         .entry(link_id)
-        .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
+        .or_insert_with(|| {
+            ResourceLinkContext::new(key, link_id, role, state.link_registry.mtu(&link_id))
+        });
     rctx.set_rtt(state.link_registry.rtt(&link_id));
     // A start fails only on a resource-hash collision, which fresh
     // randomness resolves.
@@ -663,7 +665,14 @@ async fn send_request<T: Transport>(
         .resources
         .resource_links
         .entry(link_id)
-        .or_insert_with(|| ResourceLinkContext::new(key.clone(), link_id, role));
+        .or_insert_with(|| {
+            ResourceLinkContext::new(
+                key.clone(),
+                link_id,
+                role,
+                state.link_registry.mtu(&link_id),
+            )
+        });
     let (pkt, _) = crate::link::state::build_request_packet(
         link_id,
         &key,
@@ -1223,6 +1232,7 @@ mod serve_refusal_tests {
             responder_lp_wire: None,
             source: None,
             pq: Default::default(),
+            mtu: min_packet::RNS_MTU,
         });
         links.set_upgrading(&LINK, crate::link::state::UpgradeStage::AwaitDone);
         assert!(links.upgrade(
@@ -1253,7 +1263,7 @@ mod serve_refusal_tests {
             serve_job(LINK, Some(&ask), &state).is_ok(),
             "control: a quiet Link is served"
         );
-        let mut rctx = ResourceLinkContext::new(DK, LINK, LinkRole::Responder);
+        let mut rctx = ResourceLinkContext::new(DK, LINK, LinkRole::Responder, min_packet::RNS_MTU);
         rctx.start_send_raw(&[0x5A; 2048], &[1, 2, 3, 4], &[5, 6, 7, 8])
             .unwrap();
         assert!(rctx.has_outgoing(), "scene: a Resource is going out");

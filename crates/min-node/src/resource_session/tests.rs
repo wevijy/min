@@ -317,8 +317,18 @@ fn context_roundtrip_signed_lxmf_with_image_tracks_delivery() {
 
     let dk = [0x7Au8; 64];
     let link_id = [0x5Cu8; 16];
-    let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-    let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+    let mut a = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
+    let mut b = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Responder,
+        min_packet::RNS_MTU,
+    );
 
     let adv = a
         .start_send_tracked(&raw_lxmf, &[1, 2, 3, 4], &[9, 8, 7, 6], "snd-x".into(), 77)
@@ -685,8 +695,18 @@ fn lost_proof_is_repaired_by_a_knock() {
 fn without_knocks_the_delivered_transfer_is_declared_failed() {
     let dk = [0x4Bu8; 64];
     let link_id = [0x33u8; 16];
-    let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-    let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+    let mut a = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
+    let mut b = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Responder,
+        min_packet::RNS_MTU,
+    );
     a.set_proof_knocks(0);
     b.set_proof_knocks(0);
 
@@ -749,8 +769,18 @@ fn without_knocks_the_delivered_transfer_is_declared_failed() {
 fn receiver_rcl_fails_the_tracked_send() {
     let dk = [0x6Eu8; 64];
     let link_id = [0xA1u8; 16];
-    let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-    let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+    let mut a = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
+    let mut b = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Responder,
+        min_packet::RNS_MTU,
+    );
 
     let (ctx, adv) = a
         .start_send_tracked(
@@ -886,8 +916,18 @@ fn compressible_resource_roundtrips_via_zstd() {
 fn the_gate_holds_a_transfer_from_the_advertisement_on() {
     let dk = [0x5Au8; 64];
     let link_id = [0xC7u8; 16];
-    let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-    let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+    let mut a = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
+    let mut b = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Responder,
+        min_packet::RNS_MTU,
+    );
 
     let payload: Vec<u8> = (0..4000u32).map(|x| (x % 251) as u8).collect();
     let adv = a
@@ -959,8 +999,18 @@ fn advertisement_declaring(size: usize, tag: u8) -> ResourceAdvertisement {
 fn a_link_receiving_a_resource_is_not_reported_as_idle() {
     let dk = [0x93u8; 64];
     let link_id = [0xC7u8; 16];
-    let a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-    let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+    let a = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
+    let mut b = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Responder,
+        min_packet::RNS_MTU,
+    );
 
     assert_eq!(
         b.incoming_count(),
@@ -1003,8 +1053,18 @@ fn a_link_receiving_a_resource_is_not_reported_as_idle() {
 fn a_huge_declared_size_is_refused_without_overflow() {
     let dk = [0x5Au8; 64];
     let link_id = [0xA5u8; 16];
-    let a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-    let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+    let a = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
+    let mut b = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Responder,
+        min_packet::RNS_MTU,
+    );
     let first = advertisement_declaring(4096, 0x21);
     let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &a.outer_seal(&first.pack(0)), 0.0);
     assert_eq!(r.accepted, 1, "the sum needs a nonzero first term");
@@ -1026,8 +1086,18 @@ fn a_huge_declared_size_is_refused_without_overflow() {
 fn a_flood_of_tiny_advertisements_stops_at_the_session_cap() {
     let dk = [0x71u8; 64];
     let link_id = [0xB2u8; 16];
-    let a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-    let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+    let a = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
+    let mut b = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Responder,
+        min_packet::RNS_MTU,
+    );
 
     const EXTRA: usize = 5;
     let mut refused_sessions = 0u64;
@@ -1088,8 +1158,18 @@ fn a_flood_of_tiny_advertisements_stops_at_the_session_cap() {
 fn a_few_huge_advertisements_stop_at_the_byte_budget() {
     let dk = [0x72u8; 64];
     let link_id = [0xB3u8; 16];
-    let a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-    let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+    let a = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
+    let mut b = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Responder,
+        min_packet::RNS_MTU,
+    );
 
     let huge = min_resource::consts::MAX_TRANSFER_SIZE;
     let fits = MAX_INCOMING_BYTES / huge;
@@ -1155,8 +1235,18 @@ fn a_few_huge_advertisements_stop_at_the_byte_budget() {
 fn an_oversized_advertisement_is_refused_out_loud() {
     let dk = [0x73u8; 64];
     let link_id = [0xB4u8; 16];
-    let a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-    let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+    let a = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
+    let mut b = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Responder,
+        min_packet::RNS_MTU,
+    );
 
     let adv = advertisement_declaring(min_resource::consts::MAX_TRANSFER_SIZE + 1, 0x5C);
     let sealed = a.outer_seal(&adv.pack(0));
@@ -1195,8 +1285,18 @@ fn an_oversized_advertisement_is_refused_out_loud() {
 fn a_body_waits_for_the_handshake_stage_in_flight() {
     let dk = [0x5Du8; 64];
     let link_id = [0x3Eu8; 16];
-    let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-    let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+    let mut a = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
+    let mut b = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Responder,
+        min_packet::RNS_MTU,
+    );
     let stage_adv = a
         .start_send_stage(&[0x57u8; 992], &[1, 2, 3, 4], &[5, 6, 7, 8])
         .expect("start_send_stage")
@@ -1261,8 +1361,18 @@ fn a_packet_delivered_twice_is_handled_once() {
     let transfer = |copies: usize| -> (u64, u64) {
         let dk = [0x3Du8; 64];
         let link_id = [0x6Eu8; 16];
-        let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-        let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+        let mut a = ResourceLinkContext::new(
+            dk,
+            link_id,
+            crate::events::LinkRole::Initiator,
+            min_packet::RNS_MTU,
+        );
+        let mut b = ResourceLinkContext::new(
+            dk,
+            link_id,
+            crate::events::LinkRole::Responder,
+            min_packet::RNS_MTU,
+        );
         let data = incompressible(64 * 1024, 340);
         let adv = a
             .start_send_tracked(&data, &[1; 4], &[2; 4], "snd-dup".into(), 1)
@@ -1317,8 +1427,18 @@ fn a_packet_delivered_twice_is_handled_once() {
 fn only_a_new_step_of_an_upgrade_transfer_is_progress() {
     let dk = [0x4Bu8; 64];
     let link_id = [0x75u8; 16];
-    let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-    let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+    let mut a = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
+    let mut b = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Responder,
+        min_packet::RNS_MTU,
+    );
     let data = incompressible(4_000, 375);
     a.set_upgrade_gate(Vec::new());
     b.set_upgrade_gate(vec![data.len()]);
@@ -1423,8 +1543,12 @@ fn tick_silent(ctx: &mut ResourceLinkContext, from: f64, until: f64) -> (u64, Op
 /// The fastest Link is the shortest horizon: `set_rtt` floors the windows.
 #[test]
 fn an_upgrade_sender_outlives_the_upgrade_silence_window() {
-    let mut a =
-        ResourceLinkContext::new([0x4B; 64], [0x78; 16], crate::events::LinkRole::Initiator);
+    let mut a = ResourceLinkContext::new(
+        [0x4B; 64],
+        [0x78; 16],
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
     a.set_rtt(Some(0.001));
     a.set_upgrade_gate(Vec::new());
     a.start_send_upgrade(&incompressible(4_000, 378), &[1; 4], &[2; 4])
@@ -1452,7 +1576,12 @@ fn an_upgrade_sender_outlives_the_upgrade_silence_window() {
 fn only_the_unanswered_upgrade_message_fails_the_upgrade() {
     let dk = [0x4Bu8; 64];
     let link_id = [0x79u8; 16];
-    let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+    let mut a = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
     a.set_upgrade_gate(Vec::new());
     a.start_send_upgrade(&incompressible(4_000, 1), &[1; 4], &[2; 4])
         .expect("first message starts");
@@ -1463,7 +1592,12 @@ fn only_the_unanswered_upgrade_message_fails_the_upgrade() {
     let (_, newer) = tick_silent(&mut a, 20.0, 600.0);
     let newer = newer.expect("the newer message's end is the upgrade's");
     let (_, first_end) = {
-        let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+        let mut b = ResourceLinkContext::new(
+            dk,
+            link_id,
+            crate::events::LinkRole::Initiator,
+            min_packet::RNS_MTU,
+        );
         b.set_upgrade_gate(Vec::new());
         b.start_send_upgrade(&incompressible(4_000, 1), &[1; 4], &[2; 4])
             .expect("starts");
@@ -1477,8 +1611,18 @@ fn only_the_unanswered_upgrade_message_fails_the_upgrade() {
     // The peer's answer is admitted: the message it answers is no longer
     // waited on.
     let reply = incompressible(4_000, 3);
-    let mut i = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
-    let mut r = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+    let mut i = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
+    let mut r = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::events::LinkRole::Responder,
+        min_packet::RNS_MTU,
+    );
     i.set_upgrade_gate(vec![reply.len()]);
     r.set_upgrade_gate(Vec::new());
     i.start_send_upgrade(&incompressible(4_000, 4), &[5; 4], &[6; 4])

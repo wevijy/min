@@ -228,6 +228,11 @@ pub struct ResourceLinkState {
     /// the ceiling is earned again by tiering, otherwise one fast resource
     /// would forever remove the safety catch from the subsequent ones.
     last_incoming_window: Option<usize>,
+    /// TASK-354: the part size of this Link, both ways: what an outgoing
+    /// Resource is sliced by, what an incoming one is counted by, and the
+    /// longest part accepted. `min_packet::mtu::link_mdu_for` of the Link's
+    /// negotiated MTU; [`SDU`] at the floor.
+    sdu: usize,
 }
 
 /// Outcome of `ResourceLinkState::tick` (plaintext packets + failures).
@@ -590,13 +595,18 @@ pub const WATCH_TOKEN_LEN: usize = min_identity::TRUNCATED_HASH_LEN;
 impl ResourceLinkContext {
     /// A new context on top of the established Link session key. `link_id`+`role`
     /// — for the XChaCha20-Poly1305 AAD of the outer Link layer (WIRE-CRYPTO-2 S4).
+    /// TASK-354: `link_mtu` is the Link's negotiated MTU
+    /// (`LinkSession::mtu`, [`crate::link::state::LinkRegistry::mtu`]); the
+    /// Resource part follows it.
     pub fn new(
         derived_key: impl Into<Zeroizing<[u8; 64]>>,
         link_id: [u8; 16],
         role: crate::events::LinkRole,
+        link_mtu: u32,
     ) -> Self {
         Self {
-            state: ResourceLinkState::new(derived_key),
+            state: ResourceLinkState::new(derived_key)
+                .with_sdu(min_packet::mtu::link_mdu_for(link_mtu as usize)),
             outgoing_ids: HashMap::new(),
             outgoing_delivery: HashMap::new(),
             outgoing_watched: HashMap::new(),
@@ -738,6 +748,7 @@ impl ResourceLinkContext {
                     l: adv.l,
                     f: adv.f,
                     has_request_id: adv.q.is_some(),
+                    sdu: self.state.sdu,
                 };
                 match min_ratchet::link_upgrade::adv_gate(&shape, &gate.expected) {
                     Ok(len) => {

@@ -225,7 +225,10 @@ async fn answer_link_request<T: Transport>(
         None => min_crypto::derive_session_key(&shared, &link_id),
     });
 
-    let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
+    // TASK-354: the Link settles on the offer clamped to the hop it came by;
+    // every relay before us has clamped it to its own hop already.
+    let mtu = min_packet::negotiate_mtu(lr.mtu(), transport.link_mtu_to(&from));
+    let signalling = signalling_bytes(mtu, SIGNALLING_MODE);
     let signed = if refuse_restore {
         crate::link::restore::refused_proof_signed_data(
             &link_id,
@@ -280,6 +283,7 @@ async fn answer_link_request<T: Transport>(
             )),
             ..Default::default()
         },
+        mtu,
     });
 
     // `LINK-COUNT-UNCAPPED`: triggering the cap gives ONE line for EACH

@@ -112,7 +112,8 @@ pub(super) fn revive_resource_context(
     ) {
         return false;
     }
-    let mut rctx = ResourceLinkContext::new(*session.derived_key, *link_id, session.role);
+    let mut rctx =
+        ResourceLinkContext::new(*session.derived_key, *link_id, session.role, session.mtu);
     rctx.set_rtt(state.link_registry.rtt(link_id));
     state.resources.resource_links.insert(*link_id, rctx);
     debug!(

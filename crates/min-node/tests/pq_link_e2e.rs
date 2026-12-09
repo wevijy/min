@@ -104,7 +104,8 @@ fn pq_link_full_pipeline_matching_base() {
     );
 
     // ── Responder: PQ-handshake compute → PQ-LP + base ──────────────────
-    let (lp, resp_base) = respond_pq_link(&lr, &responder).expect("respond_pq_link");
+    let (lp, resp_base) =
+        respond_pq_link(&lr, &responder, min_packet::RNS_MTU).expect("respond_pq_link");
     let lp_wire = lp.to_bytes();
     assert!(
         lp_wire.len() > RNS_MTU,
@@ -148,7 +149,7 @@ fn tampered_lp_fragment_rejected_at_finish() {
     );
 
     let lr = LinkRequest::from_bytes(&built.lr.to_bytes()).unwrap();
-    let (lp, _) = respond_pq_link(&lr, &responder).expect("respond");
+    let (lp, _) = respond_pq_link(&lr, &responder, min_packet::RNS_MTU).expect("respond");
     let mut lp_wire = lp.to_bytes();
     // S8c-6: the payload tail is now the ML-DSA-65 signature (3309B, the last
     // optional component of the wire order). Corrupting the last byte ⇒ ML-DSA

@@ -232,6 +232,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                             responder_lp_wire: None,
                             source: None,
                             pq: Default::default(),
+                            mtu: crate::link::initiator::settled_mtu(&lp),
                         });
                         // `PKT-F6b`: for the bundle pull the LR
                         // is re-sent on the peer's announce (A5),
@@ -262,6 +263,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                                     dk,
                                     link_id,
                                     crate::events::LinkRole::Initiator,
+                                    state.link_registry.mtu(&link_id),
                                 )
                             });
                         // `BUNDLE-B-LAZY-PULL`: which part
@@ -376,6 +378,7 @@ async fn on_carry_proof<T: Transport>(
         responder_lp_wire: None,
         source: None,
         pq: Default::default(),
+        mtu: crate::link::initiator::settled_mtu(lp),
     });
     note_and_send_link_rtt(
         transport,

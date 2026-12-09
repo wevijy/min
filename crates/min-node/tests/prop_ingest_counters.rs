@@ -175,7 +175,12 @@ impl Uploader {
             client,
             link_id,
             key,
-            resource: ResourceLinkContext::new(key, link_id, LinkRole::Initiator),
+            resource: ResourceLinkContext::new(
+                key,
+                link_id,
+                LinkRole::Initiator,
+                min_packet::RNS_MTU,
+            ),
         }
     }
 

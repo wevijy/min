@@ -143,7 +143,12 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
         keys.insert(outcome.link_id, *dk);
         resource_links.insert(
             outcome.link_id,
-            ResourceLinkContext::new(dk, outcome.link_id, LinkRole::Responder),
+            ResourceLinkContext::new(
+                dk,
+                outcome.link_id,
+                LinkRole::Responder,
+                min_packet::RNS_MTU,
+            ),
         );
     }
 
@@ -312,8 +317,12 @@ async fn a_cap_holds_the_product_and_does_not_leak_when_the_registry_evicts() {
 
             let dk = registry.derived_key(&outcome.link_id).expect("session key");
             keys.insert(outcome.link_id, *dk);
-            let mut rctx =
-                ResourceLinkContext::new(dk.clone(), outcome.link_id, LinkRole::Responder);
+            let mut rctx = ResourceLinkContext::new(
+                dk.clone(),
+                outcome.link_id,
+                LinkRole::Responder,
+                min_packet::RNS_MTU,
+            );
             // Fill this Link's budget with small announcements via the production
             // budgeted path: the global cap decides how many of them are admitted.
             for adv_no in 0..MAX_INCOMING_RESOURCES {

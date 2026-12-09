@@ -669,9 +669,9 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
     if via_resource {
         // `PKT-F12-mtu-policy`: the same ciphertext, a different transport.
         let payload = crate::ratchet_session::wrap_secure_resource(&plain);
-        let rctx = resource_links
-            .entry(link_id)
-            .or_insert_with(|| ResourceLinkContext::new(link_key, link_id, link_role));
+        let rctx = resource_links.entry(link_id).or_insert_with(|| {
+            ResourceLinkContext::new(link_key, link_id, link_role, link_registry.mtu(&link_id))
+        });
         rctx.set_rtt(link_registry.rtt(&link_id));
         // Collision retry ≤2 s with a new `resource_random`: the same invariant as on the
         // opportunistic Resource path (advisor R4a).

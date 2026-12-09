@@ -365,9 +365,15 @@ pub(super) async fn start_on_proved_link<T: Transport>(
             pair: pair.clone(),
             ..Default::default()
         },
+        mtu: crate::link::initiator::settled_mtu(lp),
     });
     note_and_send_link_rtt(transport, link_id, rtt, state).await;
-    let mut rctx = ResourceLinkContext::new(dk, link_id, crate::link::state::LinkRole::Initiator);
+    let mut rctx = ResourceLinkContext::new(
+        dk,
+        link_id,
+        crate::link::state::LinkRole::Initiator,
+        state.link_registry.mtu(&link_id),
+    );
     // `AwaitAck` expects no advertisement.
     rctx.set_upgrade_gate(Vec::new());
     state.resources.resource_links.insert(link_id, rctx);
@@ -911,7 +917,12 @@ async fn on_announce<T: Transport>(
         .resource_links
         .entry(link_id)
         .or_insert_with(|| {
-            ResourceLinkContext::new(*key, link_id, crate::link::state::LinkRole::Responder)
+            ResourceLinkContext::new(
+                *key,
+                link_id,
+                crate::link::state::LinkRole::Responder,
+                state.link_registry.mtu(&link_id),
+            )
         })
         .set_upgrade_gate(vec![usize::from(m1_len)]);
     let now = clock.now();
@@ -1293,7 +1304,8 @@ fn switch(
     {
         state.link_pq.note_lane_ticket(role, base, peer_addr, now);
     }
-    let mut rctx = ResourceLinkContext::new(*base, link_id, role);
+    let mut rctx =
+        ResourceLinkContext::new(*base, link_id, role, state.link_registry.mtu(&link_id));
     rctx.set_rtt(state.link_registry.rtt(&link_id));
     if let Some(old) = state.resources.resource_links.insert(link_id, rctx) {
         state

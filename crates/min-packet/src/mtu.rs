@@ -118,7 +118,19 @@ pub const ENCRYPTED_MDU: usize = MDU - SINGLE_ENVELOPE_OVERHEAD;
 /// `link_id` that survives a relay. The anchor of the Resource part slicing would be this
 /// number if it were computed from our widths (now `min_resource::consts::SDU`
 /// = 431 is derived from the RNS 16-byte width + AES-CBC — see the report `PKT-F12`).
-pub const LINK_MDU: usize = MTU - HEADER_MAXSIZE_LINK - IFAC_MIN_SIZE - LINK_ENVELOPE_OVERHEAD;
+pub const LINK_MDU: usize = link_mdu_for(MTU);
+
+/// TASK-354: [`LINK_MDU`] for a Link negotiated at `mtu`: the plaintext a
+/// Link packet of that MTU carries. The Resource part of such a Link
+/// (`min_resource` `sdu`) is this number.
+pub const fn link_mdu_for(mtu: usize) -> usize {
+    mtu - HEADER_MAXSIZE_LINK - IFAC_MIN_SIZE - LINK_ENVELOPE_OVERHEAD
+}
+
+/// TASK-354: [`RELAYED_WIRE_MAX`] for a Link packet on a hop of `mtu`.
+pub const fn relayed_wire_max_for(mtu: usize) -> usize {
+    mtu - IFAC_MIN_SIZE
+}
 
 /// The ceiling of a HEADER_1 packet at the originator: after a relay it grows by
 /// [`RELAY_GROWTH`], and with [`IFAC_MIN_SIZE`] it must remain within [`MTU`].
@@ -153,7 +165,7 @@ pub fn ensure_relayable(wire: &[u8]) -> Result<(), OversizeError> {
 /// decide BEFORE serialization (`min_node::relay::prepare_relayed_data`,
 /// `RELAY-DOES-NOT-CHECK-MTU`). Two places computing `MTU - IFAC_MIN_SIZE`
 /// each in its own way would silently drift apart.
-pub const RELAYED_WIRE_MAX: usize = MTU - IFAC_MIN_SIZE;
+pub const RELAYED_WIRE_MAX: usize = relayed_wire_max_for(MTU);
 
 /// The check for an already-relayed (HEADER_2) packet: does it fit into [`MTU`]
 /// with the IFAC reserve.

@@ -286,6 +286,10 @@ pub struct LinkSession {
     pub source: Option<TransportAddr>,
     /// `LINK-PQ-UPGRADE`: where this Link stands in the PQ upgrade.
     pub pq: LinkPq,
+    /// TASK-354: the MTU the Link was negotiated at: the responder's signed
+    /// answer in the `LinkProof`, never under `min_packet::RNS_MTU`. The
+    /// Resource part of this Link is `min_packet::mtu::link_mdu_for(mtu)`.
+    pub mtu: u32,
 }
 
 /// TASK-302: everything but the key, as [`TickAction`] does.
@@ -311,6 +315,7 @@ impl std::fmt::Debug for LinkSession {
             )
             .field("source", &self.source)
             .field("pq", &self.pq)
+            .field("mtu", &self.mtu)
             .finish_non_exhaustive()
     }
 }
@@ -792,6 +797,14 @@ impl LinkRegistry {
     /// the link is not found). Consumed by Resource retransmission.
     pub fn rtt(&self, link_id: &[u8; 16]) -> Option<f64> {
         self.sessions.get(link_id).and_then(|s| s.rtt)
+    }
+
+    /// TASK-354: the negotiated MTU of the link; the Reticulum floor if the
+    /// link is not found, so a Resource on it is sliced as before negotiation.
+    pub fn mtu(&self, link_id: &[u8; 16]) -> u32 {
+        self.sessions
+            .get(link_id)
+            .map_or(min_packet::RNS_MTU, |s| s.mtu)
     }
 
     /// Mark that we received a valid packet on this link (any context: data, keepalive).

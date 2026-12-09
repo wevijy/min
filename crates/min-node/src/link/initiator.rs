@@ -20,7 +20,7 @@ use min_identity::ADDRESS_LEN;
 use min_identity::{PrivateIdentity, PublicIdentity};
 use min_packet::link::{
     blind_restore_fingerprint, compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof,
-    LinkRequest, RestoreMarker, LINK_ID_LEN, RNS_MTU, SIGNALLING_LEN, SIGNALLING_MODE,
+    LinkRequest, RestoreMarker, LINK_ID_LEN, SIGNALLING_LEN, SIGNALLING_MODE,
 };
 use min_ratchet::StateFingerprint;
 use rand::Rng;
@@ -52,6 +52,17 @@ pub struct BuiltLinkRequest {
     pub pending: PendingLink,
 }
 
+/// TASK-354: the MTU an initiator offers in its `LinkRequest`: the largest any
+/// interface carries. Every node the request reaches clamps it to the hop
+/// it heard it on, and the responder's `LinkProof` names what is left.
+pub const OFFERED_MTU: u32 = min_transport::InterfaceKind::link_mtu_max();
+
+/// TASK-354: the MTU an initiated Link settles on: the responder's signed
+/// answer, never above what we offered nor under the floor.
+pub fn settled_mtu(lp: &LinkProof) -> u32 {
+    min_packet::negotiate_mtu(lp.mtu(), OFFERED_MTU)
+}
+
 /// Steps 1-2 of `link_initiator`: ephemeral identity + `LinkRequest`
 /// to `dest_hash`. The initiator's long-term identity does NOT take part
 /// in the handshake (the proof is validated with the peer's pub, the session by ephemeral
@@ -69,7 +80,7 @@ pub fn build_direct_link_request(
         hops: 0,
         initiator_x25519_pub: my_x25519_pub,
         initiator_ed25519_pub: my_ed25519_pub,
-        signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
+        signalling: Some(signalling_bytes(OFFERED_MTU, SIGNALLING_MODE)),
         restore_marker: None,
         initiator_mlkem_ek: None, // S6-A4b: PQ-leg wiring in the Link SM
     };
@@ -122,7 +133,7 @@ pub fn build_restore_link_request(
         hops: 0,
         initiator_x25519_pub: my_x25519_pub,
         initiator_ed25519_pub: my_ed25519_pub,
-        signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
+        signalling: Some(signalling_bytes(OFFERED_MTU, SIGNALLING_MODE)),
         restore_marker: Some(RestoreMarker {
             epoch: fingerprint.epoch,
             salt,
@@ -212,7 +223,7 @@ mod tests {
         let shared = resp_ephemeral.diffie_hellman(&lr.initiator_x25519_pub);
         let derived = min_crypto::derive_session_key(&shared, &link_id);
 
-        let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
+        let signalling = signalling_bytes(min_packet::RNS_MTU, SIGNALLING_MODE);
         let signed = signed_data_for_proof(
             &link_id,
             &resp_x25519_pub,

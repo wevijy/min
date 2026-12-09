@@ -39,7 +39,7 @@ use crate::ratchet_session::{
     is_ratchet_context, wrap_for_ratchet, RatchetAction, RatchetRegistry,
 };
 use crate::relay::{
-    prepare_relayed_data, prepare_relayed_path_request, relay_announce, relay_link_proof,
+    prepare_relayed_data_within, prepare_relayed_path_request, relay_announce, relay_link_proof,
     relay_proof, AnnounceRelay, LinkProofRelay, LinkRequestRelay, LinkSide, ProofRelay,
     ProofTransit, RelayState,
 };

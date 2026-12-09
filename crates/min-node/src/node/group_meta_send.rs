@@ -367,10 +367,9 @@ pub(super) async fn push_resource_watched<T: Transport>(
     else {
         return false;
     };
-    let rctx = push
-        .resource_links
-        .entry(link_id)
-        .or_insert_with(|| ResourceLinkContext::new(link_key, link_id, link_role));
+    let rctx = push.resource_links.entry(link_id).or_insert_with(|| {
+        ResourceLinkContext::new(link_key, link_id, link_role, push.links.mtu(&link_id))
+    });
     rctx.set_rtt(push.links.rtt(&link_id));
     // Collision-retry ≤2 with a new `resource_random`: the same invariant as for the other
     // `start_send` sites (advisor R4a).

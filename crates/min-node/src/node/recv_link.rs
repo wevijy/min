@@ -30,15 +30,19 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
     // register the 64B hybrid base as a Link session.
     let now = clock.now();
     let own = OwnDests::of(my_lxmf_dest, my_propagation_dest.as_ref());
-    let dispatch = state.pq_link_state.on_fragment(&frag, from, now, me, |lr| {
-        own.kind(&lr.destination_hash).is_some()
-    });
+    let hop_mtu = transport.link_mtu_to(&from);
+    let dispatch = state
+        .pq_link_state
+        .on_fragment(&frag, from, hop_mtu, now, me, |lr| {
+            own.kind(&lr.destination_hash).is_some()
+        });
     match dispatch {
         crate::pq_link::PqDispatch::RespondAndEstablish {
             link_id,
             base,
             framed_lp_fragments,
             matched_dest,
+            mtu,
         } => {
             // A4c-followup: the session tag comes from which
             // of our destinations matched in the LR. A propagation
@@ -71,6 +75,7 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                 // is consumed by `responder_victim`.
                 source: Some(from),
                 pq: Default::default(),
+                mtu,
             });
             // `LINK-COUNT-UNCAPPED`: PQ-preauth —
             // A SECOND door to an unsolicited responder
@@ -106,7 +111,12 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                     .resource_links
                     .entry(link_id)
                     .or_insert_with(|| {
-                        ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder)
+                        ResourceLinkContext::new(
+                            dk,
+                            link_id,
+                            crate::events::LinkRole::Responder,
+                            mtu,
+                        )
                     });
             }
             for f in framed_lp_fragments {
@@ -133,6 +143,7 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
             dest_hash,
             base,
             rtt,
+            mtu,
         } => {
             let _ = state.link_registry.insert(crate::link::state::LinkSession {
                 link_id,
@@ -149,6 +160,7 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                 responder_lp_wire: None,
                 source: None,
                 pq: Default::default(),
+                mtu,
             });
             // RNS-C2-S3b (LRRTT, Link.py:440): initiator
             // knows the handshake RTT ⇒ sends it to the responder
@@ -167,7 +179,12 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                     .resource_links
                     .entry(link_id)
                     .or_insert_with(|| {
-                        ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator)
+                        ResourceLinkContext::new(
+                            dk,
+                            link_id,
+                            crate::events::LinkRole::Initiator,
+                            mtu,
+                        )
                     });
             }
             info!(
@@ -375,7 +392,14 @@ pub(super) async fn on_link_request<T: Transport>(
                     .resources
                     .resource_links
                     .entry(outcome.link_id)
-                    .or_insert_with(|| ResourceLinkContext::new(dk, outcome.link_id, outcome.role));
+                    .or_insert_with(|| {
+                        ResourceLinkContext::new(
+                            dk,
+                            outcome.link_id,
+                            outcome.role,
+                            state.link_registry.mtu(&outcome.link_id),
+                        )
+                    });
                 emit(
                     events_tx,
                     NodeEvent::LinkEstablished {
@@ -455,7 +479,14 @@ pub(super) async fn on_link_request<T: Transport>(
                 .resources
                 .resource_links
                 .entry(outcome.link_id)
-                .or_insert_with(|| ResourceLinkContext::new(dk, outcome.link_id, outcome.role));
+                .or_insert_with(|| {
+                    ResourceLinkContext::new(
+                        dk,
+                        outcome.link_id,
+                        outcome.role,
+                        state.link_registry.mtu(&outcome.link_id),
+                    )
+                });
         }
         emit(
             events_tx,

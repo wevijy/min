@@ -548,7 +548,7 @@ impl ScriptedLink {
             role,
             me_at,
             tb,
-            rctx: ResourceLinkContext::new(base, link_id, role),
+            rctx: ResourceLinkContext::new(base, link_id, role, min_packet::RNS_MTU),
             handled: Vec::new(),
             drop_prf: false,
             withheld_prf: None,
@@ -721,7 +721,7 @@ impl ScriptedLink {
     /// §5.3: this end switches to `base'` — the key and a fresh context.
     fn switch(&mut self, base: &[u8; 64]) {
         self.key = Zeroizing::new(*base);
-        self.rctx = ResourceLinkContext::new(*base, self.link_id, self.role);
+        self.rctx = ResourceLinkContext::new(*base, self.link_id, self.role, min_packet::RNS_MTU);
         self.switched = true;
     }
 
@@ -2156,7 +2156,7 @@ async fn n7_quarantine_drops_every_class_and_counts_it() {
     let dest = r.propagation_dest();
     let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
     let base = *link.base.clone();
-    let mut scratch = ResourceLinkContext::new(base, link.link_id, link.role);
+    let mut scratch = ResourceLinkContext::new(base, link.link_id, link.role, min_packet::RNS_MTU);
     let (resp, ack) = link
         .i_announce(
             &r,
@@ -2241,7 +2241,7 @@ async fn n7_quarantine_drops_every_class_and_counts_it() {
         .expect(&mut frames, min_packet::CONTEXT_KEEPALIVE)
         .await;
     assert_eq!(reply, vec![min_node::link::state::KEEPALIVE_REPLY]);
-    let mut stale = ResourceLinkContext::new(base, link.link_id, link.role);
+    let mut stale = ResourceLinkContext::new(base, link.link_id, link.role, min_packet::RNS_MTU);
     inject_before(&link, &r, &p.me, &mut stale).await;
     inject_adv(&link, &r, &mut stale, 512).await;
     r.barrier().await;

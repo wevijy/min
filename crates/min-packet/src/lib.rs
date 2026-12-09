@@ -46,14 +46,14 @@ pub use identify::{
     PROOF_DATA_LEN as IDENTIFY_PROOF_DATA_LEN, PUBKEY_LEN as IDENTIFY_PUBKEY_LEN,
 };
 pub use link::{
-    compute_link_id, parse_signalling, signalling_bytes, signed_data_for_proof, LinkParseError,
-    LinkProof, LinkRequest, LINK_ID_LEN, LRPROOF_CONTEXT, LR_CONTEXT_NONE, RNS_MTU, SIGNALLING_LEN,
-    SIGNALLING_MODE,
+    compute_link_id, negotiate_mtu, parse_signalling, signalled_mtu, signalling_bytes,
+    signed_data_for_proof, LinkParseError, LinkProof, LinkRequest, LINK_ID_LEN, LRPROOF_CONTEXT,
+    LR_CONTEXT_NONE, RNS_MTU, SIGNALLING_LEN, SIGNALLING_MODE,
 };
 pub use lrrtt::{decode_rtt, encode_rtt, LrrttError, LRRTT_CONTEXT};
 pub use mtu::{
-    ensure_relayable, ensure_within_mtu, OversizeError, ENCRYPTED_MDU, LINK_MDU, MDU, MTU,
-    ORIGINATOR_WIRE_MAX,
+    ensure_relayable, ensure_within_mtu, link_mdu_for, OversizeError, ENCRYPTED_MDU, LINK_MDU, MDU,
+    MTU, ORIGINATOR_WIRE_MAX,
 };
 pub use path::{
     path_request_destination_hash, PathParseError, PathRequest, PATH_REQUEST_CONTEXT,

@@ -223,15 +223,16 @@ pub(crate) async fn bind_via_part_a(
     let built = build_direct_link_request(target, core.to_bytes());
     let link_id = built.pending.expected_link_id;
     client.send_link_request(&built.lr).await?;
-    let key = loop {
+    let (key, mtu) = loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(PathfinderError::NoLinkProof(target));
         }
         match client.recv_packet(remaining).await? {
             Some(IncomingPacket::LinkProof(lp)) if lp.link_id == link_id => {
-                break complete_initiated_link(&built.pending, &lp)
+                let key = complete_initiated_link(&built.pending, &lp)
                     .ok_or(PathfinderError::ProofNotSigned)?;
+                break (key, crate::link::initiator::settled_mtu(&lp));
             }
             Some(_) => continue,
             None => return Err(PathfinderError::NoLinkProof(target)),
@@ -240,7 +241,7 @@ pub(crate) async fn bind_via_part_a(
 
     let key = zeroize::Zeroizing::new(key);
     let result =
-        fetch_and_verify_part_a(client, target, core, link_id, key.clone(), deadline).await;
+        fetch_and_verify_part_a(client, target, core, link_id, key.clone(), mtu, deadline).await;
     let close = build_linkclose_packet(link_id, &key, LinkRole::Initiator.tx_dir());
     let _ = client.send_data(&close).await;
     result
@@ -253,10 +254,11 @@ async fn fetch_and_verify_part_a(
     core: &PublicIdentity,
     link_id: [u8; 16],
     key: zeroize::Zeroizing<[u8; 64]>,
+    mtu: u32,
     deadline: tokio::time::Instant,
 ) -> Result<PublicIdentity> {
     const RECV_SLICE: Duration = Duration::from_millis(250);
-    let mut rctx = ResourceLinkContext::new(key.clone(), link_id, LinkRole::Initiator);
+    let mut rctx = ResourceLinkContext::new(key.clone(), link_id, LinkRole::Initiator, mtu);
     let req = seal_split_request(
         &target,
         PqBundleWant::Verify,

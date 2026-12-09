@@ -76,7 +76,8 @@ fn adv_with(payload: &[u8], request_id: Option<Vec<u8>>) -> ResourceAdvertisemen
 
 /// The ADV of `payload` as the node's upgrade send path builds it.
 fn upgrade_adv(payload: &[u8]) -> ResourceAdvertisement {
-    let mut sender = ResourceLinkContext::new(LINK_KEY, LINK_ID, LinkRole::Initiator);
+    let mut sender =
+        ResourceLinkContext::new(LINK_KEY, LINK_ID, LinkRole::Initiator, min_packet::RNS_MTU);
     let (_, wire) = sender
         .start_send_upgrade(payload, &PREFIX_RANDOM, &RESOURCE_RANDOM)
         .expect("start_send_upgrade");
@@ -85,7 +86,8 @@ fn upgrade_adv(payload: &[u8]) -> ResourceAdvertisement {
 
 /// The same payload through the path every other Resource takes.
 fn ordinary_adv(payload: &[u8]) -> ResourceAdvertisement {
-    let mut sender = ResourceLinkContext::new(LINK_KEY, LINK_ID, LinkRole::Initiator);
+    let mut sender =
+        ResourceLinkContext::new(LINK_KEY, LINK_ID, LinkRole::Initiator, min_packet::RNS_MTU);
     let (_, wire) = sender
         .start_send_untracked(payload, &PREFIX_RANDOM, &RESOURCE_RANDOM)
         .expect("start_send_untracked")
@@ -108,6 +110,7 @@ fn shape(adv: &ResourceAdvertisement) -> AdvShape {
         l: adv.l,
         f: adv.f,
         has_request_id: adv.q.is_some(),
+        sdu: SDU,
     }
 }
 
@@ -139,7 +142,7 @@ fn u19_real_advertisements_of_the_five_sizes_pass_the_gate() {
             upgrade_stream_len(len) as u64,
             "{len}: the §7.1 formula is the real stream"
         );
-        assert_eq!(adv.n, upgrade_parts(upgrade_stream_len(len)) as u64);
+        assert_eq!(adv.n, upgrade_parts(upgrade_stream_len(len), SDU) as u64);
         assert_eq!(adv_gate(&shape(&adv), &[len]), Ok(len));
     }
 }
@@ -256,8 +259,8 @@ fn u19_upgrade_link_packets_on_the_wire() {
 /// One Link, both ends: `tx` sends the upgrade message, `rx` receives it.
 fn pair() -> (ResourceLinkContext, ResourceLinkContext) {
     (
-        ResourceLinkContext::new(LINK_KEY, LINK_ID, LinkRole::Initiator),
-        ResourceLinkContext::new(LINK_KEY, LINK_ID, LinkRole::Responder),
+        ResourceLinkContext::new(LINK_KEY, LINK_ID, LinkRole::Initiator, min_packet::RNS_MTU),
+        ResourceLinkContext::new(LINK_KEY, LINK_ID, LinkRole::Responder, min_packet::RNS_MTU),
     )
 }
 

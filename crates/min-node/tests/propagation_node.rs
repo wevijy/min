@@ -76,6 +76,7 @@ fn session(kind: LinkTargetKind) -> LinkSession {
         responder_lp_wire: None,
         source: None,
         pq: Default::default(),
+        mtu: min_packet::RNS_MTU,
     }
 }
 

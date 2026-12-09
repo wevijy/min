@@ -603,6 +603,20 @@ impl SimNet {
         }
     }
 
+    /// TASK-354: the Link MTU of the edge from `id` to `hop`: the interface
+    /// kind's, clamped by the edge's channel model
+    /// ([`LinkModel::link_mtu_ceiling`]). An edge that is gone answers the
+    /// kind's own.
+    pub(crate) fn link_mtu(&self, id: NodeId, hop: Hop) -> u32 {
+        let (peer, kind) = hop;
+        let inner = self.inner.lock().expect("SimNet mutex poisoned");
+        let kind_mtu = kind.link_mtu();
+        inner
+            .links
+            .get(&link_key(id, peer, kind))
+            .map_or(kind_mtu, |link| kind_mtu.min(link.link_mtu_ceiling()))
+    }
+
     /// The neighbour `addr` names: its node and the interface of the edge.
     pub(crate) fn resolve_addr(&self, addr: TransportAddr) -> Option<Hop> {
         id_of_addr(addr).map(|id| (id, InterfaceKind::of(&addr)))

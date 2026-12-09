@@ -78,8 +78,8 @@ const MAX_STEPS: u32 = 200_000;
 
 fn run(serialize: bool) -> Outcome {
     set_serialize_outgoing_measurement(serialize);
-    let mut a = ResourceLinkContext::new(DK, LINK_ID, LinkRole::Initiator);
-    let mut b = ResourceLinkContext::new(DK, LINK_ID, LinkRole::Responder);
+    let mut a = ResourceLinkContext::new(DK, LINK_ID, LinkRole::Initiator, min_packet::RNS_MTU);
+    let mut b = ResourceLinkContext::new(DK, LINK_ID, LinkRole::Responder, min_packet::RNS_MTU);
 
     let large = incompressible(32_768, 0xA11C_E000);
     let small = incompressible(300, 0xB0DE_11E5);

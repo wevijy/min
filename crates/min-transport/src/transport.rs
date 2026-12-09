@@ -243,6 +243,21 @@ pub trait Transport: Send {
     fn mtu(&self) -> Option<usize> {
         None
     }
+
+    /// TASK-354: the Link MTU of the hop to neighbour `addr`, the ceiling a
+    /// node clamps a `LinkRequest` heard from `addr` to, and that a relay
+    /// holds a Link packet to on that hop.
+    ///
+    /// Unlike [`Self::mtu`] it is a policy, not what the arm can carry
+    /// whole: BLE reassembles 64 KiB, and still answers the Reticulum floor,
+    /// because a large part on a lossy radio costs more than it saves
+    /// ([`crate::interface_kind::BLE_LINK_MTU`]). On a real node the address
+    /// names the interface, so the default reads it off the address; a
+    /// transport whose edges differ under one address variant (the
+    /// simulator) answers per edge.
+    fn link_mtu_to(&self, addr: &TransportAddr) -> u32 {
+        crate::InterfaceKind::of(addr).link_mtu()
+    }
 }
 
 // ---- impls ----

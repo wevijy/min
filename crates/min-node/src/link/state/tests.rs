@@ -37,6 +37,7 @@ fn session_of_source(
         responder_lp_wire: None,
         source,
         pq: Default::default(),
+        mtu: min_packet::RNS_MTU,
     }
 }
 
@@ -70,6 +71,7 @@ fn make_session(role: LinkRole, at: Instant) -> LinkSession {
         responder_lp_wire: None,
         source: None,
         pq: Default::default(),
+        mtu: min_packet::RNS_MTU,
     }
 }
 

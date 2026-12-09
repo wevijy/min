@@ -11,8 +11,31 @@ use thiserror::Error;
 
 use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType, TransportType};
 
-/// Reticulum MTU (`RNS.Reticulum.MTU`). Goes into signalling_bytes.
+/// Reticulum MTU (`RNS.Reticulum.MTU`): the floor of every Link MTU.
+///
+/// TASK-354: a Link's MTU is negotiated, not this number. The initiator
+/// offers the largest an interface carries, every node the `LinkRequest`
+/// reaches clamps it to the hop it heard it on (`clamp_mtu`), and the
+/// responder signs the result into its `LinkProof`. A request without
+/// signalling, and every packet that is not on a Link, stays at this floor.
 pub const RNS_MTU: u32 = 500;
+
+/// TASK-354: the MTU a Link settles on when `offered` meets a hop of
+/// `ceiling`: the smaller, and never under [`RNS_MTU`], so a narrow hop keeps
+/// the Link at what it was before negotiation.
+pub const fn negotiate_mtu(offered: u32, ceiling: u32) -> u32 {
+    let mtu = if offered < ceiling { offered } else { ceiling };
+    if mtu < RNS_MTU {
+        RNS_MTU
+    } else {
+        mtu
+    }
+}
+
+/// TASK-354: the MTU a signalling field carries; none is [`RNS_MTU`].
+pub fn signalled_mtu(signalling: Option<[u8; SIGNALLING_LEN]>) -> u32 {
+    signalling.map_or(RNS_MTU, |s| parse_signalling(s).0)
+}
 /// The mode field of `signalling_bytes`: RNS's `Link.MODE_AES256_CBC` value,
 /// sent only to fill the field. No receiver reads it (`docs/rns-diff/link.md`
 /// G7); the Link is sealed with XChaCha20-Poly1305 under suite `0x02`
@@ -273,6 +296,22 @@ pub enum LinkParseError {
 }
 
 impl LinkRequest {
+    /// TASK-354: the MTU this request offers.
+    pub fn mtu(&self) -> u32 {
+        signalled_mtu(self.signalling)
+    }
+
+    /// TASK-354: clamp the offered MTU to a hop of `ceiling`. A request
+    /// without signalling offers the floor already and is left as it is.
+    /// The signalling is outside the `link_id` (`compute_link_id`), so a
+    /// relay clamps without changing the Link it names.
+    pub fn clamp_mtu(&mut self, ceiling: u32) {
+        if let Some(s) = self.signalling {
+            let (offered, mode) = parse_signalling(s);
+            self.signalling = Some(signalling_bytes(negotiate_mtu(offered, ceiling), mode));
+        }
+    }
+
     /// Serialize the LR into wire bytes (HEADER_1).
     pub fn to_bytes(&self) -> Vec<u8> {
         let flags = PacketFlags {
@@ -405,6 +444,11 @@ impl LinkRequest {
 }
 
 impl LinkProof {
+    /// TASK-354: the MTU the responder settled the Link on.
+    pub fn mtu(&self) -> u32 {
+        signalled_mtu(self.signalling)
+    }
+
     /// Serialize the LP into wire bytes (HEADER_1).
     pub fn to_bytes(&self) -> Vec<u8> {
         // A special flags byte: when context==LRPROOF, Packet.get_packed_flags forcibly
@@ -653,6 +697,29 @@ mod tests {
         let (mtu, mode) = parse_signalling(s);
         assert_eq!(mtu, RNS_MTU);
         assert_eq!(mode, SIGNALLING_MODE);
+    }
+
+    /// TASK-354: a hop narrows the offer, never widens it, never takes it
+    /// under the floor, keeps the mode, and leaves the `link_id` alone.
+    #[test]
+    fn a_hop_clamps_the_offered_mtu_without_changing_the_link() {
+        let mut lr = fixed_lr();
+        lr.signalling = Some(signalling_bytes(4096, SIGNALLING_MODE));
+        let link_id = compute_link_id(&lr);
+        lr.clamp_mtu(8192);
+        assert_eq!(lr.mtu(), 4096, "a wider hop does not widen the offer");
+        lr.clamp_mtu(1168);
+        assert_eq!(lr.mtu(), 1168);
+        lr.clamp_mtu(255);
+        assert_eq!(lr.mtu(), RNS_MTU, "a hop under the floor keeps the floor");
+        assert_eq!(parse_signalling(lr.signalling.unwrap()).1, SIGNALLING_MODE);
+        assert_eq!(compute_link_id(&lr), link_id);
+
+        let mut bare = fixed_lr();
+        bare.signalling = None;
+        bare.clamp_mtu(4096);
+        assert_eq!(bare.signalling, None);
+        assert_eq!(bare.mtu(), RNS_MTU, "no signalling offers the floor");
     }
 
     #[test]

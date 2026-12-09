@@ -98,8 +98,8 @@ fn pump_one(
 
 fn fresh_pair() -> (ResourceLinkContext, ResourceLinkContext) {
     (
-        ResourceLinkContext::new(DK, LINK_ID, LinkRole::Initiator),
-        ResourceLinkContext::new(DK, LINK_ID, LinkRole::Responder),
+        ResourceLinkContext::new(DK, LINK_ID, LinkRole::Initiator, min_packet::RNS_MTU),
+        ResourceLinkContext::new(DK, LINK_ID, LinkRole::Responder, min_packet::RNS_MTU),
     )
 }
 

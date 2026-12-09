@@ -135,7 +135,12 @@ async fn propagation_upload_resource_multipart_opaque() {
     //    (NOT ResourceLinkState) — its seal_link/open_link (WIRE-CRYPTO-2 S4
     //    directional AEAD) matches what node_loop C expects; a manual
     //    Token::encrypt (CBC) does not fit here.
-    let mut a_ctx = ResourceLinkContext::new(dk_a, lid, min_node::events::LinkRole::Initiator);
+    let mut a_ctx = ResourceLinkContext::new(
+        dk_a,
+        lid,
+        min_node::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
     let (ctx0, adv0) = a_ctx
         .start_send_tracked(
             &envelope,

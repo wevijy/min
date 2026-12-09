@@ -319,7 +319,9 @@ pub const LINK_PQ_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// `min_packet::resource::RANDOM_HASH_SIZE`: random prefix before the payload.
 pub const RESOURCE_RANDOM_PREFIX_LEN: usize = 4;
-/// `min_resource::consts::SDU` = `min_packet::mtu::LINK_MDU`.
+/// `min_resource::consts::SDU` = `min_packet::mtu::LINK_MDU`: the part of a
+/// Link at the Reticulum floor MTU. TASK-354: a Link negotiated above it
+/// slices by its own part, which the node names in [`AdvShape::sdu`].
 pub const RESOURCE_SDU: usize = 438;
 /// `min_packet::resource::compose_adv_flags(true, false, false, false, false,
 /// false)`: the only flag byte an upgrade advertisement may carry.
@@ -1477,6 +1479,9 @@ pub struct AdvShape {
     pub f: u8,
     /// Whether `q` (the request id) is present.
     pub has_request_id: bool,
+    /// TASK-354: the part size of the Link the advertisement came on, which
+    /// `n` is counted by; [`RESOURCE_SDU`] at the floor MTU.
+    pub sdu: usize,
 }
 
 /// An advertisement that is not an upgrade message: dropped, counted in
@@ -1539,9 +1544,9 @@ pub fn upgrade_stream_len(payload_len: usize) -> usize {
     payload_len + RESOURCE_RANDOM_PREFIX_LEN
 }
 
-/// `n` of a stream of `stream_len` bytes: `⌈t / SDU⌉`.
-pub fn upgrade_parts(stream_len: usize) -> usize {
-    stream_len.div_ceil(RESOURCE_SDU)
+/// `n` of a stream of `stream_len` bytes on a Link of part `sdu`: `⌈t / SDU⌉`.
+pub fn upgrade_parts(stream_len: usize, sdu: usize) -> usize {
+    stream_len.div_ceil(sdu)
 }
 
 /// The ADV gate: accept only an advertisement of exactly one of
@@ -1572,7 +1577,7 @@ pub fn adv_gate(adv: &AdvShape, expected_lens: &[usize]) -> Result<usize, AdvRej
             expected: stream_len,
         });
     }
-    let parts = upgrade_parts(upgrade_stream_len(len)) as u64;
+    let parts = upgrade_parts(upgrade_stream_len(len), adv.sdu) as u64;
     if adv.n != parts {
         return Err(AdvReject::Parts {
             got: adv.n,

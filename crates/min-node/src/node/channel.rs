@@ -907,6 +907,7 @@ pub(super) async fn on_link_proof<T: Transport>(
         responder_lp_wire: None,
         source: None,
         pq: Default::default(),
+        mtu: crate::link::initiator::settled_mtu(lp),
     });
     note_and_send_link_rtt(
         transport,
@@ -928,7 +929,12 @@ pub(super) async fn on_link_proof<T: Transport>(
         .resource_links
         .entry(link_id)
         .or_insert_with(|| {
-            ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator)
+            ResourceLinkContext::new(
+                dk,
+                link_id,
+                crate::events::LinkRole::Initiator,
+                state.link_registry.mtu(&link_id),
+            )
         });
     let req_wire = match fetch.purpose.ask(&fetch.channel) {
         Ask::Request(path_hash, data) => {

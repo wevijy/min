@@ -768,8 +768,13 @@ pub fn relay_announce(
 /// observable on its own: otherwise the only witness is a log line,
 /// and a test does not turn red from it.
 pub fn oversize_for_relay(relayed: &DataPacket) -> Option<usize> {
+    oversize_within(relayed, min_packet::mtu::RELAYED_WIRE_MAX)
+}
+
+/// TASK-354: [`oversize_for_relay`] against a ceiling of `max` wire bytes.
+fn oversize_within(relayed: &DataPacket, max: usize) -> Option<usize> {
     let len = relayed.wire_len();
-    (len > min_packet::mtu::RELAYED_WIRE_MAX).then_some(len)
+    (len > max).then_some(len)
 }
 
 /// Prepare a relayed copy of a data packet: `hops` + 1 and our transport id.
@@ -788,13 +793,21 @@ pub fn oversize_for_relay(relayed: &DataPacket) -> Option<usize> {
 /// here would be superfluous — the caller assembles the bytes itself, and only if the packet
 /// passed.
 pub fn prepare_relayed_data(src: &DataPacket) -> Option<DataPacket> {
+    prepare_relayed_data_within(src, min_packet::mtu::RELAYED_WIRE_MAX)
+}
+
+/// TASK-354: [`prepare_relayed_data`] against a ceiling of `max` wire bytes.
+/// A Link packet may be as large as the largest MTU a Link negotiates
+/// (`min_packet::mtu::relayed_wire_max_for`); anything else stays at the
+/// Reticulum floor.
+pub fn prepare_relayed_data_within(src: &DataPacket, max: usize) -> Option<DataPacket> {
     if src.hops >= MAX_HOPS {
         return None;
     }
     let mut relayed = src.clone();
     relayed.hops = src.hops.saturating_add(1);
     relayed.relayed = true;
-    if let Some(len) = oversize_for_relay(&relayed) {
+    if let Some(len) = oversize_within(&relayed, max) {
         // `RELAY-DOES-NOT-CHECK-MTU` (R): the drop is safe now, not from the very
         // start — and this decision rests on the measurement results, not a half-measure.
         // The ceiling
@@ -817,7 +830,7 @@ pub fn prepare_relayed_data(src: &DataPacket) -> Option<DataPacket> {
         // does not kill delivery, it cuts off anomalous traffic.
         tracing::debug!(
             len,
-            max = min_packet::mtu::RELAYED_WIRE_MAX,
+            max,
             "RELAY-OVERSIZE: oversized Data dropped at the relay"
         );
         return None;

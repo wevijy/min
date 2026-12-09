@@ -17,7 +17,16 @@ impl ResourceLinkState {
             proof_knocks: MAX_PROOF_KNOCKS,
             rtt: None,
             last_incoming_window: None,
+            sdu: SDU,
         }
+    }
+
+    /// TASK-354: the part size of a Link negotiated above the floor MTU
+    /// (`min_packet::mtu::link_mdu_for`).
+    #[must_use]
+    pub fn with_sdu(mut self, sdu: usize) -> Self {
+        self.sdu = sdu;
+        self
     }
 
     /// TASK-282: drop the TIME_WAIT trace of an assembled Resource whose
@@ -88,7 +97,7 @@ impl ResourceLinkState {
             compressed,
             prefix_random,
             resource_random,
-            SDU,
+            self.sdu,
             None,
             |p| {
                 let mut stream = p.to_vec();
@@ -167,7 +176,7 @@ impl ResourceLinkState {
             out.sends.push((RESOURCE_RCL_CONTEXT, rhash));
             return;
         }
-        let Ok(mut rx) = ResourceReceiver::accept(&adv, SDU) else {
+        let Ok(mut rx) = ResourceReceiver::accept(&adv, self.sdu) else {
             out.refused_oversize += 1;
             out.sends.push((RESOURCE_RCL_CONTEXT, rhash));
             return;
@@ -229,11 +238,11 @@ impl ResourceLinkState {
         // The cap here is NOT the protocol MTU of 500 B: a frame is legitimately
         // much larger (`MAX_PENDING_FRAME` = 64 KiB), and clamping it would kill
         // preauth fragments and the Resource along with it.
-        if part.len() > SDU {
+        if part.len() > self.sdu {
             out.refused_part_len += 1;
             tracing::warn!(
                 len = part.len(),
-                sdu = SDU,
+                sdu = self.sdu,
                 "resource part longer than SDU — dropped (INBOUND-MTU-UNENFORCED)"
             );
             return;

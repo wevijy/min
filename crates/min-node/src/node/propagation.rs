@@ -1392,9 +1392,9 @@ pub(super) async fn serve_sync_request<T: Transport>(
                 )
                 .await;
 
-            let rctx = resource_links
-                .entry(link_id)
-                .or_insert_with(|| ResourceLinkContext::new(dk, link_id, our_role));
+            let rctx = resource_links.entry(link_id).or_insert_with(|| {
+                ResourceLinkContext::new(dk, link_id, our_role, link_registry.mtu(&link_id))
+            });
             rctx.set_rtt(link_registry.rtt(&link_id));
             for (tid, envelope) in to_send {
                 match rctx.start_send_delivery(&envelope, &random4(), &random4(), tid.clone()) {

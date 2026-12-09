@@ -117,9 +117,28 @@ impl LinkModel {
     /// model, including the one that produced the headline figure `SIM-FIND-13-S4`.
     /// Now the same predicate guards the `scenarios_gate` gate.
     pub fn is_radio(&self) -> bool {
-        self.mtu_policy == MtuPolicy::Fragment || self.bandwidth_bps <= 1_000_000
+        self.mtu_policy == MtuPolicy::Fragment || self.bandwidth_bps <= NARROW_RADIO_BPS
+    }
+
+    /// TASK-354: the Link MTU this channel carries, the ceiling over the
+    /// interface kind's own ([`min_transport::InterfaceKind::link_mtu`]).
+    ///
+    /// A real node reads the Link MTU off the interface; a scene may put a
+    /// radio model on an edge it connects as TCP, so the model clamps too:
+    /// a narrow radio keeps the Reticulum floor, as a real BLE arm does
+    /// ([`min_transport::interface_kind::BLE_LINK_MTU`]), and any other
+    /// channel carries a Link packet in one frame of its `mtu`.
+    pub fn link_mtu_ceiling(&self) -> u32 {
+        if self.bandwidth_bps <= NARROW_RADIO_BPS {
+            return min_transport::interface_kind::BLE_LINK_MTU;
+        }
+        u32::try_from(self.mtu).unwrap_or(u32::MAX)
     }
 }
+
+/// `SIM-RADIO-WITHOUT-MEDIUM`: at or under this bandwidth a channel is a
+/// narrow radio (BLE 700 kbit/s, LoRa 5 kbit/s).
+pub const NARROW_RADIO_BPS: u64 = 1_000_000;
 
 #[cfg(test)]
 mod tests {

@@ -96,4 +96,13 @@ impl Transport for SimInterface {
     fn capacity_bps(&self) -> Option<u64> {
         self.net.narrowest_bandwidth_bps(self.id)
     }
+
+    /// TASK-354: per edge, since one node's edges may carry different channel
+    /// models under one address variant.
+    fn link_mtu_to(&self, addr: &TransportAddr) -> u32 {
+        match self.net.resolve_addr(*addr) {
+            Some(hop) => self.net.link_mtu(self.id, hop),
+            None => min_transport::InterfaceKind::of(addr).link_mtu(),
+        }
+    }
 }

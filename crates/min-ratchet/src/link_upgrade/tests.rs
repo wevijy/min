@@ -1603,11 +1603,12 @@ fn honest_shape(len: usize) -> AdvShape {
     AdvShape {
         t: t as u64,
         d: len as u64,
-        n: upgrade_parts(t) as u64,
+        n: upgrade_parts(t, RESOURCE_SDU) as u64,
         i: 1,
         l: 1,
         f: RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY,
         has_request_id: false,
+        sdu: RESOURCE_SDU,
     }
 }
 
@@ -1615,7 +1616,7 @@ fn honest_shape(len: usize) -> AdvShape {
 fn u19_adv_gate_admits_the_exact_shape_only() {
     // §7.1 spot value: t(1606) = 1606 + 4 = 1610, n = ⌈1610/414⌉ = 4.
     assert_eq!(upgrade_stream_len(1606), 1610);
-    assert_eq!(upgrade_parts(1610), 4);
+    assert_eq!(upgrade_parts(1610, RESOURCE_SDU), 4);
     for len in [
         M1_LEN,
         M1_WITH_CLAIM_LEN,

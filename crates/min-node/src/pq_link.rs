@@ -40,7 +40,7 @@ use min_identity::ADDRESS_LEN;
 use min_identity::{mldsa_verify, PrivateIdentity, PublicIdentity, ML_DSA_65_PUB_LEN};
 use min_packet::link::{
     blind_restore_fingerprint, compute_link_id, signalling_bytes, signed_data_for_proof_pq,
-    LinkProof, LinkRequest, RNS_MTU, SIGNALLING_MODE,
+    LinkProof, LinkRequest, SIGNALLING_MODE,
 };
 use min_packet::LINK_ID_LEN;
 use min_ratchet::pqxdh::{
@@ -49,6 +49,8 @@ use min_ratchet::pqxdh::{
 };
 use rand::Rng;
 use zeroize::Zeroizing;
+
+use crate::link::initiator::OFFERED_MTU;
 
 /// Pending initiated PQ-Link: waiting for the PQ-`LRPROOF` (`link_id` match).
 pub struct PqPendingLink {
@@ -121,7 +123,7 @@ pub fn build_pq_link_request(
         hops: 0,
         initiator_x25519_pub: bundle.x25519_pub,
         initiator_ed25519_pub,
-        signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
+        signalling: Some(signalling_bytes(OFFERED_MTU, SIGNALLING_MODE)),
         restore_marker: None,
         initiator_mlkem_ek: Some(Box::new(bundle.mlkem_ek)),
     };
@@ -168,7 +170,7 @@ pub fn build_pq_restore_link_request(
         hops: 0,
         initiator_x25519_pub: bundle.x25519_pub,
         initiator_ed25519_pub,
-        signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
+        signalling: Some(signalling_bytes(OFFERED_MTU, SIGNALLING_MODE)),
         restore_marker: Some(min_packet::link::RestoreMarker {
             epoch: fingerprint.epoch,
             salt,
@@ -194,9 +196,13 @@ pub fn build_pq_restore_link_request(
 /// Responder: from the PQ-LR, build the PQ-LP (CT + signature over the CT) and derive the 64B
 /// Link session base. `None` means the LR has no ML-KEM EK (PQ-incapable, fail-closed)
 /// or the KEM decode failed. The caller checks addressing/registry (A4c).
+///
+/// TASK-354: `hop_mtu` is the Link MTU of the hop the LR came by
+/// (`Transport::link_mtu_to`); the LP signs the offer clamped to it.
 pub fn respond_pq_link(
     lr: &LinkRequest,
     me: &PrivateIdentity,
+    hop_mtu: u32,
 ) -> Option<(LinkProof, Zeroizing<[u8; 64]>)> {
     let ek = lr.initiator_mlkem_ek.as_ref()?; // fail-closed: no PQ means no Link
     let link_id = compute_link_id(lr);
@@ -209,7 +215,10 @@ pub fn respond_pq_link(
     let base = pq_session_base(&hybrid);
 
     let my_long_term_ed25519_pub = me.public().sign_pub_bytes();
-    let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
+    let signalling = signalling_bytes(
+        min_packet::negotiate_mtu(lr.mtu(), hop_mtu),
+        SIGNALLING_MODE,
+    );
     let signed = signed_data_for_proof_pq(
         &link_id,
         &response.x25519_pub,
@@ -385,6 +394,8 @@ pub enum PqDispatch {
         /// The caller checks it against the propagation hash to mark the session
         /// `Propagation` vs `Delivery` (A4c follow-up: link-data demux).
         matched_dest: [u8; ADDRESS_LEN],
+        /// TASK-354: the MTU the LP settled the Link on.
+        mtu: u32,
     },
     /// The reassembled LP completed the initiated handshake: establish the session
     /// (`link_id`, 64B base) on the initiator's side.
@@ -398,6 +409,9 @@ pub enum PqDispatch {
         /// RNS-C2-S3b: measured handshake RTT (s) = `now − LR_sent`, if
         /// `initiate` recorded a timestamp. The caller sends it in an LRRTT packet.
         rtt: Option<f64>,
+        /// TASK-354: the MTU the responder's LP settled the Link on, clamped
+        /// to the hop it came by.
+        mtu: u32,
     },
     /// Fragment accepted, waiting for more / packet irrelevant (a no-op for the caller).
     Pending,
@@ -561,10 +575,14 @@ impl PqLinkState {
     /// the address check). `is_for_me` is the predicate: is the LR addressed to us?
     /// (the caller compares `lr.destination_hash` with its own destinations;
     /// it is delegated because the node knows the delivery/propagation hashes).
+    ///
+    /// TASK-354: `hop_mtu` is the Link MTU of the hop to `from`
+    /// (`Transport::link_mtu_to`): the pre-Link handshake is one hop.
     pub fn on_fragment<F: Fn(&LinkRequest) -> bool>(
         &mut self,
         frag: &[u8],
         from: TransportAddr,
+        hop_mtu: u32,
         now: Instant,
         me: &PrivateIdentity,
         is_for_me: F,
@@ -609,7 +627,7 @@ impl PqLinkState {
                 );
                 return PqDispatch::RespondBudgetExhausted;
             }
-            let Some((lp, base)) = respond_pq_link(&lr, me) else {
+            let Some((lp, base)) = respond_pq_link(&lr, me, hop_mtu) else {
                 tracing::debug!(?from, "respond_pq_link fail-closed");
                 return PqDispatch::Pending;
             };
@@ -626,6 +644,7 @@ impl PqLinkState {
                 base,
                 framed_lp_fragments,
                 matched_dest: lr.destination_hash,
+                mtu: lp.mtu(),
             };
         }
 
@@ -650,6 +669,7 @@ impl PqLinkState {
                 dest_hash,
                 base,
                 rtt,
+                mtu: min_packet::negotiate_mtu(crate::link::initiator::settled_mtu(&lp), hop_mtu),
             };
         }
 

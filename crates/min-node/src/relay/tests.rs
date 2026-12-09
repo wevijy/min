@@ -1312,7 +1312,8 @@ fn genuine_pq_proof_is_accepted_by_transit() {
         responder.public().to_bytes(),
         Some(Box::new(responder.mldsa_public_bytes())),
     );
-    let (lp, _) = crate::pq_link::respond_pq_link(&built.lr, &responder).expect("respond");
+    let (lp, _) = crate::pq_link::respond_pq_link(&built.lr, &responder, min_packet::RNS_MTU)
+        .expect("respond");
     let transit = LinkTransit {
         via: 3u8,
         dest_hash: RESPONDER_DEST,

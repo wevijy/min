@@ -683,7 +683,9 @@ async fn push_own_bundle<T: Transport>(
         .resources
         .resource_links
         .entry(link_id)
-        .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
+        .or_insert_with(|| {
+            ResourceLinkContext::new(key, link_id, role, state.link_registry.mtu(&link_id))
+        });
     rctx.set_rtt(state.link_registry.rtt(&link_id));
     for attempt in 0..CLIENT_SEND_ATTEMPTS {
         match rctx.start_send_untracked(&own.wire, &random4(), &random4()) {
@@ -733,7 +735,9 @@ async fn send_delivery<T: Transport>(
         .resources
         .resource_links
         .entry(link_id)
-        .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
+        .or_insert_with(|| {
+            ResourceLinkContext::new(key, link_id, role, state.link_registry.mtu(&link_id))
+        });
     rctx.set_rtt(state.link_registry.rtt(&link_id));
     let mut adv: Option<(u8, Vec<u8>)> = None;
     for attempt in 0..CLIENT_SEND_ATTEMPTS {
@@ -801,7 +805,9 @@ async fn send_upload<T: Transport>(
         .resources
         .resource_links
         .entry(link_id)
-        .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
+        .or_insert_with(|| {
+            ResourceLinkContext::new(key, link_id, role, state.link_registry.mtu(&link_id))
+        });
     rctx.set_rtt(state.link_registry.rtt(&link_id));
     let mut adv: Option<(u8, Vec<u8>)> = None;
     for attempt in 0..CLIENT_SEND_ATTEMPTS {

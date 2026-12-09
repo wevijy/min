@@ -320,7 +320,19 @@ pub(super) async fn relay_packet<T: Transport>(
             // inside the function: it is pure, and its only live caller is this one (the
             // second is a `#[test]` in `relay.rs`). If a second live caller appears, the
             // counter must move inside, otherwise it will start undercounting.
-            if let Some(r) = prepare_relayed_data(d) {
+            // TASK-354: a Link packet is held to the largest MTU a Link can
+            // negotiate, not to the hop: the MTU is settled on the path the
+            // LinkRequest took, and a Link whose route moves later (a keepalive
+            // probe binds whichever path answers) keeps it. Dropping it on a
+            // narrower hop would stall the Link; carrying it costs that hop
+            // more, and only until the Link is raised again.
+            let ceiling = match d.target.as_link() {
+                Some(_) => min_packet::mtu::relayed_wire_max_for(
+                    crate::link::initiator::OFFERED_MTU as usize,
+                ),
+                None => min_packet::mtu::RELAYED_WIRE_MAX,
+            };
+            if let Some(r) = prepare_relayed_data_within(d, ceiling) {
                 let wire = r.to_bytes();
                 // SIM-FIND-10: the identity of a packet is relay-invariant (hops and
                 // transport_id lie outside the hash), so a copy that came back around the loop
@@ -482,7 +494,10 @@ pub(super) async fn relay_packet<T: Transport>(
         // does not depend on hops ⇒ both sides converge; non-target nodes silently drop
         // foreign LR/LP/Proof (addressed by dest/link_id/pkt_hash).
         IncomingPacket::LinkRequest(lr) => match relay.admit_link_request(lr, from, now) {
-            LinkRequestRelay::Send { lr: r, .. } => {
+            LinkRequestRelay::Send { lr: mut r, .. } => {
+                // TASK-354: the hop we heard it on narrows the Link's MTU; the
+                // next node clamps for the hop it leaves by.
+                r.clamp_mtu(transport.link_mtu_to(&from));
                 let n = fan_out(
                     transport,
                     from,

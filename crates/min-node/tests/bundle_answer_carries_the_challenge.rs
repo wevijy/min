@@ -89,7 +89,7 @@ async fn owner_answers_about_itself_with_the_askers_challenge() {
         }
     };
     let link_id = built.pending.expected_link_id;
-    let mut rctx = ResourceLinkContext::new(key, link_id, LinkRole::Initiator);
+    let mut rctx = ResourceLinkContext::new(key, link_id, LinkRole::Initiator, min_packet::RNS_MTU);
 
     for (want, challenge) in [
         (PqBundleWant::Prekey, [0xA1; FRESHNESS_LEN]),

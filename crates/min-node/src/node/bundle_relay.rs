@@ -236,7 +236,14 @@ pub(super) async fn ask_storage_node<T: Transport>(
         .resources
         .resource_links
         .entry(link_id)
-        .or_insert_with(|| ResourceLinkContext::new(key.clone(), link_id, role));
+        .or_insert_with(|| {
+            ResourceLinkContext::new(
+                key.clone(),
+                link_id,
+                role,
+                state.link_registry.mtu(&link_id),
+            )
+        });
     for peer in peers {
         let challenge = crate::pq_bundle_session::new_pull_challenge();
         let req = seal_split_request(
@@ -447,7 +454,14 @@ pub(super) async fn ask_member<T: Transport>(
         .resources
         .resource_links
         .entry(link_id)
-        .or_insert_with(|| ResourceLinkContext::new(key.clone(), link_id, role));
+        .or_insert_with(|| {
+            ResourceLinkContext::new(
+                key.clone(),
+                link_id,
+                role,
+                state.link_registry.mtu(&link_id),
+            )
+        });
     let still: Vec<_> = peers
         .into_iter()
         .filter(|peer| waits(state, peer))

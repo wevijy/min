@@ -54,8 +54,8 @@ fn advertise_and_hold(
     let mut link_id = [0u8; 16];
     link_id[..2].copy_from_slice(&n.to_be_bytes());
     link_id[2] = rx_role as u8;
-    let mut tx = ResourceLinkContext::new(DK, link_id, tx_role);
-    let mut rx = ResourceLinkContext::new(DK, link_id, rx_role);
+    let mut tx = ResourceLinkContext::new(DK, link_id, tx_role, min_packet::RNS_MTU);
+    let mut rx = ResourceLinkContext::new(DK, link_id, rx_role, min_packet::RNS_MTU);
     let nonce = n.to_be_bytes();
     let (ctx, adv) = tx
         .start_send_tracked(

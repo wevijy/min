@@ -15,6 +15,10 @@
 //!
 //! Run: `cargo nextest run -p min-sim --no-capture --run-ignored only
 //! -E 'binary(link_mtu_measure_sim)'`.
+//!
+//! The three tests at the end hold the negotiated Link MTU on smaller scenes
+//! of the same shape: a wire carries parts above the Reticulum floor, a BLE
+//! edge and a BLE relay keep the floor.
 
 #![allow(clippy::print_stdout)]
 
@@ -118,9 +122,7 @@ async fn measure(
     .expect("spawn");
     let drive = async {
         loop {
-            let Some((_node, at_ms, ev)) = run.next_event().await else {
-                return None;
-            };
+            let (_node, at_ms, ev) = run.next_event().await?;
             let NodeEvent::FileTransfer { file_id, status } = ev else {
                 continue;
             };
@@ -243,4 +245,99 @@ async fn measure_bridge_512_kib() {
         .await;
         print("bridge", seed, bytes, &m);
     }
+}
+
+/// TASK-354: the mean Resource part on the wire of a finished pull.
+fn mean_part(m: &Measured) -> u64 {
+    assert!(m.done_ms.is_some(), "the pull finished");
+    assert!(m.parts > 0, "the transfer went by Resource");
+    m.part_bytes / m.parts
+}
+
+/// TASK-354: over one TCP wire the Link settles above the Reticulum floor,
+/// and the file costs fewer wire bytes. With the MTU fixed at 500 the mean
+/// part on the wire is 498 B and the wire 1.17 B per byte of file
+/// (`measure_tcp_8_mib`).
+#[tokio::test(start_paused = true)]
+async fn a_pull_over_a_wire_rides_parts_above_the_floor() {
+    let bytes = MIB;
+    let m = measure(
+        333,
+        2,
+        wired_link(),
+        Vec::new(),
+        NodeId(0),
+        NodeId(1),
+        None,
+        bytes,
+        Duration::from_secs(300),
+    )
+    .await;
+    print("tcp", 333, bytes, &m);
+    let part = mean_part(&m);
+    assert!(
+        part > u64::from(min_packet::RNS_MTU),
+        "mean part {part} B: the Link stayed at the floor"
+    );
+    assert!(
+        m.wire * 100 < bytes * 110,
+        "{} B on the wire for {bytes} B of file",
+        m.wire
+    );
+}
+
+/// TASK-354: one BLE edge keeps the Link at the floor; the responder clamps
+/// the offer to the hop the request came by.
+#[tokio::test(start_paused = true)]
+async fn a_pull_over_ble_keeps_parts_at_the_floor() {
+    let bytes = MIB / 8;
+    let m = measure(
+        1,
+        2,
+        LinkModel::preset_ble(),
+        Vec::new(),
+        NodeId(0),
+        NodeId(1),
+        None,
+        bytes,
+        Duration::from_secs(600),
+    )
+    .await;
+    print("ble", 1, bytes, &m);
+    let part = mean_part(&m);
+    assert!(
+        part <= u64::from(min_packet::RNS_MTU),
+        "mean part {part} B over BLE"
+    );
+}
+
+/// TASK-354, the TASK-643 shape: the file comes from the wire's end to the
+/// BLE end across a relay. The relay clamps the request to the BLE hop it
+/// heard it on, so the Link settles at the floor although the responder's
+/// own hop is a wire.
+#[tokio::test(start_paused = true)]
+async fn a_pull_across_a_ble_relay_keeps_parts_at_the_floor() {
+    let bytes = MIB / 8;
+    let m = measure(
+        1,
+        3,
+        wired_link(),
+        vec![LinkOverride {
+            a: NodeId(0),
+            b: NodeId(1),
+            link: LinkModel::preset_ble(),
+        }],
+        NodeId(2),
+        NodeId(0),
+        Some(NodeId(1)),
+        bytes,
+        Duration::from_secs(600),
+    )
+    .await;
+    print("bridge", 1, bytes, &m);
+    let part = mean_part(&m);
+    assert!(
+        part <= u64::from(min_packet::RNS_MTU),
+        "mean part {part} B across the BLE relay"
+    );
 }

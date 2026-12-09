@@ -3347,6 +3347,7 @@ mod node_helper_tests {
             responder_lp_wire: None,
             source: None,
             pq: Default::default(),
+            mtu: min_packet::RNS_MTU,
         });
 
         let gate = PropagationGate::from_config(&PropagationConfig::default());
@@ -3462,6 +3463,7 @@ mod node_helper_tests {
             responder_lp_wire: None,
             source: None,
             pq: Default::default(),
+            mtu: min_packet::RNS_MTU,
         });
         assert!(
             evicted.is_none(),
@@ -6848,6 +6850,7 @@ mod group_meta_resource_push {
             responder_lp_wire: None,
             source: None,
             pq,
+            mtu: min_packet::RNS_MTU,
         });
         assert!(evicted.is_none(), "the first session evicts no one");
         reg
@@ -7127,8 +7130,12 @@ mod group_meta_resource_push {
         // the receiver's replies are wrapped in `new_for_link`, the frames are
         // counted along the way. Without this the arm would measure one ADV and declare
         // the budget respected, knowing nothing about the parts.
-        let mut rx =
-            ResourceLinkContext::new(link_key, link_id, crate::events::LinkRole::Responder);
+        let mut rx = ResourceLinkContext::new(
+            link_key,
+            link_id,
+            crate::events::LinkRole::Responder,
+            min_packet::RNS_MTU,
+        );
         let mut frames: Vec<Vec<u8>> = Vec::new();
         let mut assembled: Option<Vec<u8>> = None;
         let mut pending: Vec<Vec<u8>> = std::mem::take(&mut *sent.lock().expect("mutex"));
@@ -7471,8 +7478,12 @@ mod group_meta_resource_push {
 
             /// Run a Resource to its end at B; the bytes B assembled.
             fn assemble_at_b(&mut self, mut pending: Vec<Vec<u8>>) -> Option<Vec<u8>> {
-                let mut rx =
-                    ResourceLinkContext::new(LINK_KEY, LINK_ID, crate::events::LinkRole::Responder);
+                let mut rx = ResourceLinkContext::new(
+                    LINK_KEY,
+                    LINK_ID,
+                    crate::events::LinkRole::Responder,
+                    min_packet::RNS_MTU,
+                );
                 for _round in 0..64 {
                     let mut next = Vec::new();
                     for frame in pending.drain(..) {
@@ -8361,7 +8372,12 @@ mod role_change_delivery {
 #[test]
 fn an_untracked_transfer_in_flight_keeps_the_link_context() {
     let link_id = [7u8; min_packet::LINK_ID_LEN];
-    let mut rctx = ResourceLinkContext::new([3u8; 64], link_id, crate::events::LinkRole::Initiator);
+    let mut rctx = ResourceLinkContext::new(
+        [3u8; 64],
+        link_id,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
     rctx.start_send_untracked(&[0u8; 900], &random4(), &random4())
         .expect("start")
         .expect("serialize_outgoing is off: the send starts at once");
@@ -9277,6 +9293,7 @@ mod pair_transfer_node_tests {
                 responder_lp_wire: None,
                 source: None,
                 pq: Default::default(),
+                mtu: min_packet::RNS_MTU,
             });
         let registry = &mut b.state.link_registry;
         assert!(registry.set_upgrading(&link_id, crate::link::state::UpgradeStage::AwaitFin));
@@ -9995,6 +10012,7 @@ mod pair_carry_direct_tests {
                     responder_lp_wire: None,
                     source: None,
                     pq,
+                    mtu: min_packet::RNS_MTU,
                 });
             assert!(evicted.is_none(), "scene: the only Link");
             let dir = crate::link::state::LinkRole::Responder.tx_dir();
@@ -10134,8 +10152,12 @@ mod pair_carry_direct_tests {
         /// B runs the Resources A sent on `link_id` to their end; what B
         /// assembled, in order.
         fn assemble_at_b(&mut self, link_id: [u8; 16], b_key: [u8; 64]) -> Vec<Vec<u8>> {
-            let mut rx =
-                ResourceLinkContext::new(b_key, link_id, crate::events::LinkRole::Responder);
+            let mut rx = ResourceLinkContext::new(
+                b_key,
+                link_id,
+                crate::events::LinkRole::Responder,
+                min_packet::RNS_MTU,
+            );
             let mut assembled = Vec::new();
             let mut pending = self.out.take();
             for _round in 0..256 {
@@ -12136,12 +12158,13 @@ mod bundle_relay_node_tests {
                     responder_lp_wire: None,
                     source: None,
                     pq,
+                    mtu: min_packet::RNS_MTU,
                 });
             assert!(evicted.is_none(), "scene: room for the Link");
-            self.state
-                .resources
-                .resource_links
-                .insert(link_id, ResourceLinkContext::new(KEY, link_id, role));
+            self.state.resources.resource_links.insert(
+                link_id,
+                ResourceLinkContext::new(KEY, link_id, role, min_packet::RNS_MTU),
+            );
         }
 
         /// The far end of `link_id` and this node run Resource frames to
@@ -12198,8 +12221,12 @@ mod bundle_relay_node_tests {
 
         /// The far end of the sync Link pushes `wire` onto this node.
         async fn take_push(&mut self, wire: &[u8]) {
-            let mut far =
-                ResourceLinkContext::new(KEY, SYNC_LINK, crate::events::LinkRole::Initiator);
+            let mut far = ResourceLinkContext::new(
+                KEY,
+                SYNC_LINK,
+                crate::events::LinkRole::Initiator,
+                min_packet::RNS_MTU,
+            );
             let adv = far
                 .start_send_untracked(wire, &random4(), &random4())
                 .expect("start")
@@ -12241,8 +12268,12 @@ mod bundle_relay_node_tests {
                 &mut self.state,
             )
             .await;
-            let mut far =
-                ResourceLinkContext::new(KEY, link_id, crate::events::LinkRole::Initiator);
+            let mut far = ResourceLinkContext::new(
+                KEY,
+                link_id,
+                crate::events::LinkRole::Initiator,
+                min_packet::RNS_MTU,
+            );
             self.pump(link_id, &mut far, Vec::new()).await
         }
     }
@@ -13883,8 +13914,12 @@ mod bundle_relay_node_tests {
                 Clock::real().unix_secs_f64(),
                 &vec![0x42; body_len],
             );
-            let mut far =
-                ResourceLinkContext::new(KEY, ASK_LINK, crate::events::LinkRole::Initiator);
+            let mut far = ResourceLinkContext::new(
+                KEY,
+                ASK_LINK,
+                crate::events::LinkRole::Initiator,
+                min_packet::RNS_MTU,
+            );
             let adv = far
                 .start_send_untracked(&wire, &random4(), &random4())
                 .expect("start")
@@ -14075,8 +14110,12 @@ mod bundle_relay_node_tests {
             &KEY,
         )
         .await;
-        let mut bob_end =
-            ResourceLinkContext::new(KEY, CHAT_LINK, crate::link::state::LinkRole::Responder);
+        let mut bob_end = ResourceLinkContext::new(
+            KEY,
+            CHAT_LINK,
+            crate::link::state::LinkRole::Responder,
+            min_packet::RNS_MTU,
+        );
         let assembled = alice.pump(CHAT_LINK, &mut bob_end, Vec::new()).await;
         assert_eq!(
             assembled.len(),
@@ -14842,6 +14881,7 @@ mod first_contact_a4_gate_tests {
             responder_lp_wire: None,
             source: None,
             pq: Default::default(),
+            mtu: min_packet::RNS_MTU,
         };
         session.pq.security = security(&alice, alice_dest);
         let _ = state.link_registry.insert(session);

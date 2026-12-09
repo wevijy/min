@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_packet::link::{
-    compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, LinkRequest, RNS_MTU,
+    compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, LinkRequest,
     SIGNALLING_MODE,
 };
 use min_packet::{AnnouncePacket, DataPacket};

@@ -188,7 +188,9 @@ async fn send_body<T: Transport>(
         .resources
         .resource_links
         .entry(link_id)
-        .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
+        .or_insert_with(|| {
+            ResourceLinkContext::new(key, link_id, role, state.link_registry.mtu(&link_id))
+        });
     for _ in 0..PEER_SEND_ATTEMPTS {
         match rctx.start_send_untracked(&body, &random4(), &random4()) {
             Ok(Some((context, payload))) => {

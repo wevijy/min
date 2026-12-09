@@ -423,7 +423,9 @@ async fn send_segment<T: Transport>(
         .resources
         .resource_links
         .entry(link_id)
-        .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
+        .or_insert_with(|| {
+            ResourceLinkContext::new(key, link_id, role, state.link_registry.mtu(&link_id))
+        });
     rctx.set_rtt(state.link_registry.rtt(&link_id));
     // A start fails only on a resource-hash collision, which fresh
     // randomness resolves.

@@ -13,9 +13,33 @@ fn pq_handshake_roundtrip_matching_base() {
         Some(Box::new(responder.mldsa_public_bytes())),
     );
 
-    let (lp, resp_base) = respond_pq_link(&built.lr, &responder).expect("respond");
+    let (lp, resp_base) =
+        respond_pq_link(&built.lr, &responder, min_packet::RNS_MTU).expect("respond");
     let init_base = finish_pq_link(built.pending, &lp).expect("finish");
     assert_eq!(&init_base[..], &resp_base[..], "session-base must match");
+}
+
+/// TASK-354: the PQ LinkRequest offers the largest MTU, the responder signs
+/// it clamped to the hop it came by, and the initiator settles on that.
+#[test]
+fn a_pq_link_settles_on_the_mtu_of_its_hop() {
+    let responder = PrivateIdentity::generate();
+    for (hop, settled) in [
+        (min_packet::RNS_MTU, min_packet::RNS_MTU),
+        (1168, 1168),
+        (OFFERED_MTU * 2, OFFERED_MTU),
+    ] {
+        let built = build_pq_link_request(
+            [0x42; ADDRESS_LEN],
+            responder.public().to_bytes(),
+            Some(Box::new(responder.mldsa_public_bytes())),
+        );
+        assert_eq!(built.lr.mtu(), OFFERED_MTU);
+        let (lp, _) = respond_pq_link(&built.lr, &responder, hop).expect("respond");
+        assert_eq!(lp.mtu(), settled, "hop {hop}");
+        assert_eq!(crate::link::initiator::settled_mtu(&lp), settled);
+        finish_pq_link(built.pending, &lp).expect("the settled MTU is signed, not stripped");
+    }
 }
 
 /// Signature over the CT: a tampered CT ⇒ the initiator's verify fails ⇒ None.
@@ -28,7 +52,7 @@ fn tampered_ct_fails_signature() {
         responder_lt_pub,
         Some(Box::new(responder.mldsa_public_bytes())),
     );
-    let (mut lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
+    let (mut lp, _) = respond_pq_link(&built.lr, &responder, min_packet::RNS_MTU).expect("respond");
     // corrupt the CT: the signature over signed_data_for_proof_pq will not match
     if let Some(ct) = lp.responder_mlkem_ct.as_mut() {
         ct[0] ^= 0xFF;
@@ -47,7 +71,7 @@ fn wrong_responder_identity_rejected() {
         attacker.public().to_bytes(),
         Some(Box::new(attacker.mldsa_public_bytes())),
     );
-    let (lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
+    let (lp, _) = respond_pq_link(&built.lr, &responder, min_packet::RNS_MTU).expect("respond");
     assert!(finish_pq_link(built.pending, &lp).is_none());
 }
 
@@ -67,7 +91,7 @@ fn lp_without_a_bound_mldsa_key_is_rejected() {
     // The initiator does not know the peer's ML-DSA key; the LP itself is honest —
     // the responder signed both halves.
     let built = build_pq_link_request([0x42; ADDRESS_LEN], responder.public().to_bytes(), None);
-    let (lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
+    let (lp, _) = respond_pq_link(&built.lr, &responder, min_packet::RNS_MTU).expect("respond");
     assert!(
         lp.responder_mldsa_sig.is_some(),
         "test precondition: LP carries an ML-DSA signature, there is nothing to check it \
@@ -150,7 +174,7 @@ fn non_pq_lr_rejected_fail_closed() {
     let responder = PrivateIdentity::generate();
     let mut built = build_pq_link_request([0x42; ADDRESS_LEN], responder.public().to_bytes(), None);
     built.lr.initiator_mlkem_ek = None; // classical LR
-    assert!(respond_pq_link(&built.lr, &responder).is_none());
+    assert!(respond_pq_link(&built.lr, &responder, min_packet::RNS_MTU).is_none());
 }
 
 /// Splice: an LP from handshake-A cannot be applied to pending-B (link_id mismatch).
@@ -168,7 +192,8 @@ fn lp_link_id_mismatch_rejected() {
         responder_lt_pub,
         Some(Box::new(responder.mldsa_public_bytes())),
     );
-    let (lp_a, _) = respond_pq_link(&built_a.lr, &responder).expect("respond A");
+    let (lp_a, _) =
+        respond_pq_link(&built_a.lr, &responder, min_packet::RNS_MTU).expect("respond A");
     // pending B + LP A ⇒ the link_id will not match
     assert!(finish_pq_link(built_b.pending, &lp_a).is_none());
 }
@@ -195,7 +220,16 @@ fn a_node_does_not_answer_a_preauth_pq_link_request() {
     let outcomes: Vec<_> = init
         .framed_fragments
         .iter()
-        .map(|framed| resp_state.on_fragment(&framed[1..], from, now, &responder, |_| true))
+        .map(|framed| {
+            resp_state.on_fragment(
+                &framed[1..],
+                from,
+                min_packet::RNS_MTU,
+                now,
+                &responder,
+                |_| true,
+            )
+        })
         .collect();
     assert!(
         matches!(outcomes.last(), Some(PqDispatch::ResponderDisabled)),
@@ -245,12 +279,20 @@ fn pq_link_state_full_glue_roundtrip() {
     let mut resp_out = None;
     for framed in &init.framed_fragments {
         let frag = &framed[1..];
-        match resp_state.on_fragment(frag, init_addr, now, &responder, |_| true) {
+        match resp_state.on_fragment(
+            frag,
+            init_addr,
+            min_packet::RNS_MTU,
+            now,
+            &responder,
+            |_| true,
+        ) {
             PqDispatch::RespondAndEstablish {
                 link_id,
                 base,
                 framed_lp_fragments,
                 matched_dest,
+                mtu: _,
             } => {
                 assert_eq!(link_id, init.expected_link_id);
                 assert_eq!(matched_dest, dest, "matched_dest = LR destination");
@@ -270,12 +312,15 @@ fn pq_link_state_full_glue_roundtrip() {
     let init_me = PrivateIdentity::generate(); // LP verify needs no initiator long-term key
     for framed in &lp_frags {
         let frag = &framed[1..];
-        match init_state.on_fragment(frag, resp_addr, now, &init_me, |_| true) {
+        match init_state.on_fragment(frag, resp_addr, min_packet::RNS_MTU, now, &init_me, |_| {
+            true
+        }) {
             PqDispatch::FinishAndEstablish {
                 link_id,
                 dest_hash,
                 base,
                 rtt,
+                mtu: _,
             } => {
                 assert_eq!(link_id, init.expected_link_id);
                 assert_eq!(dest_hash, dest);
@@ -338,7 +383,14 @@ fn respond_budget_caps_preauth_pq_work_per_window() {
         let init = init_state.initiate(dest, responder_lt_pub, None, [hs_seed; 16], now);
         let mut outcome = PqDispatch::Pending;
         for framed in &init.framed_fragments {
-            outcome = resp_state.on_fragment(&framed[1..], from, now, responder, |_| true);
+            outcome = resp_state.on_fragment(
+                &framed[1..],
+                from,
+                min_packet::RNS_MTU,
+                now,
+                responder,
+                |_| true,
+            );
         }
         outcome
     }
@@ -435,7 +487,8 @@ fn pq_restore_lr_carries_ek_and_marker() {
                 the wire"
     );
     // A full handshake over the restore LR ⇒ a symmetric base.
-    let (lp, resp_base) = respond_pq_link(&built.lr, &responder).expect("respond");
+    let (lp, resp_base) =
+        respond_pq_link(&built.lr, &responder, min_packet::RNS_MTU).expect("respond");
     let init_base = finish_pq_link(built.pending, &lp).expect("finish");
     assert_eq!(&init_base[..], &resp_base[..]);
 }
@@ -454,7 +507,7 @@ fn bound_mldsa_mismatch_rejected_even_with_valid_ed25519() {
         responder.public().to_bytes(),
         Some(Box::new(attacker.mldsa_public_bytes())),
     );
-    let (lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
+    let (lp, _) = respond_pq_link(&built.lr, &responder, min_packet::RNS_MTU).expect("respond");
     assert!(
         finish_pq_link(built.pending, &lp).is_none(),
         "Ed25519 ok, but bound ML-DSA ≠ signer ⇒ reject"
@@ -470,7 +523,7 @@ fn tampered_mldsa_sig_rejected() {
         responder.public().to_bytes(),
         Some(Box::new(responder.mldsa_public_bytes())),
     );
-    let (mut lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
+    let (mut lp, _) = respond_pq_link(&built.lr, &responder, min_packet::RNS_MTU).expect("respond");
     if let Some(sig) = lp.responder_mldsa_sig.as_mut() {
         sig[0] ^= 0xFF;
     }
@@ -487,7 +540,7 @@ fn missing_mldsa_sig_rejected_when_bound() {
         responder.public().to_bytes(),
         Some(Box::new(responder.mldsa_public_bytes())),
     );
-    let (mut lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
+    let (mut lp, _) = respond_pq_link(&built.lr, &responder, min_packet::RNS_MTU).expect("respond");
     lp.responder_mldsa_sig = None; // strip PQ-proof
     assert!(finish_pq_link(built.pending, &lp).is_none());
 }
