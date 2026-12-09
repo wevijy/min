@@ -7,6 +7,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -141,6 +142,51 @@ class LocalVideoPreviewTest {
     }
 
     @Test
+    fun a_parse_that_never_returns_does_not_block_the_next_request() = runBlocking {
+        val hang = CountDownLatch(1)
+        var called = 0
+        try {
+            // Hung in the media server: it holds the permit and never returns.
+            assertNull(LocalPreviewParses.run(timeoutMs = SHORT_MS, graceMs = WAIT_S * 1000) { hang.await(); built })
+            val started = System.nanoTime()
+            val next = withTimeoutOrNull(WAIT_S * 1000) {
+                LocalPreviewParses.run(timeoutMs = SHORT_MS, graceMs = WAIT_S * 1000) { called++; built }
+            }
+            val tookMs = (System.nanoTime() - started) / 1_000_000
+            assertNull(next)
+            assertTrue("the next request waited $tookMs ms for the hung parse", tookMs < SHORT_MS * 4)
+            assertEquals(0, called)
+        } finally {
+            hang.countDown()
+            awaitParsesIdle()
+        }
+    }
+
+    @Test
+    fun a_hung_parse_turns_local_previews_off_until_a_purge() = runBlocking {
+        val hang = CountDownLatch(1)
+        var called = 0
+        try {
+            assertNull(LocalPreviewParses.run(timeoutMs = SHORT_MS, graceMs = SHORT_MS) { hang.await(); built })
+            Thread.sleep(SHORT_MS * 4) // past its time and the grace: hung
+        } finally {
+            hang.countDown() // the permit comes back, the poison stays
+            awaitParsesIdle()
+        }
+        assertNull(LocalPreviewParses.run { called++; built })
+        assertEquals("the retriever ran after a hung parse", 0, called)
+        LocalVideoPreviews.clear() // the purge lifts it: a live control for the zero above
+        assertSame(built, LocalPreviewParses.run { called++; built })
+        assertEquals(1, called)
+    }
+
+    private fun awaitParsesIdle() {
+        val until = System.nanoTime() + WAIT_S * 1_000_000_000
+        while (LocalPreviewParses.freePermits < LOCAL_PREVIEW_PARSES && System.nanoTime() < until) Thread.sleep(10)
+        assertEquals("a parse still holds its permit", LOCAL_PREVIEW_PARSES, LocalPreviewParses.freePermits)
+    }
+
+    @Test
     fun a_preview_built_across_a_purge_is_not_kept() = runBlocking {
         val id = "cd".repeat(32)
         val shown = LocalVideoPreviews.getOrBuild(id) {
@@ -163,5 +209,6 @@ class LocalVideoPreviewTest {
         const val WATCHDOG_MS = 50L
         const val SLOW_PARSE_MS = 300L
         const val WAIT_S = 5L
+        const val SHORT_MS = 100L
     }
 }

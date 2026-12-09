@@ -13,6 +13,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
@@ -28,7 +30,9 @@ import uniffi.min_ffi.FilePreview
  * - every read fails after [LOCAL_PREVIEW_TIMEOUT_MS] ([DeadlineDataSource]),
  *   and a watchdog releases the retriever then ([underWatchdog]);
  * - one parse at a time ([LocalPreviewParses]); a file that failed is not
- *   parsed again in this process ([LocalVideoPreviews]).
+ *   parsed again in this process ([LocalVideoPreviews]);
+ * - a parse that never returns poisons local previews until the next purge:
+ *   the feed keeps working, the bubbles just have no frames (fails closed).
  *
  * Why no process of our own. The parse does not run in the app:
  * `MediaMetadataRetriever` is a client of the `media.player` service — its
@@ -63,6 +67,12 @@ internal const val LOCAL_PREVIEW_TIMEOUT_MS = 5_000L
 /** Parses of downloaded files at a time. */
 internal const val LOCAL_PREVIEW_PARSES = 1
 
+/**
+ * How long past [LOCAL_PREVIEW_TIMEOUT_MS] (when the watchdog has released
+ * the retriever) a parse may still run before it counts as hung.
+ */
+internal const val LOCAL_PREVIEW_HUNG_GRACE_MS = 10_000L
+
 /** Videos whose built preview is kept: a long chat's worth. */
 private const val LOCAL_PREVIEWS_MAX = 64
 
@@ -89,6 +99,7 @@ object LocalVideoPreviews {
         generation++
         cache.evictAll()
         failed.clear()
+        LocalPreviewParses.reset()
     }
 
     /**
@@ -116,15 +127,47 @@ object LocalVideoPreviews {
  * TASK-634: one parse at a time ([LOCAL_PREVIEW_PARSES]). The permit is
  * held until the parse itself ends, not its waiter: a parse the bubble
  * stopped waiting for after [LOCAL_PREVIEW_TIMEOUT_MS] still holds the next
- * one back, so parses that run on do not pile up.
+ * one back, so parses that run on do not pile up. A request that gets no
+ * permit within its time gets no preview, and leaves nothing waiting.
+ *
+ * A parse still running [LOCAL_PREVIEW_HUNG_GRACE_MS] after its time is
+ * hung in the media server: its permit may never come back. It poisons
+ * local previews until [reset] (the purge, [LocalVideoPreviews.clear]):
+ * nothing more is parsed, and the bubbles show the tile without a frame.
  */
 internal object LocalPreviewParses {
     private val permits = Semaphore(LOCAL_PREVIEW_PARSES)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** [parse]'s answer, or `null` when it failed or did not end in [timeoutMs]. */
-    suspend fun <T : Any> run(timeoutMs: Long = LOCAL_PREVIEW_TIMEOUT_MS, parse: () -> T?): T? {
-        permits.acquire()
+    @Volatile
+    private var poisoned = false
+
+    /** Permits free now; a test waits on it for a parse to end. */
+    internal val freePermits: Int get() = permits.availablePermits
+
+    /** The purge lifts the poison; a parse still hung poisons again when its time is up. */
+    fun reset() {
+        poisoned = false
+    }
+
+    /** [parse]'s answer, or `null` when it failed, did not end in [timeoutMs], got no permit, or parses are poisoned. */
+    suspend fun <T : Any> run(
+        timeoutMs: Long = LOCAL_PREVIEW_TIMEOUT_MS,
+        graceMs: Long = LOCAL_PREVIEW_HUNG_GRACE_MS,
+        parse: () -> T?,
+    ): T? {
+        if (poisoned) return null
+        // A timeout may land right after the permit is taken: the flag, not the result, says whether it was.
+        var acquired = false
+        withTimeoutOrNull(timeoutMs) {
+            permits.acquire()
+            acquired = true
+        }
+        if (!acquired) return null
+        if (poisoned) {
+            permits.release()
+            return null
+        }
         val job = scope.async {
             try {
                 runCatching(parse).onFailure { Timber.w(it, "local video preview failed") }.getOrNull()
@@ -132,6 +175,12 @@ internal object LocalPreviewParses {
                 permits.release()
             }
         }
+        val hung = scope.launch {
+            delay(timeoutMs + graceMs)
+            poisoned = true
+            Timber.w("local video preview parse hung; frames off until the next purge")
+        }
+        job.invokeOnCompletion { hung.cancel() }
         return withTimeoutOrNull(timeoutMs) { job.await() }
     }
 }
