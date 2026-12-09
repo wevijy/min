@@ -15,7 +15,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.coroutine.launchFfi
@@ -23,7 +25,8 @@ import org.min.android.media.FileProxyProvider
 import org.min.android.media.LocalVideoPreviews
 import org.min.android.media.PlayableVideo
 import org.min.android.media.isVideoFile
-import org.min.android.media.videoPreview
+import org.min.android.media.LOCAL_PREVIEW_TIMEOUT_MS
+import org.min.android.media.localVideoPreview
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.FileMeta
@@ -190,16 +193,16 @@ class FileActions internal constructor(
      * brought no preview, built from the file itself ([videoPreview]);
      * `null` when it is no video or gives neither.
      */
-    suspend fun localPreview(fileIdHex: String): FilePreview? {
-        LocalVideoPreviews.get(fileIdHex)?.let { return it }
-        val video = playable(fileIdHex) ?: return null
-        val preview = withContext(Dispatchers.IO) {
-            runCatching { videoPreview(video, app.nodeRepository.filePreviewMaxBytes().toInt()) }
-                .onFailure { Timber.w(it, "local video preview failed") }
-                .getOrNull()
-        } ?: return null
-        LocalVideoPreviews.put(fileIdHex, preview)
-        return preview
+    suspend fun localPreview(fileIdHex: String): FilePreview? = LocalVideoPreviews.getOrBuild(fileIdHex) {
+        val video = playable(fileIdHex) ?: return@getOrBuild null
+        // The reads fail at the deadline; this stops the wait for a parse that runs on regardless.
+        withTimeoutOrNull(LOCAL_PREVIEW_TIMEOUT_MS) {
+            runInterruptible(Dispatchers.IO) {
+                runCatching { localVideoPreview(video, app.nodeRepository.filePreviewMaxBytes().toInt()) }
+                    .onFailure { Timber.w(it, "local video preview failed") }
+                    .getOrNull()
+            }
+        }
     }
 
     /** `ACTION_SEND` of the file as a virtual file; `null` when unknown. */

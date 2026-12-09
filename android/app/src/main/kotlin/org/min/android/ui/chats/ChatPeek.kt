@@ -146,7 +146,8 @@ internal fun rememberChatPeek(nodeVm: NodeViewModel): (String) -> ChatPeekSource
     val readOnlyFiles = remember(nodeVm) {
         FileRefActions(
             info = nodeVm.files::info,
-            localPreview = nodeVm.files::localPreview,
+            // TASK-634 security review: the peek is read-only and parses nothing a peer sent.
+            localPreview = { null },
             download = { _, _ -> },
             pause = {},
             open = {},
