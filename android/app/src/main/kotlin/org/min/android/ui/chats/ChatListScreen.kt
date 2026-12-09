@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.ui.chat.ChatMsg
 import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeUiState
 import org.min.android.service.NodeViewModel
@@ -76,6 +77,7 @@ import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.fabClearance
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.SheetAction
 import org.min.android.ui.components.NoSearchResults
 import org.min.android.ui.components.SearchMoreLine
 import org.min.android.ui.components.dateAndTime
@@ -126,6 +128,8 @@ fun ChatListScreen(
 ) {
     val ui by nodeVm.state.collectAsStateWithLifecycle()
     val feed by nodeVm.unifiedFeed.collectAsStateWithLifecycle()
+    // TASK-673: the long-press peek of a chat row.
+    val peekSource = rememberChatPeek(nodeVm)
     // TASK-572: the drafts are read as the list shows, the store unlocked by
     // then; a chat left with one keeps the map in step itself.
     val appCtx = LocalContext.current.applicationContext
@@ -399,6 +403,8 @@ fun ChatListScreen(
                                         // it sent one (`min:avatar`).
                                         photo = ui.peerAvatars[item.peerHashHex],
                                         onOpen = { onOpenChat(item.peerHashHex, item.title) },
+                                        // TASK-673: the peek reads the chat's loaded messages, never its read state.
+                                        peek = peekSource(item.peerHashHex),
                                         onTogglePin = {
                                             nodeVm.contacts.setChatPinned(item.stableKey, !item.pinned)
                                         },
@@ -551,6 +557,7 @@ internal fun DirectRow(
     onRename: (String) -> Unit,
     onBlock: () -> Unit,
     onDelete: () -> Unit,
+    peek: ChatPeekSource = ChatPeekSource(messages = { emptyList() }),
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     // TASK-658: the long press, the pin and the confirmed delete answer with a touch.
@@ -685,38 +692,39 @@ internal fun DirectRow(
                 }
             }
         }
-        DropdownMenu(
-            expanded = menuOpen,
-            onDismissRequest = { menuOpen = false },
-        ) {
-            PinMenuItem(
-                pinned = item.pinned,
-                onClick = {
+        // TASK-673: the long press peeks at the chat without reading it; the
+        // chat's actions sit under the peek.
+        if (menuOpen) {
+            ChatPeekSheet(
+                title = item.title,
+                photo = photo,
+                source = peek,
+                onOpen = {
+                    menuOpen = false
+                    onOpen()
+                },
+                onDismiss = { menuOpen = false },
+            ) {
+                SheetAction(
+                    icon = MinIcons.Pin,
+                    label = stringResource(if (item.pinned) R.string.chat_unpin else R.string.chat_pin),
+                ) {
                     menuOpen = false
                     togglePin()
-                },
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.chat_rename_contact)) },
-                onClick = {
+                }
+                SheetAction(icon = MinIcons.Edit, label = stringResource(R.string.chat_rename_contact)) {
                     menuOpen = false
                     renameOpen = true
-                },
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.chat_block_contact)) },
-                onClick = {
+                }
+                SheetAction(icon = MinIcons.Block, label = stringResource(R.string.chat_block_contact)) {
                     menuOpen = false
                     blockOpen = true
-                },
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.chat_delete_contact)) },
-                onClick = {
+                }
+                SheetAction(icon = MinIcons.Trash, label = stringResource(R.string.chat_delete_contact), stop = true) {
                     menuOpen = false
                     deleteOpen = true
-                },
-            )
+                }
+            }
         }
     }
 }

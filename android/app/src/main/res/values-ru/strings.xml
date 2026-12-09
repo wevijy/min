@@ -335,6 +335,9 @@
     <string name="chat_quote_voice">Голосовое сообщение</string>
     <string name="chat_quote_file">Файл</string>
     <string name="chat_msg_actions">Действия с сообщением</string>
+    <!-- TASK-673: the long-press peek of a chat -->
+    <string name="chat_peek_open">Открыть чат</string>
+    <string name="chat_peek_hint">Сообщения останутся непрочитанными</string>
     <string name="chat_row_actions">Действия с чатом</string>
     <plurals name="chat_unread_cd">
         <item quantity="one">%1$d непрочитанное</item>

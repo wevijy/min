@@ -334,6 +334,9 @@
     <string name="chat_quote_voice">Voice message</string>
     <string name="chat_quote_file">File</string>
     <string name="chat_msg_actions">Message actions</string>
+    <!-- TASK-673: the long-press peek of a chat -->
+    <string name="chat_peek_open">Open chat</string>
+    <string name="chat_peek_hint">Messages stay unread</string>
     <string name="chat_row_actions">Chat actions</string>
     <plurals name="chat_unread_cd">
         <item quantity="one">%1$d unread</item>

@@ -868,7 +868,7 @@ private fun MessageActions.attach(
  * its stamp; TASK-457: a note has no stamp and reads by its send id. `null`
  * when the row can be named neither way.
  */
-private fun MessageActions.attachmentLoader(
+internal fun MessageActions.attachmentLoader(
     peerHashHex: String,
     isSaved: Boolean,
     msg: ChatMsg,
