@@ -12,7 +12,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -22,6 +24,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.min.android.MainActivity
 import org.min.android.R
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.chat.Bubble
@@ -43,13 +46,17 @@ internal const val PEEK_MESSAGES = 20
 /**
  * TASK-673: what a chat row's peek draws. [messages] are the chat's loaded
  * ones; [attachment] and [fileRef] draw pictures and files read-only, as the
- * chat does; [unreadHint] is off for a chat with no read state (Saved).
+ * chat does; [unreadHint] is off for a chat with no read state (Saved);
+ * [secure] is on for a peer who asked not to be screenshotted (SCRSEC-2);
+ * [onScreenshot] tells the peer of a screenshot, as the open chat does.
  */
 class ChatPeekSource(
     val messages: () -> List<ChatMsg>,
     val attachment: (ChatMsg) -> (suspend () -> AttachmentBlob?)? = { null },
     val fileRef: (ChatMsg) -> (@Composable (Modifier) -> Unit)? = { null },
     val unreadHint: Boolean = true,
+    val secure: Boolean = false,
+    val onScreenshot: (() -> Unit)? = null,
 )
 
 /**
@@ -68,7 +75,17 @@ internal fun ChatPeekSheet(
     onDismiss: () -> Unit,
     actions: @Composable () -> Unit,
 ) {
-    MinSheet(onDismiss = onDismiss) {
+    // SCRSEC-2: the chat screen goes FLAG_SECURE for a peer who asked; the
+    // peek shows the same messages in a window of its own, so it asks too.
+    // The user's own "hide my screen" reaches the sheet through Inherit.
+    // SCRSEC-2 M3, as in the open chat: a screenshot of the peek tells the peer.
+    val activity = LocalActivity.current as? MainActivity
+    DisposableEffect(activity, source.onScreenshot) {
+        val tell = source.onScreenshot
+        if (tell != null) activity?.startScreenshotDetection(tell)
+        onDispose { if (tell != null) activity?.stopScreenshotDetection() }
+    }
+    MinSheet(onDismiss = onDismiss, secure = source.secure) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(bottom = MinSpacing.s12),
             verticalAlignment = Alignment.CenterVertically,
@@ -150,6 +167,8 @@ internal fun rememberChatPeek(nodeVm: NodeViewModel): (String) -> ChatPeekSource
                     m.fileIdHex?.let { id -> { mod -> PeekFile(nodeVm, id, m, saved, readOnlyFiles, mod) } }
                 },
                 unreadHint = !saved,
+                secure = peer in nodeVm.state.value.noScreenshotPeers,
+                onScreenshot = if (saved) null else ({ nodeVm.signals.sendScreenshotTaken(peer) }),
             )
         }
     }
