@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -53,7 +54,10 @@ import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.colorFilter
 import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.RuntimeShader
+import com.kyant.backdrop.RuntimeShaderCache
 import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.isRenderEffectSupported
 import com.kyant.backdrop.shadow.Shadow
 import org.min.android.ui.theme.GLASS_ENABLED
@@ -173,13 +177,35 @@ fun Modifier.glassPanel(glass: MinGlass, backdrop: Backdrop?, shape: Shape): Mod
                         Timber.w(it, "glass: lens shader refused, blur only")
                     }
             },
-            highlight = { Highlight(width = glass.specularWidth, alpha = glass.specularAlpha) },
+            highlight = { Highlight(width = glass.specularWidth, alpha = glass.specularAlpha, style = GuardedSpecular) },
             shadow = { Shadow() },
             onDrawSurface = { drawRect(glass.tint) },
         )
     } else {
         clip(shape).background(glass.backing).border(glass.edgeWidth, glass.edge, shape)
     }
+
+/**
+ * The library's specular rim, or a plain one where the device's shader
+ * compiler refuses its shader, as [glassPanel] does for the lens. Robolectric's
+ * Skia rejects the shader's `layout(color)` uniform, and the JVM previews of
+ * the glass threw out of draw (TASK-675). The refusal is remembered, so the
+ * shader is not tried again on every frame.
+ */
+private object GuardedSpecular : HighlightStyle by HighlightStyle.Default {
+    @Volatile
+    private var refused = false
+
+    override fun DrawScope.createShader(shape: Shape, runtimeShaderCache: RuntimeShaderCache): RuntimeShader? {
+        if (refused) return null
+        return runCatching { with(HighlightStyle.Default) { createShader(shape, runtimeShaderCache) } }
+            .onFailure {
+                refused = true
+                Timber.w(it, "glass: specular shader refused, plain rim")
+            }
+            .getOrNull()
+    }
+}
 
 /**
  * The halo of the captions on a blurred panel: everything drawn inside —
