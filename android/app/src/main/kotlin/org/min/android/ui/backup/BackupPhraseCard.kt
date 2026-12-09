@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -68,6 +69,8 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.SecretCopyButton
 import org.min.android.ui.identity.IdentityViewModel
 import org.min.android.ui.identity.MnemonicUi
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import timber.log.Timber
@@ -164,6 +167,51 @@ fun BackupPhraseCard(
             )
         }
     }
+    PhraseCardBody(
+        mnem = mnem,
+        checkPending = checkPending,
+        onShow = { openPhrase(check = false) },
+        onCheck = { openPhrase(check = true) },
+        modifier = modifier,
+        labelled = labelled,
+    )
+    if (showGate) {
+        BackupGateDialog(
+            vault = vault,
+            onSuccess = {
+                showGate = false
+                vm.revealMnemonic()
+            },
+            onDismiss = { showGate = false },
+        )
+    }
+    if (showDenied) {
+        MinDialog(
+            onDismissRequest = { showDenied = false },
+            title = { Text(stringResource(R.string.id_gate_denied_title)) },
+            text = { Text(stringResource(R.string.id_gate_denied_body)) },
+            confirmButton = {
+                DialogGhostButton(onClick = { showDenied = false }) {
+                    Text(stringResource(R.string.close))
+                }
+            },
+        )
+    }
+}
+
+/**
+ * What [BackupPhraseCard] shows, without its state: the "Show" button, the
+ * pending check, what went wrong reading the phrase, and the warning.
+ */
+@Composable
+internal fun PhraseCardBody(
+    mnem: MnemonicUi,
+    checkPending: Boolean,
+    onShow: () -> Unit,
+    onCheck: () -> Unit,
+    modifier: Modifier = Modifier,
+    labelled: Boolean = true,
+) {
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -179,7 +227,7 @@ fun BackupPhraseCard(
             Spacer(Modifier.height(MinSpacing.s8))
         }
         Button(
-            onClick = { openPhrase(check = false) },
+            onClick = onShow,
             modifier = Modifier.fillMaxWidth(),
             shape = MinShapes.fieldButton,
             colors = ButtonDefaults.buttonColors(
@@ -198,7 +246,8 @@ fun BackupPhraseCard(
                 color = MaterialTheme.minColors.warn,
                 style = MaterialTheme.typography.bodySmall,
             )
-            TextButton(onClick = { openPhrase(check = true) }) {
+            // TASK-675 (3): no inner padding at the start, so the action lines up with the text above.
+            TextButton(onClick = onCheck, contentPadding = PaddingValues(end = MinSpacing.s12)) {
                 Text(stringResource(R.string.phrase_check_reminder))
             }
         }
@@ -229,27 +278,16 @@ fun BackupPhraseCard(
             )
         }
     }
-    if (showGate) {
-        BackupGateDialog(
-            vault = vault,
-            onSuccess = {
-                showGate = false
-                vm.revealMnemonic()
-            },
-            onDismiss = { showGate = false },
-        )
-    }
-    if (showDenied) {
-        MinDialog(
-            onDismissRequest = { showDenied = false },
-            title = { Text(stringResource(R.string.id_gate_denied_title)) },
-            text = { Text(stringResource(R.string.id_gate_denied_body)) },
-            confirmButton = {
-                DialogGhostButton(onClick = { showDenied = false }) {
-                    Text(stringResource(R.string.close))
-                }
-            },
-        )
+}
+
+/** The phrase's own screen with a check pending (TASK-675: the check lines up with the text). */
+@MinPreviews
+@Composable
+private fun PhraseCardPreview() {
+    MinPreviewSurface {
+        SettingsGroup {
+            PhraseCardBody(mnem = MnemonicUi.Hidden, checkPending = true, onShow = {}, onCheck = {}, labelled = false)
+        }
     }
 }
 
