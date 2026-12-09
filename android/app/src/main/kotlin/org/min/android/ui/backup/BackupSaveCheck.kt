@@ -59,3 +59,91 @@ internal class CreateBackupDocument : ActivityResultContract<String, SavePick>()
         return SavePick(uri, ok = resultCode == Activity.RESULT_OK)
     }
 }
+
+/** TASK-567: what the backup screen does with the save picker's answer. */
+internal enum class SaveAnswer {
+    /** Cancelled in the picker: nothing to say. */
+    CANCELLED,
+
+    /** The picker said OK without a file: the save did not happen. */
+    NO_FILE,
+
+    /** TASK-190: the screen was recreated and the passphrase it held is gone. */
+    NO_PASSPHRASE,
+
+    /** The session locked while the picker was open: the PIN screen replaces this one. */
+    UNDER_LOCK,
+
+    /** Write the backup into the file. */
+    WRITE,
+}
+
+internal fun saveAnswer(hasFile: Boolean, ok: Boolean, hasPassphrase: Boolean, locked: Boolean): SaveAnswer = when {
+    !hasFile -> if (ok) SaveAnswer.NO_FILE else SaveAnswer.CANCELLED
+    !hasPassphrase -> SaveAnswer.NO_PASSPHRASE
+    locked -> SaveAnswer.UNDER_LOCK
+    else -> SaveAnswer.WRITE
+}
+
+/**
+ * TASK-567: a backup save the app lock cut short, followed past the backup
+ * screen. The PIN screen replaces the app's composition (`GatedApp`), and
+ * with it the backup screen, its note and the write it started. Measured on
+ * the emulator (API 35, picker kept open past the relock grace), both ways:
+ * the answer reached no screen and the picker's file stayed 0 bytes, or the
+ * write started and was cancelled with the screen; after the PIN, silence.
+ *
+ * The backup screen [armed] the watch before it opens the picker; `MainActivity`,
+ * which outlives the lock, sees the launch ([started]) and, once the result is
+ * dispatched, the answer no screen [taken] ([unclaimed]): it removes that
+ * file. A screen that could not finish [mark]s it. The next backup screen
+ * tells the user ([takeLost]).
+ */
+class BackupSaveWatch {
+    private var armed = false
+    private var requestCode: Int? = null
+    private var lost = false
+
+    @Synchronized
+    fun armed() {
+        armed = true
+        requestCode = null
+    }
+
+    /** An activity started for a result; the armed save picker is the first that creates a document. */
+    @Synchronized
+    fun started(requestCode: Int, createsDocument: Boolean) {
+        if (!armed || !createsDocument) return
+        armed = false
+        this.requestCode = requestCode
+    }
+
+    /** The answer reached the backup screen; it tells the outcome itself. */
+    @Synchronized
+    fun taken() {
+        armed = false
+        requestCode = null
+        lost = false
+    }
+
+    /**
+     * After the result of [requestCode] was dispatched: true when it was the
+     * save picker's, no screen took it, and it [gaveDocument] to remove.
+     */
+    @Synchronized
+    fun unclaimed(requestCode: Int, gaveDocument: Boolean): Boolean {
+        if (this.requestCode != requestCode) return false
+        this.requestCode = null
+        if (gaveDocument) lost = true
+        return gaveDocument
+    }
+
+    /** The screen took the answer but the save could not finish under the lock. */
+    @Synchronized
+    fun mark() {
+        lost = true
+    }
+
+    @Synchronized
+    fun takeLost(): Boolean = lost.also { lost = false }
+}

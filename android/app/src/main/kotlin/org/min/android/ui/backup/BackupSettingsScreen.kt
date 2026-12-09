@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,6 +64,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
+import org.min.android.di.AppContainer
 import org.min.android.R
 import org.min.android.recovery.BackupPasswordPolicy
 import org.min.android.recovery.BackupRestore
@@ -197,25 +199,55 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         }
     }
 
+    // TASK-567: a save the lock cut short is told here, after the PIN.
+    LaunchedEffect(Unit) {
+        if (app.backupSaveWatch.takeLost()) {
+            note = BackupNote(resources.getString(R.string.backup_not_saved_locked), failed = true)
+        }
+    }
+
     val saveLauncher = rememberLauncherForActivityResult(CreateBackupDocument()) { pick: SavePick ->
+        app.backupSaveWatch.taken()
         val passphrase = exportPass
         exportPass = null
         val uri = pick.uri
-        if (uri == null) {
-            // TASK-567: a cancel is silent; an OK without a file is a save that did not happen.
-            // The line proves the picker's answer reached this screen, which a relock can prevent.
-            Timber.w("backup save callback got no file ok=%b", pick.ok)
-            if (pick.ok) note = BackupNote(resources.getString(R.string.backup_not_saved), failed = true)
-            return@rememberLauncherForActivityResult
+        val answer = saveAnswer(
+            hasFile = uri != null,
+            ok = pick.ok,
+            hasPassphrase = passphrase != null,
+            locked = AppLockVault.real(app.prefs).isEnabled() && !AppContainer.unlocked.value,
+        )
+        when (answer) {
+            SaveAnswer.CANCELLED, SaveAnswer.NO_FILE -> {
+                // TASK-567: a cancel is silent; an OK without a file is a save that did not happen.
+                // The line proves the picker's answer reached this screen, which a relock can prevent.
+                Timber.w("backup save callback got no file ok=%b", pick.ok)
+                if (answer == SaveAnswer.NO_FILE) {
+                    note = BackupNote(resources.getString(R.string.backup_not_saved), failed = true)
+                }
+                return@rememberLauncherForActivityResult
+            }
+            SaveAnswer.NO_PASSPHRASE -> {
+                // TASK-190: the screen was recreated while the picker was open and
+                // the passphrase it held is gone; say so, and remove the empty
+                // file the picker has already created.
+                discardDocument(ctx.contentResolver, uri!!)
+                note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true)
+                return@rememberLauncherForActivityResult
+            }
+            SaveAnswer.UNDER_LOCK -> {
+                // TASK-567: the picker stayed open past the relock grace or the
+                // screen went off; the PIN screen is about to replace this one,
+                // so the empty file goes and the next backup screen says so.
+                Timber.w("backup save answer came under the lock; nothing written")
+                discardDocument(ctx.contentResolver, uri!!)
+                app.backupSaveWatch.mark()
+                return@rememberLauncherForActivityResult
+            }
+            SaveAnswer.WRITE -> Unit
         }
-        if (passphrase == null) {
-            // TASK-190: the screen was recreated while the picker was open and
-            // the passphrase it held is gone; say so, and remove the empty
-            // file the picker has already created.
-            discardDocument(ctx.contentResolver, uri)
-            note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true)
-            return@rememberLauncherForActivityResult
-        }
+        // WRITE: [saveAnswer] has seen both.
+        if (uri == null || passphrase == null) return@rememberLauncherForActivityResult
         busy = true
         scope.launch {
             val written = runCatching {
@@ -246,6 +278,9 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     Timber.w(it, "backup export write failed")
                     // TASK-190: a half-written backup file is worse than none.
                     discardDocument(ctx.contentResolver, uri)
+                    // TASK-567: cancelled because the PIN screen replaced this
+                    // one; the note below goes with it, the next screen says it.
+                    if (it is CancellationException) app.backupSaveWatch.mark()
                     note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true)
                 }
         }
@@ -284,6 +319,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     fun produceAndDeliver(passphrase: String) {
         if (exportMode == ExportMode.SAVE) {
             exportPass = passphrase
+            app.backupSaveWatch.armed()
             saveLauncher.launch(resources.getString(R.string.backup_save_name))
             return
         }
@@ -448,7 +484,7 @@ internal fun CoroutineScope.launchRestore(
  * written to. Best effort: a provider that refuses leaves it, and the
  * failure note already tells the user the save did not happen.
  */
-private fun discardDocument(resolver: ContentResolver, uri: Uri) {
+internal fun discardDocument(resolver: ContentResolver, uri: Uri) {
     runCatching { DocumentsContract.deleteDocument(resolver, uri) }
         .onFailure { Timber.w(it, "could not remove the unwritten backup file") }
 }
