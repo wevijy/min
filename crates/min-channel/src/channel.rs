@@ -347,6 +347,28 @@ impl<O: ChannelOutlet> Channel<O> {
         Ok(delivered)
     }
 
+    /// Whether a frame with this `sequence` may be proved to its sender
+    /// (TASK-22). Ask BEFORE [`Self::receive`], and prove only if that
+    /// returned `Ok`.
+    ///
+    /// Upstream proves every Channel frame it can decrypt, before receiving
+    /// it (`Link.py:1168`). That is safe upstream only because its receive
+    /// keeps every forward frame. Here the window guard of [`Self::receive`]
+    /// drops a frame [`WINDOW_MAX`] or more ahead, so proving it would tell
+    /// the sender "delivered" for a frame that is gone. Proved are:
+    /// - a frame inside the window: it is held, or delivered right now;
+    /// - a frame up to [`WINDOW_MAX`] behind `next_rx`: it was delivered
+    ///   already and its proof was lost, so the sender resends it, and
+    ///   without a new proof would retry it into a false failure.
+    ///
+    /// Behind by more cannot come from the peer's window: its unproved
+    /// frames start no lower than `next_rx - WINDOW_MAX`.
+    pub fn proves(&self, sequence: u16) -> bool {
+        let ahead = Self::forward_distance(self.next_rx_sequence, sequence);
+        let behind = self.next_rx_sequence.wrapping_sub(sequence);
+        ahead < WINDOW_MAX || (1..=WINDOW_MAX).contains(&behind)
+    }
+
     /// Distance from `next_rx` to `sequence` FORWARD modulo
     /// [`SEQ_MODULUS`] (`CHAN-RX-RING-UNBOUNDED-FORWARD`). `0` = exactly
     /// the expected one, `WINDOW_MAX-1` = the last legitimate one in the window.

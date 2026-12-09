@@ -233,6 +233,15 @@ pub(super) async fn on_watchdog<T: Transport>(
             }
         }
     }
+    // TASK-22: the Channels' retry deadlines ride the same watchdog.
+    for tick in state.link_registry.channel_tick(clock.now()) {
+        for pkt in tick.packets {
+            let _ = transport.broadcast(pkt.to_bytes()).await;
+        }
+        for event in tick.events {
+            tracing::debug!(link_id = %hex::encode(tick.link_id), ?event, "channel");
+        }
+    }
     close_pair_links_past_their_period(clock, events_tx, transport, state).await;
 }
 

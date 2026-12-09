@@ -414,6 +414,9 @@ pub struct LinkRegistry {
     /// period they were raised in. A Link kept past it would tie the pair's
     /// periods together by its id; [`Self::period_ended`] names them.
     period_ends: HashMap<[u8; LINK_ID_LEN], Instant>,
+    /// TASK-22: the Channel each side opened on a live session. Removed
+    /// wherever a session is, so a Channel cannot outlive its Link.
+    pub(super) channels: HashMap<[u8; LINK_ID_LEN], super::channel::LinkChannel>,
 }
 
 impl LinkRegistry {
@@ -444,7 +447,11 @@ impl LinkRegistry {
             .and_then(|victim| self.sessions.remove(&victim));
         if let Some(gone) = &evicted {
             self.routes.forget(&gone.link_id);
+            self.channels.remove(&gone.link_id);
         }
+        // TASK-22: a session raised again under the same id is a new
+        // handshake; the peer's Channel starts from sequence 0 too.
+        self.channels.remove(&session.link_id);
         if let Some(from) = self.inbound_from {
             self.routes.bind(session.link_id, from);
         }
@@ -832,6 +839,7 @@ impl LinkRegistry {
     pub fn close(&mut self, link_id: &[u8; 16]) -> Option<LinkSession> {
         self.routes.forget(link_id);
         self.period_ends.remove(link_id);
+        self.channels.remove(link_id);
         self.sessions.remove(link_id)
     }
 
@@ -931,6 +939,7 @@ impl LinkRegistry {
         for link_id in to_remove {
             self.sessions.remove(&link_id);
             self.routes.forget(&link_id);
+            self.channels.remove(&link_id);
         }
 
         actions

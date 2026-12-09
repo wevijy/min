@@ -1,32 +1,24 @@
 #![allow(clippy::print_stdout)]
 // SPDX-License-Identifier: Apache-2.0
-//! `PKT-F13-channel-unwired` — the instrument for the record's claim.
+//! `PKT-F13-channel-unwired` (TASK-22) — the instrument for the record's claim,
+//! turned from "the packet falls through" into "the packet reaches the
+//! Link's Channel".
 //!
-//! The record says: "there is no receiving arm for `CHANNEL_CONTEXT` in `min-node` ⇒
-//! the packet **would fall through** to the catch-all". The subjunctive here is not
-//! accidental: on the branch there stood a single `tracing::debug!`, i.e. no run
-//! could either confirm or refute the claim. The barrier requires
-//! naming the instrument — here it is.
+//! Until the wiring this file measured the fall-through: a `CHANNEL_CONTEXT`
+//! packet on a live Link landed in the catch-all (`unknown_context =
+//! Some(0x0E)`). The arm now exists, so the same scene asserts the opposite,
+//! and the catch-all keeps a control of its own (an unknown context still
+//! reaches it), so a green run cannot mean "every packet is swallowed".
 //!
-//! The arm does NOT wire `min-channel` and does not pretend that it did.
-//! Wiring is separate work with its own consumer: without it the
-//! receiving arm would route packets into a `Channel` that nobody
-//! reads, which is exactly the speculative code the project rules forbid. Here the
-//! subjunctive is removed and a number is set down.
-//!
-//! Both outcomes were read BEFORE the run:
-//! · the packet reaches the catch-all ⇒ the record's claim is correct and now
-//!   observable, and the line waits for its consumer;
-//! · the packet does NOT reach it ⇒ something stops it earlier, and the record must be
-//!   rewritten, because it points at the wrong mechanism.
+//! The file name is the old one on purpose: renaming is not decided here.
 
 use min_node::config::PropagationConfig;
 use min_node::events::LinkRole;
-use min_node::handlers::handle_incoming_link_data;
+use min_node::handlers::{handle_incoming_link_data, LinkDataOutcome};
 use min_node::link::state::{LinkRegistry, LinkSession, LinkState, LinkTargetKind};
 use min_node::nonce_cache::NonceTracker;
 use min_node::propagation::PropagationGate;
-use min_packet::channel::CHANNEL_CONTEXT;
+use min_packet::channel::{Envelope, StreamDataMessage, CHANNEL_CONTEXT, SMT_STREAM_DATA};
 use min_packet::DataPacket;
 use min_store::Store;
 use std::time::Instant;
@@ -34,6 +26,8 @@ use zeroize::Zeroizing;
 
 const LINK_ID: [u8; 16] = [0x77; 16];
 const KEY: [u8; 64] = [0xCD; 64];
+/// RNS `Packet.COMMAND` — a context no arm of Min decodes: the catch-all's control.
+const UNHANDLED_CONTEXT: u8 = 0x0C;
 
 fn gate() -> PropagationGate {
     PropagationGate::from_config(&PropagationConfig {
@@ -67,65 +61,114 @@ fn link_packet(context: u8, plain: &[u8]) -> DataPacket {
     DataPacket::new_for_link(LINK_ID, encrypted, context)
 }
 
-/// A Channel packet over a LIVE Link reaches the catch-all and is now counted.
-///
-/// A live Link is half of the claim, without which the arm would measure "no
-/// session", not "no arm": `no_live_link` is checked separately.
-#[test]
-fn a_channel_packet_on_a_live_link_reaches_the_catch_all() {
-    let store = Store::open_in_memory().unwrap();
-    let mut reg = LinkRegistry::new();
-    let _ = reg.insert(session());
-    let mut tracker = NonceTracker::new();
+fn stream_message() -> StreamDataMessage {
+    StreamDataMessage {
+        stream_id: 1,
+        eof: false,
+        compressed: false,
+        data: b"channel bytes".to_vec(),
+    }
+}
 
-    let pkt = link_packet(CHANNEL_CONTEXT, b"channel envelope bytes");
-    let out = handle_incoming_link_data(
+/// Envelope `sequence` carrying [`stream_message`], as a sending Channel frames it.
+fn channel_frame(sequence: u16) -> Vec<u8> {
+    Envelope {
+        msgtype: SMT_STREAM_DATA,
+        sequence,
+        data: stream_message().to_bytes().unwrap(),
+    }
+    .to_bytes()
+}
+
+fn deliver(reg: &mut LinkRegistry, pkt: &DataPacket) -> LinkDataOutcome {
+    let store = Store::open_in_memory().unwrap();
+    let mut tracker = NonceTracker::new();
+    handle_incoming_link_data(
         min_node::Clock::real(),
-        &pkt,
-        &mut reg,
+        pkt,
+        reg,
         Some(&store),
         &mut tracker,
         1000,
         &gate(),
-    );
+    )
+}
+
+/// A Channel packet over a live Link with an open Channel reaches that
+/// Channel: the message is delivered in order and the frame is proved.
+///
+/// A live Link is half of the claim: without it the arm would measure "no
+/// session", not "the Channel", so `no_live_link` is checked separately.
+#[test]
+fn a_channel_packet_reaches_the_link_channel() {
+    let mut reg = LinkRegistry::new();
+    let _ = reg.insert(session());
+    assert!(reg.open_channel(&LINK_ID), "scene: the Link is live");
+
+    let out = deliver(&mut reg, &link_packet(CHANNEL_CONTEXT, &channel_frame(0)));
 
     println!(
         "MEASURE CHANNEL_CONTEXT=0x{CHANNEL_CONTEXT:02x} on a live Link ⇒ \
-         unknown_context={:?} no_live_link={}",
-        out.unknown_context, out.no_live_link
+         unknown_context={:?} messages={} proof={:?} no_live_link={}",
+        out.unknown_context,
+        out.channel_messages.len(),
+        out.channel_proof,
+        out.no_live_link
     );
-    assert!(
-        !out.no_live_link,
-        "proof of execution: the Link is alive — otherwise the arm would measure the absence \
-         of a session, not the absence of an arm"
+    assert!(!out.no_live_link, "proof of execution: the Link is alive");
+    assert_eq!(out.unknown_context, None, "the packet has an arm now");
+    assert_eq!(
+        out.channel_messages,
+        vec![stream_message()],
+        "the Channel delivered the message"
     );
     assert_eq!(
-        out.unknown_context,
-        Some(CHANNEL_CONTEXT),
-        "assertion of the record: the packet falls through to the catch-all"
+        out.channel_proof,
+        Some(0),
+        "the frame is proved by its sequence"
     );
 }
 
-/// Positive control of the instrument: a known context does NOT fall into the catch-all.
-///
-/// Without it, `Some(_)` would read as "everything falls in here", and the number
-/// would say nothing about `min-channel`.
+/// A Channel packet on a Link whose Channel nobody opened is dropped, counted,
+/// and NOT proved: a proof would tell the sender "delivered" while no reader
+/// exists (`Link.py:1165-1167` drops it the same way).
 #[test]
-fn a_known_context_does_not_reach_the_catch_all() {
-    let store = Store::open_in_memory().unwrap();
+fn a_channel_packet_without_an_open_channel_is_not_proved() {
     let mut reg = LinkRegistry::new();
     let _ = reg.insert(session());
-    let mut tracker = NonceTracker::new();
 
-    let pkt = link_packet(min_packet::CONTEXT_KEEPALIVE, &[0xFF]);
-    let out = handle_incoming_link_data(
-        min_node::Clock::real(),
-        &pkt,
+    let out = deliver(&mut reg, &link_packet(CHANNEL_CONTEXT, &channel_frame(0)));
+
+    assert!(!out.no_live_link, "proof of execution: the Link is alive");
+    assert!(out.channel_not_open, "the drop is counted");
+    assert_eq!(
+        out.unknown_context, None,
+        "the arm is the Channel's, not the catch-all"
+    );
+    assert_eq!(out.channel_proof, None);
+    assert!(out.channel_messages.is_empty());
+}
+
+/// Control of the catch-all: a context nobody decodes still reaches it, so
+/// `unknown_context = None` above is the Channel arm's doing.
+#[test]
+fn an_unhandled_context_still_reaches_the_catch_all() {
+    let mut reg = LinkRegistry::new();
+    let _ = reg.insert(session());
+
+    let out = deliver(&mut reg, &link_packet(UNHANDLED_CONTEXT, b"bytes"));
+    assert_eq!(out.unknown_context, Some(UNHANDLED_CONTEXT));
+}
+
+/// Positive control of the instrument: a known context does NOT fall into the catch-all.
+#[test]
+fn a_known_context_does_not_reach_the_catch_all() {
+    let mut reg = LinkRegistry::new();
+    let _ = reg.insert(session());
+
+    let out = deliver(
         &mut reg,
-        Some(&store),
-        &mut tracker,
-        1000,
-        &gate(),
+        &link_packet(min_packet::CONTEXT_KEEPALIVE, &[0xFF]),
     );
     println!(
         "MEASURE control: CONTEXT_KEEPALIVE ⇒ unknown_context={:?}",

@@ -332,7 +332,22 @@ pub struct LinkDataOutcome {
     /// The same technique as [`Self::no_live_link`] and `RELAY-DOES-NOT-CHECK-MTU`:
     /// first make it observable, then decide what to do about it.
     /// decide what to do about it.
+    ///
+    /// TASK-22: `CHANNEL_CONTEXT` has its arm now; the flag still catches
+    /// every context no arm decodes.
     pub unknown_context: Option<u8>,
+    /// TASK-22: messages the Link's Channel delivered, in order, from this
+    /// frame.
+    pub channel_messages: Vec<min_packet::StreamDataMessage>,
+    /// TASK-22: the Channel frame `sequence` to prove to the sender; the
+    /// caller seals it (`LinkRegistry::channel_proof_packet`) and sends it.
+    pub channel_proof: Option<u16>,
+    /// TASK-22: a Channel frame on a live Link whose side opened no Channel;
+    /// dropped, and not proved.
+    pub channel_not_open: bool,
+    /// TASK-22: the peer proved a message of our Link's Channel: its id from
+    /// `LinkRegistry::channel_send`.
+    pub channel_proved: Option<min_channel::PacketId>,
     /// G7: the initiator identified successfully by its LINK_IDENTIFY proof
     /// (signature over `link_id ‖ pubkey64` is valid). pubkey64 = X25519_pub(32)
     /// ‖ Ed25519_pub(32) — mirror RNS `Identity.get_public_key()`.
@@ -547,6 +562,12 @@ pub fn handle_incoming_link_data(
         }
         min_packet::LRRTT_CONTEXT => {
             on_lrrtt(registry, link_id, &plain, now);
+        }
+        min_packet::CHANNEL_CONTEXT => {
+            on_channel_frame(registry, link_id, &plain, now, &mut outcome);
+        }
+        min_packet::CHANNEL_PROOF_CONTEXT => {
+            on_channel_proof(registry, link_id, &plain, now, &mut outcome);
         }
         other => {
             registry.note_inbound(&link_id, now);
@@ -813,6 +834,49 @@ fn on_upload_verdict(
             link_id = %hex::encode(link_id),
             len = plain.len(),
             "upload-verdict with an unparsed body — ignored"
+        ),
+    }
+}
+
+/// TASK-22, `CHANNEL`: a frame for the Link's Channel (`Link.py:1165-1173`).
+fn on_channel_frame(
+    registry: &mut LinkRegistry,
+    link_id: [u8; 16],
+    plain: &[u8],
+    now: std::time::Instant,
+    outcome: &mut LinkDataOutcome,
+) {
+    registry.note_inbound(&link_id, now);
+    match registry.channel_receive(&link_id, plain) {
+        Some(received) => {
+            outcome.channel_messages = received.messages;
+            outcome.channel_proof = received.proof;
+        }
+        None => {
+            outcome.channel_not_open = true;
+            tracing::debug!(
+                link_id = %hex::encode(link_id),
+                "channel frame on a Link with no open channel, dropped unproved"
+            );
+        }
+    }
+}
+
+/// TASK-22, `CHANNEL_PROOF`: the peer proved a frame of our Channel.
+fn on_channel_proof(
+    registry: &mut LinkRegistry,
+    link_id: [u8; 16],
+    plain: &[u8],
+    now: std::time::Instant,
+    outcome: &mut LinkDataOutcome,
+) {
+    registry.note_inbound(&link_id, now);
+    match registry.channel_proved(&link_id, plain) {
+        Ok(proved) => outcome.channel_proved = proved,
+        Err(e) => tracing::debug!(
+            link_id = %hex::encode(link_id),
+            error = %e,
+            "channel proof malformed, dropped"
         ),
     }
 }

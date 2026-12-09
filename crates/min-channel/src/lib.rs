@@ -35,8 +35,8 @@ pub use buffer::{
     COMPRESSION_TRIES, MAX_CHUNK_LEN, MAX_DATA_LEN,
 };
 pub use channel::{
-    Channel, ChannelError, ChannelEvent, RetryExhaustedAction, MAX_TRIES, SEQ_MAX, SEQ_MODULUS,
-    WINDOW, WINDOW_MAX, WINDOW_MAX_SLOW, WINDOW_MIN,
+    Channel, ChannelError, ChannelEvent, RetryExhaustedAction, MAX_TRIES, PACKET_TIMEOUT_MAX,
+    SEQ_MAX, SEQ_MODULUS, WINDOW, WINDOW_MAX, WINDOW_MAX_SLOW, WINDOW_MIN,
 };
 pub use message::ChannelMessage;
 pub use outlet::{ChannelOutlet, MessageState, PacketId};

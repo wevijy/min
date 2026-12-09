@@ -312,6 +312,15 @@ pub(super) async fn on_link_data<T: Transport>(
             }
         }
     }
+    // TASK-22: prove a Channel frame back the way it came, as the keepalive
+    // echo above. The delivered messages wait for their first consumer.
+    if let (Some(link_id), Some(sequence)) = (ld_outcome.opened, ld_outcome.channel_proof) {
+        if let Some(pkt) = state.link_registry.channel_proof_packet(&link_id, sequence) {
+            if let Err(e) = transport.send_to(from, pkt.to_bytes()).await {
+                tracing::debug!(error = %e, ?from, "channel proof send_to failed");
+            }
+        }
+    }
     // `PKT-F10d` G1 (node): `/get` from a client.
     // The gate is triple: the node is declared a propagation
     // node, the Link arrived on exactly its

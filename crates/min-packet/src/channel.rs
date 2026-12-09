@@ -26,6 +26,37 @@ use thiserror::Error;
 
 /// `Packet.CHANNEL` context byte — Channel messages over a Link.
 pub const CHANNEL_CONTEXT: u8 = 0x0E;
+/// Context of a Channel proof: the receiver of a [`CHANNEL_CONTEXT`] frame
+/// confirms it by its Envelope `sequence` (TASK-22).
+///
+/// The byte is RNS `Packet.LINKPROOF` ("packet is a link packet proof"),
+/// which upstream names but does not send: there a Channel frame is proved by
+/// a separate `PROOF` packet carrying `packet_hash ‖ signature`
+/// (`Link.py:383-393`). Min's proof is a Link data packet instead, sealed
+/// under the Link AEAD like the frame it answers: the AEAD already tells the
+/// sender that only its peer could have written it, and the sequence, unlike
+/// a packet hash, survives a resend, which is sealed afresh.
+///
+/// The context byte itself is in clear and NOT in the Link AAD
+/// (`min_crypto::link`: `link_id ‖ dir ‖ flags`), so it is not what makes a
+/// body a proof: see [`CHANNEL_PROOF_TAG`].
+pub const CHANNEL_PROOF_CONTEXT: u8 = 0xFD;
+/// Domain tag that opens every Channel proof body, ASCII `min-chpf`.
+///
+/// An on-path attacker can rewrite the clear context byte of any genuine Link
+/// packet from the peer and so present its body as a proof. Before the tag a
+/// proof body was the bare 2-byte sequence, and the peer sends 2-byte bodies
+/// of its own (the propagation upload verdict, always; the last part of a
+/// Resource, at times): relabelled, they acked a frame that never arrived,
+/// and the sender stopped resending it. With the tag a body is a proof only
+/// if it opens with these 8 bytes, which no fixed-format Link payload of the
+/// peer starts with and a keystream-whitened Resource part matches with
+/// probability 2^-64. Binding the context into the AAD for every context is
+/// a separate wire change.
+pub const CHANNEL_PROOF_TAG: [u8; 8] = [0x6D, 0x69, 0x6E, 0x2D, 0x63, 0x68, 0x70, 0x66];
+/// Width of a Channel proof's body: [`CHANNEL_PROOF_TAG`] ‖ the proved
+/// `sequence`, `u16` big-endian.
+pub const CHANNEL_PROOF_LEN: usize = CHANNEL_PROOF_TAG.len() + 2;
 /// `SystemMessageTypes.SMT_STREAM_DATA` — MSGTYPE for `StreamDataMessage`.
 pub const SMT_STREAM_DATA: u16 = 0xFF00;
 /// MSGTYPE values `>=` this are reserved by the system
@@ -54,6 +85,37 @@ pub enum ChannelCodecError {
     /// On encode, `stream_id` is above [`STREAM_ID_MAX`]; carries the id.
     #[error("stream_id {0} exceeds 14-bit max (0x3FFF)")]
     StreamIdTooLarge(u16),
+    /// A Channel proof body is not exactly [`CHANNEL_PROOF_LEN`] bytes;
+    /// carries its length.
+    #[error("channel proof: {0} bytes, expected {CHANNEL_PROOF_LEN}")]
+    ProofLength(usize),
+    /// A Channel proof body of the right length that does not open with
+    /// [`CHANNEL_PROOF_TAG`]: some other packet's body under a rewritten
+    /// context byte.
+    #[error("channel proof: no domain tag")]
+    ProofTag,
+}
+
+/// Body of a [`CHANNEL_PROOF_CONTEXT`] packet proving the frame `sequence`.
+pub fn encode_channel_proof(sequence: u16) -> [u8; CHANNEL_PROOF_LEN] {
+    let mut body = [0u8; CHANNEL_PROOF_LEN];
+    body[..CHANNEL_PROOF_TAG.len()].copy_from_slice(&CHANNEL_PROOF_TAG);
+    body[CHANNEL_PROOF_TAG.len()..].copy_from_slice(&sequence.to_be_bytes());
+    body
+}
+
+/// The `sequence` a [`CHANNEL_PROOF_CONTEXT`] body proves. Any other length
+/// is refused (the body is fixed), and so is a body without
+/// [`CHANNEL_PROOF_TAG`] in front.
+pub fn decode_channel_proof(body: &[u8]) -> Result<u16, ChannelCodecError> {
+    if body.len() != CHANNEL_PROOF_LEN {
+        return Err(ChannelCodecError::ProofLength(body.len()));
+    }
+    let (tag, sequence) = body.split_at(CHANNEL_PROOF_TAG.len());
+    if tag != CHANNEL_PROOF_TAG {
+        return Err(ChannelCodecError::ProofTag);
+    }
+    Ok(u16::from_be_bytes([sequence[0], sequence[1]]))
 }
 
 /// Channel `Envelope` — framing around one Channel message.
@@ -162,6 +224,41 @@ impl StreamDataMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_proof_roundtrip_and_fixed_length() {
+        let body = encode_channel_proof(0xABCD);
+        assert_eq!(body[..8], CHANNEL_PROOF_TAG);
+        assert_eq!(body[8..], [0xAB, 0xCD]);
+        assert_eq!(decode_channel_proof(&body), Ok(0xABCD));
+        assert_eq!(
+            decode_channel_proof(&body[..CHANNEL_PROOF_LEN - 1]),
+            Err(ChannelCodecError::ProofLength(CHANNEL_PROOF_LEN - 1))
+        );
+        let mut longer = body.to_vec();
+        longer.push(0);
+        assert_eq!(
+            decode_channel_proof(&longer),
+            Err(ChannelCodecError::ProofLength(CHANNEL_PROOF_LEN + 1))
+        );
+    }
+
+    /// The bare sequence — the pre-tag body, and the shape of the peer's own
+    /// 2-byte payloads — is not a proof, nor is a right-length body whose tag
+    /// is off by one bit.
+    #[test]
+    fn channel_proof_without_the_tag_is_refused() {
+        assert_eq!(
+            decode_channel_proof(&[0x01, 0x01]),
+            Err(ChannelCodecError::ProofLength(2))
+        );
+        let mut forged = encode_channel_proof(7);
+        forged[0] ^= 1;
+        assert_eq!(
+            decode_channel_proof(&forged),
+            Err(ChannelCodecError::ProofTag)
+        );
+    }
 
     #[test]
     fn envelope_roundtrip_and_layout() {
