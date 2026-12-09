@@ -12,10 +12,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -23,8 +27,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -44,6 +46,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -74,6 +80,8 @@ import org.min.android.ui.components.ConfigIgnoredBanner
 import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.EmptyState
+import org.min.android.ui.components.MinSearchField
 import org.min.android.ui.components.fabClearance
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
@@ -100,6 +108,7 @@ import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.minItemMotion
+import org.min.android.ui.theme.softFill
 import org.min.android.ui.theme.rememberMinHaptics
 import org.min.android.uri.InviteUri
 import uniffi.min_ffi.SearchCursor
@@ -147,8 +156,9 @@ fun ChatListScreen(
     var showNewConv by remember { mutableStateOf(false) }
     // F10 S4b: pending invite, requires user confirmation before accept.
     var pendingInvite by remember { mutableStateOf<InviteUri?>(null) }
-    // TASK-396: the new-chat scanner saw a contact-card frame.
-    var scanCard by remember { mutableStateOf(false) }
+    // TASK-396: the new-chat scanner saw a contact-card frame; TASK-676: the
+    // empty list's "Add contact" opens the same sheet on "Show".
+    var cardSheet by remember { mutableStateOf<CardSheetState?>(null) }
     // MSGR-SEARCH: global search over messages. An empty query ⇒ the normal
     // feed; otherwise the results.
     // `CHAT-DRAFT-AND-SEARCH-IN-SAVED-INSTANCE-STATE`: the query string is user text, and
@@ -194,12 +204,12 @@ fun ChatListScreen(
             },
             onScanCard = {
                 showNewChat = false
-                scanCard = true
+                cardSheet = CardSheetState(CardSheetMode.SCAN)
             },
         )
     }
-    if (scanCard) {
-        ScanCardSheet(nodeVm = nodeVm, onClose = { scanCard = false }, onOpenChat = onOpenChat)
+    cardSheet?.let { opened ->
+        CardSheet(initial = opened, nodeVm = nodeVm, onClose = { cardSheet = null }, onOpenChat = onOpenChat)
     }
     if (showNewConv) {
         // TASK-455: "+" lists the contacts and adds one through the Nearby card
@@ -229,7 +239,7 @@ fun ChatListScreen(
             ?: invite.inviterHashHex.take(8)
         MinDialog(
             onDismissRequest = { pendingInvite = null },
-            title = { Text(stringResource(R.string.invite_accept_title)) },
+            title = { Text(stringResource(R.string.invite_accept_title), Modifier.placeTag(ChatsPlace.GROUP_INVITE_DIALOG)) },
             text = {
                 Text(stringResource(R.string.invite_accept_body, inviterDisplay))
             },
@@ -258,83 +268,30 @@ fun ChatListScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        // UI-REDESIGN M1: app bar = the title + a status chip on the left, search on the right.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = MinSpacing.s16, end = MinSpacing.s8, top = MinSpacing.s8, bottom = MinSpacing.s8),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
-            ) {
-                Text(
-                    stringResource(R.string.chats_title),
-                    color = MaterialTheme.colorScheme.onBackground,
-                    style = MaterialTheme.typography.displaySmall,
-                )
-            }
-            IconButton(onClick = {
-                searchOpen = !searchOpen
-                if (!searchOpen) searchQuery = ""
-            }) {
-                Icon(
-                    MinIcons.Search,
-                    contentDescription = stringResource(R.string.search_hint),
-                    tint = MaterialTheme.colorScheme.onBackground,
-                )
-            }
-            // Unit 12: entry into "Favourites". A separate button, not a row
-            // in the feed: an empty "Favourites" does not get into the feed (a chat
-            // without messages does not exist in history), and giving it a row for
-            // discoverability would mean keeping in the list a chat that for
-            // most users would stay empty forever.
-            val savedTitle = stringResource(R.string.saved_title)
-            ui.savedChatHash?.let { savedHash ->
-                IconButton(onClick = { onOpenChat(savedHash, savedTitle) }) {
-                    Icon(
-                        MinIcons.Bookmark,
-                        contentDescription = stringResource(R.string.saved_open),
-                        tint = MaterialTheme.colorScheme.onBackground,
-                    )
-                }
-            }
-        }
+        val savedTitle = stringResource(R.string.saved_title)
+        ChatListHeader(
+            searchOpen = searchOpen,
+            query = searchQuery,
+            onQuery = { searchQuery = it },
+            onOpenSearch = { searchOpen = true },
+            onCloseSearch = {
+                searchOpen = false
+                searchQuery = ""
+            },
+            onOpenSaved = ui.savedChatHash?.let { savedHash -> { onOpenChat(savedHash, savedTitle) } },
+        )
         // `FFI-CONFIG-ERRORS-SWALLOWED`: the node came up on defaults, because
         // `config.toml` did not parse. The place is right under the header of the main
         // screen: this is the state of the whole node, not of a single chat, and it must not be
         // silent about it (the decision 2026-09-01, option 3).
         ui.configFallback?.let { ConfigIgnoredBanner(it) }
-        if (searchOpen) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s4),
-                singleLine = true,
-                placeholder = { Text(stringResource(R.string.search_hint)) },
-                leadingIcon = {
-                    Icon(Icons.Default.Search, contentDescription = null)
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(
-                                Icons.Default.Close,
-                                contentDescription = stringResource(R.string.search_clear),
-                            )
-                        }
-                    }
-                },
-            )
-        }
         // TASK-455: a saved index of a hidden folder falls back to "All".
+        // TASK-676 (decision 1): no tabs at all while every chat is personal.
         val folders = chatFolders()
-        val folder = shownFolder(folderIdx, folders)
+        val tabs = folderTabsShown(feed)
+        val folder = if (tabs) shownFolder(folderIdx, folders) else ChatFolder.All
         // Folder tabs are hidden while the search-results mode is active.
-        if (searchQuery.isBlank()) {
+        if (tabs && searchQuery.isBlank()) {
             ChatFolderTabs(
                 selected = folder,
                 onSelect = { folderIdx = it.ordinal },
@@ -357,7 +314,10 @@ fun ChatListScreen(
                 if (shown == FeedMode.SEARCH) {
                     // MSGR-SEARCH: results mode. Each match → open the chat.
                     if (searchResults.isEmpty()) {
-                        NoSearchResults(search, Modifier.fillMaxSize().padding(bottom = barHeight).padding(MinSpacing.s32))
+                        NoSearchResults(
+                            search,
+                            Modifier.fillMaxSize().padding(bottom = barHeight).padding(MinSpacing.s32).placeTag(ChatsPlace.SEARCH_NOTHING),
+                        )
                     } else {
                         val keys = remember(searchResults) {
                             searchKeys(searchResults) { "${it.peerHashHex}:${it.timeMs}:${it.mine}" }
@@ -369,18 +329,21 @@ fun ChatListScreen(
                                     onOpen = { onOpenChat(hit.peerHashHex, hit.peerName) },
                                 )
                             }
-                            item(key = "search-more") { SearchMoreLine(search) }
+                            item(key = "search-more") {
+                                Box(Modifier.placeTag(ChatsPlace.SEARCH_MORE)) { SearchMoreLine(search) }
+                            }
                         }
                     }
                 } else if (shown == FeedMode.EMPTY) {
-                    Box(modifier = Modifier.fillMaxSize().padding(bottom = barHeight), contentAlignment = Alignment.Center) {
-                        Text(
-                            stringResource(chatsEmptyText()),
-                            color = MaterialTheme.minColors.text2,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(MinSpacing.s32),
-                        )
-                    }
+                    // TASK-676 (1.2, P6): the action under the hand, not a sentence naming "+".
+                    EmptyState(
+                        icon = MinIcons.Chat,
+                        title = stringResource(chatsEmptyText()),
+                        body = stringResource(R.string.chats_empty_body),
+                        action = stringResource(R.string.nearby_add_contact),
+                        onAction = { cardSheet = CardSheetState.ADD_CONTACT },
+                        modifier = Modifier.padding(top = MinSpacing.s32).placeTag(ChatsPlace.EMPTY_STATE),
+                    )
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = fabClearance(barHeight)) {
                         // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: invitations
@@ -394,11 +357,15 @@ fun ChatListScreen(
                             onAnswer = nodeVm.groups::answerGroupInvite,
                             onClearRefused = nodeVm.groups::clearRefusedGroupInvites,
                         )
-                        items(filteredFeed, key = { it.stableKey }) { item ->
+                        itemsIndexed(filteredFeed, key = { _, it -> it.stableKey }) { index, item ->
+                            val divider = index > 0
                             Box(minItemMotion()) {
                                 when (item) {
                                     is FeedItem.Direct -> DirectRow(
                                         item = item,
+                                        divider = divider,
+                                        // TASK-676 (P3, P4, decision 3): Saved is told apart and keeps only Pin.
+                                        saved = item.peerHashHex.equals(ui.savedChatHash, ignoreCase = true),
                                         // Unit 16: a micro avatar of the counterpart, if
                                         // it sent one (`min:avatar`).
                                         photo = ui.peerAvatars[item.peerHashHex],
@@ -420,7 +387,8 @@ fun ChatListScreen(
                                     )
                                     is FeedItem.Group -> FeedRow(
                                         item = item,
-                                        icon = MinIcons.Nearby,
+                                        divider = divider,
+                                        icon = MinIcons.Users,
                                         onClick = { onOpenGroup(item.groupIdHex, item.title) },
                                         onTogglePin = {
                                             nodeVm.contacts.setChatPinned(item.stableKey, !item.pinned)
@@ -428,7 +396,8 @@ fun ChatListScreen(
                                     )
                                     is FeedItem.Channel -> FeedRow(
                                         item = item,
-                                        icon = MinIcons.Chat,
+                                        divider = divider,
+                                        icon = MinIcons.Megaphone,
                                         onClick = { onOpenChannel(item.rosterIdHex, item.title) },
                                         onTogglePin = {
                                             nodeVm.contacts.setChatPinned(item.stableKey, !item.pinned)
@@ -446,12 +415,82 @@ fun ChatListScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(bottom = barHeight)
-                    .padding(MinSpacing.s20),
+                    .padding(MinSpacing.s20)
+                    .placeTag(ChatsPlace.NEW_CONV_FAB),
             ) {
                 Icon(
                     Icons.Default.Add,
                     contentDescription = stringResource(R.string.new_conv_title),
                 )
+            }
+        }
+    }
+}
+
+/**
+ * TASK-676 (design page `chats-v1` §1.1, 1.3): the title with search and
+ * Saved, or — while [searchOpen] — the search in its place: "←" closes it,
+ * the field takes the keyboard at once (П1), "×" clears it.
+ */
+@Composable
+private fun ChatListHeader(
+    searchOpen: Boolean,
+    query: String,
+    onQuery: (String) -> Unit,
+    onOpenSearch: () -> Unit,
+    onCloseSearch: () -> Unit,
+    onOpenSaved: (() -> Unit)?,
+) {
+    if (searchOpen) {
+        val focus = remember { FocusRequester() }
+        LaunchedEffect(Unit) { focus.requestFocus() }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = MinSpacing.s4, end = MinSpacing.s4, top = MinSpacing.s8, bottom = MinSpacing.s8),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onCloseSearch) {
+                Icon(MinIcons.Back, contentDescription = stringResource(R.string.chats_search_close), tint = MaterialTheme.colorScheme.onBackground)
+            }
+            MinSearchField(
+                query = query,
+                onQuery = onQuery,
+                placeholder = stringResource(R.string.search_hint),
+                modifier = Modifier.weight(1f).placeTag(ChatsPlace.SEARCH_FIELD),
+                fieldModifier = Modifier.focusRequester(focus),
+            )
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { onQuery("") }) {
+                    Icon(MinIcons.X, contentDescription = stringResource(R.string.search_clear), tint = MaterialTheme.colorScheme.onBackground)
+                }
+            } else {
+                Spacer(Modifier.width(MinSpacing.s12))
+            }
+        }
+        return
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = MinSpacing.s16, end = MinSpacing.s8, top = MinSpacing.s8, bottom = MinSpacing.s8),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.chats_title),
+            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.displaySmall,
+            modifier = Modifier.weight(1f).placeTag(ChatsPlace.CHATS_TITLE),
+        )
+        IconButton(onClick = onOpenSearch, modifier = Modifier.placeTag(ChatsPlace.SEARCH_BUTTON)) {
+            Icon(MinIcons.Search, contentDescription = stringResource(R.string.search_hint), tint = MaterialTheme.colorScheme.onBackground)
+        }
+        // Unit 12: entry into "Favourites". A separate button, not only a row
+        // in the feed: an empty "Favourites" does not get into the feed (a chat
+        // without messages does not exist in history).
+        if (onOpenSaved != null) {
+            IconButton(onClick = onOpenSaved, modifier = Modifier.placeTag(ChatsPlace.SAVED_BUTTON)) {
+                Icon(MinIcons.Bookmark, contentDescription = stringResource(R.string.saved_open), tint = MaterialTheme.colorScheme.onBackground)
             }
         }
     }
@@ -495,7 +534,8 @@ private fun GroupInviteRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12)
+            .placeTag(ChatsPlace.GROUP_INVITE),
     ) {
         Text(
             stringResource(R.string.group_invite_offered_title, invite.senderHex.take(8)),
@@ -532,7 +572,8 @@ private fun RefusedInvitesRow(count: Long, onClear: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8)
+            .placeTag(ChatsPlace.REFUSED_INVITES),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -558,6 +599,8 @@ internal fun DirectRow(
     onBlock: () -> Unit,
     onDelete: () -> Unit,
     peek: ChatPeekSource = ChatPeekSource(messages = { emptyList() }),
+    saved: Boolean = false,
+    divider: Boolean = false,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     // TASK-658: the long press, the pin and the confirmed delete answer with a touch.
@@ -639,58 +682,17 @@ internal fun DirectRow(
                         menuOpen = true
                     },
                 )
+                .then(if (divider) Modifier.rowDivider() else Modifier)
                 .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
         ) {
-            Avatar(name = item.title, size = 46.dp, photo = photo)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    item.title,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    directRowPreview(item, stringResource(R.string.chat_draft_prefix), MaterialTheme.colorScheme.primary),
-                    color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (saved) {
+                SavedAvatar(ROW_AVATAR, Modifier.placeTag(ChatsPlace.ROW_SAVED_AVATAR))
+            } else {
+                Box(Modifier.placeTag(ChatsPlace.ROW_AVATAR)) { Avatar(name = item.title, size = ROW_AVATAR, photo = photo) }
             }
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
-            ) {
-                if (item.pinned) PinMark()
-                val time = formatChatTime(item.lastActivityMs)
-                if (time.isNotEmpty()) {
-                    Text(
-                        time,
-                        color = MaterialTheme.minColors.text2,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-                if (item.unread > 0) {
-                    // TASK-190: capped, and read out as words, not a bare number.
-                    val unreadDesc = pluralStringResource(R.plurals.chat_unread_cd, item.unread, item.unread)
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
-                            .padding(horizontal = MinSpacing.s8, vertical = MinSpacing.s2)
-                            .clearAndSetSemantics { contentDescription = unreadDesc },
-                    ) {
-                        Text(
-                            unreadBadge(item.unread),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                }
-            }
+            RowText(item = item, preview = { RowPreview(item, it) })
         }
         // TASK-673: the long press peeks at the chat without reading it; the
         // chat's actions sit under the peek.
@@ -704,25 +706,45 @@ internal fun DirectRow(
                     onOpen()
                 },
                 onDismiss = { menuOpen = false },
+                saved = saved,
             ) {
                 SheetAction(
                     icon = MinIcons.Pin,
                     label = stringResource(if (item.pinned) R.string.chat_unpin else R.string.chat_pin),
+                    modifier = Modifier.placeTag(ChatsPlace.PEEK_PIN),
                 ) {
                     menuOpen = false
                     togglePin()
                 }
-                SheetAction(icon = MinIcons.Edit, label = stringResource(R.string.chat_rename_contact)) {
-                    menuOpen = false
-                    renameOpen = true
-                }
-                SheetAction(icon = MinIcons.Block, label = stringResource(R.string.chat_block_contact)) {
-                    menuOpen = false
-                    blockOpen = true
-                }
-                SheetAction(icon = MinIcons.Trash, label = stringResource(R.string.chat_delete_contact), stop = true) {
-                    menuOpen = false
-                    deleteOpen = true
+                // TASK-676 (decision 3): the other three are about a peer, and
+                // Saved has none — on it Delete erased every note and Block hid
+                // Saved from the list (the task file has the code path).
+                if (!saved) {
+                    SheetAction(
+                        icon = MinIcons.Edit,
+                        label = stringResource(R.string.chat_rename_contact),
+                        modifier = Modifier.placeTag(ChatsPlace.PEEK_RENAME),
+                    ) {
+                        menuOpen = false
+                        renameOpen = true
+                    }
+                    SheetAction(
+                        icon = MinIcons.Block,
+                        label = stringResource(R.string.chat_block_contact),
+                        modifier = Modifier.placeTag(ChatsPlace.PEEK_BLOCK),
+                    ) {
+                        menuOpen = false
+                        blockOpen = true
+                    }
+                    SheetAction(
+                        icon = MinIcons.Trash,
+                        label = stringResource(R.string.chat_delete_contact),
+                        stop = true,
+                        modifier = Modifier.placeTag(ChatsPlace.PEEK_DELETE),
+                    ) {
+                        menuOpen = false
+                        deleteOpen = true
+                    }
                 }
             }
         }
@@ -746,6 +768,7 @@ private fun FeedRow(
     icon: ImageVector,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
+    divider: Boolean = false,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val haptics = rememberMinHaptics()
@@ -773,15 +796,17 @@ private fun FeedRow(
                         menuOpen = true
                     },
                 )
-                .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
+                .then(if (divider) Modifier.rowDivider() else Modifier)
+                .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8)
+                .then(if (item is FeedItem.Channel) Modifier.placeTag(ChatsPlace.CHANNEL_ROW) else Modifier.placeTag(ChatsPlace.GROUP_ROW)),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
         ) {
             Box(
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(ROW_AVATAR)
                     .clip(MinShapes.avatarTile)
-                    .background(tone.copy(alpha = 0.15f)),
+                    .background(softFill(tone)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -791,42 +816,21 @@ private fun FeedRow(
                     modifier = Modifier.size(24.dp),
                 )
             }
-            Column(
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    item.title,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            RowText(item = item) { modifier ->
                 Text(
                     item.subtitle.ifBlank { "—" },
                     color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = modifier,
                 )
-            }
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
-            ) {
-                if (item.pinned) PinMark()
-                val time = formatChatTime(item.lastActivityMs)
-                if (time.isNotEmpty()) {
-                    Text(
-                        time,
-                        color = MaterialTheme.minColors.text2,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
             }
         }
         DropdownMenu(
             expanded = menuOpen,
             onDismissRequest = { menuOpen = false },
+            modifier = Modifier.placeTag(ChatsPlace.FEED_ROW_MENU),
         ) {
             PinMenuItem(
                 pinned = item.pinned,
@@ -872,16 +876,162 @@ private fun PinMenuItem(pinned: Boolean, onClick: () -> Unit) {
     )
 }
 
-/** Unit 11: the "pinned" label in the right column of a feed row. */
+/** Unit 11: the "pinned" mark; TASK-676: on the message line, before the count. */
 @Composable
-private fun PinMark() {
+private fun PinMark(modifier: Modifier = Modifier) {
     Icon(
         MinIcons.Pin,
         contentDescription = stringResource(R.string.chat_pinned_cd),
-        tint = MaterialTheme.minColors.text2,
-        modifier = Modifier.size(14.dp),
+        tint = MaterialTheme.minColors.text3,
+        modifier = modifier.size(16.dp),
     )
 }
+
+/**
+ * TASK-676 (design page `chats-v1` §1.1, П7): the two lines of a feed row —
+ * the name with the time at its end (in the accent while something is
+ * unread), then [preview] with the pin and the unread count at its end. At
+ * font 1.3 each line stays one line and the name and the message end in an
+ * ellipsis; the time and the count never wrap (§1.6).
+ */
+@Composable
+private fun RowScope.RowText(item: FeedItem, preview: @Composable (Modifier) -> Unit) {
+    Column(modifier = Modifier.weight(1f)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8)) {
+            Text(
+                item.title,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).placeTag(ChatsPlace.ROW_NAME),
+            )
+            val time = formatChatTime(item.lastActivityMs)
+            if (time.isNotEmpty()) {
+                Text(
+                    time,
+                    color = if (item.unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    modifier = Modifier.placeTag(ChatsPlace.ROW_TIME),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.padding(top = MinSpacing.s2),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+        ) {
+            preview(Modifier.weight(1f).placeTag(ChatsPlace.ROW_PREVIEW))
+            if (item.pinned) PinMark(Modifier.placeTag(ChatsPlace.ROW_PIN))
+            if (item.unread > 0) UnreadBadge(item.unread, Modifier.placeTag(ChatsPlace.ROW_UNREAD))
+        }
+    }
+}
+
+/** TASK-190: the unread count, capped, and read out as words, not a bare number. */
+@Composable
+private fun UnreadBadge(unread: Int, modifier: Modifier = Modifier) {
+    val unreadDesc = pluralStringResource(R.plurals.chat_unread_cd, unread, unread)
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary)
+            .defaultMinSize(minWidth = BADGE_MIN)
+            .padding(horizontal = MinSpacing.s8, vertical = MinSpacing.s2)
+            .clearAndSetSemantics { contentDescription = unreadDesc },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            unreadBadge(unread),
+            color = MaterialTheme.colorScheme.onPrimary,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * The last line of a 1:1 row: the draft after its accent prefix (TASK-572),
+ * or the last message — a file, a photo or a voice note by a glyph of the
+ * set instead of the emoji the preview text carries (TASK-676, П5).
+ */
+@Composable
+private fun RowPreview(item: FeedItem.Direct, modifier: Modifier) {
+    val draft = item.draft?.isNotBlank() == true
+    val glyph = if (draft) null else previewGlyph(item.subtitle)
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        if (glyph != null) {
+            Icon(
+                glyph.first.icon(),
+                contentDescription = null,
+                tint = MaterialTheme.minColors.text2,
+                modifier = Modifier.padding(end = MinSpacing.s4).size(16.dp),
+            )
+        }
+        Text(
+            if (glyph != null) AnnotatedString(glyph.second.ifBlank { "—" })
+            else directRowPreview(item, stringResource(R.string.chat_draft_prefix), MaterialTheme.colorScheme.primary),
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** What a message without text carries, as the chat list says it ([chatPreviewText]). */
+internal enum class PreviewKind(val mark: String) {
+    FILE("\uD83D\uDCCE"),
+    PHOTO("\uD83D\uDCF7"),
+    VOICE("\uD83C\uDFA4"),
+}
+
+private fun PreviewKind.icon(): ImageVector = when (this) {
+    PreviewKind.FILE -> MinIcons.Paperclip
+    PreviewKind.PHOTO -> MinIcons.Image
+    PreviewKind.VOICE -> MinIcons.Mic
+}
+
+/**
+ * The kind a preview line starts with and the rest of it, or `null` for a
+ * line of text: [chatPreviewText] writes "<mark> <name>" for a message that
+ * only carries something.
+ */
+internal fun previewGlyph(text: String): Pair<PreviewKind, String>? =
+    PreviewKind.entries.firstOrNull { text.startsWith(it.mark + " ") }?.let { it to text.removePrefix(it.mark + " ") }
+
+/** The avatar of Saved: a bookmark in the primary tone, not a letter "S" like a person's (П4). */
+@Composable
+internal fun SavedAvatar(size: Dp, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.size(size).clip(CircleShape).background(softFill(MaterialTheme.colorScheme.primary)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(MinIcons.Bookmark, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(size / 2))
+    }
+}
+
+/** The hairline between feed rows, from where the row's text starts to the end (§1.1). */
+@Composable
+private fun Modifier.rowDivider(): Modifier {
+    val rule = MaterialTheme.minColors.border
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    return drawBehind {
+        val inset = ROW_TEXT_INSET.toPx()
+        val (from, to) = if (rtl) 0f to size.width - inset else inset to size.width
+        drawLine(rule, Offset(from, 0f), Offset(to, 0f), 1.dp.toPx())
+    }
+}
+
+/** Size of a feed row's avatar or tile (it was 46 dp). */
+private val ROW_AVATAR = 50.dp
+
+/** Where a feed row's text starts: the row's inset, the avatar, the gap. */
+private val ROW_TEXT_INSET = MinSpacing.s16 + ROW_AVATAR + MinSpacing.s12
+
+/** The unread count's pill is never narrower than it is tall. */
+private val BADGE_MIN = 22.dp
 
 /**
  * MSGR-SEARCH: a search result row. The chat avatar + name + date, below it —
@@ -902,11 +1052,12 @@ private fun SearchResultRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onOpen)
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8)
+            .placeTag(ChatsPlace.SEARCH_RESULT),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
-        Avatar(name = hit.peerName, size = 46.dp)
+        Avatar(name = hit.peerName, size = ROW_AVATAR)
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1101,15 +1252,19 @@ internal fun unreadBadge(count: Int): String =
 
 private const val UNREAD_BADGE_CAP = 99
 
-/** TASK-396: the card sheet in scan mode, opened from the new-chat scanner. */
+/**
+ * The card sheet opened from the chat list: on "Scan" from the new-chat
+ * scanner (TASK-396), on "Show" from the empty list's "Add contact" (TASK-676).
+ */
 @Composable
-private fun ScanCardSheet(
+private fun CardSheet(
+    initial: CardSheetState,
     nodeVm: NodeViewModel,
     onClose: () -> Unit,
     onOpenChat: (String, String) -> Unit,
 ) {
     ContactCardSheet(
-        initial = CardSheetState(CardSheetMode.SCAN),
+        initial = initial,
         onDismiss = onClose,
         onOpenChat = { hash, name ->
             onClose()

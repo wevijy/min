@@ -1,16 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.nearby
 
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.SemanticsNodeInteraction
-import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -26,10 +20,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 /**
- * TASK-454: the Nearby card and its transport pills. TASK-579: the pills are
- * indicators, not switches — Bluetooth has no switch, and Wi-Fi's is in the
- * network settings, where a tap on a pill or on the card leads. A blocked
- * Bluetooth pill removes its blocker on a tap.
+ * TASK-454, TASK-579, TASK-676 (decision 4): what searches nearby is one
+ * quiet line on Contacts — no radar, no pills that look like switches. The
+ * line leads to the network settings, where the Wi-Fi switch is; a Bluetooth
+ * that cannot run gets a line with the reason and "Fix", which removes the
+ * blocker; a missing adapter has nothing to fix.
  */
 @RunWith(RobolectricTestRunner::class)
 class SearchHeroTest {
@@ -39,127 +34,60 @@ class SearchHeroTest {
 
     private fun str(id: Int) = RuntimeEnvironment.getApplication().getString(id)
 
-    private val noone = NearbySplit(contacts = emptyList(), strangers = 0)
-
-    private val isButton = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
-    private val isSwitch = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
-
-    private fun pill(name: Int): SemanticsNodeInteraction =
-        compose.onNode(hasContentDescription(str(name)) and isButton)
-
-    /**
-     * TASK-576 (decided 2026-11-26): on and off are told by the pill's fill, not
-     * written; "not working" is written. The state is spoken either way.
-     */
-    @Test
-    fun a_pill_writes_its_state_only_when_it_is_not_working() {
+    private fun show(wifiOn: Boolean, blocker: BleBlocker?, onOpenNet: () -> Unit = {}, onFixBle: () -> Unit = {}) {
         compose.setContent {
-            MinTheme {
-                NearbyPane(
-                    split = noone,
-                    hero = searchHero(wifiOn = false, bleBlocker = BleBlocker.ADAPTER_OFF),
-                    onOpenChat = { _, _ -> },
-                    onOpenNet = {},
-                )
-            }
+            MinTheme { RadioLines(hero = searchHero(wifiOn, blocker), onOpenNet = onOpenNet, onFixBle = onFixBle) }
         }
-        val sep = str(R.string.nearby_pill_separator)
-        val wifi = str(R.string.nearby_link_wifi)
-        val ble = str(R.string.nearby_link_ble)
-        val down = str(R.string.nearby_pill_down).replace(' ', ' ')
-        compose.onNodeWithText(wifi, useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithText(wifi + sep + str(R.string.nearby_pill_off), useUnmergedTree = true)
-            .assertDoesNotExist()
-        compose.onNodeWithText(ble + sep + down, useUnmergedTree = true).assertIsDisplayed()
-        pill(R.string.nearby_link_wifi)
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, str(R.string.nearby_pill_off)))
     }
 
-    /** No pill is a switch; each tap opens the network screen, where the Wi-Fi switch is. */
+    /** The words follow what actually listens, for all four states of the radios. */
     @Test
-    fun the_pills_are_indicators_and_lead_to_the_network_screen() {
-        var opened = 0
-        compose.setContent {
-            MinTheme {
-                NearbyPane(
-                    split = noone,
-                    hero = searchHero(wifiOn = true, bleBlocker = null),
-                    onOpenChat = { _, _ -> },
-                    onOpenNet = { opened++ },
-                )
-            }
+    fun the_line_names_what_searches() {
+        val cases = listOf(
+            Triple(true, null, R.string.contacts_radio_both),
+            Triple(false, null, R.string.contacts_radio_ble),
+            Triple(true, BleBlocker.NO_PERMISSION, R.string.contacts_radio_wifi),
+            Triple(false, BleBlocker.ADAPTER_OFF, R.string.contacts_radio_none),
+        )
+        for ((wifi, blocker, words) in cases) {
+            assertEquals("$wifi $blocker", words, radioLineText(searchHero(wifi, blocker)))
         }
-        compose.onAllNodes(isSwitch).assertCountEquals(0)
+    }
+
+    /** Nothing here is a switch; the line is a 48 dp button to the network screen. */
+    @Test
+    fun the_line_leads_to_the_network_screen_and_is_no_switch() {
+        var opened = 0
+        show(wifiOn = true, blocker = null, onOpenNet = { opened++ })
         compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ToggleableState)).assertCountEquals(0)
-        val wifiPill = pill(R.string.nearby_link_wifi)
-        wifiPill.assertHeightIsAtLeast(MinDimens.touchTarget)
-        wifiPill.performClick()
-        pill(R.string.nearby_link_ble).performClick()
-        assertEquals(2, opened)
+        compose.onNodeWithText(str(R.string.contacts_radio_both))
+            .assertHeightIsAtLeast(MinDimens.touchTarget)
+            .performClick()
+        assertEquals(1, opened)
+        // Bluetooth works: no second line, nothing to fix.
+        compose.onNodeWithText(str(R.string.contacts_radio_fix)).assertDoesNotExist()
     }
 
+    /** A tap on "Fix" removes what stops the radio, and does not open the network screen. */
     @Test
-    fun the_card_outside_the_pills_opens_the_network_screen() {
-        var opened = 0
-        compose.setContent {
-            MinTheme {
-                NearbyPane(
-                    split = noone,
-                    hero = searchHero(wifiOn = true, bleBlocker = null),
-                    onOpenChat = { _, _ -> },
-                    onOpenNet = { opened++ },
-                )
-            }
-        }
-        compose.onNodeWithText(str(R.string.nearby_hero_title)).performClick()
-        compose.onNodeWithText(str(R.string.nearby_hero_hint_on)).performClick()
-        assertEquals(2, opened)
-    }
-
-    /** A tap fixes what stops the radio; there is no long tap that turns Bluetooth off any more. */
-    @Test
-    fun the_bluetooth_pill_when_down_fixes_on_tap_and_has_no_off() {
+    fun bluetooth_down_names_the_reason_and_fixes_on_tap() {
         var fixes = 0
         var opened = 0
-        compose.setContent {
-            MinTheme {
-                NearbyPane(
-                    split = noone,
-                    hero = searchHero(wifiOn = true, bleBlocker = BleBlocker.ADAPTER_OFF),
-                    onOpenChat = { _, _ -> },
-                    onOpenNet = { opened++ },
-                    onFixBle = { fixes++ },
-                )
-            }
-        }
-        val blePill = pill(R.string.nearby_link_ble)
-        blePill.assert(
-            SemanticsMatcher.expectValue(
-                SemanticsProperties.StateDescription,
-                RuntimeEnvironment.getApplication()
-                    .getString(R.string.nearby_pill_down_state, str(R.string.nearby_ble_reason_off)),
-            ),
-        )
-        blePill.assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnLongClick))
-        blePill.performClick()
+        show(wifiOn = true, blocker = BleBlocker.NO_PERMISSION, onOpenNet = { opened++ }, onFixBle = { fixes++ })
+        val reason = str(R.string.nearby_ble_reason_no_permission)
+        compose.onNodeWithText(RuntimeEnvironment.getApplication().getString(R.string.contacts_radio_ble_down, reason))
+            .assertExists()
+        compose.onNodeWithText(str(R.string.contacts_radio_fix)).performClick()
         assertEquals(1 to 0, fixes to opened)
     }
 
+    /** A phone without the adapter is told so, with nothing to press. */
     @Test
-    fun the_hint_names_why_bluetooth_is_down() {
-        compose.setContent {
-            MinTheme {
-                NearbyPane(
-                    split = noone,
-                    hero = searchHero(wifiOn = true, bleBlocker = BleBlocker.NO_PERMISSION),
-                    onOpenChat = { _, _ -> },
-                    onOpenNet = {},
-                )
-            }
-        }
-        val reason = str(R.string.nearby_ble_reason_no_permission)
-        compose.onNodeWithText(
-            RuntimeEnvironment.getApplication().getString(R.string.nearby_hero_hint_ble_down_wifi, reason),
-        ).assertExists()
+    fun a_missing_adapter_has_no_fix() {
+        show(wifiOn = false, blocker = BleBlocker.NO_ADAPTER)
+        val reason = str(R.string.nearby_ble_reason_no_adapter)
+        compose.onNodeWithText(RuntimeEnvironment.getApplication().getString(R.string.contacts_radio_ble_down, reason))
+            .assertExists()
+        compose.onNodeWithText(str(R.string.contacts_radio_fix)).assertDoesNotExist()
     }
 }

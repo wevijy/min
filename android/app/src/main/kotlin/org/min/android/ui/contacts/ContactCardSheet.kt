@@ -4,6 +4,7 @@ package org.min.android.ui.contacts
 import androidx.activity.compose.BackHandler
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,12 +27,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
+import org.min.android.ui.chats.ChatsPlace
+import org.min.android.ui.chats.placeTag
 import org.min.android.ui.components.MinSegmented
 import org.min.android.ui.components.MinSheet
 import org.min.android.ui.identity.IdentityUi
@@ -129,9 +135,13 @@ internal fun ContactCardSheet(
     MinSheet(onDismiss = close, secure = nav.tab == CardSheetMode.SCAN && !nav.tap) {
         // The sheet is a window of its own; this handler sits on its dispatcher.
         BackHandler(enabled = nav.tap) { dispatch(CardSheetEvent.Back) }
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(
+                    if (nav.tap) Modifier else Modifier.swipeBetweenTabs(nav.tab, rtl) { dispatch(CardSheetEvent.Select(it)) },
+                )
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = MinSpacing.s8),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -161,6 +171,7 @@ private fun CardTabs(
         selected = nav.tab.ordinal,
         onSelect = { dispatch(CardSheetEvent.Select(CardSheetMode.entries[it])) },
         track = MaterialTheme.colorScheme.background,
+        modifier = Modifier.placeTag(ChatsPlace.CARD_TABS),
     )
     when (nav.tab) {
         CardSheetMode.SHOW -> CardShowPane(
@@ -213,13 +224,48 @@ internal fun linkAnswer(notice: NfcNotice?, knownAs: (String) -> String?): CardS
 }
 
 /**
+ * TASK-676 (decided 2026-12-09: "the gestures don't work here"): a sideways
+ * swipe over the sheet switches "Show" ↔ "Scan", as a tap on the segment
+ * does. Only a horizontal drag past the touch slop is taken, so the sheet's
+ * own drag down and the scroll inside it keep theirs. A swipe toward the
+ * start edge goes to the next tab; [rtl] mirrors that.
+ */
+internal fun Modifier.swipeBetweenTabs(
+    tab: CardSheetMode,
+    rtl: Boolean,
+    onSelect: (CardSheetMode) -> Unit,
+): Modifier = pointerInput(tab, rtl) {
+    val threshold = TAB_SWIPE.toPx()
+    var dx = 0f
+    detectHorizontalDragGestures(
+        onDragStart = { dx = 0f },
+        onDragEnd = { swipeTarget(tab, dx, threshold, rtl)?.let(onSelect) },
+        onDragCancel = { dx = 0f },
+    ) { change, amount ->
+        change.consume()
+        dx += amount
+    }
+}
+
+/** The tab a drag of [dx] px leads to from [tab]; `null` — too short, or already there. */
+internal fun swipeTarget(tab: CardSheetMode, dx: Float, threshold: Float, rtl: Boolean): CardSheetMode? {
+    if (kotlin.math.abs(dx) < threshold) return null
+    val towardStart = if (rtl) dx > 0 else dx < 0
+    val target = if (towardStart) CardSheetMode.SCAN else CardSheetMode.SHOW
+    return target.takeIf { it != tab }
+}
+
+/** How far a sideways drag must go to switch the tab. */
+private val TAB_SWIPE = 56.dp
+
+/**
  * One dot per QR frame. Show: the frame on screen is a wide dot, the ones
  * before it are filled. Scan: the first [filled] are filled.
  */
 @Composable
-internal fun FrameDots(total: Int, filled: Int, current: Int?, description: String) {
+internal fun FrameDots(total: Int, filled: Int, current: Int?, description: String, modifier: Modifier = Modifier) {
     Row(
-        modifier = Modifier.semantics { contentDescription = description },
+        modifier = modifier.semantics { contentDescription = description },
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
     ) {

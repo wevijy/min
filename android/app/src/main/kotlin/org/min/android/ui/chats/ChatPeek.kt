@@ -7,9 +7,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.activity.compose.LocalActivity
@@ -33,12 +35,16 @@ import org.min.android.ui.chat.FileRefActions
 import org.min.android.ui.chat.FileRefChip
 import org.min.android.ui.chat.attachmentLoader
 import org.min.android.ui.components.Avatar
+import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinSheet
 import org.min.android.ui.components.PillButton
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.AttachmentBlob
+
+/** Size of the avatar at the top of the peek. */
+private val PEEK_AVATAR = 40.dp
 
 /** TASK-673: how many of the newest messages the peek shows. */
 internal const val PEEK_MESSAGES = 20
@@ -73,6 +79,7 @@ internal fun ChatPeekSheet(
     source: ChatPeekSource,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
+    saved: Boolean = false,
     actions: @Composable () -> Unit,
 ) {
     // SCRSEC-2: the chat screen goes FLAG_SECURE for a peer who asked; the
@@ -87,11 +94,11 @@ internal fun ChatPeekSheet(
     }
     MinSheet(onDismiss = onDismiss, secure = source.secure) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = MinSpacing.s12),
+            modifier = Modifier.fillMaxWidth().padding(bottom = MinSpacing.s12).placeTag(ChatsPlace.PEEK_HEAD),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
         ) {
-            Avatar(name = title, size = 40.dp, photo = photo)
+            if (saved) SavedAvatar(PEEK_AVATAR) else Avatar(name = title, size = PEEK_AVATAR, photo = photo)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     title,
@@ -101,11 +108,21 @@ internal fun ChatPeekSheet(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (source.unreadHint) {
-                    Text(
-                        stringResource(R.string.chat_peek_hint),
-                        color = MaterialTheme.minColors.text2,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    // TASK-676 (decision 5): the promise in words about the peer.
+                    Row(
+                        modifier = Modifier.placeTag(ChatsPlace.PEEK_HINT),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
+                    ) {
+                        Icon(MinIcons.EyeOff, contentDescription = null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(14.dp))
+                        Text(
+                            stringResource(R.string.chat_peek_hint_peer, title),
+                            color = MaterialTheme.minColors.text2,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -117,7 +134,8 @@ internal fun ChatPeekSheet(
                     .fillMaxWidth()
                     .heightIn(max = 360.dp)
                     .clip(MinShapes.card)
-                    .background(MaterialTheme.colorScheme.background),
+                    .background(MaterialTheme.colorScheme.background)
+                    .placeTag(ChatsPlace.PEEK_MESSAGES),
                 reverseLayout = true,
                 verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
             ) {
@@ -130,7 +148,7 @@ internal fun ChatPeekSheet(
             text = stringResource(R.string.chat_peek_open),
             onClick = onOpen,
             primary = true,
-            modifier = Modifier.fillMaxWidth().padding(vertical = MinSpacing.s12),
+            modifier = Modifier.fillMaxWidth().padding(vertical = MinSpacing.s12).placeTag(ChatsPlace.PEEK_OPEN),
         )
         actions()
     }

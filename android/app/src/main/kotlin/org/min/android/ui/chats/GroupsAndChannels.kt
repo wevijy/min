@@ -22,7 +22,7 @@ internal const val GROUPS_AND_CHANNELS_SHOWN = false
 /** The empty chat list's text: it names groups and channels only when they are shown. */
 @StringRes
 internal fun chatsEmptyText(groupsAndChannels: Boolean = GROUPS_AND_CHANNELS_SHOWN): Int =
-    if (groupsAndChannels) R.string.chats_empty else R.string.chats_empty_direct
+    if (groupsAndChannels) R.string.chats_empty_title_all else R.string.chats_empty_title_direct
 
 /** The held group invitations and the count of turned-away ones the chat list shows. */
 internal data class ShownGroupInvites(val pending: List<PendingGroupInvite>, val refused: Long)

@@ -32,7 +32,7 @@ class NearbyStrangersTest {
     private fun show(split: NearbySplit) {
         compose.setContent {
             MinTheme {
-                NearbyTransportPane(
+                ContactsListPane(
                     ui = NodeUiState(wifiOn = true, bleOn = true),
                     split = split,
                     bleBlocker = null,

@@ -16,6 +16,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.min.android.R
+import org.min.android.ui.chats.ChatsPlace
+import org.min.android.ui.chats.placeTag
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
@@ -37,7 +39,8 @@ internal fun AddContactFab(onClick: () -> Unit, bottomInset: Dp, modifier: Modif
             contentColor = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = MinSpacing.s16, bottom = bottomInset + MinSpacing.s16),
+                .padding(end = MinSpacing.s16, bottom = bottomInset + MinSpacing.s16)
+                .placeTag(ChatsPlace.ADD_CONTACT_FAB),
         ) {
             Icon(MinIcons.PersonAdd, contentDescription = stringResource(R.string.nearby_add_contact))
         }

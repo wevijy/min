@@ -575,4 +575,7 @@ object MinIcons {
 
     val Person: ImageVector = svg("person", "M15.6 8a3.6 3.6 0 1 1 -7.2 0a3.6 3.6 0 1 1 7.2 0zM5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6")
 
+    /** TASK-676: a channel's tile in the chat list (it was the Chats tab's glyph, П8). */
+    val Megaphone: ImageVector = svg("megaphone", "M4 10v4h3l8 4.5v-13L7 10zM18 9.5a3.5 3.5 0 0 1 0 5")
+
 }

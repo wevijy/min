@@ -14,8 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.R
 import org.min.android.service.BleBlocker
-import org.min.android.ui.nearby.NearbyPane
-import org.min.android.ui.nearby.NearbySplit
+import org.min.android.ui.nearby.RadioLines
 import org.min.android.ui.nearby.searchHero
 import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinTheme
@@ -88,23 +87,29 @@ class BleBlockerRowTest {
         compose.onNodeWithText(str(R.string.ble_blocker_no_adapter)).assertHasNoClickAction()
     }
 
+    /**
+     * TASK-676 (decision 4): Contacts says Bluetooth is down in a line of its
+     * own, with the reason; the line above it, what still searches, leads to
+     * the network screen, and "Fix" removes the blocker.
+     */
     @Test
-    fun the_nearby_hero_says_bluetooth_is_down_and_leads_to_the_network_screen() {
+    fun the_contacts_radio_line_says_bluetooth_is_down_and_leads_to_the_network_screen() {
         var opened = 0
+        var fixed = 0
         compose.setContent {
             MinTheme {
-                NearbyPane(
-                    split = NearbySplit(contacts = emptyList(), strangers = 0),
+                RadioLines(
                     hero = searchHero(wifiOn = true, bleBlocker = BleBlocker.LOCATION_OFF),
-                    onOpenChat = { _, _ -> },
                     onOpenNet = { opened++ },
+                    onFixBle = { fixed++ },
                 )
             }
         }
         val reason = str(R.string.nearby_ble_reason_location_off)
-        compose.onNodeWithText(RuntimeEnvironment.getApplication().getString(R.string.nearby_hero_hint_ble_down_wifi, reason))
-            .assertHasClickAction()
-            .performClick()
-        assertEquals(1, opened)
+        compose.onNodeWithText(RuntimeEnvironment.getApplication().getString(R.string.contacts_radio_ble_down, reason))
+            .assertExists()
+        compose.onNodeWithText(str(R.string.contacts_radio_wifi)).assertHasClickAction().performClick()
+        compose.onNodeWithText(str(R.string.contacts_radio_fix)).performClick()
+        assertEquals(1 to 1, opened to fixed)
     }
 }

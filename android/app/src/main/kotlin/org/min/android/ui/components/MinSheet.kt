@@ -131,10 +131,11 @@ fun SheetAction(
     icon: ImageVector,
     label: String,
     stop: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = MinDimens.touchTarget)
             .clip(MinShapes.menuItem)

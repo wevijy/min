@@ -145,13 +145,6 @@ data class SearchHeroModel(
     val bleFixable: Boolean get() = bleBlocker != null && bleBlocker != BleBlocker.NO_ADAPTER
 }
 
-/**
- * TASK-576 (decided 2026-11-26: "the icon lit is on, unlit is off"): whether a
- * pill writes its state after its name. On and off are told by the fill;
- * only "not working" is written. The state is spoken in every case.
- */
-fun pillWritesState(state: PillState): Boolean = state == PillState.DOWN
-
 /** The state half of a pill's text: "on", "off", "not working". */
 @StringRes
 fun pillStateText(state: PillState): Int = when (state) {

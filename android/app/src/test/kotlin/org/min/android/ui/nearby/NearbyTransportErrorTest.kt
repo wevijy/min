@@ -32,7 +32,7 @@ class NearbyTransportErrorTest {
     private fun showPane(ui: NodeUiState) {
         compose.setContent {
             MinTheme {
-                NearbyTransportPane(
+                ContactsListPane(
                     ui = ui,
                     split = noone,
                     bleBlocker = null,

@@ -2,12 +2,15 @@
 package org.min.android.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -18,12 +21,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.node.ConfigFallbackReason
 import org.min.android.R
 import org.min.android.node.configFallbackReason
+import org.min.android.ui.chats.ChatsPlace
+import org.min.android.ui.chats.placeTag
+import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.ConfigFallback
 
 /**
@@ -51,52 +59,55 @@ fun ConfigIgnoredBanner(fallback: ConfigFallback, modifier: Modifier = Modifier)
         ConfigFallbackReason.UNSUPPORTED -> R.string.cfg_ignored_unsupported
         ConfigFallbackReason.UNKNOWN -> R.string.cfg_ignored_unknown
     }
-    Column(
+    // TASK-676 (design page `chats-v1` §1.2): a calm attention card, as on
+    // the settings hub, not a red strip — the node works, only not on the file.
+    Row(
         modifier = modifier
+            .padding(start = MinSpacing.s12, end = MinSpacing.s12, top = MinSpacing.s4, bottom = MinSpacing.s8)
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f))
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
-        verticalArrangement = Arrangement.spacedBy(MinSpacing.s2),
+            .clip(MinShapes.card)
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.minColors.border, MinShapes.card)
+            .padding(start = MinSpacing.s16, end = MinSpacing.s8, top = MinSpacing.s16, bottom = MinSpacing.s4)
+            .placeTag(ChatsPlace.CONFIG_CARD),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16),
     ) {
-        Text(
-            text = stringResource(R.string.cfg_ignored_title),
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.titleSmall,
-        )
-        Text(
-            text = stringResource(body),
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        if (detailOpen) {
-            // The technical reason from the loader. It carries no secrets: the `Display`
-            // of `ConfigError` prints the path and (for `unsupported`) the list of
-            // segments by name — a passphrase does not get there by construction
-            // (`min-node/src/config.rs`, `IfacUnsupported`).
+        Icon(MinIcons.Info, contentDescription = null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(SettingsIconSize))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(MinSpacing.s2)) {
             Text(
-                text = fallback.detail,
+                text = stringResource(R.string.cfg_ignored_title),
                 color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 6,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = MinSpacing.s4),
+                style = MaterialTheme.typography.titleMedium,
             )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
-        ) {
-            // TASK-190: a button (role, 48 dp target), not bare clickable text.
-            TextButton(onClick = { detailOpen = !detailOpen }) {
+            Text(
+                text = stringResource(body),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (detailOpen) {
+                // The technical reason from the loader. It carries no secrets: the `Display`
+                // of `ConfigError` prints the path and (for `unsupported`) the list of
+                // segments by name — a passphrase does not get there by construction
+                // (`min-node/src/config.rs`, `IfacUnsupported`).
                 Text(
-                    text = stringResource(R.string.cfg_ignored_detail),
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.bodySmall,
+                    text = fallback.detail,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = MinSpacing.s4),
                 )
             }
-            TextButton(onClick = { hidden = true }) {
-                Text(stringResource(R.string.cfg_ignored_dismiss), style = MaterialTheme.typography.bodySmall)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = MinSpacing.s4),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+            ) {
+                // TASK-190: a button (role, 48 dp target), not bare clickable text.
+                TonalButton(stringResource(R.string.cfg_ignored_detail), { detailOpen = !detailOpen })
+                TextButton(onClick = { hidden = true }) {
+                    Text(stringResource(R.string.cfg_ignored_dismiss), color = MaterialTheme.minColors.text2)
+                }
             }
         }
     }

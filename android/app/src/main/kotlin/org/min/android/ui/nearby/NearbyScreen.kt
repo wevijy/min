@@ -16,21 +16,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.min.android.R
-import org.min.android.service.BleBlocker
-import org.min.android.service.NodeUiState
 import org.min.android.service.NodeViewModel
 import org.min.android.service.SET_TRANSPORT_ERRORS
-import org.min.android.ui.components.MinSegmented
+import org.min.android.ui.chats.ChatsPlace
+import org.min.android.ui.chats.placeTag
 import org.min.android.ui.components.ShowsErrorsInline
 import org.min.android.ui.components.rememberBleBlocker
 import org.min.android.ui.components.rememberBleFix
@@ -39,11 +36,11 @@ import org.min.android.ui.contacts.CardSheetState
 import org.min.android.ui.contacts.ContactCardSheet
 
 /**
- * TASK-396 (artboard `Segmented`, variant B): the Nearby tab with a switch
- * between the peers heard right now and the durable contact list. The FAB
- * adds a contact: TASK-414, the card sheet opens on "Show". [introLink] — a
- * `min://intro` deep link: the sheet opens on "Scan" with it pasted, and
- * [onIntroLinkTaken] tells the host it is in.
+ * TASK-396, TASK-676 (design page `chats-v1` §2): the Contacts tab — one
+ * list of the contacts next to the phone and everyone else ([ContactsList]).
+ * The FAB adds a contact: TASK-414, the card sheet opens on "Show".
+ * [introLink] — a `min://intro` deep link: the sheet opens on "Scan" with it
+ * pasted, and [onIntroLinkTaken] tells the host it is in.
  *
  * `safeDrawingPadding` / `imePadding` are NOT applied here — the root of
  * `MainActivity` owns the insets.
@@ -59,7 +56,6 @@ fun NearbyScreen(
     barHeight: Dp = 0.dp,
 ) {
     val ui by nodeVm.state.collectAsState()
-    var pane by rememberSaveable { mutableIntStateOf(PANE_NEARBY) }
     var sheet by remember { mutableStateOf<CardSheetState?>(null) }
     var sheetLink by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(introLink) {
@@ -69,6 +65,10 @@ fun NearbyScreen(
             onIntroLinkTaken()
         }
     }
+    val addContact = {
+        sheetLink = null
+        sheet = CardSheetState.ADD_CONTACT
+    }
 
     // TASK-462: an error left from before is not this visit's; the network screen does the same.
     LaunchedEffect(Unit) { nodeVm.clearError() }
@@ -76,7 +76,6 @@ fun NearbyScreen(
     val bleBlocker = rememberBleBlocker(ui.bleOn)
     val bleFix = rememberBleFix()
     val split = splitNearby(ui.nearby, ui.contacts, ui.blocked, ui.peers)
-    val contactCount = (ui.contacts - ui.blocked).size
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -87,56 +86,35 @@ fun NearbyScreen(
                 stringResource(R.string.nearby_title),
                 color = MaterialTheme.colorScheme.onBackground,
                 style = MaterialTheme.typography.displaySmall,
-                modifier = Modifier.padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s8, bottom = MinSpacing.s12),
+                modifier = Modifier
+                    .padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s8, bottom = MinSpacing.s8)
+                    .placeTag(ChatsPlace.CONTACTS_TITLE),
             )
-            RequestsSection(
-                rows = ui.requests,
-                onAccept = nodeVm.contacts::acceptRequest,
-                onDecline = nodeVm.contacts::declineRequest,
-                onBlock = nodeVm.contacts::blockRequest,
-                modifier = Modifier.padding(bottom = MinSpacing.s12),
-            )
-            MinSegmented(
-                options = listOf(
-                    stringResource(R.string.nearby_pane_nearby, split.contacts.size),
-                    stringResource(R.string.nearby_pane_contacts, contactCount),
-                ),
-                selected = pane,
-                onSelect = { pane = it },
-                modifier = Modifier.padding(horizontal = MinSpacing.s16),
-            )
-            Box(modifier = Modifier.weight(1f).padding(top = MinSpacing.s8)) {
-                if (pane == PANE_NEARBY) {
-                    NearbyTransportPane(
-                        ui = ui,
-                        split = split,
-                        bleBlocker = bleBlocker,
-                        onOpenChat = onOpenChat,
-                        onOpenNet = onOpenNet,
-                        // TASK-450: the system question, the permission dialog or the
-                        // location settings — what the network screen's blocker row does.
-                        onFixBle = { bleBlocker?.let(bleFix) },
-                    )
-                } else {
-                    ContactsPane(
-                        contacts = ui.contacts,
-                        blocked = ui.blocked,
-                        nearby = ui.nearby,
-                        far = ui.farContacts,
-                        chats = ui.chats,
-                        onOpenChat = onOpenChat,
-                    )
-                }
+            Box(modifier = Modifier.weight(1f)) {
+                ContactsListPane(
+                    ui = ui,
+                    split = split,
+                    bleBlocker = bleBlocker,
+                    onOpenChat = onOpenChat,
+                    onOpenNet = onOpenNet,
+                    // TASK-450: the system question, the permission dialog or the
+                    // location settings — what the network screen's blocker row does.
+                    onFixBle = { bleBlocker?.let(bleFix) },
+                    onAddContact = addContact,
+                    requests = {
+                        RequestsSection(
+                            rows = ui.requests,
+                            onAccept = nodeVm.contacts::acceptRequest,
+                            onDecline = nodeVm.contacts::declineRequest,
+                            onBlock = nodeVm.contacts::blockRequest,
+                            modifier = Modifier.padding(top = MinSpacing.s8),
+                        )
+                    },
+                )
             }
             Spacer(Modifier.height(barHeight))
         }
-        AddContactFab(
-            onClick = {
-                sheetLink = null
-                sheet = CardSheetState.ADD_CONTACT
-            },
-            bottomInset = barHeight,
-        )
+        AddContactFab(onClick = addContact, bottomInset = barHeight)
     }
     sheet?.let { opened ->
         // A second deep link while the sheet is open starts it over.
@@ -156,30 +134,3 @@ fun NearbyScreen(
         }
     }
 }
-
-/**
- * The Nearby pane wired to the node state: the pills show the transports
- * (TASK-579: indicators, the Wi-Fi switch is on the network screen), and a
- * transport error left there shows under the card.
- */
-@Composable
-internal fun NearbyTransportPane(
-    ui: NodeUiState,
-    split: NearbySplit,
-    bleBlocker: BleBlocker?,
-    onOpenChat: (String, String) -> Unit,
-    onOpenNet: () -> Unit,
-    onFixBle: () -> Unit,
-) {
-    NearbyPane(
-        split = split,
-        hero = searchHero(ui.wifiOn, bleBlocker),
-        onOpenChat = onOpenChat,
-        onOpenNet = onOpenNet,
-        onFixBle = onFixBle,
-        // TASK-462: a failed transport start says why, as the network screen does.
-        error = ui.error?.takeIf { it in SET_TRANSPORT_ERRORS },
-    )
-}
-
-private const val PANE_NEARBY = 0

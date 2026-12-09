@@ -51,6 +51,8 @@ import org.min.android.service.openAppDetails
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.core.app.ActivityCompat
 import org.min.android.R
+import org.min.android.ui.chats.ChatsPlace
+import org.min.android.ui.chats.placeTag
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.nearby.shortId
@@ -106,7 +108,7 @@ internal fun CardScanPane(
         CameraState(scan, camera, added, onWrite, onAnother)
     }
     LinkField(link, onPaste, onClearLink)
-    CardButton(MinIcons.Tap, stringResource(R.string.card_tap), onTap, Modifier.fillMaxWidth())
+    CardButton(MinIcons.Tap, stringResource(R.string.card_tap), onTap, Modifier.fillMaxWidth().placeTag(ChatsPlace.CARD_SCAN_TAP))
 }
 
 /** What the camera got so far: frame dots and progress, the contact, or why not. */
@@ -124,6 +126,7 @@ private fun CameraState(
             filled = scan.received,
             current = null,
             description = stringResource(R.string.intro_qr_progress, scan.received, scan.total),
+            modifier = Modifier.placeTag(ChatsPlace.CARD_FRAMES),
         )
     }
     when {
@@ -140,7 +143,7 @@ private fun CameraState(
 private fun ScanProgress(scan: CardScan?) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.widthIn(max = CARD_TEXT).semantics { liveRegion = LiveRegionMode.Polite },
+        modifier = Modifier.widthIn(max = CARD_TEXT).semantics { liveRegion = LiveRegionMode.Polite }.placeTag(ChatsPlace.CARD_SCAN_PROGRESS),
     ) {
         val title = when {
             scan == null -> null
@@ -161,7 +164,7 @@ private fun ScanProgress(scan: CardScan?) {
             color = MaterialTheme.minColors.text2,
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = MinSpacing.s12),
+            modifier = Modifier.padding(top = MinSpacing.s12).placeTag(ChatsPlace.CARD_SCAN_HINT),
         )
     }
 }
@@ -192,7 +195,7 @@ internal fun ScanFailure(notice: NfcNotice, source: CardSource) {
         color = MaterialTheme.colorScheme.error,
         style = MaterialTheme.typography.bodyMedium,
         textAlign = TextAlign.Center,
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.placeTag(ChatsPlace.CARD_SCAN_FAILURE),
     )
 }
 
@@ -200,7 +203,10 @@ internal fun ScanFailure(notice: NfcNotice, source: CardSource) {
 private fun AddedCard(added: NfcNotice.Added, onWrite: (String, String) -> Unit, onAnother: () -> Unit) {
     val name = added.name.ifBlank { added.hashHex.take(8) }
     ContactRow(name, stringResource(R.string.card_scan_in_contacts, shortId(added.hashHex)))
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
+    Row(
+        modifier = Modifier.fillMaxWidth().placeTag(ChatsPlace.CARD_ADDED),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+    ) {
         CardPrimaryButton(MinIcons.Chat, stringResource(R.string.btn_write), { onWrite(added.hashHex, name) }, Modifier.weight(1f))
         CardButton(null, stringResource(R.string.card_scan_another), onAnother, Modifier.weight(1f))
     }
@@ -301,6 +307,7 @@ private fun Viewfinder(running: Boolean, done: Boolean, linked: Boolean, onFrame
             .clip(MinShapes.qrCard)
             .background(ViewfinderGround)
             .semantics { contentDescription = label }
+            .placeTag(ChatsPlace.CARD_VIEWFINDER)
             .drawWithContent {
                 drawContent()
                 val w = 4.dp.toPx()
@@ -331,7 +338,7 @@ private fun Viewfinder(running: Boolean, done: Boolean, linked: Boolean, onFrame
             linked -> LinkMark()
             !granted -> Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(MinSpacing.s28),
+                modifier = Modifier.padding(MinSpacing.s28).placeTag(ChatsPlace.CARD_CAMERA_ASK),
             ) {
                 val forGood = camera == CameraAsk.SETTINGS
                 Text(

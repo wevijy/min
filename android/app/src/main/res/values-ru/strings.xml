@@ -321,7 +321,6 @@
     <string name="chat_msg_actions">Действия с сообщением</string>
     <!-- TASK-673: the long-press peek of a chat -->
     <string name="chat_peek_open">Открыть чат</string>
-    <string name="chat_peek_hint">Сообщения останутся непрочитанными</string>
     <string name="chat_row_actions">Действия с чатом</string>
     <plurals name="chat_unread_cd">
         <item quantity="one">%1$d непрочитанное</item>
@@ -691,8 +690,6 @@
     <string name="group_leave_body">Вы покинете «%1$s». Локальные сообщения этой группы будут удалены. Остальные получат уведомление, но новые сообщения будут уходить и вам, пока владелец не удалит вас из группы.</string>
     <string name="group_leave_confirm">Покинуть</string>
     <!-- UX-unified: пусто на главной + bottom-sheet нового разговора -->
-    <string name="chats_empty">Здесь появятся ваши чаты, группы и каналы. Нажмите +, чтобы начать.</string>
-    <string name="chats_empty_direct">Здесь появятся ваши чаты. Нажмите +, чтобы начать.</string>
     <!-- MSGR-SEARCH: глобальный поиск по сообщениям -->
     <string name="search_hint">Поиск по сообщениям</string>
     <string name="search_clear">Очистить</string>
@@ -707,7 +704,7 @@
     </plurals>
     <string name="search_more">Искать дальше</string>
     <string name="new_conv_title">Новый разговор</string>
-    <string name="new_conv_add_contact_sub">Показать свою визитку, отсканировать чужую или приложить телефоны</string>
+    <string name="new_conv_add_contact_sub">Визитка, QR-код или касание</string>
     <string name="new_conv_no_contacts">Контактов пока нет. Добавьте первого: покажите свою визитку или отсканируйте чужую.</string>
     <string name="new_conv_group_title">Новая группа</string>
     <string name="new_conv_group_sub">Приватная группа: пишут все, сквозное шифрование</string>
@@ -788,14 +785,9 @@
     <string name="licenses_source">Источник: %1$s</string>
     <string name="licenses_error">Не удалось прочитать список лицензий. Закройте экран и откройте его снова.</string>
     <!-- UI-HARDCODED-RU-STRINGS: экран сверки говорил по-русски в любой локали. -->
-    <string name="verify_title">Проверка контакта</string>
     <string name="verify_loading">Загрузка…</string>
-    <string name="verify_instruction">Сверьте это число с собеседником по доверенному каналу (личная встреча или звонок). Совпало — переписку читаете только вы двое.</string>
     <string name="verify_bad_hash">— не удалось получить число —</string>
-    <string name="verify_qr_hint">Ваша визитка — при встрече пусть собеседник откроет «Контакты» → «Добавить контакт» → «Сканировать» и подержит камеру, пока не соберутся все кадры (контакт станет проверенным сам):</string>
     <string name="verify_scan">Сканировать QR собеседника</string>
-    <string name="verify_mark_verified">Отметить проверенным</string>
-    <string name="verify_mark_verified_sub">После успешной сверки числа вручную</string>
     <string name="verify_peer_address">Адрес контакта</string>
     <string name="verify_own_address">Ваш адрес</string>
     <string name="msg_status_stored_on_node">На узле, адресат ещё не забрал</string>
@@ -991,10 +983,38 @@
     <string name="backup_with_files_sub">Ещё %1$s к копии</string>
     <string name="backup_with_files_sub_unknown">Без них после восстановления файлы будут удалены с устройства</string>
     <string name="backup_restored_missing">Восстановлено. Файлов не было в копии: %1$d</string>
+    <!-- TASK-676: чаты, контакты и карточка собеседника по новому дизайну (страница chats-v1). -->
+    <string name="chats_empty_title_direct">Здесь будут ваши чаты</string>
+    <string name="chats_empty_title_all">Здесь будут ваши чаты, группы и каналы</string>
+    <string name="chats_empty_body">Добавьте первый контакт: покажите свою визитку или отсканируйте чужую.</string>
+    <string name="chats_search_close">Закрыть поиск</string>
+    <string name="chat_peek_hint_peer">%1$s не узнает, что вы прочитали</string>
+    <string name="new_conv_contacts">Контакты</string>
+    <string name="contacts_near">Рядом</string>
+    <string name="contacts_others">Остальные</string>
+    <string name="contacts_nobody_near">Никого из контактов рядом. Когда кто-то окажется рядом, он появится здесь сам.</string>
+    <string name="contacts_radio_both">Ищем рядом по Wi-Fi и Bluetooth</string>
+    <string name="contacts_radio_wifi">Ищем по Wi-Fi</string>
+    <string name="contacts_radio_ble">Ищем по Bluetooth</string>
+    <string name="contacts_radio_none">Рядом не ищем: Wi-Fi выключен</string>
+    <string name="contacts_radio_ble_down">Bluetooth не работает — %1$s</string>
+    <string name="contacts_radio_fix">Исправить</string>
+    <string name="contacts_empty_title">Контактов пока нет</string>
+    <string name="contacts_empty_body">Покажите другу свою визитку или отсканируйте его — и он появится здесь.</string>
+    <string name="requests_hint_short">Пока вы не примете, файлы не скачиваются и прочтение не видно.</string>
+    <string name="requests_info_title">Пока вы не приняли</string>
+    <string name="peer_verified">Контакт проверен</string>
+    <string name="peer_unverified">Контакт не проверен</string>
+    <string name="peer_meet_label">При встрече</string>
+    <string name="peer_meet_hint">Пусть %1$s отсканирует этот код, а вы — код на другом телефоне.</string>
+    <string name="peer_meet_footer">Отсканировали друг друга — контакт станет проверенным сам.</string>
+    <string name="peer_remote_label">Если встретиться нельзя</string>
+    <string name="peer_remote_footer">Сверьте число вслух, по звонку. Совпало — переписку читаете только вы двое.</string>
+    <string name="peer_mark_verified">Отмечен проверенным</string>
+    <string name="peer_mark_verified_sub">Если числа у вас совпали</string>
+    <string name="peer_addresses_label">Адреса</string>
+    <string name="peer_addresses_footer">Нужны, только если сверяете Min с компьютером.</string>
     <!-- TASK-396: Nearby with contacts, the add-contact menu, the card sheet. -->
-    <string name="nearby_pane_nearby">Рядом · %1$d</string>
-    <string name="nearby_pane_contacts">Все · %1$d</string>
-    <string name="nearby_hero_title">Ищем контакты рядом</string>
     <string name="battery_sheet_title">Пусть Min работает в фоне</string>
     <string name="battery_sheet_body">Min работает без серверов, поэтому сообщения приходят в фоне, только пока работает сам Min. Разрешите ему не экономить батарею — иначе телефон усыпит Min, и сообщения будут ждать, пока вы его не откроете.</string>
     <string name="battery_sheet_allow">Разрешить</string>
@@ -1019,9 +1039,6 @@
     <string name="ble_gate_btn_settings">Открыть настройки</string>
     <string name="ble_gate_btn_enable">Включить Bluetooth</string>
     <string name="ble_gate_btn_location">Включить местоположение</string>
-    <string name="nearby_hero_hint_on">Контакт рядом с вами появится здесь сам.</string>
-    <string name="nearby_hero_hint_ble_down_wifi">Ищем по Wi-Fi. Bluetooth не работает — %1$s.</string>
-    <string name="nearby_hero_hint_ble_down">Bluetooth не работает — %1$s.</string>
     <string name="nearby_ble_reason_no_permission">нет разрешения</string>
     <string name="nearby_ble_reason_off">выключен на телефоне</string>
     <string name="nearby_ble_reason_location_off">выключено местоположение</string>
@@ -1030,8 +1047,6 @@
     <string name="nearby_pill_on">вкл</string>
     <string name="nearby_pill_off">выкл</string>
     <string name="nearby_pill_down">не работает</string>
-    <string name="nearby_pill_down_state">не работает: %1$s</string>
-    <string name="nearby_pill_fix">исправить</string>
     <string name="nearby_hero_open_net">открыть настройки сети</string>
     <!-- TASK-593: другие устройства Min рядом с телефоном, без имён. -->
     <plurals name="nearby_strangers">
@@ -1055,7 +1070,6 @@
         <item quantity="other">%1$d запроса на переписку</item>
     </plurals>
     <string name="nearby_contacts_search">Поиск по имени</string>
-    <string name="nearby_contacts_empty">Контактов пока нет. Добавьте человека кнопкой внизу.</string>
     <string name="nearby_contacts_none_found">Никого с таким именем</string>
     <string name="nearby_presence_near">рядом</string>
     <string name="nearby_presence_far">в сети · не рядом</string>
