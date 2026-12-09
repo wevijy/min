@@ -48,6 +48,7 @@ impl End {
             responder_lp_wire: None,
             source: None,
             pq: Default::default(),
+            mtu: min_packet::RNS_MTU,
         });
         assert!(registry.open_channel(&LINK_ID), "scene: the Link is live");
         Self {

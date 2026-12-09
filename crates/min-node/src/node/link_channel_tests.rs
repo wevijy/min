@@ -61,6 +61,7 @@ fn state_with_channel(role: LinkRole) -> (NodeLoopState, PrivateIdentity, Destin
         responder_lp_wire: None,
         source: None,
         pq: Default::default(),
+        mtu: min_packet::RNS_MTU,
     });
     assert!(state.link_registry.open_channel(&LINK_ID), "scene");
     (state, me, dest)
