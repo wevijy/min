@@ -24,15 +24,19 @@ import java.util.Locale
  *
  * @return `null` when the video gives neither a frame nor a length.
  */
-fun videoPreview(ctx: Context, uri: Uri, capBytes: Int): FilePreview? {
-    val (durationMs, frame) = MediaMetadataRetriever().use { mmr ->
+fun videoPreview(ctx: Context, uri: Uri, capBytes: Int): FilePreview? =
+    MediaMetadataRetriever().use { mmr ->
         mmr.setDataSource(ctx, uri)
-        val duration = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-        val atUs = minOf(FRAME_AT_MS, duration / 2) * 1000
-        duration to mmr.getScaledFrameAtTime(
-            atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, FRAME_DECODE_EDGE, FRAME_DECODE_EDGE,
-        )
+        previewFrom(mmr, capBytes)
     }
+
+/** The preview from [mmr], its source already set: the length, and a frame a second in. */
+internal fun previewFrom(mmr: MediaMetadataRetriever, capBytes: Int): FilePreview? {
+    val durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+    val atUs = minOf(FRAME_AT_MS, durationMs / 2) * 1000
+    val frame = mmr.getScaledFrameAtTime(
+        atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, FRAME_DECODE_EDGE, FRAME_DECODE_EDGE,
+    )
     val image = frame?.let { encodePreview(it, capBytes) } ?: ByteArray(0)
     if (durationMs <= 0 && image.isEmpty()) return null
     return FilePreview(durationMs.coerceIn(0, UInt.MAX_VALUE.toLong()).toUInt(), image)
@@ -69,6 +73,19 @@ private fun webp(bitmap: Bitmap, quality: Int): ByteArray {
     bitmap.compress(format, quality, out)
     return out.toByteArray()
 }
+
+/**
+ * TASK-634: a video by its type, or by the extension of its name where a
+ * sender named no video type (`application/octet-stream`, nothing).
+ */
+fun isVideoFile(name: String, mime: String): Boolean =
+    mime.startsWith(VIDEO_MIME_PREFIX) ||
+        name.substringAfterLast('.', missingDelimiterValue = "").lowercase(Locale.ROOT) in VIDEO_EXTENSIONS
+
+private const val VIDEO_MIME_PREFIX = "video/"
+
+/** The containers the CLI names a video by (`min-cli` `mime_for`). */
+private val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "webm", "mkv", "mov", "3gp")
 
 /** "0:07", "12:34", "1:02:03" — a video's length in the bubble and the player. */
 fun durationText(ms: Long): String {

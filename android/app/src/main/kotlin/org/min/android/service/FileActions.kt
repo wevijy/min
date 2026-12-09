@@ -20,10 +20,15 @@ import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.coroutine.launchFfi
 import org.min.android.media.FileProxyProvider
+import org.min.android.media.LocalVideoPreviews
 import org.min.android.media.PlayableVideo
+import org.min.android.media.isVideoFile
+import org.min.android.media.LocalPreviewParses
+import org.min.android.media.localVideoPreview
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.FileMeta
+import uniffi.min_ffi.FilePreview
 import uniffi.min_ffi.FileTransferStatus
 import uniffi.min_ffi.FileUploadMode
 import uniffi.min_ffi.FileUploadStatus
@@ -174,10 +179,25 @@ class FileActions internal constructor(
     suspend fun playable(fileIdHex: String): PlayableVideo? {
         val identity = app.activeIdentity ?: return null
         val meta = info(fileIdHex) ?: return null
-        if (!meta.mime.startsWith("video/")) return null
+        if (!isVideoFile(meta.name, meta.mime)) return null
         val repo = app.nodeRepository
         return PlayableVideo(fileIdHex, meta.mime, meta.size.toLong()) { offset, len ->
             runBlocking { repo.fileRead(identity, fileIdHex, offset.toULong(), len.toULong()) }
+        }
+    }
+
+    /**
+     * TASK-634: the frame and length of a downloaded video whose reference
+     * brought no preview, built from the file itself ([localVideoPreview],
+     * one parse at a time, bounded in time); `null` when it is no video or
+     * gives neither.
+     */
+    suspend fun localPreview(fileIdHex: String): FilePreview? {
+        // No account open: nothing is parsed, and nothing is remembered as failed.
+        app.activeIdentity ?: return null
+        return LocalVideoPreviews.getOrBuild(fileIdHex) {
+            val video = playable(fileIdHex) ?: return@getOrBuild null
+            LocalPreviewParses.run { localVideoPreview(video, app.nodeRepository.filePreviewMaxBytes().toInt()) }
         }
     }
 
