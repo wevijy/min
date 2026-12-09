@@ -14,7 +14,10 @@ use core::any::Any;
 use crate::channel::ChannelError;
 
 /// Object part (dyn dispatch on receive). `MessageBase` without statics.
-pub trait ChannelMessage: core::fmt::Debug + Send + 'static {
+///
+/// `Sync` (TASK-22): a Channel lives in the node loop's Link registry, which
+/// the loop holds across `.await`, so a held message must be shareable.
+pub trait ChannelMessage: core::fmt::Debug + Send + Sync + 'static {
     /// The instance's MSGTYPE (`MessageBase.MSGTYPE`).
     fn msgtype(&self) -> u16;
 
@@ -37,4 +40,32 @@ pub trait RegisterableMessage: ChannelMessage + Sized {
 
     /// Construct from the Envelope body (`MessageBase.unpack`).
     fn decode(raw: &[u8]) -> Result<Self, ChannelError>;
+}
+
+/// `StreamDataMessage` (`SMT_STREAM_DATA`, the Buffer layer's message) as a
+/// Channel system message: registering it is the driver's part (see
+/// [`crate::RawChannelReader`]), so the type must be registrable at all.
+impl ChannelMessage for min_packet::StreamDataMessage {
+    fn msgtype(&self) -> u16 {
+        min_packet::SMT_STREAM_DATA
+    }
+
+    /// An id above `STREAM_ID_MAX` packs to an empty body, which the receiver
+    /// refuses (`StreamDataTooShort`): such a frame is never proved and ends
+    /// as undelivered. A sender checks `to_bytes` first; this is the floor.
+    fn pack(&self) -> Vec<u8> {
+        self.to_bytes().unwrap_or_default()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl RegisterableMessage for min_packet::StreamDataMessage {
+    const MSGTYPE: u16 = min_packet::SMT_STREAM_DATA;
+
+    fn decode(raw: &[u8]) -> Result<Self, ChannelError> {
+        Ok(Self::from_bytes(raw)?)
+    }
 }

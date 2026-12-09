@@ -26,6 +26,19 @@ use thiserror::Error;
 
 /// `Packet.CHANNEL` context byte — Channel messages over a Link.
 pub const CHANNEL_CONTEXT: u8 = 0x0E;
+/// Context of a Channel proof: the receiver of a [`CHANNEL_CONTEXT`] frame
+/// confirms it by its Envelope `sequence` (TASK-22).
+///
+/// The byte is RNS `Packet.LINKPROOF` ("packet is a link packet proof"),
+/// which upstream names but does not send: there a Channel frame is proved by
+/// a separate `PROOF` packet carrying `packet_hash ‖ signature`
+/// (`Link.py:383-393`). Min's proof is a Link data packet instead, sealed
+/// under the Link AEAD like the frame it answers: the AEAD already tells the
+/// sender that only its peer could have written it, and the sequence, unlike
+/// a packet hash, survives a resend, which is sealed afresh.
+pub const CHANNEL_PROOF_CONTEXT: u8 = 0xFD;
+/// Width of a Channel proof's body: the proved `sequence`, `u16` big-endian.
+pub const CHANNEL_PROOF_LEN: usize = 2;
 /// `SystemMessageTypes.SMT_STREAM_DATA` — MSGTYPE for `StreamDataMessage`.
 pub const SMT_STREAM_DATA: u16 = 0xFF00;
 /// MSGTYPE values `>=` this are reserved by the system
@@ -54,6 +67,24 @@ pub enum ChannelCodecError {
     /// On encode, `stream_id` is above [`STREAM_ID_MAX`]; carries the id.
     #[error("stream_id {0} exceeds 14-bit max (0x3FFF)")]
     StreamIdTooLarge(u16),
+    /// A Channel proof body is not exactly [`CHANNEL_PROOF_LEN`] bytes;
+    /// carries its length.
+    #[error("channel proof: {0} bytes, expected {CHANNEL_PROOF_LEN}")]
+    ProofLength(usize),
+}
+
+/// Body of a [`CHANNEL_PROOF_CONTEXT`] packet proving the frame `sequence`.
+pub fn encode_channel_proof(sequence: u16) -> [u8; CHANNEL_PROOF_LEN] {
+    sequence.to_be_bytes()
+}
+
+/// The `sequence` a [`CHANNEL_PROOF_CONTEXT`] body proves. Any other length
+/// is refused: the body is fixed, so a longer one is not a proof.
+pub fn decode_channel_proof(body: &[u8]) -> Result<u16, ChannelCodecError> {
+    let bytes: [u8; CHANNEL_PROOF_LEN] = body
+        .try_into()
+        .map_err(|_| ChannelCodecError::ProofLength(body.len()))?;
+    Ok(u16::from_be_bytes(bytes))
 }
 
 /// Channel `Envelope` — framing around one Channel message.
@@ -162,6 +193,20 @@ impl StreamDataMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_proof_roundtrip_and_fixed_length() {
+        assert_eq!(encode_channel_proof(0xABCD), [0xAB, 0xCD]);
+        assert_eq!(decode_channel_proof(&[0xAB, 0xCD]), Ok(0xABCD));
+        assert_eq!(
+            decode_channel_proof(&[0xAB]),
+            Err(ChannelCodecError::ProofLength(1))
+        );
+        assert_eq!(
+            decode_channel_proof(&[0xAB, 0xCD, 0x00]),
+            Err(ChannelCodecError::ProofLength(3))
+        );
+    }
 
     #[test]
     fn envelope_roundtrip_and_layout() {

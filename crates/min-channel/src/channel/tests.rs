@@ -971,3 +971,43 @@ fn s2b_failed_message_stalls_the_peer_receiver() {
     );
     assert_eq!(ok.rx_len(), 0, "ring empty — no hole");
 }
+
+/// TASK-22: what may be proved. A frame in the window and a frame already
+/// delivered (its proof lost) are proved; a frame the window guard drops is
+/// not — proving it would report a frame that is gone as delivered.
+#[test]
+fn proves_held_and_delivered_frames_but_not_dropped_ones() {
+    let mut c = ch();
+    for seq in 0..3 {
+        c.receive(&frame(seq, b"x")).unwrap();
+    }
+    assert_eq!(c.next_rx_sequence, 3, "scene");
+    assert!(c.proves(3), "the expected frame");
+    assert!(
+        c.proves(3 + WINDOW_MAX - 1),
+        "the last frame inside the window"
+    );
+    assert!(!c.proves(3 + WINDOW_MAX), "the first frame the guard drops");
+    assert!(
+        c.proves(2),
+        "delivered, proof lost: the resend is proved again"
+    );
+    assert!(c.proves(0), "behind, still within one window");
+    c.receive(&frame(3 + WINDOW_MAX, b"x")).unwrap();
+    assert_eq!(
+        c.rx_len(),
+        0,
+        "control: the guard does drop the frame `proves` refuses"
+    );
+}
+
+/// The "behind" half wraps with the sequence: from `next_rx = 2`, the frame
+/// `0xFFFF` was delivered just before the wrap.
+#[test]
+fn proves_behind_across_the_wrap() {
+    let mut c = ch();
+    c.next_rx_sequence = 2;
+    assert!(c.proves(0xFFFF));
+    assert!(c.proves(2u16.wrapping_sub(WINDOW_MAX)));
+    assert!(!c.proves(2u16.wrapping_sub(WINDOW_MAX + 1)));
+}

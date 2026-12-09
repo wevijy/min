@@ -48,8 +48,10 @@ pub enum WireCtx {
     ResourceIcl,
     /// Data `0x07`: cancel by the sender.
     ResourceRcl,
-    /// Data `0x0E`: Channel (not connected today — see `PKT-F13`).
+    /// Data `0x0E`: a frame of a Link's Channel (TASK-22).
     Channel,
+    /// Data `0xFD`: the proof of a Channel frame (TASK-22).
+    ChannelProof,
     /// Data `0x10`: PQXDH→MLS handshake or an app message in MLS.
     Ratchet,
     /// Data `0x11`: request for the peer's PQ bundle.
@@ -85,10 +87,11 @@ impl WireCtx {
     /// Data-packet context from the open header byte.
     pub fn from_data_context(context: u8) -> Self {
         use min_packet::{
-            CHANNEL_CONTEXT, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NEARBY, CONTEXT_NONE,
-            CONTEXT_PQ_BUNDLE_REQ, CONTEXT_RATCHET, LINKIDENTIFY_CONTEXT, LRRTT_CONTEXT,
-            RESOURCE_ADV_CONTEXT, RESOURCE_CONTEXT, RESOURCE_HMU_CONTEXT, RESOURCE_ICL_CONTEXT,
-            RESOURCE_PRF_CONTEXT, RESOURCE_RCL_CONTEXT, RESOURCE_REQ_CONTEXT,
+            CHANNEL_CONTEXT, CHANNEL_PROOF_CONTEXT, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE,
+            CONTEXT_NEARBY, CONTEXT_NONE, CONTEXT_PQ_BUNDLE_REQ, CONTEXT_RATCHET,
+            LINKIDENTIFY_CONTEXT, LRRTT_CONTEXT, RESOURCE_ADV_CONTEXT, RESOURCE_CONTEXT,
+            RESOURCE_HMU_CONTEXT, RESOURCE_ICL_CONTEXT, RESOURCE_PRF_CONTEXT, RESOURCE_RCL_CONTEXT,
+            RESOURCE_REQ_CONTEXT,
         };
         match context {
             CONTEXT_NONE => Self::Lxmf,
@@ -100,6 +103,7 @@ impl WireCtx {
             RESOURCE_ICL_CONTEXT => Self::ResourceIcl,
             RESOURCE_RCL_CONTEXT => Self::ResourceRcl,
             CHANNEL_CONTEXT => Self::Channel,
+            CHANNEL_PROOF_CONTEXT => Self::ChannelProof,
             CONTEXT_RATCHET => Self::Ratchet,
             CONTEXT_PQ_BUNDLE_REQ => Self::PqBundleReq,
             CONTEXT_KEEPALIVE => Self::Keepalive,
@@ -129,6 +133,7 @@ impl WireCtx {
         Self::ResourceIcl,
         Self::ResourceRcl,
         Self::Channel,
+        Self::ChannelProof,
         Self::Ratchet,
         Self::PqBundleReq,
         Self::Keepalive,
@@ -186,6 +191,7 @@ impl WireCtx {
             Self::ResourceIcl => "resource_icl",
             Self::ResourceRcl => "resource_rcl",
             Self::Channel => "channel",
+            Self::ChannelProof => "channel_proof",
             Self::Ratchet => "ratchet",
             Self::PqBundleReq => "pq_bundle_req",
             Self::Keepalive => "keepalive",
