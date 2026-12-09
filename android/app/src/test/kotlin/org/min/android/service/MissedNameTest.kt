@@ -48,7 +48,7 @@ class MissedNameTest {
             ctx,
             NotificationContent.NAME,
             false,
-            listOf(MissedChat(hash, 1, null)),
+            listOf(MissedChat(hash, 1)),
         ) { MissedSource.nameOf(it, contacts, { null }, { null }) }.title
 
     @Test

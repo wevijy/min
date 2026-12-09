@@ -48,7 +48,7 @@ class SettingsScrollTest {
                         onOpenPrivacy = {},
                         onOpenInterface = {},
                         onOpenData = {},
-                        onOpenRecoveryBackup = {},
+                        onCheckPhrase = {},
                         onOpenAbout = {},
                     )
                 }

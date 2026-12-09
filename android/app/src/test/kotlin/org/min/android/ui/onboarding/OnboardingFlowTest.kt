@@ -22,7 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.MinApp
 import org.min.android.R
-import org.min.android.ui.settings.PhraseCheckReminderRow
+import org.min.android.ui.settings.PhraseCheckCard
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -124,7 +124,7 @@ class OnboardingFlowTest {
                         },
                     )
                 } else {
-                    PhraseCheckReminderRow(onOpen = {})
+                    PhraseCheckCard(onOpen = {})
                 }
             }
         }

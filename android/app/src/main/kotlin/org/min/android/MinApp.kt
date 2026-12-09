@@ -790,14 +790,13 @@ class MinApp : Application() {
         set(value) = prefs.edit().putBoolean(KEY_SEND_READ_RECEIPTS, value).apply()
 
     /**
-     * TASK-428: what a missed-messages notification says ("Privacy"). Default
+     * TASK-428: what a missed-messages notification says ("Notifications"). Default
      * [NotificationContent.NOTHING] (decision 2026-10-20); an unknown
      * stored value reads as the default.
      */
     var notificationContent: NotificationContent
-        get() = prefs.getString(KEY_NOTIF_CONTENT, null)
-            ?.let { stored -> NotificationContent.entries.firstOrNull { it.name == stored } }
-            ?: NotificationContent.NOTHING
+        // TASK-674: the retired "Name and text" reads as the name ([NotificationContent.fromStored]).
+        get() = NotificationContent.fromStored(prefs.getString(KEY_NOTIF_CONTENT, null))
         set(value) = prefs.edit().putString(KEY_NOTIF_CONTENT, value.name).apply()
 
     /**

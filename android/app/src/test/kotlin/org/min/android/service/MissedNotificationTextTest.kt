@@ -4,19 +4,17 @@ package org.min.android.service
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import uniffi.min_ffi.Attachment
-import uniffi.min_ffi.NodeEvent
 
 /**
  * TASK-428 AC#4 (decision 2026-10-20): a missed-messages notification
- * says "New message" by default; the chat's name and its last message only
- * at the level chosen in "Privacy"; nothing at any level behind the app lock.
+ * says "New message" by default; the chat's name only at the level chosen in
+ * "Notifications"; nothing at any level behind the app lock. TASK-674
+ * (decision 2): no level shows what was written.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
@@ -33,60 +31,55 @@ class MissedNotificationTextTest {
         const val ANNA = "aa11"
         const val BOB = "bb22"
         val NAMES = mapOf(ANNA to "Anna", BOB to "Bob")
-        val HI = MissedPreview.Text("hi")
     }
 
     @Test
     fun nothing_says_new_message_and_never_asks_a_name() {
-        val one = render(NotificationContent.NOTHING, listOf(MissedChat(ANNA, 1, HI)))
+        val one = render(NotificationContent.NOTHING, listOf(MissedChat(ANNA, 1)))
         assertEquals(MissedText("Min", "New message", emptyList()), one)
-        val many = render(NotificationContent.NOTHING, listOf(MissedChat(ANNA, 2, HI), MissedChat(BOB, 1, null)))
+        val many = render(NotificationContent.NOTHING, listOf(MissedChat(ANNA, 2), MissedChat(BOB, 1)))
         assertEquals(MissedText("Min", "New messages: 3", emptyList()), many)
         assertEquals("no name looked up", emptyList<String>(), asked)
     }
 
     @Test
     fun name_only_shows_the_chat_but_not_its_text() {
-        val one = render(NotificationContent.NAME, listOf(MissedChat(ANNA, 1, HI)))
+        val one = render(NotificationContent.NAME, listOf(MissedChat(ANNA, 1)))
         assertEquals(MissedText("Anna", "New message", emptyList()), one)
         assertEquals("control: this level asks the name", listOf(ANNA), asked)
-        val many = render(NotificationContent.NAME, listOf(MissedChat(ANNA, 2, HI), MissedChat(BOB, 1, HI)))
+        val many = render(NotificationContent.NAME, listOf(MissedChat(ANNA, 2), MissedChat(BOB, 1)))
         assertEquals(MissedText("Min", "New messages: 3", listOf("Anna (2)", "Bob (1)")), many)
     }
 
+    /**
+     * TASK-674: whatever the level, a notification is made of the app's
+     * name, a chat's name and a count — the tracker the service feeds keeps
+     * nothing else, so there is no text a level could show.
+     */
     @Test
-    fun name_and_text_shows_the_last_message_and_labels_media() {
-        assertEquals(
-            MissedText("Anna", "hi", emptyList()),
-            render(NotificationContent.NAME_AND_TEXT, listOf(MissedChat(ANNA, 1, HI))),
-        )
-        assertEquals(
-            "Voice message",
-            render(NotificationContent.NAME_AND_TEXT, listOf(MissedChat(ANNA, 1, MissedPreview.Voice))).text,
-        )
-        assertEquals(
-            "Photo",
-            render(NotificationContent.NAME_AND_TEXT, listOf(MissedChat(ANNA, 1, MissedPreview.Photo))).text,
-        )
-        val many = render(
-            NotificationContent.NAME_AND_TEXT,
-            listOf(MissedChat(ANNA, 1, MissedPreview.Voice), MissedChat(BOB, 2, null)),
-        )
-        assertEquals(listOf("Anna: Voice message", "Bob (2)"), many.lines)
-    }
-
-    /** A message spooled while the store was locked carries no content. */
-    @Test
-    fun name_and_text_without_content_falls_back_to_the_name() {
-        assertEquals(
-            MissedText("Anna", "New message", emptyList()),
-            render(NotificationContent.NAME_AND_TEXT, listOf(MissedChat(ANNA, 1, null))),
-        )
+    fun no_level_shows_what_was_written() {
+        val tracker = MissedTracker()
+        tracker.record(ANNA, messageTs = 1.0)
+        tracker.record(ANNA, messageTs = 2.0)
+        tracker.record(BOB, messageTs = 3.0)
+        val counts = setOf("New message", "New messages: 2", "New messages: 3")
+        val line = Regex("""^(Anna|Bob) \(\d+\)$""")
+        for (lock in listOf(false, true)) {
+            for (level in NotificationContent.entries) {
+                val many = render(level, tracker.snapshot(), lock)
+                assertTrue("$level lock=$lock: ${many.title}", many.title in setOf("Min", "Anna", "Bob"))
+                assertTrue("$level lock=$lock: ${many.text}", many.text in counts)
+                assertTrue("$level lock=$lock: ${many.lines}", many.lines.all { line.matches(it) })
+                val one = render(level, tracker.snapshot().take(1), lock)
+                assertTrue("$level lock=$lock: ${one.text}", one.text in counts)
+            }
+        }
+        assertEquals("execution proof: four renders of two chats", listOf(MissedChat(ANNA, 2), MissedChat(BOB, 1)), tracker.snapshot())
     }
 
     @Test
     fun the_app_lock_says_nothing_at_every_level() {
-        val chats = listOf(MissedChat(ANNA, 1, HI))
+        val chats = listOf(MissedChat(ANNA, 1))
         for (level in NotificationContent.entries) {
             assertEquals(level.name, MissedText("Min", "New message", emptyList()), render(level, chats, lock = true))
         }
@@ -96,46 +89,10 @@ class MissedNotificationTextTest {
     @Test
     @Config(qualifiers = "ru")
     fun russian_texts() {
-        assertEquals("Новое сообщение", render(NotificationContent.NOTHING, listOf(MissedChat(ANNA, 1, HI))).text)
+        assertEquals("Новое сообщение", render(NotificationContent.NOTHING, listOf(MissedChat(ANNA, 1))).text)
         assertEquals(
-            "Голосовое сообщение",
-            render(NotificationContent.NAME_AND_TEXT, listOf(MissedChat(ANNA, 1, MissedPreview.Voice))).text,
+            "Новые сообщения: 3",
+            render(NotificationContent.NAME, listOf(MissedChat(ANNA, 2), MissedChat(BOB, 1))).text,
         )
-    }
-
-    private fun lxmf(
-        content: String = "",
-        image: Attachment? = null,
-        files: List<Attachment> = emptyList(),
-        voice: Boolean = false,
-    ) = NodeEvent.LxmfReceived(
-        sourceHashHex = ANNA,
-        timestampUnix = 1.0,
-        title = "",
-        content = content,
-        verified = true,
-        replyQuote = null,
-        replyTo = null,
-        image = image,
-        files = files,
-        fileIdHex = null,
-        fileName = null,
-        voice = voice,
-        resourceRhashHex = null,
-        viaRelay = false,
-        receivedAtMs = 0L,
-    )
-
-    @Test
-    fun the_preview_an_event_carries() {
-        val clip = Attachment("voice.ogg", ByteArray(1))
-        assertEquals(MissedPreview.Text("hi"), MissedPreview.of(lxmf(content = "  hi ")))
-        assertEquals(MissedPreview.Voice, MissedPreview.of(lxmf(files = listOf(clip), voice = true)))
-        assertEquals(MissedPreview.Photo, MissedPreview.of(lxmf(content = "caption", image = Attachment("jpg", ByteArray(1)))))
-        assertEquals(MissedPreview.File, MissedPreview.of(lxmf(files = listOf(clip))))
-        assertNull("nothing to show", MissedPreview.of(lxmf()))
-        assertNull("spooled: no content", MissedPreview.of(NodeEvent.BackgroundMessageSpooled(ANNA)))
-        val long = MissedPreview.of(lxmf(content = "x".repeat(500))) as MissedPreview.Text
-        assertTrue(long.text.length == MissedPreview.MAX_CHARS)
     }
 }

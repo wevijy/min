@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.identity
 
-import androidx.compose.foundation.layout.Arrangement
-import org.min.android.ui.theme.MinSpacing
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -33,45 +33,60 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import android.content.Context
-import android.net.Uri
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.viewmodel.compose.viewModel
+import org.min.android.MinApp
+import org.min.android.R
 import org.min.android.media.AvatarEncoding
 import org.min.android.media.encodeAvatar
-import org.min.android.MinApp
-import org.min.android.store.ProfileStore
-import org.min.android.R
 import org.min.android.security.sealedContactPrefs
+import org.min.android.store.ProfileStore
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.AvatarColor
-import org.min.android.ui.components.MinIcons
-import org.min.android.ui.components.ScreenHeader
-import org.min.android.ui.theme.MinDimens
-import org.min.android.ui.theme.minColors
+import org.min.android.ui.components.CopyLabel
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.components.SettingsGroup
+import org.min.android.ui.components.SettingsRow
+import org.min.android.ui.components.Trailing
+import org.min.android.ui.components.rememberCopyFeedback
+import org.min.android.ui.onboarding.PhraseCheckFlag
+import org.min.android.ui.settings.Setting
+import org.min.android.ui.settings.settingTag
 import org.min.android.ui.takeWithoutSplitting
+import org.min.android.ui.theme.MinSpacing
+import org.min.android.ui.theme.minColors
 
 /**
- * Identity screen (Min.html Identity, Variant A): avatar + name, a card
- * with the hex destination-hash, backup phrase. QR/backup/change-name are stubs
- * (implementation — Phase 4e/5).
+ * TASK-674 (1.1, decision 4): "Account" — the profile, your ID, and all a
+ * move to a new phone needs (the recovery phrase, the account password, the
+ * backup), merged with what was "Recovery & backup". Every row is labelled
+ * as the screen it opens is titled.
  */
 @Composable
 fun IdentityScreen(
     onBack: () -> Unit,
+    onOpenPhrase: () -> Unit = {},
+    onOpenPassword: () -> Unit = {},
+    onOpenBackup: () -> Unit = {},
+    onLogout: () -> Unit = {},
     vm: IdentityViewModel = viewModel(),
 ) {
     val ui by vm.state.collectAsState()
@@ -96,38 +111,53 @@ fun IdentityScreen(
                 )
             is IdentityUi.Ready -> {
                 val renameState by vm.rename.collectAsState()
-                IdentityBody(
-                    name = s.name,
-                    hash = s.hashGrouped,
-                    renameState = renameState,
-                    onRename = { vm.renameProfile(it) },
-                    onDismissRename = { vm.dismissRename() },
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    ProfileSection(
+                        name = s.name,
+                        renameState = renameState,
+                        onRename = { vm.renameProfile(it) },
+                        onDismissRename = { vm.dismissRename() },
+                    )
+                    IdCard(hash = s.hashGrouped)
+                    RecoveryGroup(onOpenPhrase = onOpenPhrase, onOpenPassword = onOpenPassword, onOpenBackup = onOpenBackup)
+                    SettingsGroup {
+                        SettingsRow(
+                            title = stringResource(R.string.recovery_logout),
+                            modifier = Modifier.settingTag(Setting.LOGOUT),
+                            subtitle = stringResource(R.string.account_logout_sub),
+                            icon = MinIcons.Logout,
+                            trailing = Trailing.Chevron,
+                            onClick = onLogout,
+                        )
+                    }
+                    Spacer(Modifier.height(MinSpacing.s24))
+                }
             }
         }
     }
 }
 
+/**
+ * The profile: the header (avatar, name, status) and its rows. MSGR-PROFILE:
+ * status, colour and photo are the active identity's local profile, read
+ * from sealed prefs and re-read when the name changes (`remember(name)`).
+ */
 @Composable
-private fun IdentityBody(
+private fun ProfileSection(
     name: String,
-    hash: String,
     renameState: RenameUi,
     onRename: (String) -> Unit,
     onDismissRename: () -> Unit,
 ) {
     var showEditName by rememberSaveable { mutableStateOf(false) }
-
-    // MSGR-PROFILE: the local profile (status/accent/photo) of the active identity.
-    // The key is the identity name (= MinApp.activeIdentity). The store is read synchronously from
-    // sealed prefs; re-init on identity change (remember(name)).
+    var showStatus by rememberSaveable { mutableStateOf(false) }
+    var showPhoto by rememberSaveable { mutableStateOf(false) }
+    var showColorSheet by remember { mutableStateOf(false) }
     val profileStore = rememberProfileStore()
     val appContext = LocalContext.current.applicationContext
-    var statusDraft by remember(name) { mutableStateOf(profileStore.statusText(name) ?: "") }
     var savedStatus by remember(name) { mutableStateOf(profileStore.statusText(name)) }
     val hueOverride = remember(name) { profileStore.avatarHueOverride(name) }
     var avatarColor by remember(name) { mutableStateOf(profileStore.avatarColor(name)) }
-    var showColorSheet by remember { mutableStateOf(false) }
     // Unit 16: the photo lives as BYTES. The former scheme (keep the content URI)
     // was measured and refuted: the photo-picker grant disappears together with the
     // process, and after a restart the photo silently became an initial.
@@ -136,9 +166,7 @@ private fun IdentityBody(
     // are different troubles and get different words.
     var avatarError by remember(name) { mutableStateOf<Int?>(null) }
     val photoScope = rememberCoroutineScope()
-    val pickPhoto = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent(),
-    ) { uri: Uri? ->
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) photoScope.launch {
             // Read the BYTES RIGHT AWAY, while the grant is alive, and compress them under the
             // wire cap: the same avatar goes to the peer (`min:avatar`).
@@ -162,146 +190,126 @@ private fun IdentityBody(
             }
         }
     }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(vertical = MinSpacing.s20),
-    ) {
-        if (showEditName) {
-            // FT-4: successful rename → close the dialog and reset the state.
-            androidx.compose.runtime.LaunchedEffect(renameState) {
-                if (renameState is RenameUi.Saved) {
-                    showEditName = false
-                    onDismissRename()
-                }
-            }
-            EditNameDialog(
-                currentName = name,
-                renameState = renameState,
-                onSave = onRename,
-                onDismiss = {
-                    showEditName = false
-                    onDismissRename()
-                },
-            )
-        }
-        ProfileHeader(
-            name = name,
-            status = savedStatus,
-            hueOverride = hueOverride,
-            photo = avatarPhoto,
-            color = avatarColor,
-            onEditName = { showEditName = true },
+    // No photo yet: straight to the picker; with one, the choice of two.
+    fun openPhoto() {
+        if (avatarPhoto == null) pickPhoto.launch("image/*") else showPhoto = true
+    }
+    val onPhoto: () -> Unit = ::openPhoto
+
+    ProfileHeader(
+        name = name,
+        status = savedStatus,
+        hueOverride = hueOverride,
+        photo = avatarPhoto,
+        color = avatarColor,
+        onPhoto = onPhoto,
+    )
+    SettingsGroup(label = stringResource(R.string.account_profile)) {
+        SettingsRow(
+            title = stringResource(R.string.account_name),
+            modifier = Modifier.settingTag(Setting.NAME),
+            icon = MinIcons.Person,
+            trailing = Trailing.Value(name),
+            onClick = { showEditName = true },
         )
-        Spacer(Modifier.height(MinSpacing.s12))
+        SettingsRow(
+            title = stringResource(R.string.profile_status),
+            modifier = Modifier.settingTag(Setting.STATUS),
+            icon = MinIcons.Smile,
+            trailing = Trailing.Value(savedStatus ?: stringResource(R.string.account_status_none)),
+            onClick = { showStatus = true },
+        )
+        SettingsRow(
+            title = stringResource(R.string.account_photo),
+            modifier = Modifier.settingTag(Setting.PHOTO),
+            icon = MinIcons.Camera,
+            trailing = Trailing.Value(
+                stringResource(if (avatarPhoto == null) R.string.account_photo_none else R.string.account_photo_set),
+            ),
+            onClick = onPhoto,
+        )
+        SettingsRow(
+            title = stringResource(R.string.profile_avatar_color),
+            modifier = Modifier.settingTag(Setting.AVATAR_COLOR),
+            icon = MinIcons.Drop,
+            trailing = Trailing.Chevron,
+            end = { Avatar(name = name, size = 28.dp, hueOverride = hueOverride, color = avatarColor) },
+            onClick = { showColorSheet = true },
+        )
+    }
+    // Unit 16: an honest refusal, otherwise "pressed, and nothing happened".
+    // TASK-400: any readable picture fits now, so this is almost always "cannot read".
+    avatarError?.let { message ->
+        Text(
+            stringResource(message),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(start = MinSpacing.s28, end = MinSpacing.s28, top = MinSpacing.s8),
+        )
+    }
 
-        // card: the local profile (status, avatar accent, photo)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(MinSpacing.s16),
-        ) {
-            Text(
-                stringResource(R.string.profile_status).uppercase(),
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.labelMedium,
-            )
-            Spacer(Modifier.height(MinSpacing.s8))
-            OutlinedTextField(
-                value = statusDraft,
-                onValueChange = { statusDraft = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text(stringResource(R.string.profile_status_hint)) },
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(
-                    onClick = {
-                        val trimmed = statusDraft.trim()
-                        profileStore.setStatusText(name, trimmed)
-                        savedStatus = trimmed.ifEmpty { null }
-                        // MSGR-PROFILE: immediately push the status to the live node →
-                        // the next announce carries it to peers (no restart needed).
-                        MinApp.from(appContext).setProfileStatusAsync(trimmed)
-                    },
-                    enabled = statusDraft.trim() != (savedStatus ?: ""),
-                ) {
-                    Text(
-                        stringResource(R.string.id_save),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(MinSpacing.s8))
-            AvatarColorRow(
-                name = name,
-                hueOverride = hueOverride,
-                color = avatarColor,
-                onClick = { showColorSheet = true },
-            )
-            if (showColorSheet) {
-                AvatarColorSheet(
-                    name = name,
-                    hueOverride = hueOverride,
-                    saved = avatarColor,
-                    onSave = {
-                        avatarColor = it
-                        profileStore.setAvatarColor(name, it)
-                        showColorSheet = false
-                    },
-                    onDismiss = { showColorSheet = false },
-                )
-            }
-
-            Spacer(Modifier.height(MinSpacing.s8))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { pickPhoto.launch("image/*") }) {
-                    Text(
-                        stringResource(R.string.profile_set_photo),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                if (avatarPhoto != null) {
-                    Spacer(Modifier.width(MinSpacing.s4))
-                    TextButton(
-                        onClick = {
-                            avatarPhoto = null
-                            profileStore.setAvatarPhoto(name, null)
-                        },
-                    ) {
-                        Text(
-                            stringResource(R.string.profile_clear_photo),
-                            color = MaterialTheme.minColors.text2,
-                        )
-                    }
-                }
-            }
-            // Unit 16: an honest refusal, otherwise "pressed, and nothing happened".
-            // TASK-400: any readable picture fits now, so this is almost always "cannot read".
-            avatarError?.let { message ->
-                Text(
-                    stringResource(message),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(top = MinSpacing.s8),
-                )
+    if (showEditName) {
+        // FT-4: successful rename → close the dialog and reset the state.
+        LaunchedEffect(renameState) {
+            if (renameState is RenameUi.Saved) {
+                showEditName = false
+                onDismissRename()
             }
         }
-        Spacer(Modifier.height(MinSpacing.s12))
-
-        // card: identifier
-        IdCard(hash = hash)
-        Spacer(Modifier.height(MinSpacing.s20))
+        EditNameDialog(
+            currentName = name,
+            renameState = renameState,
+            onSave = onRename,
+            onDismiss = {
+                showEditName = false
+                onDismissRename()
+            },
+        )
+    }
+    if (showStatus) {
+        StatusDialog(
+            saved = savedStatus.orEmpty(),
+            onSave = { trimmed ->
+                profileStore.setStatusText(name, trimmed)
+                savedStatus = trimmed.ifEmpty { null }
+                // MSGR-PROFILE: immediately push the status to the live node →
+                // the next announce carries it to peers (no restart needed).
+                MinApp.from(appContext).setProfileStatusAsync(trimmed)
+                showStatus = false
+            },
+            onDismiss = { showStatus = false },
+        )
+    }
+    if (showPhoto) {
+        PhotoDialog(
+            onPick = {
+                showPhoto = false
+                pickPhoto.launch("image/*")
+            },
+            onRemove = {
+                showPhoto = false
+                avatarPhoto = null
+                profileStore.setAvatarPhoto(name, null)
+            },
+            onDismiss = { showPhoto = false },
+        )
+    }
+    if (showColorSheet) {
+        AvatarColorSheet(
+            name = name,
+            hueOverride = hueOverride,
+            saved = avatarColor,
+            onSave = {
+                avatarColor = it
+                profileStore.setAvatarColor(name, it)
+                showColorSheet = false
+            },
+            onDismiss = { showColorSheet = false },
+        )
     }
 }
 
-/** Avatar, name, status and "change name" at the top of the profile. */
+/** Avatar with the camera mark (it opens the photo), the name and the status under it. */
 @Composable
 private fun ProfileHeader(
     name: String,
@@ -309,7 +317,7 @@ private fun ProfileHeader(
     hueOverride: Int?,
     photo: ByteArray?,
     color: AvatarColor?,
-    onEditName: () -> Unit,
+    onPhoto: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -317,57 +325,169 @@ private fun ProfileHeader(
             .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Avatar(name = name, size = 92.dp, hueOverride = hueOverride, photo = photo, color = color)
-        Spacer(Modifier.height(MinSpacing.s16))
+        val photoLabel = stringResource(R.string.account_photo)
+        // The camera mark sits on the avatar's lower right edge, inside its box.
+        Box(modifier = Modifier.size(HeaderAvatar + CameraOverhang)) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = photoLabel, onClick = onPhoto),
+            ) {
+                Avatar(name = name, size = HeaderAvatar, hueOverride = hueOverride, photo = photo, color = color)
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(CameraBadge)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.minColors.border, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(MinIcons.Camera, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+            }
+        }
         Text(
             name,
             color = MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.headlineSmall,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = MinSpacing.s8),
         )
-        status?.let { line ->
-            Spacer(Modifier.height(MinSpacing.s2))
+        Text(
+            status ?: stringResource(R.string.account_status_no_line),
+            color = if (status == null) MaterialTheme.minColors.text3 else MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+private val HeaderAvatar = 88.dp
+private val CameraBadge = 30.dp
+
+// How far the camera mark reaches past the avatar's edge.
+private val CameraOverhang = 4.dp
+
+/**
+ * The address of this identity and "Copy". TASK-396: the QR and the tap
+ * live on the contact card on Nearby; the address stays here. Public
+ * material, like the card link: it stays on the clipboard.
+ */
+@Composable
+private fun IdCard(hash: String) {
+    val clipboard = LocalClipboardManager.current
+    val feedback = rememberCopyFeedback()
+    SettingsGroup(
+        modifier = Modifier.settingTag(Setting.OWN_ID),
+        label = stringResource(R.string.id_your_id),
+        footer = stringResource(R.string.account_id_footer),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s12)) {
             Text(
-                line,
-                color = MaterialTheme.minColors.text2,
+                hash,
+                color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyMedium,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                fontFamily = FontFamily.Monospace,
             )
-        }
-        TextButton(onClick = onEditName) {
-            Text(
-                stringResource(R.string.id_change_name),
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            TextButton(onClick = {
+                clipboard.setText(AnnotatedString(hash.filterNot { it.isWhitespace() }))
+                feedback.copied()
+            }) {
+                CopyLabel(feedback, stringResource(R.string.id_copy), stringResource(R.string.copied))
+            }
         }
     }
 }
 
 /**
- * The card with this identity's address. TASK-396: the QR and the tap moved
- * to the contact card on Nearby ("Add contact"); the address stays here.
+ * The recovery rows, each with its state: whether the phrase was checked
+ * (TASK-561), whether an account password is set; both re-read on resume —
+ * they change on the screens these rows open.
  */
 @Composable
-private fun IdCard(hash: String) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(MinSpacing.s16),
-    ) {
-        Text(
-            stringResource(R.string.id_your_id).uppercase(),
-            color = MaterialTheme.minColors.text2,
-            style = MaterialTheme.typography.labelMedium,
+private fun RecoveryGroup(onOpenPhrase: () -> Unit, onOpenPassword: () -> Unit, onOpenBackup: () -> Unit) {
+    val ctx = LocalContext.current
+    val app = remember { MinApp.from(ctx) }
+    val flag = remember { PhraseCheckFlag(app.prefs) }
+    var pending by remember { mutableStateOf(flag.pending) }
+    var passwordSet by remember { mutableStateOf(app.recoverySession.isSet()) }
+    LifecycleResumeEffect(Unit) {
+        pending = flag.pending
+        passwordSet = app.recoverySession.isSet()
+        onPauseOrDispose {}
+    }
+    SettingsGroup(label = stringResource(R.string.account_recovery), footer = stringResource(R.string.account_recovery_footer)) {
+        SettingsRow(
+            title = stringResource(R.string.id_backup_phrase),
+            modifier = Modifier.settingTag(Setting.PHRASE_ENTRY),
+            subtitle = stringResource(if (pending) R.string.account_phrase_unchecked else R.string.account_phrase_checked),
+            subtitleColor = if (pending) MaterialTheme.minColors.warn else MaterialTheme.minColors.okInk,
+            icon = MinIcons.Words,
+            trailing = Trailing.Chevron,
+            onClick = onOpenPhrase,
         )
-        Spacer(Modifier.height(MinSpacing.s8))
-        Text(
-            hash,
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.titleLarge,
-            fontFamily = FontFamily.Monospace,
+        SettingsRow(
+            title = stringResource(R.string.s_recovery),
+            modifier = Modifier.settingTag(Setting.PASSWORD_ENTRY),
+            subtitle = stringResource(if (passwordSet) R.string.account_password_set else R.string.account_password_unset),
+            icon = MinIcons.Key,
+            trailing = Trailing.Chevron,
+            onClick = onOpenPassword,
+        )
+        SettingsRow(
+            title = stringResource(R.string.s_backup),
+            modifier = Modifier.settingTag(Setting.BACKUP_ENTRY),
+            subtitle = stringResource(R.string.s_backup_sub),
+            icon = MinIcons.Archive,
+            trailing = Trailing.Chevron,
+            onClick = onOpenBackup,
         )
     }
+}
+
+/**
+ * TASK-674 (1.1): the status is edited in a dialog with "Save", so it is
+ * clear when it applies (it was a field in the middle of the screen).
+ */
+@Composable
+private fun StatusDialog(saved: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
+    var draft by remember { mutableStateOf(saved) }
+    MinDialog(
+        onDismissRequest = onDismiss,
+        discardGuard = draft.trim() != saved,
+        title = { Text(stringResource(R.string.profile_status)) },
+        text = {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text(stringResource(R.string.profile_status_hint)) },
+            )
+        },
+        confirmButton = {
+            DialogPrimaryButton(onClick = { onSave(draft.trim()) }) { Text(stringResource(R.string.id_save)) }
+        },
+        dismissButton = {
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+        },
+    )
+}
+
+/** "Profile photo" with a photo set: choose another or remove it. */
+@Composable
+private fun PhotoDialog(onPick: () -> Unit, onRemove: () -> Unit, onDismiss: () -> Unit) {
+    MinDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.account_photo)) },
+        confirmButton = {
+            DialogPrimaryButton(onClick = onPick) { Text(stringResource(R.string.profile_set_photo)) }
+        },
+        dismissButton = {
+            DialogGhostButton(onClick = onRemove) { Text(stringResource(R.string.profile_clear_photo)) }
+        },
+    )
 }
 
 /**
@@ -457,33 +577,6 @@ private fun rememberProfileStore(): ProfileStore {
     return remember {
         ProfileStore(
             sealedContactPrefs(ctx.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)),
-        )
-    }
-}
-
-/** Row that opens [AvatarColorSheet]: title, the current avatar, a chevron. */
-@Composable
-private fun AvatarColorRow(name: String, hueOverride: Int?, color: AvatarColor?, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = MinDimens.touchTarget)
-            .clickable(onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
-    ) {
-        Text(
-            stringResource(R.string.profile_avatar_color),
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.weight(1f),
-        )
-        Avatar(name = name, size = 32.dp, hueOverride = hueOverride, color = color)
-        Icon(
-            MinIcons.Chevron,
-            contentDescription = null,
-            tint = MaterialTheme.minColors.text3,
-            modifier = Modifier.size(18.dp),
         )
     }
 }

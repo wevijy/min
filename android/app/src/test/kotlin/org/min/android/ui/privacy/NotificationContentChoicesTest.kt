@@ -19,10 +19,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.service.NotificationContent
+import org.min.android.ui.settings.NotificationContentChoices
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 
-/** TASK-428: "Notification content" in Privacy — three radios, "Nothing" first chosen by default. */
+/**
+ * TASK-428: what a notification shows — "Nothing" chosen by default.
+ * TASK-674: two radios on the Notifications page; "Name and text" is gone.
+ */
 @RunWith(RobolectricTestRunner::class)
 class NotificationContentChoicesTest {
 
@@ -32,7 +36,7 @@ class NotificationContentChoicesTest {
     private val isRadio = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
 
     @Test
-    fun three_radios_and_a_tap_chooses() {
+    fun two_radios_and_a_tap_chooses() {
         var chosen = NotificationContent.NOTHING
         compose.setContent {
             MinTheme {
@@ -40,16 +44,17 @@ class NotificationContentChoicesTest {
                 NotificationContentChoices(selected = level, lockOn = false) { level = it; chosen = it }
             }
         }
-        compose.onAllNodes(isRadio).assertCountEquals(3)
-        compose.onNodeWithText("Nothing").assertIsSelected()
-        compose.onNodeWithText("Name and text").assertIsNotSelected().performClick()
-        compose.onNodeWithText("Name and text").assertIsSelected()
-        assertEquals(NotificationContent.NAME_AND_TEXT, chosen)
+        compose.onAllNodes(isRadio).assertCountEquals(2)
+        compose.onNodeWithText("No name").assertIsSelected()
+        compose.onNodeWithText("Sender's name").assertIsNotSelected().performClick()
+        compose.onNodeWithText("Sender's name").assertIsSelected()
+        compose.onNodeWithText("No name").assertIsNotSelected()
+        assertEquals(NotificationContent.NAME, chosen)
     }
 
     @Test
     fun the_lock_note_shows_only_with_the_lock_on() {
-        val note = "The app lock is on: notifications show nothing, whatever is chosen."
+        val note = "The app lock is on: notifications show no name, whatever is chosen."
         var lockOn by mutableStateOf(false)
         compose.setContent {
             MinTheme { NotificationContentChoices(selected = NotificationContent.NAME, lockOn = lockOn) {} }

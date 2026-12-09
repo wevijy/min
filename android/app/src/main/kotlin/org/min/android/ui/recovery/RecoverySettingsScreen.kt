@@ -43,6 +43,8 @@ import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.settings.Setting
+import org.min.android.ui.settings.settingTag
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.takeWithoutSplitting
 import timber.log.Timber
@@ -114,7 +116,6 @@ fun RecoverySettingsScreen(
         RecoveryOptions(
             isSet = isSet,
             onSet = { wrongSecret = false; failure = null; showSet = true },
-            onLogout = { wrongSecret = false; failure = null; showLogout = true },
         )
     }
 
@@ -204,9 +205,11 @@ fun RecoverySettingsScreen(
  * TASK-549: with no password yet, the one thing to do is to set it, so it is
  * a button in view under a plain-words reason, not a settings row about
  * logging out, which does not exist until a password does.
+ * TASK-674 (1.1): logging out is one row, on Account; it opens this screen
+ * with the confirmation up, so the second "Log out" here is gone.
  */
 @Composable
-internal fun RecoveryOptions(isSet: Boolean, onSet: () -> Unit, onLogout: () -> Unit) {
+internal fun RecoveryOptions(isSet: Boolean, onSet: () -> Unit) {
     if (!isSet) {
         Column(
             modifier = Modifier
@@ -239,13 +242,8 @@ internal fun RecoveryOptions(isSet: Boolean, onSet: () -> Unit, onLogout: () -> 
     ) {
         MinRow(
             title = stringResource(R.string.recovery_change),
+            modifier = Modifier.settingTag(Setting.CHANGE_PASSWORD),
             onClick = onSet,
-        )
-        // The footer below says what logging out does; a subtitle here
-        // would repeat the title ("Log out — Log out, conversations stay").
-        MinRow(
-            title = stringResource(R.string.recovery_logout),
-            onClick = onLogout,
         )
     }
     Text(

@@ -2,8 +2,8 @@
 package org.min.android.ui.about
 
 import androidx.compose.foundation.background
-import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,41 +14,54 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.produceState
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.min.android.service.toast
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.min.android.BuildConfig
-import org.min.android.diag.DiagJournal
 import org.min.android.R
+import org.min.android.diag.DiagJournal
+import org.min.android.service.toast
+import org.min.android.ui.components.DialogGhostButton
+import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.InfoCard
+import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
-import org.min.android.ui.components.MinRow
-import org.min.android.ui.settings.ToggleRow
+import org.min.android.ui.components.MinLogo
+import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.components.SettingsGroup
+import org.min.android.ui.components.SettingsRow
+import org.min.android.ui.components.TonalButton
+import org.min.android.ui.components.Trailing
+import org.min.android.ui.settings.Setting
+import org.min.android.ui.settings.settingTag
+import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
 
 /**
- * U6 FT-8: the "About the app" screen. It shows the name, the build version
- * (`VERSION_NAME (VERSION_CODE)`) and the short git SHA of the build — so as to
- * tell an installed build apart (a stale sideload is indistinguishable by a static
- * versionCode). `BuildConfig` is imported explicitly (`org.min.android` — `:min-core` has its own
- * BuildConfig).
+ * U6 FT-8, TASK-674 (7.1): "About". The name, a plain tagline, the build
+ * version (`VERSION_NAME (VERSION_CODE)`) and the short git SHA of the build
+ * — to tell an installed build apart (a stale sideload is indistinguishable
+ * by a static versionCode) — the node's counters (decision 8: they stay),
+ * the licences, and the bug-report journal, where "Share" leads and "Clear"
+ * is quiet. `BuildConfig` is `org.min.android`'s (`:min-core` has its own).
  */
 @Composable
 fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
@@ -103,121 +116,94 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        org.min.android.ui.components.ScreenHeader(
-            title = stringResource(R.string.about_title),
-            onBack = onBack,
-        )
-        Column(
-            modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .padding(MinSpacing.s16),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(
-                MinIcons.Shield,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(56.dp),
-            )
-            Spacer(Modifier.height(MinSpacing.s12))
-            Text(
-                stringResource(R.string.app_name),
-                color = MaterialTheme.colorScheme.onBackground,
-                style = MaterialTheme.typography.headlineSmall,
-            )
-            Text(
-                stringResource(R.string.about_tagline),
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Spacer(Modifier.height(MinSpacing.s20))
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(MinSpacing.s16),
-                verticalArrangement = Arrangement.spacedBy(MinSpacing.s12),
-            ) {
-                InfoRow(
-                    label = stringResource(R.string.about_version),
-                    value = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                )
-                InfoRow(
-                    label = stringResource(R.string.about_build),
-                    value = BuildConfig.GIT_SHA,
-                )
-                // PROD-OBS-CRASH Part 2: lifetime counters (diagnosis of silent
-                // loss). `null` (NodeApi unavailable) ⇒ the block is hidden.
-                metrics?.let { m ->
-                    InfoRow(
-                        label = stringResource(R.string.about_metric_rx),
-                        value = m.rxMessages.toString(),
-                    )
-                    InfoRow(
-                        label = stringResource(R.string.about_metric_tx),
-                        value = m.txMessages.toString(),
-                    )
-                    InfoRow(
-                        label = stringResource(R.string.about_metric_spooled),
-                        value = m.spooledMessages.toString(),
-                    )
-                    InfoRow(
-                        label = stringResource(R.string.about_metric_dropped),
-                        value = m.droppedEvents.toString(),
-                    )
-                    InfoRow(
-                        label = stringResource(R.string.about_metric_ble_dropped),
-                        value = m.bleChunksDropped.toString(),
-                    )
+        ScreenHeader(title = stringResource(R.string.about_title), onBack = onBack)
+        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            AboutHeader()
+            SettingsGroup(modifier = Modifier.settingTag(Setting.VERSION), dividerInset = MinSpacing.s16) {
+                InfoRow(stringResource(R.string.about_version), "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", mono = true)
+                InfoRow(stringResource(R.string.about_build), BuildConfig.GIT_SHA, mono = true)
+            }
+            // PROD-OBS-CRASH Part 2: lifetime counters (diagnosis of silent
+            // loss). `null` (NodeApi unavailable) ⇒ the block is hidden.
+            metrics?.let { m ->
+                SettingsGroup(
+                    modifier = Modifier.settingTag(Setting.COUNTERS),
+                    label = stringResource(R.string.about_counters),
+                    dividerInset = MinSpacing.s16,
+                ) {
+                    InfoRow(stringResource(R.string.about_metric_rx), m.rxMessages.toString())
+                    InfoRow(stringResource(R.string.about_metric_tx), m.txMessages.toString())
+                    InfoRow(stringResource(R.string.about_metric_spooled), m.spooledMessages.toString())
+                    InfoRow(stringResource(R.string.about_metric_dropped), m.droppedEvents.toString())
+                    InfoRow(stringResource(R.string.about_metric_ble_dropped), m.bleChunksDropped.toString())
                 }
             }
-
-            Spacer(Modifier.height(MinSpacing.s16))
-            LicenceSection(onOpenLicenses)
-
-            Spacer(Modifier.height(MinSpacing.s16))
-            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                ToggleRow(
-                    title = stringResource(R.string.about_journal_title),
-                    subtitle = stringResource(R.string.about_journal_sub),
-                    on = journalOn,
-                    onChange = ::switchJournal,
+            // Licences: the way into the full list of bundled components with their
+            // texts. BSD-3-Clause and Apache-2.0 §4 want the notices inside the
+            // distribution, and what we distribute is the APK, so the texts ship as an asset.
+            SettingsGroup {
+                SettingsRow(
+                    title = stringResource(R.string.about_license_title),
+                    modifier = Modifier.settingTag(Setting.LICENSES),
+                    subtitle = stringResource(R.string.about_license_sub),
+                    icon = MinIcons.Book,
+                    trailing = Trailing.Chevron,
+                    onClick = onOpenLicenses,
                 )
             }
-
-            Spacer(Modifier.height(MinSpacing.s16))
-            OutlinedButton(
-                onClick = { report = BugReportRequest() },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.about_share_log))
+            SettingsGroup(label = stringResource(R.string.about_report_label)) {
+                SettingsRow(
+                    title = stringResource(R.string.about_journal_title),
+                    modifier = Modifier.settingTag(Setting.JOURNAL),
+                    subtitle = stringResource(R.string.about_journal_sub),
+                    icon = MinIcons.Notebook,
+                    trailing = Trailing.Switch(journalOn),
+                    info = InfoCard(MinIcons.Notebook, R.string.about_journal_title, listOf(R.string.about_journal_info)),
+                    onToggle = ::switchJournal,
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s12, bottom = MinSpacing.s4),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    TonalButton(
+                        stringResource(R.string.about_share_log),
+                        onClick = { report = BugReportRequest() },
+                        wide = true,
+                        icon = MinIcons.Share,
+                        modifier = Modifier.settingTag(Setting.SHARE_DIAGNOSTICS),
+                    )
+                    // TASK-674 (7.1): clearing is the quiet one — a text button under "Share".
+                    TextButton(
+                        onClick = { confirmClear = true },
+                        enabled = journalOn,
+                        modifier = Modifier.settingTag(Setting.CLEAR_JOURNAL),
+                    ) {
+                        Text(
+                            stringResource(R.string.about_clear_log),
+                            color = if (journalOn) MaterialTheme.minColors.text2 else MaterialTheme.minColors.text3,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
             }
-            Spacer(Modifier.height(MinSpacing.s8))
-            OutlinedButton(
-                onClick = { confirmClear = true },
-                enabled = journalOn,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.about_clear_log))
-            }
+            Spacer(Modifier.height(MinSpacing.s24))
         }
     }
 
     BugReportHost(report, onDone = { report = null })
     if (confirmClear) {
-        org.min.android.ui.components.MinDialog(
+        MinDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text(stringResource(R.string.about_clear_log_title)) },
             text = { Text(stringResource(R.string.about_clear_log_body)) },
             confirmButton = {
-                org.min.android.ui.components.DialogPrimaryButton(stop = true, onClick = {
+                DialogPrimaryButton(stop = true, onClick = {
                     confirmClear = false
                     clearJournal()
                 }) { Text(stringResource(R.string.about_clear_log_confirm)) }
             },
             dismissButton = {
-                org.min.android.ui.components.DialogGhostButton(onClick = { confirmClear = false }) {
+                DialogGhostButton(onClick = { confirmClear = false }) {
                     Text(stringResource(android.R.string.cancel))
                 }
             },
@@ -225,41 +211,49 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
     }
 }
 
-/** A "label — value" row (the value monospaced for the version/SHA). */
+/** The app's mark (not the shield: that one is Privacy's), its name and what it is, in plain words. */
 @Composable
-private fun InfoRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+private fun AboutHeader() {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = MinSpacing.s8, bottom = MinSpacing.s4),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Box(
+            modifier = Modifier.size(LogoTile).clip(MinShapes.qrCard).background(MaterialTheme.colorScheme.surface),
+            contentAlignment = Alignment.Center,
+        ) { MinLogo(size = LogoMark) }
         Text(
-            label,
-            color = MaterialTheme.minColors.text2,
-            style = MaterialTheme.typography.bodyMedium,
+            stringResource(R.string.app_name),
+            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.headlineSmall,
+            modifier = Modifier.padding(top = MinSpacing.s12),
         )
         Text(
-            value,
-            color = MaterialTheme.colorScheme.onSurface,
+            stringResource(R.string.about_tagline),
+            color = MaterialTheme.minColors.text2,
             style = MaterialTheme.typography.bodyMedium,
-            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.padding(top = MinSpacing.s2),
         )
     }
 }
 
-/**
- * Licences: the way into the full list of bundled components with their
- * texts ([org.min.android.ui.licenses.LicensesScreen]).
- * BSD-3-Clause and Apache-2.0 §4 want the notices inside the distribution, and
- * what we distribute is the APK, so the texts ship as an asset.
- */
+private val LogoTile = 68.dp
+private val LogoMark = 52.dp
+
+/** A "label — value" row; [mono] for the version and the SHA, digits in a table otherwise. */
 @Composable
-private fun LicenceSection(onOpenLicenses: () -> Unit) {
-    MinRow(
-        title = stringResource(R.string.about_license_title),
-        subtitle = stringResource(R.string.about_license_sub),
-        onClick = onOpenLicenses,
-        modifier = Modifier.background(MaterialTheme.colorScheme.surface),
-        right = { Icon(MinIcons.Chevron, null, tint = MaterialTheme.minColors.text3) },
-    )
+private fun InfoRow(label: String, value: String, mono: Boolean = false) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = MaterialTheme.minColors.text2, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Text(
+            value,
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.bodyMedium,
+            fontFamily = if (mono) FontFamily.Monospace else null,
+        )
+    }
 }

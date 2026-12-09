@@ -13,6 +13,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.components.Trailing
+import org.min.android.ui.components.SettingsRow
+import org.min.android.ui.components.SettingsGroup
+import org.min.android.ui.components.MinIcons
+import androidx.compose.ui.draw.clip
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -68,9 +77,9 @@ import org.min.android.store.ContactStore
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
-import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
-import org.min.android.ui.settings.ToggleRow
+import org.min.android.ui.settings.Setting
+import org.min.android.ui.settings.settingTag
 import org.min.android.ui.takeWithoutSplitting
 import org.min.android.ui.theme.minColors
 import timber.log.Timber
@@ -314,55 +323,24 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     ) {
         ScreenHeader(title = stringResource(R.string.backup_title), onBack = { if (!working) onBack() })
         if (working) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        Column(
-            modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .background(MaterialTheme.colorScheme.surface),
-        ) {
-            // The backup phrase — moved from IdentityScreen (the account). This is a
-            // recovery secret, a place next to the export/import of the backup.
-            BackupPhraseCard()
-            ToggleRow(
-                title = stringResource(R.string.backup_with_files),
-                subtitle = filesBytes?.let {
+        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            // TASK-674 (1.2): the recovery phrase moved out to Account, a row of its own.
+            BackupRows(
+                withFiles = withFiles,
+                filesLine = filesBytes?.let {
                     stringResource(R.string.backup_with_files_sub, Formatter.formatShortFileSize(ctx, it))
                 } ?: stringResource(R.string.backup_with_files_sub_unknown),
-                on = withFiles,
-                onChange = { withFiles = it },
-            )
-            MinRow(
-                title = stringResource(R.string.backup_export),
-                subtitle = stringResource(R.string.backup_export_sub),
-                onClick = if (working) null else {
-                    {
-                        exportMode = ExportMode.SAVE
-                        exportStage = ExportStage.ACK
-                    }
+                working = working,
+                onWithFiles = { withFiles = it },
+                onExport = { mode ->
+                    exportMode = mode
+                    exportStage = ExportStage.ACK
                 },
+                onRestore = restore::start,
             )
-            MinRow(
-                title = stringResource(R.string.backup_share),
-                subtitle = stringResource(R.string.backup_share_sub),
-                onClick = if (working) null else {
-                    {
-                        exportMode = ExportMode.SHARE
-                        exportStage = ExportStage.ACK
-                    }
-                },
-            )
-            MinRow(
-                title = stringResource(R.string.backup_import),
-                subtitle = stringResource(R.string.backup_import_sub),
-                onClick = if (working) null else { restore::start },
-            )
+            note?.let { BackupNoteText(it) }
+            BackupNoteCard()
         }
-        note?.let { BackupNoteText(it) }
-        Text(
-            stringResource(R.string.backup_footer),
-            color = MaterialTheme.minColors.text3,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(MinSpacing.s16),
-        )
     }
 
     /** TASK-569: [password] becomes the account password, then locks the copy. */
@@ -477,6 +455,85 @@ private fun discardDocument(resolver: ContentResolver, uri: Uri) {
 
 /** SAVE = SAF CreateDocument (to disk); SHARE = FileProvider + ACTION_SEND. */
 private enum class ExportMode { SAVE, SHARE }
+
+/**
+ * TASK-674 (1.2): the backup's rows — whether the files go into it, the two
+ * ways to make one, the way back. Nothing is tappable while one is running.
+ */
+@Composable
+private fun BackupRows(
+    withFiles: Boolean,
+    filesLine: String,
+    working: Boolean,
+    onWithFiles: (Boolean) -> Unit,
+    onExport: (ExportMode) -> Unit,
+    onRestore: () -> Unit,
+) {
+    SettingsGroup {
+        SettingsRow(
+            title = stringResource(R.string.backup_with_files),
+            modifier = Modifier.settingTag(Setting.BACKUP_WITH_FILES),
+            subtitle = filesLine,
+            icon = MinIcons.Paperclip,
+            trailing = Trailing.Switch(withFiles),
+            enabled = !working,
+            onToggle = onWithFiles,
+        )
+    }
+    SettingsGroup(label = stringResource(R.string.backup_make)) {
+        SettingsRow(
+            title = stringResource(R.string.backup_export),
+            modifier = Modifier.settingTag(Setting.BACKUP_SAVE),
+            subtitle = stringResource(R.string.backup_export_sub),
+            icon = MinIcons.FileSave,
+            trailing = Trailing.Chevron,
+            enabled = !working,
+            onClick = { onExport(ExportMode.SAVE) },
+        )
+        SettingsRow(
+            title = stringResource(R.string.backup_share),
+            modifier = Modifier.settingTag(Setting.BACKUP_SHARE),
+            subtitle = stringResource(R.string.backup_share_sub),
+            icon = MinIcons.Share,
+            trailing = Trailing.Chevron,
+            enabled = !working,
+            onClick = { onExport(ExportMode.SHARE) },
+        )
+    }
+    SettingsGroup(label = stringResource(R.string.backup_restore_label)) {
+        SettingsRow(
+            title = stringResource(R.string.backup_import),
+            modifier = Modifier.settingTag(Setting.BACKUP_RESTORE),
+            subtitle = stringResource(R.string.backup_import_sub),
+            icon = MinIcons.Restore,
+            trailing = Trailing.Chevron,
+            enabled = !working,
+            onClick = onRestore,
+        )
+    }
+}
+
+/** What a new phone needs: the file, the phrase and the password (TASK-569: true in every state). */
+@Composable
+private fun BackupNoteCard() {
+    Row(
+        modifier = Modifier
+            .settingTag(Setting.BACKUP_NOTE)
+            .padding(start = MinSpacing.s12, end = MinSpacing.s12, top = MinSpacing.s16)
+            .fillMaxWidth()
+            .clip(MinShapes.card)
+            .background(MaterialTheme.minColors.surface2)
+            .padding(MinSpacing.s16),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+    ) {
+        Icon(MinIcons.Info, null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(18.dp))
+        Text(
+            stringResource(R.string.backup_footer),
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
 
 @Composable
 private fun AcknowledgeDialog(onContinue: () -> Unit, onDismiss: () -> Unit) {

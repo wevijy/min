@@ -76,19 +76,16 @@ class MissedTrackerTest {
         assertEquals(mapOf("alice" to 1), snap)
     }
 
-    /** TASK-428: the chat's LAST message is the preview; one without content clears it. */
+    /** TASK-428/674: a snapshot is the chats and their counts, in order of the first message; no text. */
     @Test
-    fun snapshot_keeps_the_last_preview_per_chat() {
+    fun snapshot_keeps_the_chats_and_their_counts() {
         val t = MissedTracker()
-        t.record("alice", MissedPreview.Text("one"))
-        t.record("alice", MissedPreview.Text("two"))
-        t.record("bob", MissedPreview.Voice)
-        assertEquals(
-            listOf(MissedChat("alice", 2, MissedPreview.Text("two")), MissedChat("bob", 1, MissedPreview.Voice)),
-            t.snapshot(),
-        )
+        t.record("alice")
+        t.record("alice")
         t.record("bob")
-        assertEquals("a later message without content leaves no stale text", null, t.snapshot()[1].preview)
+        assertEquals(listOf(MissedChat("alice", 2), MissedChat("bob", 1)), t.snapshot())
+        t.record("bob", messageTs = 4.0)
+        assertEquals("a message with a timestamp counts the same", MissedChat("bob", 2), t.snapshot()[1])
         t.reset()
         assertTrue(t.snapshot().isEmpty())
     }
@@ -100,8 +97,8 @@ class MissedTrackerTest {
     @Test
     fun a_deleted_message_leaves_the_notification() {
         val t = MissedTracker()
-        t.record("alice", MissedPreview.Text("older"), messageTs = 1.0)
-        t.record("alice", MissedPreview.Text("secret"), messageTs = 2.0)
+        t.record("alice", messageTs = 1.0)
+        t.record("alice", messageTs = 2.0)
         val deleted = NodeEvent.DeleteApplied(
             peerHashHex = "alice",
             targetTsF64 = 2.0,
@@ -114,7 +111,7 @@ class MissedTrackerTest {
         assertTrue(t.forget(target!!.first, target.second))
         val chat = t.snapshot().single()
         assertEquals("one message left", 1, chat.count)
-        assertFalse("no erased text in the notification", chat.preview.toString().contains("secret"))
+        assertEquals("the erased one is not counted again", false, t.forget("alice", 2.0))
         assertEquals(1, t.total())
         assertFalse("control: a message never counted changes nothing", t.forget("alice", 9.0))
         assertTrue("the last one goes too", t.forget("alice", 1.0))
@@ -129,15 +126,15 @@ class MissedTrackerTest {
     @Test
     fun an_expired_message_leaves_the_notification() {
         val t = MissedTracker()
-        t.record("alice", MissedPreview.Text("older"), messageTs = 1.0)
-        t.record("alice", MissedPreview.Text("vanishing"), messageTs = 2.0)
+        t.record("alice", messageTs = 1.0)
+        t.record("alice", messageTs = 2.0)
         val expired = NodeEvent.MessageExpired(peerHashHex = "alice", targetTsF64 = 2.0)
         val target = MissedSource.deletedOf(expired)
         assertEquals("execution proof: the expiry names the message", "alice" to 2.0, target)
         assertTrue(t.forget(target!!.first, target.second))
         val chat = t.snapshot().single()
         assertEquals("one message left", 1, chat.count)
-        assertFalse("no expired text in the notification", chat.preview.toString().contains("vanishing"))
+        assertEquals("the expired one is not counted again", false, t.forget("alice", 2.0))
         assertNull(
             "control: an event that erases nothing names nothing",
             MissedSource.deletedOf(NodeEvent.TypingReceived("alice")),

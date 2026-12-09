@@ -40,7 +40,7 @@ class SettingsAccountEntryTest {
                 SettingsScreen(
                     onOpenIdentity = { opened++ }, onOpenNet = {},
                     onOpenPrivacy = {}, onOpenInterface = {}, onOpenData = {},
-                    onOpenRecoveryBackup = {}, onOpenAbout = {},
+                    onCheckPhrase = {}, onOpenAbout = {},
                 )
             }
         }

@@ -45,7 +45,7 @@ class SettingsDeleteAllTest {
                 SettingsScreen(
                     onOpenIdentity = {}, onOpenNet = {},
                     onOpenPrivacy = {}, onOpenInterface = {}, onOpenData = {},
-                    onOpenRecoveryBackup = {}, onOpenAbout = {},
+                    onCheckPhrase = {}, onOpenAbout = {},
                     wipeAll = {
                         wipes++
                         true

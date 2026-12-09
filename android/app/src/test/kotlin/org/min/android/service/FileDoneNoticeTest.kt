@@ -36,7 +36,7 @@ class FileDoneNoticeTest {
     fun channels() = MinNotifications.ensureChannels(app)
 
     private fun notice(
-        level: NotificationContent = NotificationContent.NAME_AND_TEXT,
+        level: NotificationContent = NotificationContent.NAME,
         lockOn: Boolean = false,
         silenced: (String) -> Boolean = { false },
         offers: ContactPrefs = MemoryPrefs(),
@@ -107,7 +107,7 @@ class FileDoneNoticeTest {
 
     @Test
     fun the_name_follows_the_privacy_level_and_the_lock() {
-        val locked = notice(NotificationContent.NAME_AND_TEXT, lockOn = true)
+        val locked = notice(NotificationContent.NAME, lockOn = true)
         locked.onEvent(offer(), backgrounded = true)
         locked.onEvent(done(), backgrounded = true)
         assertEquals(listOf("Min", app.getString(R.string.notif_file_done)), shown()?.texts())

@@ -24,7 +24,7 @@
     <!-- SEC-17 UI: opt-in 24-word high-security identity -->
 
     <!-- identity -->
-    <string name="id_title">Account &amp; identity</string>
+    <string name="id_title">Account</string>
     <string name="id_your_id">Your identifier</string>
     <string name="id_backup_phrase">Recovery phrase</string>
     <string name="id_show">Show</string>
@@ -96,29 +96,27 @@
     <!-- settings index -->
     <string name="settings_title">Settings</string>
     <string name="s_account">Account &amp; identity</string>
-    <string name="s_account_sub">Your ID, profile name</string>
+    <string name="s_account_sub">Account · profile, ID, backup</string>
     <string name="s_net">Network</string>
-    <string name="s_net_sub">Wi-Fi and Bluetooth, helping the network, nodes</string>
+    <string name="s_net_sub">Wi-Fi, Bluetooth, helping the network</string>
     <string name="s_data">Data and storage</string>
-    <string name="s_data_sub">Storage, auto-download, file size limits</string>
+    <string name="s_data_sub">Storage and auto-download</string>
     <string name="s_about">About</string>
-    <string name="s_about_sub">Version and license</string>
-    <string name="s_interface">Interface</string>
-    <string name="s_interface_sub">Theme, accent color, text size</string>
+    <string name="s_interface">Appearance</string>
+    <string name="s_interface_sub">Theme, color, text size</string>
     <!-- interface sub-screen (M4 design-first shell) -->
-    <string name="iface_title">Interface</string>
-    <string name="iface_appearance">Appearance</string>
+    <string name="iface_title">Appearance</string>
     <string name="iface_language">Language</string>
-    <string name="iface_accent">Accent color</string>
+    <string name="iface_accent">Main color</string>
     <string name="iface_accent_option">Color %1$d of %2$d</string>
-    <string name="iface_dark_theme">Dark theme</string>
+    <string name="iface_dark_theme">Theme</string>
     <string name="iface_wallpaper">Chat wallpaper</string>
     <string name="iface_wallpaper_sub">Message feed background</string>
     <string name="iface_text_size">Text size</string>
     <string name="iface_show_read">Show read receipts</string>
-    <string name="iface_show_read_sub">Read marks in chats</string>
+    <string name="iface_show_read_sub">Ticks in your chats</string>
     <!-- IFACE-BACKING: theme mode + wallpaper presets -->
-    <string name="iface_theme_system">System</string>
+    <string name="iface_theme_system">As on the phone</string>
     <string name="iface_theme_light">Light</string>
     <string name="iface_theme_dark">Dark</string>
     <string name="iface_wallpaper_none">None</string>
@@ -128,7 +126,7 @@
     <string name="about_title">About</string>
     <string name="about_version">Version</string>
     <string name="about_build">Build</string>
-    <string name="about_tagline">Privacy-first mesh messenger</string>
+    <string name="about_tagline">Talk directly — even without the internet</string>
     <!-- PROD-OBS-CRASH: crash-log sharing -->
     <string name="about_share_log">Share diagnostics</string>
     <string name="about_clear_log">Clear journal</string>
@@ -151,8 +149,8 @@
     <string name="diag_pair_body">%1$s asks for a report on a bug you both saw. You will see the report before anything leaves the phone.</string>
     <string name="diag_pair_review">Review report</string>
     <string name="diag_pair_later">Not now</string>
-    <string name="about_journal_title">Journal for bug reports</string>
-    <string name="about_journal_sub">Errors and counters, without names, addresses or message texts. Stays on the phone until you share it, and starts afresh when you clear it.</string>
+    <string name="about_journal_title">Journal for reports</string>
+    <string name="about_journal_sub">No names or texts, only on this phone</string>
     <!-- PROD-OBS-CRASH Part 2: node lifetime counters -->
     <string name="about_metric_rx">Messages received</string>
     <string name="about_metric_tx">Sent</string>
@@ -161,33 +159,31 @@
     <string name="about_metric_ble_dropped">Lost Bluetooth chunks</string>
     <!-- U6 FT-9/FT-10: settings hubs -->
     <string name="s_privacy">Privacy</string>
-    <string name="s_privacy_sub">Lock, what others see, notifications, blocked</string>
-    <string name="s_recovery_backup">Recovery &amp; backup</string>
-    <string name="s_recovery_backup_sub">Password, recovery phrase, account export</string>
+    <string name="s_privacy_sub">Lock and screenshots</string>
     <string name="privacy_title">Privacy</string>
     <string name="recovery_backup_title">Recovery &amp; backup</string>
     <!-- SCRSEC-2: A (default ON) — ask peers; B (default OFF) — hide own screen -->
     <!-- TASK-595: how long a copied message, contact link or recovery phrase stays on the clipboard -->
-    <string name="s_clip_clear">Clear copied text after</string>
+    <string name="s_clip_clear">Clear copied text</string>
     <string name="s_clip_clear_30s">30 s</string>
     <string name="s_clip_clear_1m">1 min</string>
-    <string name="s_ask_noss">Protect chats from screenshots</string>
-    <string name="s_ask_noss_sub">Ask peers (on Min) not to screenshot your chats. Does not protect against a camera or third-party clients</string>
-    <string name="s_scrsec">Hide my screen</string>
-    <string name="s_scrsec_sub">Block screenshots, screen recording and the recents preview for myself</string>
+    <string name="s_ask_noss">Ask not to take screenshots</string>
+    <string name="s_ask_noss_sub">Your chats on their screen</string>
+    <string name="s_scrsec">Hide the screen from screenshots</string>
+    <string name="s_scrsec_sub">And the preview in Recents</string>
     <!-- TASK-576: below Android 13 the lock hides the screen by itself (ScreenSecurityPolicy) -->
     <string name="s_scrsec_lock_sub">While the app lock is on, the screen is always hidden</string>
-    <string name="s_bg_delivery">Background delivery</string>
+    <string name="s_bg_delivery">Receive in the background</string>
     <string name="s_bg_delivery_sub">Don\'t lose messages that arrive while the app is in the background — they are buffered encrypted and delivered when you return</string>
     <!-- MSGR-DELIVERY: outgoing half of background work + read receipts. -->
-    <string name="s_bg_resend">Background sending</string>
+    <string name="s_bg_resend">Send in the background</string>
     <string name="s_bg_resend_sub">Keep sending undelivered messages while the app is in the background — they go out as soon as the recipient is online</string>
     <string name="s_read_receipts">Read receipts</string>
-    <string name="s_read_receipts_sub">Let others see that you read their messages. If off, you will not see receipts on yours either</string>
+    <string name="s_read_receipts_sub">They work both ways</string>
     <string name="s_typing">Typing indicator</string>
-    <string name="s_typing_sub">Let others see that you are typing. If off, you will not see when others are typing either</string>
-    <string name="s_ask_nofwd">Ask not to forward my messages</string>
-    <string name="s_ask_nofwd_sub">A peer\'s Min hides forwarding of your messages, Saved included. Files can still be saved; a camera, a screenshot or third-party clients ignore the request</string>
+    <string name="s_typing_sub">Both ways too</string>
+    <string name="s_ask_nofwd">Ask not to forward</string>
+    <string name="s_ask_nofwd_sub">They will not have “Forward”</string>
 
     <!-- net settings -->
     <string name="net_title">Network</string>
@@ -197,25 +193,20 @@
     <string name="net_connect">Connect</string>
     <string name="net_disconnect">Disconnect</string>
     <string name="net_wifi_vpn_hint">A VPN is on, and it keeps Min from finding people nearby over Wi-Fi. Open the VPN app (an ad blocker can be one too) and exclude Min in its list of apps.</string>
-    <string name="net_wifi_sub">Finds people on the same Wi-Fi network. Turned off, Min reaches them only over Bluetooth or through an internet node.</string>
-    <string name="net_ble_sub">Always on: over it Min finds people nearby and works without the internet.</string>
+    <string name="net_wifi_sub">People on the same Wi-Fi network</string>
+    <string name="net_ble_sub">For talking without the internet</string>
 
     <string name="net_relay_label">Help the network</string>
     <string name="net_relay_title">Relay other people\'s messages</string>
-    <string name="net_relay_sub">Your phone passes neighbours\' messages further along the network, so it reaches places a direct link cannot. Your phone still cannot read those messages. It does not turn off completely: below are the limits by battery and mobile data.</string>
     <string name="net_relay_charging_title">Only while charging</string>
-    <string name="net_relay_charging_sub_on">Off the charger your phone relays nothing</string>
-    <string name="net_relay_charging_sub_off">Off the charger too, while the battery is above %1$d%%</string>
     <string name="net_relay_threshold_title">Battery threshold</string>
-    <string name="net_relay_threshold_sub">Off the charger, relays while the battery is above %1$d%%</string>
     <string name="net_relay_threshold_sub_unused">Not used: your phone relays only while charging</string>
-    <string name="net_relay_metered_title">Mobile data for others</string>
+    <string name="net_relay_metered_title">Mobile data</string>
     <string name="net_relay_metered_field">MB per day</string>
     <string name="net_relay_metered_sub">Through an internet node over mobile data, up to this much of other people\'s traffic a day; after that, only over Wi-Fi. Your own messages are not limited. Over Bluetooth and the local Wi-Fi your phone relays anyway</string>
     <string name="net_relay_metered_sub_zero">Through an internet node only over an unmetered network, usually Wi-Fi. Your own messages are not limited. Over Bluetooth and the local Wi-Fi your phone relays anyway</string>
-    <string name="net_relay_metered_spent">Used today: %1$s MB</string>
 
-    <string name="net_nodes_label">Nodes for connecting over the internet</string>
+    <string name="net_nodes_label">Internet nodes</string>
     <string name="net_node_add">Add node</string>
     <string name="net_node_connected">Connected</string>
     <string name="net_node_local_saved">Local · saved</string>
@@ -265,22 +256,16 @@
     <string name="notif_file_done">File downloaded</string>
     <string name="notif_files_done">Files downloaded: %1$d</string>
     <!-- TASK-428: "name: last message" line of the name-and-text level -->
-    <string name="notif_line_text">%1$s: %2$s</string>
     <string name="notif_preview_voice">Voice message</string>
     <string name="notif_preview_photo">Photo</string>
-    <string name="notif_preview_file">File</string>
     <!-- TASK-428: "Privacy" → notification content -->
-    <string name="notif_content_label">Notification content</string>
-    <string name="notif_content_text">Name and text</string>
-    <string name="notif_content_text_sub">Anna: hi. In 1:1 chats, while Min is in the background, the name only: the message stays encrypted until Min is opened</string>
-    <string name="notif_content_name">Name only</string>
-    <string name="notif_content_name_sub">Anna · New message</string>
-    <string name="notif_content_none">Nothing</string>
-    <string name="notif_content_none_sub">New message</string>
-    <string name="notif_content_lock_note">The app lock is on: notifications show nothing, whatever is chosen.</string>
+    <string name="notif_content_label">What a notification shows</string>
+    <string name="notif_content_name">Sender\'s name</string>
+    <string name="notif_content_none">No name</string>
+    <string name="notif_content_lock_note">The app lock is on: notifications show no name, whatever is chosen.</string>
     <!-- TASK-428: Settings row while Min may not post notifications -->
     <string name="s_notif_off">Notifications are off</string>
-    <string name="s_notif_off_sub">New messages will not show. Tap to turn them on.</string>
+    <string name="s_notif_off_sub">New messages arrive without a sound or a badge</string>
     <string name="perm_notif_rationale">Min runs as a background mesh node. The notification is required so message delivery isn\'t interrupted in the background.</string>
     <string name="perm_ble_rationale">Bluetooth lets Min relay messages to nearby devices without internet. Min does not use Bluetooth to derive location.</string>
 
@@ -452,7 +437,6 @@
     <string name="applock_forgot_confirm">Reset lock</string>
     <!-- MSGR-APPLOCK A4: settings + biometrics -->
     <string name="s_applock">App lock</string>
-    <string name="s_applock_sub">PIN and biometrics on launch</string>
     <string name="applock_title">App lock</string>
     <string name="applock_enable">Enable app lock</string>
     <string name="applock_enable_sub">Ask for PIN when opening</string>
@@ -511,17 +495,17 @@
 
     <!-- IDEXPORT #3 — encrypted backup -->
     <string name="s_backup">Backup</string>
-    <string name="s_backup_sub">Encrypted account export and restore</string>
+    <string name="s_backup_sub">A file to move the account</string>
     <string name="backup_title">Backup</string>
     <string name="backup_export">Save as file</string>
-    <string name="backup_export_sub">Encrypted account backup — to disk</string>
+    <string name="backup_export_sub">To a folder on this phone</string>
     <string name="backup_share">Share file</string>
-    <string name="backup_share_sub">Same backup — via another app</string>
+    <string name="backup_share_sub">Through another app</string>
     <string name="backup_share_chooser">Share backup</string>
     <string name="backup_share_fail">Could not share the backup. Try again, or save it to the phone instead.</string>
     <string name="backup_import">Restore from backup</string>
     <string name="backup_import_sub">Pick a backup file</string>
-    <string name="backup_footer">Restoring on a new phone = this file + the recovery phrase + the account password. All three are needed. Keep the file as carefully as a password.</string>
+    <string name="backup_footer">A new phone = the backup file + the recovery phrase + the account password. Keep the file as carefully as the password.</string>
     <string name="backup_warn_title">Keep this file safe</string>
     <string name="backup_warn_body">A backup holds the keys to all your conversations. It opens only with the password AND your words together — the file alone is not enough.</string>
     <string name="backup_warn_lost">The account password cannot be recovered. Forget it and the backup will not open, even with your words intact. There is no back door, by design.</string>
@@ -637,8 +621,7 @@
     <string name="chat_msg_delete_for_me">Delete for me</string>
     <string name="chat_msg_delete_for_everyone">Delete for everyone</string>
     <!-- MSGR-BLOCK-unblock-ui: Settings entry-point to unblock contacts -->
-    <string name="s_blocked">Blocked contacts</string>
-    <string name="s_blocked_sub">Remove blocks</string>
+    <string name="s_blocked">Blocked</string>
     <string name="blocked_title">Blocked</string>
     <string name="blocked_empty">No blocked contacts.</string>
     <string name="blocked_unblock">Unblock</string>
@@ -791,7 +774,7 @@
     <string name="image_send_original">Send original</string>
     <string name="image_send_undecodable">This is not an image — nothing to send.</string>
     <string name="about_license_title">Licences</string>
-    <string name="about_license_sub">Licence texts of the bundled libraries</string>
+    <string name="about_license_sub">Libraries inside Min</string>
     <string name="licenses_intro">Min is distributed under the Apache 2.0 licence. Below is everything built into the app; tap a row to read its licence.</string>
     <string name="licenses_group_app">App</string>
     <string name="licenses_group_native">Native libraries</string>
@@ -949,14 +932,14 @@
     <string name="file_eta_hours">%1$d h %2$d min</string>
     <string name="data_title">Data and storage</string>
     <string name="data_auto_download">Auto-download</string>
-    <string name="data_auto_download_on">Download files automatically</string>
+    <string name="data_auto_download_on">Download automatically</string>
     <string name="data_auto_download_on_sub">Larger files wait for a tap</string>
-    <string name="data_auto_download_up_to">Up to</string>
-    <string name="data_limits">Limits</string>
-    <string name="data_max_send">Largest file to send</string>
-    <string name="data_max_download">Largest file to download</string>
-    <string name="data_slow_eta">Ask when a download would take longer than</string>
-    <string name="data_slow_eta_sub">Over a slow link it then waits for \"Continue\"</string>
+    <string name="data_auto_download_up_to">Files up to</string>
+    <string name="data_limits">Largest file</string>
+    <string name="data_max_send">To send</string>
+    <string name="data_max_download">To download</string>
+    <string name="data_slow_eta">Ask when a download takes longer than</string>
+    <string name="data_slow_eta_sub">Over a slow link</string>
     <string name="data_size_mb">%1$d MB</string>
     <string name="data_size_gb">%1$d GB</string>
     <string name="data_minutes">%1$d min</string>
@@ -973,12 +956,10 @@
     <string name="file_node_refused">The node did not take it: it downloads when you are both online</string>
     <string name="file_upload_needs_network">Uploading needs the network on</string>
     <string name="file_gone">Freed on this device</string>
-    <string name="data_storage">Storage</string>
     <string name="data_nothing">No files on this device</string>
     <string name="data_usage_failed">Could not count the space files take</string>
     <string name="data_clear_failed">Nothing was freed: the files could not be cleared.</string>
     <string name="data_used">%1$s · files: %2$d</string>
-    <string name="data_pinned">Waiting for recipients: %1$s</string>
     <string name="data_pinned_sub">Sent files a recipient has not downloaded yet. Kept until they do or the wait ends</string>
     <string name="data_clear_cache">Clear cache</string>
     <string name="data_clear_cache_title">Clear the cache?</string>
@@ -991,22 +972,21 @@
     <string name="data_freed">Freed %1$s</string>
     <string name="data_chats">By chat</string>
     <string name="data_chat_pinned">%1$s · waiting: %2$s</string>
-    <string name="data_keep">Keeping files</string>
+    <string name="data_keep">Keeping</string>
     <string name="data_keep_files">Keep files</string>
     <string name="data_keep_files_sub">Older files are freed. A file someone sent you can be downloaded again</string>
     <string name="data_keep_forever">Forever</string>
     <string name="data_hold">Wait for a recipient</string>
     <string name="data_hold_sub">How long a file you sent is kept for a recipient who has not downloaded it</string>
-    <string name="data_upload">Files on the node</string>
-    <string name="data_upload_mode">Upload files to the node</string>
-    <string name="data_upload_mode_sub">So the recipient gets a file while you are offline. A big file over Bluetooth holds the channel for hours</string>
-    <string name="data_upload_auto">Auto</string>
-    <string name="data_upload_not_ble">Not BLE</string>
-    <string name="data_upload_button">By tap</string>
+    <string name="data_upload">Sending files</string>
+    <string name="data_upload_mode">Through a mail node</string>
+    <string name="data_upload_auto">Always</string>
+    <string name="data_upload_not_ble">Except Bluetooth</string>
+    <string name="data_upload_button">Manually</string>
     <string name="data_upload_never">Never</string>
     <string name="data_days">%1$d d</string>
     <string name="backup_with_files">Include files</string>
-    <string name="backup_with_files_sub">Adds %1$s. Without them, files show as freed after a restore</string>
+    <string name="backup_with_files_sub">%1$s more in the backup</string>
     <string name="backup_with_files_sub_unknown">Without them, files show as freed after a restore</string>
     <string name="backup_restored_missing">Restored. Files not in the backup: %1$d</string>
     <!-- TASK-396: Nearby with contacts, the add-contact menu, the card sheet. -->
@@ -1018,11 +998,8 @@
     <string name="battery_sheet_allow">Allow</string>
     <string name="battery_sheet_later">Not now</string>
     <string name="net_background_label">Background work</string>
-    <string name="net_battery_title">Battery optimization</string>
-    <string name="net_battery_restricted">The phone may put Min to sleep, and messages wait until you open it. Tap to allow background work.</string>
-    <string name="net_battery_exempt">Min is not restricted: messages arrive in the background.</string>
     <string name="net_autostart_title">Autostart</string>
-    <string name="net_autostart_sub">On Xiaomi, turn autostart on for Min, or the system closes it in the background. Tap to open.</string>
+    <string name="net_autostart_sub">Needed on Xiaomi</string>
     <string name="ble_blocker_no_permission">Bluetooth is not running: Min has no permission. Tap to allow.</string>
     <string name="ble_blocker_off">Bluetooth is not running: it is off on this phone. Tap to turn it on.</string>
     <string name="ble_blocker_no_adapter">This phone has no Bluetooth.</string>
@@ -1158,10 +1135,8 @@
     <string name="wipe_all_confirm">Erase everything</string>
     <string name="wipe_all_failed">Could not erase the data. Clear Min\'s storage in the system settings.</string>
     <string name="s_delete_all">Delete all data</string>
-    <string name="privacy_sec_lock">Lock</string>
+    <string name="privacy_sec_lock">This phone</string>
     <string name="privacy_sec_peers">What others see</string>
-    <string name="privacy_sec_notifications">Notifications</string>
-    <string name="privacy_sec_blocked">Blocked</string>
     <string name="recovery_backup_logout_sub">The app stays locked until the account password is entered</string>
     <plurals name="chat_new_messages">
         <item quantity="one">%1$d new message</item>
@@ -1172,4 +1147,98 @@
     <string name="note_deleted">Note deleted</string>
     <string name="undo">Undo</string>
     <string name="chat_open_profile">Open contact info</string>
+    <!-- TASK-674: settings redesign -->
+    <string name="data_waiting_title">Waiting for recipients</string>
+    <string name="net_wifi_title">Wi-Fi</string>
+    <string name="net_ble_title">Bluetooth</string>
+    <string name="s_notifications">Notifications</string>
+    <string name="s_notifications_sub">What shows, messages in the background</string>
+    <string name="s_data_sub_used">%1$s used</string>
+    <string name="s_about_sub_version">Version %1$s</string>
+    <string name="s_notif_off_action">Turn on</string>
+    <string name="phrase_check_action">Check</string>
+    <string name="settings_info_cd">More about: %1$s</string>
+    <string name="settings_info_ok">Got it</string>
+    <string name="settings_always">Always</string>
+    <string name="account_profile">Profile</string>
+    <string name="account_name">Name</string>
+    <string name="account_status_none">Not set</string>
+    <string name="account_status_no_line">No status</string>
+    <string name="account_photo">Profile photo</string>
+    <string name="account_photo_none">No photo</string>
+    <string name="account_photo_set">Chosen</string>
+    <string name="account_id_footer">Your address in Min. You can give it to the people you talk to.</string>
+    <string name="account_recovery">Recovery</string>
+    <string name="account_phrase_checked">Checked</string>
+    <string name="account_phrase_unchecked">Not checked</string>
+    <string name="account_password_set">Set</string>
+    <string name="account_password_unset">Not set</string>
+    <string name="account_recovery_footer">A new phone needs all three: the phrase, the password and the backup file.</string>
+    <string name="account_logout_sub">Conversations stay. You log back in with the password</string>
+    <string name="backup_make">Make a backup</string>
+    <string name="backup_restore_label">Restore</string>
+    <string name="applock_state_on">On</string>
+    <string name="applock_state_off">Off</string>
+    <string name="s_scrsec_info_1">Min blocks screenshots and screen recording on this phone, and Recents shows an empty window instead of a preview.</string>
+    <string name="s_scrsec_info_2">This one is certain: Android itself enforces it.</string>
+    <string name="s_scrsec_info_note">To ask the people you talk to not to screenshot your chats, there is “Ask not to take screenshots”.</string>
+    <string name="s_clip_clear_sheet">How soon a copied message, link or phrase leaves the clipboard</string>
+    <string name="s_read_receipts_info_1">The person sees that you read their message: two ticks appear under it.</string>
+    <string name="s_read_receipts_info_2">It is mutual. Turned off, you will not see whether your messages were read either.</string>
+    <string name="s_read_receipts_info_note">You can read quietly with receipts on: a long press on a chat in the list.</string>
+    <string name="s_ask_noss_info_1">The other person\'s Min will not take a screenshot or a screen recording of your conversation.</string>
+    <string name="s_ask_noss_info_2">It is a request, and only Min keeps it: another app will not notice it, and a screen can be filmed with a second phone.</string>
+    <string name="s_ask_noss_info_note">To shut your own screen from screenshots, there is “Hide the screen from screenshots”.</string>
+    <string name="s_ask_nofwd_info_1">The other person\'s Min hides forwarding of your messages, Saved included.</string>
+    <string name="s_ask_nofwd_info_2">Files can still be saved. A camera, a screenshot or another app do not keep the request.</string>
+    <string name="blocked_none">None</string>
+    <string name="notif_preview_sender">Anna</string>
+    <string name="notif_preview_app">Min · now</string>
+    <string name="notif_content_footer">A notification never shows the text of a message.</string>
+    <string name="notif_content_lock_rule">While the app lock is on, it is always “No name”.</string>
+    <string name="notif_bg_label">Messages in the background</string>
+    <string name="net_battery_card_title">The phone may put Min to sleep</string>
+    <string name="net_battery_card_body">Then messages arrive only when you open the app.</string>
+    <string name="net_battery_allow">Allow background work</string>
+    <string name="net_battery_allowed">Allowed</string>
+    <string name="s_bg_delivery_short">While Min is minimized</string>
+    <string name="s_bg_resend_short">Unsent messages go out on their own</string>
+    <string name="net_autostart_info">On Xiaomi, turn autostart on for Min, or the system closes it in the background.</string>
+    <string name="net_wifi_info">Finds people on the same Wi-Fi network. Turned off, Min reaches them only over Bluetooth or through an internet node.</string>
+    <string name="net_wifi_vpn_short">A VPN is on — neighbours on Wi-Fi are not seen.</string>
+    <string name="net_wifi_vpn_fix">How to fix</string>
+    <string name="net_wifi_vpn_title">A VPN and Wi-Fi neighbours</string>
+    <string name="net_relay_state_charging">Only while charging</string>
+    <string name="net_relay_state_battery">While the battery is above %1$d%%</string>
+    <string name="net_relay_info_1">Your phone passes neighbours\' messages on, so the connection reaches places a direct link cannot. Your phone cannot read them.</string>
+    <string name="net_relay_info_2">It cannot be turned off completely: talking without the internet rests on it. But it can be limited by battery and mobile data.</string>
+    <string name="net_relay_threshold_value">%1$d%%</string>
+    <string name="net_relay_metered_row_sub">Per day · today %1$s MB</string>
+    <string name="net_relay_metered_wifi_only">Wi-Fi only</string>
+    <string name="net_nodes_footer">Through them Min reaches people over the internet.</string>
+    <string name="data_summary_files">on this phone · files: %1$d</string>
+    <string name="data_cache_part">Cache · %1$s</string>
+    <string name="data_waiting_part">Waiting for recipients · %1$s</string>
+    <string name="data_hold_row_sub">If your file was not downloaded</string>
+    <string name="data_more">More</string>
+    <string name="data_more_sub">Mail node, size limits</string>
+    <string name="data_upload_footer">So a file can be downloaded while you are offline.</string>
+    <string name="data_upload_sheet">A mail node keeps a file until it is downloaded.</string>
+    <string name="data_upload_auto_sub">Over Bluetooth too — a big file holds it for hours</string>
+    <string name="data_upload_not_ble_sub">Over Wi-Fi and the internet</string>
+    <string name="data_upload_button_sub">With the button at the file in the chat</string>
+    <string name="data_upload_never_sub">The file is received only while you are online</string>
+    <string name="data_slow_eta_sheet">Over a slow link the download then waits for “Continue”</string>
+    <string name="iface_text_size_sub">On top of the phone\'s font size</string>
+    <string name="iface_text_size_letter">A</string>
+    <string name="iface_text_size_s">Small</string>
+    <string name="iface_text_size_m">Medium</string>
+    <string name="iface_text_size_l">Large</string>
+    <string name="iface_preview_them">Hi! Are you home yet?</string>
+    <string name="iface_preview_me">Yes, I\'ll call soon</string>
+    <string name="iface_preview_time_them">18:02</string>
+    <string name="iface_preview_time_me">18:03</string>
+    <string name="about_counters">Counters</string>
+    <string name="about_report_label">Bug report</string>
+    <string name="about_journal_info">Errors and counters, without names, addresses or message texts. Stays on the phone until you share it, and starts afresh when you clear it.</string>
 </resources>

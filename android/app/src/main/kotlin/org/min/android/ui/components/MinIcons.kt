@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.graphics.vector.PathBuilder
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
 
 /**
@@ -35,6 +36,30 @@ object MinIcons {
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
                 pathBuilder = body,
+            )
+        }.build()
+
+    /**
+     * TASK-674: a glyph of the settings set, given as SVG path data so it
+     * stays the same drawing as on the agreed design page
+     * (`target/design-review/settings-v2`, §9). The stroke is [stroke]'s;
+     * [fill] is the solid part some glyphs have (the dark half of "Theme").
+     */
+    private fun svg(iconName: String, d: String, fill: String? = null): ImageVector =
+        ImageVector.Builder(
+            name = iconName,
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            if (fill != null) addPath(pathData = addPathNodes(fill), fill = SolidColor(Color.Black))
+            addPath(
+                pathData = addPathNodes(d),
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
             )
         }.build()
 
@@ -480,4 +505,74 @@ object MinIcons {
         moveTo(14f, 10f); arcToRelative(4f, 4f, 0f, false, false, -5.7f, 0f); lineToRelative(-3f, 3f)
         arcToRelative(4f, 4f, 0f, false, false, 5.7f, 5.7f); lineToRelative(1f, -1f)
     }
+
+    // ── TASK-674: the settings set (design page §9, variant B: outline, no tiles).
+    // One glyph, one meaning: the shield is only Privacy, the lock only the app lock.
+
+    val Bell: ImageVector = svg("bell", "M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0")
+
+    val Mesh: ImageVector = svg("mesh", "M8.3 7a2.3 2.3 0 1 1 -4.6 0a2.3 2.3 0 1 1 4.6 0zM20.3 7a2.3 2.3 0 1 1 -4.6 0a2.3 2.3 0 1 1 4.6 0zM14.3 18a2.3 2.3 0 1 1 -4.6 0a2.3 2.3 0 1 1 4.6 0zM8.3 7h7.4M7.2 9l3.6 7M16.8 9l-3.6 7")
+
+    val Folder: ImageVector = svg("folder", "M3 7.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z")
+
+    val Palette: ImageVector = svg("palette", "M12 3a9 9 0 1 0 0 18c1.3 0 1.9-1 1.4-2-.6-1.2.3-2.2 1.5-2.2H17a4 4 0 0 0 4-4C21 7.2 17 3 12 3zM7.6 11.2h0.01M10.2 7.4h0.01M14.8 7.4h0.01")
+
+    val MinMark: ImageVector = svg("minmark", "M4.5 17.5L9.3 9l2.7 4.5M12 13.5L14.7 9l4.8 8.5")
+
+    val Smile: ImageVector = svg("smile", "M21 12a9 9 0 1 1 -18 0a9 9 0 1 1 18 0zM8.5 14.3c1 1.2 2.2 1.8 3.5 1.8s2.5-.6 3.5-1.8M9 10h0.01M15 10h0.01")
+
+    val Camera: ImageVector = svg("camera", "M4 8.5h3l1.6-2.3h6.8L17 8.5h3V19H4zM15.4 13.3a3.4 3.4 0 1 1 -6.8 0a3.4 3.4 0 1 1 6.8 0z")
+
+    val Drop: ImageVector = svg("drop", "M12 3.5c3 3.8 6 7 6 10.6a6 6 0 0 1-12 0c0-3.6 3-6.8 6-10.6z")
+
+    val Words: ImageVector = svg("words", "M9.5 6.5h10.5M9.5 12h10.5M9.5 17.5h10.5M5 6.5h0.01M5 12h0.01M5 17.5h0.01")
+
+    val Key: ImageVector = svg("key", "M12.2 15.5a4.2 4.2 0 1 1 -8.4 0a4.2 4.2 0 1 1 8.4 0zM11 12.5L19.5 4M15.5 8l2.6 2.6M13.6 9.9l2 2")
+
+    val Archive: ImageVector = svg("archive", "M4.2 4h15.6a1.2 1.2 0 0 1 1.2 1.2v2.1a1.2 1.2 0 0 1 -1.2 1.2h-15.6a1.2 1.2 0 0 1 -1.2 -1.2v-2.1a1.2 1.2 0 0 1 1.2 -1.2zM5 8.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5M10 12.5h4")
+
+    val Restore: ImageVector = svg("restore", "M4.2 12a7.8 7.8 0 1 0 2.3-5.5M4.2 4.5v4.2h4.2")
+
+    val Phone: ImageVector = svg("phone", "M9.1 2.8h5.8a2.3 2.3 0 0 1 2.3 2.3v13.8a2.3 2.3 0 0 1 -2.3 2.3h-5.8a2.3 2.3 0 0 1 -2.3 -2.3v-13.8a2.3 2.3 0 0 1 2.3 -2.3zM10.8 18h2.4")
+
+    val Clipboard: ImageVector = svg("clip", "M7.7 5h8.6a2.2 2.2 0 0 1 2.2 2.2v11.6a2.2 2.2 0 0 1 -2.2 2.2h-8.6a2.2 2.2 0 0 1 -2.2 -2.2v-11.6a2.2 2.2 0 0 1 2.2 -2.2zM10.2 3h3.6a1.2 1.2 0 0 1 1.2 1.2v1.2a1.2 1.2 0 0 1 -1.2 1.2h-3.6a1.2 1.2 0 0 1 -1.2 -1.2v-1.2a1.2 1.2 0 0 1 1.2 -1.2zM9 11.5h6M9 15h4")
+
+    val Typing: ImageVector = svg("typing", "M4 6.5a2.5 2.5 0 0 1 2.5-2.5h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V17A2 2 0 0 1 4 15zM8.6 10.6h0.01M12 10.6h0.01M15.4 10.6h0.01")
+
+    val Screenshot: ImageVector = svg("shot", "M4 8.5V6.2A2.2 2.2 0 0 1 6.2 4h2.3M15.5 4h2.3A2.2 2.2 0 0 1 20 6.2v2.3M20 15.5v2.3a2.2 2.2 0 0 1-2.2 2.2h-2.3M8.5 20H6.2A2.2 2.2 0 0 1 4 17.8v-2.3M14.6 12a2.6 2.6 0 1 1 -5.2 0a2.6 2.6 0 1 1 5.2 0z")
+
+    val Inbox: ImageVector = svg("inbox", "M4 13.5L6.5 6h11l2.5 7.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 13.5h4.5l1.2 2.2h4.6l1.2-2.2H20")
+
+    val Battery: ImageVector = svg("battery", "M5 7.5h11.6a2.2 2.2 0 0 1 2.2 2.2v4.6a2.2 2.2 0 0 1 -2.2 2.2h-11.6a2.2 2.2 0 0 1 -2.2 -2.2v-4.6a2.2 2.2 0 0 1 2.2 -2.2zM21.2 10.5v3M6 10.6v2.8")
+
+    val Power: ImageVector = svg("power", "M12 3.5v8M7.1 6.6a7.5 7.5 0 1 0 9.8 0")
+
+    val Bolt: ImageVector = svg("bolt", "M13.2 3L5.5 13.4h6L10.8 21l7.7-10.4h-6z")
+
+    val Cell: ImageVector = svg("cell", "M5 19.5v-3M10 19.5v-6.5M15 19.5v-10M20 19.5v-14")
+
+    val Mail: ImageVector = svg("mail", "M5.2 5.5h13.6a2.2 2.2 0 0 1 2.2 2.2v8.6a2.2 2.2 0 0 1 -2.2 2.2h-13.6a2.2 2.2 0 0 1 -2.2 -2.2v-8.6a2.2 2.2 0 0 1 2.2 -2.2zM3.6 7.2l8.4 6 8.4-6")
+
+    val Hourglass: ImageVector = svg("hourglass", "M7 3.5h10M7 20.5h10M8.2 3.5c0 4 3.8 5.4 3.8 8.5s-3.8 4.5-3.8 8.5M15.8 3.5c0 4-3.8 5.4-3.8 8.5s3.8 4.5 3.8 8.5")
+
+    val Contrast: ImageVector = svg("contrast", "M21 12a9 9 0 1 1 -18 0a9 9 0 1 1 18 0z", fill = "M12 3a9 9 0 0 1 0 18z")
+
+    val TextSize: ImageVector = svg("textsize", "M2.6 19L7.6 5.2l5 13.8M4.4 14.2h6.4M14.2 19l3.4-9 3.4 9M15.4 16h4.4")
+
+    val Language: ImageVector = svg("lang", "M5 2.8h6.6a2.2 2.2 0 0 1 2.2 2.2v6.6a2.2 2.2 0 0 1 -2.2 2.2h-6.6a2.2 2.2 0 0 1 -2.2 -2.2v-6.6a2.2 2.2 0 0 1 2.2 -2.2zM5.8 10.8l2.5-5.6 2.5 5.6M6.7 9h3.2M15.8 10.2h3.2a2.2 2.2 0 0 1 2.2 2.2V19a2.2 2.2 0 0 1-2.2 2.2h-6.6A2.2 2.2 0 0 1 10.2 19v-3.2M18.3 19v-5.6h-1.6a1.5 1.5 0 0 0 0 3h1.6M16.7 16.4L15 19")
+
+    val Book: ImageVector = svg("book", "M5 5a2 2 0 0 1 2-2h11v14H7a2 2 0 0 0-2 2zM5 19a2 2 0 0 0 2 2h11v-4")
+
+    val Notebook: ImageVector = svg("notebook", "M7.2 3.5h9.6a2.2 2.2 0 0 1 2.2 2.2v12.6a2.2 2.2 0 0 1 -2.2 2.2h-9.6a2.2 2.2 0 0 1 -2.2 -2.2v-12.6a2.2 2.2 0 0 1 2.2 -2.2zM9 3.5v17M12.3 8h3.6M12.3 11.6h3.6")
+
+    val EyeOff: ImageVector = svg("eyeoff", "M3.5 3.5l17 17M10.4 6.2A9.6 9.6 0 0 1 12 6c5 0 8.4 4 9.4 6-.5 1-1.4 2.3-2.7 3.4M6.6 7.8C4.6 9.1 3.2 10.8 2.6 12c1 2 4.4 6 9.4 6 1.6 0 3-.4 4.3-1M9.9 10a3 3 0 0 0 4.1 4.1")
+
+    val Plus: ImageVector = svg("plus", "M12 5v14M5 12h14")
+
+    val Caret: ImageVector = svg("caret", "M7.5 10l4.5 4.5 4.5-4.5")
+
+    val FileSave: ImageVector = svg("file", "M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5zM14 3.5v5h5M12 11v6M9.6 14.6L12 17l2.4-2.4")
+
+    val Person: ImageVector = svg("person", "M15.6 8a3.6 3.6 0 1 1 -7.2 0a3.6 3.6 0 1 1 7.2 0zM5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6")
+
 }

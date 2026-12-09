@@ -1109,23 +1109,18 @@ class MinService : Service() {
      * diagnostics). N2: one sender → tap deep-links straight into its chat
      * (intent-extra → nav-arg), several → the app.
      *
-     * TASK-428: what the notification says is the "Privacy" level
+     * TASK-428: what the notification says is the "Notifications" level
      * ([NotificationContent], default "New message" only); with the app lock
-     * on it says nothing, whatever the level ([MissedNotificationText]). The
-     * text of a message is kept only at the "name and text" level, and only
-     * from an event that carries it: a message spooled while the store was
-     * locked arrives without content and shows as "New message" under its
-     * chat's name — the notification never reads the store for it.
+     * on it says nothing, whatever the level ([MissedNotificationText]).
+     * TASK-674: the text of a message is not kept for a notification at all —
+     * only who wrote and when, so a later delete can find it.
      */
     private fun notifyMissed(missedKey: String, event: NodeEvent) {
         // MSGR-BLOCK (mute-only): the message is accepted by the normal path
         // (event-loop → NodeViewModel reduce), but a missed notification from
         // a muted sender (TASK-182 item 13: or chat) is suppressed
         // already in [MissedSource.keyFor] — it does not get here, so we do NOT record it.
-        val lockOn = appLock.isEnabled()
-        val level = MinApp.from(this).notificationContent
-        val keepText = level == NotificationContent.NAME_AND_TEXT && !lockOn
-        missed.record(missedKey, if (keepText) MissedPreview.of(event) else null, MissedSource.timestampOf(event))
+        missed.record(missedKey, MissedSource.timestampOf(event))
         postMissed()
     }
 

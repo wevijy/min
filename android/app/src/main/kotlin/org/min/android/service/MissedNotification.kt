@@ -7,11 +7,12 @@ import android.content.Context
 import android.content.Intent
 import org.min.android.MainActivity
 import org.min.android.R
-import uniffi.min_ffi.NodeEvent
 
 /**
  * TASK-428 (decision 2026-10-20): how much a missed-messages
- * notification says, chosen in "Privacy". Default [NOTHING].
+ * notification says, chosen in "Notifications". Default [NOTHING].
+ * TASK-674 (decision 2): never the text of a message — "Name and text"
+ * promised a text that 1:1 chats in the background never had, and is gone.
  */
 enum class NotificationContent {
     /** "New message" — neither who nor what. */
@@ -19,47 +20,25 @@ enum class NotificationContent {
 
     /** The chat's name over "New message". */
     NAME,
-
-    /** The chat's name and its last message ("Photo", "Voice message" for media). */
-    NAME_AND_TEXT,
-}
-
-/** What the last missed message of a chat was, for [NotificationContent.NAME_AND_TEXT]. */
-sealed interface MissedPreview {
-    data class Text(val text: String) : MissedPreview
-    data object Voice : MissedPreview
-    data object Photo : MissedPreview
-    data object File : MissedPreview
+    ;
 
     companion object {
-        /** A preview never holds more of a message than this many characters. */
-        const val MAX_CHARS = 120
+        /** The name "Name and text" was stored under before TASK-674. */
+        private const val RETIRED_NAME_AND_TEXT = "NAME_AND_TEXT"
 
         /**
-         * The preview an event carries, or `null` when it carries no content:
-         * a message spooled while the store was locked
-         * ([NodeEvent.BackgroundMessageSpooled]) is not read for a
-         * notification — it reaches the chat when Min is opened.
+         * The level a stored name stands for. The retired "Name and text"
+         * keeps the name it showed; an unknown one reads as the default.
          */
-        fun of(event: NodeEvent): MissedPreview? = when (event) {
-            is NodeEvent.LxmfReceived -> when {
-                event.voice -> Voice
-                event.image != null -> Photo
-                event.files.isNotEmpty() || event.fileIdHex != null -> File
-                else -> text(event.content)
-            }
-            is NodeEvent.GroupMessageReceived -> text(event.plaintext.toString(Charsets.UTF_8))
-            is NodeEvent.ChannelPostReceived -> text(event.content)
-            else -> null
+        fun fromStored(stored: String?): NotificationContent = when (stored) {
+            RETIRED_NAME_AND_TEXT -> NAME
+            else -> entries.firstOrNull { it.name == stored } ?: NOTHING
         }
-
-        private fun text(raw: String): Text? =
-            raw.trim().takeIf { it.isNotEmpty() }?.let { Text(it.take(MAX_CHARS)) }
     }
 }
 
-/** One chat of the missed-messages notification. */
-data class MissedChat(val key: String, val count: Int, val preview: MissedPreview?)
+/** One chat of the missed-messages notification: whose, and how many. */
+data class MissedChat(val key: String, val count: Int)
 
 /** The texts of the missed-messages notification; [lines] go into an `InboxStyle`. */
 data class MissedText(val title: String, val text: String, val lines: List<String>)
@@ -70,7 +49,7 @@ object MissedNotificationText {
     /**
      * [appLockEnabled] forces [NotificationContent.NOTHING]: behind the app
      * lock the shade must not say who wrote. [nameOf] is called only at a
-     * level that shows names.
+     * level that shows names. No level shows what was written (TASK-674).
      */
     fun render(
         context: Context,
@@ -83,22 +62,9 @@ object MissedNotificationText {
         val app = context.getString(R.string.app_name)
         val effective = if (appLockEnabled) NotificationContent.NOTHING else level
         if (effective == NotificationContent.NOTHING) return MissedText(app, newMessages(context, total), emptyList())
-        val withText = effective == NotificationContent.NAME_AND_TEXT
         val sole = chats.singleOrNull()
-        if (sole != null) {
-            val preview = sole.preview?.takeIf { withText }
-            val text = preview?.let { label(context, it) } ?: newMessages(context, sole.count)
-            return MissedText(nameOf(sole.key), text, emptyList())
-        }
-        val lines = chats.map { chat ->
-            val name = nameOf(chat.key)
-            val preview = chat.preview?.takeIf { withText }
-            if (preview != null) {
-                context.getString(R.string.notif_line_text, name, label(context, preview))
-            } else {
-                context.getString(R.string.msgs_notif_line, name, chat.count)
-            }
-        }
+        if (sole != null) return MissedText(nameOf(sole.key), newMessages(context, sole.count), emptyList())
+        val lines = chats.map { chat -> context.getString(R.string.msgs_notif_line, nameOf(chat.key), chat.count) }
         return MissedText(app, newMessages(context, total), lines)
     }
 
@@ -108,13 +74,6 @@ object MissedNotificationText {
         } else {
             context.getString(R.string.notif_new_messages, count)
         }
-
-    private fun label(context: Context, preview: MissedPreview): String = when (preview) {
-        is MissedPreview.Text -> preview.text
-        MissedPreview.Voice -> context.getString(R.string.notif_preview_voice)
-        MissedPreview.Photo -> context.getString(R.string.notif_preview_photo)
-        MissedPreview.File -> context.getString(R.string.notif_preview_file)
-    }
 }
 
 /**

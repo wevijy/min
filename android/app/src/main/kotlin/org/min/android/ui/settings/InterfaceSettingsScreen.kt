@@ -2,18 +2,17 @@
 package org.min.android.ui.settings
 
 import android.content.ActivityNotFoundException
-import org.min.android.ui.theme.MinSpacing
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -30,7 +30,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -38,37 +37,47 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.res.stringResource
-import org.min.android.store.InterfaceStore
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.store.InterfaceStore
+import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
-import org.min.android.ui.components.switchRow
+import org.min.android.ui.components.SettingsGroup
+import org.min.android.ui.components.SettingsIconSize
+import org.min.android.ui.components.SettingsRow
+import org.min.android.ui.components.SettingsStackRow
+import org.min.android.ui.components.Trailing
 import org.min.android.ui.theme.AccentChoicesDark
 import org.min.android.ui.theme.AccentChoicesLight
 import org.min.android.ui.theme.LocalIsDarkTheme
 import org.min.android.ui.theme.MinDimens
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.PalADarkPrimaryFg
 import org.min.android.ui.theme.PalALightPrimaryFg
+import org.min.android.ui.theme.chatWallpaperColor
 import org.min.android.ui.theme.minColors
 
 /**
- * UI-REDESIGN M4 "Interface" + IFACE-BACKING: appearance controls
- * connected to the persistent [InterfaceStore] (theme/accent/text size/
- * wallpaper). A write through the store setter
- * survives a restart at once, and (for theme/accent/size) recomposes the whole
- * UI through MainActivity. The delivery-detail and autoplay rows were removed
- * (TASK-434, decided 2026-10-20): one changed only a tick's colour, the other had no trigger.
+ * UI-REDESIGN M4 + IFACE-BACKING, TASK-674 (6.1): "Appearance" (was
+ * "Interface"). A live sample of a chat on top changes with the theme, the
+ * colour, the wallpaper and the text size; pictures stand where a picture
+ * says more than a word (the wallpapers, the letters of the sizes). Each
+ * write goes through the persistent [InterfaceStore] and survives a restart.
  */
 @Composable
 fun InterfaceSettingsScreen(onBack: () -> Unit) {
@@ -82,12 +91,12 @@ fun InterfaceSettingsScreen(onBack: () -> Unit) {
     ) {
         ScreenHeader(title = stringResource(R.string.iface_title), onBack = onBack)
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            SectionLabel(stringResource(R.string.iface_appearance))
-            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                LanguageRow()
-                AccentRow(selected = store.accentIndex, onSelect = { store.setAccentIndex(it) })
+            SettingsGroup { ChatSample(wallpaper = store.wallpaper) }
+            SettingsGroup {
                 SegmentRow(
                     title = stringResource(R.string.iface_dark_theme),
+                    modifier = Modifier.settingTag(Setting.THEME),
+                    icon = MinIcons.Contrast,
                     options = listOf(
                         stringResource(R.string.iface_theme_system),
                         stringResource(R.string.iface_theme_light),
@@ -96,27 +105,151 @@ fun InterfaceSettingsScreen(onBack: () -> Unit) {
                     selected = store.themeMode.ordinal,
                     onSelect = { store.setThemeMode(InterfaceStore.ThemeMode.entries[it]) },
                 )
-                SegmentRow(
-                    title = stringResource(R.string.iface_wallpaper),
-                    options = listOf(
-                        stringResource(R.string.iface_wallpaper_none),
-                        stringResource(R.string.iface_wallpaper_warm),
-                        stringResource(R.string.iface_wallpaper_cool),
-                    ),
-                    selected = store.wallpaper,
-                    onSelect = { store.setWallpaper(it) },
+                AccentRow(
+                    selected = store.accentIndex,
+                    onSelect = { store.setAccentIndex(it) },
+                    modifier = Modifier.settingTag(Setting.ACCENT),
                 )
+                SettingsStackRow(
+                    title = stringResource(R.string.iface_wallpaper),
+                    modifier = Modifier.settingTag(Setting.WALLPAPER),
+                    icon = MinIcons.Image,
+                ) {
+                    WallpaperChoices(selected = store.wallpaper, onSelect = { store.setWallpaper(it) })
+                }
                 SegmentRow(
                     title = stringResource(R.string.iface_text_size),
-                    options = listOf("S", "M", "L"),
+                    modifier = Modifier.settingTag(Setting.TEXT_SIZE),
+                    icon = MinIcons.TextSize,
+                    subtitle = stringResource(R.string.iface_text_size_sub),
+                    options = List(3) { stringResource(R.string.iface_text_size_letter) },
+                    descriptions = listOf(
+                        stringResource(R.string.iface_text_size_s),
+                        stringResource(R.string.iface_text_size_m),
+                        stringResource(R.string.iface_text_size_l),
+                    ),
+                    styles = listOf(
+                        MaterialTheme.typography.bodySmall,
+                        MaterialTheme.typography.bodyLarge,
+                        MaterialTheme.typography.headlineSmall,
+                    ),
                     selected = store.textSize,
                     onSelect = { store.setTextSize(it) },
                 )
+                LanguageRow()
             }
             Spacer(modifier = Modifier.height(MinSpacing.s24))
         }
     }
 }
+
+/** Two bubbles on the chosen wallpaper: the theme, the colour and the text size at work. */
+@Composable
+private fun ChatSample(wallpaper: Int) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(chatWallpaperColor(wallpaper, MaterialTheme.colorScheme.background))
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s16),
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+    ) {
+        SampleBubble(
+            text = stringResource(R.string.iface_preview_them),
+            time = stringResource(R.string.iface_preview_time_them),
+            mine = false,
+        )
+        SampleBubble(
+            text = stringResource(R.string.iface_preview_me),
+            time = stringResource(R.string.iface_preview_time_me),
+            mine = true,
+            modifier = Modifier.align(Alignment.End),
+        )
+    }
+}
+
+@Composable
+private fun SampleBubble(text: String, time: String, mine: Boolean, modifier: Modifier = Modifier) {
+    val ink = if (mine) MaterialTheme.minColors.bubbleMeInk else MaterialTheme.colorScheme.onSurface
+    Row(
+        modifier = modifier
+            .widthIn(max = SampleBubbleMax)
+            .clip(if (mine) MinShapes.bubbleMine else MinShapes.bubbleTheirs)
+            .background(if (mine) MaterialTheme.minColors.bubbleMe else MaterialTheme.minColors.bubbleThem)
+            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+    ) {
+        Text(text, color = ink, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f, fill = false))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                time,
+                color = if (mine) MaterialTheme.minColors.bubbleMeMeta else MaterialTheme.minColors.text3,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            if (mine) Icon(MinIcons.Check2, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+/** The widest a sample bubble grows, as a bubble in a chat. */
+private val SampleBubbleMax = 260.dp
+
+/** The three wallpapers as small samples of a chat, each a radio button. */
+@Composable
+private fun WallpaperChoices(selected: Int, onSelect: (Int) -> Unit) {
+    val labels = listOf(
+        stringResource(R.string.iface_wallpaper_none),
+        stringResource(R.string.iface_wallpaper_warm),
+        stringResource(R.string.iface_wallpaper_cool),
+    )
+    Row(
+        modifier = Modifier.padding(top = MinSpacing.s8).fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+    ) {
+        labels.forEachIndexed { i, label ->
+            val active = i == selected
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(MinShapes.segment)
+                    .selectable(selected = active, role = Role.RadioButton, onClick = { onSelect(i) })
+                    .padding(MinSpacing.s2),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(WallpaperSample)
+                        .clip(MinShapes.segment)
+                        .background(chatWallpaperColor(i, MaterialTheme.colorScheme.background))
+                        .border(
+                            if (active) 2.dp else 1.dp,
+                            if (active) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.border,
+                            MinShapes.segment,
+                        )
+                        .padding(horizontal = MinSpacing.s8),
+                    verticalArrangement = Arrangement.spacedBy(MinSpacing.s4, Alignment.CenterVertically),
+                ) {
+                    Box(Modifier.fillMaxWidth(0.6f).height(SampleLine).clip(CircleShape).background(MaterialTheme.minColors.bubbleThem))
+                    Box(
+                        Modifier.align(Alignment.End).fillMaxWidth(0.5f).height(SampleLine).clip(CircleShape)
+                            .background(MaterialTheme.minColors.bubbleMe),
+                    )
+                }
+                Text(
+                    label,
+                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    modifier = Modifier.padding(top = MinSpacing.s4),
+                )
+            }
+        }
+    }
+}
+
+private val WallpaperSample = 56.dp
+private val SampleLine = 8.dp
 
 /**
  * Opens the language picker: on Android 13+ the per-app one (the app's
@@ -128,73 +261,33 @@ private fun LanguageRow() {
     val ctx = LocalContext.current
     val locale = LocalConfiguration.current.locales[0]
     val current = locale.getDisplayLanguage(locale).replaceFirstChar { it.titlecase(locale) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button) {
-                val system = Intent(Settings.ACTION_LOCALE_SETTINGS)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    val perApp = Intent(
-                        Settings.ACTION_APP_LOCALE_SETTINGS,
-                        Uri.fromParts("package", ctx.packageName, null),
-                    )
-                    // Some vendor builds drop the per-app screen; the system one stays.
-                    try {
-                        ctx.startActivity(perApp)
-                    } catch (_: ActivityNotFoundException) {
-                        ctx.startActivity(system)
-                    }
-                } else {
+    SettingsRow(
+        title = stringResource(R.string.iface_language),
+        modifier = Modifier.settingTag(Setting.LANGUAGE),
+        icon = MinIcons.Language,
+        trailing = Trailing.Value(current),
+        onClick = {
+            val system = Intent(Settings.ACTION_LOCALE_SETTINGS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val perApp = Intent(
+                    Settings.ACTION_APP_LOCALE_SETTINGS,
+                    Uri.fromParts("package", ctx.packageName, null),
+                )
+                // Some vendor builds drop the per-app screen; the system one stays.
+                try {
+                    ctx.startActivity(perApp)
+                } catch (_: ActivityNotFoundException) {
                     ctx.startActivity(system)
                 }
+            } else {
+                ctx.startActivity(system)
             }
-            .heightIn(min = MinDimens.touchTarget)
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s16),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
-    ) {
-        Text(
-            stringResource(R.string.iface_language),
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.weight(1f),
-        )
-        Text(current, color = MaterialTheme.minColors.text2, style = MaterialTheme.typography.bodyMedium)
-    }
+        },
+    )
 }
 
 @Composable
-internal fun ToggleRow(
-    title: String,
-    on: Boolean,
-    onChange: (Boolean) -> Unit,
-    subtitle: String? = null,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .switchRow(on = on, onChange = onChange)
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s16),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge)
-            if (subtitle != null) {
-                Text(
-                    subtitle,
-                    color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = MinSpacing.s2),
-                )
-            }
-        }
-        Switch(checked = on, onCheckedChange = null)
-    }
-}
-
-@Composable
-internal fun AccentRow(selected: Int, onSelect: (Int) -> Unit) {
+internal fun AccentRow(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     // IFACE-BACKING: the swatches are a stable accent palette (as in the MinTheme remap),
     // NOT the live colorScheme.primary: otherwise the chosen accent would overwrite
     // primary and swatch 0 would duplicate the chosen colour.
@@ -202,20 +295,21 @@ internal fun AccentRow(selected: Int, onSelect: (Int) -> Unit) {
     val swatches = if (dark) AccentChoicesDark else AccentChoicesLight
     val checkTint = if (dark) PalADarkPrimaryFg else PalALightPrimaryFg
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(start = MinSpacing.s16, end = MinSpacing.s8, top = MinSpacing.s4, bottom = MinSpacing.s4),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16),
     ) {
+        Icon(MinIcons.Drop, null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(SettingsIconSize))
         Text(
             stringResource(R.string.iface_accent),
             color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.weight(1f),
         )
         // TASK-190: each swatch is a radio button with a 48 dp target around the
-        // 28 dp circle; the check mark carries the selection besides the colour.
+        // 24 dp circle; the check mark carries the selection besides the colour.
         Row(modifier = Modifier.selectableGroup()) {
             swatches.forEachIndexed { i, c ->
                 val label = stringResource(R.string.iface_accent_option, i + 1, swatches.size)
@@ -251,63 +345,166 @@ internal fun AccentRow(selected: Int, onSelect: (Int) -> Unit) {
     }
 }
 
+/**
+ * A strip of choices with its title (and [icon], [subtitle]). [descriptions]
+ * name the options for a screen reader where the visible label is a picture
+ * (the three "A" of the text size); [styles] draw each label in its own size.
+ */
 @Composable
 internal fun SegmentRow(
     title: String,
     options: List<String>,
     selected: Int,
     onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    subtitle: String? = null,
+    descriptions: List<String>? = null,
+    styles: List<TextStyle>? = null,
 ) {
-    TitleBesideOrAbove(
-        modifier = Modifier
+    Row(
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s16),
-        title = {
-            Text(
-                title,
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyLarge,
-            )
-        },
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16),
     ) {
-        // TASK-190: segments are radio buttons; the 3 dp inset lives inside each
-        // one, so the touch target spans the full 48 dp height of the strip.
-        Row(
-            modifier = Modifier
-                .clip(MinShapes.segment)
-                .background(MaterialTheme.minColors.surface2)
-                .selectableGroup(),
+        if (icon != null) {
+            Icon(icon, null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(SettingsIconSize))
+        }
+        TitleBesideOrAbove(
+            modifier = Modifier.weight(1f),
+            title = {
+                Column {
+                    Text(title, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelLarge)
+                    if (subtitle != null) {
+                        Text(
+                            subtitle,
+                            color = MaterialTheme.minColors.text2,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = MinSpacing.s2),
+                        )
+                    }
+                }
+            },
         ) {
+            SegmentStrip(options, selected, onSelect, descriptions, styles)
+        }
+    }
+}
+
+/**
+ * TASK-190: segments are radio buttons; the inset lives inside each one, so
+ * the touch target spans the full 48 dp height of the strip. TASK-674: the
+ * strip spans its row. While every label fits on one line, each segment gets
+ * its label's width plus an equal part of what is left (so «Как в телефоне»
+ * stays one line beside «Тёмная»); when they do not fit, each first gets
+ * room for its longest word and the rest goes where the lines are longest,
+ * so a label wraps between words, not inside one. All take the height of
+ * the tallest, so the selection reads the same in each. When not even the
+ * words fit (a large font on a narrow phone), the segments stand one under
+ * another across the row rather than break a word or leave the screen.
+ */
+@Composable
+private fun SegmentStrip(
+    options: List<String>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    descriptions: List<String>?,
+    styles: List<TextStyle>?,
+) {
+    Layout(
+        modifier = Modifier
+            .clip(MinShapes.segment)
+            .background(MaterialTheme.minColors.surface2)
+            .selectableGroup(),
+        content = {
             options.forEachIndexed { i, label ->
                 val active = i == selected
+                val description = descriptions?.getOrNull(i)
                 Box(
                     modifier = Modifier
                         .heightIn(min = MinDimens.touchTarget)
                         .selectable(selected = active, role = Role.RadioButton, onClick = { onSelect(i) })
+                        .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
                         .padding(MinSpacing.s4)
                         .clip(MinShapes.segmentButton)
                         .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
-                        .padding(horizontal = MinSpacing.s16),
+                        .heightIn(min = SegmentInner)
+                        .padding(horizontal = MinSpacing.s12),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         label,
                         color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text2,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = styles?.getOrNull(i) ?: MaterialTheme.typography.labelLarge,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        textAlign = TextAlign.Center,
                     )
                 }
+            }
+        },
+    ) { segments, constraints ->
+        val natural = segments.map { it.maxIntrinsicWidth(Constraints.Infinity) }
+        val shortest = segments.map { it.minIntrinsicWidth(Constraints.Infinity) }
+        val widths = segmentWidths(natural, shortest, if (constraints.hasBoundedWidth) constraints.maxWidth else null)
+        if (widths == null) {
+            val placed = segments.map { it.measure(constraints.copy(minWidth = constraints.maxWidth, minHeight = 0)) }
+            return@Layout layout(constraints.maxWidth, placed.sumOf { it.height }) {
+                var y = 0
+                placed.forEach {
+                    it.place(0, y)
+                    y += it.height
+                }
+            }
+        }
+        val height = maxOf(
+            segments.indices.maxOf { segments[it].minIntrinsicHeight(widths[it]) },
+            constraints.minHeight,
+        )
+        val placed = segments.mapIndexed { i, m -> m.measure(Constraints.fixed(widths[i], height)) }
+        layout(widths.sum(), height) {
+            var x = 0
+            placed.forEach {
+                it.place(x, 0)
+                x += it.width
             }
         }
     }
 }
 
 /**
+ * The width of each segment within [total]: its [natural] (one-line) width
+ * plus an equal part of the room left; when the lines do not fit, its
+ * [shortest] width (the longest word) plus a part of the rest in proportion
+ * to how much longer its line is. Null when not even the words fit: then
+ * the segments are stacked. Unbounded, the natural widths.
+ */
+internal fun segmentWidths(natural: List<Int>, shortest: List<Int>, total: Int?): List<Int>? {
+    if (total == null) return natural
+    val n = natural.size
+    val base = when {
+        natural.sum() <= total -> natural.map { it + (total - natural.sum()) / n }
+        shortest.sum() <= total -> {
+            val room = total - shortest.sum()
+            val wish = natural.indices.sumOf { natural[it] - shortest[it] }.coerceAtLeast(1)
+            natural.indices.map { shortest[it] + (natural[it] - shortest[it]) * room / wish }
+        }
+        else -> return null
+    }
+    // The rounding remainder goes to the last segment, so the strip ends at its edge.
+    return base.mapIndexed { i, w -> if (i == n - 1) w + total - base.sum() else w }
+}
+
+/** Height of a segment's own pill inside its 48 dp target. */
+private val SegmentInner = 40.dp
+
+/**
  * TASK-453: [title] stands beside [control] while it fits there on one line,
- * and above it otherwise. With a weighted title the control took its full width
- * first, and on a narrow screen with a large font the title broke inside a word
- * («wallpape / r», Russian one letter per line). Two lines beside the strip read
- * worse than one above it, so the test is the whole title, not its longest word.
+ * and above it otherwise, the control then across the row. With a weighted
+ * title the control took its full width first, and on a narrow screen with
+ * a large font the title broke inside a word («wallpape / r», Russian one
+ * letter per line). Two lines beside the strip read worse than one above it,
+ * so the test is the whole title, not its longest word.
  */
 @Composable
 private fun TitleBesideOrAbove(
@@ -322,7 +519,7 @@ private fun TitleBesideOrAbove(
         val gap = 12.dp.roundToPx()
         val controlWidth = controlItem.maxIntrinsicWidth(Constraints.Infinity).coerceAtMost(width)
         if (titleItem.maxIntrinsicWidth(Constraints.Infinity) + gap + controlWidth <= width) {
-            val controlPlaced = controlItem.measure(Constraints(maxWidth = controlWidth))
+            val controlPlaced = controlItem.measure(Constraints.fixedWidth(controlWidth))
             val titlePlaced = titleItem.measure(Constraints(maxWidth = width - gap - controlPlaced.width))
             val height = maxOf(titlePlaced.height, controlPlaced.height)
             layout(width, height) {
@@ -331,11 +528,51 @@ private fun TitleBesideOrAbove(
             }
         } else {
             val titlePlaced = titleItem.measure(Constraints(maxWidth = width))
-            val controlPlaced = controlItem.measure(Constraints(maxWidth = width))
+            val controlPlaced = controlItem.measure(Constraints.fixedWidth(width))
             val below = titlePlaced.height + 8.dp.roundToPx()
             layout(width, below + controlPlaced.height) {
                 titlePlaced.place(0, 0)
                 controlPlaced.place(0, below)
+            }
+        }
+    }
+}
+
+@MinPreviews
+@Composable
+private fun AppearancePreview() {
+    MinPreviewSurface {
+        Column {
+            SettingsGroup { ChatSample(wallpaper = 1) }
+            SettingsGroup {
+                SegmentRow(
+                    title = stringResource(R.string.iface_dark_theme),
+                    icon = MinIcons.Contrast,
+                    options = listOf(
+                        stringResource(R.string.iface_theme_system),
+                        stringResource(R.string.iface_theme_light),
+                        stringResource(R.string.iface_theme_dark),
+                    ),
+                    selected = 0,
+                    onSelect = {},
+                )
+                AccentRow(selected = 0, onSelect = {})
+                SettingsStackRow(title = stringResource(R.string.iface_wallpaper), icon = MinIcons.Image) {
+                    WallpaperChoices(selected = 1, onSelect = {})
+                }
+                SegmentRow(
+                    title = stringResource(R.string.iface_text_size),
+                    icon = MinIcons.TextSize,
+                    subtitle = stringResource(R.string.iface_text_size_sub),
+                    options = List(3) { stringResource(R.string.iface_text_size_letter) },
+                    styles = listOf(
+                        MaterialTheme.typography.bodySmall,
+                        MaterialTheme.typography.bodyLarge,
+                        MaterialTheme.typography.headlineSmall,
+                    ),
+                    selected = 1,
+                    onSelect = {},
+                )
             }
         }
     }

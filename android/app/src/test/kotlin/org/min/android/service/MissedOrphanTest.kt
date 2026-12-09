@@ -42,16 +42,16 @@ class MissedOrphanTest {
         return (keys.mapNotNull { extras.getCharSequence(it) } + lines + listOfNotNull(tickerText)).map { it.toString() }
     }
 
-    /** The notification the last life posted: two chats at the "name and text" level, as the service renders it. */
+    /**
+     * The notification the last life posted: two chats with their last
+     * messages, as the "name and text" level of a version before TASK-674
+     * rendered it — such a notice can still be in the shade after an update.
+     */
     private fun lastLifeNotice(): Notification {
-        val tracker = MissedTracker()
-        tracker.record("aa".repeat(16), MissedPreview.Text("meet at six, then delete this"), messageTs = 1.0e9)
-        tracker.record("bb".repeat(16), MissedPreview.Text("the door code is 4711"), messageTs = 1.0e9 + 1)
-        val names = mapOf("aa".repeat(16) to "Anna", "bb".repeat(16) to "Boris")
-        val texts = MissedNotificationText.render(app, NotificationContent.NAME_AND_TEXT, false, tracker.snapshot()) { names.getValue(it) }
-        val style = NotificationCompat.InboxStyle().setSummaryText(texts.text)
-        texts.lines.forEach(style::addLine)
-        return MinNotifications.messagesBuilder(app).setContentTitle(texts.title).setContentText(texts.text).setStyle(style).build()
+        val lines = listOf("Anna: meet at six, then delete this", "Boris: the door code is 4711")
+        val style = NotificationCompat.InboxStyle().setSummaryText("New messages: 2")
+        lines.forEach(style::addLine)
+        return MinNotifications.messagesBuilder(app).setContentTitle("Min").setContentText("New messages: 2").setStyle(style).build()
     }
 
     @Test

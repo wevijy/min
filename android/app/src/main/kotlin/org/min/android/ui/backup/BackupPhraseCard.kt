@@ -5,6 +5,13 @@ import androidx.biometric.BiometricManager
 import org.min.android.ui.theme.MinSpacing
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
+import org.min.android.ui.settings.settingTag
+import org.min.android.ui.settings.Setting
+import org.min.android.ui.components.SettingsGroup
+import org.min.android.ui.components.ScreenHeader
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -66,6 +73,28 @@ import org.min.android.ui.theme.minColors
 import timber.log.Timber
 
 /**
+ * TASK-674 (1.1): the recovery phrase on a screen of its own, opened from
+ * the "Recovery phrase" row of Account and from the hub's reminder card. It
+ * shows what the card inside Backup showed — the phrase behind its gate, and
+ * the check while one is pending.
+ */
+@Composable
+fun RecoveryPhraseScreen(onBack: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        ScreenHeader(title = stringResource(R.string.id_backup_phrase), onBack = onBack)
+        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            SettingsGroup {
+                BackupPhraseCard(modifier = Modifier.settingTag(Setting.SHOW_PHRASE), labelled = false)
+            }
+        }
+    }
+}
+
+/**
  * Backup-phrase card in "Backup". Moved here from
  * `IdentityScreen` (account): the phrase is a recovery secret, and it belongs next to the
  * backup export/import, not in the profile card.
@@ -83,7 +112,12 @@ import timber.log.Timber
  * [AppLockVault.secretAccess]; the reset marker survives lifting the lock.
  */
 @Composable
-fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
+fun BackupPhraseCard(
+    modifier: Modifier = Modifier,
+    /** TASK-674: false on the phrase's own screen, whose title already names it. */
+    labelled: Boolean = true,
+    vm: IdentityViewModel = viewModel(),
+) {
     val mnem by vm.mnemonic.collectAsState()
     val ctx = LocalContext.current
     val vault = remember { AppLockVault.real(MinApp.from(ctx).prefs) }
@@ -131,17 +165,19 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
         }
     }
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
             .padding(MinSpacing.s16),
     ) {
-        Text(
-            stringResource(R.string.id_backup_phrase).uppercase(),
-            color = MaterialTheme.minColors.text2,
-            style = MaterialTheme.typography.labelMedium,
-        )
-        Spacer(Modifier.height(MinSpacing.s8))
+        if (labelled) {
+            Text(
+                stringResource(R.string.id_backup_phrase).uppercase(),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Spacer(Modifier.height(MinSpacing.s8))
+        }
         Button(
             onClick = { openPhrase(check = false) },
             modifier = Modifier.fillMaxWidth(),

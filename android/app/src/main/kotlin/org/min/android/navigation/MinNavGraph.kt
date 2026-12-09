@@ -50,7 +50,7 @@ import org.min.android.ui.onboarding.OnboardingScreen
 import org.min.android.ui.about.AboutScreen
 import org.min.android.ui.applock.AppLockSettingsScreen
 import org.min.android.ui.backup.BackupSettingsScreen
-import org.min.android.ui.backup.RecoveryBackupSettingsScreen
+import org.min.android.ui.backup.RecoveryPhraseScreen
 import org.min.android.ui.blocked.BlockedContactsScreen
 import org.min.android.ui.privacy.PrivacySettingsScreen
 import org.min.android.ui.recovery.RecoverySettingsScreen
@@ -61,6 +61,9 @@ import org.min.android.ui.settings.DataStorageSettingsScreen
 import org.min.android.ui.settings.InterfaceSettingsScreen
 import org.min.android.ui.settings.NetSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
+import androidx.compose.runtime.collectAsState
+import org.min.android.ui.settings.DataMoreSettingsScreen
+import org.min.android.ui.settings.NotificationsSettingsScreen
 import org.min.android.ui.theme.MinMotion
 import org.min.android.ui.verify.VerifyScreen
 
@@ -75,7 +78,9 @@ object Routes {
     const val DATA = "data_storage" // TASK-334: file limits; TASK-338 adds storage
     const val RECOVERY = "recovery" // IDEXPORT #1: set/change pass + logout
     const val BACKUP = "backup" // IDEXPORT #3: encrypted backup export/import
-    const val RECOVERY_BACKUP = "recovery_backup" // U6 FT-10: hub (recovery + backup)
+    const val PHRASE = "phrase" // TASK-674: the recovery phrase on its own screen
+    const val NOTIFICATIONS = "notifications" // TASK-674: what notifications show, background work
+    const val DATA_MORE = "data_more" // TASK-674: upload mode and file size limits
     const val ABOUT = "about" // U6 FT-8: version/licence
     const val LICENSES = "licenses" // licence texts of the bundled components
     const val ROSTERS = "rosters" // MSGR-CHANNEL/GROUP UI-1: channels/groups
@@ -251,7 +256,8 @@ fun MinNavGraph(
                         onOpenPrivacy = { navController.navigate(Routes.PRIVACY) },
                         onOpenInterface = { navController.navigate(Routes.INTERFACE) },
                         onOpenData = { navController.navigate(Routes.DATA) },
-                        onOpenRecoveryBackup = { navController.navigate(Routes.RECOVERY_BACKUP) },
+                        onCheckPhrase = { navController.navigate(Routes.PHRASE) },
+                        onOpenNotifications = { navController.navigate(Routes.NOTIFICATIONS) },
                         onOpenAbout = { navController.navigate(Routes.ABOUT) },
                         barHeight = barHeight,
                     )
@@ -259,17 +265,33 @@ fun MinNavGraph(
             }
         }
         composable(Routes.IDENTITY) {
-            IdentityScreen(onBack = { navController.popBackStack() })
+            IdentityScreen(
+                onBack = { navController.popBackStack() },
+                onOpenPhrase = { navController.navigate(Routes.PHRASE) },
+                onOpenPassword = { navController.navigate(Routes.RECOVERY) },
+                onOpenBackup = { navController.navigate(Routes.BACKUP) },
+                onLogout = { navController.navigate("${Routes.RECOVERY}?${Routes.RECOVERY_LOGOUT_ARG}=true") },
+            )
         }
         composable(Routes.APPLOCK) {
             AppLockSettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.PRIVACY) {
+            val activity = LocalActivity.current as ComponentActivity
+            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
+            val node by nodeVm.state.collectAsState()
             PrivacySettingsScreen(
                 onBack = { navController.popBackStack() },
                 onOpenAppLock = { navController.navigate(Routes.APPLOCK) },
                 onOpenBlocked = { navController.navigate(Routes.BLOCKED) },
+                blockedCount = node.blocked.size,
             )
+        }
+        composable(Routes.NOTIFICATIONS) {
+            NotificationsSettingsScreen(onBack = { navController.popBackStack() })
+        }
+        composable(Routes.PHRASE) {
+            RecoveryPhraseScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.INTERFACE) {
             InterfaceSettingsScreen(onBack = { navController.popBackStack() })
@@ -277,7 +299,14 @@ fun MinNavGraph(
         composable(Routes.DATA) {
             val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
-            DataStorageSettingsScreen(nodeVm = nodeVm, onBack = { navController.popBackStack() })
+            DataStorageSettingsScreen(
+                nodeVm = nodeVm,
+                onBack = { navController.popBackStack() },
+                onOpenMore = { navController.navigate(Routes.DATA_MORE) },
+            )
+        }
+        composable(Routes.DATA_MORE) {
+            DataMoreSettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(
             "${Routes.RECOVERY}?${Routes.RECOVERY_LOGOUT_ARG}={${Routes.RECOVERY_LOGOUT_ARG}}",
@@ -295,14 +324,6 @@ fun MinNavGraph(
         }
         composable(Routes.BACKUP) {
             BackupSettingsScreen(onBack = { navController.popBackStack() })
-        }
-        composable(Routes.RECOVERY_BACKUP) {
-            RecoveryBackupSettingsScreen(
-                onBack = { navController.popBackStack() },
-                onOpenRecovery = { navController.navigate(Routes.RECOVERY) },
-                onOpenBackup = { navController.navigate(Routes.BACKUP) },
-                onLogout = { navController.navigate("${Routes.RECOVERY}?${Routes.RECOVERY_LOGOUT_ARG}=true") },
-            )
         }
         composable(Routes.ABOUT) {
             AboutScreen(

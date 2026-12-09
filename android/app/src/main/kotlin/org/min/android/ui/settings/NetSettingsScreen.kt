@@ -76,6 +76,11 @@ import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.node.RelayConditions
+import org.min.android.ui.components.InfoCard
+import org.min.android.ui.components.SettingsGroup
+import org.min.android.ui.components.SettingsRow
+import org.min.android.ui.components.Trailing
 import org.min.android.ui.components.ShowsErrorsInline
 import org.min.android.ui.components.rememberBleBlocker
 import org.min.android.ui.components.rememberBleFix
@@ -142,49 +147,51 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     ) {
         ScreenHeader(title = stringResource(R.string.net_title), onBack = onBack)
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            // ── TRANSPORTS ──────────────────────────────────────────────
-            SectionLabel(stringResource(R.string.net_transports))
-            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                // TASK-579: the only transport switch in Min, and it names
+            // ── CONNECTION ──────────────────────────────────────────────
+            SettingsGroup(label = stringResource(R.string.net_transports)) {
+                // TASK-579: the only transport switch in Min; its (i) names
                 // what turning it off costs.
-                TransportRow(
-                    MinIcons.Wifi,
-                    "Wi-Fi",
-                    sub = stringResource(R.string.net_wifi_sub),
-                    on = ui.wifiOn,
+                SettingsRow(
+                    title = stringResource(R.string.net_wifi_title),
+                    modifier = Modifier.settingTag(Setting.WIFI),
+                    subtitle = stringResource(R.string.net_wifi_sub),
+                    icon = MinIcons.Wifi,
+                    trailing = Trailing.Switch(ui.wifiOn),
+                    info = InfoCard(MinIcons.Wifi, R.string.net_wifi_title, listOf(R.string.net_wifi_info)),
                     onToggle = { nodeVm.transport.setTransport(wifi = it, ble = ui.bleOn) },
                 )
                 // TASK-474: a VPN over Min drops what the Wi-Fi neighbours send.
-                if (wifiVpnHint(ui.wifiOn, vpnCovers)) WifiVpnHintRow()
+                if (wifiVpnHint(ui.wifiOn, vpnCovers)) WifiVpnHintRow(Modifier.settingTag(Setting.VPN_HINT))
                 // TASK-579: Bluetooth is a condition of using Min, shown, not switched.
-                TransportRow(
-                    MinIcons.Bluetooth,
-                    "Bluetooth",
-                    sub = stringResource(R.string.net_ble_sub),
-                    on = ui.bleOn,
-                    onToggle = null,
+                SettingsRow(
+                    title = stringResource(R.string.net_ble_title),
+                    modifier = Modifier.settingTag(Setting.BLUETOOTH),
+                    subtitle = stringResource(R.string.net_ble_sub),
+                    icon = MinIcons.Bluetooth,
+                    trailing = Trailing.Value(stringResource(R.string.settings_always), opens = false),
                 )
                 // TASK-395: what stops the radio; the gate screen covers the
                 // causes a person fixes, so here it is the rest (radio refused).
                 bleBlocker?.let { BleBlockerRow(blocker = it, onFix = bleFix) }
             }
 
-            // ── BACKGROUND WORK ─────────────────────────────────────────
-            BackgroundWorkSection()
-
             // ── NETWORK HELP ─────────────────────────────────────────────
-            SectionLabel(stringResource(R.string.net_relay_label))
-            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                RelayRow()
+            SettingsGroup(label = stringResource(R.string.net_relay_label)) {
+                RelayRow(relayConditions)
                 RelayConditionsRows(relayConditions, meteredToday) { next ->
                     relayConditions = next
                     scope.launch { withContext(Dispatchers.IO) { app.relayConditions = next } }
                 }
             }
 
-            // ── CONNECTION NODES ────────────────────────────────────────
-            SectionLabel(stringResource(R.string.net_nodes_label), count = nodes.size)
-            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+            // ── INTERNET NODES ──────────────────────────────────────────
+            SettingsGroup(
+                modifier = Modifier.settingTag(Setting.INTERNET_NODES),
+                label = stringResource(R.string.net_nodes_label),
+                count = nodes.size,
+                footer = stringResource(R.string.net_nodes_footer),
+                dividerInset = MinSpacing.s16,
+            ) {
                 nodes.forEach { addr ->
                     val active = addr in ui.activeNodes
                     NodeRow(
@@ -215,15 +222,14 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             // `PROP-ACK-MVP`: a discoverable list built from announces
             // (`NodeEvent.PropagationNodeAnnounced`), not manual hex input.
             // No automatic selection of the first element — selection only by a tap.
-            SectionLabel(stringResource(R.string.net_propagation_label), count = ui.propagationNodes.size)
             // TASK-588: what a mail node is for, in place of the jargon of its old name.
-            Text(
-                stringResource(R.string.net_propagation_note),
-                color = MaterialTheme.minColors.text3,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.fillMaxWidth().padding(start = MinSpacing.s16, end = MinSpacing.s16, bottom = MinSpacing.s8),
-            )
-            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+            SettingsGroup(
+                modifier = Modifier.settingTag(Setting.MAIL_NODES),
+                label = stringResource(R.string.net_propagation_label),
+                count = ui.propagationNodes.size,
+                footer = stringResource(R.string.net_propagation_note),
+                dividerInset = MinSpacing.s16,
+            ) {
                 if (ui.propagationNodes.isEmpty()) {
                     Text(
                         stringResource(R.string.net_propagation_empty),
@@ -354,31 +360,6 @@ internal fun addNode(
     return saved
 }
 
-/** Settings section caption; [count] on the right when given (shared by the settings screens). */
-@Composable
-internal fun SectionLabel(text: String, count: Int? = null) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s16, bottom = MinSpacing.s8),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text.uppercase(),
-            color = MaterialTheme.minColors.text2,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.weight(1f),
-        )
-        if (count != null) {
-            Text(
-                count.toString(),
-                color = MaterialTheme.minColors.text3,
-                style = MaterialTheme.typography.labelMedium,
-            )
-        }
-    }
-}
-
 /** Status dot: green = connected, grey = saved. */
 @Composable
 private fun StatusDot(active: Boolean) {
@@ -507,15 +488,11 @@ private fun AddRow(text: String, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
-        Text(
-            "+",
-            color = MaterialTheme.colorScheme.primary,
-            style = MaterialTheme.typography.titleMedium,
-        )
+        Icon(MinIcons.Plus, null, tint = MaterialTheme.colorScheme.primary)
         Text(
             text,
             color = MaterialTheme.colorScheme.primary,
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.labelLarge,
         )
     }
 }
@@ -607,146 +584,57 @@ private fun AddDialog(
 }
 
 /**
- * Unit 10: the relay row. A separate row (not a third [TransportRow]) —
- * it is not a transport but the node's role in the network, and it needs a caption: relay
- * spends battery and traffic on other people's messages. Decided 2026-12-07: no
- * switch — everyone helps the network, and [RelayConditionsRows] below are
- * the limits.
- *
- * Its own markup, not [org.min.android.ui.components.MinRow]: that one cuts
- * the caption into ONE line with an ellipsis. The smoke test caught this — the uiautomator dump
- * showed the full text (it takes semantics, not rendering), while on screen
- * only "Your phone will forward messages…" remained of the warning,
- * i.e. exactly the price of the decision disappeared. We do not touch the `maxLines` of the shared
- * component itself: it is used on all screens, and the captions there are
- * single-line on purpose.
- *
- * There are exactly two states, and now there are two in the enum itself: the `Auto` variant was
- * removed
- * on 2026-08-23 (the promised "on charge" condition was never in the code, measurement of
- * unit 10). TASK-435: the conditions now exist, as settings under this toggle
- * ([RelayConditionsRows]), not as a third state.
+ * Unit 10: the relay row — not a transport but the phone's role in the
+ * network. Decided 2026-12-07: no switch — everyone helps the network, and
+ * [RelayConditionsRows] below are the limits. TASK-674 (2.1/2.2): "Always"
+ * at its end instead of a switch that would promise it turns off; the line
+ * under it is the rule as it stands, the explanation is in its (i).
  */
 @Composable
-private fun RelayRow() {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(MinDimens.rowTile)
-                .clip(MinShapes.rowTile)
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                MinIcons.ViaRelay,
-                null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                stringResource(R.string.net_relay_title),
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                stringResource(R.string.net_relay_sub),
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = MinSpacing.s4),
-            )
-        }
-    }
+private fun RelayRow(conditions: RelayConditions) {
+    SettingsRow(
+        title = stringResource(R.string.net_relay_title),
+        modifier = Modifier.settingTag(Setting.RELAY),
+        subtitle = if (conditions.onlyWhenCharging) {
+            stringResource(R.string.net_relay_state_charging)
+        } else {
+            stringResource(R.string.net_relay_state_battery, conditions.minBatteryPercent)
+        },
+        icon = MinIcons.ViaRelay,
+        trailing = Trailing.Value(stringResource(R.string.settings_always), opens = false),
+        info = InfoCard(MinIcons.ViaRelay, R.string.net_relay_title, listOf(R.string.net_relay_info_1, R.string.net_relay_info_2)),
+    )
 }
 
-/**
- * One transport: icon, name, what it does ([sub]) and its switch. TASK-579:
- * without [onToggle] the row only shows the transport (Bluetooth, which has
- * no switch).
- */
-@Composable
-private fun TransportRow(
-    icon: ImageVector,
-    name: String,
-    sub: String,
-    on: Boolean,
-    onToggle: ((Boolean) -> Unit)?,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (onToggle != null) Modifier.switchRow(on = on, onChange = onToggle) else Modifier)
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(MinDimens.rowTile)
-                .clip(MinShapes.rowTile)
-                .background(
-                    if (on) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
-                    } else {
-                        MaterialTheme.minColors.surface2
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                icon,
-                null,
-                tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text3,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                name,
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                sub,
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = MinSpacing.s4),
-            )
-        }
-        if (onToggle != null) Switch(checked = on, onCheckedChange = null)
-    }
-}
-
-/** TASK-579: the transports block — Wi-Fi off by the user, Bluetooth with no switch. */
+/** TASK-579/674: the connection block — Wi-Fi off by the user, Bluetooth with no switch. */
 @MinPreviews
 @Preview(name = "ru-light", widthDp = 360, locale = "ru", uiMode = Configuration.UI_MODE_NIGHT_NO)
 @Preview(name = "ru-dark", widthDp = 360, locale = "ru", uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
-private fun TransportsWifiOffPreview() {
+private fun ConnectionPreview() {
     MinPreviewSurface {
-        Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-            TransportRow(MinIcons.Wifi, "Wi-Fi", stringResource(R.string.net_wifi_sub), on = false, onToggle = {})
-            TransportRow(MinIcons.Bluetooth, "Bluetooth", stringResource(R.string.net_ble_sub), on = true, onToggle = null)
-        }
-    }
-}
-
-/** TASK-474: the transports block as a VPN over Min leaves it. */
-@MinPreviews
-@Composable
-private fun TransportsWithVpnPreview() {
-    MinPreviewSurface {
-        Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-            TransportRow(MinIcons.Wifi, "Wi-Fi", stringResource(R.string.net_wifi_sub), on = true, onToggle = {})
-            WifiVpnHintRow()
-            TransportRow(MinIcons.Bluetooth, "Bluetooth", stringResource(R.string.net_ble_sub), on = true, onToggle = null)
+        Column {
+            SettingsGroup(label = stringResource(R.string.net_transports)) {
+                SettingsRow(
+                    title = stringResource(R.string.net_wifi_title),
+                    subtitle = stringResource(R.string.net_wifi_sub),
+                    icon = MinIcons.Wifi,
+                    trailing = Trailing.Switch(true),
+                    info = InfoCard(MinIcons.Wifi, R.string.net_wifi_title, listOf(R.string.net_wifi_info)),
+                    onToggle = {},
+                )
+                WifiVpnHintRow()
+                SettingsRow(
+                    title = stringResource(R.string.net_ble_title),
+                    subtitle = stringResource(R.string.net_ble_sub),
+                    icon = MinIcons.Bluetooth,
+                    trailing = Trailing.Value(stringResource(R.string.settings_always), opens = false),
+                )
+            }
+            SettingsGroup(label = stringResource(R.string.net_relay_label)) {
+                RelayRow(RelayConditions())
+                RelayConditionsRows(RelayConditions(), meteredToday = 0L) {}
+            }
         }
     }
 }

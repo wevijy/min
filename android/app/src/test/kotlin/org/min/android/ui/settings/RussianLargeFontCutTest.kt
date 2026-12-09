@@ -13,10 +13,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.min.android.R
 import org.min.android.ui.LARGE_FONT_SCALE
 import org.min.android.ui.WithFontScale
 import org.min.android.ui.assertWholeText
+import org.min.android.ui.components.Choice
+import org.min.android.ui.components.ChoiceList
+import org.min.android.ui.components.InfoCard
+import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinRow
+import org.min.android.ui.components.SettingsRow
+import org.min.android.ui.components.Trailing
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
@@ -27,7 +34,9 @@ import org.robolectric.annotation.GraphicsMode
  * upload strip of «Data and storage» clipped «Кроме BLE» and «По кнопке», the
  * size strip clipped «256 МБ», a privacy title ended in «сооб…», and the
  * header of «Recovery and backup» in «резервн…». The texts are the app's own
- * Russian strings.
+ * Russian strings. TASK-674: the upload mode and the sizes are a list of
+ * choices in a sheet now, the theme a strip; the same question is asked of
+ * them.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE) // real font metrics: legacy mode never breaks a line
@@ -46,27 +55,35 @@ class RussianLargeFontCutTest {
 
     @Test
     fun the_upload_choices_are_whole() {
-        val labels = listOf("Авто", "Кроме BLE", "По кнопке", "Никогда")
+        val choices = listOf(
+            Choice("Всегда", "И по Bluetooth — большой файл займёт его на часы"),
+            Choice("Кроме Bluetooth", "Через Wi-Fi и интернет"),
+            Choice("Вручную", "Кнопкой у файла в чате"),
+            Choice("Никогда", "Файл получат, только пока вы в сети"),
+        )
         narrowLargeFont {
-            ChoiceRow(title = "Выгружать файлы на узел", labels = labels, selected = 1, onSelect = {})
+            ChoiceList(title = "Через почтовый узел", choices = choices, selected = 1, onSelect = {})
         }
-        labels.forEach { compose.assertWholeText(it) }
+        choices.forEach {
+            compose.assertWholeText(it.label)
+            compose.assertWholeText(it.detail!!)
+        }
     }
 
     @Test
     fun the_size_choices_are_whole() {
         val labels = listOf("1 МБ", "4 МБ", "16 МБ", "64 МБ", "256 МБ")
         narrowLargeFont {
-            ChoiceRow(title = "До", labels = labels, selected = 2, onSelect = {})
+            ChoiceList(title = "Файлы до", choices = labels.map { Choice(it) }, selected = 2, onSelect = {})
         }
         labels.forEach { compose.assertWholeText(it) }
     }
 
     @Test
     fun the_segments_of_a_strip_are_one_height() {
-        val labels = listOf("Авто", "Кроме BLE", "По кнопке", "Никогда")
+        val labels = listOf("Как в телефоне", "Светлая", "Тёмная")
         narrowLargeFont {
-            ChoiceRow(title = "Выгружать файлы на узел", labels = labels, selected = 1, onSelect = {})
+            SegmentRow(title = "Тема", options = labels, selected = 1, onSelect = {})
         }
         // The selectable segment is the text's parent; its height is what the selection paints.
         val heights = labels.map { label ->
@@ -89,6 +106,25 @@ class RussianLargeFontCutTest {
             )
         }
         compose.assertWholeText(title)
+    }
+
+    @Test
+    fun a_settings_row_with_info_and_switch_keeps_its_title_whole() {
+        val title = "Скрывать экран от скриншотов"
+        val sub = "Своё окно Min — серое в списке приложений"
+        narrowLargeFont {
+            // TASK-674: icon, title, (i) and a switch in one row, as in «Privacy».
+            SettingsRow(
+                title = title,
+                subtitle = sub,
+                icon = MinIcons.Phone,
+                trailing = Trailing.Switch(true),
+                info = InfoCard(MinIcons.Phone, R.string.s_scrsec, listOf(R.string.s_scrsec_info_1)),
+                onToggle = {},
+            )
+        }
+        compose.assertWholeText(title)
+        compose.assertWholeText(sub)
     }
 
     @Test

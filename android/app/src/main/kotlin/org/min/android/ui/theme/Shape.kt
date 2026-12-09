@@ -54,6 +54,9 @@ object MinShapes {
     /** Photo inside a bubble (`.photo-thumb`). */
     val media = RoundedCornerShape(12.dp)
 
+    /** TASK-674: the bar of space files take in "Data and storage" (design page 5.1, 4 px). */
+    val storageBar = RoundedCornerShape(4.dp)
+
     /** TASK-671: the «GIF» label over a picture in a bubble; no prototype selector. */
     val mediaBadge = RoundedCornerShape(6.dp)
 

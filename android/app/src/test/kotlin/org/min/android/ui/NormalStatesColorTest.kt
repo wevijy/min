@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performScrollTo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -65,7 +66,7 @@ class NormalStatesColorTest {
     fun normalStatesNotErrorColored() {
         val rows = listOf(
             R.string.s_net, R.string.s_privacy, R.string.s_interface,
-            R.string.s_data, R.string.s_recovery_backup, R.string.s_about,
+            R.string.s_data, R.string.s_notifications, R.string.s_about,
         )
         val probe = mutableStateOf(false)
         compose.setContent {
@@ -77,14 +78,14 @@ class NormalStatesColorTest {
                     SettingsScreen(
                         onOpenIdentity = {}, onOpenNet = {},
                         onOpenPrivacy = {}, onOpenInterface = {}, onOpenData = {},
-                        onOpenRecoveryBackup = {}, onOpenAbout = {},
+                        onCheckPhrase = {}, onOpenAbout = {},
                     )
                 }
             }
         }
         val red = rows.associate { id ->
             val title = app.getString(id)
-            title to magentaPixels(compose.onNode(hasText(title) and hasClickAction()).captureToImage())
+            title to magentaPixels(compose.onNode(hasText(title) and hasClickAction()).performScrollTo().captureToImage())
         }.filterValues { it > 0 }
         assertEquals("settings rows in the error colour", emptyMap<String, Int>(), red)
 

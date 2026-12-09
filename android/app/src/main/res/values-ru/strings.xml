@@ -24,7 +24,7 @@
     <!-- SEC-17 UI: opt-in 24-слов high-security identity -->
 
     <!-- identity -->
-    <string name="id_title">Аккаунт и идентификатор</string>
+    <string name="id_title">Аккаунт</string>
     <string name="id_your_id">Ваш идентификатор</string>
     <string name="id_backup_phrase">Фраза восстановления</string>
     <string name="id_show">Показать</string>
@@ -96,29 +96,27 @@
     <!-- settings index -->
     <string name="settings_title">Настройки</string>
     <string name="s_account">Аккаунт и идентификатор</string>
-    <string name="s_account_sub">Ваш ID, имя профиля</string>
+    <string name="s_account_sub">Аккаунт · профиль, ID, копия</string>
     <string name="s_net">Сеть</string>
-    <string name="s_net_sub">Wi-Fi и Bluetooth, помощь сети, узлы</string>
+    <string name="s_net_sub">Wi-Fi, Bluetooth, помощь сети</string>
     <string name="s_data">Данные и память</string>
-    <string name="s_data_sub">Память, автозагрузка, пределы размера файлов</string>
+    <string name="s_data_sub">Память и автозагрузка</string>
     <string name="s_about">О приложении</string>
-    <string name="s_about_sub">Версия и лицензия</string>
-    <string name="s_interface">Интерфейс</string>
-    <string name="s_interface_sub">Тема, цвет акцента, размер текста</string>
+    <string name="s_interface">Оформление</string>
+    <string name="s_interface_sub">Тема, цвет, размер текста</string>
     <!-- interface sub-screen (M4 design-first shell) -->
-    <string name="iface_title">Интерфейс</string>
-    <string name="iface_appearance">Оформление</string>
+    <string name="iface_title">Оформление</string>
     <string name="iface_language">Язык</string>
-    <string name="iface_accent">Цвет акцента</string>
+    <string name="iface_accent">Основной цвет</string>
     <string name="iface_accent_option">Цвет %1$d из %2$d</string>
-    <string name="iface_dark_theme">Тёмная тема</string>
+    <string name="iface_dark_theme">Тема</string>
     <string name="iface_wallpaper">Обои чата</string>
     <string name="iface_wallpaper_sub">Фон ленты сообщений</string>
     <string name="iface_text_size">Размер текста</string>
     <string name="iface_show_read">Показывать прочитано</string>
-    <string name="iface_show_read_sub">Галочки прочтения в чатах</string>
+    <string name="iface_show_read_sub">Галочки в ваших чатах</string>
     <!-- IFACE-BACKING: режим темы + пресеты обоев -->
-    <string name="iface_theme_system">Система</string>
+    <string name="iface_theme_system">Как в телефоне</string>
     <string name="iface_theme_light">Светлая</string>
     <string name="iface_theme_dark">Тёмная</string>
     <string name="iface_wallpaper_none">Нет</string>
@@ -128,7 +126,7 @@
     <string name="about_title">О приложении</string>
     <string name="about_version">Версия</string>
     <string name="about_build">Сборка</string>
-    <string name="about_tagline">Privacy-first mesh-мессенджер</string>
+    <string name="about_tagline">Переписка напрямую — даже без интернета</string>
     <!-- PROD-OBS-CRASH: шаринг crash-лога -->
     <string name="about_share_log">Поделиться диагностикой</string>
     <string name="about_clear_log">Очистить журнал</string>
@@ -151,8 +149,8 @@
     <string name="diag_pair_body">%1$s просит отчёт об ошибке, которую вы видели оба. Вы увидите отчёт до того, как что-то уйдёт с телефона.</string>
     <string name="diag_pair_review">Посмотреть отчёт</string>
     <string name="diag_pair_later">Не сейчас</string>
-    <string name="about_journal_title">Журнал для отчётов об ошибках</string>
-    <string name="about_journal_sub">Ошибки и счётчики, без имён, адресов и текстов сообщений. Остаётся на телефоне, пока вы им не поделитесь, и начинается заново, когда вы его очистите.</string>
+    <string name="about_journal_title">Журнал для отчётов</string>
+    <string name="about_journal_sub">Без имён и текстов, только на телефоне</string>
     <!-- PROD-OBS-CRASH Part 2: lifetime-счётчики узла -->
     <string name="about_metric_rx">Принято сообщений</string>
     <string name="about_metric_tx">Отправлено</string>
@@ -161,33 +159,31 @@
     <string name="about_metric_ble_dropped">Потеряно кусков Bluetooth</string>
     <!-- U6 FT-9/FT-10: хабы настроек -->
     <string name="s_privacy">Приватность</string>
-    <string name="s_privacy_sub">Замок, что видят собеседники, уведомления, заблокированные</string>
-    <string name="s_recovery_backup">Восстановление и резервная копия</string>
-    <string name="s_recovery_backup_sub">Пароль, фраза восстановления, копия аккаунта</string>
+    <string name="s_privacy_sub">Блокировка и скриншоты</string>
     <string name="privacy_title">Приватность</string>
     <string name="recovery_backup_title">Восстановление и резервная копия</string>
     <!-- SCRSEC-2: A (default ON) — попросить собеседников; B (default OFF) — скрыть свой экран -->
     <!-- TASK-595: сколько скопированное сообщение, ссылка-контакт или фраза восстановления лежит в буфере обмена -->
-    <string name="s_clip_clear">Стирать скопированное через</string>
+    <string name="s_clip_clear">Стирать скопированное</string>
     <string name="s_clip_clear_30s">30 с</string>
     <string name="s_clip_clear_1m">1 мин</string>
-    <string name="s_ask_noss">Защита чатов от скриншотов</string>
-    <string name="s_ask_noss_sub">Просить собеседников (в Min) не делать скриншоты ваших чатов. Не защищает от камеры и сторонних клиентов</string>
-    <string name="s_scrsec">Скрывать мой экран</string>
-    <string name="s_scrsec_sub">Блокировать скриншоты, запись экрана и превью в «Недавних» для меня самого</string>
+    <string name="s_ask_noss">Просить не делать скриншоты</string>
+    <string name="s_ask_noss_sub">Ваши чаты у них на экране</string>
+    <string name="s_scrsec">Скрывать экран от скриншотов</string>
+    <string name="s_scrsec_sub">И превью в «Недавних»</string>
     <!-- TASK-576: ниже Android 13 замок скрывает экран сам (ScreenSecurityPolicy) -->
     <string name="s_scrsec_lock_sub">Пока стоит блокировка, экран скрыт всегда</string>
-    <string name="s_bg_delivery">Доставка в фоне</string>
+    <string name="s_bg_delivery">Получать в фоне</string>
     <string name="s_bg_delivery_sub">Не терять сообщения, пришедшие пока приложение свёрнуто — они зашифрованно копятся и доезжают при возврате</string>
     <!-- MSGR-DELIVERY: исходящая половина фоновой работы + отметки о прочтении. -->
-    <string name="s_bg_resend">Досылка в фоне</string>
+    <string name="s_bg_resend">Досылать в фоне</string>
     <string name="s_bg_resend_sub">Дописывать неотправленное, пока приложение свёрнуто — сообщение уедет само, как только собеседник появится в сети</string>
     <string name="s_read_receipts">Отметки о прочтении</string>
-    <string name="s_read_receipts_sub">Показывать собеседникам, что вы прочитали их сообщения. Если выключить, вы тоже не будете видеть отметки на своих</string>
+    <string name="s_read_receipts_sub">Работают в обе стороны</string>
     <string name="s_typing">Индикатор «печатает»</string>
-    <string name="s_typing_sub">Показывать собеседникам, что вы набираете сообщение. Если выключить, вы тоже не будете видеть, когда печатают вам</string>
-    <string name="s_ask_nofwd">Просить не пересылать мои сообщения</string>
-    <string name="s_ask_nofwd_sub">Min собеседника спрячет пересылку ваших сообщений, в том числе в «Избранное». Файлы сохранить можно; камеру, скриншот и сторонние клиенты просьба не остановит</string>
+    <string name="s_typing_sub">Тоже в обе стороны</string>
+    <string name="s_ask_nofwd">Просить не пересылать</string>
+    <string name="s_ask_nofwd_sub">У них не будет «Переслать»</string>
 
     <!-- net settings -->
     <string name="net_title">Сеть</string>
@@ -197,25 +193,20 @@
     <string name="net_connect">Подключиться</string>
     <string name="net_disconnect">Отключить</string>
     <string name="net_wifi_vpn_hint">Включён VPN — из-за него Min не находит соседей по Wi-Fi. Откройте приложение VPN (им бывает и блокировщик рекламы) и исключите в нём Min из списка приложений.</string>
-    <string name="net_wifi_sub">Находит людей в той же сети Wi-Fi. Если выключить, Min достанет их только по Bluetooth или через интернет-узел.</string>
-    <string name="net_ble_sub">Всегда включён: по нему Min находит людей рядом и работает без интернета.</string>
+    <string name="net_wifi_sub">Люди в той же сети Wi-Fi</string>
+    <string name="net_ble_sub">Для связи без интернета</string>
 
     <string name="net_relay_label">Помощь сети</string>
     <string name="net_relay_title">Передавать чужие сообщения</string>
-    <string name="net_relay_sub">Ваш телефон пересылает сообщения соседей дальше по сети — так связь доходит туда, куда напрямую не достаёт. Читать чужие сообщения телефон при этом не может. Полностью не выключается: ниже — ограничения по заряду и мобильному трафику.</string>
     <string name="net_relay_charging_title">Только при зарядке</string>
-    <string name="net_relay_charging_sub_on">Без зарядки телефон чужие сообщения не передаёт</string>
-    <string name="net_relay_charging_sub_off">И без зарядки, пока заряд выше %1$d %%</string>
     <string name="net_relay_threshold_title">Порог заряда</string>
-    <string name="net_relay_threshold_sub">Без зарядки передаёт, пока заряд выше %1$d %%</string>
     <string name="net_relay_threshold_sub_unused">Не нужен: телефон передаёт только на зарядке</string>
-    <string name="net_relay_metered_title">Мобильный трафик на чужое</string>
+    <string name="net_relay_metered_title">Мобильный трафик</string>
     <string name="net_relay_metered_field">МБ в сутки</string>
     <string name="net_relay_metered_sub">Через интернет-узел по мобильным данным — не больше этого чужого трафика за сутки, потом только по Wi-Fi. Свои сообщения не ограничены. Через Bluetooth и локальный Wi-Fi телефон передаёт и так</string>
     <string name="net_relay_metered_sub_zero">Через интернет-узел — только по безлимитной сети, обычно Wi-Fi. Свои сообщения не ограничены. Через Bluetooth и локальный Wi-Fi телефон передаёт и так</string>
-    <string name="net_relay_metered_spent">Потрачено сегодня: %1$s МБ</string>
 
-    <string name="net_nodes_label">Узлы для связи через интернет</string>
+    <string name="net_nodes_label">Интернет-узлы</string>
     <string name="net_node_add">Добавить узел</string>
     <string name="net_node_connected">Подключён</string>
     <string name="net_node_local_saved">Локальный · сохранён</string>
@@ -267,22 +258,16 @@
     <string name="notif_file_done">Файл скачан</string>
     <string name="notif_files_done">Скачано файлов: %1$d</string>
     <!-- TASK-428: строка «имя: последнее сообщение» уровня «Имя и текст» -->
-    <string name="notif_line_text">%1$s: %2$s</string>
     <string name="notif_preview_voice">Голосовое сообщение</string>
     <string name="notif_preview_photo">Фото</string>
-    <string name="notif_preview_file">Файл</string>
     <!-- TASK-428: «Приватность» → содержимое уведомлений -->
-    <string name="notif_content_label">Содержимое уведомлений</string>
-    <string name="notif_content_text">Имя и текст</string>
-    <string name="notif_content_text_sub">Аня: привет. В личных чатах, пока Min в фоне, — только имя: сообщение до открытия Min остаётся зашифрованным</string>
-    <string name="notif_content_name">Только имя</string>
-    <string name="notif_content_name_sub">Аня · Новое сообщение</string>
-    <string name="notif_content_none">Ничего</string>
-    <string name="notif_content_none_sub">Новое сообщение</string>
-    <string name="notif_content_lock_note">Включена блокировка приложения: уведомления ничего не показывают, что бы ни было выбрано.</string>
+    <string name="notif_content_label">Что видно в уведомлении</string>
+    <string name="notif_content_name">Имя отправителя</string>
+    <string name="notif_content_none">Без имени</string>
+    <string name="notif_content_lock_note">Включена блокировка приложения: имени в уведомлениях нет, что бы ни было выбрано.</string>
     <!-- TASK-428: строка «Настроек», пока Min не может показывать уведомления -->
     <string name="s_notif_off">Уведомления выключены</string>
-    <string name="s_notif_off_sub">Новые сообщения не будут видны. Нажмите, чтобы включить.</string>
+    <string name="s_notif_off_sub">Новые сообщения придут без звука и значка</string>
 
     <!-- chat -->
     <string name="chat_input">Сообщение</string>
@@ -450,7 +435,6 @@
     <string name="applock_forgot_confirm">Сбросить замок</string>
     <!-- MSGR-APPLOCK A4: настройки + биометрия -->
     <string name="s_applock">Блокировка приложения</string>
-    <string name="s_applock_sub">PIN-код и биометрия на вход</string>
     <string name="applock_title">Блокировка приложения</string>
     <string name="applock_enable">Включить блокировку</string>
     <string name="applock_enable_sub">Запрашивать PIN при открытии</string>
@@ -509,17 +493,17 @@
 
     <!-- IDEXPORT #3 — зашифрованный backup -->
     <string name="s_backup">Резервная копия</string>
-    <string name="s_backup_sub">Зашифрованный экспорт и восстановление аккаунта</string>
+    <string name="s_backup_sub">Файл для переноса аккаунта</string>
     <string name="backup_title">Резервная копия</string>
     <string name="backup_export">Сохранить файлом</string>
-    <string name="backup_export_sub">Зашифрованный файл всего аккаунта — на диск</string>
+    <string name="backup_export_sub">В папку на этом телефоне</string>
     <string name="backup_share">Поделиться файлом</string>
-    <string name="backup_share_sub">Тот же файл — через другое приложение</string>
+    <string name="backup_share_sub">Через другое приложение</string>
     <string name="backup_share_chooser">Поделиться резервной копией</string>
     <string name="backup_share_fail">Не удалось поделиться копией. Попробуйте ещё раз или сохраните её на телефон.</string>
     <string name="backup_import">Восстановить из копии</string>
-    <string name="backup_import_sub">Выбрать файл резервной копии</string>
-    <string name="backup_footer">Восстановить аккаунт на новом телефоне = этот файл + фраза восстановления + пароль аккаунта. Нужны все три. Храните файл так же бережно, как пароль.</string>
+    <string name="backup_import_sub">Выбрать файл копии</string>
+    <string name="backup_footer">Новый телефон = файл копии + фраза восстановления + пароль аккаунта. Храните файл так же бережно, как пароль.</string>
     <string name="backup_warn_title">Берегите этот файл</string>
     <string name="backup_warn_body">Резервная копия содержит ключи ко всем вашим перепискам. Открыть её можно только паролем И вашими словами вместе — одного файла мало.</string>
     <string name="backup_warn_lost">Пароль аккаунта восстановить нельзя. Забудете — копия не откроется, даже если слова целы. Запасного входа нет по замыслу.</string>
@@ -635,8 +619,7 @@
     <string name="chat_msg_delete_for_me">Удалить у себя</string>
     <string name="chat_msg_delete_for_everyone">Удалить у всех</string>
     <!-- MSGR-BLOCK-unblock-ui: Settings entry-point для разблокировки контактов -->
-    <string name="s_blocked">Заблокированные контакты</string>
-    <string name="s_blocked_sub">Снять блокировку</string>
+    <string name="s_blocked">Заблокированные</string>
     <string name="blocked_title">Заблокированные</string>
     <string name="blocked_empty">Заблокированных контактов нет.</string>
     <string name="blocked_unblock">Разблокировать</string>
@@ -798,7 +781,7 @@
          дистрибутиве, а раздаём мы APK — NOTICE в репозитории обязательство
          не закрывает. -->
     <string name="about_license_title">Лицензии</string>
-    <string name="about_license_sub">Тексты лицензий встроенных библиотек</string>
+    <string name="about_license_sub">Библиотеки внутри Min</string>
     <string name="licenses_intro">Min распространяется под лицензией Apache 2.0. Ниже — всё, что встроено в приложение; нажмите на строку, чтобы прочитать лицензию.</string>
     <string name="licenses_group_app">Приложение</string>
     <string name="licenses_group_native">Нативные библиотеки</string>
@@ -953,14 +936,14 @@
     <string name="file_eta_hours">%1$d ч %2$d мин</string>
     <string name="data_title">Данные и память</string>
     <string name="data_auto_download">Автозагрузка</string>
-    <string name="data_auto_download_on">Скачивать файлы автоматически</string>
+    <string name="data_auto_download_on">Скачивать автоматически</string>
     <string name="data_auto_download_on_sub">Файлы крупнее ждут нажатия</string>
-    <string name="data_auto_download_up_to">До</string>
-    <string name="data_limits">Пределы</string>
-    <string name="data_max_send">Самый большой файл для отправки</string>
-    <string name="data_max_download">Самый большой файл для скачивания</string>
-    <string name="data_slow_eta">Спрашивать, если скачивание займёт дольше</string>
-    <string name="data_slow_eta_sub">На медленной связи оно ждёт «Продолжить»</string>
+    <string name="data_auto_download_up_to">Файлы до</string>
+    <string name="data_limits">Самый большой файл</string>
+    <string name="data_max_send">Для отправки</string>
+    <string name="data_max_download">Для скачивания</string>
+    <string name="data_slow_eta">Спрашивать, если скачивание дольше</string>
+    <string name="data_slow_eta_sub">На медленной связи</string>
     <string name="data_size_mb">%1$d МБ</string>
     <string name="data_size_gb">%1$d ГБ</string>
     <string name="data_minutes">%1$d мин</string>
@@ -977,12 +960,10 @@
     <string name="file_node_refused">Узел не принял: скачает, когда вы оба онлайн</string>
     <string name="file_upload_needs_network">Для выгрузки включите сеть</string>
     <string name="file_gone">Удалён с устройства</string>
-    <string name="data_storage">Память</string>
     <string name="data_nothing">Файлов на устройстве нет</string>
     <string name="data_usage_failed">Не удалось посчитать, сколько места занимают файлы</string>
     <string name="data_clear_failed">Место не освобождено: файлы не удалось удалить.</string>
     <string name="data_used">%1$s · файлов: %2$d</string>
-    <string name="data_pinned">Ждут получателей: %1$s</string>
     <string name="data_pinned_sub">Отправленные файлы, которые получатель ещё не скачал. Хранятся, пока не скачает или не выйдет срок</string>
     <string name="data_clear_cache">Очистить кэш</string>
     <string name="data_clear_cache_title">Очистить кэш?</string>
@@ -995,22 +976,21 @@
     <string name="data_freed">Освобождено %1$s</string>
     <string name="data_chats">По чатам</string>
     <string name="data_chat_pinned">%1$s · ждут: %2$s</string>
-    <string name="data_keep">Хранение файлов</string>
+    <string name="data_keep">Хранение</string>
     <string name="data_keep_files">Хранить файлы</string>
     <string name="data_keep_files_sub">Более старые освобождаются. Присланный вам файл можно скачать снова</string>
     <string name="data_keep_forever">Всегда</string>
     <string name="data_hold">Ждать получателя</string>
     <string name="data_hold_sub">Сколько хранить отправленный файл для получателя, который его не скачал</string>
-    <string name="data_upload">Файлы на узле</string>
-    <string name="data_upload_mode">Выгружать файлы на узел</string>
-    <string name="data_upload_mode_sub">Чтобы получатель скачал файл, пока вы офлайн. Большой файл по Bluetooth занимает канал на часы</string>
-    <string name="data_upload_auto">Авто</string>
-    <string name="data_upload_not_ble">Кроме BLE</string>
-    <string name="data_upload_button">По кнопке</string>
+    <string name="data_upload">Отправка файлов</string>
+    <string name="data_upload_mode">Через почтовый узел</string>
+    <string name="data_upload_auto">Всегда</string>
+    <string name="data_upload_not_ble">Кроме Bluetooth</string>
+    <string name="data_upload_button">Вручную</string>
     <string name="data_upload_never">Никогда</string>
     <string name="data_days">%1$d дн.</string>
-    <string name="backup_with_files">Включить файлы</string>
-    <string name="backup_with_files_sub">Добавит %1$s. Без них после восстановления файлы будут удалены с устройства</string>
+    <string name="backup_with_files">Добавить файлы</string>
+    <string name="backup_with_files_sub">Ещё %1$s к копии</string>
     <string name="backup_with_files_sub_unknown">Без них после восстановления файлы будут удалены с устройства</string>
     <string name="backup_restored_missing">Восстановлено. Файлов не было в копии: %1$d</string>
     <!-- TASK-396: Nearby with contacts, the add-contact menu, the card sheet. -->
@@ -1022,11 +1002,8 @@
     <string name="battery_sheet_allow">Разрешить</string>
     <string name="battery_sheet_later">Не сейчас</string>
     <string name="net_background_label">Работа в фоне</string>
-    <string name="net_battery_title">Оптимизация батареи</string>
-    <string name="net_battery_restricted">Телефон может усыплять Min, и сообщения будут ждать, пока вы его не откроете. Нажмите, чтобы разрешить работу в фоне.</string>
-    <string name="net_battery_exempt">Min не ограничен: сообщения приходят в фоне.</string>
     <string name="net_autostart_title">Автозапуск</string>
-    <string name="net_autostart_sub">На Xiaomi включите для Min автозапуск, иначе система закрывает его в фоне. Нажмите, чтобы открыть.</string>
+    <string name="net_autostart_sub">Нужен на Xiaomi</string>
     <string name="ble_blocker_no_permission">Bluetooth не работает: нет разрешения. Нажмите, чтобы разрешить.</string>
     <string name="ble_blocker_off">Bluetooth не работает: он выключен на телефоне. Нажмите, чтобы включить.</string>
     <string name="ble_blocker_no_adapter">На этом телефоне нет Bluetooth.</string>
@@ -1159,10 +1136,8 @@
     <string name="wipe_all_confirm">Стереть всё</string>
     <string name="wipe_all_failed">Не удалось стереть данные. Очистите хранилище Min в настройках системы.</string>
     <string name="s_delete_all">Удалить все данные</string>
-    <string name="privacy_sec_lock">Замок</string>
+    <string name="privacy_sec_lock">Этот телефон</string>
     <string name="privacy_sec_peers">Что видят собеседники</string>
-    <string name="privacy_sec_notifications">Уведомления</string>
-    <string name="privacy_sec_blocked">Заблокированные</string>
     <string name="recovery_backup_logout_sub">Приложение закроется до ввода пароля аккаунта</string>
     <plurals name="chat_new_messages">
         <item quantity="one">%1$d новое сообщение</item>
@@ -1175,4 +1150,98 @@
     <string name="note_deleted">Заметка удалена</string>
     <string name="undo">Отменить</string>
     <string name="chat_open_profile">Открыть сведения о контакте</string>
+    <!-- TASK-674: settings redesign -->
+    <string name="data_waiting_title">Ждут получателей</string>
+    <string name="net_wifi_title">Wi-Fi</string>
+    <string name="net_ble_title">Bluetooth</string>
+    <string name="s_notifications">Уведомления</string>
+    <string name="s_notifications_sub">Что видно, сообщения в фоне</string>
+    <string name="s_data_sub_used">Занято %1$s</string>
+    <string name="s_about_sub_version">Версия %1$s</string>
+    <string name="s_notif_off_action">Включить</string>
+    <string name="phrase_check_action">Проверить</string>
+    <string name="settings_info_cd">Подробнее: %1$s</string>
+    <string name="settings_info_ok">Понятно</string>
+    <string name="settings_always">Всегда</string>
+    <string name="account_profile">Профиль</string>
+    <string name="account_name">Имя</string>
+    <string name="account_status_none">Не задан</string>
+    <string name="account_status_no_line">Статус не задан</string>
+    <string name="account_photo">Фото профиля</string>
+    <string name="account_photo_none">Нет фото</string>
+    <string name="account_photo_set">Выбрано</string>
+    <string name="account_id_footer">Ваш адрес в Min. Его можно дать собеседнику.</string>
+    <string name="account_recovery">Восстановление</string>
+    <string name="account_phrase_checked">Проверена</string>
+    <string name="account_phrase_unchecked">Не проверена</string>
+    <string name="account_password_set">Задан</string>
+    <string name="account_password_unset">Не задан</string>
+    <string name="account_recovery_footer">Для переноса на новый телефон нужны все три: фраза, пароль и файл копии.</string>
+    <string name="account_logout_sub">Переписки останутся. Вход — по паролю</string>
+    <string name="backup_make">Сделать копию</string>
+    <string name="backup_restore_label">Восстановить</string>
+    <string name="applock_state_on">Включена</string>
+    <string name="applock_state_off">Выключена</string>
+    <string name="s_scrsec_info_1">Min не даст снять скриншот или запись экрана на этом телефоне, а в «Недавних» вместо превью будет пустое окно.</string>
+    <string name="s_scrsec_info_2">Это действует наверняка: запрет ставит сама система Android.</string>
+    <string name="s_scrsec_info_note">Чтобы попросить собеседников не делать скриншоты ваших чатов, есть «Просить не делать скриншоты».</string>
+    <string name="s_clip_clear_sheet">Через сколько скопированное сообщение, ссылка или фраза исчезнут из буфера обмена</string>
+    <string name="s_read_receipts_info_1">Собеседник видит, что вы прочитали его сообщение: под ним появляются две галочки.</string>
+    <string name="s_read_receipts_info_2">Это взаимно. Если выключить, вы тоже не увидите, прочитали ли ваши сообщения.</string>
+    <string name="s_read_receipts_info_note">Прочитать тайком можно и с включёнными отметками: долгое нажатие на чат в списке.</string>
+    <string name="s_ask_noss_info_1">Min у собеседника не даст сделать скриншот или запись экрана в переписке с вами.</string>
+    <string name="s_ask_noss_info_2">Это просьба, и выполняет её только Min: другое приложение её не заметит, а экран можно снять и вторым телефоном.</string>
+    <string name="s_ask_noss_info_note">Чтобы закрыть от скриншотов свой экран, есть «Скрывать экран от скриншотов».</string>
+    <string name="s_ask_nofwd_info_1">Min собеседника спрячет пересылку ваших сообщений, в том числе в «Избранное».</string>
+    <string name="s_ask_nofwd_info_2">Файлы сохранить можно. Камеру, скриншот и другие приложения просьба не остановит.</string>
+    <string name="blocked_none">Нет</string>
+    <string name="notif_preview_sender">Аня</string>
+    <string name="notif_preview_app">Min · сейчас</string>
+    <string name="notif_content_footer">Текст сообщения в уведомлении не показывается.</string>
+    <string name="notif_content_lock_rule">Пока включена блокировка приложения — всегда «Без имени».</string>
+    <string name="notif_bg_label">Сообщения в фоне</string>
+    <string name="net_battery_card_title">Телефон может усыплять Min</string>
+    <string name="net_battery_card_body">Тогда сообщения придут, только когда вы откроете приложение.</string>
+    <string name="net_battery_allow">Разрешить работу в фоне</string>
+    <string name="net_battery_allowed">Разрешена</string>
+    <string name="s_bg_delivery_short">Пока Min свёрнут</string>
+    <string name="s_bg_resend_short">Неотправленное уйдёт само</string>
+    <string name="net_autostart_info">На Xiaomi включите для Min автозапуск, иначе система закрывает его в фоне.</string>
+    <string name="net_wifi_info">Находит людей в той же сети Wi-Fi. Если выключить, Min достанет их только по Bluetooth или через интернет-узел.</string>
+    <string name="net_wifi_vpn_short">Включён VPN — соседей по Wi-Fi не видно.</string>
+    <string name="net_wifi_vpn_fix">Как исправить</string>
+    <string name="net_wifi_vpn_title">VPN и соседи по Wi-Fi</string>
+    <string name="net_relay_state_charging">Только на зарядке</string>
+    <string name="net_relay_state_battery">Пока заряд выше %1$d %%</string>
+    <string name="net_relay_info_1">Ваш телефон передаёт сообщения соседей дальше — так связь доходит туда, куда напрямую не достаёт. Прочитать их ваш телефон не может.</string>
+    <string name="net_relay_info_2">Совсем выключить нельзя: на этом держится связь без интернета. Но можно ограничить — по заряду и мобильному трафику.</string>
+    <string name="net_relay_threshold_value">%1$d %%</string>
+    <string name="net_relay_metered_row_sub">В сутки · сегодня %1$s МБ</string>
+    <string name="net_relay_metered_wifi_only">Только Wi-Fi</string>
+    <string name="net_nodes_footer">Через них Min достаёт собеседников через интернет.</string>
+    <string name="data_summary_files">на телефоне · файлов: %1$d</string>
+    <string name="data_cache_part">Кэш · %1$s</string>
+    <string name="data_waiting_part">Ждут получателей · %1$s</string>
+    <string name="data_hold_row_sub">Если ваш файл не скачали</string>
+    <string name="data_more">Дополнительно</string>
+    <string name="data_more_sub">Почтовый узел, пределы размера</string>
+    <string name="data_upload_footer">Чтобы файл скачали, пока вы не в сети.</string>
+    <string name="data_upload_sheet">Почтовый узел хранит файл, пока его не скачают.</string>
+    <string name="data_upload_auto_sub">И по Bluetooth — большой файл займёт его на часы</string>
+    <string name="data_upload_not_ble_sub">Через Wi-Fi и интернет</string>
+    <string name="data_upload_button_sub">Кнопкой у файла в чате</string>
+    <string name="data_upload_never_sub">Файл получат, только пока вы в сети</string>
+    <string name="data_slow_eta_sheet">На медленной связи оно ждёт «Продолжить»</string>
+    <string name="iface_text_size_sub">Вдобавок к размеру шрифта телефона</string>
+    <string name="iface_text_size_letter">А</string>
+    <string name="iface_text_size_s">Мелкий</string>
+    <string name="iface_text_size_m">Средний</string>
+    <string name="iface_text_size_l">Крупный</string>
+    <string name="iface_preview_them">Привет! Ты уже дома?</string>
+    <string name="iface_preview_me">Да, скоро позвоню</string>
+    <string name="iface_preview_time_them">18:02</string>
+    <string name="iface_preview_time_me">18:03</string>
+    <string name="about_counters">Счётчики</string>
+    <string name="about_report_label">Отчёт об ошибке</string>
+    <string name="about_journal_info">Ошибки и счётчики, без имён, адресов и текстов сообщений. Остаётся на телефоне, пока вы им не поделитесь, и начинается заново, когда вы его очистите.</string>
 </resources>

@@ -21,13 +21,17 @@ import org.min.android.security.ByteSealer
 import org.min.android.security.LockStore
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.applock.LockGateScreen
-import org.min.android.ui.backup.RecoveryBackupSettingsScreen
+import org.min.android.ui.about.AboutScreen
+import org.min.android.ui.backup.BackupSettingsScreen
 import org.min.android.ui.chat.ChatScreen
 import org.min.android.ui.chats.ChatListScreen
 import org.min.android.ui.onboarding.OnboardingContent
 import org.min.android.ui.onboarding.OnboardingState
 import org.min.android.ui.privacy.PrivacySettingsScreen
 import org.min.android.ui.recovery.RecoveryGateScreen
+import org.min.android.ui.settings.InterfaceSettingsScreen
+import org.min.android.ui.settings.NetSettingsScreen
+import org.min.android.ui.settings.NotificationsSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.ParameterizedRobolectricTestRunner
@@ -119,15 +123,30 @@ class ScreenShotTest(private val screen: Screen, private val variant: Variant) {
         SETTINGS("settings", { it.getString(R.string.settings_title) }, content = {
             SettingsScreen(
                 onOpenIdentity = {}, onOpenNet = {}, onOpenPrivacy = {},
-                onOpenInterface = {}, onOpenData = {}, onOpenRecoveryBackup = {}, onOpenAbout = {},
+                onOpenInterface = {}, onOpenData = {}, onCheckPhrase = {}, onOpenAbout = {},
             )
         }),
-        // TASK-563: the approved layout — Privacy in sections, a visible "Log out" row.
+        // TASK-563, TASK-674: Privacy in two groups and the blocked list.
         PRIVACY("privacy", { it.getString(R.string.privacy_title) }, content = {
             PrivacySettingsScreen(onBack = {}, onOpenAppLock = {}, onOpenBlocked = {})
         }),
-        RECOVERY_BACKUP("recovery_backup", { it.getString(R.string.recovery_logout) }, content = {
-            RecoveryBackupSettingsScreen(onBack = {}, onOpenRecovery = {}, onOpenBackup = {}, onLogout = {})
+        // TASK-674: the redesigned settings pages. Account and the phrase read
+        // sealed prefs, Data and its "More" the node's file limits — absent on
+        // the JVM, so those four are shot on a device.
+        NOTIFICATIONS("notifications", { it.getString(R.string.notif_content_name) }, content = {
+            NotificationsSettingsScreen(onBack = {})
+        }),
+        NETWORK("network", { it.getString(R.string.net_relay_title) }, content = { vm ->
+            NetSettingsScreen(nodeVm = vm, onBack = {})
+        }),
+        APPEARANCE("appearance", { it.getString(R.string.iface_accent) }, content = {
+            InterfaceSettingsScreen(onBack = {})
+        }),
+        ABOUT("about", { it.getString(R.string.about_tagline) }, content = {
+            AboutScreen(onBack = {}, onOpenLicenses = {})
+        }),
+        BACKUP("backup", { it.getString(R.string.backup_import) }, content = {
+            BackupSettingsScreen(onBack = {})
         }),
         ONBOARDING_NAME("onboarding_name", { it.getString(R.string.onb_start) }, content = {
             OnboardingContent(
