@@ -77,6 +77,7 @@ fun PrivacySettingsScreen(
     // MSGR-DELIVERY: "Resend in background" (outgoing) + "Read receipts".
     var bgResend by remember { mutableStateOf(MinApp.from(ctx).backgroundResend) }
     var readReceipts by remember { mutableStateOf(MinApp.from(ctx).sendReadReceipts) }
+    val ifaceStore = remember(ctx) { MinApp.from(ctx).interfaceStore }
     // MSGR-TYPING: "Don't send typing" (unit 14) — the row next to the read-receipt toggle.
     var typingMarkers by remember { mutableStateOf(MinApp.from(ctx).sendTypingMarkers) }
     // FWD-POLICY (unit 15): "do not take my messages out of the chat" (default OFF).
@@ -148,6 +149,15 @@ fun PrivacySettingsScreen(
                     MinApp.from(ctx).sendReadReceipts = on
                     readReceipts = on
                 }
+                // Moved here from "Interface" (decided 2026-12-09): it sits next to the
+                // toggle it depends on — the marks show only while both are on.
+                ToggleRow(
+                    MinIcons.Check2,
+                    MaterialTheme.colorScheme.primary,
+                    R.string.iface_show_read,
+                    R.string.iface_show_read_sub,
+                    ifaceStore.showRead,
+                ) { on -> ifaceStore.setShowRead(on) }
                 ToggleRow(
                     MinIcons.Chat,
                     MaterialTheme.minColors.accent,

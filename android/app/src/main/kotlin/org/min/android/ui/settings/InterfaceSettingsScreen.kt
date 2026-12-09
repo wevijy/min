@@ -65,7 +65,7 @@ import org.min.android.ui.theme.minColors
 /**
  * UI-REDESIGN M4 "Interface" + IFACE-BACKING: appearance controls
  * connected to the persistent [InterfaceStore] (theme/accent/text size/
- * wallpaper/read-receipt). A write through the store setter
+ * wallpaper). A write through the store setter
  * survives a restart at once, and (for theme/accent/size) recomposes the whole
  * UI through MainActivity. The delivery-detail and autoplay rows were removed
  * (TASK-434, decided 2026-10-20): one changed only a tick's colour, the other had no trigger.
@@ -111,16 +111,6 @@ fun InterfaceSettingsScreen(onBack: () -> Unit) {
                     options = listOf("S", "M", "L"),
                     selected = store.textSize,
                     onSelect = { store.setTextSize(it) },
-                )
-            }
-
-            SectionLabel(stringResource(R.string.iface_messages))
-            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                ToggleRow(
-                    title = stringResource(R.string.iface_show_read),
-                    subtitle = stringResource(R.string.iface_show_read_sub),
-                    on = store.showRead,
-                    onChange = { store.setShowRead(it) },
                 )
             }
             Spacer(modifier = Modifier.height(MinSpacing.s24))

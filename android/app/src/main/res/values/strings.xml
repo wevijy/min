@@ -115,7 +115,6 @@
     <string name="iface_wallpaper">Chat wallpaper</string>
     <string name="iface_wallpaper_sub">Message feed background</string>
     <string name="iface_text_size">Text size</string>
-    <string name="iface_messages">Messages</string>
     <string name="iface_show_read">Show read receipts</string>
     <string name="iface_show_read_sub">Read marks in chats</string>
     <!-- IFACE-BACKING: theme mode + wallpaper presets -->
