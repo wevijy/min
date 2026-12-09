@@ -161,7 +161,6 @@
     <string name="s_privacy">Privacy</string>
     <string name="s_privacy_sub">Lock and screenshots</string>
     <string name="privacy_title">Privacy</string>
-    <string name="recovery_backup_title">Recovery &amp; backup</string>
     <!-- SCRSEC-2: A (default ON) — ask peers; B (default OFF) — hide own screen -->
     <!-- TASK-595: how long a copied message, contact link or recovery phrase stays on the clipboard -->
     <string name="s_clip_clear">Clear copied text</string>
@@ -468,7 +467,6 @@
     <!-- IDEXPORT #1: recovery-password (logout/re-auth; B2 honest copy —
          forgot password = no way in, but messages stay intact) -->
     <string name="s_recovery">Account password</string>
-    <string name="s_recovery_sub">Log out — conversations stay</string>
     <string name="recovery_title">Account password</string>
     <string name="recovery_set">Set account password</string>
     <string name="recovery_change">Change account password</string>
@@ -1137,7 +1135,6 @@
     <string name="s_delete_all">Delete all data</string>
     <string name="privacy_sec_lock">This phone</string>
     <string name="privacy_sec_peers">What others see</string>
-    <string name="recovery_backup_logout_sub">The app stays locked until the account password is entered</string>
     <plurals name="chat_new_messages">
         <item quantity="one">%1$d new message</item>
         <item quantity="other">%1$d new messages</item>

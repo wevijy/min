@@ -44,7 +44,6 @@ class RecoveryOptionsTest {
         assertEquals(1, set)
         // Nothing about logging out before there is a password to log out with.
         compose.onAllNodesWithText(str(R.string.recovery_logout)).assertCountEquals(0)
-        compose.onAllNodesWithText(str(R.string.s_recovery_sub)).assertCountEquals(0)
         compose.onAllNodesWithText(str(R.string.recovery_footer)).assertCountEquals(0)
     }
 
@@ -59,7 +58,5 @@ class RecoveryOptionsTest {
         compose.onAllNodesWithText(str(R.string.recovery_logout)).assertCountEquals(0)
         compose.onNodeWithText(str(R.string.recovery_footer)).assertIsDisplayed()
         compose.onAllNodesWithText(str(R.string.recovery_intro_title)).assertCountEquals(0)
-        // The footer explains logging out; no row repeats it as a subtitle.
-        compose.onAllNodesWithText(str(R.string.s_recovery_sub)).assertCountEquals(0)
     }
 }

@@ -161,7 +161,6 @@
     <string name="s_privacy">Приватность</string>
     <string name="s_privacy_sub">Блокировка и скриншоты</string>
     <string name="privacy_title">Приватность</string>
-    <string name="recovery_backup_title">Восстановление и резервная копия</string>
     <!-- SCRSEC-2: A (default ON) — попросить собеседников; B (default OFF) — скрыть свой экран -->
     <!-- TASK-595: сколько скопированное сообщение, ссылка-контакт или фраза восстановления лежит в буфере обмена -->
     <string name="s_clip_clear">Стирать скопированное</string>
@@ -466,7 +465,6 @@
     <!-- IDEXPORT #1: recovery-password (logout/re-auth; B2 honest copy —
          забыл пароль = вход невозможен, но сообщения целы) -->
     <string name="s_recovery">Пароль аккаунта</string>
-    <string name="s_recovery_sub">Выйти из аккаунта — переписки целы</string>
     <string name="recovery_title">Пароль аккаунта</string>
     <string name="recovery_set">Задать пароль аккаунта</string>
     <string name="recovery_change">Сменить пароль аккаунта</string>
@@ -1138,7 +1136,6 @@
     <string name="s_delete_all">Удалить все данные</string>
     <string name="privacy_sec_lock">Этот телефон</string>
     <string name="privacy_sec_peers">Что видят собеседники</string>
-    <string name="recovery_backup_logout_sub">Приложение закроется до ввода пароля аккаунта</string>
     <plurals name="chat_new_messages">
         <item quantity="one">%1$d новое сообщение</item>
         <item quantity="few">%1$d новых сообщения</item>
