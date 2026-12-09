@@ -2,14 +2,10 @@
 package org.min.android.ui.recovery
 
 import android.util.Base64
-import org.min.android.ui.theme.MinSpacing
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -41,10 +37,16 @@ import org.min.android.recovery.RecoverySession
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
-import org.min.android.ui.components.MinRow
+import org.min.android.ui.components.AttentionCard
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.SettingsGroup
+import org.min.android.ui.components.SettingsRow
+import org.min.android.ui.components.Trailing
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.settings.Setting
 import org.min.android.ui.settings.settingTag
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.takeWithoutSplitting
 import timber.log.Timber
@@ -210,48 +212,41 @@ fun RecoverySettingsScreen(
  */
 @Composable
 internal fun RecoveryOptions(isSet: Boolean, onSet: () -> Unit) {
-    if (!isSet) {
-        Column(
-            modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(MinSpacing.s16),
-            verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
-        ) {
-            Text(
-                stringResource(R.string.recovery_intro_title),
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.titleMedium,
+    // TASK-675 (1): on cards of the settings kit, as the screens around it.
+    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+        if (!isSet) {
+            AttentionCard(
+                icon = MinIcons.Key,
+                title = stringResource(R.string.recovery_intro_title),
+                body = stringResource(R.string.recovery_intro_body),
+                action = stringResource(R.string.recovery_set),
+                onAction = onSet,
             )
-            Text(
-                stringResource(R.string.recovery_intro_body),
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            DialogPrimaryButton(onClick = onSet, modifier = Modifier.padding(top = MinSpacing.s8)) {
-                Text(stringResource(R.string.recovery_set))
+        } else {
+            SettingsGroup(footer = stringResource(R.string.recovery_footer)) {
+                SettingsRow(
+                    title = stringResource(R.string.recovery_change),
+                    modifier = Modifier.settingTag(Setting.CHANGE_PASSWORD),
+                    icon = MinIcons.Key,
+                    trailing = Trailing.Chevron,
+                    onClick = onSet,
+                )
             }
         }
-        return
     }
-    Column(
-        modifier = Modifier
-            .verticalScroll(rememberScrollState())
-            .background(MaterialTheme.colorScheme.surface),
-    ) {
-        MinRow(
-            title = stringResource(R.string.recovery_change),
-            modifier = Modifier.settingTag(Setting.CHANGE_PASSWORD),
-            onClick = onSet,
-        )
+}
+
+/** Both states of the screen, under its header. */
+@MinPreviews
+@Composable
+private fun RecoveryOptionsPreview() {
+    MinPreviewSurface {
+        Column {
+            ScreenHeader(title = stringResource(R.string.recovery_title), onBack = {})
+            RecoveryOptions(isSet = false, onSet = {})
+            RecoveryOptions(isSet = true, onSet = {})
+        }
     }
-    Text(
-        stringResource(R.string.recovery_footer),
-        color = MaterialTheme.minColors.text3,
-        style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(MinSpacing.s16),
-    )
 }
 
 @Composable

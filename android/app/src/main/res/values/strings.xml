@@ -487,7 +487,7 @@
     <string name="recovery_wrap_failed">Password not saved: encrypting with it failed. Nothing changed — try again.</string>
     <string name="recovery_save_failed">Password not saved: writing it on this phone failed. Nothing changed — try again.</string>
     <string name="recovery_logout_failed">Not logged out: the recovery setting could not be read or saved. Nothing changed — try again.</string>
-    <string name="recovery_footer">“Log out” blocks access to the account until this password is entered. The password itself cannot be recovered. Messages are encrypted separately and stay intact.</string>
+    <string name="recovery_footer">With this password you get back into your account on this phone, and it locks your backup. Nobody, not even us, can reset it.</string>
     <string name="recovery_intro_title">No account password yet</string>
     <string name="recovery_intro_body">With it you can log out of Min on this phone and come back later — your chats stay. It also locks your backup. Pick one you will remember: nobody, not even us, can reset it.</string>
 
