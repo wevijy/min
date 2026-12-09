@@ -8,9 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -22,12 +20,20 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import org.min.android.R
-import org.min.android.ui.components.CopyLabel
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import org.min.android.ui.chats.ChatsPlace
+import org.min.android.ui.chats.placeTag
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.SettingsGroup
+import org.min.android.ui.components.copyPulse
 import org.min.android.ui.components.rememberCopyFeedback
 import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
-import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /** Hex digits in one group of a shown address. */
@@ -47,58 +53,58 @@ internal fun addressLines(hex: String): String =
 /**
  * TASK-470: the contact's address and our own — the LXMF destination the
  * CLI prints as `lxmf_destination=` and takes in `/to` — so a contact can be
- * matched to a node by eye. A tap copies the bare value.
+ * matched to a node by eye. A tap copies the bare value. TASK-676: the last
+ * group of the contact card, with the copy glyph at the row's end.
  */
 @Composable
 internal fun VerifyAddresses(peerHashHex: String, ownHashHex: String) {
-    Surface(
-        shape = MinShapes.card,
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth(),
+    SettingsGroup(
+        label = stringResource(R.string.peer_addresses_label),
+        footer = stringResource(R.string.peer_addresses_footer),
+        modifier = Modifier.placeTag(ChatsPlace.PEER_ADDRESSES),
     ) {
-        Column {
-            AddressRow(stringResource(R.string.verify_peer_address), peerHashHex)
-            HorizontalDivider(color = MaterialTheme.minColors.border)
-            AddressRow(stringResource(R.string.verify_own_address), ownHashHex)
-        }
+        AddressRow(stringResource(R.string.verify_peer_address), peerHashHex)
+        AddressRow(stringResource(R.string.verify_own_address), ownHashHex)
     }
 }
 
-/** One address: its [label], the grouped value and "Copy", one focus stop. */
+/** One address: its [label], the grouped value and the copy glyph, one focus stop. */
 @Composable
 private fun AddressRow(label: String, hex: String) {
     val clipboard = LocalClipboardManager.current
     val feedback = rememberCopyFeedback()
-    Column(
+    val action = stringResource(if (feedback.shown) R.string.copied else R.string.id_copy)
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = MinDimens.touchTarget)
-            .clickable(role = Role.Button) {
+            .clickable(role = Role.Button, onClickLabel = action) {
                 // Public material, like the card link: it stays on the clipboard.
                 clipboard.setText(AnnotatedString(hex))
                 feedback.copied()
             }
             .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 label,
                 color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.weight(1f),
             )
-            CopyLabel(
-                feedback = feedback,
-                idle = stringResource(R.string.id_copy),
-                done = stringResource(R.string.copied),
+            Text(
+                addressLines(hex),
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyMedium,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(top = MinSpacing.s4),
             )
         }
-        Text(
-            addressLines(hex),
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.bodyLarge,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.padding(top = MinSpacing.s4),
+        Icon(
+            if (feedback.shown) MinIcons.Check1 else MinIcons.Copy,
+            contentDescription = null,
+            tint = if (feedback.shown) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text2,
+            modifier = Modifier.size(20.dp).copyPulse(feedback).semantics { liveRegion = LiveRegionMode.Polite },
         )
     }
 }

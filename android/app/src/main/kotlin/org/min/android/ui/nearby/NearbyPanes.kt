@@ -10,23 +10,21 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,31 +34,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.service.BleBlocker
 import org.min.android.service.NearbyPeer
-import org.min.android.ui.chat.ChatPreview
+import org.min.android.service.NodeUiState
+import org.min.android.ui.chats.ChatsPlace
+import org.min.android.ui.chats.placeTag
 import org.min.android.ui.components.Avatar
+import org.min.android.ui.components.EmptyState
+import org.min.android.ui.components.ListSectionLabel
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.MinSearchField
 import org.min.android.ui.components.rememberClockFormat
 import org.min.android.ui.components.rowStamp
 import org.min.android.ui.theme.MinDimens
@@ -69,53 +62,106 @@ import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.minItemMotion
-import org.min.android.ui.theme.softFill
 import uniffi.min_ffi.PeerLink
-
-private const val NO_BREAK_SPACE = ' '
 
 /** Room at the end of a list so the last row clears the FAB. */
 private val FAB_CLEARANCE = 88.dp
 
 /**
- * TASK-396: the "Nearby" pane — the hero, then the contacts next to the
- * phone; TASK-593: everyone else only as a count.
+ * TASK-676 (design page `chats-v1` §2, decisions 2 and 4): the Contacts tab
+ * as one list instead of the "Nearby / All" switch — the search over both
+ * sections, the requests, the contacts next to the phone with "Message"
+ * (TASK-593: every other Min device only as a count), one quiet line of
+ * what searches for them, and everyone else. Who is nearby is not repeated
+ * under "Others". With no contact at all the list is the empty state with
+ * its "Add contact" and the line.
  */
 @Composable
-internal fun NearbyPane(
+internal fun ContactsList(
+    contacts: List<ContactRow>,
     split: NearbySplit,
     hero: SearchHeroModel,
     onOpenChat: (String, String) -> Unit,
     onOpenNet: () -> Unit,
     onFixBle: () -> Unit = {},
+    onAddContact: () -> Unit = {},
     @StringRes error: Int? = null,
+    requests: @Composable () -> Unit = {},
 ) {
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
-        item {
-            SearchHero(
-                hero = hero,
-                onOpenNet = onOpenNet,
-                onFixBle = onFixBle,
-            )
-        }
-        // TASK-462: the error line of the network screen, announced when it appears.
-        error?.let {
-            item {
-                Text(
-                    stringResource(it),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
+    // Not saveable: a query is content (PlaintextUiStatePolicyTest).
+    var query by remember { mutableStateOf("") }
+    val needle = query.trim()
+    val searching = needle.isNotEmpty()
+    val near = split.contacts.filter { !searching || it.name.contains(needle, ignoreCase = true) }
+    val others = contacts.filter { it.presence !is Presence.Near && (!searching || it.name.contains(needle, ignoreCase = true)) }
+    val none = contacts.isEmpty() && split.contacts.isEmpty()
+    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = FAB_CLEARANCE)) {
+        if (!none) {
+            item(key = "search") {
+                MinSearchField(
+                    query = query,
+                    onQuery = { query = it },
+                    placeholder = stringResource(R.string.nearby_contacts_search),
                     modifier = Modifier
-                        .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8)
-                        .semantics { liveRegion = LiveRegionMode.Polite },
+                        .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s4)
+                        .placeTag(ChatsPlace.CONTACTS_SEARCH),
                 )
             }
         }
-        items(split.contacts, key = { "c" + it.hashHex }) { p ->
+        item(key = "requests") { requests() }
+        if (none) {
+            item(key = "empty") {
+                EmptyState(
+                    icon = MinIcons.PersonAdd,
+                    title = stringResource(R.string.contacts_empty_title),
+                    body = stringResource(R.string.contacts_empty_body),
+                    action = stringResource(R.string.nearby_add_contact),
+                    onAction = onAddContact,
+                    modifier = Modifier.padding(top = MinSpacing.s32).placeTag(ChatsPlace.CONTACTS_EMPTY),
+                )
+            }
+            radioItems(hero, error, onOpenNet, onFixBle)
+            return@LazyColumn
+        }
+        if (searching && near.isEmpty() && others.isEmpty()) {
+            item(key = "none-found") {
+                Text(
+                    stringResource(R.string.nearby_contacts_none_found),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .padding(horizontal = MinSpacing.s20, vertical = MinSpacing.s24)
+                        .placeTag(ChatsPlace.CONTACTS_NONE_FOUND),
+                )
+            }
+        }
+        if (!searching || near.isNotEmpty()) {
+            item(key = "near-label") {
+                ListSectionLabel(
+                    stringResource(R.string.contacts_near),
+                    count = near.size.takeIf { it > 0 },
+                    modifier = Modifier.placeTag(ChatsPlace.NEAR_SECTION),
+                )
+            }
+        }
+        if (!searching && near.isEmpty()) {
+            item(key = "nobody-near") {
+                // A mesh messenger with nobody around is normal: quiet words, no alarm (min-ui).
+                Text(
+                    stringResource(R.string.contacts_nobody_near),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .padding(horizontal = MinSpacing.s20, vertical = MinSpacing.s4)
+                        .placeTag(ChatsPlace.NOBODY_NEAR),
+                )
+            }
+        }
+        items(near, key = { "n" + it.hashHex }) { p ->
             Box(minItemMotion()) {
                 PeerRow(
                     name = p.name,
-                    subtitle = linkLabel(p.links),
+                    subtitle = presenceLabel(Presence.Near(p.links)),
                     avatar = { Avatar(name = p.name, size = AVATAR) },
                     action = {
                         PillAction(
@@ -125,74 +171,191 @@ internal fun NearbyPane(
                         )
                     },
                     onClick = { onOpenChat(p.hashHex, p.name) },
+                    modifier = Modifier.placeTag(ChatsPlace.NEAR_ROW),
                 )
             }
         }
         // TASK-593: other Min devices next to the phone are a number, never
         // rows: who they are is theirs to tell, by a card.
-        if (split.strangers > 0) {
+        if (!searching && split.strangers > 0) {
             item(key = "strangers") {
                 Text(
                     pluralStringResource(R.plurals.nearby_strangers, split.strangers, split.strangers),
                     color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                        .padding(start = ROW_TEXT_INSET, end = MinSpacing.s16, bottom = MinSpacing.s4)
+                        .placeTag(ChatsPlace.STRANGERS),
                 )
             }
         }
-        item { Spacer(Modifier.height(FAB_CLEARANCE)) }
-    }
-}
-
-/** TASK-396: the "Contacts" pane — search by name over the durable list. */
-@Composable
-internal fun ContactsPane(
-    contacts: Set<String>,
-    blocked: Set<String>,
-    nearby: List<NearbyPeer>,
-    far: Set<String>,
-    chats: List<ChatPreview>,
-    onOpenChat: (String, String) -> Unit,
-) {
-    // Not saveable: a query is content (PlaintextUiStatePolicyTest).
-    var query by remember { mutableStateOf("") }
-    val rows = contactRows(contacts, blocked, nearby, far, chats, query)
-    Column(modifier = Modifier.fillMaxSize()) {
-        SearchField(query = query, onQuery = { query = it })
-        LazyColumn(modifier = Modifier.weight(1f)) {
-            if (rows.isEmpty()) {
-                item {
-                    val empty = (contacts - blocked).isEmpty()
-                    Text(
-                        stringResource(if (empty) R.string.nearby_contacts_empty else R.string.nearby_contacts_none_found),
-                        color = MaterialTheme.minColors.text2,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s24),
-                    )
-                }
+        if (!searching) radioItems(hero, error, onOpenNet, onFixBle)
+        if (others.isNotEmpty()) {
+            item(key = "others-label") {
+                ListSectionLabel(
+                    stringResource(R.string.contacts_others),
+                    count = others.size,
+                    modifier = Modifier.placeTag(ChatsPlace.OTHERS_SECTION),
+                )
             }
-            items(rows, key = { it.hash }) { row ->
-                Box(minItemMotion()) { ContactListRow(row = row, onClick = { onOpenChat(row.hash, row.name) }) }
+        }
+        items(others, key = { it.hash }) { row ->
+            Box(minItemMotion()) {
+                ContactListRow(
+                    row = row,
+                    onClick = { onOpenChat(row.hash, row.name) },
+                    modifier = Modifier.placeTag(ChatsPlace.CONTACT_ROW),
+                )
             }
-            item { Spacer(Modifier.height(FAB_CLEARANCE)) }
         }
     }
 }
 
-/** One contact with where it is; the Contacts pane and the "+" sheet of the chat list (TASK-455). */
+/**
+ * The list wired to the node state: what searches nearby (TASK-579: Wi-Fi's
+ * switch is on the network screen, Bluetooth has none), and a transport
+ * error left there, under the line (TASK-462).
+ */
 @Composable
-internal fun ContactListRow(row: ContactRow, onClick: () -> Unit) {
+internal fun ContactsListPane(
+    ui: NodeUiState,
+    split: NearbySplit,
+    bleBlocker: BleBlocker?,
+    onOpenChat: (String, String) -> Unit,
+    onOpenNet: () -> Unit,
+    onFixBle: () -> Unit,
+    onAddContact: () -> Unit = {},
+    requests: @Composable () -> Unit = {},
+) {
+    ContactsList(
+        contacts = contactRows(ui.contacts, ui.blocked, ui.nearby, ui.farContacts, ui.chats, query = ""),
+        split = split,
+        hero = searchHero(ui.wifiOn, bleBlocker),
+        onOpenChat = onOpenChat,
+        onOpenNet = onOpenNet,
+        onFixBle = onFixBle,
+        onAddContact = onAddContact,
+        error = ui.error?.takeIf { it in org.min.android.service.SET_TRANSPORT_ERRORS },
+        requests = requests,
+    )
+}
+
+/** The radio line, and a transport error under it, announced when it appears (TASK-462). */
+private fun LazyListScope.radioItems(
+    hero: SearchHeroModel,
+    @StringRes error: Int?,
+    onOpenNet: () -> Unit,
+    onFixBle: () -> Unit,
+) {
+    item(key = "radio") { RadioLines(hero = hero, onOpenNet = onOpenNet, onFixBle = onFixBle) }
+    error?.let {
+        item(key = "radio-error") {
+            Text(
+                stringResource(it),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier
+                    .padding(horizontal = MinSpacing.s20, vertical = MinSpacing.s4)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+                    .placeTag(ChatsPlace.TRANSPORT_ERROR),
+            )
+        }
+    }
+}
+
+/**
+ * TASK-676 (decision 4): what searches nearby, as one quiet line that leads
+ * to the network settings — the radar card with its pills is gone (П10).
+ * A Bluetooth that cannot run adds a line with the reason and "Fix", which
+ * removes the blocker (TASK-450: the system question, the permission dialog
+ * or the location settings); a missing adapter has nothing to fix.
+ */
+@Composable
+internal fun RadioLines(hero: SearchHeroModel, onOpenNet: () -> Unit, onFixBle: () -> Unit) {
+    Column(
+        modifier = Modifier.padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = MinDimens.touchTarget)
+                .clip(MinShapes.card)
+                .background(MaterialTheme.minColors.surface2)
+                .clickable(role = Role.Button, onClickLabel = stringResource(R.string.nearby_hero_open_net), onClick = onOpenNet)
+                .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8)
+                .placeTag(ChatsPlace.RADIO_LINE),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+        ) {
+            if (hero.wifi == PillState.ON) RadioGlyph(MinIcons.Wifi)
+            if (hero.ble == PillState.ON) RadioGlyph(MinIcons.Bluetooth)
+            Text(
+                stringResource(radioLineText(hero)),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(MinIcons.Chevron, contentDescription = null, tint = MaterialTheme.minColors.text3, modifier = Modifier.size(18.dp))
+        }
+        val down = hero.hint as? HeroHint.BleDown
+        if (down != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = MinDimens.touchTarget)
+                    .clip(MinShapes.card)
+                    .background(MaterialTheme.minColors.surface2)
+                    .padding(start = MinSpacing.s16, end = MinSpacing.s4)
+                    .placeTag(ChatsPlace.RADIO_FIX),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+            ) {
+                RadioGlyph(MinIcons.Bluetooth)
+                Text(
+                    stringResource(R.string.contacts_radio_ble_down, stringResource(bleReason(down.blocker))),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f).padding(vertical = MinSpacing.s8),
+                )
+                if (hero.bleFixable) {
+                    TextButton(onClick = onFixBle) { Text(stringResource(R.string.contacts_radio_fix)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RadioGlyph(icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    Icon(icon, contentDescription = null, tint = MaterialTheme.minColors.text3, modifier = Modifier.size(16.dp))
+}
+
+/** The words of the radio line: what actually listens now. */
+@StringRes
+internal fun radioLineText(hero: SearchHeroModel): Int = when {
+    hero.wifi == PillState.ON && hero.ble == PillState.ON -> R.string.contacts_radio_both
+    hero.wifi == PillState.ON -> R.string.contacts_radio_wifi
+    hero.ble == PillState.ON -> R.string.contacts_radio_ble
+    else -> R.string.contacts_radio_none
+}
+
+/** One contact with where it is; the Contacts list, the "+" sheet of the chat list (TASK-455), Forward. */
+@Composable
+internal fun ContactListRow(row: ContactRow, onClick: () -> Unit, modifier: Modifier = Modifier) {
     PeerRow(
         name = row.name,
         subtitle = presenceLabel(row.presence),
         avatar = { Avatar(name = row.name, size = AVATAR) },
         action = null,
         onClick = onClick,
+        modifier = modifier,
     )
 }
 
+/** Where a contact is, in the words of the Contacts list; the contact card reads it too. */
 @Composable
-private fun presenceLabel(presence: Presence): String = when (presence) {
+internal fun presenceLabel(presence: Presence): String = when (presence) {
     is Presence.Near -> linkLabel(presence.links)
         ?.let { stringResource(R.string.nearby_presence_near_via, it) }
         ?: stringResource(R.string.nearby_presence_near)
@@ -221,197 +384,6 @@ private fun linkLabel(links: List<PeerLink>): String? {
     return names.takeIf { it.isNotEmpty() }?.joinToString(stringResource(R.string.nearby_label_separator))
 }
 
-@Composable
-private fun SearchField(query: String, onQuery: (String) -> Unit) {
-    val label = stringResource(R.string.nearby_contacts_search)
-    Row(
-        modifier = Modifier
-            .padding(start = MinSpacing.s16, end = MinSpacing.s16, bottom = MinSpacing.s8)
-            .fillMaxWidth()
-            .heightIn(min = MinDimens.touchTarget)
-            .clip(MinShapes.avatarTile)
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = MinSpacing.s16),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
-    ) {
-        Icon(MinIcons.Search, contentDescription = null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(18.dp))
-        Box(modifier = Modifier.weight(1f)) {
-            if (query.isEmpty()) {
-                Text(label, color = MaterialTheme.minColors.text2, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-            }
-            BasicTextField(
-                value = query,
-                onValueChange = onQuery,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(MaterialTheme.minColors.accent),
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
-            )
-        }
-    }
-}
-
-/**
- * "Searching nearby": a still radar (artboard `Segmented`), what the radios
- * do, and a pill per transport (TASK-454, variant A). TASK-579: the pills are
- * indicators, not switches — Bluetooth has no switch, and Wi-Fi's lives in
- * the network settings, where a tap on the card or a pill leads. Bluetooth
- * that is blocked (TASK-395) shows "not working", and its tap removes the
- * blocker instead (TASK-450: the system question to turn Bluetooth on).
- */
-@Composable
-private fun SearchHero(
-    hero: SearchHeroModel,
-    onOpenNet: () -> Unit,
-    onFixBle: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .padding(start = MinSpacing.s16, end = MinSpacing.s16, bottom = MinSpacing.s8)
-            .fillMaxWidth()
-            .clip(MinShapes.transportCard)
-            .background(MaterialTheme.colorScheme.surface)
-            .clickable(
-                role = Role.Button,
-                onClickLabel = stringResource(R.string.nearby_hero_open_net),
-                onClick = onOpenNet,
-            )
-            .padding(MinSpacing.s16),
-        verticalArrangement = Arrangement.spacedBy(MinSpacing.s12),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16)) {
-            Radar(color = if (hero.searching) MaterialTheme.minColors.accent else MaterialTheme.minColors.text3)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    stringResource(R.string.nearby_hero_title),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Text(
-                    heroHint(hero.hint),
-                    color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = MinSpacing.s2),
-                )
-            }
-            Icon(MinIcons.Chevron, contentDescription = null, tint = MaterialTheme.minColors.text3, modifier = Modifier.size(20.dp))
-        }
-        // Equal widths, and equal heights when one label wraps at a large font.
-        Row(
-            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
-        ) {
-            TransportPill(
-                icon = MinIcons.Wifi,
-                name = R.string.nearby_link_wifi,
-                state = hero.wifi,
-                blocker = null,
-                fixes = false,
-                onTap = onOpenNet,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
-            // Nothing to fix about a missing adapter: the tap opens the settings.
-            val fixable = hero.bleFixable
-            TransportPill(
-                icon = MinIcons.Bluetooth,
-                name = R.string.nearby_link_ble,
-                state = hero.ble,
-                blocker = hero.bleBlocker,
-                fixes = fixable,
-                onTap = if (fixable) onFixBle else onOpenNet,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
-        }
-    }
-}
-
-/**
- * TASK-454: one transport — "Wi-Fi · on". TASK-579: an indicator; a tap
- * removes the blocker when [fixes], else opens the network settings.
- */
-@Composable
-private fun TransportPill(
-    icon: ImageVector,
-    @StringRes name: Int,
-    state: PillState,
-    blocker: BleBlocker?,
-    fixes: Boolean,
-    onTap: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val label = stringResource(name)
-    val fill = when (state) {
-        PillState.ON -> softFill(MaterialTheme.minColors.accent)
-        PillState.OFF -> MaterialTheme.minColors.surface2
-        PillState.DOWN -> softFill(MaterialTheme.colorScheme.error)
-    }
-    val ink = when (state) {
-        PillState.ON -> MaterialTheme.minColors.accentInk
-        PillState.OFF -> MaterialTheme.minColors.text2
-        PillState.DOWN -> MaterialTheme.minColors.errorInk
-    }
-    val shown = stringResource(pillStateText(state))
-    val spoken = blocker?.takeIf { state == PillState.DOWN }
-        ?.let { stringResource(R.string.nearby_pill_down_state, stringResource(bleReason(it))) }
-        ?: shown
-    val tapLabel = stringResource(if (fixes) R.string.nearby_pill_fix else R.string.nearby_hero_open_net)
-    val stateStyle = MaterialTheme.typography.labelMedium.toSpanStyle()
-    val separator = stringResource(R.string.nearby_pill_separator)
-    Row(
-        modifier = modifier
-            .heightIn(min = MinDimens.touchTarget)
-            .clip(CircleShape)
-            .background(fill)
-            .clickable(role = Role.Button, onClickLabel = tapLabel, onClick = onTap)
-            .semantics {
-                contentDescription = label
-                stateDescription = spoken
-            }
-            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
-        Text(
-            buildAnnotatedString {
-                append(label)
-                // The state never splits across lines ("not / working").
-                if (pillWritesState(state)) {
-                    withStyle(stateStyle) { append(separator + shown.replace(' ', NO_BREAK_SPACE)) }
-                }
-            },
-            color = ink,
-            style = MaterialTheme.typography.labelLarge,
-            textAlign = TextAlign.Center,
-        )
-    }
-}
-
-/** Two rings and a core; still on purpose — the list itself shows arrivals. */
-@Composable
-private fun Radar(color: Color) {
-    Box(
-        modifier = Modifier
-            .size(56.dp)
-            .drawBehind {
-                val ring = 1.5.dp.toPx()
-                drawCircle(color.copy(alpha = 0.28f), radius = size.minDimension / 2 - ring / 2, style = Stroke(ring))
-                drawCircle(color.copy(alpha = 0.5f), radius = size.minDimension / 2 - 12.dp.toPx(), style = Stroke(ring))
-                drawCircle(color, radius = size.minDimension / 2 - 23.dp.toPx())
-            },
-    )
-}
-
-@Composable
-private fun heroHint(hint: HeroHint): String = when (hint) {
-    HeroHint.Searching -> stringResource(R.string.nearby_hero_hint_on)
-    is HeroHint.BleDown -> stringResource(
-        if (hint.viaWifi) R.string.nearby_hero_hint_ble_down_wifi else R.string.nearby_hero_hint_ble_down,
-        stringResource(bleReason(hint.blocker)),
-    )
-}
-
 /** TASK-454: why the BLE radio is down, as the tail of a sentence. */
 @StringRes
 private fun bleReason(blocker: BleBlocker): Int = when (blocker) {
@@ -423,37 +395,28 @@ private fun bleReason(blocker: BleBlocker): Int = when (blocker) {
 }
 
 @Composable
-private fun SectionLabel(text: String) {
-    Text(
-        text.uppercase(),
-        color = MaterialTheme.minColors.text2,
-        style = MaterialTheme.typography.labelMedium,
-        modifier = Modifier.padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s16, bottom = MinSpacing.s4),
-    )
-}
-
-@Composable
 private fun PeerRow(
     name: String,
     subtitle: String?,
     avatar: @Composable () -> Unit,
     action: (@Composable () -> Unit)?,
     onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16),
     ) {
         avatar()
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 name,
                 color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -500,20 +463,27 @@ internal fun PillAction(label: String, outlined: Boolean, onClick: () -> Unit) {
     }
 }
 
-private val AVATAR = 48.dp
+private val AVATAR = 44.dp
 
+/** Where a row's text starts: the row's inset, the avatar and the gap after it. */
+private val ROW_TEXT_INSET = MinSpacing.s16 + AVATAR + MinSpacing.s16
+
+private val anya = NearbyPeer("a3f91c278e40aa01", "Аня", listOf(PeerLink.WIFI, PeerLink.BLE))
+private val misha = NearbyPeer("b7c2d1e0f9a8b7c6", "Миша", listOf(PeerLink.BLE))
+
+/** 2.1: two contacts nearby, three strangers, and the others. */
 @MinPreviews
 @Composable
-private fun NearbyPanePreview() {
+private fun ContactsListPreview() {
     MinPreviewSurface {
-        NearbyPane(
-            split = NearbySplit(
-                contacts = listOf(
-                    NearbyPeer("a3f91c278e40aa01", "Аня", listOf(PeerLink.WIFI, PeerLink.BLE)),
-                    NearbyPeer("b7c2d1e0f9a8b7c6", "Миша", listOf(PeerLink.BLE)),
-                ),
-                strangers = 3,
+        ContactsList(
+            contacts = listOf(
+                ContactRow(anya.hashHex, anya.name, Presence.Near(anya.links)),
+                ContactRow(misha.hashHex, misha.name, Presence.Near(misha.links)),
+                ContactRow("c1d2e3f4a5b6c7d8", "Константин Константинопольский из соседнего двора", Presence.Away(1_700_000_000_000L)),
+                ContactRow("e9f8a7b6c5d4e3f2", "Мама", Presence.Far),
             ),
+            split = NearbySplit(contacts = listOf(anya, misha), strangers = 3),
             hero = SearchHeroModel(PillState.ON, PillState.ON, HeroHint.Searching),
             onOpenChat = { _, _ -> },
             onOpenNet = {},
@@ -521,14 +491,18 @@ private fun NearbyPanePreview() {
     }
 }
 
-/** TASK-462: a transport error left by the network screen, with nobody heard yet. */
+/** 2.2: nobody nearby, Bluetooth down for want of a permission, a transport error left over. */
 @MinPreviews
 @Composable
-private fun NearbyPaneErrorPreview() {
+private fun ContactsListBleDownPreview() {
     MinPreviewSurface {
-        NearbyPane(
+        ContactsList(
+            contacts = listOf(
+                ContactRow("c1d2e3f4a5b6c7d8", "Дима", Presence.Far),
+                ContactRow("e9f8a7b6c5d4e3f2", "Мама", Presence.Away(0L)),
+            ),
             split = NearbySplit(contacts = emptyList(), strangers = 0),
-            hero = SearchHeroModel(PillState.OFF, PillState.ON, HeroHint.Searching),
+            hero = searchHero(wifiOn = true, bleBlocker = BleBlocker.NO_PERMISSION),
             onOpenChat = { _, _ -> },
             onOpenNet = {},
             error = R.string.err_wifi_iface_missing,
@@ -536,45 +510,33 @@ private fun NearbyPaneErrorPreview() {
     }
 }
 
-/** TASK-454: every state of the search card's pills and hint. */
+/** 2.3: no contact yet. */
 @MinPreviews
 @Composable
-private fun SearchHeroStatesPreview() {
+private fun ContactsListEmptyPreview() {
     MinPreviewSurface {
-        Column {
-            listOf(
-                SearchHeroModel(PillState.ON, PillState.ON, HeroHint.Searching),
-                SearchHeroModel(PillState.OFF, PillState.ON, HeroHint.Searching),
-                SearchHeroModel(
-                    PillState.ON,
-                    PillState.DOWN,
-                    HeroHint.BleDown(BleBlocker.NO_PERMISSION, viaWifi = true),
-                    BleBlocker.NO_PERMISSION,
-                ),
-                SearchHeroModel(
-                    PillState.OFF,
-                    PillState.DOWN,
-                    HeroHint.BleDown(BleBlocker.LOCATION_OFF, viaWifi = false),
-                    BleBlocker.LOCATION_OFF,
-                ),
-            ).forEach { SearchHero(hero = it, onOpenNet = {}, onFixBle = {}) }
-        }
+        ContactsList(
+            contacts = emptyList(),
+            split = NearbySplit(contacts = emptyList(), strangers = 0),
+            hero = SearchHeroModel(PillState.ON, PillState.ON, HeroHint.Searching),
+            onOpenChat = { _, _ -> },
+            onOpenNet = {},
+        )
     }
 }
 
+/** Every state of the radio line. */
 @MinPreviews
 @Composable
-private fun ContactsPanePreview() {
+private fun RadioLinesPreview() {
     MinPreviewSurface {
-        ContactsPane(
-            contacts = setOf("a3f91c278e40aa01", "c1d2e3f4a5b6c7d8", "e9f8a7b6c5d4e3f2"),
-            blocked = emptySet(),
-            nearby = listOf(NearbyPeer("a3f91c278e40aa01", "Аня", listOf(PeerLink.BLE))),
-            far = setOf("e9f8a7b6c5d4e3f2"),
-            chats = listOf(
-                ChatPreview("c1d2e3f4a5b6c7d8", "Екатерина Константинопольская", "", 1_700_000_000_000L, 0),
-            ),
-            onOpenChat = { _, _ -> },
-        )
+        Column {
+            listOf(
+                searchHero(wifiOn = true, bleBlocker = null),
+                searchHero(wifiOn = false, bleBlocker = null),
+                searchHero(wifiOn = true, bleBlocker = BleBlocker.LOCATION_OFF),
+                searchHero(wifiOn = false, bleBlocker = BleBlocker.NO_ADAPTER),
+            ).forEach { RadioLines(hero = it, onOpenNet = {}, onFixBle = {}) }
+        }
     }
 }

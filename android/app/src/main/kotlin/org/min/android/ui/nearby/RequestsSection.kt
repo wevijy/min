@@ -3,21 +3,29 @@ package org.min.android.ui.nearby
 
 import androidx.compose.foundation.background
 import org.min.android.ui.theme.MinSpacing
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -25,17 +33,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.service.RequestRow
+import org.min.android.ui.chats.ChatsPlace
+import org.min.android.ui.chats.placeTag
 import org.min.android.ui.components.Avatar
+import org.min.android.ui.components.InfoButton
+import org.min.android.ui.components.InfoCard
+import org.min.android.ui.components.InfoCardDialog
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.TonalButton
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * TASK-581: "Want to add you · N" above the Nearby and All panes — who took
- * one of this phone's cards without being its contact, with the first thing
- * each wrote. Accept makes it a contact and its chat joins Chats; Decline
- * erases it silently; Block blocks it. Nothing when there are no requests.
+ * TASK-581: "Want to add you · N" at the top of Contacts — who took one of
+ * this phone's cards without being its contact, with the first thing each
+ * wrote. Accept makes it a contact and its chat joins Chats; Decline erases
+ * it silently; Block blocks it. Nothing when there are no requests.
+ *
+ * TASK-676 (design page `chats-v1` §2.1, П11): one card; one line of
+ * explanation with the full text behind (i); "Accept" is the main button,
+ * "Decline" a text button and "Block" a quiet one at the end.
  */
 @Composable
 internal fun RequestsSection(
@@ -46,28 +65,34 @@ internal fun RequestsSection(
     modifier: Modifier = Modifier,
 ) {
     if (rows.isEmpty()) return
+    var info by remember { mutableStateOf(false) }
+    val title = stringResource(R.string.requests_title, rows.size)
     Column(
         modifier = modifier
-            .padding(horizontal = MinSpacing.s16)
+            .padding(horizontal = MinSpacing.s12)
             .fillMaxWidth()
             .clip(MinShapes.card)
             .background(MaterialTheme.colorScheme.surface)
-            .heightIn(max = REQUESTS_MAX_HEIGHT)
-            .verticalScroll(rememberScrollState()),
+            .border(1.dp, MaterialTheme.minColors.border, MinShapes.card)
+            .padding(top = MinSpacing.s12, bottom = MinSpacing.s4)
+            .placeTag(ChatsPlace.REQUESTS),
     ) {
+        Row(modifier = Modifier.padding(horizontal = MinSpacing.s16), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f, fill = false).semantics { heading() },
+            )
+            InfoButton(title) { info = true }
+        }
         Text(
-            stringResource(R.string.requests_title, rows.size),
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier
-                .padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s12)
-                .semantics { heading() },
-        )
-        Text(
-            stringResource(R.string.requests_hint),
+            stringResource(R.string.requests_hint_short),
             color = MaterialTheme.minColors.text2,
             style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s4),
+            modifier = Modifier
+                .padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s2)
+                .placeTag(ChatsPlace.REQUESTS_HINT),
         )
         rows.forEach { row ->
             key(row.hash) {
@@ -80,6 +105,11 @@ internal fun RequestsSection(
             }
         }
     }
+    if (info) {
+        InfoCardDialog(
+            InfoCard(MinIcons.PersonAdd, R.string.requests_info_title, listOf(R.string.requests_hint)),
+        ) { info = false }
+    }
 }
 
 @Composable
@@ -89,47 +119,71 @@ private fun RequestItem(
     onDecline: () -> Unit,
     onBlock: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
-    ) {
-        Avatar(name = row.name, size = REQUEST_AVATAR)
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                row.name,
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    Column(modifier = Modifier.fillMaxWidth().padding(start = MinSpacing.s16, end = MinSpacing.s8, top = MinSpacing.s12)) {
+        Row(
+            modifier = Modifier.padding(end = MinSpacing.s8).placeTag(ChatsPlace.REQUEST_ITEM),
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+        ) {
+            Avatar(name = row.name, size = REQUEST_AVATAR)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    row.name,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    stringResource(R.string.request_subtitle),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Quote(row.firstText.ifBlank { stringResource(R.string.request_no_text) })
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.width(REQUEST_AVATAR + MinSpacing.s4))
+            TonalButton(
+                stringResource(R.string.request_accept),
+                onAccept,
+                modifier = Modifier.placeTag(ChatsPlace.REQUEST_ACCEPT),
             )
-            Text(
-                stringResource(R.string.request_subtitle),
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                row.firstText.ifBlank { stringResource(R.string.request_no_text) },
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = MinSpacing.s4),
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8)) {
-                PillAction(stringResource(R.string.request_accept), outlined = false, onClick = onAccept)
-                PillAction(stringResource(R.string.request_decline), outlined = true, onClick = onDecline)
-                PillAction(stringResource(R.string.request_block), outlined = true, onClick = onBlock)
+            TextButton(onClick = onDecline, modifier = Modifier.placeTag(ChatsPlace.REQUEST_DECLINE)) {
+                Text(stringResource(R.string.request_decline))
+            }
+            Box(modifier = Modifier.weight(1f))
+            TextButton(onClick = onBlock, modifier = Modifier.placeTag(ChatsPlace.REQUEST_BLOCK)) {
+                Text(stringResource(R.string.request_block), color = MaterialTheme.minColors.text2)
             }
         }
     }
 }
 
-/** Past it the section scrolls, so the panes below keep their room. */
-private val REQUESTS_MAX_HEIGHT = 320.dp
+/** The first message, as a quote with a rule at its start. */
+@Composable
+private fun Quote(text: String) {
+    val rule = MaterialTheme.minColors.text3
+    Text(
+        text,
+        color = MaterialTheme.colorScheme.onSurface,
+        style = MaterialTheme.typography.bodyMedium,
+        maxLines = 3,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .padding(top = MinSpacing.s8)
+            .drawBehind {
+                val x = QUOTE_RULE.toPx() / 2
+                drawLine(rule, Offset(x, 0f), Offset(x, size.height), QUOTE_RULE.toPx())
+            }
+            .padding(start = MinSpacing.s12)
+            .placeTag(ChatsPlace.REQUEST_QUOTE),
+    )
+}
+
+/** Width of the rule before a quote. */
+private val QUOTE_RULE = 2.dp
 
 private val REQUEST_AVATAR = 40.dp
 

@@ -6,17 +6,15 @@ import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,12 +30,12 @@ import org.min.android.R
 import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
+import org.min.android.ui.theme.softFill
 
 /**
  * UI-REDESIGN M1: Telegram-style folder tabs over the feed (design track).
  * Filters the unified feed by [FeedItem] type. "All" = all; "Personal" = Direct;
- * "Groups" = Group; "Channels" = Channel. The active tab has a teal underline
- * + a filled counter badge.
+ * "Groups" = Group; "Channels" = Channel.
  */
 enum class ChatFolder(val labelRes: Int) {
     All(R.string.folder_all),
@@ -46,7 +44,7 @@ enum class ChatFolder(val labelRes: Int) {
     Channels(R.string.folder_channels),
 }
 
-/** Test tag of the selected folder's underline. */
+/** Test tag of the selected folder's fill. */
 internal const val FOLDER_INDICATOR_TAG = "chat-folder-indicator"
 
 /** TASK-455: the folders shown as tabs; "Groups" and "Channels" only with [GROUPS_AND_CHANNELS_SHOWN]. */
@@ -65,6 +63,16 @@ internal fun List<FeedItem>.inFolder(folder: ChatFolder): List<FeedItem> = when 
     ChatFolder.Channels -> filterIsInstance<FeedItem.Channel>()
 }
 
+/**
+ * TASK-676 (decision 1): the folders are tabs only once there is a group or
+ * a channel to tell apart; before that "All" and "Personal" are one list.
+ */
+internal fun folderTabsShown(feed: List<FeedItem>): Boolean = feed.any { it !is FeedItem.Direct }
+
+/**
+ * TASK-676 (design page `chats-v1` §1.7): the folders as pills — the
+ * selected one filled in the primary tone, each with its unread count.
+ */
 @Composable
 fun ChatFolderTabs(
     selected: ChatFolder,
@@ -73,84 +81,65 @@ fun ChatFolderTabs(
     modifier: Modifier = Modifier,
     folders: List<ChatFolder> = chatFolders(),
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = MinSpacing.s8)
-                .selectableGroup(),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            folders.forEach { folder ->
-                val active = folder == selected
-                val tint =
-                    if (active) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text2
-                val count = counts[folder] ?: 0
-                Box(
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = MinSpacing.s12)
+            .selectableGroup()
+            .placeTag(ChatsPlace.FOLDER_TABS),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+    ) {
+        folders.forEach { folder ->
+            val active = folder == selected
+            val count = counts[folder] ?: 0
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    // TASK-190: a tab with its selected state and a 48 dp target.
+                    .selectable(selected = active, role = Role.Tab, onClick = { onSelect(folder) })
+                    .heightIn(min = MinDimens.touchTarget),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
                     modifier = Modifier
-                        .clip(MinShapes.segmentButton)
-                        // TASK-190: a tab with its selected state and a 48 dp target.
-                        .selectable(selected = active, role = Role.Tab, onClick = { onSelect(folder) })
-                        .heightIn(min = MinDimens.touchTarget),
-                    contentAlignment = Alignment.CenterStart,
+                        .then(if (active) Modifier.testTag(FOLDER_INDICATOR_TAG) else Modifier)
+                        .clip(CircleShape)
+                        .background(if (active) softFill(MaterialTheme.colorScheme.primary) else MaterialTheme.minColors.surface2)
+                        .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
                 ) {
-                    Row(
-                        // The padding is the label's, so the underline below
-                        // can sit on the tab's own bottom edge.
-                        modifier = Modifier.padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s12),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
-                    ) {
-                        Text(
-                            text = stringResource(folder.labelRes),
-                            color = tint,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        )
-                        if (count > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(MinShapes.folderCount)
-                                    .background(
-                                        if (active) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.minColors.text2.copy(alpha = 0.18f),
-                                    )
-                                    .defaultMinSize(minWidth = 17.dp, minHeight = 17.dp)
-                                    .padding(horizontal = MinSpacing.s4),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = count.toString(),
-                                    color = if (active) MaterialTheme.colorScheme.onPrimary
-                                    else MaterialTheme.minColors.text2,
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
-                        }
-                    }
-                    if (active) {
-                        // `fillMaxWidth()` straight in the tab measured 0 dp: the
-                        // scrolled row gives an unbounded width. The tab's own
-                        // size, taken after measuring the label, bounds it.
+                    Text(
+                        text = stringResource(folder.labelRes),
+                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text2,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    )
+                    if (count > 0) {
                         Box(
-                            modifier = Modifier.matchParentSize(),
-                            contentAlignment = Alignment.BottomCenter,
+                            modifier = Modifier
+                                .clip(MinShapes.folderCount)
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.minColors.text2.copy(alpha = 0.18f),
+                                )
+                                .defaultMinSize(minWidth = 17.dp, minHeight = 17.dp)
+                                .padding(horizontal = MinSpacing.s4)
+                                .placeTag(ChatsPlace.FOLDER_COUNT),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = MinSpacing.s8)
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .testTag(FOLDER_INDICATOR_TAG)
-                                    .clip(MinShapes.folderIndicator)
-                                    .background(MaterialTheme.colorScheme.primary),
+                            Text(
+                                text = count.toString(),
+                                color = if (active) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.minColors.text2,
+                                style = MaterialTheme.typography.labelSmall,
                             )
                         }
                     }
                 }
             }
         }
-        HorizontalDivider(color = MaterialTheme.minColors.border, thickness = 1.dp)
     }
 }

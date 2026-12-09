@@ -42,6 +42,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.R
+import org.min.android.ui.chats.ChatsPlace
+import org.min.android.ui.chats.placeTag
 import org.min.android.qr.IntroQr
 import org.min.android.security.SensitiveClipboard
 import org.min.android.ui.components.AnimatedQr
@@ -82,7 +84,8 @@ internal fun CardShowPane(
             .aspectRatio(1f)
             .clip(MinShapes.qrCard)
             .background(QrPaper)
-            .padding(MinSpacing.s16),
+            .padding(MinSpacing.s16)
+            .placeTag(ChatsPlace.CARD_QR),
     ) {
         if (frames != null) {
             AnimatedQr(frames = frames, modifier = Modifier.fillMaxSize(), onShown = { shown = it })
@@ -94,10 +97,11 @@ internal fun CardShowPane(
             filled = shown,
             current = shown,
             description = stringResource(R.string.card_frames_cd, shown + 1, frames.size),
+            modifier = Modifier.placeTag(ChatsPlace.CARD_FRAMES),
         )
     }
     if (me != null) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.placeTag(ChatsPlace.CARD_ME)) {
             Text(
                 me.name,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -119,14 +123,14 @@ internal fun CardShowPane(
         color = MaterialTheme.minColors.text2,
         style = MaterialTheme.typography.bodyMedium,
         textAlign = TextAlign.Center,
-        modifier = Modifier.widthIn(max = CARD_TEXT),
+        modifier = Modifier.widthIn(max = CARD_TEXT).placeTag(ChatsPlace.CARD_SHOW_HINT),
     )
     (notice as? NfcNotice.ExportFailed)?.let {
         Text(
             stringResource(R.string.nfc_err_export),
             color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.placeTag(ChatsPlace.CARD_EXPORT_FAILED),
         )
     }
     val context = LocalContext.current
@@ -146,12 +150,12 @@ internal fun CardShowPane(
         }
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
-        CardButton(MinIcons.Tap, stringResource(R.string.card_tap), onTap, Modifier.weight(1f))
+        CardButton(MinIcons.Tap, stringResource(R.string.card_tap), onTap, Modifier.weight(1f).placeTag(ChatsPlace.CARD_TAP))
         CardButton(
             MinIcons.Link,
             if (feedback.shown) stringResource(R.string.card_link_copied) else stringResource(R.string.card_link),
             onLink,
-            Modifier.weight(1f).copyPulse(feedback).semantics { liveRegion = LiveRegionMode.Polite },
+            Modifier.weight(1f).copyPulse(feedback).semantics { liveRegion = LiveRegionMode.Polite }.placeTag(ChatsPlace.CARD_LINK),
         )
     }
     PublicLinkBlock(
@@ -202,7 +206,8 @@ internal fun PublicLinkBlock(
                     modifier = Modifier
                         .fillMaxWidth()
                         .copyPulse(copied)
-                        .semantics { liveRegion = LiveRegionMode.Polite },
+                        .semantics { liveRegion = LiveRegionMode.Polite }
+                        .placeTag(ChatsPlace.CARD_PUBLIC_LINK),
                 )
                 if (revokeFailed) {
                     Text(
@@ -210,7 +215,7 @@ internal fun PublicLinkBlock(
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.placeTag(ChatsPlace.CARD_PUBLIC_REVOKE_FAILED),
                     )
                 }
                 if (active) {
@@ -223,7 +228,8 @@ internal fun PublicLinkBlock(
                             .clip(MinShapes.button)
                             .clickable(role = Role.Button) { ask = PublicAsk.REVOKE }
                             .heightIn(min = 48.dp)
-                            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s16),
+                            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s16)
+                            .placeTag(ChatsPlace.CARD_PUBLIC_REVOKE),
                     )
                 }
             }
@@ -258,7 +264,8 @@ private fun PublicQuestion(text: String, confirm: String, onConfirm: () -> Unit,
         style = MaterialTheme.typography.bodyMedium,
         modifier = Modifier
             .widthIn(max = CARD_TEXT)
-            .semantics { liveRegion = LiveRegionMode.Polite },
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .placeTag(ChatsPlace.CARD_PUBLIC_ASK),
     )
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
         CardButton(null, stringResource(R.string.card_public_cancel), onCancel, Modifier.weight(1f))

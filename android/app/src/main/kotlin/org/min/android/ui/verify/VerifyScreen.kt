@@ -7,20 +7,19 @@ import org.min.android.ui.components.SharedAvatar
 import org.min.android.ui.components.sharedAvatarKey
 import androidx.compose.foundation.background
 import org.min.android.ui.theme.MinSpacing
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -33,38 +32,50 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
 import org.min.android.identity.SafetyNumber
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.chats.ChatsPlace
+import org.min.android.ui.chats.placeTag
 import org.min.android.ui.components.AnimatedQr
-import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.SettingsGroup
+import org.min.android.ui.components.SettingsRow
+import org.min.android.ui.components.TonalButton
+import org.min.android.ui.components.Trailing
 import org.min.android.ui.contacts.ContactCardSheet
 import org.min.android.ui.contacts.CardSheetState
 import org.min.android.ui.contacts.CardSheetMode
-import org.min.android.ui.contacts.CardButton
-import org.min.android.ui.components.switchRow
+import org.min.android.ui.nearby.presenceLabel
+import org.min.android.ui.nearby.presenceOf
 import org.min.android.ui.nfc.NfcExchangeViewModel
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.QrPaper
 import org.min.android.ui.theme.minColors
+import org.min.android.ui.theme.softFill
 
 /**
- * MSGR-VERIFY: the safety verification screen with a contact.
+ * MSGR-VERIFY, TASK-676 (design page `chats-v1` §4): the contact card,
+ * opened from the chat header. Who it is, where it is now and whether it is
+ * verified; then the two ways to verify, the surer first:
+ *  - **In person:** each scans the other's card → auto-verified (UX-C scan
+ *    flow, slice 2c; TASK-633: the scan starts right here).
+ *  - **Untrusted channel** (a call): compare the safety number aloud; it
+ *    matches ⇒ no MITM ⇒ mark verified by hand.
+ * The addresses for matching Min with the CLI come last (TASK-470).
  *
- * Shows the safety number (derived from the pair of dest-hashes, symmetric —
- * the counterpart has the same one) and our own contact QR. Scenarios (advisor):
- *  - **In person:** the counterpart scans the QR → auto-verified (UX-C
- *    scan flow, slice 2c) — no repeat manual number check is needed.
- *  - **Untrusted channel** (text/by ear): compare the number by voice or by eye,
- *    if it matches ⇒ no MITM ⇒ manually tap "Mark as verified".
- *
- * The crypto is sound even without this (announce enforces dest-hash↔pubkey); the screen
- * covers trust in the delivery channel for dest-hash + human-comparable display.
+ * The number derives from the pair of dest-hashes, symmetric — the
+ * counterpart has the same one. The crypto is sound even without this
+ * (announce enforces dest-hash↔pubkey); the screen covers trust in the
+ * channel the dest-hash came by.
  */
 @Composable
 fun VerifyScreen(
@@ -78,8 +89,8 @@ fun VerifyScreen(
     var verified by rememberSaveable {
         mutableStateOf(nodeVm.contacts.isContactVerified(peerHashHex))
     }
-    // TASK-633 п.3: the banner says "check via QR", so the other side's QR
-    // is scanned from here; a QR scan of this contact verifies it.
+    // TASK-633 п.3: the other side's QR is scanned from here; a QR scan of
+    // this contact verifies it.
     var scanning by rememberSaveable { mutableStateOf(false) }
     if (scanning) {
         ContactCardSheet(
@@ -97,108 +108,207 @@ fun VerifyScreen(
             knownAs = nodeVm.contacts::knownAs,
         )
     }
+    val ui by nodeVm.state.collectAsStateWithLifecycle()
+    val lastMs = ui.chats.firstOrNull { it.peerHashHex == peerHashHex }?.lastMs ?: 0L
+    val where = presenceLabel(presenceOf(peerHashHex, ui.nearby, ui.farContacts, lastMs))
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        ScreenHeader(
-            title = stringResource(R.string.verify_title),
-            subtitle = peerName,
-            onBack = onBack,
-        )
-        // TASK-658: the contact's avatar; the chat header's one flies into it.
-        val photo = nodeVm.state.collectAsStateWithLifecycle().value.peerAvatars[peerHashHex]
-        SharedAvatar(
-            sharedAvatarKey(peerHashHex),
-            Modifier.align(Alignment.CenterHorizontally).padding(top = MinSpacing.s12),
+        Row(modifier = Modifier.padding(start = MinSpacing.s4, top = MinSpacing.s4)) {
+            IconButton(onClick = onBack) {
+                Icon(MinIcons.Back, stringResource(R.string.nav_back), tint = MaterialTheme.colorScheme.onSurface)
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = MinSpacing.s24),
         ) {
+            PeerHead(peerHashHex, peerName, ui.peerAvatars[peerHashHex], where, verified)
+            when (val s = state) {
+                is VerifyUi.Loading -> Centered(stringResource(R.string.verify_loading))
+                is VerifyUi.Error -> Centered(stringResource(s.message))
+                is VerifyUi.Ready -> PeerChecks(
+                    peerName = peerName,
+                    number = rememberSafetyNumber(s.ownDestHashHex, peerHashHex),
+                    verified = verified,
+                    onVerified = {
+                        verified = it
+                        nodeVm.contacts.setContactVerified(peerHashHex, it)
+                    },
+                    onScan = { scanning = true },
+                    addresses = { VerifyAddresses(peerHashHex = peerHashHex, ownHashHex = s.ownDestHashHex) },
+                    qr = { VerifyCardQr() },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The top of the card: the avatar (TASK-658: the chat header's one flies
+ * into it), the name, where the contact is — the words of Contacts — and
+ * whether it is verified (П15: before, only the switch at the bottom said so).
+ */
+@Composable
+private fun PeerHead(peerHashHex: String, peerName: String, photo: ByteArray?, where: String, verified: Boolean) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = MinSpacing.s24),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        SharedAvatar(sharedAvatarKey(peerHashHex), Modifier.placeTag(ChatsPlace.PEER_AVATAR)) {
             Avatar(name = peerName, size = PROFILE_AVATAR, photo = photo)
         }
-        when (val s = state) {
-            is VerifyUi.Loading -> Centered(stringResource(R.string.verify_loading))
-            is VerifyUi.Error -> Centered(stringResource(s.message))
-            is VerifyUi.Ready -> {
-                val number = rememberSafetyNumber(s.ownDestHashHex, peerHashHex)
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
-                ) {
+        Text(
+            peerName,
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.headlineSmall,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = MinSpacing.s12).semantics { heading() }.placeTag(ChatsPlace.PEER_NAME),
+        )
+        Text(
+            where,
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodySmall,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = MinSpacing.s2),
+        )
+        VerifiedChip(verified, Modifier.padding(top = MinSpacing.s12).placeTag(ChatsPlace.PEER_STATUS))
+    }
+}
+
+/** "Contact verified" in a calm green with the double check, or "not verified" in the muted tone. */
+@Composable
+internal fun VerifiedChip(verified: Boolean, modifier: Modifier = Modifier) {
+    val ink = if (verified) MaterialTheme.minColors.okInk else MaterialTheme.minColors.text2
+    Row(
+        modifier = modifier
+            .clip(MinShapes.statusChip)
+            .background(if (verified) softFill(MaterialTheme.minColors.ok) else MaterialTheme.minColors.surface2)
+            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s4),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
+    ) {
+        Icon(if (verified) MinIcons.Check2 else MinIcons.Info, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
+        Text(
+            stringResource(if (verified) R.string.peer_verified else R.string.peer_unverified),
+            color = ink,
+            style = MaterialTheme.typography.labelMedium,
+        )
+    }
+}
+
+/** The two ways to verify, then the addresses; split off for the 256-register limit. */
+@Composable
+private fun PeerChecks(
+    peerName: String,
+    number: String?,
+    verified: Boolean,
+    onVerified: (Boolean) -> Unit,
+    onScan: () -> Unit,
+    addresses: @Composable () -> Unit,
+    qr: @Composable () -> Unit,
+) {
+    SettingsGroup(
+        label = stringResource(R.string.peer_meet_label),
+        footer = stringResource(R.string.peer_meet_footer),
+        modifier = Modifier.placeTag(ChatsPlace.PEER_MEET),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(MinSpacing.s16),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            qr()
+            Text(
+                stringResource(R.string.peer_meet_hint, peerName),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = MinSpacing.s12),
+            )
+            VerifyScanButton(onScan = onScan)
+        }
+    }
+    SettingsGroup(
+        label = stringResource(R.string.peer_remote_label),
+        footer = stringResource(R.string.peer_remote_footer),
+        modifier = Modifier.placeTag(ChatsPlace.PEER_REMOTE),
+    ) {
+        NumberGrid(number)
+        SettingsRow(
+            title = stringResource(R.string.peer_mark_verified),
+            subtitle = stringResource(R.string.peer_mark_verified_sub),
+            trailing = Trailing.Switch(verified),
+            onToggle = onVerified,
+            modifier = Modifier.placeTag(ChatsPlace.PEER_VERIFIED_SWITCH),
+        )
+    }
+    addresses()
+}
+
+/** TASK-633 п.3: "Scan their code" — the other half of the in-person check. */
+@Composable
+internal fun VerifyScanButton(onScan: () -> Unit) {
+    TonalButton(
+        stringResource(R.string.verify_scan),
+        onScan,
+        wide = true,
+        icon = MinIcons.Qr,
+        modifier = Modifier.padding(top = MinSpacing.s12).placeTag(ChatsPlace.PEER_SCAN),
+    )
+}
+
+/**
+ * The 40 digits as 8 groups of 5 in a grid of four, in the text face with
+ * digits of one width — not monospace (П15). Unwrapped at font 1.3.
+ */
+@Composable
+private fun NumberGrid(number: String?) {
+    val groups = number?.split(' ')?.filter { it.isNotEmpty() }
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s16).placeTag(ChatsPlace.PEER_NUMBER),
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+    ) {
+        if (groups == null || groups.size != GROUPS) {
+            Text(
+                stringResource(R.string.verify_bad_hash),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            return@Column
+        }
+        groups.chunked(GROUPS_PER_ROW).forEach { line ->
+            Row(modifier = Modifier.fillMaxWidth()) {
+                line.forEach { g ->
                     Text(
-                        stringResource(R.string.verify_instruction),
-                        color = MaterialTheme.minColors.text2,
-                        style = MaterialTheme.typography.bodyMedium,
+                        g,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = TABULAR),
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1f),
                     )
-                    Spacer(Modifier.height(MinSpacing.s16))
-                    Surface(
-                        shape = MinShapes.card,
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            number ?: stringResource(R.string.verify_bad_hash),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.headlineSmall,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = MinSpacing.s20, horizontal = MinSpacing.s12),
-                        )
-                    }
-                    // TASK-470: which node the contact is, comparable with the CLI.
-                    Spacer(Modifier.height(MinSpacing.s12))
-                    VerifyAddresses(peerHashHex = peerHashHex, ownHashHex = s.ownDestHashHex)
-                    Spacer(Modifier.height(MinSpacing.s20))
-                    Text(
-                        stringResource(R.string.verify_qr_hint),
-                        color = MaterialTheme.minColors.text2,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Spacer(Modifier.height(MinSpacing.s12))
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        VerifyCardQr()
-                    }
-                    Spacer(Modifier.height(MinSpacing.s16))
-                    VerifyScanButton(onScan = { scanning = true })
-                    Spacer(Modifier.height(MinSpacing.s20))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .switchRow(on = verified) {
-                                verified = it
-                                nodeVm.contacts.setContactVerified(peerHashHex, it)
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                stringResource(R.string.verify_mark_verified),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                            Text(
-                                stringResource(R.string.verify_mark_verified_sub),
-                                color = MaterialTheme.minColors.text2,
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-                        Switch(checked = verified, onCheckedChange = null)
-                    }
                 }
             }
         }
     }
 }
 
-/** TASK-633 п.3: "Scan their QR" — the other half of the in-person check. */
-@Composable
-internal fun VerifyScanButton(onScan: () -> Unit) {
-    CardButton(MinIcons.Qr, stringResource(R.string.verify_scan), onScan, Modifier.fillMaxWidth())
-}
+/** Groups in a safety number, and in one row of the grid. */
+private const val GROUPS = 8
+private const val GROUPS_PER_ROW = 4
+
+/** The OpenType feature for digits of one width. */
+private const val TABULAR = "tnum"
 
 /** Deriving the number is safe against an invalid hash (the UI must not crash). */
 @Composable
@@ -210,7 +320,7 @@ private fun rememberSafetyNumber(ownHashHex: String, peerHashHex: String): Strin
 @Composable
 private fun Centered(text: String) {
     Box(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxWidth().padding(MinSpacing.s32).placeTag(ChatsPlace.PEER_LOADING),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, color = MaterialTheme.minColors.text2)
@@ -235,13 +345,41 @@ private fun VerifyCardQr(cardVm: NfcExchangeViewModel = viewModel()) {
             .size(VERIFY_QR)
             .clip(MinShapes.qrCard)
             .background(QrPaper)
-            .padding(MinSpacing.s16),
+            .padding(MinSpacing.s12)
+            .placeTag(ChatsPlace.PEER_QR),
     ) {
         card.qrFrames?.let { AnimatedQr(frames = it, modifier = Modifier.fillMaxSize()) }
     }
 }
 
-private val VERIFY_QR = 240.dp
+private val VERIFY_QR = 200.dp
 
-/** TASK-658: the contact's avatar at the top of its profile. */
-private val PROFILE_AVATAR = 72.dp
+/** TASK-658: the contact's avatar at the top of its card. */
+private val PROFILE_AVATAR = 88.dp
+
+/** 4.1 and 4.2 without a node: the checks with a QR stand-in, unverified and verified. */
+@MinPreviews
+@Composable
+private fun PeerChecksPreview() {
+    MinPreviewSurface {
+        // Scrolls like the screen does, so a long render is cut at the bottom, not squeezed.
+        Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = MinSpacing.s16)) {
+            PeerHead("a3f91c278e40aa01", "Аня", null, "рядом · Bluetooth", verified = false)
+            VerifiedChip(verified = true, Modifier.align(Alignment.CenterHorizontally).padding(top = MinSpacing.s8))
+            PeerChecks(
+                peerName = "Аня",
+                number = "12043 88715 30962 47118 59230 06481 73359 21907",
+                verified = false,
+                onVerified = {},
+                onScan = {},
+                addresses = {
+                    VerifyAddresses(
+                        peerHashHex = "c99781df2ad95eedab7f60a32fabce57e29f8d41707a895d",
+                        ownHashHex = "5e0d9b21c4a8f3760e1d2b9a4c7f8e3d6a5b0c1f2e9d8a74",
+                    )
+                },
+                qr = { Box(Modifier.size(VERIFY_QR).clip(MinShapes.qrCard).background(QrPaper)) },
+            )
+        }
+    }
+}

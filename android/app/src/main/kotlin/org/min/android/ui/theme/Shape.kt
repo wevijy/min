@@ -21,9 +21,6 @@ object MinShapes {
     /** TASK-667: the thumbnail or icon tile in a reply's quote, small as Telegram's. */
     val quoteThumb = RoundedCornerShape(4.dp)
 
-    /** Underline of the selected chat folder (`.folder-tab::after`). */
-    val folderIndicator = RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)
-
     /** A row of a sheet's option list (`.menu-item`). */
     val menuItem = RoundedCornerShape(6.dp)
 

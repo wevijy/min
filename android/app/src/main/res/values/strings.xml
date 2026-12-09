@@ -320,7 +320,6 @@
     <string name="chat_msg_actions">Message actions</string>
     <!-- TASK-673: the long-press peek of a chat -->
     <string name="chat_peek_open">Open chat</string>
-    <string name="chat_peek_hint">Messages stay unread</string>
     <string name="chat_row_actions">Chat actions</string>
     <plurals name="chat_unread_cd">
         <item quantity="one">%1$d unread</item>
@@ -692,8 +691,6 @@
     <string name="group_leave_body">You will leave \"%1$s\". Local messages of this group will be removed. The others get a notice, but new messages will keep going to you as well until the owner removes you from the group.</string>
     <string name="group_leave_confirm">Leave</string>
     <!-- UX-unified: empty main feed + new-conversation bottom sheet -->
-    <string name="chats_empty">Your chats, groups and channels appear here. Tap + to start.</string>
-    <string name="chats_empty_direct">Your chats appear here. Tap + to start.</string>
     <!-- MSGR-SEARCH: global message search -->
     <string name="search_hint">Search messages</string>
     <string name="search_clear">Clear</string>
@@ -706,7 +703,7 @@
     </plurals>
     <string name="search_more">Search further</string>
     <string name="new_conv_title">New conversation</string>
-    <string name="new_conv_add_contact_sub">Show your contact card, scan a friend\'s, or tap phones</string>
+    <string name="new_conv_add_contact_sub">Your card, a QR code or a tap</string>
     <string name="new_conv_no_contacts">No contacts yet. Add the first one: show your contact card or scan a friend\'s.</string>
     <string name="new_conv_group_title">New group</string>
     <string name="new_conv_group_sub">Private group: everyone posts, end-to-end encrypted</string>
@@ -783,14 +780,9 @@
     <string name="licenses_error">Could not read the list of licences. Close this screen and open it again.</string>
     <string name="licenses_group_header" translatable="false">%1$s · %2$d</string>
     <string name="licenses_row_sub" translatable="false">%1$s · %2$s</string>
-    <string name="verify_title">Verify contact</string>
     <string name="verify_loading">Loading…</string>
-    <string name="verify_instruction">Compare this number with the other person over a trusted channel (in person or by call). If it matches, only the two of you can read this conversation.</string>
     <string name="verify_bad_hash">— couldn\'t get the number —</string>
-    <string name="verify_qr_hint">Your contact card — when you meet, have the other person film it from Contacts → Add contact → Scan and hold until all frames are collected (the contact becomes verified by itself):</string>
     <string name="verify_scan">Scan their QR</string>
-    <string name="verify_mark_verified">Mark as verified</string>
-    <string name="verify_mark_verified_sub">After you have compared the number by hand</string>
     <string name="verify_peer_address">Contact\'s address</string>
     <string name="verify_own_address">Your address</string>
     <string name="msg_status_stored_on_node">On a node, not picked up yet</string>
@@ -988,10 +980,38 @@
     <string name="backup_with_files_sub">%1$s more in the backup</string>
     <string name="backup_with_files_sub_unknown">Without them, files show as freed after a restore</string>
     <string name="backup_restored_missing">Restored. Files not in the backup: %1$d</string>
+    <!-- TASK-676: chats, contacts and the contact card redesigned (design page chats-v1). -->
+    <string name="chats_empty_title_direct">Your chats will be here</string>
+    <string name="chats_empty_title_all">Your chats, groups and channels will be here</string>
+    <string name="chats_empty_body">Add your first contact: show your card or scan a friend\'s.</string>
+    <string name="chats_search_close">Close search</string>
+    <string name="chat_peek_hint_peer">%1$s won\'t know you read it</string>
+    <string name="new_conv_contacts">Contacts</string>
+    <string name="contacts_near">Nearby</string>
+    <string name="contacts_others">Others</string>
+    <string name="contacts_nobody_near">None of your contacts is nearby. When someone is, they show up here on their own.</string>
+    <string name="contacts_radio_both">Searching nearby over Wi-Fi and Bluetooth</string>
+    <string name="contacts_radio_wifi">Searching over Wi-Fi</string>
+    <string name="contacts_radio_ble">Searching over Bluetooth</string>
+    <string name="contacts_radio_none">Not searching nearby: Wi-Fi is off</string>
+    <string name="contacts_radio_ble_down">Bluetooth isn\'t working: %1$s</string>
+    <string name="contacts_radio_fix">Fix</string>
+    <string name="contacts_empty_title">No contacts yet</string>
+    <string name="contacts_empty_body">Show a friend your card or scan theirs, and they show up here.</string>
+    <string name="requests_hint_short">Until you accept, files don\'t download and reads aren\'t shown.</string>
+    <string name="requests_info_title">Before you accept</string>
+    <string name="peer_verified">Contact verified</string>
+    <string name="peer_unverified">Contact not verified</string>
+    <string name="peer_meet_label">In person</string>
+    <string name="peer_meet_hint">Let %1$s scan this code, and you scan the one on the other phone.</string>
+    <string name="peer_meet_footer">Once you have scanned each other, the contact becomes verified on its own.</string>
+    <string name="peer_remote_label">If you can\'t meet</string>
+    <string name="peer_remote_footer">Compare the number aloud, on a call. If it matches, only the two of you can read the conversation.</string>
+    <string name="peer_mark_verified">Marked verified</string>
+    <string name="peer_mark_verified_sub">If your numbers match</string>
+    <string name="peer_addresses_label">Addresses</string>
+    <string name="peer_addresses_footer">Needed only to match Min with a computer.</string>
     <!-- TASK-396: Nearby with contacts, the add-contact menu, the card sheet. -->
-    <string name="nearby_pane_nearby">Nearby · %1$d</string>
-    <string name="nearby_pane_contacts">All · %1$d</string>
-    <string name="nearby_hero_title">Looking for contacts nearby</string>
     <string name="battery_sheet_title">Let Min work in the background</string>
     <string name="battery_sheet_body">Min works without servers, so messages reach you in the background only while Min itself keeps running. Let it skip battery optimization, or the phone puts Min to sleep and messages wait until you open it.</string>
     <string name="battery_sheet_allow">Allow</string>
@@ -1017,9 +1037,6 @@
     <string name="ble_gate_btn_enable">Turn on Bluetooth</string>
     <string name="ble_gate_btn_location">Turn on location</string>
     <!-- TASK-454: the search card with the Wi-Fi and Bluetooth pills. -->
-    <string name="nearby_hero_hint_on">A contact next to you shows up here on their own.</string>
-    <string name="nearby_hero_hint_ble_down_wifi">Searching over Wi-Fi. Bluetooth is not working: %1$s.</string>
-    <string name="nearby_hero_hint_ble_down">Bluetooth is not working: %1$s.</string>
     <string name="nearby_ble_reason_no_permission">no permission</string>
     <string name="nearby_ble_reason_off">it is off on this phone</string>
     <string name="nearby_ble_reason_location_off">location is off</string>
@@ -1030,8 +1047,6 @@
     <string name="nearby_pill_on">on</string>
     <string name="nearby_pill_off">off</string>
     <string name="nearby_pill_down">not working</string>
-    <string name="nearby_pill_down_state">not working: %1$s</string>
-    <string name="nearby_pill_fix">fix</string>
     <string name="nearby_hero_open_net">open network settings</string>
     <!-- TASK-593: other Min devices next to the phone, never listed by name. -->
     <plurals name="nearby_strangers">
@@ -1051,7 +1066,6 @@
         <item quantity="other">%1$d requests to chat</item>
     </plurals>
     <string name="nearby_contacts_search">Search by name</string>
-    <string name="nearby_contacts_empty">No contacts yet. Add someone with the button below.</string>
     <string name="nearby_contacts_none_found">No one by that name</string>
     <string name="nearby_presence_near">nearby</string>
     <string name="nearby_presence_far">online · not nearby</string>

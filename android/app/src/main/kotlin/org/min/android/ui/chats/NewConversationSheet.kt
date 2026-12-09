@@ -34,7 +34,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import org.min.android.R
+import org.min.android.ui.components.ListSectionLabel
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.SettingsGroup
+import org.min.android.ui.components.SettingsRow
+import org.min.android.ui.components.Trailing
 import org.min.android.ui.contacts.CardSheetState
 import org.min.android.ui.contacts.ContactCardSheet
 import org.min.android.ui.nearby.ContactListRow
@@ -115,35 +119,41 @@ fun NewConversationSheet(
                 Text(
                     stringResource(R.string.new_conv_title),
                     color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleLarge,
                     // Same start inset as the rows below (20 dp), so the title lines up.
-                    modifier = Modifier.padding(horizontal = MinSpacing.s20, vertical = MinSpacing.s12),
+                    modifier = Modifier
+                        .padding(horizontal = MinSpacing.s20, vertical = MinSpacing.s8)
+                        .placeTag(ChatsPlace.NEW_CONV_TITLE),
                 )
             }
             item(key = "add") {
-                SheetOption(
-                    icon = MinIcons.PersonAdd,
-                    title = stringResource(R.string.nearby_add_contact),
-                    subtitle = stringResource(R.string.new_conv_add_contact_sub),
-                    onClick = onAdd,
-                )
-            }
-            if (GROUPS_AND_CHANNELS_SHOWN) {
-                item(key = "group") {
-                    SheetOption(
-                        icon = MinIcons.Nearby,
-                        title = stringResource(R.string.new_conv_group_title),
-                        subtitle = stringResource(R.string.new_conv_group_sub),
-                        onClick = onNewGroup,
+                // TASK-676 (§1.5): the actions as settings rows on one card.
+                SettingsGroup(modifier = Modifier.padding(bottom = MinSpacing.s4)) {
+                    SettingsRow(
+                        title = stringResource(R.string.nearby_add_contact),
+                        subtitle = stringResource(R.string.new_conv_add_contact_sub),
+                        icon = MinIcons.PersonAdd,
+                        trailing = Trailing.Chevron,
+                        onClick = onAdd,
+                        modifier = Modifier.placeTag(ChatsPlace.NEW_CONV_ADD),
                     )
-                }
-                item(key = "channel") {
-                    SheetOption(
-                        icon = MinIcons.Chat,
-                        title = stringResource(R.string.new_conv_channel_title),
-                        subtitle = stringResource(R.string.new_conv_channel_sub),
-                        onClick = onNewChannel,
-                    )
+                    if (GROUPS_AND_CHANNELS_SHOWN) {
+                        SettingsRow(
+                            title = stringResource(R.string.new_conv_group_title),
+                            subtitle = stringResource(R.string.new_conv_group_sub),
+                            icon = MinIcons.Users,
+                            trailing = Trailing.Chevron,
+                            onClick = onNewGroup,
+                            modifier = Modifier.placeTag(ChatsPlace.NEW_CONV_GROUP_CHANNEL),
+                        )
+                        SettingsRow(
+                            title = stringResource(R.string.new_conv_channel_title),
+                            subtitle = stringResource(R.string.new_conv_channel_sub),
+                            icon = MinIcons.Megaphone,
+                            trailing = Trailing.Chevron,
+                            onClick = onNewChannel,
+                        )
+                    }
                 }
             }
             if (contacts.isEmpty()) {
@@ -156,7 +166,16 @@ fun NewConversationSheet(
                             .fillMaxWidth()
                             .heightIn(min = MinDimens.touchTarget)
                             .clickable(role = Role.Button, onClick = onAdd)
-                            .padding(horizontal = MinSpacing.s20, vertical = MinSpacing.s16),
+                            .padding(horizontal = MinSpacing.s20, vertical = MinSpacing.s16)
+                            .placeTag(ChatsPlace.NEW_CONV_EMPTY),
+                    )
+                }
+            } else {
+                item(key = "label") {
+                    ListSectionLabel(
+                        stringResource(R.string.new_conv_contacts),
+                        count = contacts.size,
+                        modifier = Modifier.placeTag(ChatsPlace.NEW_CONV_CONTACTS),
                     )
                 }
             }

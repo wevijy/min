@@ -35,6 +35,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.ui.nfc.CardSource
 import org.min.android.R
+import org.min.android.ui.chats.ChatsPlace
+import org.min.android.ui.chats.placeTag
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.nearby.shortId
 import org.min.android.ui.theme.MinShapes
@@ -50,7 +52,10 @@ import org.min.android.ui.theme.minColors
 internal fun LinkField(link: CardLink, onPaste: (String) -> Unit, onClear: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     val bad = link is CardLink.Bad || link is CardLink.Refused
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MinSpacing.s8)) {
+    Column(
+        modifier = Modifier.fillMaxWidth().placeTag(ChatsPlace.CARD_LINK_FIELD),
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+    ) {
         Text(
             stringResource(R.string.card_link_label),
             color = MaterialTheme.minColors.text2,
@@ -121,7 +126,7 @@ private fun LinkError(link: CardLink) {
             stringResource(R.string.card_link_bad),
             color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.placeTag(ChatsPlace.CARD_LINK_BAD),
         )
         is CardLink.Refused -> ScanFailure(link.reason, CardSource.LINK)
         else -> Unit
@@ -142,7 +147,10 @@ internal fun LinkedCard(link: CardLink, onConfirm: () -> Unit, onWrite: (hash: S
                 stringResource(R.string.intro_link_confirm_id, shortId(link.hash)),
                 subtitleMono = true,
             )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().placeTag(ChatsPlace.CARD_LINKED),
+                horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+            ) {
                 CardPrimaryButton(MinIcons.PersonAdd, stringResource(R.string.intro_link_confirm_add), onConfirm, Modifier.weight(1f))
                 CardButton(MinIcons.Chat, stringResource(R.string.btn_write), { onWrite(link.hash, link.name) }, Modifier.weight(1f))
             }
@@ -168,7 +176,11 @@ internal fun LinkedCard(link: CardLink, onConfirm: () -> Unit, onWrite: (hash: S
 /** The viewfinder while a pasted card is shown: the link mark, the camera paused. */
 @Composable
 internal fun LinkMark() {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(MinSpacing.s16)) {
+    Column(
+        modifier = Modifier.placeTag(ChatsPlace.CARD_LINK_MARK),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s16),
+    ) {
         Box(
             modifier = Modifier.size(96.dp).clip(CircleShape).background(MaterialTheme.minColors.accent),
             contentAlignment = Alignment.Center,
