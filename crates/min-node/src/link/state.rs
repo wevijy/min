@@ -412,6 +412,12 @@ pub struct LinkRegistry {
     /// TASK-345: the source of the inbound packet being handled, between
     /// [`Self::begin_inbound`] and [`Self::end_inbound`].
     inbound_from: Option<TransportAddr>,
+    /// TASK-692: the Link MTU of the hop the inbound packet being handled
+    /// came by, beside [`Self::inbound_from`].
+    inbound_hop_mtu: Option<u32>,
+    /// TASK-692: Links of ours heard over a hop narrower than their MTU,
+    /// until the node takes them ([`Self::take_narrowed`]).
+    narrowed: Vec<[u8; LINK_ID_LEN]>,
     /// TASK-345: where each session's traffic goes; read by the node's
     /// transport, kept in step with the sessions here.
     routes: LinkRoutes,
@@ -475,13 +481,32 @@ impl LinkRegistry {
     /// once the packet opened under the Link key) is bound there at once, so
     /// what the handler sends in answer already goes there. The route
     /// follows the path the peer's packets take.
-    pub fn begin_inbound(&mut self, from: TransportAddr) {
+    ///
+    /// TASK-692: `hop_mtu` is the Link MTU of the hop `from` names
+    /// (`Transport::link_mtu_to`); a Link of ours it confirms with a larger
+    /// MTU is noted as narrowed.
+    pub fn begin_inbound(&mut self, from: TransportAddr, hop_mtu: u32) {
         self.inbound_from = Some(from);
+        self.inbound_hop_mtu = Some(hop_mtu);
     }
 
     /// TASK-345: the inbound packet is handled; see [`Self::begin_inbound`].
     pub fn end_inbound(&mut self) {
         self.inbound_from = None;
+        self.inbound_hop_mtu = None;
+    }
+
+    /// TASK-692: the Links of ours whose peer was heard over a hop narrower
+    /// than the MTU they settled at, each once, since the last call.
+    ///
+    /// The MTU is settled on the path the LinkRequest took and both ends
+    /// slice Resources by it, so a Link whose route moved onto a narrower
+    /// hop (the wire dropped, a keepalive probe found the peer over BLE)
+    /// keeps putting parts too long for that hop on it until it is raised
+    /// again. Only the initiator's Links are named: it is the side that can
+    /// raise the Link again, and the parts it receives tell it the path.
+    pub fn take_narrowed(&mut self) -> Vec<[u8; LINK_ID_LEN]> {
+        std::mem::take(&mut self.narrowed)
     }
 
     /// TASK-345: `peer` is gone; the sessions bound to it go to every
@@ -815,6 +840,12 @@ impl LinkRegistry {
         if let Some(s) = self.sessions.get_mut(link_id) {
             if let Some(from) = self.inbound_from {
                 self.routes.bind(*link_id, from);
+            }
+            if s.role == LinkRole::Initiator
+                && self.inbound_hop_mtu.is_some_and(|hop| hop < s.mtu)
+                && !self.narrowed.contains(link_id)
+            {
+                self.narrowed.push(*link_id);
             }
             s.last_inbound = at;
             s.awaiting_reply_since = None;

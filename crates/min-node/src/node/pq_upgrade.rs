@@ -1438,7 +1438,7 @@ async fn finish_failure<T: Transport>(
 
 /// `LINKCLOSE` under the Link's key (and under `pending_base`, the key the
 /// peer may already have switched to), then the Link and its satellites go.
-async fn close_link<T: Transport>(
+pub(super) async fn close_link<T: Transport>(
     link_id: [u8; 16],
     pending_base: Option<Zeroizing<[u8; 64]>>,
     transport: &T,

@@ -810,3 +810,39 @@ fn teardown_debug_does_not_print_the_link_key() {
     assert!(!shown.contains("171"), "key bytes in Debug: {shown}");
     assert!(shown.contains("SendTeardown"));
 }
+
+/// TASK-692: a Link of ours heard over a hop narrower than its MTU is named
+/// once; a hop as wide, a responder's Link and a packet outside an inbound
+/// hand-over are not.
+#[test]
+fn a_link_heard_over_a_narrower_hop_is_named_once() {
+    use min_transport::interface_kind::{BLE_LINK_MTU, TCP_LINK_MTU};
+    let t0 = Instant::now();
+    let wire = TransportAddr::Tcp("10.0.0.1:4242".parse().unwrap());
+    let radio = TransportAddr::Tcp("10.0.0.2:4242".parse().unwrap());
+    let (ours, theirs) = (link_id_of(1), link_id_of(2));
+    let mut reg = LinkRegistry::new();
+    for (n, role) in [(1, LinkRole::Initiator), (2, LinkRole::Responder)] {
+        let session = LinkSession {
+            mtu: TCP_LINK_MTU,
+            ..session_of(n, role, t0)
+        };
+        assert!(reg.insert(session).is_none());
+    }
+
+    reg.begin_inbound(wire, TCP_LINK_MTU);
+    assert!(reg.note_inbound(&ours, t0) && reg.note_inbound(&theirs, t0));
+    reg.end_inbound();
+    assert!(reg.take_narrowed().is_empty(), "a hop as wide as the Link");
+
+    reg.begin_inbound(radio, BLE_LINK_MTU);
+    for link in [ours, ours, theirs] {
+        assert!(reg.note_inbound(&link, t0));
+    }
+    reg.end_inbound();
+    assert_eq!(reg.take_narrowed(), vec![ours], "the initiator's, once");
+    assert!(reg.take_narrowed().is_empty(), "taken");
+
+    assert!(reg.note_inbound(&ours, t0));
+    assert!(reg.take_narrowed().is_empty(), "no hop handed over");
+}

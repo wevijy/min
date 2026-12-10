@@ -63,6 +63,7 @@ mod file_put;
 mod group_meta_recv;
 mod group_meta_send;
 mod held_queues;
+mod link_narrowed;
 mod link_route;
 mod metrics;
 mod nearby;
@@ -1661,10 +1662,16 @@ pub async fn node_loop<T: Transport>(
                 TransportEvent::Packet { from, packet } => {
                     // TASK-345: a Link the packet establishes or confirms is
                     // reachable where it came from.
-                    state.link_registry.begin_inbound(from);
+                    state
+                        .link_registry
+                        .begin_inbound(from, transport.link_mtu_to(&from));
                     recv::on_packet(from, packet, &env, &mut own_prekeys, &transport, &mut state)
                         .await;
                     state.link_registry.end_inbound();
+                    // TASK-692: a Link of ours whose path moved onto a
+                    // narrower hop is raised again at that hop's MTU.
+                    link_narrowed::raise_narrowed_again(&transport, &events_tx, &mut state)
+                        .await;
                 }
             }
         }
