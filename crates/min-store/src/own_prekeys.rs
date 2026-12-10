@@ -234,7 +234,13 @@ fn sweep_staging(path: &Path) -> Result<()> {
 /// `Ok(false)` the caller must re-read, while an error would have either
 /// caller replace the sidecar — the next write of `path` sweeps it
 /// ([`sweep_staging`]) and returns that error instead.
-fn create_owner_only_if_absent(path: &Path, blob: &[u8]) -> Result<bool> {
+///
+/// TASK-702: `min-cli` creates its secret files (`db.key`, wrapper state,
+/// TLS key) with this too. There several processes may create the same file
+/// at once; the sweep of one can then remove another's staging file before
+/// it is linked, and that creator gets an I/O error — loud, with nothing
+/// under `path` from it — as a creator losing an `O_EXCL` race does.
+pub fn create_owner_only_if_absent(path: &Path, blob: &[u8]) -> Result<bool> {
     sweep_staging(path)?;
     let staging = Staging::beside(path);
     let linked = (|| {
