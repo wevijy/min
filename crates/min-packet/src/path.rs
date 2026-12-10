@@ -152,7 +152,8 @@ impl PathRequest {
         }
 
         let flags_byte = buf[0];
-        let flags = PacketFlags::unpack(flags_byte);
+        let flags = PacketFlags::unpack(flags_byte)
+            .map_err(|_| PathParseError::UnsupportedFlags(flags_byte))?;
         let supported = !flags.context_flag
             && flags.destination_type == DestinationType::Plain
             && flags.packet_type == PacketType::Data

@@ -88,6 +88,10 @@ pub const ADV_FLAG_IS_REQUEST_SHIFT: u8 = 3;
 pub const ADV_FLAG_IS_RESPONSE_SHIFT: u8 = 4;
 /// Bit `x` — has_metadata (position 5).
 pub const ADV_FLAG_HAS_METADATA_SHIFT: u8 = 5;
+/// TASK-687: bits 6–7 of the flag byte are reserved. Neither this codec nor
+/// `python-rns` (`Resource.py:1307`) sets them, so a set bit names a meaning
+/// this build does not know: the advertisement is refused, not read without it.
+pub const ADV_FLAG_RESERVED_MASK: u8 = 0b1100_0000;
 
 use thiserror::Error;
 
@@ -116,6 +120,9 @@ pub enum ResourceCodecError {
     /// The nesting limit on skip was exceeded (forward-compat DoS guard).
     #[error("skip depth exceeded")]
     SkipDepth,
+    /// TASK-687: the flag byte sets a reserved bit ([`ADV_FLAG_RESERVED_MASK`]).
+    #[error("reserved advertisement flag bits in {0:#04x}")]
+    ReservedFlags(u8),
 }
 
 // ───────────────── umsgpack-subset writer (Python-3 path) ──────────
@@ -497,6 +504,9 @@ impl ResourceAdvertisement {
 
         let f = u8::try_from(f.ok_or(ResourceCodecError::MissingKey('f'))?)
             .map_err(|_| ResourceCodecError::WrongType('f'))?;
+        if f & ADV_FLAG_RESERVED_MASK != 0 {
+            return Err(ResourceCodecError::ReservedFlags(f));
+        }
         Ok(ResourceAdvertisement {
             t: t.ok_or(ResourceCodecError::MissingKey('t'))?,
             d: d.ok_or(ResourceCodecError::MissingKey('d'))?,
@@ -769,6 +779,57 @@ mod tests {
         assert_eq!(&pr[..32], &hash[..]);
         assert_eq!(&pr[32..], &proof[..]);
         assert_eq!(pack_resource_cancel(&hash), hash);
+    }
+
+    /// TASK-687: every value of the advertisement flags byte either decodes
+    /// into flags that compose back into the same byte, or is refused.
+    // The examined counts are printed: a zero reads with what was examined.
+    #[allow(clippy::print_stdout)]
+    #[test]
+    fn every_resource_flag_byte_is_known_or_refused() {
+        let base = ResourceAdvertisement {
+            t: 1,
+            d: 1,
+            n: 0,
+            h: vec![],
+            r: vec![],
+            o: vec![],
+            i: 1,
+            l: 1,
+            q: None,
+            f: 0,
+            m: vec![],
+        };
+        let (mut known, mut refused, mut misread) = (0usize, 0usize, Vec::new());
+        for f in 0u8..=255 {
+            let adv = ResourceAdvertisement { f, ..base.clone() };
+            match ResourceAdvertisement::unpack(&adv.pack(0)) {
+                Ok(back) => {
+                    let (e, c, s, u, p, x) = back.flags();
+                    if compose_adv_flags(e, c, s, u, p, x) == f {
+                        known += 1;
+                    } else {
+                        misread.push(f);
+                    }
+                }
+                Err(e) => {
+                    assert_eq!(e, ResourceCodecError::ReservedFlags(f));
+                    assert_ne!(f & ADV_FLAG_RESERVED_MASK, 0, "refused a known byte");
+                    refused += 1;
+                }
+            }
+        }
+        println!(
+            "flag bytes examined: 256, known: {known}, refused: {refused}, misread: {}",
+            misread.len()
+        );
+        assert_eq!(
+            known + refused + misread.len(),
+            256,
+            "enumeration incomplete"
+        );
+        assert!(misread.is_empty(), "misread flag bytes: {misread:02x?}");
+        assert_eq!((known, refused), (64, 192));
     }
 
     #[test]

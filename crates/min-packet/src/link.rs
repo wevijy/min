@@ -355,7 +355,8 @@ impl LinkRequest {
             });
         }
         let flags_byte = buf[0];
-        let flags = PacketFlags::unpack(flags_byte);
+        let flags = PacketFlags::unpack(flags_byte)
+            .map_err(|_| LinkParseError::UnsupportedFlags(flags_byte))?;
         let ok = !flags.context_flag
             && flags.header_type == HeaderType::Header1
             && flags.destination_type == DestinationType::Single
@@ -498,7 +499,8 @@ impl LinkProof {
             });
         }
         let flags_byte = buf[0];
-        let flags = PacketFlags::unpack(flags_byte);
+        let flags = PacketFlags::unpack(flags_byte)
+            .map_err(|_| LinkParseError::UnsupportedFlags(flags_byte))?;
         let ok = !flags.context_flag
             && flags.header_type == HeaderType::Header1
             && flags.destination_type == DestinationType::Link

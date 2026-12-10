@@ -265,7 +265,8 @@ impl DataPacket {
             });
         }
         let flags_byte = buf[0];
-        let flags = PacketFlags::unpack(flags_byte);
+        let flags = PacketFlags::unpack(flags_byte)
+            .map_err(|_| DataParseError::UnsupportedFlags(flags_byte))?;
         if flags.context_flag || flags.packet_type != PacketType::Data {
             return Err(DataParseError::UnsupportedFlags(flags_byte));
         }
@@ -334,6 +335,29 @@ mod tests {
     fn dummy_token(len: usize) -> Vec<u8> {
         // A simulated envelope of the minimal valid size, filled with 0xAB.
         vec![0xABu8; len.max(MIN_TOKEN_LEN)]
+    }
+
+    /// TASK-687: a frame whose `htype` is reserved (2 or 3) is refused, not
+    /// read as a relayed (HEADER_2) frame.
+    #[test]
+    fn data_frame_with_reserved_htype_is_refused() {
+        let wire = DataPacket::new([0x5A; ADDRESS_LEN], dummy_token(0), CONTEXT_NONE).to_bytes();
+        assert!(
+            DataPacket::from_bytes(&wire).is_ok(),
+            "control: htype 0 parses"
+        );
+        let mut accepted = Vec::new();
+        for htype in [2u8, 3] {
+            let mut bad = wire.clone();
+            bad[0] = (bad[0] & 0b0011_1111) | (htype << 6);
+            if let Ok(p) = DataPacket::from_bytes(&bad) {
+                accepted.push((htype, p.relayed));
+            }
+        }
+        assert!(
+            accepted.is_empty(),
+            "reserved htype accepted as (htype, relayed): {accepted:?}"
+        );
     }
 
     /// TASK-170 §3.3: a pair ack travels open, shorter than any AEAD

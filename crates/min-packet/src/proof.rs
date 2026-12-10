@@ -164,7 +164,8 @@ impl ProofPacket {
             });
         }
         let flags_byte = buf[0];
-        let flags = PacketFlags::unpack(flags_byte);
+        let flags = PacketFlags::unpack(flags_byte)
+            .map_err(|_| ProofParseError::UnsupportedFlags(flags_byte))?;
         if flags.packet_type != PacketType::Proof
             || flags.destination_type != DestinationType::Single
             || flags.header_type != HeaderType::Header1

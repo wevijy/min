@@ -646,7 +646,7 @@ fn one_to_one_secure_band(alice: &PrivateIdentity, bob: &PrivateIdentity) -> BTr
 /// The packet class as the relay reads it: `destination_type` from the flags byte and
 /// the `context` byte. Both sit at fixed positions and are not encrypted.
 fn wire_class(wire: &[u8]) -> (min_packet::PacketDestinationType, u8) {
-    let flags = min_packet::PacketFlags::unpack(wire[0]);
+    let flags = min_packet::PacketFlags::unpack(wire[0]).expect("own frame: htype 0 or 1");
     let addr_len = match flags.destination_type {
         min_packet::PacketDestinationType::Link => min_packet::link::LINK_ID_LEN,
         _ => ADDRESS_LEN,

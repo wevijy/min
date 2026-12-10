@@ -9,11 +9,23 @@
 //!  htype| cflag | transport | dest_type | packet_type
 //! ```
 //! Where:
-//! - `htype` (2 bits): HEADER_1 = 0, HEADER_2 = 1.
+//! - `htype` (2 bits): HEADER_1 = 0, HEADER_2 = 1; 2 and 3 are reserved and
+//!   refused ([`ReservedHeaderType`]). Bit 7 set is also the IFAC wrapper bit
+//!   (`min_transport::IFAC_WRAPPED_BIT`), stripped before a frame is parsed.
 //! - `cflag` (1 bit): context_flag, set for a context-dependent flag (e.g. ratchet present).
 //! - `transport` (1 bit): BROADCAST = 0, TRANSPORT = 1.
 //! - `dest_type` (2 bits): SINGLE = 0, GROUP = 1, PLAIN = 2, LINK = 3.
 //! - `packet_type` (2 bits): DATA = 0, ANNOUNCE = 1, LINKREQUEST = 2, PROOF = 3.
+
+/// TASK-687: the flags byte names a reserved `htype` (2 or 3). Such a frame
+/// is refused rather than read as [`HeaderType::Header2`]: its layout is
+/// unknown to this build, so every field after the flags would be misread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("reserved header type in flags byte {flags:#04x}")]
+pub struct ReservedHeaderType {
+    /// The refused flags byte.
+    pub flags: u8,
+}
 
 /// The `htype` bits: whether the frame carries a `transport_id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,13 +111,15 @@ impl PacketFlags {
             | (self.packet_type as u8)
     }
 
-    /// Decode a `flags` byte. Never fails: the reserved `htype` values 2
-    /// and 3 decode as [`HeaderType::Header2`].
-    pub fn unpack(byte: u8) -> Self {
-        Self {
+    /// Decode a `flags` byte. TASK-687: the reserved `htype` values 2 and 3
+    /// are refused; every other byte decodes into a value that packs back
+    /// into the same byte.
+    pub fn unpack(byte: u8) -> Result<Self, ReservedHeaderType> {
+        Ok(Self {
             header_type: match (byte >> 6) & 0b11 {
                 0 => HeaderType::Header1,
-                _ => HeaderType::Header2,
+                1 => HeaderType::Header2,
+                _ => return Err(ReservedHeaderType { flags: byte }),
             },
             context_flag: (byte >> 5) & 0b1 != 0,
             transport_type: match (byte >> 4) & 0b1 {
@@ -124,7 +138,7 @@ impl PacketFlags {
                 2 => PacketType::LinkRequest,
                 _ => PacketType::Proof,
             },
-        }
+        })
     }
 }
 
@@ -132,7 +146,7 @@ impl PacketFlags {
 /// alone; `None` for a frame not addressed to a Link, or too short to hold
 /// the field. Lets a sender route a Link's packet without parsing it whole.
 pub fn link_target(frame: &[u8]) -> Option<[u8; crate::link::LINK_ID_LEN]> {
-    let flags = PacketFlags::unpack(*frame.first()?);
+    let flags = PacketFlags::unpack(*frame.first()?).ok()?;
     if flags.destination_type != DestinationType::Link {
         return None;
     }
@@ -200,7 +214,7 @@ mod tests {
             packet_type: PacketType::Announce,
         };
         assert_eq!(f.pack(), 0x01);
-        assert_eq!(PacketFlags::unpack(0x01), f);
+        assert_eq!(PacketFlags::unpack(0x01), Ok(f));
     }
 
     #[test]
@@ -216,16 +230,44 @@ mod tests {
         assert_eq!(f.pack(), 0x21);
     }
 
+    /// TASK-687: every value of the flags byte either decodes into a type
+    /// that packs back into the same byte, or is refused — and refused are
+    /// exactly the reserved `htype` values 2 and 3.
+    // The examined counts are printed: a zero reads with what was examined.
+    #[allow(clippy::print_stdout)]
+    #[test]
+    fn every_header_flag_byte_is_known_or_refused() {
+        let (mut known, mut refused, mut misread) = (0usize, 0usize, Vec::new());
+        for byte in 0u8..=255 {
+            match PacketFlags::unpack(byte) {
+                Ok(f) if f.pack() == byte => known += 1,
+                Ok(_) => misread.push(byte),
+                Err(e) => {
+                    assert_eq!(e, ReservedHeaderType { flags: byte });
+                    assert!(byte >> 6 >= 2, "refused a known htype: {byte:#04x}");
+                    refused += 1;
+                }
+            }
+        }
+        println!(
+            "flags bytes examined: 256, known: {known}, refused: {refused}, misread: {}",
+            misread.len()
+        );
+        assert!(misread.is_empty(), "misread flags bytes: {misread:02x?}");
+        assert_eq!((known, refused), (128, 128));
+    }
+
     #[test]
     fn flags_pack_unpack_roundtrip_valid_range() {
         // header_type takes 2 bits, but reference RNS accepts only 0 (Header1) and 1 (Header2).
-        // Values 2 and 3 are reserved in Reticulum-protocol — our parser maps them to Header2,
-        // so the roundtrip is checked only on valid bytes (bits 7-6 ∈ {00, 01}).
+        // Values 2 and 3 are reserved and refused (TASK-687,
+        // `every_header_flag_byte_is_known_or_refused`), so the roundtrip is
+        // checked only on valid bytes (bits 7-6 ∈ {00, 01}).
         for byte in 0u8..=255u8 {
             if (byte >> 6) & 0b11 > 1 {
                 continue;
             }
-            let parsed = PacketFlags::unpack(byte);
+            let parsed = PacketFlags::unpack(byte).expect("htype 0 or 1");
             assert_eq!(
                 parsed.pack(),
                 byte,

@@ -325,6 +325,15 @@ fn seeded_announce_raw(seed: u64) -> Vec<u8> {
     AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac").to_bytes()
 }
 
+/// TASK-687: a wrapped frame always carries bit 7, which is also a reserved
+/// `htype`, so the parser refuses it whatever the rest says. The structure the
+/// seed is chosen for is read with that bit cleared.
+fn without_wrapped_bit(framed: &[u8]) -> Vec<u8> {
+    let mut unmarked = framed.to_vec();
+    unmarked[0] &= !crate::ifac::IFAC_WRAPPED_BIT;
+    unmarked
+}
+
 /// What [`ANNOUNCE_MASK_SEED`] was found by. Not a check — an instrument: it is kept
 /// next to the constant, so that it can be re-found after any change
 /// to the announce format or the IFAC wrapper (then the former seed will stop
@@ -354,7 +363,7 @@ fn search_a_seed_that_masks_into_an_announce() {
         // The same question claim 1 of the acceptance asks: the IFAC gate in
         // `try_parse_packet` now refuses every foreign frame, so the search asks
         // the parser below it.
-        if min_packet::AnnouncePacket::from_bytes(&framed).is_ok() {
+        if min_packet::AnnouncePacket::from_bytes(&without_wrapped_bit(&framed)).is_ok() {
             println!("FOUND: seed = {seed}, flags = 0x{f:02x}");
             println!("seeds examined: {}", seed + 1);
             println!("of which flags Announce+Single: {flags_hit}");
@@ -405,7 +414,9 @@ fn the_seeded_frame_is_byte_stable() {
 /// Three claims, and each distinguishes its own diagnosis:
 /// 1. the seed has not gone stale — the frame is still a STRUCTURALLY valid `Announce`
 ///    (`AnnouncePacket::from_bytes` passes the gate, which stands higher, in
-///    `try_parse_packet`); red here = the format changed, NOT "the gate";
+///    `try_parse_packet`); red here = the format changed, NOT "the gate".
+///    TASK-687: bit 7 is also a reserved `htype`, so the parser itself now
+///    refuses the frame; the structure is checked with that bit cleared;
 /// 2. `try_parse_packet` no longer returns it;
 /// 3. over real UDP it no longer arrives — the positive control with the same bytes and
 ///    the same sockets, but without the wrapper, is the control.
@@ -417,10 +428,14 @@ async fn a_constructed_frame_no_longer_crosses_into_a_receiver_without_a_segment
         .into_owned();
 
     assert!(
-        min_packet::AnnouncePacket::from_bytes(&framed).is_ok(),
+        min_packet::AnnouncePacket::from_bytes(&without_wrapped_bit(&framed)).is_ok(),
         "seed {ANNOUNCE_MASK_SEED} no longer yields a structurally valid \
              Announce — re-find it with `search_a_seed_that_masks_into_an_announce`; \
              this is NOT about the gate"
+    );
+    assert!(
+        min_packet::AnnouncePacket::from_bytes(&framed).is_err(),
+        "the parser reads the reserved htype of a wrapped frame again (TASK-687)"
     );
     assert!(
         crate::ifac::has_ifac_wrapped_bit(&framed),

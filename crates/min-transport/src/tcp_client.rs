@@ -515,7 +515,11 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
     if raw[0] == PREAUTH_FRAG_MARKER && crate::preauth_frag::header_high_bytes_are_free(&raw[1..]) {
         return Some(IncomingPacket::PreauthFragment(raw[1..].to_vec()));
     }
-    let flags = PacketFlags::unpack(raw[0]);
+    // TASK-687: a reserved `htype` (2 or 3) is exactly a flags byte with bit 7
+    // set, so the IFAC gate above has already dropped and counted it.
+    let Ok(flags) = PacketFlags::unpack(raw[0]) else {
+        return None;
+    };
     match (flags.packet_type, flags.destination_type) {
         (PacketType::Announce, PacketDestinationType::Single) => {
             match AnnouncePacket::from_bytes(raw) {

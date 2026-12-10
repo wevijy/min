@@ -39,7 +39,7 @@ pub use hdlc::{
 };
 pub use header::{
     link_target, DestinationType as PacketDestinationType, HeaderType, PacketFlags, PacketType,
-    TransportType,
+    ReservedHeaderType, TransportType,
 };
 pub use identify::{
     IdentifyError, IdentifyProof, LINKIDENTIFY_CONTEXT, LINK_ID_LEN as IDENTIFY_LINK_ID_LEN,

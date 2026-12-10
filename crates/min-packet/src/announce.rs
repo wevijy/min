@@ -269,7 +269,8 @@ impl AnnouncePacket {
         }
 
         let flags_byte = buf[0];
-        let flags = PacketFlags::unpack(flags_byte);
+        let flags = PacketFlags::unpack(flags_byte)
+            .map_err(|_| AnnounceParseError::UnsupportedFlags(flags_byte))?;
         let supported_base = !flags.context_flag
             && flags.destination_type == DestinationType::Single
             && flags.packet_type == PacketType::Announce;
