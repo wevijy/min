@@ -366,3 +366,58 @@ async fn a_heard_receipt_or_delete_for_nothing_emits_nothing() {
          ones are not told"
     );
 }
+
+/// TASK-686 AC#2: the peer's edit of its message that needs a feature this
+/// build does not know is not applied — the text stays, no `EditApplied` is
+/// told. What goes up instead is a message with nothing to show, the one the
+/// interface draws as "needs a newer version of Min". Measured before the
+/// change, on the same scene: the edit applied (`edit_content = "new"`,
+/// `EditApplied { count: 1 }`). The control is the same edit without the
+/// mark, applied.
+#[tokio::test(start_paused = true)]
+async fn an_edit_needing_an_unknown_feature_is_not_applied() {
+    let me = PrivateIdentity::generate();
+    let alice = PrivateIdentity::generate();
+    let peer = delivery_hash(&alice);
+    let mut probed = 0;
+    for (need, shown, edits_told, empty_told) in [
+        (&["x"][..], "theirs", 0usize, 1usize),
+        (&[][..], "new", 1, 0),
+    ] {
+        let store = min_store::Store::open_in_memory().unwrap();
+        target_row(&store, peer, false);
+        let wire = min_lxmf::build_edit_message_needing(
+            &alice,
+            [0x09; ADDRESS_LEN],
+            MSG_TS + 10.0,
+            MSG_TS,
+            "new",
+            need,
+        );
+        let parsed = min_lxmf::parse(&wire).expect("parse edit");
+        let told = told_for(
+            &store,
+            &me,
+            crate::events::LxmfOutcome::from_parsed(parsed, true),
+        );
+        let row = &store.inbox_list(10).unwrap()[0];
+        let text = row.edit_content.clone().unwrap_or(row.content.clone());
+        let edits = told
+            .iter()
+            .filter(|ev| matches!(ev, NodeEvent::EditApplied { count, .. } if *count > 0))
+            .count();
+        let empty = told
+            .iter()
+            .filter(
+                |ev| matches!(ev, NodeEvent::LxmfReceived { content, .. } if content.is_empty()),
+            )
+            .count();
+        assert_eq!(
+            (String::from_utf8(text).unwrap().as_str(), edits, empty),
+            (shown, edits_told, empty_told),
+            "need={need:?}: (text shown, edits told, empty messages told)"
+        );
+        probed += 1;
+    }
+    assert_eq!(probed, 2, "execution note: both arms ran");
+}

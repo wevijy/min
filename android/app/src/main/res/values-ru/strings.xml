@@ -611,6 +611,8 @@
     <string name="chat_edit_title">Изменить сообщение</string>
     <string name="chat_edit_save">Сохранить</string>
     <string name="chat_msg_edited">(ред.)</string>
+    <!-- TASK-686: полученное сообщение, которое эта версия не может показать -->
+    <string name="chat_msg_needs_newer_app">Это сообщение требует более новой версии Min</string>
     <!-- TASK-417: удаление сообщения у себя или у всех -->
     <string name="chat_msg_delete_title">Удалить сообщение?</string>
     <string name="chat_msg_delete_warning">«Удалить у всех» попросит приложение собеседника тоже стереть сообщение. Удаление не гарантировано: у собеседника могла остаться копия в его бэкапе, и восстановление из бэкапа вернёт сообщение.</string>

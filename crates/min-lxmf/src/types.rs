@@ -308,6 +308,15 @@ pub struct LxmfMessage {
     /// (`min:voice`). Stated by the sender, never guessed from the name;
     /// `false` beside any shape other than exactly one file.
     pub voice: bool,
+    /// TASK-686: `true` ⇒ `min:need` names a feature this build does not
+    /// know ([`UNDERSTOOD_FEATURES`]), or its value is malformed. The parse
+    /// has then already emptied the message: title, content, attachments
+    /// and every field that changes other state are gone; only `ttl_secs`,
+    /// `channel_id` and `relayed_from` (where the message belongs and how
+    /// long it lives) are kept. The receiver stores and shows it as a
+    /// message with nothing to show, which the interface draws as "needs a
+    /// newer version of Min".
+    pub not_understood: bool,
 }
 
 /// `GROUP-CONTROL-NO-APPLY-ACK`: the pair `(group_id, epoch)` from

@@ -3316,3 +3316,189 @@ fn no_group_ack_key_byte_identical() {
         );
     }
 }
+
+// ───────────── TASK-686: must-understand (`min:need`) ─────────────
+
+/// TASK-686 AC#1. A message whose `min:need` names a feature this build does
+/// not know is "not understood", and the parse has already emptied it: no
+/// text, no attachment, no field that changes other state (the reaction
+/// here), so no receive path can apply a part of it. Kept: where it belongs
+/// and how long it lives. Measured before the change: the same message
+/// parsed whole, the edit of an edit message included.
+///
+/// The control is the same message without the mark, read whole.
+#[test]
+fn a_message_needing_an_unknown_feature_is_not_understood() {
+    let alice = PrivateIdentity::generate();
+    let dest = make_dest(&PrivateIdentity::generate().public());
+    let channel = "ab".repeat(ROSTER_ID_HEX_LEN / 2);
+    let files = [("a.bin".to_string(), vec![1u8; 4])];
+    let wire = |need: &[&str]| {
+        let payload = encode_payload(EncodePayloadArgs {
+            timestamp: 1700.0,
+            title: b"t",
+            content: b"hello",
+            ttl_secs: Some(60),
+            files: &files,
+            channel_id_hex: Some(&channel),
+            reaction: Some((1600.0, "x")),
+            need,
+            ..Default::default()
+        });
+        assemble_signed_wire(&alice, dest, &payload)
+    };
+    let needing_wire = wire(&["x"]);
+    let needing = parse(&needing_wire).unwrap();
+    let plain = parse(&wire(&[])).unwrap();
+
+    assert!(
+        needing.not_understood,
+        "an unknown feature is not understood"
+    );
+    assert_eq!(
+        (
+            needing.title.len(),
+            needing.content.len(),
+            needing.files.len(),
+            needing.reaction.is_some()
+        ),
+        (0, 0, 0, false),
+        "nothing of it is read"
+    );
+    assert_eq!(
+        (needing.ttl_secs, needing.channel_id.as_deref()),
+        (Some(60), Some(channel.as_str())),
+        "where it belongs and how long it lives are kept"
+    );
+    verify(&needing, &alice.public(), &needing_wire).expect("the signature still covers it");
+
+    assert!(!plain.not_understood, "control: no mark, understood");
+    assert_eq!(
+        (
+            plain.content.as_slice(),
+            plain.files.len(),
+            plain.reaction.is_some()
+        ),
+        (&b"hello"[..], 1, true),
+        "control: read whole"
+    );
+}
+
+/// TASK-686: the edit as the decoder sees it — `edit_ref` is gone, so no
+/// receiver can apply it. The node's half is
+/// `an_edit_needing_an_unknown_feature_is_not_applied` (min-node).
+#[test]
+fn an_edit_needing_an_unknown_feature_carries_no_edit() {
+    let alice = PrivateIdentity::generate();
+    let dest = make_dest(&PrivateIdentity::generate().public());
+    let needing = parse(&build_edit_message_needing(
+        &alice,
+        dest,
+        1700.0,
+        1600.0,
+        "new",
+        &["x"],
+    ))
+    .unwrap();
+    let plain = parse(&build_edit_message(&alice, dest, 1700.0, 1600.0, "new")).unwrap();
+    assert_eq!(
+        (needing.not_understood, needing.edit_ref.is_some()),
+        (true, false)
+    );
+    assert_eq!(
+        (plain.not_understood, plain.edit_ref.is_some()),
+        (false, true),
+        "control: the same edit without the mark"
+    );
+}
+
+/// The wire of an edit `{edit_t, edit_c, min:need: <need>}` with content
+/// `hi`; `need = None` leaves the key out.
+fn edit_with_raw_need(need: Option<&[u8]>) -> Vec<u8> {
+    let mut f = Vec::new();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+    rmp::encode::write_map_len(&mut f, 2 + u32::from(need.is_some())).unwrap();
+    rmp::encode::write_str(&mut f, "min:edit_t").unwrap();
+    rmp::encode::write_f64(&mut f, 1600.0).unwrap();
+    rmp::encode::write_str(&mut f, "min:edit_c").unwrap();
+    rmp::encode::write_str(&mut f, "new").unwrap();
+    if let Some(value) = need {
+        rmp::encode::write_str(&mut f, "min:need").unwrap();
+        f.extend_from_slice(value);
+    }
+    wire_with_fields(b"hi", &f)
+}
+
+/// TASK-686: unlike every other `min:` key, a malformed `min:need` is not
+/// skipped: a reader that cannot tell what the message needs must not
+/// guess "nothing". Controls: an empty list and no key are understood.
+#[test]
+fn a_need_this_build_cannot_read_is_not_understood() {
+    let names = |list: &[&[u8]]| {
+        let mut v = Vec::new();
+        rmp::encode::write_array_len(&mut v, list.len() as u32).unwrap();
+        for n in list {
+            rmp::encode::write_bin(&mut v, n).unwrap();
+        }
+        v
+    };
+    let mut bare_str = Vec::new();
+    rmp::encode::write_str(&mut bare_str, "x").unwrap();
+    let long = vec![b'a'; MAX_NEED_FEATURE_BYTES as usize + 1];
+    let many: Vec<&[u8]> = vec![&b"a"[..]; MAX_NEED_FEATURES + 1];
+    let cases: [(&str, Option<Vec<u8>>, bool); 8] = [
+        ("unknown name", Some(names(&[&b"x"[..]])), false),
+        ("not an array", Some(bare_str), false),
+        ("empty name", Some(names(&[&b""[..]])), false),
+        ("name over the cap", Some(names(&[&long[..]])), false),
+        ("names over the cap", Some(names(&many)), false),
+        ("name not UTF-8", Some(names(&[&[0xffu8][..]])), false),
+        ("control: empty list", Some(names(&[])), true),
+        ("control: no key", None, true),
+    ];
+    let mut probed = 0;
+    for (label, need, understood) in cases {
+        let m = parse(&edit_with_raw_need(need.as_deref())).unwrap();
+        assert_eq!(
+            (
+                !m.not_understood,
+                m.edit_ref.is_some(),
+                m.content.is_empty()
+            ),
+            (understood, understood, !understood),
+            "{label}"
+        );
+        probed += 1;
+    }
+    assert_eq!(probed, 8, "execution note: every case ran");
+}
+
+/// TASK-686: a message with no text and no field this build knows, only
+/// keys it does not (a top-level field id and a `min:` key), arrives with
+/// nothing to show. The interface draws such a message as the same stub
+/// (`ChatMsg.needsNewerApp`), not as an empty bubble. The parse does not
+/// call it "not understood": nothing in it asked to be.
+#[test]
+fn a_message_with_only_unknown_keys_arrives_with_nothing_to_show() {
+    let mut f = Vec::new();
+    rmp::encode::write_map_len(&mut f, 2).unwrap();
+    rmp::encode::write_uint(&mut f, 0x10).unwrap();
+    rmp::encode::write_bool(&mut f, true).unwrap();
+    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_str(&mut f, "min:future").unwrap();
+    rmp::encode::write_bool(&mut f, true).unwrap();
+    let m = parse(&wire_with_fields(b"", &f)).unwrap();
+    assert_eq!(
+        (
+            m.content.len(),
+            m.title.len(),
+            m.files.len(),
+            m.image.is_some(),
+            m.file_ref.is_some(),
+            m.not_understood
+        ),
+        (0, 0, 0, false, false, false)
+    );
+}

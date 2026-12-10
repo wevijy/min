@@ -103,6 +103,9 @@ pub(crate) struct EncodePayloadArgs<'a> {
     pub(crate) file_got: Option<&'a [u8; FILE_REF_ID_LEN]>,
     /// TASK-426: the voice notes this message says were heard (`min:heard`).
     pub(crate) heard: &'a [f64],
+    /// TASK-686: the features the receiver must know to understand this
+    /// message (`min:need`). No builder of this build sets it.
+    pub(crate) need: &'a [&'a str],
 }
 
 /// The value of a meta key `fields[0xFD]` in staged form.
@@ -188,6 +191,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         voice,
         file_got,
         heard,
+        need,
         pad_len,
     } = args;
     let mut buf = Vec::new();
@@ -488,6 +492,16 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
             meta.push((MIN_REPLY_RECEIVED_TS_KEY, MetaVal::F64(ts)));
         }
         _ => {}
+    }
+    // TASK-686: written as given, unlike the other keys' filters. A list the
+    // decoder cannot read is "not understood" there, which is safe; a list
+    // dropped here would send the message without its mark, and an older
+    // receiver would apply what it cannot read.
+    if !need.is_empty() {
+        meta.push((
+            MIN_NEED_KEY,
+            MetaVal::Arr(need.iter().map(|&n| MetaVal::Str(n)).collect()),
+        ));
     }
     // `META-PADDING-POLICY`: padding is the LAST key. Then a message without
     // padding is byte-identical to the former one, and no golden shifts.

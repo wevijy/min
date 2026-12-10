@@ -145,6 +145,22 @@ fun ChatMsg.deleteRef(): ChatMessageRef? = when {
     }
 }
 
+/**
+ * TASK-686: a received, verified message with nothing to show — no text, no
+ * picture, no file. The core keeps such a row for a message whose
+ * `min:need` names a feature this version does not know (it is emptied on
+ * receipt and nothing it asked for is applied), and a message that carried
+ * only fields this version does not know arrives the same way. The bubble
+ * says "needs a newer version of Min" instead of staying empty. An
+ * unverified message is empty for another reason (its body is withheld) and
+ * keeps its own mark.
+ */
+fun ChatMsg.needsNewerApp(): Boolean =
+    !mine && !system && verified && !preparing &&
+        (editContent ?: text).isBlank() &&
+        imageBytes == null && imageType == null &&
+        fileName == null && fileIdHex == null
+
 /** Chat preview for the list. */
 @Immutable
 data class ChatPreview(
