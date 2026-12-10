@@ -95,13 +95,9 @@ impl Store {
     /// in-memory copy). `Err(Locked)` while locked. An in-memory store
     /// answers the same about the slots it holds.
     ///
-    /// Writes the final path directly with `O_EXCL` instead of the
-    /// temp-file-then-rename dance `own_prekeys_save` uses: `std::fs::rename`
-    /// has no "fail if destination exists" mode, so the rename trick cannot
-    /// express create-if-absent. A torn write here on first-run power loss
-    /// degrades to the pre-existing "sidecar does not load" fallback
-    /// (`load_own_prekeys`/`boot_own_prekeys` already reissue a fresh epoch
-    /// for a corrupt or unreadable sidecar) — nothing new to harden against.
+    /// The sidecar appears under its name with all its bytes already in it
+    /// (`create_owner_only_if_absent`): a reader beside the creator sees
+    /// either no file or the whole one (TASK-698).
     pub fn own_prekeys_save_new(&self, slots: &[u8]) -> Result<bool> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -115,24 +111,57 @@ impl Store {
             return Ok(true);
         };
         let blob = seal_with(self.dek.as_deref(), cells::OWN_PREKEYS_FILE, slots);
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        match opts.open(&path) {
-            Ok(mut file) => {
-                file.write_all(&blob)?;
-                file.sync_all()?;
-                sync_parent_dir(&path)?;
-                Ok(true)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-            Err(e) => Err(e.into()),
-        }
+        create_owner_only_if_absent(&path, &blob)
     }
+}
+
+/// Infix of the temp file [`create_owner_only_if_absent`] stages a new file
+/// in: `<path>.creating-<pid>-<n>`.
+const CREATING_INFIX: &str = ".creating-";
+
+/// TASK-698: create the file at `path` holding `blob` only if there is no
+/// file there yet: `Ok(true)` when this call created it, `Ok(false)` when one
+/// was there. The bytes go to a `0600` temp file beside `path` first and are
+/// fsynced; then the temp file is hard-linked to `path`. `link` fails when the
+/// target exists, so this is create-if-absent as `O_EXCL` is, but the name
+/// appears with its bytes already in it. Opening `path` itself with
+/// `create_new` and writing it then — the previous way — let a reader in
+/// between find an empty file and fail to decrypt it. `rename` cannot do
+/// this: it has no "fail if the target exists" mode.
+///
+/// The temp file name is unique to the call (process id and a counter), so
+/// two creators never share one, and the temp file is removed before
+/// returning. One left by a crash is never read: nothing reads a name with
+/// [`CREATING_INFIX`]; it goes with the store directory.
+fn create_owner_only_if_absent(path: &Path, blob: &[u8]) -> Result<bool> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let mut tmp_name = path.as_os_str().to_os_string();
+    tmp_name.push(format!(
+        "{CREATING_INFIX}{}-{}",
+        std::process::id(),
+        CALLS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let tmp = PathBuf::from(tmp_name);
+    let linked = (|| {
+        {
+            let mut file = open_owner_only(&tmp)?;
+            file.write_all(blob)?;
+            file.sync_all()?;
+        }
+        match std::fs::hard_link(&tmp, path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e),
+        }
+    })();
+    // Not propagated: once linked, the file at `path` is the epoch, and an
+    // error here would have the caller replace it. A temp file that stays
+    // behind is never read.
+    let _ = std::fs::remove_file(&tmp);
+    let created = linked?;
+    sync_parent_dir(path)?;
+    Ok(created)
 }
 
 /// Replace the file at `path` with `blob` atomically: write a `0600` temp
@@ -366,6 +395,12 @@ mod tests {
             store.own_prekeys_save_new(SLOTS).unwrap(),
             "first writer creates the file"
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::metadata(own_prekeys_path_for(&db)).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600, "owner-only");
+        }
         assert!(
             !store
                 .own_prekeys_save_new(b"a different loser epoch")
@@ -382,6 +417,151 @@ mod tests {
             "the loser's write never landed"
         );
         cleanup(&db);
+    }
+
+    /// Rounds of [`a_reader_never_sees_a_half_created_prekey_sidecar`].
+    const RACE_ROUNDS: usize = 1000;
+
+    /// TASK-698: a reader racing the creator of the first epoch sees either no
+    /// sidecar or the whole one — never a file that exists under its final
+    /// name before its bytes are in it (`at-rest decrypt failed` in the field:
+    /// `intro_card_export` beside the node's own boot). Each round removes the
+    /// sidecar, lines both threads up on a barrier, and has the reader poll
+    /// `own_prekeys_load` until the creator's file shows up.
+    #[test]
+    fn a_reader_never_sees_a_half_created_prekey_sidecar() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        let db = db_path("create-race");
+        cleanup(&db);
+        drop(Store::open(&db, Some(DEK)).unwrap());
+        let sidecar = own_prekeys_path_for(&db);
+        let start = Arc::new(Barrier::new(2));
+        let end = Arc::new(Barrier::new(2));
+        // Set once the creator has returned: a sidecar still absent then is a
+        // failure too, and the reader must not poll forever.
+        let returned = Arc::new(AtomicBool::new(false));
+
+        let reader = {
+            let (db, start, end) = (db.clone(), start.clone(), end.clone());
+            let returned = returned.clone();
+            std::thread::spawn(move || {
+                let store = Store::open(&db, Some(DEK)).unwrap();
+                let mut bad = Vec::new();
+                for round in 0..RACE_ROUNDS {
+                    start.wait();
+                    loop {
+                        let gave_up = returned.load(Ordering::Acquire);
+                        match store.own_prekeys_load() {
+                            Ok(None) if gave_up => {
+                                bad.push((round, "no sidecar".to_string()));
+                                break;
+                            }
+                            Ok(None) => continue,
+                            Ok(Some(slots)) if slots.as_slice() == SLOTS => break,
+                            Ok(Some(_)) => {
+                                bad.push((round, "wrong bytes".to_string()));
+                                break;
+                            }
+                            Err(e) => {
+                                bad.push((round, e.to_string()));
+                                break;
+                            }
+                        }
+                    }
+                    end.wait();
+                }
+                bad
+            })
+        };
+
+        let store = Store::open(&db, Some(DEK)).unwrap();
+        let mut created = 0;
+        for _ in 0..RACE_ROUNDS {
+            start.wait();
+            if matches!(store.own_prekeys_save_new(SLOTS), Ok(true)) {
+                created += 1;
+            }
+            returned.store(true, Ordering::Release);
+            end.wait();
+            returned.store(false, Ordering::Release);
+            let _ = std::fs::remove_file(&sidecar);
+        }
+        let bad = reader.join().unwrap();
+        cleanup(&db);
+
+        assert_eq!(created, RACE_ROUNDS, "every round created the sidecar");
+        assert!(
+            bad.is_empty(),
+            "{} of {RACE_ROUNDS} rounds saw a half-created sidecar, the first: {:?}",
+            bad.len(),
+            bad.first()
+        );
+    }
+
+    /// TASK-698: two creators of the first epoch racing on one path still
+    /// leave one epoch — exactly one wins, both then read the winner's — and
+    /// no staging file is left beside the sidecar.
+    #[test]
+    fn racing_creators_leave_one_epoch_and_no_staging_file() {
+        use std::sync::{Arc, Barrier};
+        const ROUNDS: usize = 200;
+        const THEIRS: &[u8] = b"the other creator's epoch";
+
+        let db = db_path("create-both");
+        cleanup(&db);
+        drop(Store::open(&db, Some(DEK)).unwrap());
+        let sidecar = own_prekeys_path_for(&db);
+        let start = Arc::new(Barrier::new(2));
+        let end = Arc::new(Barrier::new(2));
+
+        let other = {
+            let (db, start, end) = (db.clone(), start.clone(), end.clone());
+            std::thread::spawn(move || {
+                let store = Store::open(&db, Some(DEK)).unwrap();
+                let mut seen = Vec::new();
+                for _ in 0..ROUNDS {
+                    start.wait();
+                    let won = store.own_prekeys_save_new(THEIRS).unwrap();
+                    let held = store.own_prekeys_load().unwrap().map(|s| s.to_vec());
+                    seen.push((won, held));
+                    end.wait();
+                    end.wait();
+                }
+                seen
+            })
+        };
+
+        let store = Store::open(&db, Some(DEK)).unwrap();
+        let mut mine = Vec::new();
+        for _ in 0..ROUNDS {
+            start.wait();
+            let won = store.own_prekeys_save_new(SLOTS).unwrap();
+            let held = store.own_prekeys_load().unwrap().map(|s| s.to_vec());
+            mine.push((won, held));
+            end.wait();
+            std::fs::remove_file(&sidecar).unwrap();
+            end.wait();
+        }
+        let theirs = other.join().unwrap();
+        let dir = db.parent().unwrap();
+        let prefix = sidecar.file_name().unwrap().to_string_lossy().into_owned();
+        let left: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(&prefix))
+            .collect();
+        cleanup(&db);
+
+        assert!(left.is_empty(), "left beside the sidecar: {left:?}");
+        for ((my_win, my_view), (their_win, their_view)) in mine.iter().zip(&theirs) {
+            assert_ne!(my_win, their_win, "exactly one creator wins");
+            let winner: &[u8] = if *my_win { SLOTS } else { THEIRS };
+            assert_eq!(my_view.as_deref(), Some(winner));
+            assert_eq!(their_view.as_deref(), Some(winner));
+        }
     }
 
     /// A locked store can neither create nor overwrite the sidecar via
