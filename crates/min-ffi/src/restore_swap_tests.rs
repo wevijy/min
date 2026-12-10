@@ -236,3 +236,209 @@ fn a_swap_cut_between_its_renames_is_undone_by_the_next_restore() {
     );
     assert_eq!(after, before, "the old account is back as it was");
 }
+
+/// Names under `config` a restore leaves behind it.
+fn leftovers(config: &Path) -> Vec<String> {
+    std::fs::read_dir(config)
+        .expect("config")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| {
+            [
+                RESTORE_STAGED_EXT,
+                RESTORE_REPLACED_EXT,
+                RESTORE_DISCARDED_EXT,
+            ]
+            .iter()
+            .any(|ext| n.ends_with(&format!(".{ext}")))
+        })
+        .collect()
+}
+
+/// Where a crashed swap stopped.
+enum Cut {
+    /// After the old store went to `.replaced` and its sidecars into the
+    /// staging directory, and an app start then made a fresh `<name>/`
+    /// with an empty database, as `store_path` and `Store::open` do.
+    BeforeSecondRenameThenAppStart,
+    /// After the staging directory became `<name>`.
+    AfterSecondRename,
+}
+
+/// An account under `config` and a swap of it cut at `cut`. Returns the
+/// tree of `config` before the swap began.
+fn cut_swap(config: &Path, scratch: &Path, cut: Cut) -> BTreeMap<String, String> {
+    account(config, scratch);
+    let before = tree(config);
+    let live = config.join(NAME);
+    let replaced = staged_dir(config, RESTORE_REPLACED_EXT);
+    let staging = staged_dir(config, RESTORE_STAGED_EXT);
+    std::fs::create_dir_all(&staging).expect("staging");
+    std::fs::write(staging.join(STORE_DB_FILE), b"half a new store").expect("half");
+    std::fs::rename(&live, &replaced).expect("the first rename");
+    let prekeys = format!(
+        "{STORE_DB_FILE}{}",
+        min_store::own_prekeys::OWN_PREKEYS_SUFFIX
+    );
+    for carried in [prekeys, format!("{STORE_DB_FILE}.old-only")] {
+        std::fs::rename(replaced.join(&carried), staging.join(&carried)).expect("carry");
+    }
+    match cut {
+        Cut::BeforeSecondRenameThenAppStart => {
+            std::fs::create_dir_all(&live).expect("store_path");
+            min_store::Store::open(live.join(STORE_DB_FILE), Some(DEK)).expect("fresh store");
+        }
+        Cut::AfterSecondRename => std::fs::rename(&staging, &live).expect("second rename"),
+    }
+    before
+}
+
+/// `.replaced` is there only while the swap has not passed its point of
+/// no return, so the identity on disk is still the old one: whatever
+/// `<name>` holds, the old store goes back, and a copy that fails then
+/// leaves the old account whole.
+#[test]
+fn a_cut_swap_rolls_back_whatever_the_store_dir_holds() {
+    for (tag, cut) in [
+        ("app start", Cut::BeforeSecondRenameThenAppStart),
+        ("second rename", Cut::AfterSecondRename),
+    ] {
+        let dir = scene_dir("cut-back");
+        let (config, scratch) = (dir.join("config"), dir.join("scratch"));
+        std::fs::create_dir_all(&scratch).expect("scratch");
+        let before = cut_swap(&config, &scratch, cut);
+
+        let newer = content(db_at_schema(&scratch, min_store::LATEST_SCHEMA_VERSION + 1));
+        let outcome = apply_restore(&config.to_string_lossy(), &newer, true, |_, _| Ok(()));
+
+        let after = tree(&config);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            matches!(outcome, Err(FfiError::NeedsNewerApp(_))),
+            "{tag}: a copy from a newer Min: {outcome:?}"
+        );
+        assert_eq!(after, before, "{tag}: the old account is back as it was");
+    }
+}
+
+/// The same cut, then a good copy: it restores, the old account's
+/// sidecars are in the new store directory, and nothing staged is left.
+#[test]
+fn a_cut_swap_then_a_good_restore_succeeds_and_leaves_nothing_staged() {
+    let dir = scene_dir("cut-good");
+    let (config, scratch) = (dir.join("config"), dir.join("scratch"));
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    cut_swap(&config, &scratch, Cut::BeforeSecondRenameThenAppStart);
+
+    let good = content(db_at_schema(&scratch, min_store::LATEST_SCHEMA_VERSION));
+    let outcome = apply_restore(&config.to_string_lossy(), &good, true, |_, _| Ok(()));
+
+    let db_path = config.join(NAME).join(STORE_DB_FILE);
+    let prekeys = std::fs::read(min_store::own_prekeys::own_prekeys_path_for(&db_path));
+    let opens = min_store::Store::open(&db_path, Some(DEK)).map(drop);
+    let left = leftovers(&config);
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome.expect("the restore");
+    opens.expect("the restored database opens");
+    assert_eq!(
+        prekeys.expect("prekeys"),
+        b"old prekeys",
+        "the sidecar is kept"
+    );
+    assert!(left.is_empty(), "staging left: {left:?}");
+}
+
+/// A backup may come from someone else: an account name that would land
+/// on a file the identity, the store or the restore uses is refused when
+/// the bundle is read, and by the restore itself, before anything is
+/// written. A plain name is the control.
+#[test]
+fn a_backup_with_a_reserved_name_is_refused_with_nothing_changed() {
+    let dir = scene_dir("reserved");
+    let (config, scratch) = (dir.join("config"), dir.join("scratch"));
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    account(&config, &scratch);
+    let before = tree(&config);
+    let decodes = |name: &str| {
+        let bundle = backup_bundle_encode(&ENTROPY, &DEK, name, b"").expect("encode");
+        backup_bundle_decode(&bundle).map(drop)
+    };
+    assert!(decodes("bob").is_ok(), "control: a plain name decodes");
+    let reserved = [
+        ".alice",
+        ".identity_salt",
+        ".restore-staging",
+        "..x",
+        "bob.identity",
+        "bob.seed",
+        "bob.IDENTITY",
+        "bob.identity_salt",
+        "bob.restoring",
+        "bob.replaced",
+        "bob.discarded",
+        "bob.tmp",
+        "bob-wal",
+        "bob-shm",
+        "bob-journal",
+        "bob-files",
+        "bob-pn-files",
+        "bob-offline-prekeys",
+        "bob-pair-secrets",
+    ];
+    let mut wrong = Vec::new();
+    for name in reserved {
+        let decoded = decodes(name);
+        let mut c = content(Vec::new());
+        c.name = name.into();
+        let applied = apply_restore(&config.to_string_lossy(), &c, true, |_, _| Ok(()));
+        for (step, r) in [("decode", decoded), ("apply", applied.map(drop))] {
+            if !matches!(r, Err(FfiError::InvalidArgument(_))) {
+                wrong.push(format!("{name} {step}: {r:?}"));
+            }
+        }
+    }
+    let after = tree(&config);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        wrong.is_empty(),
+        "{} of {} not refused:\n{}",
+        wrong.len(),
+        reserved.len() * 2,
+        wrong.join("\n")
+    );
+    assert_eq!(after, before, "nothing changed on disk");
+}
+
+/// A store directory that is a symlink or a regular file is refused, the
+/// link's target and everything under `config` untouched.
+#[test]
+fn a_store_dir_that_is_not_a_directory_is_refused_and_untouched() {
+    let dir = scene_dir("link");
+    let (config, scratch) = (dir.join("config"), dir.join("scratch"));
+    let target = dir.join("target");
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    std::fs::create_dir_all(&target).expect("target");
+    account(&config, &scratch);
+    std::fs::write(target.join("precious"), b"not the store's").expect("precious");
+    std::fs::write(target.join(STORE_DB_FILE), b"not a store either").expect("db");
+    std::os::unix::fs::symlink(&target, config.join("bob")).expect("symlink");
+    std::fs::write(config.join("carol"), b"a file").expect("regular file");
+    let before = (tree(&config), tree(&target));
+
+    let mut wrong = Vec::new();
+    for name in ["bob", "carol"] {
+        let mut c = content(db_at_schema(&scratch, min_store::LATEST_SCHEMA_VERSION));
+        c.name = name.into();
+        let outcome = apply_restore(&config.to_string_lossy(), &c, true, |_, _| Ok(()));
+        if outcome.is_ok() {
+            wrong.push(format!("{name}: restored"));
+        }
+    }
+    let still_a_link = std::fs::symlink_metadata(config.join("bob"))
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    let after = (tree(&config), tree(&target));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert!(still_a_link, "the symlink is still a symlink");
+    assert_eq!(after, before, "nothing changed, the link's target included");
+}
