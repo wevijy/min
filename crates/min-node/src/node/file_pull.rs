@@ -337,18 +337,40 @@ pub(super) fn end_for_retry(
 }
 
 /// TASK-701: the Link of a pull went stale and is torn down: the peer did
-/// not answer the probes [`drive`] asks for while the pull waits, so the
-/// path under the Link is gone, not the sender's will to serve. The pull
-/// ends without the failure pause and the next tick raises a new Link,
-/// whose LinkRequest finds the path there is now. A peer that is gone
-/// fails that LinkRequest, and the pause comes then
-/// (`client_channel::note_failure`).
-pub(super) fn end_on_stale(link_id: &[u8; min_packet::LINK_ID_LEN], state: &mut NodeLoopState) {
-    if let Some(pull) = state.file_pulls.end(link_id, None) {
-        info!(
+/// not answer the probes [`drive`] asks for while the pull waits. The first
+/// time in a row without a segment written, the path under the Link is
+/// taken to be gone, not the sender's will to serve: the pull ends without
+/// the failure pause and the next tick raises a new Link, whose
+/// LinkRequest finds the path there is now (a peer that is gone fails that
+/// LinkRequest, and `client_channel::note_failure` pauses it). Again
+/// without progress, the peer upgrades Links and answers nothing; the pull
+/// waits a doubling pause ([`fp::stale_pause`]), or each Link would cost a
+/// full PQ handshake every ~20 s.
+pub(super) fn end_on_stale(
+    link_id: &[u8; min_packet::LINK_ID_LEN],
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let now = tokio::time::Instant::now();
+    let Some((pull, pause)) = state.file_pulls.end_stale(link_id, now) else {
+        return;
+    };
+    match pause {
+        None => info!(
             file_id = %hex::encode(pull.file_id),
             "TASK-701: pull's Link stopped answering — resumes on a new Link"
-        );
+        ),
+        Some(pause) => {
+            info!(
+                file_id = %hex::encode(pull.file_id),
+                pause_secs = pause.as_secs(),
+                "TASK-701: pull's Link stopped answering again without progress — resumes after a pause"
+            );
+            let status = FileTransferStatus::Waiting {
+                retry_in_secs: pause.as_secs(),
+            };
+            note(events_tx, pull.file_id, status);
+        }
     }
 }
 

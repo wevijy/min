@@ -565,3 +565,121 @@ async fn a_pull_does_not_ride_a_link_that_stopped_answering() {
         );
     }
 }
+
+/// How long the silent sender is watched, from its first silence.
+const SILENT_WINDOW_MS: u64 = 600_000;
+
+/// TASK-701 (security review): the most LinkRequests the recipient may
+/// send a silent sender within [`SILENT_WINDOW_MS`], set before the run
+/// from the backoff: the first stale restart is at once, the next ones wait
+/// 30, 60, 120, 240 and 480 s (`min_node::file_pull::stale_pause`), so the
+/// restarts come no earlier than 0, 30, 90, 210, 450 and 930 s after the
+/// first silence, however short each Link lives. Five fit the window.
+/// Without the backoff a Link lives about 20 s: some 27 of them.
+const SILENT_LINK_REQUESTS_MAX: u64 = 5;
+
+/// TASK-701 (security review): a sender that accepts each Link, upgrades
+/// it and then answers nothing does not make the recipient raise a Link,
+/// with its full PQ handshake, every time the last one goes stale.
+///
+/// The scene: A and B on a wire, A sends a file. Each time A serves a
+/// request (`FilePeerProgress`), its direction to B is blocked: the Link is
+/// up and upgraded, and nothing A sends reaches B after it, the answer and
+/// the keepalive replies alike. Each new try of B's pull (`Connecting`,
+/// told as its LinkRequest goes out and before it lands) lifts the block,
+/// so the next Link is proved and upgraded as well. Counted: B's
+/// LinkRequests within [`SILENT_WINDOW_MS`] of the first silence.
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_goes_silent_after_the_upgrade_is_not_redialled_without_pause() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let scenario = scenario(1, Shape::Direct, FILE_BYTES);
+    let config_fn = |_: NodeId| config(false);
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn");
+    let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
+    run.set_trace(trace_tx);
+    let net = run.net.clone();
+
+    let mut first_silence_ms: Option<u64> = None;
+    let mut silences = 0u64;
+    let mut lr_times: Vec<u64> = Vec::new();
+    let mut done = false;
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            ev = run.next_event() => {
+                let Some((node, at_ms, ev)) = ev else { break };
+                match ev {
+                    NodeEvent::FilePeerProgress { .. } if node == A => {
+                        net.block_direction(A, B);
+                        silences += 1;
+                        first_silence_ms.get_or_insert(at_ms);
+                    }
+                    NodeEvent::FileTransfer { file_id, status } if node == B => match status {
+                        FileTransferStatus::AskToDownload | FileTransferStatus::AskSlow { .. } => {
+                            run.nodes[B.0 as usize]
+                                .cmd_tx
+                                .send(NodeCommand::FileDownload {
+                                    file_id,
+                                    accept_slow: true,
+                                })
+                                .await
+                                .expect("recipient alive");
+                        }
+                        FileTransferStatus::Connecting { .. } => net.unblock_direction(A, B),
+                        FileTransferStatus::Done => done = true,
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+            record = trace_rx.recv() => {
+                let Some(record) = record else { break };
+                if let TraceEvent::Pkt { from, ctx: Some(PktCtx::LinkRequest), .. } = record.event {
+                    if from == B.0 {
+                        lr_times.push(record.t);
+                    }
+                }
+            }
+            _ = tick.tick() => {}
+        }
+        if first_silence_ms.is_some_and(|at| net.now_ms() >= at + SILENT_WINDOW_MS) {
+            break;
+        }
+    }
+    run.shutdown().await;
+
+    let first = first_silence_ms.expect("the scene: A served a request");
+    let in_window: Vec<u64> = lr_times
+        .iter()
+        .filter(|t| **t > first && **t <= first + SILENT_WINDOW_MS)
+        .map(|t| (t - first) / 1000)
+        .collect();
+    println!(
+        "SILENT first_silence_ms={first} silences={silences} lr_in_window={} lr_s={in_window:?} \
+         lr_total={} done={done}",
+        in_window.len(),
+        lr_times.len()
+    );
+    assert!(
+        !done,
+        "the scene: the silent sender never delivers the file"
+    );
+    assert!(
+        in_window.len() >= 2,
+        "the scene: the recipient redials a sender it lost: {in_window:?}"
+    );
+    assert!(
+        in_window.len() as u64 <= SILENT_LINK_REQUESTS_MAX,
+        "{} LinkRequests to a silent sender in {} s: {in_window:?}",
+        in_window.len(),
+        SILENT_WINDOW_MS / 1000
+    );
+}
