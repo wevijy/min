@@ -426,7 +426,8 @@ pub fn encode_pointer(card: &ChannelCard, card_bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Parse a pointer. `None`: not a channel pointer.
+/// Parse a pointer; bytes after the name are skipped. `None`: not a channel
+/// pointer.
 pub fn decode_pointer(app_data: &[u8]) -> Option<CardPointer> {
     let mut reader = Reader(app_data);
     if reader.byte().ok()? != CHANNEL_APP_DATA_TAG {
@@ -436,9 +437,7 @@ pub fn decode_pointer(app_data: &[u8]) -> Option<CardPointer> {
     let card_hash = reader.array().ok()?;
     let stamp = reader.array().ok()?;
     let name = reader.text(MAX_NAME_BYTES).ok()?;
-    if !reader.0.is_empty() {
-        return None;
-    }
+    // TASK-685 (M3): bytes after the name are a newer build's fields, skipped.
     Some(CardPointer {
         kind,
         card_hash,

@@ -118,8 +118,9 @@ pub fn encode(
     out
 }
 
-/// Parse PN `app_data`. `None` — this is **not** a PN card (a foreign tag,
-/// a short buffer, an inconsistent name length): the caller must treat it as
+/// Parse PN `app_data`; bytes after the name are skipped. `None` — this is
+/// **not** a PN card (a foreign tag, a short buffer, a name longer than the
+/// buffer): the caller must treat it as
 /// "the node said nothing about itself", and not substitute its own number. It never
 /// panics — a foreign announce arrives at the input.
 pub fn decode(app_data: &[u8]) -> Option<PnAnnounce> {
@@ -132,7 +133,8 @@ pub fn decode(app_data: &[u8]) -> Option<PnAnnounce> {
     let max_file_bytes = u64::from_be_bytes(app_data[14..22].try_into().ok()?);
     let name_len = u16::from_be_bytes(app_data[22..24].try_into().ok()?) as usize;
     let end = PN_MIN_LEN.checked_add(name_len)?;
-    if end != app_data.len() {
+    // TASK-685 (M3): bytes after the name are a newer build's fields, skipped.
+    if end > app_data.len() {
         return None;
     }
     Some(PnAnnounce {
@@ -228,10 +230,18 @@ mod tests {
         let mut bad = encode(true, 1, 2, 3, "abc");
         bad[PN_MIN_LEN - 1] = 0xFF;
         assert!(decode(&bad).is_none());
-        // Trailing bytes beyond the declared name.
-        let mut trailing = encode(true, 1, 2, 3, "abc");
-        trailing.push(0xEE);
-        assert!(decode(&trailing).is_none());
+        // Trailing bytes beyond the declared name are a newer build's fields,
+        // not an inconsistency: `a_pn_card_with_trailing_bytes_decodes`.
+    }
+
+    /// TASK-685 (M3): a newer build may append fields after the name; the
+    /// first build reads the card it knows and skips the rest.
+    #[test]
+    fn a_pn_card_with_trailing_bytes_decodes() {
+        let card = encode(true, 1_755_000_000, 13, 1 << 30, "узел");
+        let extended = [&card[..], &[0xEE, 0x00, 0xFF][..]].concat();
+        assert_eq!(decode(&extended), decode(&card));
+        assert!(decode(&card).is_some(), "control: the card itself parses");
     }
 
     #[test]
