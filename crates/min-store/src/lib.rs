@@ -674,6 +674,32 @@ impl Store {
         Ok(())
     }
 
+    /// TASK-688: rows of a read-only query, each column as text (`NULL`,
+    /// a number, the text, a blob in hex). The release fixture reads with
+    /// it what the typed API does not list: the schema, so that a
+    /// migration left out of [`MIGRATIONS`] shows even when the old
+    /// database already carries what it created, and the tombstones.
+    #[cfg(feature = "test-utils")]
+    pub fn test_query_rows(&self, sql: &str) -> Result<Vec<Vec<String>>> {
+        use rusqlite::types::ValueRef;
+        let mut stmt = self.conn.prepare(sql)?;
+        let columns = stmt.column_count();
+        let rows = stmt.query_map([], |r| {
+            (0..columns)
+                .map(|i| {
+                    Ok(match r.get_ref(i)? {
+                        ValueRef::Null => "NULL".to_string(),
+                        ValueRef::Integer(v) => v.to_string(),
+                        ValueRef::Real(v) => format!("{v:?}"),
+                        ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
+                        ValueRef::Blob(b) => b.iter().map(|x| format!("{x:02x}")).collect(),
+                    })
+                })
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// How many rows the reads skipped as damaged, over this store's life:
     /// a row that did not decrypt ([`Store::keep_readable`]) or a column of
     /// a width no writer produces (TASK-303 STORE2-10). A listing keeps the

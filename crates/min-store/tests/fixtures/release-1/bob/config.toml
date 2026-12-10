@@ -1,0 +1,4 @@
+[announce]
+self_interval_secs = 1
+[channels]
+card_stamp_cost = 4
