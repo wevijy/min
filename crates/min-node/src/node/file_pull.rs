@@ -336,6 +336,22 @@ pub(super) fn end_for_retry(
     Some(pull)
 }
 
+/// TASK-701: the Link of a pull went stale and is torn down: the peer did
+/// not answer the probes [`drive`] asks for while the pull waits, so the
+/// path under the Link is gone, not the sender's will to serve. The pull
+/// ends without the failure pause and the next tick raises a new Link,
+/// whose LinkRequest finds the path there is now. A peer that is gone
+/// fails that LinkRequest, and the pause comes then
+/// (`client_channel::note_failure`).
+pub(super) fn end_on_stale(link_id: &[u8; min_packet::LINK_ID_LEN], state: &mut NodeLoopState) {
+    if let Some(pull) = state.file_pulls.end(link_id, None) {
+        info!(
+            file_id = %hex::encode(pull.file_id),
+            "TASK-701: pull's Link stopped answering — resumes on a new Link"
+        );
+    }
+}
+
 /// The download policy over a pull that is about to run. `true` when it
 /// may download now; otherwise the row and the UI are told why not.
 fn may_download(
@@ -1039,6 +1055,15 @@ pub(super) async fn drive<T: Transport>(
                 "TASK-333: pull's Link gone — resumes later"
             );
         }
+    }
+    // TASK-701: a pull waits on its Link for as long as it runs, so the Link
+    // probes on the scale of its RTT whenever it goes quiet (TASK-233). A
+    // live peer answers the probe; a Link whose path died under it is torn
+    // down in seconds and the pull raises a new one, instead of asking
+    // again on it until the idle watchdog (725 s) ends it.
+    let clock_now = clock.now();
+    for link in state.file_pulls.link_ids() {
+        state.link_registry.note_awaiting_reply(&link, clock_now);
     }
     for (link, _) in state.file_pulls.due_again(now) {
         ask_next(link, clock, transport, state).await;
