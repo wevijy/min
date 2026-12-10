@@ -31,6 +31,8 @@
 
 #![allow(clippy::print_stdout)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use min_node::config::{Config, TransportMode};
@@ -681,5 +683,237 @@ async fn a_peer_that_goes_silent_after_the_upgrade_is_not_redialled_without_paus
         "{} LinkRequests to a silent sender in {} s: {in_window:?}",
         in_window.len(),
         SILENT_WINDOW_MS / 1000
+    );
+}
+
+/// TASK-706: how long each misbehaving sender below is watched.
+const MISBEHAVING_WINDOW_MS: u64 = 600_000;
+
+/// TASK-706: the run ends by then whatever happened, so a scene that never
+/// starts the pull fails instead of running on.
+const MISBEHAVING_DEADLINE_MS: u64 = SEND_AT_MS + 2 * MISBEHAVING_WINDOW_MS;
+
+/// TASK-706: the most pull restarts after the first try within
+/// [`MISBEHAVING_WINDOW_MS`] of it, set before the run from the TASK-701
+/// backoff: restarts come no earlier than 0, 30, 90, 210, 450 and 930 s,
+/// so at most five fit the window.
+const MISBEHAVING_RESTARTS_MAX: usize = 5;
+
+/// TASK-706 case 1: A loses every PQ-upgrade word it sends once on.
+static BREAK_UPGRADE: AtomicBool = AtomicBool::new(false);
+
+fn upgrade_word_while_broken(wire: &[u8]) -> bool {
+    BREAK_UPGRADE.load(Ordering::SeqCst)
+        && min_packet::DataPacket::from_bytes(wire)
+            .is_ok_and(|p| p.context == min_ratchet::link_upgrade::CONTEXT_LINK_PQ_UPGRADE)
+}
+
+/// TASK-706 case 2: B's file requests are lost once on; when each went out.
+static LOSE_REQUESTS: AtomicBool = AtomicBool::new(false);
+static REQUESTS_AT: Mutex<Vec<tokio::time::Instant>> = Mutex::new(Vec::new());
+
+fn request_while_lost(wire: &[u8]) -> bool {
+    if !LOSE_REQUESTS.load(Ordering::SeqCst) {
+        return false;
+    }
+    let is_request = min_packet::DataPacket::from_bytes(wire)
+        .is_ok_and(|p| p.context == min_packet::REQUEST_CONTEXT);
+    if is_request {
+        REQUESTS_AT
+            .lock()
+            .expect("requests")
+            .push(tokio::time::Instant::now());
+    }
+    is_request
+}
+
+/// What one misbehaving-sender run saw, in ms of the sim clock.
+struct Misbehaved {
+    /// B's LinkRequests once the misbehaviour is on.
+    link_requests: Vec<u64>,
+    /// B's `Waiting` bubbles: a pull ended and waits for its retry.
+    waits: Vec<u64>,
+    /// B's file requests (case 2 only).
+    requests: Vec<u64>,
+    done: bool,
+}
+
+/// TASK-706: A sends a file to B over a wire. When B's pull first connects,
+/// `misbehave` is switched on: the frames `from` sends that `matches` are
+/// lost from then on. Watched for [`MISBEHAVING_WINDOW_MS`] from then.
+async fn misbehaving_sender(
+    misbehave: &'static AtomicBool,
+    from: NodeId,
+    matches: fn(&[u8]) -> bool,
+) -> Misbehaved {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let scenario = scenario(1, Shape::Direct, FILE_BYTES);
+    let config_fn = |_: NodeId| config(false);
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn");
+    let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
+    run.set_trace(trace_tx);
+    let net = run.net.clone();
+    net.drop_pkts_from_matching(from, matches);
+    let clock_base = (tokio::time::Instant::now(), net.now_ms());
+
+    let mut on_at_ms: Option<u64> = None;
+    let mut seen = Misbehaved {
+        link_requests: Vec::new(),
+        waits: Vec::new(),
+        requests: Vec::new(),
+        done: false,
+    };
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            ev = run.next_event() => {
+                let Some((node, at_ms, ev)) = ev else { break };
+                if let NodeEvent::FileTransfer { file_id, status } = ev {
+                    if node == B {
+                        match status {
+                            FileTransferStatus::Connecting { .. } => {
+                                misbehave.store(true, Ordering::SeqCst);
+                                on_at_ms.get_or_insert(at_ms);
+                            }
+                            FileTransferStatus::AskToDownload | FileTransferStatus::AskSlow { .. } => {
+                                run.nodes[B.0 as usize]
+                                    .cmd_tx
+                                    .send(NodeCommand::FileDownload {
+                                        file_id,
+                                        accept_slow: true,
+                                    })
+                                    .await
+                                    .expect("recipient alive");
+                            }
+                            FileTransferStatus::Waiting { .. } => seen.waits.push(at_ms),
+                            FileTransferStatus::Done => seen.done = true,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            record = trace_rx.recv() => {
+                let Some(record) = record else { break };
+                if let TraceEvent::Pkt { from, ctx: Some(PktCtx::LinkRequest), .. } = record.event {
+                    if from == B.0 && on_at_ms.is_some() {
+                        seen.link_requests.push(record.t);
+                    }
+                }
+            }
+            _ = tick.tick() => {}
+        }
+        if on_at_ms.is_some_and(|at| net.now_ms() >= at + MISBEHAVING_WINDOW_MS)
+            || net.now_ms() >= MISBEHAVING_DEADLINE_MS
+        {
+            break;
+        }
+    }
+    assert!(on_at_ms.is_some(), "the scene: B's pull started");
+    run.shutdown().await;
+    misbehave.store(false, Ordering::SeqCst);
+    seen.requests = REQUESTS_AT
+        .lock()
+        .expect("requests")
+        .iter()
+        .map(|at| clock_base.1 + at.duration_since(clock_base.0).as_millis() as u64)
+        .collect();
+    seen
+}
+
+/// The items of `times` after the first one and within
+/// [`MISBEHAVING_WINDOW_MS`] of it, in seconds from it.
+fn after_first(times: &[u64]) -> Vec<u64> {
+    let Some(first) = times.first().copied() else {
+        return Vec::new();
+    };
+    times
+        .iter()
+        .filter(|t| **t > first && **t <= first + MISBEHAVING_WINDOW_MS)
+        .map(|t| (t - first) / 1000)
+        .collect()
+}
+
+/// TASK-706 case 1: a sender that accepts each LinkRequest but breaks the
+/// PQ upgrade (its upgrade words are lost) does not make the recipient
+/// raise a Link, with its handshake, at a fixed pace for as long as it
+/// does. Counted: B's LinkRequests after its first, within
+/// [`MISBEHAVING_WINDOW_MS`] of it.
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_breaks_the_upgrade_is_not_redialled_at_a_fixed_pace() {
+    let seen = misbehaving_sender(&BREAK_UPGRADE, A, upgrade_word_while_broken).await;
+    let restarts = after_first(&seen.link_requests);
+    println!(
+        "BROKEN_UPGRADE lr_total={} restarts_in_window={} restarts_s={restarts:?} waits={} \
+         done={}",
+        seen.link_requests.len(),
+        restarts.len(),
+        seen.waits.len(),
+        seen.done
+    );
+    assert!(!seen.done, "the scene: the upgrade never succeeds");
+    assert!(
+        !restarts.is_empty(),
+        "the scene: the recipient redials a sender whose upgrade failed"
+    );
+    assert!(
+        restarts.len() <= MISBEHAVING_RESTARTS_MAX,
+        "{} LinkRequests after the first to a sender that breaks the upgrade in {} s: \
+         {restarts:?}",
+        restarts.len(),
+        MISBEHAVING_WINDOW_MS / 1000
+    );
+}
+
+/// TASK-706 case 2: a sender that keeps its Link alive but never answers
+/// the file request does not get the request again at a fixed pace for as
+/// long as it does. A round of the pull starts with the first request after
+/// a `Waiting` bubble; counted: the rounds after the first, within
+/// [`MISBEHAVING_WINDOW_MS`] of it. Also told: all requests and Links.
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_never_answers_the_request_is_not_asked_at_a_fixed_pace() {
+    let seen = misbehaving_sender(&LOSE_REQUESTS, B, request_while_lost).await;
+    let mut rounds: Vec<u64> = Vec::new();
+    let mut prev: Option<u64> = None;
+    for at in seen.requests.iter().copied() {
+        let new_round = prev.is_none_or(|p| seen.waits.iter().any(|w| *w > p && *w < at));
+        if new_round {
+            rounds.push(at);
+        }
+        prev = Some(at);
+    }
+    let restarts = after_first(&rounds);
+    let first = seen.requests.first().copied().unwrap_or(0);
+    let requests_s: Vec<u64> = seen
+        .requests
+        .iter()
+        .map(|t| t.saturating_sub(first) / 1000)
+        .collect();
+    println!(
+        "UNANSWERED requests={} requests_s={requests_s:?} rounds_after_first={} \
+         restarts_s={restarts:?} waits={} lr_total={} done={}",
+        seen.requests.len(),
+        restarts.len(),
+        seen.waits.len(),
+        seen.link_requests.len(),
+        seen.done
+    );
+    assert!(!seen.done, "the scene: the request is never answered");
+    assert!(
+        !restarts.is_empty(),
+        "the scene: the recipient asks again after a stall"
+    );
+    assert!(
+        restarts.len() <= MISBEHAVING_RESTARTS_MAX,
+        "{} rounds after the first of a request never answered in {} s: {restarts:?}",
+        restarts.len(),
+        MISBEHAVING_WINDOW_MS / 1000
     );
 }

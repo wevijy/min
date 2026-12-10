@@ -336,6 +336,31 @@ pub(super) fn end_for_retry(
     Some(pull)
 }
 
+/// TASK-706: the Link of a pull came up without a post-quantum session:
+/// its LinkRequest or its upgrade failed. The pull ends and its source
+/// pauses with the TASK-701 backoff ([`fp::FilePulls::end_failed`]): a
+/// sender that accepts each LinkRequest and breaks the upgrade cost a full
+/// handshake every ~30 s for as long as it did. Progress resets the count.
+pub(super) fn end_on_failed_link(
+    link_id: &[u8; min_packet::LINK_ID_LEN],
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let now = tokio::time::Instant::now();
+    let Some((pull, pause)) = state.file_pulls.end_failed(link_id, now) else {
+        return;
+    };
+    info!(
+        file_id = %hex::encode(pull.file_id),
+        pause_secs = pause.as_secs(),
+        "TASK-706: pull's Link came up without a PQ session — resumes after a pause"
+    );
+    let status = FileTransferStatus::Waiting {
+        retry_in_secs: pause.as_secs(),
+    };
+    note(events_tx, pull.file_id, status);
+}
+
 /// TASK-701: the Link of a pull went stale and is torn down: the peer did
 /// not answer the probes [`drive`] asks for while the pull waits. The first
 /// time in a row without a segment written, the path under the Link is
