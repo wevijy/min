@@ -28,7 +28,7 @@ use std::time::Duration;
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::config::{Config, TransportMode};
 use min_node::{node_loop, Clock, Metrics, NodeContext, NodeEvent};
-use min_packet::{DataPacket, CONTEXT_NEARBY, CONTEXT_NONE};
+use min_packet::{DataPacket, CONTEXT_NEARBY, CONTEXT_NONE, CONTEXT_PAIR_ACK};
 use min_sim::{
     LinkModel, LossModel, MtuPolicy, NodeId, PktClass, PktCtx, PktOutcome, SimNet, TraceEvent,
 };
@@ -220,6 +220,12 @@ async fn run_scene() -> Seen {
     let r_rx = load(&r.metrics.rx);
     let m = &r.metrics;
     let r_refused = vec![
+        // TASK-695: a context the single-packet path does not read is
+        // refused by its context, before the body.
+        (
+            "data_refused_unknown_context",
+            load(&m.data_refused_unknown_context),
+        ),
         (
             "pair_envelope_unknown_pair",
             load(&m.pair_envelope_unknown_pair),
@@ -325,6 +331,24 @@ fn transit_forwards_an_unknown_context_and_the_recipient_refuses_it() {
         r_refused,
         seen.forwarded.len() as u64,
         "R's refusals do not cover the frames it got"
+    );
+    // TASK-695: R refuses by the context every frame but those on the two
+    // contexts its single-packet path reads; those two the body refuses.
+    let read_by_r = [CONTEXT_NONE, CONTEXT_PAIR_ACK];
+    let by_context = seen
+        .r_refused
+        .iter()
+        .find(|(name, _)| *name == "data_refused_unknown_context")
+        .map(|(_, n)| *n);
+    assert_eq!(
+        by_context,
+        Some(
+            seen.forwarded
+                .iter()
+                .filter(|c| !read_by_r.contains(c))
+                .count() as u64
+        ),
+        "R refused a frame by its body, not by its context"
     );
 
     // Reserved htype: refused at parse on T, counted, not forwarded.

@@ -5365,13 +5365,14 @@ mod resource_refusal_metric_tests {
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
         let sink = EventSink::test(tx).with_metrics(metrics.clone());
 
-        sink.note_resource_rx_refused(2, 30, 400, 7);
+        sink.note_resource_rx_refused(2, 30, 400, 7, 5);
         let snap = metrics.snapshot();
 
         assert_eq!(snap.resource_rx_refused_oversize, 2);
         assert_eq!(snap.resource_rx_refused_sessions, 30);
         assert_eq!(snap.resource_rx_refused_bytes, 400);
         assert_eq!(snap.resource_rx_refused_global, 7);
+        assert_eq!(snap.resource_rx_refused_reserved, 5);
     }
 
     /// Zero for all three reasons must not touch the counters: the site is called on
@@ -5383,14 +5384,15 @@ mod resource_refusal_metric_tests {
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
         let sink = EventSink::test(tx).with_metrics(metrics.clone());
 
-        sink.note_resource_rx_refused(0, 0, 0, 0);
+        sink.note_resource_rx_refused(0, 0, 0, 0, 0);
         let snap = metrics.snapshot();
 
         assert_eq!(
             snap.resource_rx_refused_oversize
                 + snap.resource_rx_refused_sessions
                 + snap.resource_rx_refused_bytes
-                + snap.resource_rx_refused_global,
+                + snap.resource_rx_refused_global
+                + snap.resource_rx_refused_reserved,
             0
         );
     }

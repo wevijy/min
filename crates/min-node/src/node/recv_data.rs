@@ -43,6 +43,10 @@ pub(super) async fn on_link_data<T: Transport>(
             sink.note_link_data_dropped_no_session();
         }
     }
+    // TASK-695: a context no arm decodes is counted, not only logged.
+    if let (Some(_), Some(sink)) = (ld_outcome.unknown_context, events_tx.as_ref()) {
+        sink.note_link_data_unknown_context();
+    }
     if let Some(ack) = &ld_outcome.pair_ack {
         take_pair_ack(ack, events_tx, state);
     }
@@ -594,6 +598,10 @@ pub(super) async fn on_nonlink_data<T: Transport>(
         if let Some(sink) = &events_tx {
             sink.note_data_dropped_not_our_dest();
         }
+    }
+    // TASK-695: a context the single-packet path does not read.
+    if let (Some(_), Some(sink)) = (outcome.unknown_context, events_tx.as_ref()) {
+        sink.note_data_refused_unknown_context();
     }
     if let Some(ack) = &outcome.pair_ack {
         take_pair_ack(ack, events_tx, state);
