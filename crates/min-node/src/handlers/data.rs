@@ -11,6 +11,13 @@ use crate::own_addr::{OwnDests, OwnKind};
 /// receivers' spaces apart; `0x01` was the retired classic envelope's.
 pub(super) const NONCE_DOMAIN_PAIR: u8 = 0x02;
 
+/// TASK-695 (`plans/user-data-migration.md` §4.2 item 4): the contexts a
+/// single packet to one of the node's addresses is read on here — the
+/// envelope under a pair (or to the propagation address) and the pair ack.
+/// `CONTEXT_NEARBY` is the third single-path context; the dispatcher in
+/// `node::recv` takes it before this handler.
+const SINGLE_PATH_CONTEXTS: [u8; 2] = [min_packet::CONTEXT_NONE, min_packet::CONTEXT_PAIR_ACK];
+
 /// What an inbound pair made of a single packet (TASK-170 §5).
 pub(super) enum PairOpen {
     /// Opened under a live pair of `sender` that expires at `expires_at`.
@@ -314,6 +321,18 @@ pub fn handle_incoming_data_at(
         // The behaviour does not change — the packet is still dropped here and now,
         // only the mark that it was dropped HERE goes outwards.
         out.not_our_destination = true;
+        return out;
+    }
+    // TASK-695: a context this build does not read is a newer build's
+    // packet. Its body may well open under the pair, and read as LXMF it
+    // would be delivered and proved under a meaning it does not carry; it is
+    // refused before the open, with no proof, and counted.
+    if !SINGLE_PATH_CONTEXTS.contains(&data.context) {
+        out.unknown_context = Some(data.context);
+        tracing::debug!(
+            context = format!("{:#04x}", data.context),
+            "single data with a context this build does not read, drop"
+        );
         return out;
     }
 

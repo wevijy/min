@@ -88,6 +88,10 @@ pub struct DataOutcome {
     /// TASK-170 §5: what became of a packet under an inbound pair — opened,
     /// its pair unknown, or its source not the pair's sender.
     pub(crate) pair_envelope: Option<crate::pair::intake::PairCounter>,
+    /// TASK-695: the packet named one of the node's addresses on a context
+    /// the single-packet path does not read (a newer build's packet); it was
+    /// refused before the open. The byte is given.
+    pub unknown_context: Option<u8>,
 }
 
 /// An incoming LXMF message as the node loop handles it: body plus every Min extension field, built

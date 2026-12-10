@@ -154,9 +154,17 @@ impl EventSink {
 
     /// `RES-INCOMING-UNCAPPED`: refusals to accept an incoming Resource, by cause.
     /// Three numbers in one call precisely because they come from the same
-    /// `RouterOut`, and apart they would drift across the sites.
-    pub fn note_resource_rx_refused(&self, oversize: u64, sessions: u64, bytes: u64, global: u64) {
-        if oversize == 0 && sessions == 0 && bytes == 0 && global == 0 {
+    /// `RouterOut`, and apart they would drift across the sites. TASK-695:
+    /// `reserved` — advertisements with a reserved flag bit.
+    pub fn note_resource_rx_refused(
+        &self,
+        oversize: u64,
+        sessions: u64,
+        bytes: u64,
+        global: u64,
+        reserved: u64,
+    ) {
+        if oversize == 0 && sessions == 0 && bytes == 0 && global == 0 && reserved == 0 {
             return;
         }
         self.metrics
@@ -171,6 +179,9 @@ impl EventSink {
         self.metrics
             .resource_rx_refused_global
             .fetch_add(global, Ordering::Relaxed);
+        self.metrics
+            .resource_rx_refused_reserved
+            .fetch_add(reserved, Ordering::Relaxed);
     }
 
     /// `LINK-BUDGET-PRODUCT`: the last value of `GlobalRxBudget::drift`.
@@ -871,6 +882,22 @@ impl EventSink {
     pub fn note_link_data_dropped_no_session(&self) {
         self.metrics
             .link_data_dropped_no_session
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// TASK-695: a single data packet to one of our addresses was refused
+    /// for a context the single-packet path does not read.
+    pub fn note_data_refused_unknown_context(&self) {
+        self.metrics
+            .data_refused_unknown_context
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// TASK-695: a packet opened on a live Link of ours on a context no arm
+    /// decodes.
+    pub fn note_link_data_unknown_context(&self) {
+        self.metrics
+            .link_data_unknown_context
             .fetch_add(1, Ordering::Relaxed);
     }
 

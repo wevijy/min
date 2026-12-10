@@ -217,6 +217,10 @@ pub struct Metrics {
     /// (per-Link): "the node budget is exhausted" means load or an attack and
     /// is cured differently from "the budget of one Link is exhausted".
     pub resource_rx_refused_global: AtomicU64,
+    /// TASK-695: incoming Resource advertisements refused because their flag
+    /// byte sets a reserved bit (`ResourceCodecError::ReservedFlags`): a
+    /// newer build's transfer. Refused quietly — no `RESOURCE_RCL` goes back.
+    pub resource_rx_refused_reserved: AtomicU64,
     /// `LINK-BUDGET-PRODUCT`: how many times the incremental `level` of the budget
     /// diverged from the actual sum over the map (the honesty guard of the field). Not an
     /// event counter but the **last** value of `GlobalRxBudget::drift` —
@@ -757,6 +761,15 @@ pub struct Metrics {
     /// There was a log line here (`debug!`), but no number: "a neighbour sends into a
     /// dead Link" could be told apart from "there is no traffic" only by grepping the log.
     pub link_data_dropped_no_session: AtomicU64,
+    /// TASK-695 (`plans/user-data-migration.md` §4.2 item 4): a single data
+    /// packet to one of our addresses on a context the single-packet path does
+    /// not read — a newer build's packet. Refused before its body is opened,
+    /// so a body that would open under a pair is not read as LXMF either.
+    pub data_refused_unknown_context: AtomicU64,
+    /// TASK-695: a packet that opened on a live Link of ours on a context no
+    /// arm of `handle_incoming_link_data` decodes (`unknown_context`). It
+    /// keeps the Link alive and is otherwise ignored, as before.
+    pub link_data_unknown_context: AtomicU64,
     /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: a pre-Link PQ fragment rejected by the
     /// DoS guard (per-source cap / TTL / dedup).
     ///
@@ -959,6 +972,7 @@ impl Metrics {
                 .resource_rx_declared_bytes_max
                 .load(Ordering::Relaxed),
             resource_rx_refused_global: self.resource_rx_refused_global.load(Ordering::Relaxed),
+            resource_rx_refused_reserved: self.resource_rx_refused_reserved.load(Ordering::Relaxed),
             resource_rx_budget_drift: self.resource_rx_budget_drift.load(Ordering::Relaxed),
             resource_tx_started: self.resource_tx_started.load(Ordering::Relaxed),
             resource_tx_readvertised: self.resource_tx_readvertised.load(Ordering::Relaxed),
@@ -1144,6 +1158,8 @@ impl Metrics {
             delivery_redrive_ack_window: self.delivery_redrive_ack_window.load(Ordering::Relaxed),
             data_dropped_not_our_dest: self.data_dropped_not_our_dest.load(Ordering::Relaxed),
             link_data_dropped_no_session: self.link_data_dropped_no_session.load(Ordering::Relaxed),
+            data_refused_unknown_context: self.data_refused_unknown_context.load(Ordering::Relaxed),
+            link_data_unknown_context: self.link_data_unknown_context.load(Ordering::Relaxed),
             preauth_fragment_dropped_guard: self
                 .preauth_fragment_dropped_guard
                 .load(Ordering::Relaxed),
@@ -1309,6 +1325,8 @@ pub struct MetricsSnapshot {
     pub resource_rx_declared_bytes_max: u64,
     /// Incoming Resources refused by the node-wide receive budget.
     pub resource_rx_refused_global: u64,
+    /// Incoming Resource advertisements refused for a reserved flag bit (see the same-named field of [`Metrics`]).
+    pub resource_rx_refused_reserved: u64,
     /// Last observed count of divergences between the global receive budget's level and its map; zero means the level is honest.
     pub resource_rx_budget_drift: u64,
     /// Outgoing Resources started under a send-queue row; with [`Self::resource_tx_readvertised`] it sums to the advertisements sent.
@@ -1613,6 +1631,10 @@ pub struct MetricsSnapshot {
     pub data_dropped_not_our_dest: u64,
     /// See [`Self::data_dropped_not_our_dest`].
     pub link_data_dropped_no_session: u64,
+    /// TASK-695 (see the same-named field of [`Metrics`]).
+    pub data_refused_unknown_context: u64,
+    /// TASK-695 (see the same-named field of [`Metrics`]).
+    pub link_data_unknown_context: u64,
     /// See [`Self::data_dropped_not_our_dest`].
     pub preauth_fragment_dropped_guard: u64,
     /// `LP-FORGED-DROPS-PENDING-HANDSHAKE` (see the same-named field of [`Metrics`]).

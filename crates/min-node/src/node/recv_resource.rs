@@ -165,6 +165,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             r.refused_sessions,
             r.refused_bytes,
             r.refused_global,
+            r.refused_reserved,
         );
         // LINK-BUDGET-PRODUCT: the receive pair
         // to the refusals. Zero refusals by themselves do not

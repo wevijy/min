@@ -347,6 +347,11 @@ pub struct ResourceRouteOutcome {
     /// waits, while "the node budget is exhausted" means load or attack — they are cured
     /// differently. Set in the node wrapper, not in the sans-io `route`.
     pub refused_global: u64,
+    /// TASK-695: advertisements refused because their flag byte sets a
+    /// reserved bit (`ResourceCodecError::ReservedFlags`) — a newer build's
+    /// transfer. Refused quietly, with no `RESOURCE_RCL`, before the upgrade
+    /// quarantine and the budget. Set in the node wrapper, not in `route`.
+    pub refused_reserved: u64,
     /// `LINK-PQ-UPGRADE`: the packet opened under this context's key. Its
     /// absence on an upgraded Link is `link_pq_unopened_after_switch`.
     pub opened: bool,
@@ -1267,6 +1272,19 @@ impl ResourceLinkContext {
                 out.duplicate_drops += 1;
                 return out;
             }
+        }
+        // TASK-695: an advertisement with a reserved flag bit is a newer
+        // build's transfer. Before the quarantine, the budget and `route`:
+        // each of them would drop it silently (or file it as a quarantine
+        // drop); here it is counted, and no `RESOURCE_RCL` answers it.
+        if context == RESOURCE_ADV_CONTEXT
+            && matches!(
+                ResourceAdvertisement::unpack(&plain),
+                Err(min_packet::resource::ResourceCodecError::ReservedFlags(_))
+            )
+        {
+            out.refused_reserved += 1;
+            return out;
         }
         // TASK-375: before the gate, which admits the expected advertisement.
         let reach_before = self.upgrade_reach();
