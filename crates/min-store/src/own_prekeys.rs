@@ -95,13 +95,9 @@ impl Store {
     /// in-memory copy). `Err(Locked)` while locked. An in-memory store
     /// answers the same about the slots it holds.
     ///
-    /// Writes the final path directly with `O_EXCL` instead of the
-    /// temp-file-then-rename dance `own_prekeys_save` uses: `std::fs::rename`
-    /// has no "fail if destination exists" mode, so the rename trick cannot
-    /// express create-if-absent. A torn write here on first-run power loss
-    /// degrades to the pre-existing "sidecar does not load" fallback
-    /// (`load_own_prekeys`/`boot_own_prekeys` already reissue a fresh epoch
-    /// for a corrupt or unreadable sidecar) — nothing new to harden against.
+    /// The sidecar appears under its name with all its bytes already in it
+    /// (`create_owner_only_if_absent`): a reader beside the creator sees
+    /// either no file or the whole one (TASK-698).
     pub fn own_prekeys_save_new(&self, slots: &[u8]) -> Result<bool> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -115,38 +111,172 @@ impl Store {
             return Ok(true);
         };
         let blob = seal_with(self.dek.as_deref(), cells::OWN_PREKEYS_FILE, slots);
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+        create_owner_only_if_absent(&path, &blob)
+    }
+}
+
+/// Infix of the staging file a write of the file at `path` goes through
+/// first: `<path>.staging-<pid>-<n>`, unique to the write.
+const STAGING_INFIX: &str = ".staging-";
+
+/// Suffix of the one staging file earlier builds used for every write of
+/// `path`; only [`sweep_staging`] still names it, to remove one a crash left.
+const LEGACY_STAGING_SUFFIX: &str = ".tmp";
+
+/// File names of the staging files of writes in flight in this process, one
+/// entry per write: [`sweep_staging`] leaves these alone.
+static STAGING_IN_FLIGHT: std::sync::Mutex<Vec<std::ffi::OsString>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// A staging file name, unique to the write, registered as in flight for as
+/// long as the value lives.
+struct Staging {
+    path: PathBuf,
+}
+
+impl Staging {
+    fn beside(path: &Path) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let mut name = path.as_os_str().to_os_string();
+        name.push(format!(
+            "{STAGING_INFIX}{}-{}",
+            std::process::id(),
+            WRITES.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = PathBuf::from(name);
+        if let Some(name) = path.file_name() {
+            in_flight().push(name.to_os_string());
         }
-        match opts.open(&path) {
-            Ok(mut file) => {
-                file.write_all(&blob)?;
-                file.sync_all()?;
-                sync_parent_dir(&path)?;
-                Ok(true)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-            Err(e) => Err(e.into()),
+        Self { path }
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let Some(name) = self.path.file_name() else {
+            return;
+        };
+        let mut live = in_flight();
+        if let Some(at) = live.iter().position(|n| n == name) {
+            live.swap_remove(at);
         }
     }
 }
 
-/// Replace the file at `path` with `blob` atomically: write a `0600` temp
-/// file beside it, fsync, rename.
-pub(crate) fn write_owner_only_atomic(path: &Path, blob: &[u8]) -> Result<()> {
-    let mut tmp_name = path.as_os_str().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = PathBuf::from(tmp_name);
-    {
-        let mut file = open_owner_only(&tmp)?;
-        file.write_all(blob)?;
-        file.sync_all()?;
+fn in_flight() -> std::sync::MutexGuard<'static, Vec<std::ffi::OsString>> {
+    STAGING_IN_FLIGHT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// TASK-698 review: remove the staging files beside `path` that no write in
+/// this process is using — ones a crash or a failed removal left. A staging
+/// file holds a sealed copy of the sidecar (private prekey seeds), so one
+/// left behind would outlive the rotation that retires its epoch. Every
+/// write of `path` sweeps first, before it changes anything, and returns
+/// the sweep's error. The in-flight list is held for the whole sweep, so a
+/// write that registered its name is never swept; another process writing
+/// the same store is not provided for (a store has one process).
+fn sweep_staging(path: &Path) -> Result<()> {
+    let (Some(dir), Some(target)) = (path.parent(), path.file_name()) else {
+        return Ok(());
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let live = in_flight();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut removed = false;
+    for entry in entries {
+        let name = entry?.file_name();
+        let staging = name
+            .as_encoded_bytes()
+            .strip_prefix(target.as_encoded_bytes())
+            .is_some_and(|rest| {
+                rest.starts_with(STAGING_INFIX.as_bytes())
+                    || rest == LEGACY_STAGING_SUFFIX.as_bytes()
+            });
+        if !staging || live.contains(&name) {
+            continue;
+        }
+        match std::fs::remove_file(dir.join(&name)) {
+            Ok(()) => removed = true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
     }
-    std::fs::rename(&tmp, path)?;
+    drop(live);
+    if removed {
+        sync_parent_dir(path)?;
+    }
+    Ok(())
+}
+
+/// TASK-698: create the file at `path` holding `blob` only if there is no
+/// file there yet: `Ok(true)` when this call created it, `Ok(false)` when one
+/// was there. The bytes go to a `0600` staging file beside `path` first and
+/// are fsynced; then the staging file is hard-linked to `path`. `link` fails
+/// when the target exists, so this is create-if-absent as `O_EXCL` is, but
+/// the name appears with its bytes already in it. Opening `path` itself with
+/// `create_new` and writing it then — the previous way — let a reader in
+/// between find an empty file and fail to decrypt it. `rename` cannot do
+/// this: it has no "fail if the target exists" mode.
+///
+/// The staging file is removed before returning. A failure to remove it is
+/// not returned — once linked, the file at `path` is the epoch, and on
+/// `Ok(false)` the caller must re-read, while an error would have either
+/// caller replace the sidecar — the next write of `path` sweeps it
+/// ([`sweep_staging`]) and returns that error instead.
+fn create_owner_only_if_absent(path: &Path, blob: &[u8]) -> Result<bool> {
+    sweep_staging(path)?;
+    let staging = Staging::beside(path);
+    let linked = (|| {
+        {
+            let mut file = open_owner_only(&staging.path)?;
+            file.write_all(blob)?;
+            file.sync_all()?;
+        }
+        match std::fs::hard_link(&staging.path, path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e),
+        }
+    })();
+    let _ = std::fs::remove_file(&staging.path);
+    drop(staging);
+    let created = linked?;
+    sync_parent_dir(path)?;
+    Ok(created)
+}
+
+/// Replace the file at `path` with `blob` atomically: write a `0600` staging
+/// file beside it, fsync, rename. Staging files a crash left beside `path`
+/// are swept first ([`sweep_staging`]); one this write fails to remove after
+/// an error is left to the next write's sweep, as the write's own error is
+/// the one returned.
+pub(crate) fn write_owner_only_atomic(path: &Path, blob: &[u8]) -> Result<()> {
+    sweep_staging(path)?;
+    let staging = Staging::beside(path);
+    let renamed = (|| {
+        {
+            let mut file = open_owner_only(&staging.path)?;
+            file.write_all(blob)?;
+            file.sync_all()?;
+        }
+        std::fs::rename(&staging.path, path)
+    })();
+    if renamed.is_err() {
+        let _ = std::fs::remove_file(&staging.path);
+    }
+    drop(staging);
+    renamed?;
     sync_parent_dir(path)
 }
 
@@ -366,6 +496,12 @@ mod tests {
             store.own_prekeys_save_new(SLOTS).unwrap(),
             "first writer creates the file"
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::metadata(own_prekeys_path_for(&db)).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600, "owner-only");
+        }
         assert!(
             !store
                 .own_prekeys_save_new(b"a different loser epoch")
@@ -382,6 +518,221 @@ mod tests {
             "the loser's write never landed"
         );
         cleanup(&db);
+    }
+
+    /// Rounds of [`a_reader_never_sees_a_half_created_prekey_sidecar`].
+    const RACE_ROUNDS: usize = 1000;
+
+    /// TASK-698: a reader racing the creator of the first epoch sees either no
+    /// sidecar or the whole one — never a file that exists under its final
+    /// name before its bytes are in it (`at-rest decrypt failed` in the field:
+    /// `intro_card_export` beside the node's own boot). Each round removes the
+    /// sidecar, lines both threads up on a barrier, and has the reader poll
+    /// `own_prekeys_load` until the creator's file shows up.
+    #[test]
+    fn a_reader_never_sees_a_half_created_prekey_sidecar() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        let db = db_path("create-race");
+        cleanup(&db);
+        drop(Store::open(&db, Some(DEK)).unwrap());
+        let sidecar = own_prekeys_path_for(&db);
+        let start = Arc::new(Barrier::new(2));
+        let end = Arc::new(Barrier::new(2));
+        // Set once the creator has returned: a sidecar still absent then is a
+        // failure too, and the reader must not poll forever.
+        let returned = Arc::new(AtomicBool::new(false));
+
+        let reader = {
+            let (db, start, end) = (db.clone(), start.clone(), end.clone());
+            let returned = returned.clone();
+            std::thread::spawn(move || {
+                let store = Store::open(&db, Some(DEK)).unwrap();
+                let mut bad = Vec::new();
+                for round in 0..RACE_ROUNDS {
+                    start.wait();
+                    loop {
+                        let gave_up = returned.load(Ordering::Acquire);
+                        match store.own_prekeys_load() {
+                            Ok(None) if gave_up => {
+                                bad.push((round, "no sidecar".to_string()));
+                                break;
+                            }
+                            Ok(None) => continue,
+                            Ok(Some(slots)) if slots.as_slice() == SLOTS => break,
+                            Ok(Some(_)) => {
+                                bad.push((round, "wrong bytes".to_string()));
+                                break;
+                            }
+                            Err(e) => {
+                                bad.push((round, e.to_string()));
+                                break;
+                            }
+                        }
+                    }
+                    end.wait();
+                }
+                bad
+            })
+        };
+
+        let store = Store::open(&db, Some(DEK)).unwrap();
+        let mut created = 0;
+        for _ in 0..RACE_ROUNDS {
+            start.wait();
+            if matches!(store.own_prekeys_save_new(SLOTS), Ok(true)) {
+                created += 1;
+            }
+            returned.store(true, Ordering::Release);
+            end.wait();
+            returned.store(false, Ordering::Release);
+            let _ = std::fs::remove_file(&sidecar);
+        }
+        let bad = reader.join().unwrap();
+        cleanup(&db);
+
+        assert_eq!(created, RACE_ROUNDS, "every round created the sidecar");
+        assert!(
+            bad.is_empty(),
+            "{} of {RACE_ROUNDS} rounds saw a half-created sidecar, the first: {:?}",
+            bad.len(),
+            bad.first()
+        );
+    }
+
+    /// TASK-698: two creators of the first epoch racing on one path still
+    /// leave one epoch — exactly one wins, both then read the winner's — and
+    /// no staging file is left beside the sidecar.
+    #[test]
+    fn racing_creators_leave_one_epoch_and_no_staging_file() {
+        use std::sync::{Arc, Barrier};
+        const ROUNDS: usize = 200;
+        const THEIRS: &[u8] = b"the other creator's epoch";
+
+        let db = db_path("create-both");
+        cleanup(&db);
+        drop(Store::open(&db, Some(DEK)).unwrap());
+        let sidecar = own_prekeys_path_for(&db);
+        let start = Arc::new(Barrier::new(2));
+        let end = Arc::new(Barrier::new(2));
+        // Errors are kept, not unwrapped: a thread that panicked would leave
+        // the other one waiting on the barrier for good.
+        let attempt = |store: &Store, slots: &[u8]| -> std::result::Result<_, String> {
+            let won = store
+                .own_prekeys_save_new(slots)
+                .map_err(|e| e.to_string())?;
+            let held = store.own_prekeys_load().map_err(|e| e.to_string())?;
+            Ok((won, held.map(|s| s.to_vec())))
+        };
+
+        let other = {
+            let (db, start, end) = (db.clone(), start.clone(), end.clone());
+            std::thread::spawn(move || {
+                let store = Store::open(&db, Some(DEK)).unwrap();
+                let mut seen = Vec::new();
+                for _ in 0..ROUNDS {
+                    start.wait();
+                    seen.push(attempt(&store, THEIRS));
+                    end.wait();
+                    end.wait();
+                }
+                seen
+            })
+        };
+
+        let store = Store::open(&db, Some(DEK)).unwrap();
+        let mut mine = Vec::new();
+        for _ in 0..ROUNDS {
+            start.wait();
+            mine.push(attempt(&store, SLOTS));
+            end.wait();
+            let _ = std::fs::remove_file(&sidecar);
+            end.wait();
+        }
+        let theirs = other.join().unwrap();
+        let dir = db.parent().unwrap();
+        let prefix = sidecar.file_name().unwrap().to_string_lossy().into_owned();
+        let left: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(&prefix))
+            .collect();
+        cleanup(&db);
+
+        assert!(left.is_empty(), "left beside the sidecar: {left:?}");
+        let wrong: Vec<_> = mine
+            .iter()
+            .zip(&theirs)
+            .enumerate()
+            .filter(|(_, pair)| match pair {
+                (Ok((my_win, my_view)), Ok((their_win, their_view))) => {
+                    let winner: &[u8] = if *my_win { SLOTS } else { THEIRS };
+                    my_win == their_win
+                        || my_view.as_deref() != Some(winner)
+                        || their_view.as_deref() != Some(winner)
+                }
+                _ => true,
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "{} of {ROUNDS} rounds did not leave one epoch, the first: {:?}",
+            wrong.len(),
+            wrong.first()
+        );
+    }
+
+    /// TASK-698 review: a staging file a crash left beside the sidecar holds a
+    /// sealed copy of prekey slots — an epoch rotation retires must not live
+    /// on in it. The next write, a save or a first-epoch create, removes it
+    /// and the `.tmp` earlier builds staged in; a file that is not a staging
+    /// file of this sidecar stays.
+    #[test]
+    fn a_staging_file_left_by_a_crash_goes_with_the_next_write() {
+        let mut wrong = Vec::new();
+        for (tag, first_epoch) in [("swept-save", false), ("swept-create", true)] {
+            let db = db_path(tag);
+            cleanup(&db);
+            let store = Store::open(&db, Some(DEK)).unwrap();
+            let beside = |sidecar: PathBuf, suffix: &str| {
+                let mut name = sidecar.into_os_string();
+                name.push(suffix);
+                PathBuf::from(name)
+            };
+            let sidecar = own_prekeys_path_for(&db);
+            let left = [
+                beside(sidecar.clone(), &format!("{STAGING_INFIX}1-0")),
+                beside(sidecar.clone(), LEGACY_STAGING_SUFFIX),
+            ];
+            let kept = [
+                beside(sidecar.clone(), ".bak"),
+                beside(
+                    crate::pair_secrets::pair_secrets_path_for(&db),
+                    &format!("{STAGING_INFIX}1-0"),
+                ),
+            ];
+            for file in left.iter().chain(&kept) {
+                std::fs::write(file, b"sealed slots of a retired epoch").unwrap();
+            }
+
+            if first_epoch {
+                assert!(store.own_prekeys_save_new(SLOTS).unwrap());
+            } else {
+                store.own_prekeys_save(SLOTS).unwrap();
+            }
+            let still: Vec<_> = left.iter().filter(|f| f.exists()).collect();
+            let gone: Vec<_> = kept.iter().filter(|f| !f.exists()).collect();
+            for file in left.iter().chain(&kept) {
+                let _ = std::fs::remove_file(file);
+            }
+            cleanup(&db);
+            if !still.is_empty() || !gone.is_empty() {
+                wrong.push(format!("{tag}: left behind {still:?}, removed {gone:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// A locked store can neither create nor overwrite the sidecar via
