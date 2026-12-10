@@ -118,11 +118,14 @@ async fn propagation_upload_resource_multipart_opaque() {
     client.send_link_request(&built.lr).await.expect("send LR");
 
     // 2. LP from C → derive session key.
-    let dk_a = loop {
+    //    TASK-354: the Link settles on the MTU C's LP names; A slices its
+    //    Resource by it, as a real initiator does.
+    let (dk_a, mtu_a) = loop {
         match client.recv_packet(Duration::from_secs(10)).await {
             Ok(Some(IncomingPacket::LinkProof(lp))) => {
-                break complete_initiated_link(&built.pending, &lp)
+                let dk = complete_initiated_link(&built.pending, &lp)
                     .expect("LP must validate (symmetric session key)");
+                break (dk, min_node::link::initiator::settled_mtu(&lp));
             }
             Ok(Some(_)) => continue,
             Ok(None) => panic!("timeout waiting LP from prop-node"),
@@ -135,12 +138,8 @@ async fn propagation_upload_resource_multipart_opaque() {
     //    (NOT ResourceLinkState) — its seal_link/open_link (WIRE-CRYPTO-2 S4
     //    directional AEAD) matches what node_loop C expects; a manual
     //    Token::encrypt (CBC) does not fit here.
-    let mut a_ctx = ResourceLinkContext::new(
-        dk_a,
-        lid,
-        min_node::events::LinkRole::Initiator,
-        min_packet::RNS_MTU,
-    );
+    let mut a_ctx =
+        ResourceLinkContext::new(dk_a, lid, min_node::events::LinkRole::Initiator, mtu_a);
     let (ctx0, adv0) = a_ctx
         .start_send_tracked(
             &envelope,

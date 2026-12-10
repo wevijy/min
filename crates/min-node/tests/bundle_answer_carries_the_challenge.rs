@@ -78,10 +78,13 @@ async fn owner_answers_about_itself_with_the_askers_challenge() {
         .expect("connect");
     let built = build_direct_link_request(delivery_hash, core64);
     client.send_link_request(&built.lr).await.expect("send LR");
-    let key = loop {
+    // TASK-354: the Link settles on the MTU the node's LP names, and this
+    // end slices its Resources by it, as a real initiator does.
+    let (key, mtu) = loop {
         match client.recv_packet(STEP_DEADLINE).await {
             Ok(Some(IncomingPacket::LinkProof(lp))) => {
-                break complete_initiated_link(&built.pending, &lp).expect("LP validates");
+                let key = complete_initiated_link(&built.pending, &lp).expect("LP validates");
+                break (key, min_node::link::initiator::settled_mtu(&lp));
             }
             Ok(Some(_)) => continue,
             Ok(None) => panic!("no LinkProof from the node"),
@@ -89,7 +92,7 @@ async fn owner_answers_about_itself_with_the_askers_challenge() {
         }
     };
     let link_id = built.pending.expected_link_id;
-    let mut rctx = ResourceLinkContext::new(key, link_id, LinkRole::Initiator, min_packet::RNS_MTU);
+    let mut rctx = ResourceLinkContext::new(key, link_id, LinkRole::Initiator, mtu);
 
     for (want, challenge) in [
         (PqBundleWant::Prekey, [0xA1; FRESHNESS_LEN]),

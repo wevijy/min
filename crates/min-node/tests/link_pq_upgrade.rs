@@ -423,6 +423,10 @@ struct ScriptedLink {
     /// The node sees the test at this transport address.
     me_at: TransportAddr,
     tb: lu::Tb,
+    /// TASK-354: the MTU this end settled the Link on, as a real peer does
+    /// (`settled_mtu` of the LP at I, its own answer at R); its Resource
+    /// context slices and counts parts by it.
+    mtu: u32,
     rctx: ResourceLinkContext,
     /// Contexts the pump handled, and whether each opened: the order of the
     /// switch is read here (N10).
@@ -469,11 +473,18 @@ impl ScriptedLink {
     ) -> Self {
         node.feed(me_at, &built.lr.to_bytes()).await;
         let link_id = built.pending.expected_link_id;
-        let (base, responder_x25519) = frames
+        let (base, responder_x25519, mtu) = frames
             .take(WAIT, |frame| match try_parse_packet(frame) {
                 Some(IncomingPacket::LinkProof(lp)) if lp.link_id == link_id => {
-                    min_node::link::initiator::complete_initiated_link(&built.pending, &lp)
-                        .map(|dk| (dk, lp.responder_x25519_pub))
+                    min_node::link::initiator::complete_initiated_link(&built.pending, &lp).map(
+                        |dk| {
+                            (
+                                dk,
+                                lp.responder_x25519_pub,
+                                min_node::link::initiator::settled_mtu(&lp),
+                            )
+                        },
+                    )
                 }
                 _ => None,
             })
@@ -488,7 +499,7 @@ impl ScriptedLink {
             &lr_ed25519,
             &responder_x25519,
         );
-        Self::new(link_id, base, LinkRole::Initiator, me_at, tb)
+        Self::new(link_id, base, LinkRole::Initiator, me_at, tb, mtu)
     }
 
     /// As R: answer the node's LR to `my_dest` from this end's own registry.
@@ -531,7 +542,14 @@ impl ScriptedLink {
         let session = registry.get(&outcome.link_id).expect("our session");
         let tb = session.pq.tb.clone().expect("TB is bound at the LR (§3.3)");
         let base = *session.derived_key;
-        Self::new(outcome.link_id, base, LinkRole::Responder, me_at, tb)
+        Self::new(
+            outcome.link_id,
+            base,
+            LinkRole::Responder,
+            me_at,
+            tb,
+            session.mtu,
+        )
     }
 
     fn new(
@@ -540,6 +558,7 @@ impl ScriptedLink {
         role: LinkRole,
         me_at: TransportAddr,
         tb: lu::Tb,
+        mtu: u32,
     ) -> Self {
         Self {
             link_id,
@@ -548,7 +567,8 @@ impl ScriptedLink {
             role,
             me_at,
             tb,
-            rctx: ResourceLinkContext::new(base, link_id, role, min_packet::RNS_MTU),
+            mtu,
+            rctx: ResourceLinkContext::new(base, link_id, role, mtu),
             handled: Vec::new(),
             drop_prf: false,
             withheld_prf: None,
@@ -721,7 +741,7 @@ impl ScriptedLink {
     /// §5.3: this end switches to `base'` — the key and a fresh context.
     fn switch(&mut self, base: &[u8; 64]) {
         self.key = Zeroizing::new(*base);
-        self.rctx = ResourceLinkContext::new(*base, self.link_id, self.role, min_packet::RNS_MTU);
+        self.rctx = ResourceLinkContext::new(*base, self.link_id, self.role, self.mtu);
         self.switched = true;
     }
 
@@ -2156,7 +2176,7 @@ async fn n7_quarantine_drops_every_class_and_counts_it() {
     let dest = r.propagation_dest();
     let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
     let base = *link.base.clone();
-    let mut scratch = ResourceLinkContext::new(base, link.link_id, link.role, min_packet::RNS_MTU);
+    let mut scratch = ResourceLinkContext::new(base, link.link_id, link.role, link.mtu);
     let (resp, ack) = link
         .i_announce(
             &r,
@@ -2241,7 +2261,7 @@ async fn n7_quarantine_drops_every_class_and_counts_it() {
         .expect(&mut frames, min_packet::CONTEXT_KEEPALIVE)
         .await;
     assert_eq!(reply, vec![min_node::link::state::KEEPALIVE_REPLY]);
-    let mut stale = ResourceLinkContext::new(base, link.link_id, link.role, min_packet::RNS_MTU);
+    let mut stale = ResourceLinkContext::new(base, link.link_id, link.role, link.mtu);
     inject_before(&link, &r, &p.me, &mut stale).await;
     inject_adv(&link, &r, &mut stale, 512).await;
     r.barrier().await;

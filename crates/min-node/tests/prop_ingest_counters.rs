@@ -160,10 +160,13 @@ impl Uploader {
             .expect("connect to node");
         let built = build_direct_link_request(node.prop_hash, node.prop_pub64);
         client.send_link_request(&built.lr).await.expect("send LR");
-        let key = loop {
+        // TASK-354: the Link settles on the MTU the node's LP names, and
+        // the uploader slices its Resources by it, as a real initiator does.
+        let (key, mtu) = loop {
             match client.recv_packet(STEP_DEADLINE).await {
                 Ok(Some(IncomingPacket::LinkProof(lp))) => {
-                    break complete_initiated_link(&built.pending, &lp).expect("LP validates");
+                    let key = complete_initiated_link(&built.pending, &lp).expect("LP validates");
+                    break (key, min_node::link::initiator::settled_mtu(&lp));
                 }
                 Ok(Some(_)) => continue,
                 Ok(None) => panic!("the node did not answer with a LinkProof"),
@@ -175,12 +178,7 @@ impl Uploader {
             client,
             link_id,
             key,
-            resource: ResourceLinkContext::new(
-                key,
-                link_id,
-                LinkRole::Initiator,
-                min_packet::RNS_MTU,
-            ),
+            resource: ResourceLinkContext::new(key, link_id, LinkRole::Initiator, mtu),
         }
     }
 

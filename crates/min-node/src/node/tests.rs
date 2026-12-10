@@ -9592,6 +9592,9 @@ mod pair_carry_direct_tests {
         metrics: Arc<Metrics>,
         sink: Option<EventSink>,
         _events: mpsc::Receiver<NodeEvent>,
+        /// TASK-354: the MTU B settled the Link on when it answered A's LR
+        /// (`prove_at_a`); B's Resource end slices and counts parts by it.
+        b_mtu: Option<u32>,
     }
 
     impl Scene {
@@ -9632,6 +9635,7 @@ mod pair_carry_direct_tests {
                 sink: Some(EventSink::test(tx).with_metrics(Arc::clone(&metrics))),
                 metrics,
                 _events: events,
+                b_mtu: None,
             }
         }
 
@@ -10129,6 +10133,7 @@ mod pair_carry_direct_tests {
             .expect("B takes the LR")
             .link_id;
             let b_key = b_links.derived_key(&link_id).expect("B's session");
+            self.b_mtu = Some(b_links.mtu(&link_id));
             let [lp] = &at_b.take()[..] else {
                 panic!("one LP")
             };
@@ -10156,7 +10161,7 @@ mod pair_carry_direct_tests {
                 b_key,
                 link_id,
                 crate::events::LinkRole::Responder,
-                min_packet::RNS_MTU,
+                self.b_mtu.expect("B answered the LR (`prove_at_a`)"),
             );
             let mut assembled = Vec::new();
             let mut pending = self.out.take();
