@@ -1390,4 +1390,8 @@ internal fun mapStatus(s: uniffi.min_ffi.MsgStatus): MsgStatus = when (s) {
  */
 @StringRes
 internal fun groupCreateErrorFor(cause: Throwable): Int =
-    if (cause is FfiException.NotRunning) R.string.groups_create_err_offline else R.string.groups_create_err
+    if (cause is FfiException.NotRunning) {
+        R.string.groups_create_err_offline
+    } else {
+        newerAppNotice(cause, R.string.groups_create_err)
+    }

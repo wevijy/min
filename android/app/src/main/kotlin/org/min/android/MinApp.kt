@@ -435,7 +435,11 @@ class MinApp : Application() {
                 runCatching {
                     val blob = android.util.Base64.decode(blobB64, android.util.Base64.NO_WRAP)
                     nodeRepository.recoveryUnwrapDek(blob, password).fill(0)
-                }.isSuccess
+                }
+                    // TASK-697: a newer Min's blob is not a wrong password;
+                    // `recoveryStep` says "update Min".
+                    .onFailure { if (org.min.android.service.needsNewerApp(it)) throw it }
+                    .isSuccess
             }
         }
     }

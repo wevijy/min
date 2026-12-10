@@ -39,6 +39,7 @@ internal enum class PickRefusal { UNREADABLE, OVER_LIMIT, ALREADY_PREPARING }
  */
 @androidx.annotation.StringRes
 internal fun importFailureNotice(e: Throwable, freeBytes: Long, size: Long): Int = when {
+    needsNewerApp(e) -> org.min.android.R.string.err_needs_newer_app
     e is uniffi.min_ffi.FfiException.DekLocked -> org.min.android.R.string.err_file_locked
     e is uniffi.min_ffi.FfiException.InvalidArgument -> org.min.android.R.string.err_file_over_send_limit
     freeBytes < size -> org.min.android.R.string.err_file_no_space

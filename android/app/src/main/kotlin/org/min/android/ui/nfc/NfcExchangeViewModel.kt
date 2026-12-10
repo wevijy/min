@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.min.android.R
+import org.min.android.service.needsNewerApp
 import org.min.android.store.ContactStore
 import org.min.android.qr.IntroQr
 import org.min.android.qr.IntroQrAssembler
@@ -95,8 +97,14 @@ sealed interface NfcNotice {
     /** The card is the user's own: a link copied here and read back here. */
     data object OwnCard : NfcNotice
 
-    /** Own card could not be assembled (no identity / FFI error). */
-    class ExportFailed(val message: String) : NfcNotice
+    /** TASK-697: storing the contact met data a newer Min wrote. */
+    data object NeedsNewerApp : NfcNotice
+
+    /**
+     * Own card could not be assembled (no identity / FFI error). [newer]:
+     * TASK-697, the identity or the store is a newer Min's.
+     */
+    class ExportFailed(val message: String, val newer: Boolean = false) : NfcNotice
 
     /** TASK-595: the public link is still out: its revocation did not go through. */
     data object PublicRevokeFailed : NfcNotice
@@ -272,7 +280,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         return card.getOrElse { e ->
             Timber.w(e, "card could not be assembled")
             _state.value = _state.value.copy(
-                notice = NfcNotice.ExportFailed(e.message ?: "export"),
+                notice = NfcNotice.ExportFailed(e.message ?: "export", newer = needsNewerApp(e)),
             )
             null
         }
@@ -393,7 +401,9 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }.onFailure { e ->
                 Timber.w(e, "public card could not be assembled")
-                _state.update { it.copy(notice = NfcNotice.ExportFailed(e.message ?: "export")) }
+                _state.update {
+                    it.copy(notice = NfcNotice.ExportFailed(e.message ?: "export", newer = needsNewerApp(e)))
+                }
             }
         }
     }
@@ -624,8 +634,14 @@ internal fun introAddedName(hash: String, cardName: String, aliases: ContactStor
  * phone, not the card.
  */
 internal fun importFailureNotice(e: Throwable): NfcNotice = when (e) {
+    is FfiException.NeedsNewerApp -> NfcNotice.NeedsNewerApp
     is FfiException.IntroCardExpired -> NfcNotice.Expired
     is FfiException.IntroCardOwn -> NfcNotice.OwnCard
     is FfiException.InvalidArgument -> NfcNotice.Rejected(e.message ?: "rejected")
     else -> NfcNotice.ImportFailed
 }
+
+/** TASK-697: the text of an [NfcNotice.ExportFailed]. */
+@androidx.annotation.StringRes
+internal fun exportFailureText(notice: NfcNotice.ExportFailed): Int =
+    if (notice.newer) R.string.err_needs_newer_app else R.string.nfc_err_export

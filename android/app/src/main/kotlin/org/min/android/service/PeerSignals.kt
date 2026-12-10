@@ -315,7 +315,7 @@ class PeerSignals internal constructor(
                     state.update {
                         it.copy(
                             securePending = it.securePending - peerHashHex,
-                            error = R.string.err_secure_session,
+                            error = newerAppNotice(e, R.string.err_secure_session),
                         )
                     }
                 }
