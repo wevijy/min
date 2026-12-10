@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.NodeViewModel
+import org.min.android.service.newerAppNotice
 import org.min.android.ui.chats.shownRosterInvite
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
@@ -96,7 +97,7 @@ internal fun RosterInvitePrompt(
                         error = onAccept()
                     } catch (t: Throwable) {
                         Timber.w(t, "roster invite accept failed")
-                        error = R.string.rosters_err_accept
+                        error = newerAppNotice(t, R.string.rosters_err_accept)
                     } finally {
                         busy = false
                     }

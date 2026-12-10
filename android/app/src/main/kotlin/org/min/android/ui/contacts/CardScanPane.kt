@@ -2,6 +2,7 @@
 package org.min.android.ui.contacts
 
 import android.Manifest
+import org.min.android.ui.nfc.exportFailureText
 import org.min.android.ui.theme.MinSpacing
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -180,7 +181,8 @@ internal fun ScanFailure(notice: NfcNotice, source: CardSource) {
         is NfcNotice.Expired -> stringResource(R.string.nfc_err_expired)
         is NfcNotice.OwnCard -> stringResource(R.string.nfc_err_own)
         is NfcNotice.ImportFailed -> stringResource(R.string.nfc_err_import)
-        is NfcNotice.ExportFailed -> stringResource(R.string.nfc_err_export)
+        is NfcNotice.NeedsNewerApp -> stringResource(R.string.err_needs_newer_app)
+        is NfcNotice.ExportFailed -> stringResource(exportFailureText(notice))
         is NfcNotice.NotOurCard -> stringResource(R.string.nfc_err_not_ours)
         else -> stringResource(
             when (source) {

@@ -223,7 +223,7 @@ class ContactActions internal constructor(
                     app.nodeRepository.blockContact(checkNotNull(identity) { "no identity" }, hash)
                 }.onFailure { e ->
                     Timber.w(e, "blockContact failed")
-                    state.update { it.copy(error = R.string.err_block_contact) }
+                    state.update { it.copy(error = newerAppNotice(e, R.string.err_block_contact)) }
                 }
             }
             nearbyRoster.remove(hash)
@@ -257,7 +257,7 @@ class ContactActions internal constructor(
                 }
             }.onFailure { e ->
                 Timber.w(e, "acceptContactRequest failed")
-                state.update { it.copy(error = R.string.err_request_accept) }
+                state.update { it.copy(error = newerAppNotice(e, R.string.err_request_accept)) }
             }
         }
     }
@@ -294,7 +294,7 @@ class ContactActions internal constructor(
                 app.nodeRepository.forgetContact(checkNotNull(identity) { "no identity" }, hash)
             }.onFailure { e ->
                 Timber.w(e, "forgetContact failed")
-                state.update { it.copy(error = R.string.err_forget_contact) }
+                state.update { it.copy(error = newerAppNotice(e, R.string.err_forget_contact)) }
             }
         }
         contactStore.forget(hash)

@@ -91,7 +91,7 @@ class ChannelActions internal constructor(
             runCatching { nodeApi.channelIntroduce(identity, parsed.channelHex, parsed.cardHashHex) }
                 .onFailure { e ->
                     Timber.w(e, "channelIntroduce failed")
-                    state.update { it.copy(channelDiscoveryError = R.string.channel_err_link) }
+                    state.update { it.copy(channelDiscoveryError = newerAppNotice(e, R.string.channel_err_link)) }
                     if (pendingChannelJoins.remove(parsed.channelHex) != null) {
                         setChannelJoin(parsed.channelHex, ChannelJoinState.FAILED)
                     }
@@ -156,7 +156,7 @@ class ChannelActions internal constructor(
                 }
                 .onFailure { e ->
                     Timber.w(e, "channelInvite failed")
-                    state.update { it.copy(channelError = ChannelError(channelHex, R.string.channel_err_invite)) }
+                    state.update { it.copy(channelError = ChannelError(channelHex, newerAppNotice(e, R.string.channel_err_invite))) }
                 }
         }
     }
@@ -176,7 +176,7 @@ class ChannelActions internal constructor(
                     Timber.w(e, "channelFetchCard failed")
                     state.update {
                         it.copy(
-                            channelDiscoveryError = R.string.channel_err_card,
+                            channelDiscoveryError = newerAppNotice(e, R.string.channel_err_card),
                             channelDiscoveryFetching = it.channelDiscoveryFetching - channel.channelHex,
                         )
                     }
@@ -221,7 +221,7 @@ class ChannelActions internal constructor(
             runCatching { nodeApi.channelCreate(identity, name, description, isPrivate, true) }
                 .onFailure { e ->
                     Timber.w(e, "channelCreate failed")
-                    state.update { it.copy(channelError = ChannelError(null, R.string.channel_err_create)) }
+                    state.update { it.copy(channelError = ChannelError(null, newerAppNotice(e, R.string.channel_err_create))) }
                 }
         }
     }
@@ -239,7 +239,7 @@ class ChannelActions internal constructor(
                 .onFailure { e ->
                     Timber.w(e, "channelPublish failed")
                     state.update {
-                        it.copy(channelError = ChannelError(channelHex, R.string.channel_err_publish))
+                        it.copy(channelError = ChannelError(channelHex, newerAppNotice(e, R.string.channel_err_publish)))
                     }
                 }
                 .isSuccess
@@ -276,7 +276,7 @@ class ChannelActions internal constructor(
                 Timber.w(e, "channel pull failed")
                 state.update {
                     it.copy(
-                        channelError = ChannelError(channelHex, R.string.channel_err_pull),
+                        channelError = ChannelError(channelHex, newerAppNotice(e, R.string.channel_err_pull)),
                         channelsPulling = it.channelsPulling - channelHex,
                     )
                 }
@@ -317,7 +317,7 @@ class ChannelActions internal constructor(
                     Timber.w(e, "channelFetchCatalog failed")
                     state.update {
                         it.copy(
-                            channelDiscoveryError = R.string.channel_err_catalog,
+                            channelDiscoveryError = newerAppNotice(e, R.string.channel_err_catalog),
                             channelDiscoveryFetching = it.channelDiscoveryFetching - nodeHex,
                         )
                     }

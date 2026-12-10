@@ -191,7 +191,7 @@ class MessageActions internal constructor(
             }.onFailure { e ->
                 Timber.w(e, "sendEdit failed")
                 if (before != null) undoEditEcho(peerHashHex, before, now)
-                state.update { it.copy(error = R.string.err_edit_failed) }
+                state.update { it.copy(error = newerAppNotice(e, R.string.err_edit_failed)) }
             }
         }
     }
@@ -237,7 +237,7 @@ class MessageActions internal constructor(
                 }
                 .onFailure { e ->
                     Timber.w(e, "deleteMessage failed")
-                    state.update { it.copy(error = R.string.err_delete_failed) }
+                    state.update { it.copy(error = newerAppNotice(e, R.string.err_delete_failed)) }
                 }
         }
     }
@@ -370,7 +370,7 @@ class MessageActions internal constructor(
                     } else {
                         Timber.w(e, "sendLxmf failed")
                         markFailed(peerHashHex, sendId)
-                        state.update { it.copy(error = R.string.err_send_failed) }
+                        state.update { it.copy(error = newerAppNotice(e, R.string.err_send_failed)) }
                     }
                 }
         }
@@ -622,7 +622,7 @@ class MessageActions internal constructor(
             .onFailure { e ->
                 Timber.w(e, "sendFile failed")
                 markFailed(peerHashHex, sendId)
-                app.toast(R.string.err_send_failed)
+                app.toast(newerAppNotice(e, R.string.err_send_failed))
             }
     }
 
@@ -653,7 +653,7 @@ class MessageActions internal constructor(
             .onFailure { e ->
                 Timber.w(e, "savedAddFile failed")
                 dropPreparingFile(savedHashHex, bubbleId)
-                app.toast(R.string.err_saved_failed)
+                app.toast(newerAppNotice(e, R.string.err_saved_failed))
             }
     }
 
@@ -820,7 +820,7 @@ class MessageActions internal constructor(
             .onFailure { e ->
                 Timber.w(e, "queueLxmfOffline failed")
                 markFailed(peerHashHex, sendId)
-                state.update { it.copy(error = R.string.err_send_failed) }
+                state.update { it.copy(error = newerAppNotice(e, R.string.err_send_failed)) }
             }
     }
 
@@ -921,7 +921,7 @@ class MessageActions internal constructor(
                 .onFailure { e ->
                     Timber.w(e, "savedAdd failed")
                     app.toast(
-                        if (e is FfiException.NotFound) R.string.forward_file_not_here else R.string.err_saved_failed,
+                        if (e is FfiException.NotFound) R.string.forward_file_not_here else newerAppNotice(e, R.string.err_saved_failed),
                     )
                 }
         }
@@ -966,7 +966,7 @@ class MessageActions internal constructor(
                 .onFailure { e ->
                     // TASK-518 (7): the note stays; say so instead of nothing.
                     Timber.w(e, "savedDelete failed")
-                    state.update { it.copy(error = R.string.err_delete_failed) }
+                    state.update { it.copy(error = newerAppNotice(e, R.string.err_delete_failed)) }
                 }
         }
     }
@@ -1024,7 +1024,7 @@ class MessageActions internal constructor(
                 .onFailure { e ->
                     Timber.w(e, "send failed")
                     markFailed(peerHashHex, sendId)
-                    state.update { it.copy(error = R.string.err_send_failed) }
+                    state.update { it.copy(error = newerAppNotice(e, R.string.err_send_failed)) }
                 }
         }
     }
@@ -1084,7 +1084,7 @@ class MessageActions internal constructor(
                 .onFailure { e ->
                     Timber.w(e, "send failed")
                     markFailed(peerHashHex, sendId)
-                    state.update { it.copy(error = R.string.err_send_failed) }
+                    state.update { it.copy(error = newerAppNotice(e, R.string.err_send_failed)) }
                 }
         }
     }

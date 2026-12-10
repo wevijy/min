@@ -112,6 +112,8 @@ fun RecoveryGateScreen(
     var lockRemaining by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf(false) }
     var writeFailed by remember { mutableStateOf(false) }
+    // TASK-697: the recovery blob is a newer Min's; no password opens it here.
+    var newer by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
     LaunchedEffect(lockRemaining) {
@@ -139,8 +141,10 @@ fun RecoveryGateScreen(
                             val blob = Base64.decode(blobB64, Base64.NO_WRAP)
                             MinApp.from(ctx).nodeRepository.recoveryUnwrapDek(blob, password)
                         }
-                    } catch (_: Exception) {
-                        // Any FFI error = "wrong password" (S2 From mapping).
+                    } catch (e: Exception) {
+                        // Any FFI error = "wrong password" (S2 From mapping),
+                        // but a newer Min's blob says so (TASK-697).
+                        newer = org.min.android.service.needsNewerApp(e)
                         null
                     }
                 }
@@ -221,6 +225,7 @@ fun RecoveryGateScreen(
         val status = when {
             locked -> stringResource(R.string.applock_locked_for, lockRemaining)
             writeFailed -> stringResource(R.string.applock_write_failed)
+            error && newer -> stringResource(R.string.err_needs_newer_app)
             error -> stringResource(R.string.recovery_wrong)
             else -> " "
         }

@@ -34,6 +34,7 @@ import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.recovery.BackupPasswordPolicy
 import org.min.android.recovery.RecoverySession
+import org.min.android.service.newerAppNotice
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
@@ -353,7 +354,8 @@ internal suspend fun recoveryStep(@StringRes failed: Int, step: suspend () -> Bo
         throw e
     } catch (e: Exception) {
         Timber.w(e, "recovery: the session step failed")
-        RecoveryStep.Failed(failed)
+        // TASK-697: a recovery blob a newer Min wrote asks to update Min.
+        RecoveryStep.Failed(newerAppNotice(e, failed))
     }
 
 /** Input of a new recovery password + confirmation (policy + match). */

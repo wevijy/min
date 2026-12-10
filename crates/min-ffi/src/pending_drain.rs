@@ -268,9 +268,7 @@ pub(super) fn build_roster_post_commands(
         };
     if roster_am_owner(row, priv_id) {
         let owner_id = priv_id.public_hybrid_bytes();
-        let members = store
-            .roster_list_members(rid)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let members = store.roster_list_members(rid).map_err(FfiError::from)?;
         members
             .into_iter()
             .filter(|m| m.member_identity != owner_id)

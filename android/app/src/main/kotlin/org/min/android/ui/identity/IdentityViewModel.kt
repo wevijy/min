@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.MinService
+import org.min.android.service.newerAppNotice
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 
@@ -46,7 +47,7 @@ sealed interface MnemonicUi {
 internal fun mnemonicFailure(e: Throwable): MnemonicUi = when (e) {
     is FfiException.NotFound -> MnemonicUi.Unavailable
     is FfiException.DekLocked -> MnemonicUi.Failed(R.string.id_backup_locked)
-    else -> MnemonicUi.Failed(R.string.id_backup_failed)
+    else -> MnemonicUi.Failed(newerAppNotice(e, R.string.id_backup_failed))
 }
 
 /**
@@ -172,7 +173,7 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
                     },
                     onFailure = { e ->
                         Timber.w(e, "identity load failed")
-                        _state.value = IdentityUi.Error(R.string.id_err_load)
+                        _state.value = IdentityUi.Error(newerAppNotice(e, R.string.id_err_load))
                     },
                 )
             }

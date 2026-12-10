@@ -543,7 +543,7 @@ impl Store {
                 let Some(stored) = stored else { continue };
                 match self.open_col(cell, stored) {
                     Ok(plain) => texts.extend(String::from_utf8(plain).ok()),
-                    Err(StoreError::Decrypt) => {}
+                    Err(StoreError::Decrypt | StoreError::NewerSeal(_)) => {}
                     Err(e) => return Err(e),
                 }
             }
@@ -629,7 +629,7 @@ impl Store {
             for (id, stored) in raw {
                 let quote = match self.open_col(s.quote, &stored) {
                     Ok(q) => q,
-                    Err(StoreError::Decrypt) => continue,
+                    Err(StoreError::Decrypt | StoreError::NewerSeal(_)) => continue,
                     Err(e) => return Err(e),
                 };
                 let Ok(quote) = String::from_utf8(quote) else {

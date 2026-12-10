@@ -158,7 +158,7 @@ fn held_files(
     let dir = min_store::files::files_dir_for(&db_path);
     Ok(store
         .files_held()
-        .map_err(|e| FfiError::Store(e.to_string()))?
+        .map_err(FfiError::from)?
         .into_iter()
         .map(|h| (dir.clone(), h))
         .collect())
@@ -211,6 +211,9 @@ pub fn backup_read_head(fd: i32, cap: u64) -> Result<Option<Vec<u8>>, FfiError> 
             .take(cap.saturating_add(1).saturating_sub(blob.len() as u64))
             .read_to_end(&mut blob)
             .map_err(io)?;
+        // TASK-697: a newer Min's blob is refused here, before the app asks
+        // for the password and the words.
+        backup::check_newer(&blob)?;
         return Ok((blob.len() as u64 <= cap).then_some(blob));
     }
     let head_len = stream_head_len(&mut source, magic)?;
@@ -219,6 +222,7 @@ pub fn backup_read_head(fd: i32, cap: u64) -> Result<Option<Vec<u8>>, FfiError> 
     }
     let mut head = vec![0u8; head_len as usize];
     source.read_exact(&mut head).map_err(not_a_backup)?;
+    backup::check_newer(&head)?;
     Ok(Some(head))
 }
 

@@ -119,7 +119,8 @@ private fun TapNotice(notice: NfcNotice) {
         is NfcNotice.ImportFailed -> NoticeText(stringResource(R.string.nfc_err_import))
         is NfcNotice.Expired -> NoticeText(stringResource(R.string.nfc_err_expired))
         is NfcNotice.OwnCard -> NoticeText(stringResource(R.string.nfc_err_own))
-        is NfcNotice.ExportFailed -> NoticeText(stringResource(R.string.nfc_err_export))
+        is NfcNotice.NeedsNewerApp -> NoticeText(stringResource(R.string.err_needs_newer_app))
+        is NfcNotice.ExportFailed -> NoticeText(stringResource(exportFailureText(notice)))
     }
 }
 

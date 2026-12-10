@@ -2,6 +2,7 @@
 package org.min.android.ui.rosters
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import org.min.android.service.newerAppNotice
 import org.min.android.ui.theme.MinSpacing
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
@@ -93,7 +94,7 @@ fun RostersScreen(
                 nodeVm.rosters.refreshRosters()
             } catch (t: Throwable) {
                 Timber.w(t, "roster list load failed")
-                loadError = R.string.rosters_err_load
+                loadError = newerAppNotice(t, R.string.rosters_err_load)
             }
         }
     }
@@ -114,7 +115,7 @@ fun RostersScreen(
                 reload()
             } catch (t: Throwable) {
                 Timber.w(t, "roster accept from QR failed")
-                loadError = R.string.rosters_err_accept
+                loadError = newerAppNotice(t, R.string.rosters_err_accept)
             }
         }
     }

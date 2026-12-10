@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.service.newerAppNotice
 import timber.log.Timber
 
 data class OnboardingState(
@@ -105,7 +106,7 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
                 },
                 onFailure = { e ->
                     Timber.w(e, "onboarding: identity create/load failed")
-                    _state.update { it.copy(creating = false, error = R.string.onb_err_create) }
+                    _state.update { it.copy(creating = false, error = newerAppNotice(e, R.string.onb_err_create)) }
                 },
             )
         }

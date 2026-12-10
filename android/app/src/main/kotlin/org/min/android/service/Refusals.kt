@@ -9,11 +9,12 @@ import uniffi.min_ffi.FfiException
 /**
  * TASK-502: the notice for a node call the user started and the core
  * refused. `NotRunning` means no transport is on, and the words say so;
- * any other refusal is the action's own [failed] notice.
+ * data of a newer Min asks to update it (TASK-697, [newerAppNotice]); any
+ * other refusal is the action's own [failed] notice.
  */
 @StringRes
 internal fun refusalNotice(e: Throwable, @StringRes failed: Int): Int =
-    if (e is FfiException.NotRunning) R.string.err_needs_network else failed
+    if (e is FfiException.NotRunning) R.string.err_needs_network else newerAppNotice(e, failed)
 
 /**
  * TASK-683: whether [e] says the data was written by a newer Min — the
