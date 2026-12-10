@@ -57,7 +57,7 @@ impl LinkRoutes {
     }
 }
 
-fn same_peer(bound: &TransportAddr, gone: &TransportAddr) -> bool {
+pub(super) fn same_peer(bound: &TransportAddr, gone: &TransportAddr) -> bool {
     match (bound, gone) {
         (TransportAddr::Udp { addr: a, .. }, TransportAddr::Udp { addr: b, .. }) => a == b,
         _ => bound == gone,

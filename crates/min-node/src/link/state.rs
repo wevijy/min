@@ -404,6 +404,40 @@ impl VictimRank {
     }
 }
 
+/// TASK-692: how long a Link's peer must be heard over a narrower hop, with
+/// no wide hop left, before the path counts as moved.
+///
+/// The watch starts only when the neighbour the peer was last heard through
+/// over a wide hop has left (the transport reported it gone), or the Link
+/// never heard its peer over a wide hop; so a copy over a side path while
+/// the wire still stands never starts it, whatever its timing, and a packet
+/// over a wide hop ends it. The window lets a wire that flaps and comes
+/// back keep its Link; a path that really moved costs this long of
+/// oversized parts on the narrow hop, about 175 KB of BLE air.
+pub const NARROW_CONFIRM: Duration = Duration::from_secs(2);
+
+/// TASK-692: the first pause before a peer's Link is raised again for a
+/// narrowed path a second time. A path that flaps between a wire and BLE
+/// would otherwise cost a PQ handshake on the narrow hop at every flap; a
+/// Link kept on the narrow hop meanwhile is only slower, not lost.
+pub const NARROW_BACKOFF_MIN: Duration = Duration::from_secs(60);
+
+/// TASK-692: the longest such pause; a peer quiet this long past its pause
+/// starts again from [`NARROW_BACKOFF_MIN`].
+pub const NARROW_BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// TASK-692: how many departed neighbours [`LinkRegistry`] remembers; the
+/// oldest goes first (a BLE label never comes back).
+const DEPARTED_KEPT: usize = 64;
+
+/// TASK-692: when a peer's Link may next be raised again for a narrowed
+/// path, and the step that set it.
+#[derive(Debug, Clone, Copy)]
+struct NarrowBackoff {
+    next: Instant,
+    step: Duration,
+}
+
 /// All live Link sessions of the node, keyed by `link_id`.
 #[derive(Default)]
 pub struct LinkRegistry {
@@ -412,6 +446,26 @@ pub struct LinkRegistry {
     /// TASK-345: the source of the inbound packet being handled, between
     /// [`Self::begin_inbound`] and [`Self::end_inbound`].
     inbound_from: Option<TransportAddr>,
+    /// TASK-692: the Link MTU of the hop the inbound packet being handled
+    /// came by, beside [`Self::inbound_from`].
+    inbound_hop_mtu: Option<u32>,
+    /// TASK-692: per Link, the neighbour its peer was last heard through
+    /// over a hop as wide as the Link's MTU, while that neighbour is
+    /// connected ([`Self::forget_peer`] drops it).
+    wide_hop: HashMap<[u8; LINK_ID_LEN], TransportAddr>,
+    /// TASK-692: neighbours the transport reported gone and not back since,
+    /// newest last, at most [`DEPARTED_KEPT`]. A packet still in flight
+    /// from one is no word from a live wide hop.
+    departed: Vec<TransportAddr>,
+    /// TASK-692: Links of ours heard over a narrower hop with no wide one
+    /// left, by when the first such packet came ([`Self::note_inbound`]).
+    narrow_since: HashMap<[u8; LINK_ID_LEN], Instant>,
+    /// TASK-692: Links of ours confirmed narrowed, until the node takes them
+    /// ([`Self::take_narrowed`]).
+    narrowed: Vec<[u8; LINK_ID_LEN]>,
+    /// TASK-692: per peer, when its Link may next be raised again for a
+    /// narrowed path, and the step that set it.
+    narrow_backoff: HashMap<[u8; min_identity::ADDRESS_LEN], NarrowBackoff>,
     /// TASK-345: where each session's traffic goes; read by the node's
     /// transport, kept in step with the sessions here.
     routes: LinkRoutes,
@@ -459,6 +513,9 @@ impl LinkRegistry {
         self.channels.remove(&session.link_id);
         if let Some(from) = self.inbound_from {
             self.routes.bind(session.link_id, from);
+            if self.inbound_hop_mtu.is_some_and(|hop| hop >= session.mtu) {
+                self.wide_hop.insert(session.link_id, from);
+            }
         }
         self.sessions.insert(session.link_id, session);
         evicted
@@ -475,19 +532,92 @@ impl LinkRegistry {
     /// once the packet opened under the Link key) is bound there at once, so
     /// what the handler sends in answer already goes there. The route
     /// follows the path the peer's packets take.
-    pub fn begin_inbound(&mut self, from: TransportAddr) {
+    ///
+    /// TASK-692: `hop_mtu` is the Link MTU of the hop `from` names
+    /// (`Transport::link_mtu_to`); see [`Self::note_inbound`] for what a
+    /// Link of ours with a larger MTU makes of it.
+    pub fn begin_inbound(&mut self, from: TransportAddr, hop_mtu: u32) {
+        let departed = self
+            .departed
+            .iter()
+            .any(|gone| super::route::same_peer(&from, gone));
         self.inbound_from = Some(from);
+        // A straggler from a neighbour that left carries no more.
+        self.inbound_hop_mtu = Some(if departed { 0 } else { hop_mtu });
+    }
+
+    /// TASK-692: `peer` is connected (again): packets from it count by its
+    /// hop's MTU once more.
+    pub fn note_peer_connected(&mut self, peer: &TransportAddr) {
+        self.departed
+            .retain(|gone| !super::route::same_peer(peer, gone));
     }
 
     /// TASK-345: the inbound packet is handled; see [`Self::begin_inbound`].
     pub fn end_inbound(&mut self) {
         self.inbound_from = None;
+        self.inbound_hop_mtu = None;
+    }
+
+    /// TASK-692: the Links of ours whose path moved onto a hop narrower than
+    /// the MTU they settled at, to be raised again now.
+    ///
+    /// The MTU is settled on the path the LinkRequest took and both ends
+    /// slice Resources by it, so a Link whose route moved onto a narrower
+    /// hop (the wire's neighbour left, the peer is heard over BLE) keeps
+    /// putting parts too long for that hop on it until it is raised again.
+    /// When a path counts as moved: [`NARROW_CONFIRM`].
+    ///
+    /// Only a Link whose upgrade proved its peer is named, and per peer no
+    /// sooner than its backoff allows: the first time at once, then after
+    /// [`NARROW_BACKOFF_MIN`], doubling to [`NARROW_BACKOFF_MAX`] while the
+    /// peer keeps narrowing within a step of the last time. A Link held
+    /// back stays confirmed and is named at a packet after the backoff.
+    pub fn take_narrowed(&mut self, now: Instant) -> Vec<[u8; LINK_ID_LEN]> {
+        let sessions = &self.sessions;
+        self.narrow_since
+            .retain(|link_id, _| sessions.contains_key(link_id));
+        self.wide_hop
+            .retain(|link_id, _| sessions.contains_key(link_id));
+        self.narrow_backoff
+            .retain(|_, b| now.saturating_duration_since(b.next) <= NARROW_BACKOFF_MAX);
+        let mut raise = Vec::new();
+        for link_id in std::mem::take(&mut self.narrowed) {
+            let Some(peer) = self.verified_peer(&link_id).map(|p| p.address) else {
+                continue;
+            };
+            let step = match self.narrow_backoff.get(&peer) {
+                Some(b) if now < b.next => continue,
+                Some(b) if now.saturating_duration_since(b.next) < b.step => {
+                    (b.step * 2).min(NARROW_BACKOFF_MAX)
+                }
+                _ => NARROW_BACKOFF_MIN,
+            };
+            self.narrow_backoff.insert(
+                peer,
+                NarrowBackoff {
+                    next: now + step,
+                    step,
+                },
+            );
+            self.narrow_since.remove(&link_id);
+            raise.push(link_id);
+        }
+        raise
     }
 
     /// TASK-345: `peer` is gone; the sessions bound to it go to every
     /// neighbour until a packet binds them again.
     pub fn forget_peer(&mut self, peer: &TransportAddr) {
         self.routes.forget_peer(peer);
+        // TASK-692: the wide hop through it is gone too.
+        self.wide_hop
+            .retain(|_, hop| !super::route::same_peer(hop, peer));
+        self.note_peer_connected(peer);
+        if self.departed.len() >= DEPARTED_KEPT {
+            self.departed.remove(0);
+        }
+        self.departed.push(*peer);
     }
 
     /// `LINK-COUNT-UNCAPPED`: whom to evict for `incoming` if unsolicited
@@ -815,6 +945,29 @@ impl LinkRegistry {
         if let Some(s) = self.sessions.get_mut(link_id) {
             if let Some(from) = self.inbound_from {
                 self.routes.bind(*link_id, from);
+            }
+            if let (LinkRole::Initiator, Some(from)) = (s.role, self.inbound_from) {
+                match self.inbound_hop_mtu {
+                    Some(hop) if hop >= s.mtu => {
+                        self.wide_hop.insert(*link_id, from);
+                        self.narrow_since.remove(link_id);
+                    }
+                    // A copy over a side path while the wide hop stands.
+                    Some(_) if self.wide_hop.contains_key(link_id) => {}
+                    Some(_) => match self.narrow_since.get(link_id) {
+                        None => {
+                            self.narrow_since.insert(*link_id, at);
+                        }
+                        Some(since)
+                            if at.saturating_duration_since(*since) >= NARROW_CONFIRM
+                                && !self.narrowed.contains(link_id) =>
+                        {
+                            self.narrowed.push(*link_id);
+                        }
+                        _ => {}
+                    },
+                    None => {}
+                }
             }
             s.last_inbound = at;
             s.awaiting_reply_since = None;

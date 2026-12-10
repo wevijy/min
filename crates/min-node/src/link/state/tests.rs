@@ -810,3 +810,234 @@ fn teardown_debug_does_not_print_the_link_key() {
     assert!(!shown.contains("171"), "key bytes in Debug: {shown}");
     assert!(shown.contains("SendTeardown"));
 }
+
+/// TASK-692: a Link of ours at the TCP MTU whose upgrade proved `peer`.
+fn wide_link(
+    n: u16,
+    role: LinkRole,
+    t0: Instant,
+    peer: [u8; min_identity::ADDRESS_LEN],
+) -> LinkSession {
+    let mut session = LinkSession {
+        mtu: min_transport::interface_kind::TCP_LINK_MTU,
+        ..session_of(n, role, t0)
+    };
+    session.pq.security =
+        LinkSecurity::Upgraded(Box::new(min_ratchet::link_upgrade::VerifiedPeer {
+            address: peer,
+            ..upgraded_peer()
+        }));
+    session
+}
+
+/// TASK-692: the wire and the radio of the scenes below, with the Link MTU
+/// each hands over.
+fn wire() -> (TransportAddr, u32) {
+    (
+        TransportAddr::Tcp("10.0.0.1:4242".parse().unwrap()),
+        min_transport::interface_kind::TCP_LINK_MTU,
+    )
+}
+
+fn radio() -> (TransportAddr, u32) {
+    (
+        TransportAddr::Tcp("10.0.0.2:4242".parse().unwrap()),
+        min_transport::interface_kind::BLE_LINK_MTU,
+    )
+}
+
+/// One authenticated packet of each Link in `links`, from `hop`, at `at`.
+fn heard(reg: &mut LinkRegistry, hop: (TransportAddr, u32), links: &[[u8; 16]], at: Instant) {
+    reg.begin_inbound(hop.0, hop.1);
+    for link in links {
+        assert!(reg.note_inbound(link, at));
+    }
+    reg.end_inbound();
+}
+
+const PEER: [u8; min_identity::ADDRESS_LEN] = [0x5E; min_identity::ADDRESS_LEN];
+
+/// TASK-692: the wire under a Link of ours goes, and its peer is heard over
+/// the radio: the Link is named once the peer has been heard there, and
+/// over no wide hop, for [`NARROW_CONFIRM`]. A responder's Link and a Link
+/// whose upgrade proved no peer are never named.
+#[test]
+fn a_link_whose_wire_went_is_named_after_the_confirm_window() {
+    let t0 = Instant::now();
+    let (ours, theirs, classical) = (link_id_of(1), link_id_of(2), link_id_of(3));
+    let mut reg = LinkRegistry::new();
+    assert!(reg
+        .insert(wide_link(1, LinkRole::Initiator, t0, PEER))
+        .is_none());
+    assert!(reg
+        .insert(wide_link(2, LinkRole::Responder, t0, PEER))
+        .is_none());
+    let mut plain = wide_link(3, LinkRole::Initiator, t0, PEER);
+    plain.pq.security = LinkSecurity::Classical;
+    assert!(reg.insert(plain).is_none());
+
+    heard(&mut reg, wire(), &[ours, theirs, classical], t0);
+    assert!(
+        reg.take_narrowed(t0).is_empty(),
+        "a hop as wide as the Link"
+    );
+
+    reg.forget_peer(&wire().0);
+    let t1 = t0 + Duration::from_secs(5);
+    heard(&mut reg, radio(), &[ours, theirs, classical], t1);
+    assert!(reg.take_narrowed(t1).is_empty(), "one packet is not enough");
+
+    let t2 = t1 + NARROW_CONFIRM;
+    heard(&mut reg, radio(), &[ours, theirs, classical], t2);
+    assert_eq!(reg.take_narrowed(t2), vec![ours], "the initiator's, proved");
+    assert!(reg.take_narrowed(t2).is_empty(), "taken");
+
+    assert!(reg.note_inbound(&ours, t2));
+    assert!(reg.take_narrowed(t2).is_empty(), "no hop handed over");
+}
+
+/// TASK-692, the security review's case: the peer is still heard over the
+/// wire, and copies of its packets come over the radio too — interleaved,
+/// for a long stretch alone, and across a keepalive probe that drops the
+/// route. The Link is never named: while the neighbour it heard the peer
+/// through over the wire stays connected, a copy over a side path starts
+/// no watch, whatever its timing.
+#[test]
+fn copies_over_a_narrow_hop_beside_a_live_wire_do_not_narrow_the_link() {
+    let t0 = Instant::now();
+    let ours = link_id_of(1);
+    let mut reg = LinkRegistry::new();
+    assert!(reg
+        .insert(wide_link(1, LinkRole::Initiator, t0, PEER))
+        .is_none());
+    heard(&mut reg, wire(), &[ours], t0);
+
+    let mut at = t0;
+    for _ in 0..20 {
+        at += Duration::from_millis(700);
+        heard(&mut reg, radio(), &[ours], at);
+        assert!(reg.take_narrowed(at).is_empty(), "interleaved copy");
+        at += Duration::from_millis(300);
+        heard(&mut reg, wire(), &[ours], at);
+        assert!(reg.take_narrowed(at).is_empty(), "the wire still answers");
+    }
+    for n in 0..30 {
+        if n == 10 {
+            // A keepalive probe drops the route before it goes out.
+            reg.routes().forget(&ours);
+        }
+        at += Duration::from_secs(1);
+        heard(&mut reg, radio(), &[ours], at);
+        assert!(reg.take_narrowed(at).is_empty(), "copies alone, wire up");
+    }
+}
+
+/// TASK-692: the wire's neighbour leaves and comes back within
+/// [`NARROW_CONFIRM`], and the peer is heard over it again: the watch the
+/// radio started ends, and the Link is not named.
+#[test]
+fn a_wire_back_within_the_window_keeps_the_link() {
+    let t0 = Instant::now();
+    let ours = link_id_of(1);
+    let mut reg = LinkRegistry::new();
+    assert!(reg
+        .insert(wide_link(1, LinkRole::Initiator, t0, PEER))
+        .is_none());
+    heard(&mut reg, wire(), &[ours], t0);
+    reg.forget_peer(&wire().0);
+
+    let t1 = t0 + Duration::from_secs(1);
+    heard(&mut reg, radio(), &[ours], t1);
+    reg.note_peer_connected(&wire().0);
+    heard(&mut reg, wire(), &[ours], t1 + Duration::from_millis(500));
+    let t2 = t1 + NARROW_CONFIRM;
+    heard(&mut reg, radio(), &[ours], t2);
+    assert!(reg.take_narrowed(t2).is_empty());
+}
+
+/// TASK-692: a packet still in flight from the wire's neighbour after the
+/// transport reported it gone is no word from a live wide hop: the Link is
+/// named after the window all the same.
+#[test]
+fn a_straggler_from_a_departed_wire_does_not_hold_the_link() {
+    let t0 = Instant::now();
+    let ours = link_id_of(1);
+    let mut reg = LinkRegistry::new();
+    assert!(reg
+        .insert(wide_link(1, LinkRole::Initiator, t0, PEER))
+        .is_none());
+    heard(&mut reg, wire(), &[ours], t0);
+    reg.forget_peer(&wire().0);
+
+    let t1 = t0 + Duration::from_secs(1);
+    heard(&mut reg, wire(), &[ours], t1);
+    heard(&mut reg, radio(), &[ours], t1 + Duration::from_millis(10));
+    let t2 = t1 + NARROW_CONFIRM;
+    heard(&mut reg, radio(), &[ours], t2);
+    assert_eq!(reg.take_narrowed(t2), vec![ours]);
+}
+
+/// TASK-692: a Link settled at the wire's MTU whose proof came over the
+/// radio (the LinkRequest crossed the wire as it dropped) never heard its
+/// peer over a wide hop; it is named after the window like a moved one.
+#[test]
+fn a_link_never_heard_over_a_wide_hop_is_named_after_the_window() {
+    let t0 = Instant::now();
+    let ours = link_id_of(1);
+    let mut reg = LinkRegistry::new();
+    let (radio_addr, radio_mtu) = radio();
+    reg.begin_inbound(radio_addr, radio_mtu);
+    assert!(reg
+        .insert(wide_link(1, LinkRole::Initiator, t0, PEER))
+        .is_none());
+    reg.end_inbound();
+
+    heard(&mut reg, radio(), &[ours], t0);
+    assert!(reg.take_narrowed(t0).is_empty(), "the window starts");
+    let t1 = t0 + NARROW_CONFIRM;
+    heard(&mut reg, radio(), &[ours], t1);
+    assert_eq!(reg.take_narrowed(t1), vec![ours]);
+}
+
+/// TASK-692: per peer, the second raise waits [`NARROW_BACKOFF_MIN`], the
+/// third twice that; a Link held back is named at a packet after its pause.
+#[test]
+fn a_peer_narrowed_again_waits_out_a_doubling_backoff() {
+    let t0 = Instant::now();
+    let mut reg = LinkRegistry::new();
+    // Each Link loses its wire at `lost` and is confirmed narrowed at
+    // `lost + NARROW_CONFIRM`; returns what `take_narrowed` gives then.
+    let narrow = |reg: &mut LinkRegistry, n: u16, lost: Instant| {
+        let link = link_id_of(n);
+        assert!(reg
+            .insert(wide_link(n, LinkRole::Initiator, lost, PEER))
+            .is_none());
+        heard(reg, radio(), &[link], lost);
+        let at = lost + NARROW_CONFIRM;
+        heard(reg, radio(), &[link], at);
+        (link, reg.take_narrowed(at))
+    };
+    let (first, raised) = narrow(&mut reg, 1, t0);
+    assert_eq!(raised, vec![first], "the first time at once");
+    let _ = reg.close(&first);
+
+    let t1 = t0 + Duration::from_secs(10);
+    let (second, raised) = narrow(&mut reg, 2, t1);
+    assert!(raised.is_empty(), "within the first pause");
+    let after = t0 + NARROW_CONFIRM + NARROW_BACKOFF_MIN;
+    heard(&mut reg, radio(), &[second], after);
+    assert_eq!(reg.take_narrowed(after), vec![second], "after the pause");
+    let _ = reg.close(&second);
+
+    let t2 = after + Duration::from_secs(10);
+    let (third, raised) = narrow(&mut reg, 3, t2);
+    assert!(raised.is_empty());
+    let late = after + 2 * NARROW_BACKOFF_MIN;
+    heard(&mut reg, radio(), &[third], late - Duration::from_secs(1));
+    assert!(
+        reg.take_narrowed(late - Duration::from_secs(1)).is_empty(),
+        "the pause doubled"
+    );
+    heard(&mut reg, radio(), &[third], late);
+    assert_eq!(reg.take_narrowed(late), vec![third]);
+}
