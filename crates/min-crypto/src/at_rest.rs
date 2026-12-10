@@ -49,6 +49,10 @@ pub enum AtRestError {
     /// that version byte.
     #[error("unsupported seal version: {0}")]
     UnsupportedVersion(u8),
+    /// TASK-683: the header names a version past the current one: a newer
+    /// Min sealed it. Carries that version byte.
+    #[error("seal version {0} is newer than this build")]
+    NewerVersion(u8),
     /// Authentication failed: wrong DEK, domain or place, or a corrupted blob.
     #[error("decryption failed (wrong DEK, domain, place or corruption)")]
     Decrypt,
@@ -104,6 +108,9 @@ pub fn unseal(
     place: &[u8],
 ) -> Result<Vec<u8>, AtRestError> {
     let version = header_version(blob)?;
+    if version > VERSION {
+        return Err(AtRestError::NewerVersion(version));
+    }
     if version != VERSION {
         return Err(AtRestError::UnsupportedVersion(version));
     }
@@ -264,10 +271,25 @@ mod tests {
             AtRestError::NotSealed
         ));
         let mut blob = seal(b"x", &dek_a(), DOM_ID, PLACE_A);
-        blob[4] = 0xFF;
+        blob[4] = 0;
         assert!(matches!(
             unseal(&blob, &dek_a(), DOM_ID, PLACE_A).unwrap_err(),
-            AtRestError::UnsupportedVersion(0xFF)
+            AtRestError::UnsupportedVersion(0)
         ));
+    }
+
+    /// TASK-683: a version past the current one is a newer Min's, not a
+    /// broken blob; the version right after ours and the last byte both.
+    #[test]
+    fn a_newer_version_is_named_newer() {
+        for newer in [VERSION + 1, 0xFF] {
+            let mut blob = seal(b"x", &dek_a(), DOM_ID, PLACE_A);
+            blob[4] = newer;
+            let err = unseal(&blob, &dek_a(), DOM_ID, PLACE_A).unwrap_err();
+            assert!(
+                matches!(err, AtRestError::NewerVersion(v) if v == newer),
+                "{err:?}"
+            );
+        }
     }
 }

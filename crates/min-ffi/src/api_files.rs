@@ -325,7 +325,7 @@ impl<R: std::io::Read> std::io::Read for AtMost<R> {
 fn file_error(e: min_store::StoreError) -> FfiError {
     match e {
         min_store::StoreError::FileNotFound => FfiError::NotFound("file".into()),
-        e => FfiError::Store(e.to_string()),
+        e => FfiError::from(e),
     }
 }
 

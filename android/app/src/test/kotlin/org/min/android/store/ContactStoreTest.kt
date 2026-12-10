@@ -559,4 +559,32 @@ class ContactStoreTest {
         assertEquals(0, ContactStore(other).restoreSnapshot(cut))
         assertEquals(anna, other.map["contacts.list"])
     }
+
+    /**
+     * TASK-683: a snapshot of version 2 is a newer Min's. It is refused by
+     * name, not read as an empty book (it used to return the same 0), and
+     * the book stays as it was. The control: the same snapshot at version 1
+     * still reads.
+     */
+    @Test
+    fun a_newer_contact_book_snapshot_is_refused_untouched() {
+        val anna = "a1".repeat(16)
+        val from = FakePrefs()
+        ContactStore(from).setName(anna, "Аня")
+        val v1 = ContactStore(from).snapshot()
+        assertEquals("the snapshot's version byte", 1, v1[0].toInt())
+        val v2 = v1.copyOf().also { it[0] = 2 }
+
+        val held = FakePrefs()
+        held.map["contacts.list"] = "c3".repeat(16)
+        held.map["contact.${"c3".repeat(16)}"] = "Старый"
+        val before = HashMap(held.map)
+        val refused = runCatching { ContactStore(held).restoreSnapshot(v2) }.exceptionOrNull()
+        assertTrue("$refused", refused is NewerContactSnapshotException)
+        assertEquals(2, (refused as NewerContactSnapshotException).version)
+        assertEquals("the book is untouched", before, held.map)
+
+        assertTrue("control: version 1 reads", ContactStore(held).restoreSnapshot(v1) > 0)
+        assertEquals("Аня", ContactStore(held).nameFor(anna))
+    }
 }

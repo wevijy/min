@@ -273,6 +273,10 @@ pub(super) fn backup_bundle_decode(buf: &[u8]) -> Result<BundleParts, FfiError> 
     let ver = buf[0];
     match ver {
         BACKUP_BUNDLE_VER_V2 => backup_bundle_decode_v2(buf),
+        // TASK-683: a layout past ours is a newer Min's.
+        newer if newer > BACKUP_BUNDLE_VER_V2 => Err(FfiError::NeedsNewerApp(format!(
+            "backup bundle version {newer}"
+        ))),
         _ => Err(FfiError::InvalidArgument(format!(
             "unsupported backup bundle version {ver}"
         ))),
@@ -522,13 +526,10 @@ pub(super) fn apply_restore(
     let mut missing = 0;
     if !content.db.is_empty() {
         NodeApi::atomic_write_0600(&db_path, &content.db)?;
-        let mut store = min_store::Store::open(&db_path, Some(dek))
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let mut store = min_store::Store::open(&db_path, Some(dek)).map_err(FfiError::from)?;
         // TASK-409: the copy's MLS states may sit behind generations
         // already sent; the 1:1 ones go, the groups owe a rotation.
-        store
-            .forget_restored_states()
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        store.forget_restored_states().map_err(FfiError::from)?;
         let held = store
             .files_held()
             .map_err(|e| FfiError::Store(e.to_string()))?

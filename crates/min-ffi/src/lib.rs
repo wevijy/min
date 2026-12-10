@@ -233,6 +233,25 @@ pub enum FfiError {
     /// broken.
     #[error("intro card is our own")]
     IntroCardOwn,
+    /// TASK-683: the data was written by a newer Min: a database schema, a
+    /// backup (its marker, layout, bundle or stream version) or a sealed key
+    /// of a version past this build's. Nothing was changed; the UI asks to
+    /// update Min instead of calling the data broken. The message names
+    /// which data and which version.
+    #[error("needs a newer Min: {0}")]
+    NeedsNewerApp(String),
+}
+
+/// TASK-683: a schema from a newer build is [`FfiError::NeedsNewerApp`];
+/// every other store error stays [`FfiError::Store`], as each call site
+/// mapped it before.
+impl From<min_store::StoreError> for FfiError {
+    fn from(err: min_store::StoreError) -> Self {
+        match err {
+            min_store::StoreError::NewerSchema { .. } => FfiError::NeedsNewerApp(err.to_string()),
+            other => FfiError::Store(other.to_string()),
+        }
+    }
 }
 
 /// `ONBOARD-1`: an expired pre-key gets its own variant, and a failed local
@@ -260,8 +279,12 @@ impl From<StorageError> for FfiError {
 
 impl From<at_rest::AtRestError> for FfiError {
     fn from(err: at_rest::AtRestError) -> Self {
-        // Wrong DEK/domain/corruption/version — the key's integrity is broken.
-        FfiError::Identity(err.to_string())
+        match err {
+            // TASK-683: a newer Min sealed it.
+            at_rest::AtRestError::NewerVersion(_) => FfiError::NeedsNewerApp(err.to_string()),
+            // Wrong DEK/domain/corruption/version — the key's integrity is broken.
+            _ => FfiError::Identity(err.to_string()),
+        }
     }
 }
 
@@ -321,6 +344,7 @@ impl From<backup::BackupError> for FfiError {
             B::NotBackup | B::UnsupportedVersion(_) | B::Corrupt => {
                 FfiError::InvalidArgument(err.to_string())
             }
+            B::Newer { .. } => FfiError::NeedsNewerApp(err.to_string()),
             B::Kdf(m) => FfiError::Identity(format!("argon2: {m}")),
         }
     }
@@ -1093,8 +1117,7 @@ impl NodeApi {
         let dek = self.dek_unlocked()?;
         let (me, store, config, fallback) = tokio::task::spawn_blocking(move || {
             let me = Self::read_identity_with_dek(&id_path, dek)?;
-            let store = min_store::Store::open(&store_path, dek)
-                .map_err(|e| FfiError::Store(e.to_string()))?;
+            let store = min_store::Store::open(&store_path, dek).map_err(FfiError::from)?;
             let (config, fallback) = Self::load_config_reporting(&config_path);
             Ok::<_, FfiError>((me, store, config, fallback))
         })
@@ -1433,6 +1456,9 @@ mod at_rest_file_tests;
 
 #[cfg(test)]
 mod intro_card_error_tests;
+
+#[cfg(test)]
+mod needs_newer_app_tests;
 
 #[cfg(test)]
 mod width_tests;

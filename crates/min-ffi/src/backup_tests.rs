@@ -161,9 +161,9 @@ fn bundle_decode_rejects_bad_inputs() {
         backup_bundle_decode(&good[..BACKUP_BUNDLE_HEAD_V2_MIN - 1]).unwrap_err(),
         FfiError::InvalidArgument(_)
     ));
-    // unsupported version
+    // unsupported version (one past ours is a newer Min's, TASK-683)
     let mut bad_ver = good.clone();
-    bad_ver[0] = 0xFF;
+    bad_ver[0] = 0;
     assert!(matches!(
         backup_bundle_decode(&bad_ver).unwrap_err(),
         FfiError::InvalidArgument(_)

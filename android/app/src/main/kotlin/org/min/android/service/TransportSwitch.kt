@@ -89,10 +89,19 @@ internal fun settledTransport(
 internal const val NODE_NOT_CONFIRMED = "node not confirmed"
 
 /**
+ * TASK-683: the line [MinService] sends when the start refused data a newer
+ * Min wrote (the database schema or the sealed identity).
+ */
+internal const val NEEDS_NEWER_APP = "needs a newer Min"
+
+/**
  * TASK-517: the text for a transport error line of [MinService]: an
- * unconfirmed node says so, anything else keeps the general "could not
- * connect".
+ * unconfirmed node says so, data of a newer Min asks to update (TASK-683),
+ * anything else keeps the general "could not connect".
  */
 @StringRes
-internal fun transportErrorText(message: String): Int =
-    if (message.startsWith(NODE_NOT_CONFIRMED)) R.string.err_node_not_confirmed else R.string.err_node_connect
+internal fun transportErrorText(message: String): Int = when {
+    message.startsWith(NODE_NOT_CONFIRMED) -> R.string.err_node_not_confirmed
+    message.startsWith(NEEDS_NEWER_APP) -> R.string.err_needs_newer_app
+    else -> R.string.err_node_connect
+}

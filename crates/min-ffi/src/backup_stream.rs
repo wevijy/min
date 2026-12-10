@@ -154,8 +154,7 @@ fn held_files(
     }
     let dek = <[u8; 32]>::try_from(dek)
         .map_err(|_| FfiError::InvalidArgument("device DEK must be exactly 32 bytes".into()))?;
-    let store =
-        min_store::Store::open(&db_path, Some(dek)).map_err(|e| FfiError::Store(e.to_string()))?;
+    let store = min_store::Store::open(&db_path, Some(dek)).map_err(FfiError::from)?;
     let dir = min_store::files::files_dir_for(&db_path);
     Ok(store
         .files_held()
@@ -233,11 +232,24 @@ fn not_a_backup(e: std::io::Error) -> FfiError {
 
 /// After `magic`: the stream's version and head length.
 fn stream_head_len(source: &mut impl Read, magic: [u8; 4]) -> Result<u64, FfiError> {
+    // TASK-683: a bare blob under a later `MNB` marker is a newer Min's.
+    if backup::is_newer_magic(&magic) {
+        return Err(FfiError::NeedsNewerApp(format!(
+            "backup marker {}",
+            String::from_utf8_lossy(&magic)
+        )));
+    }
     if magic != STREAM_MAGIC {
         return Err(FfiError::InvalidArgument("not a backup".into()));
     }
     let mut version = [0u8; 1];
     source.read_exact(&mut version).map_err(not_a_backup)?;
+    if version[0] > STREAM_VERSION {
+        return Err(FfiError::NeedsNewerApp(format!(
+            "backup stream version {}",
+            version[0]
+        )));
+    }
     if version[0] != STREAM_VERSION {
         return Err(FfiError::InvalidArgument(format!(
             "unsupported backup stream version {}",

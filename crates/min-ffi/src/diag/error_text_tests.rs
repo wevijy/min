@@ -21,7 +21,9 @@ const KNOWN: &[(&str, usize)] = &[
     ("min-channel/src/buffer.rs", 2),
     ("min-crypto/src/backup.rs", 1),
     ("min-crypto/src/recovery.rs", 1),
-    ("min-ffi/src/lib.rs", 8),
+    // TASK-683 (read 2026-12-10): `NeedsNewerApp` carries the text of a
+    // newer-format refusal: version numbers and the `MNB<digit>` marker.
+    ("min-ffi/src/lib.rs", 9),
     ("min-ffi/src/tls.rs", 1),
     ("min-identity/src/lib.rs", 2),
     ("min-identity/src/mnemonic.rs", 1),

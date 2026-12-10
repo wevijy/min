@@ -45,7 +45,8 @@ min-packet = { path = "../min-packet" }
 min-transport = { path = "../min-transport", features = ["tls"] }
 min-node = { path = "../min-node" }
 min-identity = { path = "../min-identity" }
-min-store = { path = "../min-store" }
+# `test-utils`: `Store::test_execute_batch`, to stage a schema from a newer build.
+min-store = { path = "../min-store", features = ["test-utils"] }
 
 [features]
 # Enables `uniffi::uniffi_bindgen_main()` (pulls askama / uniffi_bindgen /
