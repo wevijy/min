@@ -5,6 +5,7 @@
 //! first run. HKDF derivation (our domain, not wire) is checked by
 //! property invariants (determinism, domain separation, distinctness) —
 //! the "transcribed-invariant" pattern, as with the project's other internal codecs.
+//! TASK-689: the derived keys are pinned as hex in `identity_derivation_golden.rs`.
 //!
 //! TASK-390: the recovery phrase is 24 words only. A valid 12-word BIP39
 //! phrase is refused with a word-count error, never decoded.
