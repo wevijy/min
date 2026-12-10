@@ -730,6 +730,28 @@ impl FilePulls {
         Some((pull, pause))
     }
 
+    /// TASK-706: the pull on `link_id` ends because its Link failed: the
+    /// LinkRequest or the PQ upgrade came to nothing. It counts with the
+    /// stale restarts, so a sender that accepts each Link and breaks its
+    /// upgrade is not redialled at a fixed pace: the source pauses for
+    /// [`PULL_RETRY`] while [`stale_pause`] gives none, then for the
+    /// doubling pause. The pull and the pause it got.
+    pub fn end_failed(
+        &mut self,
+        link_id: &[u8; LINK_ID_LEN],
+        now: Instant,
+    ) -> Option<(Pull, Duration)> {
+        let pull = self.by_link.remove(link_id)?;
+        let restarts = self.stale_restarts.entry(pull.file_id).or_default();
+        *restarts = restarts.saturating_add(1);
+        let pause = stale_pause(*restarts).unwrap_or(PULL_RETRY);
+        self.retry_at
+            .insert((pull.file_id, pull.from_holder), now + pause);
+        self.next_from_holder
+            .insert(pull.file_id, !pull.from_holder);
+        Some((pull, pause))
+    }
+
     /// TASK-587 item 8: `file_id` arrived whole; no refusal, pause or turn
     /// of it stays behind. Not part of [`Self::end`]: a refusal ends its
     /// pull with `end(.., None)` before it is noted, and forgetting the
