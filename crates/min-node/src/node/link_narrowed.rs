@@ -8,17 +8,21 @@
 //! packet up to the largest MTU, so the Link keeps putting 4096 B parts on
 //! a 500 B hop: the transport splits each into fragments and one lost
 //! fragment loses the part. Measured in `min-sim`
-//! (`link_mtu_reroute_sim`): such a Link pulls a file 2.7 times slower than
-//! one raised on BLE, 6 times through a BLE relay.
+//! (`link_mtu_reroute_sim`, time from the send): such a Link pulls a file
+//! 1.7 times slower than one raised on BLE, 3.4 times through a BLE relay.
 //!
 //! The MTU is signed into the LinkProof and cannot change under a live
 //! Link without a new signal on the wire, so the Link goes: the initiator,
-//! once it hears its peer over a narrower hop
-//! ([`crate::link::state::LinkRegistry::take_narrowed`]), closes it with
-//! `LINKCLOSE`, and whatever ran on it raises a new one, whose LinkRequest
-//! settles at the MTU of the path it takes now. A file pull on it resumes
-//! from its store at the next tick, without the pause of a failure; a
-//! secure session resumes at its next send, as after any closed Link.
+//! once its path has moved onto a narrower hop
+//! ([`crate::link::state::LinkRegistry::take_narrowed`]: the neighbour it
+//! heard the peer through over a wide hop has left, and for
+//! [`crate::link::state::NARROW_CONFIRM`] the peer was heard over the
+//! narrow hop alone; per peer behind a backoff), closes it with
+//! `LINKCLOSE`, and whatever ran on it raises a
+//! new one, whose LinkRequest settles at the MTU of the path it takes now.
+//! A file pull on it resumes from its store at the next tick, without the
+//! pause of a failure; a secure session resumes at its next send, as after
+//! any closed Link.
 
 use super::*;
 
@@ -27,11 +31,12 @@ use super::*;
 ///
 /// [`LinkRegistry::take_narrowed`]: crate::link::state::LinkRegistry::take_narrowed
 pub(super) async fn raise_narrowed_again<T: Transport>(
+    now: std::time::Instant,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    for link_id in state.link_registry.take_narrowed() {
+    for link_id in state.link_registry.take_narrowed(now) {
         let Some(mtu) = state.link_registry.get(&link_id).map(|s| s.mtu) else {
             continue;
         };

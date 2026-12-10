@@ -1588,6 +1588,7 @@ pub async fn node_loop<T: Transport>(
             match event {
                 TransportEvent::PeerConnected(addr) => {
                     info!(?addr, "peer connected");
+                    state.link_registry.note_peer_connected(&addr);
                     state.file_uploads.note_peer(addr, true);
                     emit(&events_tx, NodeEvent::PeerConnected { addr });
                     nearby::on_connected(addr, &transport, &mut state).await;
@@ -1670,8 +1671,13 @@ pub async fn node_loop<T: Transport>(
                     state.link_registry.end_inbound();
                     // TASK-692: a Link of ours whose path moved onto a
                     // narrower hop is raised again at that hop's MTU.
-                    link_narrowed::raise_narrowed_again(&transport, &events_tx, &mut state)
-                        .await;
+                    link_narrowed::raise_narrowed_again(
+                        clock.now(),
+                        &transport,
+                        &events_tx,
+                        &mut state,
+                    )
+                    .await;
                 }
             }
         }

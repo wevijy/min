@@ -351,10 +351,11 @@ async fn a_link_moved_to_ble_measures_against_one_born_on_ble() {
 }
 
 /// Parts above the Reticulum floor a moved Link may still put on the
-/// narrow hop: the cure acts on the first packet the initiator hears over
-/// it, and what the sender's window already holds crosses before its
-/// `LINKCLOSE` lands. Measured 4–11 with the cure; 205–830 without it.
-const WIDE_PARTS_AFTER_THE_DROP_MAX: u64 = 32;
+/// narrow hop: the cure waits `NARROW_CONFIRM` (2 s) of the peer heard
+/// over the narrow hop alone, BLE carries about 43 parts of 4096 B in that
+/// time at 700 kbit/s, and what the sender's window holds crosses before
+/// its `LINKCLOSE` lands. Measured 8–26 with the cure; 205–864 without it.
+const WIDE_PARTS_AFTER_THE_DROP_MAX: u64 = 64;
 
 /// "No worse" in time, against the Link born on BLE: the moved arm's mean
 /// time from the send may exceed the born arm's by this share. Runs of one
