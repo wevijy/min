@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-684 (plan `user-data-migration.md` §5 M2): a restore that fails
+//! leaves the account it was replacing as it found it. The new database
+//! and its files are built and opened beside the live store, and take its
+//! place only once all of that succeeded.
+use super::*;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+const NAME: &str = "alice";
+const DEK: [u8; 32] = [0x6B; 32];
+const ENTROPY: [u8; mnemonic::PHRASE_ENTROPY_LEN] = [0x29; mnemonic::PHRASE_ENTROPY_LEN];
+
+fn scene_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "min-ffi-restore-swap-{tag}-{}-{}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    std::fs::create_dir_all(&dir).expect("scene dir");
+    dir
+}
+
+/// The bytes of a store keyed with [`DEK`] whose schema says `version`.
+fn db_at_schema(scratch: &Path, version: i64) -> Vec<u8> {
+    let path = scratch.join(format!("source-{version}.db"));
+    let store = min_store::Store::open(&path, Some(DEK)).expect("create");
+    store
+        .test_execute_batch(&format!(
+            "INSERT OR IGNORE INTO schema_version (version) VALUES ({version});\
+             PRAGMA user_version = {version};"
+        ))
+        .expect("stage the schema");
+    drop(store);
+    min_store::db_snapshot_bytes(&path, Some(&DEK)).expect("snapshot")
+}
+
+fn content(db: Vec<u8>) -> BackupContent {
+    let (sign_seed, enc_seed) = mnemonic::derive_seeds(&ENTROPY);
+    let id = PrivateIdentity::from_seeds(sign_seed, enc_seed);
+    BackupContent {
+        identity: build_identity_info(NAME, &id, None).expect("identity info"),
+        name: NAME.into(),
+        dek: DEK.to_vec(),
+        entropy: ENTROPY.to_vec(),
+        db,
+    }
+}
+
+/// Every file under `dir` by its relative path, with the SHA-256 of its
+/// bytes; a directory maps to an empty string.
+fn tree(dir: &Path) -> BTreeMap<String, String> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
+        for entry in std::fs::read_dir(dir).expect("read dir") {
+            let path = entry.expect("dir entry").path();
+            let rel = path
+                .strip_prefix(root)
+                .expect("under root")
+                .to_string_lossy()
+                .into_owned();
+            if path.is_dir() {
+                out.insert(rel, String::new());
+                walk(root, &path, out);
+            } else {
+                let bytes = std::fs::read(&path).expect("read file");
+                out.insert(rel, hex::encode(Sha256::digest(&bytes)));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+/// AC#1: a copy from a newer Min, restored with `force`, is refused with
+/// the TASK-683 kind, and every byte of the account it would have replaced
+/// is still there: the database, its WAL and shared memory, the sidecars
+/// next to it, its files, the identity, the seed and the salt.
+#[test]
+fn a_restore_that_fails_leaves_the_old_data_intact() {
+    let dir = scene_dir("fails");
+    let config = dir.join("config");
+    let scratch = dir.join("scratch");
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    let config_s = config.to_string_lossy().into_owned();
+
+    // The account in place: a restore of a current copy, then what a
+    // running node leaves beside its database.
+    let current = content(db_at_schema(&scratch, min_store::LATEST_SCHEMA_VERSION));
+    apply_restore(&config_s, &current, false, |_, _| Ok(())).expect("the old account");
+    let db_path = config.join(NAME).join("messages.db");
+    let side = |suffix: &str| {
+        let mut p = db_path.clone().into_os_string();
+        p.push(suffix);
+        PathBuf::from(p)
+    };
+    for (suffix, bytes) in [
+        ("-wal", &b"old wal"[..]),
+        ("-shm", b"old shm"),
+        (min_store::own_prekeys::OWN_PREKEYS_SUFFIX, b"old prekeys"),
+        (
+            min_store::pair_secrets::PAIR_SECRETS_SUFFIX,
+            b"old pair secrets",
+        ),
+    ] {
+        std::fs::write(side(suffix), bytes).expect("old sidecar");
+    }
+    let files_dir = min_store::files::files_dir_for(&db_path);
+    std::fs::create_dir_all(&files_dir).expect("old files dir");
+    std::fs::write(files_dir.join("0011.sealed"), b"old sealed file").expect("old file");
+    let before = tree(&config);
+    for must in [
+        "alice/messages.db",
+        "alice/messages.db-wal",
+        "alice/messages.db-shm",
+        "alice/messages.db-files/0011.sealed",
+    ] {
+        assert!(before.contains_key(must), "the scene holds {must}");
+    }
+
+    let newer = content(db_at_schema(&scratch, min_store::LATEST_SCHEMA_VERSION + 1));
+    let outcome = apply_restore(&config_s, &newer, true, |_, _| Ok(()));
+
+    let after = tree(&config);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        matches!(outcome, Err(FfiError::NeedsNewerApp(_))),
+        "a copy from a newer Min: {outcome:?}"
+    );
+    let changed: Vec<String> = before
+        .keys()
+        .chain(after.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .filter(|k| before.get(*k) != after.get(*k))
+        .map(|k| match (before.get(k), after.get(k)) {
+            (Some(_), None) => format!("gone: {k}"),
+            (None, Some(_)) => format!("new: {k}"),
+            _ => format!("changed: {k}"),
+        })
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "{} of {} entries differ:\n{}",
+        changed.len(),
+        before.len(),
+        changed.join("\n")
+    );
+}
+
+/// An account restored from a current copy under `config`, with a sidecar
+/// a running node leaves beside its database and one more entry. Returns
+/// its database path.
+fn account(config: &Path, scratch: &Path) -> PathBuf {
+    let current = content(db_at_schema(scratch, min_store::LATEST_SCHEMA_VERSION));
+    apply_restore(&config.to_string_lossy(), &current, false, |_, _| Ok(())).expect("account");
+    let db_path = config.join(NAME).join(STORE_DB_FILE);
+    std::fs::write(
+        min_store::own_prekeys::own_prekeys_path_for(&db_path),
+        b"old prekeys",
+    )
+    .expect("prekeys");
+    std::fs::write(with_ext(&db_path, "old-only"), b"old").expect("marker");
+    db_path
+}
+
+/// What the restore stages in `config` for [`NAME`].
+fn staged_dir(config: &Path, ext: &str) -> PathBuf {
+    let salt = name_salt(config).expect("salt");
+    config.join(format!("{}.{ext}", hashed_stem(&salt, NAME)))
+}
+
+/// A restore over an account replaces the database family and carries the
+/// rest of the store directory into the new one, as the restore in place
+/// kept it; nothing it staged is left.
+#[test]
+fn a_restore_over_an_account_keeps_its_sidecars() {
+    let dir = scene_dir("keeps");
+    let (config, scratch) = (dir.join("config"), dir.join("scratch"));
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    let db_path = account(&config, &scratch);
+    let old_db = std::fs::read(&db_path).expect("old db");
+
+    let again = content(db_at_schema(&scratch, min_store::LATEST_SCHEMA_VERSION));
+    let outcome = apply_restore(&config.to_string_lossy(), &again, true, |_, _| Ok(()));
+
+    let new_db = std::fs::read(&db_path);
+    let prekeys = std::fs::read(min_store::own_prekeys::own_prekeys_path_for(&db_path));
+    let marker = with_ext(&db_path, "old-only").exists();
+    let leftovers: Vec<String> = std::fs::read_dir(&config)
+        .expect("config")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(RESTORE_STAGED_EXT) || n.ends_with(RESTORE_REPLACED_EXT))
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome.expect("the restore");
+    assert_ne!(
+        new_db.expect("new db"),
+        old_db,
+        "the database is the copy's"
+    );
+    assert_eq!(
+        prekeys.expect("prekeys"),
+        b"old prekeys",
+        "the sidecar is kept"
+    );
+    assert!(marker, "every other entry is kept");
+    assert!(leftovers.is_empty(), "staging left: {leftovers:?}");
+}
+
+/// A restore that died between its two renames left the old store under
+/// `.replaced` and no store directory; the next restore puts it back
+/// before anything else, so failing again it still leaves the old account
+/// whole, and a leftover staging directory is dropped.
+#[test]
+fn a_swap_cut_between_its_renames_is_undone_by_the_next_restore() {
+    let dir = scene_dir("cut");
+    let (config, scratch) = (dir.join("config"), dir.join("scratch"));
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    account(&config, &scratch);
+    let before = tree(&config);
+    let replaced = staged_dir(&config, RESTORE_REPLACED_EXT);
+    let staging = staged_dir(&config, RESTORE_STAGED_EXT);
+    std::fs::rename(config.join(NAME), &replaced).expect("the first rename");
+    std::fs::create_dir_all(&staging).expect("staging");
+    std::fs::write(staging.join(STORE_DB_FILE), b"half a new store").expect("half");
+
+    let newer = content(db_at_schema(&scratch, min_store::LATEST_SCHEMA_VERSION + 1));
+    let outcome = apply_restore(&config.to_string_lossy(), &newer, true, |_, _| Ok(()));
+
+    let after = tree(&config);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        matches!(outcome, Err(FfiError::NeedsNewerApp(_))),
+        "a copy from a newer Min: {outcome:?}"
+    );
+    assert_eq!(after, before, "the old account is back as it was");
+}

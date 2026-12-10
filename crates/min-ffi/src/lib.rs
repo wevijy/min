@@ -1461,6 +1461,9 @@ mod intro_card_error_tests;
 mod needs_newer_app_tests;
 
 #[cfg(test)]
+mod restore_swap_tests;
+
+#[cfg(test)]
 mod width_tests;
 
 #[cfg(test)]

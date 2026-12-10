@@ -448,19 +448,98 @@ pub fn backup_import_parse(
     })
 }
 
-/// Remove `db_path` and its SQLite WAL and shared-memory files; absent is fine.
-fn clear_store_files(db_path: &std::path::Path) -> Result<(), FfiError> {
-    for suffix in ["", "-wal", "-shm"] {
-        let mut path = db_path.as_os_str().to_owned();
-        path.push(suffix);
-        match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(FfiError::Io(e.to_string()))
-            }
-            _ => {}
+/// File name of an identity's database in its store directory.
+pub(super) const STORE_DB_FILE: &str = "messages.db";
+/// TASK-684: extension of what a restore builds beside the live account:
+/// the store directory `<hashed stem>.restoring` and the identity and seed
+/// files `<path>.restoring`, all in `config_dir`.
+pub(super) const RESTORE_STAGED_EXT: &str = "restoring";
+/// TASK-684: extension the live store directory is moved to while the new
+/// one takes its place: `<hashed stem>.replaced` in `config_dir`.
+pub(super) const RESTORE_REPLACED_EXT: &str = "replaced";
+/// Suffixes, after [`STORE_DB_FILE`], of what belongs to the database
+/// itself and is replaced with it. Everything else in the store directory
+/// (the own-prekey and pair-secret sidecars, the PN files) is kept, as the
+/// restore in place kept it.
+const STORE_DB_FAMILY: [&str; 5] = [
+    "",
+    "-wal",
+    "-shm",
+    "-journal",
+    min_store::files::FILES_DIR_SUFFIX,
+];
+
+fn io_err(e: std::io::Error) -> FfiError {
+    FfiError::Io(e.to_string())
+}
+
+/// `path` with `.ext` appended to its file name.
+pub(super) fn with_ext(path: &std::path::Path, ext: &str) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".");
+    p.push(ext);
+    PathBuf::from(p)
+}
+
+/// Remove the file or directory at `path`; absent is fine.
+fn remove_any(path: &std::path::Path) -> Result<(), FfiError> {
+    let removed = if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_err(e)),
+        _ => Ok(()),
+    }
+}
+
+/// TASK-684: finish a swap that left `replaced` behind. With no
+/// `store_dir` the old store goes back in place: the restore died between
+/// its two renames. Otherwise the new store is in place; the old one's
+/// sidecars the new directory does not have are carried into it, and the
+/// rest of the old one goes.
+fn finish_store_swap(
+    store_dir: &std::path::Path,
+    replaced: &std::path::Path,
+) -> Result<(), FfiError> {
+    if !replaced.exists() {
+        return Ok(());
+    }
+    if !store_dir.exists() {
+        return std::fs::rename(replaced, store_dir).map_err(io_err);
+    }
+    for entry in std::fs::read_dir(replaced).map_err(io_err)? {
+        let name = entry.map_err(io_err)?.file_name();
+        let family = STORE_DB_FAMILY.iter().any(|suffix| {
+            let mut member = std::ffi::OsString::from(STORE_DB_FILE);
+            member.push(suffix);
+            member == name
+        });
+        let target = store_dir.join(&name);
+        if !family && !target.exists() {
+            std::fs::rename(replaced.join(&name), target).map_err(io_err)?;
         }
     }
-    Ok(())
+    remove_any(replaced)
+}
+
+/// TASK-684: put the store built in `staging` in place of `store_dir` by
+/// renames alone. A failed second rename puts the old store back.
+fn swap_store_dir(
+    store_dir: &std::path::Path,
+    staging: &std::path::Path,
+    replaced: &std::path::Path,
+) -> Result<(), FfiError> {
+    if !store_dir.exists() {
+        return std::fs::rename(staging, store_dir).map_err(io_err);
+    }
+    std::fs::rename(store_dir, replaced).map_err(io_err)?;
+    if let Err(e) = std::fs::rename(staging, store_dir) {
+        let _ = std::fs::rename(replaced, store_dir);
+        return Err(io_err(e));
+    }
+    finish_store_swap(store_dir, replaced)
 }
 
 /// IDEXPORT #3 restore phase 2 — write the restored identity.
@@ -504,63 +583,97 @@ pub(super) fn apply_restore(
         return Err(FfiError::AlreadyExists(id_path.display().to_string()));
     }
 
-    // 1) messages.db verbatim. Empty ⇒ skip (Store::open will create it).
+    let seed_path = seed_file_path(&base, &content.name)?;
+
+    // TASK-684: the new account is built beside the live one, on the same
+    // filesystem: the database, its files, the seed and the identity. The
+    // live one is touched only once all of that succeeded, and then by
+    // renames alone; a restore that fails before that leaves it as it was.
+    //
     // The store folder stays under the human-readable name (`<name>/messages.db`) — a leak
     // of the same level as `<name>.identity`, but the Store API (Store::open
     // via store_path) has no SEC-13 in scope of this iteration (carry).
-    //
-    // TASK-303 FFI3-2: without the identity, a store already there is a
-    // restore that died before its marker or an orphan under a DEK gone
-    // with its identity, so `force` does not guard it. It is cleared first:
-    // a backup without a database used to leave it next to the new identity.
-    let db_path = base.join(&content.name).join("messages.db");
-    clear_store_files(&db_path)?;
-    // TASK-338: the files go with the database they belong to.
-    let files_dir = min_store::files::files_dir_for(&db_path);
-    match std::fs::remove_dir_all(&files_dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(FfiError::Io(e.to_string()))
+    // What the restore stages is named by the hashed stem.
+    let store_dir = base.join(&content.name);
+    let stem = hashed_stem(&name_salt(&base)?, &content.name);
+    let staging = base.join(format!("{stem}.{RESTORE_STAGED_EXT}"));
+    let replaced = base.join(format!("{stem}.{RESTORE_REPLACED_EXT}"));
+    let seed_staged = with_ext(&seed_path, RESTORE_STAGED_EXT);
+    let id_staged = with_ext(&id_path, RESTORE_STAGED_EXT);
+    // What a restore that died left: a swap to finish, staging to drop.
+    finish_store_swap(&store_dir, &replaced)?;
+    let staged = [&staging, &seed_staged, &id_staged];
+    for path in staged {
+        remove_any(path)?;
+    }
+
+    let build = || -> Result<u64, FfiError> {
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&staging)
+                .map_err(io_err)?;
         }
-        _ => {}
+        // 1) messages.db verbatim. Empty ⇒ none (Store::open will create it).
+        // TASK-303 FFI3-2: a store already there is replaced either way;
+        // `force` guards the identity only. Without the identity that store
+        // is a restore that died before its marker or an orphan under a DEK
+        // gone with its identity, and a backup without a database used to
+        // leave it next to the new identity.
+        let db_path = staging.join(STORE_DB_FILE);
+        let mut missing = 0;
+        if !content.db.is_empty() {
+            NodeApi::atomic_write_0600(&db_path, &content.db)?;
+            let mut store = min_store::Store::open(&db_path, Some(dek)).map_err(FfiError::from)?;
+            // TASK-409: the copy's MLS states may sit behind generations
+            // already sent; the 1:1 ones go, the groups owe a rotation.
+            store.forget_restored_states().map_err(FfiError::from)?;
+            let held = store
+                .files_held()
+                .map_err(|e| FfiError::Store(e.to_string()))?
+                .into_iter()
+                .map(|h| (h.file_id, h.sealed_len))
+                .collect();
+            // TASK-338: the files go with the database they belong to.
+            restore_files(&min_store::files::files_dir_for(&db_path), &held)?;
+            missing = store
+                .files_mark_missing(min_store::now_ms())
+                .map_err(|e| FfiError::Store(e.to_string()))?;
+        }
+        // 2) seed = entropy under the backup DEK (MNEMONIC_AT_REST_DOMAIN).
+        let seed_blob = at_rest::seal(
+            &entropy[..],
+            &dek,
+            MNEMONIC_AT_REST_DOMAIN,
+            MNEMONIC_AT_REST_PLACE,
+        );
+        NodeApi::atomic_write_0600(&seed_staged, &seed_blob)?;
+        // 3) identity (re-derived from entropy, model-A).
+        let (sign_seed, enc_seed) = mnemonic::derive_seeds(entropy);
+        let id = PrivateIdentity::from_seeds(sign_seed, enc_seed);
+        // SEC-4: private_bytes() = Zeroizing<[u8;64]>; the local binding
+        // keeps the Zeroizing wrapper until the end of the statement (zeroed on
+        // drop), `&id_priv[..]` coerces to &[u8] for at_rest::seal.
+        let id_priv = id.private_bytes();
+        let id_blob = at_rest::seal(&id_priv[..], &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE);
+        NodeApi::atomic_write_0600(&id_staged, &id_blob)?;
+        Ok(missing)
+    };
+    // Write order on the live side: db → seed → identity LAST, the
+    // presence of `<name>.identity` being the "restore complete" marker.
+    let committed = build().and_then(|missing| {
+        swap_store_dir(&store_dir, &staging, &replaced)?;
+        std::fs::rename(&seed_staged, &seed_path).map_err(io_err)?;
+        std::fs::rename(&id_staged, &id_path).map_err(io_err)?;
+        Ok(missing)
+    });
+    if committed.is_err() {
+        for path in staged {
+            let _ = remove_any(path);
+        }
     }
-    let mut missing = 0;
-    if !content.db.is_empty() {
-        NodeApi::atomic_write_0600(&db_path, &content.db)?;
-        let mut store = min_store::Store::open(&db_path, Some(dek)).map_err(FfiError::from)?;
-        // TASK-409: the copy's MLS states may sit behind generations
-        // already sent; the 1:1 ones go, the groups owe a rotation.
-        store.forget_restored_states().map_err(FfiError::from)?;
-        let held = store
-            .files_held()
-            .map_err(|e| FfiError::Store(e.to_string()))?
-            .into_iter()
-            .map(|h| (h.file_id, h.sealed_len))
-            .collect();
-        restore_files(&files_dir, &held)?;
-        missing = store
-            .files_mark_missing(min_store::now_ms())
-            .map_err(|e| FfiError::Store(e.to_string()))?;
-    }
-    // 2) seed = entropy under the backup DEK (MNEMONIC_AT_REST_DOMAIN).
-    let seed_path = seed_file_path(&base, &content.name)?;
-    let seed_blob = at_rest::seal(
-        &entropy[..],
-        &dek,
-        MNEMONIC_AT_REST_DOMAIN,
-        MNEMONIC_AT_REST_PLACE,
-    );
-    NodeApi::atomic_write_0600(&seed_path, &seed_blob)?;
-    // 3) identity LAST = commit marker (re-derived from entropy,
-    //    model-A).
-    let (sign_seed, enc_seed) = mnemonic::derive_seeds(entropy);
-    let id = PrivateIdentity::from_seeds(sign_seed, enc_seed);
-    // SEC-4: private_bytes() = Zeroizing<[u8;64]>; the local binding
-    // keeps the Zeroizing wrapper until the end of the statement (zeroed on
-    // drop), `&id_priv[..]` coerces to &[u8] for at_rest::seal.
-    let id_priv = id.private_bytes();
-    let id_blob = at_rest::seal(&id_priv[..], &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE);
-    NodeApi::atomic_write_0600(&id_path, &id_blob)?;
-    Ok(missing)
+    committed
 }
 
 #[cfg(test)]
