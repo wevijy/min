@@ -157,13 +157,31 @@ fn malformed_pointers_are_refused() {
     let bytes = sign_card(&key, &draft(None)).unwrap();
     let pointer = encode_pointer(&verify_card(&bytes).unwrap(), &bytes);
     assert!(decode_pointer(&pointer[..pointer.len() - 1]).is_none());
-    let mut trailing = pointer.clone();
-    trailing.push(0);
-    assert!(decode_pointer(&trailing).is_none());
+    // Trailing bytes are accepted: `a_channel_pointer_with_trailing_bytes_decodes`.
     let mut bad_kind = pointer.clone();
     bad_kind[1] = 7;
     assert!(decode_pointer(&bad_kind).is_none());
     assert!(decode_pointer(&[]).is_none());
+}
+
+/// TASK-685 (M3): a newer build may append fields after the name; the first
+/// build reads the pointer it knows and skips the rest. An unknown tag is not
+/// a pointer.
+#[test]
+fn a_channel_pointer_with_trailing_bytes_decodes() {
+    let key = PrivateIdentity::generate();
+    let bytes = sign_card(&key, &draft(None)).unwrap();
+    let pointer = encode_pointer(&verify_card(&bytes).unwrap(), &bytes);
+    let extended = [&pointer[..], &[0xEE, 0x00, 0xFF][..]].concat();
+    assert!(decode_pointer(&pointer).is_some(), "control");
+    assert_eq!(decode_pointer(&extended), decode_pointer(&pointer));
+    let mut unknown_tag = pointer.clone();
+    unknown_tag[0] = 0x7F;
+    assert!(decode_pointer(&unknown_tag).is_none());
+    assert_eq!(
+        crate::profile::decode(&extended),
+        crate::profile::Profile::default()
+    );
 }
 
 /// A pointer is neither a profile nor a PN card, and they are not pointers.

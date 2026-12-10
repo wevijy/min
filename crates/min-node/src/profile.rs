@@ -7,9 +7,15 @@
 //! a control character that never occurs as the first byte of a UTF-8 display name, so
 //! [`decode`] reliably tells the structured format apart from a legacy plain-name announce
 //! (name only, no tag). The earlier v1 (`0x01`, no pre-key) is not read
-//! (TASK-174): it falls to the plain-name fallback like any foreign tag. An error/
-//! length mismatch while parsing → legacy fallback (the whole buffer = the name, status
-//! is empty, pre-key None) — the receiver does not panic on a broken or foreign app_data.
+//! (TASK-174).
+//!
+//! **Tolerance (TASK-685, M3).** A first byte a name never starts with (an ASCII
+//! control character or a byte that cannot begin a UTF-8 character) is a format
+//! tag. A tag this build does not know, or a v2 body that does not frame its
+//! known fields, gives an empty profile — never a name made of the buffer. Bytes
+//! after the known v2 fields belong to a newer build and are skipped. Only an
+//! untagged buffer is a legacy plain name. The receiver never panics on a broken
+//! or foreign app_data.
 //!
 //! **B.3 pre-key:** `prekey` = static ML-KEM-1024 encapsulation key (1568B,
 //! [`min_ratchet::pqxdh::MLKEM1024_EK_LEN`]) — a public offline pre-key, by
@@ -202,9 +208,10 @@ pub fn encode_for_pair(name: &str, status: &str) -> Vec<u8> {
 }
 
 /// Decode app_data into a [`Profile`]. Order: an empty buffer → an empty
-/// profile; tag `0x02` → v2; otherwise (or on a
-/// length mismatch) → legacy fallback (the whole buffer = the UTF-8 lossy name,
-/// status empty, pre-key `None`). Never panics.
+/// profile; tag `0x02` → v2 (bytes after its fields skipped); any other tag
+/// ([`is_format_tag`]) or a broken v2 body → an empty profile; an untagged
+/// buffer → legacy fallback (the whole buffer = the UTF-8 lossy name, status
+/// empty, pre-key `None`). Never panics.
 pub fn decode(app_data: &[u8]) -> Profile {
     if app_data.is_empty() {
         return Profile::default();
@@ -225,7 +232,13 @@ pub fn decode(app_data: &[u8]) -> Profile {
             return p;
         }
     }
-    // Tag not recognised / body broken — legacy fallback. The name is truncated by the same
+    // TASK-685 (M3): a tag of a newer build, or a v2 body that does not frame
+    // its fields, is not a name. Without this the fallback below shows the tag
+    // byte and the foreign body as a contact name.
+    if is_format_tag(app_data[0]) {
+        return Profile::default();
+    }
+    // No tag — legacy plain name. The name is truncated by the same
     // ceiling as on send: in this branch there is NO field framing at all, the length of the
     // name = the length of the whole foreign buffer. `min_packet::announce::MAX_APP_DATA_LEN`
     // has already bounded it, but this branch answers for itself with its own format — `decode`
@@ -251,20 +264,15 @@ pub fn decode(app_data: &[u8]) -> Profile {
 /// `[u16 prekey_len][prekey]` + optional
 /// `[u16 len][endpoint hint]`). A wrong length
 /// of the pre-key ⇒ `mlkem_prekey = None` (fail-safe), the profile stays valid;
-/// the same for a hint of a length no address family has.
+/// the same for a hint of a length no address family has. Bytes after these
+/// fields are a newer build's extension and are skipped (TASK-685); a newer
+/// build that adds a field without a hint writes an empty hint field first.
 fn decode_v2(body: &[u8]) -> Option<Profile> {
     let mut cursor = 0usize;
     let name = read_field(body, &mut cursor)?;
     let status = read_field(body, &mut cursor)?;
     let prekey = read_field(body, &mut cursor)?;
-    let endpoint = if cursor < body.len() {
-        EndpointHint::from_bytes(read_field(body, &mut cursor)?)
-    } else {
-        None
-    };
-    if cursor != body.len() {
-        return None;
-    }
+    let endpoint = read_field(body, &mut cursor).and_then(EndpointHint::from_bytes);
     let mlkem_prekey = match prekey.len() {
         0 => None,
         MLKEM1024_EK_LEN => Some(prekey.to_vec()),
@@ -278,6 +286,21 @@ fn decode_v2(body: &[u8]) -> Option<Profile> {
         endpoint,
     })
 }
+
+/// Whether `first`, the first byte of `app_data`, is a format tag: a byte no
+/// display name starts with — an ASCII control character or a byte that
+/// cannot begin a UTF-8 character. Profile, PN card and channel pointer tags
+/// (`0x02`..`0x04`) are taken from here, and so must every future one be.
+fn is_format_tag(first: u8) -> bool {
+    first.is_ascii_control()
+        || !(first.is_ascii() || (UTF8_FIRST_LEAD_BYTE..=UTF8_LAST_LEAD_BYTE).contains(&first))
+}
+
+/// Bounds of the bytes that begin a multibyte UTF-8 character (RFC 3629):
+/// `0x80..=0xC1` are continuation bytes or overlong leads, `0xF5..` lead past
+/// U+10FFFF.
+const UTF8_FIRST_LEAD_BYTE: u8 = 0xC2;
+const UTF8_LAST_LEAD_BYTE: u8 = 0xF4;
 
 /// Foreign bytes → a string under our ceiling. Truncation at a char boundary, so
 /// a multibyte character is not torn in half (otherwise `from_utf8_lossy` would substitute
@@ -400,6 +423,44 @@ mod tests {
         assert_eq!(dec.mlkem_prekey, None);
     }
 
+    /// TASK-685 (M3): a newer build may append fields after the known ones.
+    /// The first build must read its own fields and skip the rest, not turn
+    /// the whole buffer into a "name". Two bases: without and with the
+    /// endpoint hint; the tail is bytes that frame no field.
+    #[test]
+    fn a_profile_with_trailing_bytes_keeps_name_and_status() {
+        let tail = [0xDE, 0xAD, 0xBE, 0xEF];
+        for base in [
+            encode("алиса", "на связи", None),
+            encode_with_endpoint("алиса", "на связи", None, Some(&hint("203.0.113.7:4242"))),
+        ] {
+            let plain = decode(&base);
+            let extended = decode(&[&base[..], &tail[..]].concat());
+            assert_eq!(extended.name, "алиса");
+            assert_eq!(extended.status, "на связи");
+            assert_eq!(extended, plain, "the tail changes nothing");
+        }
+    }
+
+    /// TASK-685 (M3): an `app_data` under a tag this build does not know is
+    /// not a plain name: `0x7F` (DEL), another control byte, and a byte no
+    /// UTF-8 character starts with. Control: the body alone, and a name
+    /// starting with a multibyte character, are plain names.
+    #[test]
+    fn an_unknown_profile_tag_gives_an_empty_profile() {
+        const FUTURE_TAG: u8 = 0x7F;
+        let body = "alice".as_bytes();
+        assert_eq!(decode(body).name, "alice", "control: a plain name");
+        assert_eq!(decode("ёж".as_bytes()).name, "ёж", "control: multibyte");
+        for tag in [FUTURE_TAG, 0x05, 0xFF] {
+            assert_eq!(
+                decode(&[&[tag][..], body].concat()),
+                Profile::default(),
+                "tag {tag:#04x}"
+            );
+        }
+    }
+
     #[test]
     fn empty_buffer_is_empty_profile() {
         assert_eq!(decode(&[]), Profile::default());
@@ -416,13 +477,12 @@ mod tests {
         assert!(long_name.starts_with(&dec.name));
     }
 
+    /// TASK-685: a broken v2 body is not a name made of the buffer.
     #[test]
-    fn corrupt_v2_body_falls_back_to_legacy() {
+    fn corrupt_v2_body_gives_an_empty_profile() {
         // Tag 0x02, but the declared name length overruns the buffer.
         let corrupt = vec![0x02, 0xFF, 0xFF, b'x'];
-        let dec = decode(&corrupt);
-        assert_eq!(dec.status, "");
-        assert_eq!(dec.mlkem_prekey, None);
+        assert_eq!(decode(&corrupt), Profile::default());
     }
 
     /// The legacy branch truncates the name by the same ceiling as sending. Before the fix it
