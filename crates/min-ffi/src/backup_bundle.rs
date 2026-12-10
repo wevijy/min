@@ -534,7 +534,8 @@ pub(super) fn validate_backup_name(name: &str) -> Result<(), FfiError> {
         RESTORE_STAGED_EXT,
         RESTORE_REPLACED_EXT,
         RESTORE_DISCARDED_EXT,
-        // `NodeApi::atomic_write_0600` stages every write as `<path>.tmp`.
+        // Earlier builds of `NodeApi::atomic_write_0600` staged every write
+        // as `<path>.tmp`; a crash may have left one.
         "tmp",
     ];
     let suffixes = [

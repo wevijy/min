@@ -1537,6 +1537,11 @@ mod event_channel_closed_tests;
 #[cfg(test)]
 mod public_card_revoke_tests;
 
+/// TASK-704: secret files are never seen half-written, and a create does
+/// not replace a file that appeared meanwhile.
+#[cfg(test)]
+mod secret_writes_tests;
+
 /// `FFI-OPENS-STORE-BEHIND-NODE`: the guard on the number of direct openings of `min_store::Store`
 /// in this file, bypassing `node_loop`/`NodeLoopState`.
 ///

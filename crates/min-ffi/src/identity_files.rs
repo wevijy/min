@@ -116,13 +116,42 @@ impl NodeApi {
         identity_file_path(&self.config_dir, name)
     }
 
-    /// SEC-1: atomic write of `bytes` with mode 0600 — we write to `<path>.tmp`
-    /// (0600 + fsync) and then `rename` (atomic on one filesystem). A crash
-    /// mid-write will NOT leave a truncated/broken key file.
-    /// The parent dir is created with 0700.
+    /// SEC-1: atomic write of `bytes` with mode 0600. TASK-704: through
+    /// [`min_identity::storage::write_owner_only_atomic`] — a staging file
+    /// unique to the write (0600 + fsync), `rename`, fsync of the directory.
+    /// A crash mid-write leaves the previous file whole, and two writes of one
+    /// path no longer share one `<path>.tmp`. The parent dir is created with 0700.
     pub(super) fn atomic_write_0600(path: &std::path::Path, bytes: &[u8]) -> Result<(), FfiError> {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        Self::atomic_write_0600_with(path, bytes, &mut || Ok(()))
+    }
+
+    /// [`Self::atomic_write_0600`] with a seam: `before_write` runs right
+    /// before the bytes go into the file being written.
+    pub(super) fn atomic_write_0600_with(
+        path: &std::path::Path,
+        bytes: &[u8],
+        before_write: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> Result<(), FfiError> {
+        Self::ensure_parent_0700(path)?;
+        min_identity::storage::write_owner_only_atomic_with(path, bytes, before_write)
+            .map_err(|e| FfiError::Io(e.to_string()))
+    }
+
+    /// TASK-704: create the 0600 file at `path` only if there is none:
+    /// `Ok(false)` when one was there. The name appears with its bytes in it
+    /// ([`min_identity::storage::create_owner_only_if_absent`]).
+    fn create_0600_if_absent_with(
+        path: &std::path::Path,
+        bytes: &[u8],
+        before_write: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> Result<bool, FfiError> {
+        Self::ensure_parent_0700(path)?;
+        min_identity::storage::create_owner_only_if_absent_with(path, bytes, before_write)
+            .map_err(|e| FfiError::Io(e.to_string()))
+    }
+
+    fn ensure_parent_0700(path: &std::path::Path) -> Result<(), FfiError> {
+        use std::os::unix::fs::PermissionsExt;
         let io = |e: std::io::Error| FfiError::Io(e.to_string());
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
@@ -132,21 +161,7 @@ impl NodeApi {
                 std::fs::set_permissions(parent, perms).map_err(io)?;
             }
         }
-        let mut tmp = path.to_path_buf().into_os_string();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        {
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&tmp)
-                .map_err(io)?;
-            f.write_all(bytes).map_err(io)?;
-            f.sync_all().map_err(io)?;
-        }
-        std::fs::rename(&tmp, path).map_err(io)
+        Ok(())
     }
 
     /// Save an identity: sealed under the device DEK (if set) or legacy
@@ -158,6 +173,17 @@ impl NodeApi {
         id: &PrivateIdentity,
         force: bool,
     ) -> Result<(), FfiError> {
+        self.write_identity_with(path, id, force, &mut || Ok(()))
+    }
+
+    /// [`Self::write_identity`] with the seam of [`Self::atomic_write_0600_with`].
+    pub(super) fn write_identity_with(
+        &self,
+        path: &std::path::Path,
+        id: &PrivateIdentity,
+        force: bool,
+        before_write: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> Result<(), FfiError> {
         // SEC-9: dek_unlocked() reads the Mutex'd value under a short lock.
         // `Locked` ⇒ refusal, NOT the `None` branch (a plaintext key write).
         match self.dek_unlocked()? {
@@ -168,7 +194,15 @@ impl NodeApi {
                 // SEC-4: see the id_priv binding above in init_with_mnemonic.
                 let id_priv = id.private_bytes();
                 let blob = at_rest::seal(&id_priv[..], &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE);
-                Self::atomic_write_0600(path, &blob)
+                if force {
+                    return Self::atomic_write_0600_with(path, &blob, before_write);
+                }
+                // TASK-704: the `exists` check above is only a shortcut; a
+                // file that appears after it is not replaced.
+                if !Self::create_0600_if_absent_with(path, &blob, before_write)? {
+                    return Err(FfiError::AlreadyExists(path.display().to_string()));
+                }
+                Ok(())
             }
             None => Ok(save_identity(path, id, force)?),
         }
