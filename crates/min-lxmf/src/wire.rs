@@ -194,6 +194,7 @@ fn parse_with_caps(buf: &[u8], caps: GroupMetaCaps) -> Result<LxmfMessage, LxmfE
         voice: p.fields.voice,
         file_got: p.fields.file_got,
         heard: p.fields.heard,
+        not_understood: p.fields.not_understood,
     })
 }
 

@@ -227,6 +227,8 @@ fun Bubble(
                 val displayed = msg.editContent ?: msg.text
                 if (displayed.isNotBlank()) {
                     BubbleText(displayed, mine, channelJoins, onJoinChannel, onOpenChannel)
+                } else {
+                    BubbleNeedsNewerApp(msg, meta)
                 }
                 if (msg.editContent != null) {
                     Text(
@@ -618,6 +620,21 @@ private fun BubbleQuote(
         QuoteBar(Modifier.semantics { contentDescription = quotedDesc })
         QuoteBody(quote, color, maxLines = 2, thumbs)
     }
+}
+
+/**
+ * TASK-686: the stub of a message this version cannot show
+ * ([needsNewerApp]); nothing for any other message. Its own composable, so
+ * the check and the text cost [Bubble] one call.
+ */
+@Composable
+private fun BubbleNeedsNewerApp(msg: ChatMsg, color: Color) {
+    if (!msg.needsNewerApp()) return
+    Text(
+        text = stringResource(R.string.chat_msg_needs_newer_app),
+        color = color,
+        style = MaterialTheme.typography.bodyMedium,
+    )
 }
 
 @Composable

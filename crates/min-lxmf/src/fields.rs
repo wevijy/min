@@ -382,6 +382,37 @@ pub(crate) fn parse_heard_slice(bytes: &[u8]) -> Option<Vec<f64>> {
     (c.position() as usize == bytes.len()).then_some(out)
 }
 
+/// TASK-686: whether this build understands every feature `min:need`
+/// names ([`UNDERSTOOD_FEATURES`]).
+///
+/// Unlike every other `min:` parser here, a value of the wrong shape is NOT
+/// silently discarded: it answers `false`. Not an array, more than
+/// [`MAX_NEED_FEATURES`] names, a name empty, longer than
+/// [`MAX_NEED_FEATURE_BYTES`] or not UTF-8 — the reader cannot tell what the
+/// message needs, and guessing "nothing" is exactly the misreading the mark
+/// exists to prevent. An empty array needs nothing.
+pub(crate) fn need_is_understood(bytes: &[u8]) -> bool {
+    let mut c = Cursor::new(bytes);
+    let Ok(n) = rmp::decode::read_array_len(&mut c) else {
+        return false;
+    };
+    if n as usize > MAX_NEED_FEATURES {
+        return false;
+    }
+    for _ in 0..n {
+        let Ok(name) = read_bin_or_str(&mut c, MAX_NEED_FEATURE_BYTES) else {
+            return false;
+        };
+        let Ok(name) = std::str::from_utf8(&name) else {
+            return false;
+        };
+        if name.is_empty() || !UNDERSTOOD_FEATURES.contains(&name) {
+            return false;
+        }
+    }
+    c.position() as usize == bytes.len()
+}
+
 pub(crate) fn parse_f64_slice(bytes: &[u8]) -> Option<f64> {
     let mut c = Cursor::new(bytes);
     rmp::decode::read_f64(&mut c).ok()

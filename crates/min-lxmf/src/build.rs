@@ -295,6 +295,29 @@ pub fn build_edit_message(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// TASK-686: [`build_edit_message`] that also needs the features `need`
+/// (`min:need`). No feature of this build needs the mark, so nothing in
+/// production sends it; the receiver's handling of it is tested through
+/// this builder. `test-utils` gives `crates/min-node` tests access outside
+/// `cfg(test)` of this crate.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn build_edit_message_needing(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    target_ts: f64,
+    new_content: &str,
+    need: &[&str],
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        edit_meta: Some((target_ts, new_content)),
+        need,
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
 /// MSGR-EDITDEL B2: an empty meta message to delete a message with `target_ts`.
 /// `min:del_t` single (no content — target_ts is enough for delete).
 /// The recipient erases its copy of the source's message (TASK-417,

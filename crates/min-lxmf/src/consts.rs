@@ -582,6 +582,34 @@ pub(crate) const MIN_FILE_GOT_KEY: &str = "min:file_got";
 /// `x.m4a` is a document.
 pub(crate) const MIN_VOICE_KEY: &str = "min:voice";
 
+/// TASK-686 (`plans/user-data-migration.md` §4.2 item 3, §5 M4): the
+/// must-understand mark. Value = msgpack array of str, the names of the
+/// features without which the message cannot be understood. Every other
+/// `min:` key may be skipped by a reader that does not know it; this one
+/// may not: a receiver that does not know a listed name applies nothing the
+/// message says and shows "needs a newer version of Min" instead of it
+/// (`LxmfMessage::not_understood`).
+///
+/// Names, not numbers: the key is on the wire only when a future feature
+/// needs it, so its cost (about 15 B for one short name) falls on rare
+/// messages, and a name needs no registry of numbers kept across branches.
+pub(crate) const MIN_NEED_KEY: &str = "min:need";
+
+/// TASK-686: the `min:need` feature names this build understands. Empty:
+/// no feature of this build needs the mark, so any name is unknown here.
+/// A feature that starts writing `min:need` adds its name in the same
+/// build.
+pub const UNDERSTOOD_FEATURES: &[&str] = &[];
+
+/// TASK-686: the most names one `min:need` carries. A longer list is read
+/// as not understood, never truncated: a dropped name could be the one
+/// this build does not know.
+pub const MAX_NEED_FEATURES: usize = 8;
+
+/// TASK-686: the longest feature name in `min:need`, in bytes; a longer
+/// one is read as not understood.
+pub const MAX_NEED_FEATURE_BYTES: u32 = 32;
+
 /// Largest inline attachment a receiver returns: the parse cap of one
 /// `bin` (`MAX_BIN_OR_STR_BYTES`). A sender holds image and voice to it,
 /// since a longer one arrives as a dropped attachment.

@@ -98,6 +98,27 @@ pub(crate) struct MinFields {
     pub(crate) file_got: Option<[u8; FILE_REF_ID_LEN]>,
     /// TASK-426: `min:heard`.
     pub(crate) heard: Vec<f64>,
+    /// TASK-686: `min:need` names a feature this build does not know, or
+    /// its value is malformed.
+    pub(crate) not_understood: bool,
+}
+
+impl MinFields {
+    /// TASK-686: what is left of a message this build does not understand:
+    /// where it belongs (`min:channel`, `min:rel_from`) and how long it
+    /// lives (`min:ttl_s`). Everything that changes other state (edits,
+    /// deletes, reactions, receipts, memberships, group control) and every
+    /// attachment is dropped here, at the one place every receive path
+    /// parses through, so no consumer can apply a part of it.
+    fn withheld(self) -> Self {
+        Self {
+            ttl_secs: self.ttl_secs,
+            channel_id: self.channel_id,
+            relayed_from: self.relayed_from,
+            not_understood: true,
+            ..Self::default()
+        }
+    }
 }
 
 /// Parsed payload (RORO — instead of a "very complex" tuple).
@@ -132,6 +153,13 @@ pub(crate) fn decode_payload(
     // fields[0xFD] — Min extensions; everything else is skipped tolerantly.
     // stamp ([4]) is not read (we need only [3]).
     let fields = decode_min_fields(&mut cursor, caps);
+    // TASK-686: a message this build does not understand gives up its body
+    // too — the stub stands in for it.
+    let (title, content, fields) = if fields.not_understood {
+        (Vec::new(), Vec::new(), fields.withheld())
+    } else {
+        (title, content, fields)
+    };
     Ok(DecodedPayload {
         timestamp,
         title,
@@ -172,11 +200,14 @@ pub(crate) fn decode_min_fields(cursor: &mut Cursor<&[u8]>, caps: GroupMetaCaps)
             // in the 0x06/0x05 branches below), so transferring all the other fields
             // at once is equivalent — and dropping a field stops being possible
             // silently; the compiler catches it.
+            let meta = extract_min_fields(slice, caps);
             out = MinFields {
                 image: out.image,
                 files: out.files,
                 attachments_dropped: out.attachments_dropped,
-                ..extract_min_fields(slice, caps)
+                // TASK-686: a repeated 0xFD cannot clear the mark either.
+                not_understood: out.not_understood || meta.not_understood,
+                ..meta
             };
         } else if key == u64::from(FIELD_IMAGE) {
             // Field 0x06 was on the wire; nothing was returned ⇒ this is a loss, not
@@ -428,6 +459,9 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
             out.file_got = parse_file_got_slice(val);
         } else if key == MIN_HEARD_KEY.as_bytes() {
             out.heard = parse_heard_slice(val).unwrap_or_default();
+        } else if key == MIN_NEED_KEY.as_bytes() {
+            // TASK-686: `|=` — a second copy of the key cannot clear the first.
+            out.not_understood |= !need_is_understood(val);
         }
     }
     // TASK-433: a reply names one target; both keys at once name none.
