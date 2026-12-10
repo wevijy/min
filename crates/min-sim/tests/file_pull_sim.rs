@@ -434,7 +434,10 @@ async fn a_sender_gone_silent_reads_as_waiting() {
 async fn a_pull_resumes_from_the_store_after_the_recipient_restarts() {
     let bytes = 24 * MIB + 777;
     let (from, to) = (NodeId(0), NodeId(1));
-    let restart_at_ms = SEND_AT_MS + 15_000;
+    // TASK-354: in the middle of the file. With the Link at the TCP MTU
+    // (4096) the whole file crosses in about 12 s after the send, so a
+    // restart 15 s in came after `Done` and resumed nothing.
+    let restart_at_ms = SEND_AT_MS + 5_000;
     let mut scenario = scenario(2, wired_link(10_000_000), from, to, bytes);
     scenario.schedule.push(ScheduledEvent {
         at_ms: restart_at_ms,

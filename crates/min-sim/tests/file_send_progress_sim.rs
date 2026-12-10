@@ -40,7 +40,13 @@ const WINDOW_PARTS: u64 = 75;
 const WINDOW_BYTES: u64 = WINDOW_PARTS * min_packet::mtu::LINK_MDU as u64;
 
 /// The wire of the scene.
-const LATENCY_MS: u64 = 10;
+///
+/// TASK-354: the cadence is examined only inside a segment that lasts more
+/// than two `PROGRESS_EVERY`. With the Link negotiated at the TCP MTU (4096)
+/// a 10 ms wire crossed a segment in 471 ms and the cadence test examined
+/// nothing; at 50 ms one way (a phone reaching its peer over the internet)
+/// a segment takes about 2.1 s.
+const LATENCY_MS: u64 = 50;
 const BANDWIDTH_BPS: u64 = 10_000_000;
 
 /// The recipient's cadence (`min_node::file_pull::PROGRESS_EVERY`), which
