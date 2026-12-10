@@ -204,6 +204,7 @@ pub(super) async fn on_watchdog<T: Transport>(
                 let pkt = crate::link::state::build_linkclose_packet(link_id, &derived_key, dir);
                 info!(link_id = %hex::encode(link_id), "Link STALE → teardown");
                 let _ = transport.broadcast(pkt.to_bytes()).await;
+                super::file_pull::end_on_stale(&link_id, state);
                 // R4b-integ lifetime sync: the Link is dead →
                 // unfinished outgoing Resources will not
                 // arrive. We clear the context and emit an honest Failed

@@ -146,6 +146,17 @@ struct Measured {
     wire_total: u64,
     /// The sender's Resource retransmits.
     retransmits: u64,
+    /// TASK-701: legs the recipient put on a Link it had raised before
+    /// (`client_link_reused`): each time a pull sat again on its old Link.
+    reattached: u64,
+    /// TASK-701: the recipient's first LinkRequest after the anchor, ms
+    /// after the anchor: how long the pull stayed on the Link it had.
+    first_lr_from_b_ms: Option<u64>,
+    /// TASK-701: keepalives the recipient sent after the anchor.
+    keepalives_from_b: u64,
+    /// TASK-701: the recipient's first LINKCLOSE after the anchor, ms
+    /// after the anchor: when it gave a Link up.
+    first_close_from_b_ms: Option<u64>,
 }
 
 impl Measured {
@@ -241,11 +252,18 @@ async fn measure(seed: u64, shape: Shape, arm: Arm, bytes: u64, deadline: Durati
         .metrics
         .snapshot()
         .resource_retransmits;
+    m.reattached = run.nodes[B.0 as usize]
+        .metrics
+        .snapshot()
+        .client_link_reused;
     run.shutdown().await;
 
     let anchor = m.anchor_ms.unwrap_or(u64::MAX);
     while let Ok(record) = trace_rx.try_recv() {
-        let TraceEvent::Pkt { bytes, ctx, .. } = record.event else {
+        let TraceEvent::Pkt {
+            bytes, ctx, from, ..
+        } = record.event
+        else {
             continue;
         };
         m.wire_total += bytes;
@@ -254,6 +272,9 @@ async fn measure(seed: u64, shape: Shape, arm: Arm, bytes: u64, deadline: Durati
         }
         if record.t < anchor {
             continue;
+        }
+        if ctx == Some(PktCtx::LinkClose) && from == B.0 && m.first_close_from_b_ms.is_none() {
+            m.first_close_from_b_ms = Some(record.t - anchor);
         }
         m.wire_after += bytes;
         match ctx {
@@ -264,7 +285,13 @@ async fn measure(seed: u64, shape: Shape, arm: Arm, bytes: u64, deadline: Durati
                     m.wide_parts_after += 1;
                 }
             }
-            Some(PktCtx::LinkRequest) => m.link_requests_after += 1,
+            Some(PktCtx::LinkRequest) => {
+                m.link_requests_after += 1;
+                if from == B.0 && m.first_lr_from_b_ms.is_none() {
+                    m.first_lr_from_b_ms = Some(record.t - anchor);
+                }
+            }
+            Some(PktCtx::Keepalive) if from == B.0 => m.keepalives_from_b += 1,
             _ => {}
         }
     }
@@ -374,11 +401,11 @@ const AC2_DEADLINE: Duration = Duration::from_secs(300);
 /// parts above the floor on the narrow hop within a window.
 ///
 /// Over the relay a share of the moved runs lose the Link at the drop
-/// instead of moving it (the relay holds no path for it); such a pull asks
-/// again on the dead Link until it times out, with or without the cure,
-/// measured 826–880 s. That is another defect and is told, not judged,
-/// here: a run counts as moved when parts above the floor crossed after
-/// the drop.
+/// instead of moving it (the relay holds no path for it). Such a pull is
+/// another defect, judged by
+/// [`a_pull_does_not_ride_a_link_that_stopped_answering`] (TASK-701), and
+/// only told here: a run counts as moved when parts above the floor
+/// crossed after the drop.
 #[tokio::test(start_paused = true)]
 async fn a_link_moved_to_a_narrow_hop_slices_for_it() {
     for shape in [Shape::Direct, Shape::Relay] {
@@ -460,6 +487,81 @@ async fn a_pull_over_a_wire_that_stays_keeps_its_link() {
         assert_eq!(
             m.wire_after, KEPT_PULL_WIRE_BYTES,
             "{shape:?}: the pull's bytes"
+        );
+    }
+}
+
+/// TASK-701: the seeds of the `relay` shape on which the `moved` arm loses
+/// its Link at the drop instead of moving it (the relay holds no path for
+/// it), measured by the TASK-692 executor at `866355ff`.
+const DEAD_LINK_SEEDS: [u64; 2] = [2, 8];
+
+/// TASK-701: how much longer than the mean of the Link born on BLE a pull
+/// whose Link died at the drop may take, from the send. Before the cure it
+/// waited out the Link's watchdog: 826–892 s against about 100 s.
+const DEAD_LINK_SLACK: f64 = 1.5;
+
+/// How long a run with a dead Link may take: enough for the watchdog's
+/// 725 s and the pull after it, so the measurement without the cure ends.
+const DEAD_LINK_DEADLINE: Duration = Duration::from_secs(1_800);
+
+/// TASK-701: a pull whose Link died at the drop does not sit on it again.
+///
+/// AC#1 is the print of this test without the cure: the time, how many
+/// times the pull sat again on the old Link (`reattached`) and when the
+/// recipient raised a new one (`first_lr_from_b_ms`). AC#2 is its
+/// assertion: the transfer takes no longer than [`DEAD_LINK_SLACK`] times
+/// the mean of the Link born on BLE over the relay.
+#[tokio::test(start_paused = true)]
+async fn a_pull_does_not_ride_a_link_that_stopped_answering() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let born = series(Shape::Relay, Arm::Born, AC2_DEADLINE).await;
+    summary(Shape::Relay, Arm::Born, &born);
+    assert!(
+        born.iter().all(|m| m.done_ms.is_some()),
+        "every pull on a Link born on BLE finishes"
+    );
+    let born_mean = mean(
+        &born
+            .iter()
+            .filter_map(Measured::secs_from_send)
+            .collect::<Vec<_>>(),
+    );
+    let mut dead = Vec::new();
+    for seed in DEAD_LINK_SEEDS {
+        let m = measure(
+            seed,
+            Shape::Relay,
+            Arm::Moved,
+            FILE_BYTES,
+            DEAD_LINK_DEADLINE,
+        )
+        .await;
+        print(Shape::Relay, Arm::Moved, seed, FILE_BYTES, &m);
+        println!(
+            "DEAD-LINK seed={seed} from_send_s={:?} reattached={} first_lr_from_b_ms={:?} \
+             first_close_from_b_ms={:?} keepalives_from_b={} born_mean_s={born_mean:.1}",
+            m.secs_from_send(),
+            m.reattached,
+            m.first_lr_from_b_ms,
+            m.first_close_from_b_ms,
+            m.keepalives_from_b
+        );
+        dead.push((seed, m));
+    }
+    for (seed, m) in dead {
+        assert_eq!(
+            m.wide_parts_after, 0,
+            "seed {seed}: the scene — the Link died at the drop rather than moved: {m:?}"
+        );
+        let secs = m.secs_from_send().expect("the pull finishes");
+        assert!(
+            secs <= born_mean * DEAD_LINK_SLACK,
+            "seed {seed}: {secs:.1} s from the send against born {born_mean:.1} s"
         );
     }
 }
