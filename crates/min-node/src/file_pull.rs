@@ -72,6 +72,29 @@ pub const PULL_STALL: Duration = Duration::from_secs(120);
 /// again.
 pub const PULL_RETRY: Duration = Duration::from_secs(30);
 
+/// TASK-701: how many times in a row a pull whose Link went stale may
+/// raise a new Link at once, with no segment written in between. One: a
+/// Link whose path died under it (the wire dropped, the relay holds no path
+/// for it) is replaced by one whose LinkRequest finds the path there is now.
+/// A second Link that also goes silent before a segment lands says the
+/// peer, not the path, is the trouble: it accepted the Link, upgraded it and
+/// answers nothing, and raising Links at once would cost a full PQ
+/// handshake every ~20 s for as long as it does.
+pub const STALE_RESTARTS_AT_ONCE: u32 = 1;
+
+/// TASK-701: the longest pause between stale restarts without progress;
+/// the pause doubles from [`PULL_RETRY`] up to it. A tap lifts it.
+pub const STALE_RETRY_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// TASK-701: the pause after the `restarts`-th stale restart in a row
+/// without progress: none for the first [`STALE_RESTARTS_AT_ONCE`], then
+/// [`PULL_RETRY`] doubling up to [`STALE_RETRY_MAX`].
+pub fn stale_pause(restarts: u32) -> Option<Duration> {
+    let over = restarts.checked_sub(STALE_RESTARTS_AT_ONCE + 1)?;
+    let factor = 1u32.checked_shl(over).unwrap_or(u32::MAX);
+    Some(PULL_RETRY.saturating_mul(factor).min(STALE_RETRY_MAX))
+}
+
 /// The pause before a request the sender called busy is asked again.
 pub const BUSY_RETRY: Duration = Duration::from_secs(1);
 
@@ -368,6 +391,9 @@ pub struct FilePulls {
     /// TASK-420: the files whose bubble was told they wait in the queue;
     /// told once, not at every tick.
     queued: HashSet<[u8; FILE_ID_LEN]>,
+    /// TASK-701: stale restarts of each file in a row with no segment
+    /// written in between; see [`stale_pause`].
+    stale_restarts: HashMap<[u8; FILE_ID_LEN], u32>,
 }
 
 impl FilePulls {
@@ -602,6 +628,7 @@ impl FilePulls {
     /// `bytes` of a segment were written on `link_id`.
     pub fn note_written(&mut self, link_id: &[u8; LINK_ID_LEN], bytes: u64, now: Instant) {
         if let Some(pull) = self.by_link.get_mut(link_id) {
+            self.stale_restarts.remove(&pull.file_id);
             pull.waiting_since = now;
             pull.busy_since = None;
             if let Some((_, written)) = pull.rate_from.as_mut() {
@@ -680,11 +707,35 @@ impl FilePulls {
         Some(pull)
     }
 
+    /// TASK-701: the pull on `link_id` ends because its Link went stale.
+    /// The first [`STALE_RESTARTS_AT_ONCE`] such ends in a row without a
+    /// segment written resume at once; each one after pauses the source as
+    /// a failure does, for [`stale_pause`], and turns to the other source.
+    /// The pull and the pause it got.
+    pub fn end_stale(
+        &mut self,
+        link_id: &[u8; LINK_ID_LEN],
+        now: Instant,
+    ) -> Option<(Pull, Option<Duration>)> {
+        let pull = self.by_link.remove(link_id)?;
+        let restarts = self.stale_restarts.entry(pull.file_id).or_default();
+        *restarts = restarts.saturating_add(1);
+        let pause = stale_pause(*restarts);
+        if let Some(pause) = pause {
+            self.retry_at
+                .insert((pull.file_id, pull.from_holder), now + pause);
+            self.next_from_holder
+                .insert(pull.file_id, !pull.from_holder);
+        }
+        Some((pull, pause))
+    }
+
     /// TASK-587 item 8: `file_id` arrived whole; no refusal, pause or turn
     /// of it stays behind. Not part of [`Self::end`]: a refusal ends its
     /// pull with `end(.., None)` before it is noted, and forgetting the
     /// other source's refusal there would never let "both refused" come.
     pub fn note_finished(&mut self, file_id: &[u8; FILE_ID_LEN]) {
+        self.stale_restarts.remove(file_id);
         self.refused.remove(file_id);
         self.retry_at.remove(&(*file_id, false));
         self.retry_at.remove(&(*file_id, true));

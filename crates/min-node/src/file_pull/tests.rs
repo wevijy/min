@@ -549,3 +549,46 @@ fn refusals_from_both_sources_still_add_up() {
     assert!(pulls.end(&LINK, None).is_some());
     assert!(pulls.note_refused(ID, true), "the holder refused too: both");
 }
+
+/// TASK-701: stale restarts without progress: the first resumes at once,
+/// each next one waits a pause doubling from `PULL_RETRY` up to
+/// `STALE_RETRY_MAX`; a written segment starts the count over.
+#[test]
+fn stale_restarts_without_progress_back_off_and_progress_resets_them() {
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    let peer = [0x22; ADDRESS_LEN];
+    let mut pauses = Vec::new();
+    for _ in 0..8 {
+        assert!(pulls.may_start(&ID, false, t0), "the pause is over");
+        pulls.note_opened(LINK, ID, SHAPE, peer, false, t0);
+        let (pull, pause) = pulls.end_stale(&LINK, t0).expect("a pull on the Link");
+        assert_eq!(pull.file_id, ID);
+        if let Some(pause) = pause {
+            assert!(!pulls.may_start(&ID, false, t0 + pause - Duration::from_millis(1)));
+            assert!(pulls.may_start(&ID, false, t0 + pause));
+            pulls.note_tapped(&ID);
+        }
+        pauses.push(pause.map(|p| p.as_secs()));
+    }
+    assert_eq!(
+        pauses,
+        [
+            None,
+            Some(30),
+            Some(60),
+            Some(120),
+            Some(240),
+            Some(480),
+            Some(900),
+            Some(900)
+        ]
+    );
+
+    pulls.note_opened(LINK, ID, SHAPE, peer, false, t0);
+    pulls.note_asked(&LINK, 0, t0);
+    pulls.note_written(&LINK, MIB, t0);
+    let (_, pause) = pulls.end_stale(&LINK, t0).expect("a pull on the Link");
+    assert_eq!(pause, None, "a written segment starts the count over");
+    assert!(pulls.end_stale(&LINK, t0).is_none(), "the pull is gone");
+}
