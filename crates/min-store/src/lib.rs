@@ -83,6 +83,11 @@ pub enum StoreError {
     /// the DEK: wrong key or corrupted bytes.
     #[error("at-rest decrypt failed (wrong DEK or corruption)")]
     Decrypt,
+    /// TASK-697: a sealed value a newer Min wrote: its `MNK1` version is
+    /// past this build's. Not damage: the bytes may be fine, this build
+    /// cannot read them. Carries that version.
+    #[error("sealed value of version {0} is newer than this build")]
+    NewerSeal(u8),
     /// SEC-9: Store was opened with a DEK, then `lock()` zeroed it. Write/read of
     /// encrypted columns is rejected — otherwise passthrough would write plaintext
     /// to disk (silent at-rest downgrade). Higher-layer retransmit covers the loss
@@ -235,14 +240,19 @@ pub(crate) fn seal_with(dek: Option<&[u8; 32]>, cell: Cell, plain: &[u8]) -> Vec
 }
 
 /// Open a value of `cell`. Under a DEK the value must be sealed: a blob that
-/// fails to open, and unsealed bytes too, are `StoreError::Decrypt` (loud). An
+/// fails to open, and unsealed bytes too, are `StoreError::Decrypt` (loud),
+/// and one a newer Min sealed is `StoreError::NewerSeal` (TASK-697). An
 /// unsealed value under a DEK is a foreign write to the file, not data of
 /// ours: nothing writes plaintext under a DEK (TASK-174). Without a DEK
 /// (`DekState::Absent`) the value is stored as is. See [`seal_with`].
 pub(crate) fn open_with(dek: Option<&[u8; 32]>, cell: Cell, stored: &[u8]) -> Result<Vec<u8>> {
     match dek {
-        Some(d) => min_crypto::at_rest::unseal(stored, d, cell.domain, cell.place())
-            .map_err(|_| StoreError::Decrypt),
+        Some(d) => {
+            min_crypto::at_rest::unseal(stored, d, cell.domain, cell.place()).map_err(|e| match e {
+                min_crypto::at_rest::AtRestError::NewerVersion(v) => StoreError::NewerSeal(v),
+                _ => StoreError::Decrypt,
+            })
+        }
         None => Ok(stored.to_vec()),
     }
 }
@@ -270,6 +280,9 @@ pub struct Store {
     /// TASK-303: rows the reads skipped as damaged
     /// ([`Store::unreadable_rows_skipped`]).
     pub(crate) unreadable_rows: std::cell::Cell<u64>,
+    /// TASK-697: rows the reads skipped as sealed by a newer Min
+    /// ([`Store::newer_rows_skipped`]).
+    pub(crate) newer_rows: std::cell::Cell<u64>,
     /// TASK-355: a pull was offered since the node last asked
     /// ([`Store::take_file_offered`]).
     pub(crate) file_offered: std::cell::Cell<bool>,
@@ -530,6 +543,7 @@ impl Store {
             locked: false,
             memory_sidecars: MemorySidecars::default(),
             unreadable_rows: Default::default(),
+            newer_rows: Default::default(),
             file_offered: Default::default(),
         };
         store.migrate()?;
@@ -547,6 +561,7 @@ impl Store {
             locked: false,
             memory_sidecars: MemorySidecars::default(),
             unreadable_rows: Default::default(),
+            newer_rows: Default::default(),
             file_offered: Default::default(),
         };
         store.migrate()?;
@@ -708,6 +723,14 @@ impl Store {
         self.unreadable_rows.get()
     }
 
+    /// TASK-697: how many rows the reads skipped, over this store's life,
+    /// because a newer Min sealed them ([`StoreError::NewerSeal`]). Kept
+    /// apart from [`Store::unreadable_rows_skipped`]: these rows are not
+    /// damaged, an update of Min reads them.
+    pub fn newer_rows_skipped(&self) -> u64 {
+        self.newer_rows.get()
+    }
+
     /// Count `n` damaged rows a read skipped.
     pub(crate) fn note_unreadable(&self, n: usize) {
         self.unreadable_rows
@@ -719,6 +742,9 @@ impl Store {
     /// chat history, or a recipient's propagation queue for good, since it
     /// sat at the FIFO head. When no row opens, that is the key, not a row,
     /// and the listing fails as before; any other error fails it at once.
+    /// TASK-697: a row a newer Min sealed is skipped the same way and counted
+    /// apart ([`Store::newer_rows_skipped`]); when no row opens and one of
+    /// them is newer, the listing fails as [`StoreError::NewerSeal`].
     pub(crate) fn keep_readable<R, T>(
         &self,
         raw: Vec<R>,
@@ -726,18 +752,26 @@ impl Store {
     ) -> Result<Vec<T>> {
         let total = raw.len();
         let mut out = Vec::with_capacity(total);
+        let mut newer = None;
+        let mut newer_count = 0;
         for row in raw {
             match open(row) {
                 Ok(item) => out.push(item),
                 Err(StoreError::Decrypt) => {}
+                Err(StoreError::NewerSeal(v)) => {
+                    newer = Some(v);
+                    newer_count += 1;
+                }
                 Err(e) => return Err(e),
             }
         }
         let skipped = total - out.len();
         if skipped > 0 && out.is_empty() {
-            return Err(StoreError::Decrypt);
+            return Err(newer.map_or(StoreError::Decrypt, StoreError::NewerSeal));
         }
-        self.note_unreadable(skipped);
+        self.note_unreadable(skipped - newer_count);
+        self.newer_rows
+            .set(self.newer_rows.get() + newer_count as u64);
         Ok(out)
     }
 
@@ -808,6 +842,7 @@ impl Default for Store {
             locked: false,
             memory_sidecars: MemorySidecars::default(),
             unreadable_rows: Default::default(),
+            newer_rows: Default::default(),
             file_offered: Default::default(),
         }
     }

@@ -21,6 +21,18 @@ const ARGON2_P_COST: u32 = 1;
 /// Length of the cryptographic salt, fresh for each `wrap` call.
 pub(crate) const SALT_LEN: usize = 16;
 
+/// TASK-683/697: whether `blob` starts with a later marker than `ours`:
+/// the same first three bytes and a digit past ours in the fourth
+/// (`MNB2` after `MNB1`, `MNR2` after `MNR1`), the bump the parameters
+/// above take. A newer Min wrote such a blob; any other marker is foreign.
+pub(crate) fn is_later_marker(ours: &[u8; 4], blob: &[u8]) -> bool {
+    let last = ours.len() - 1;
+    blob.len() >= ours.len()
+        && blob[..last] == ours[..last]
+        && blob[last].is_ascii_digit()
+        && blob[last] > ours[last]
+}
+
 /// `Argon2id(password, salt)` → a 32-byte KEK in [`Zeroizing`] (wiped
 /// when it goes out of scope).
 ///

@@ -750,7 +750,7 @@ pub(super) fn apply_restore(
             store.forget_restored_states().map_err(FfiError::from)?;
             let held = store
                 .files_held()
-                .map_err(|e| FfiError::Store(e.to_string()))?
+                .map_err(FfiError::from)?
                 .into_iter()
                 .map(|h| (h.file_id, h.sealed_len))
                 .collect();
@@ -758,7 +758,7 @@ pub(super) fn apply_restore(
             restore_files(&min_store::files::files_dir_for(&db_path), &held)?;
             missing = store
                 .files_mark_missing(min_store::now_ms())
-                .map_err(|e| FfiError::Store(e.to_string()))?;
+                .map_err(FfiError::from)?;
         }
         // 2) seed = entropy under the backup DEK (MNEMONIC_AT_REST_DOMAIN).
         let seed_blob = at_rest::seal(

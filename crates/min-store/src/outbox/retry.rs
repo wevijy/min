@@ -466,6 +466,7 @@ impl Store {
         // free fns `crate::{open,seal}_with` with `Option<&[u8;32]>`.
         let dek: Option<&[u8; 32]> = self.dek.as_deref();
         let unreadable_rows = &self.unreadable_rows;
+        let newer_rows = &self.newer_rows;
         let tx = self.conn.transaction()?;
         let raws: Vec<RawOutbox> = {
             let mut stmt = tx.prepare(&format!(
@@ -481,6 +482,8 @@ impl Store {
         };
         let total = raws.len();
         let mut entries = Vec::with_capacity(total);
+        let mut newer = None;
+        let mut newer_count = 0;
         for raw in raws {
             let id = raw.id;
             // TASK-303 STORE1-5: a row that does not decrypt stays pending
@@ -489,6 +492,12 @@ impl Store {
             let entry = match claimed_entry(dek, raw) {
                 Ok(entry) => entry,
                 Err(crate::StoreError::Decrypt) => continue,
+                // TASK-697: a newer Min's row stays pending too, counted apart.
+                Err(crate::StoreError::NewerSeal(v)) => {
+                    newer = Some(v);
+                    newer_count += 1;
+                    continue;
+                }
                 Err(e) => return Err(e),
             };
             tx.execute(
@@ -499,9 +508,10 @@ impl Store {
         }
         let skipped = total - entries.len();
         if skipped > 0 && entries.is_empty() {
-            return Err(crate::StoreError::Decrypt);
+            return Err(newer.map_or(crate::StoreError::Decrypt, crate::StoreError::NewerSeal));
         }
-        unreadable_rows.set(unreadable_rows.get() + skipped as u64);
+        unreadable_rows.set(unreadable_rows.get() + (skipped - newer_count) as u64);
+        newer_rows.set(newer_rows.get() + newer_count as u64);
         tx.commit()?;
         Ok(entries)
     }

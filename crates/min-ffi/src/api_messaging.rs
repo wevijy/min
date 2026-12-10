@@ -282,7 +282,7 @@ impl NodeApi {
                 current_time_ms(),
                 &send_id,
             )
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         Ok(send_id)
     }
 
@@ -312,7 +312,7 @@ impl NodeApi {
         let store = self.open_store(&identity)?;
         store
             .roster_get(&rid)
-            .map_err(|e| FfiError::Store(e.to_string()))?
+            .map_err(FfiError::from)?
             .ok_or_else(|| FfiError::NotFound(format!("roster {roster_id_hex}")))?;
         let now_ms = current_time_ms();
         let send_id = generate_send_id();
@@ -328,7 +328,7 @@ impl NodeApi {
                 now_ms,
                 &send_id,
             )
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         Ok(send_id)
     }
 
@@ -378,7 +378,7 @@ impl NodeApi {
                     new_content.as_bytes(),
                     now_ms,
                 )
-                .map_err(|e| FfiError::Store(e.to_string()))?;
+                .map_err(FfiError::from)?;
             let signed = min_node::build_edit_message(
                 &me,
                 recipient_hash,
@@ -389,7 +389,7 @@ impl NodeApi {
             store
                 .edit_request_enqueue(recipient_hash, target_ts_f64, &signed, now_ms)
                 .map(drop)
-                .map_err(|e| FfiError::Store(e.to_string()))
+                .map_err(FfiError::from)
         })
         .await
         .map_err(|e| FfiError::Io(format!("send_edit: {e}")))??;
@@ -496,7 +496,7 @@ impl NodeApi {
         store
             .contact_requests()
             .map(|peers| peers.iter().map(hex::encode).collect())
-            .map_err(|e| FfiError::Store(e.to_string()))
+            .map_err(FfiError::from)
     }
 
     /// TASK-581: accept the request of `peer_hash_hex`: it is an ordinary
@@ -612,14 +612,14 @@ impl NodeApi {
     pub fn rollback_anchor(&self, identity: String) -> Result<u64, FfiError> {
         self.open_store(&identity)?
             .rollback_anchor()
-            .map_err(|e| FfiError::Store(e.to_string()))
+            .map_err(FfiError::from)
     }
 
     /// TASK-177: record the anchor generation the platform has just moved to.
     pub fn set_rollback_anchor(&self, identity: String, generation: u64) -> Result<(), FfiError> {
         self.open_store(&identity)?
             .set_rollback_anchor(generation)
-            .map_err(|e| FfiError::Store(e.to_string()))
+            .map_err(FfiError::from)
     }
 
     /// TASK-177: drop the 1:1 MLS states of a `messages.db` the platform
@@ -895,7 +895,7 @@ impl NodeApi {
         if let Some(file_id) = attach.file_id {
             store
                 .file_info(&file_id)
-                .map_err(|e| FfiError::Store(e.to_string()))?
+                .map_err(FfiError::from)?
                 .ok_or_else(|| FfiError::NotFound("file".into()))?;
         }
         let now_ms = std::time::SystemTime::now()
@@ -936,7 +936,7 @@ impl NodeApi {
                 file_id: attach.file_id.as_ref(),
                 voice: attach.voice,
             })
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         Ok(send_id)
     }
 }

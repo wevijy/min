@@ -219,7 +219,7 @@ impl NodeApi {
         store
             .public_card_secret()
             .map(|held| held.is_some())
-            .map_err(|e| FfiError::Store(e.to_string()))
+            .map_err(FfiError::from)
     }
 
     /// TASK-595: revoke the public contact card: this node answers nobody
@@ -231,10 +231,7 @@ impl NodeApi {
     pub fn public_card_revoke(&self, identity: String) -> Result<bool, FfiError> {
         let store = self.open_store(&identity)?;
         let guard = self.state.blocking_lock();
-        let Some(secret) = store
-            .public_card_secret()
-            .map_err(|e| FfiError::Store(e.to_string()))?
-        else {
+        let Some(secret) = store.public_card_secret().map_err(FfiError::from)? else {
             return Ok(false);
         };
         // Before the command: an export that follows must mint anew even
@@ -255,9 +252,7 @@ impl NodeApi {
                 secret: (*secret).into(),
             })?,
             None => {
-                store
-                    .card_secret_revoke(&secret)
-                    .map_err(|e| FfiError::Store(e.to_string()))?;
+                store.card_secret_revoke(&secret).map_err(FfiError::from)?;
             }
         }
         Ok(true)
@@ -294,7 +289,7 @@ impl NodeApi {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             store
                 .public_card_secret()
-                .map_err(|e| FfiError::Store(e.to_string()))?
+                .map_err(FfiError::from)?
                 .filter(|held| !revoked.contains(held))
         } else {
             None
@@ -309,10 +304,10 @@ impl NodeApi {
             })?,
             (None, false) => store
                 .card_secret_add(&secret, current_time_ms())
-                .map_err(|e| FfiError::Store(e.to_string()))?,
+                .map_err(FfiError::from)?,
             (None, true) => store
                 .public_card_set(&secret, current_time_ms())
-                .map_err(|e| FfiError::Store(e.to_string()))?,
+                .map_err(FfiError::from)?,
         }
         drop(guard);
         Ok(min_node::pq_bundle_session::build_own_intro_card(
@@ -369,7 +364,7 @@ impl NodeApi {
         if let (true, Some(running)) = (bound.pair_secret_set, guard.as_ref()) {
             let held = store
                 .rendezvous_get(&bound.dest_hash)
-                .map_err(|e| FfiError::Store(e.to_string()))?
+                .map_err(FfiError::from)?
                 .ok_or_else(|| FfiError::Store("pair secret not held".to_string()))?;
             running.send_command(CoreCommand::SetRendezvousSecretFromCard {
                 peer_hash: bound.dest_hash,

@@ -222,6 +222,61 @@ mod tests {
         );
     }
 
+    /// TASK-697: rewrite the sealed text of `chat`'s direct draft.
+    fn edit_text(s: &Store, chat: &[u8], edit: impl FnOnce(&mut Vec<u8>)) {
+        let mut text: Vec<u8> = s
+            .conn
+            .query_row("SELECT text FROM drafts WHERE chat = ?1", [chat], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        edit(&mut text);
+        s.conn
+            .execute(
+                "UPDATE drafts SET text = ?1 WHERE chat = ?2",
+                rusqlite::params![text, chat],
+            )
+            .unwrap();
+    }
+
+    /// TASK-697: a cell a newer Min sealed is `NewerSeal`, not `Decrypt`; a
+    /// list skips its row and counts it apart from damage, and a list with
+    /// nothing else to show fails as `NewerSeal`.
+    #[test]
+    fn a_newer_cell_is_told_apart_from_damage() {
+        const VERSION_AT: usize = 4;
+        const THIRD: [u8; ADDRESS_LEN] = [0x33; ADDRESS_LEN];
+        let s = store();
+        for chat in [&PEER, &OTHER, &THIRD] {
+            s.draft_set(DraftKind::Direct, chat, &draft("text", None), 1)
+                .unwrap();
+        }
+        edit_text(&s, &PEER, |t| t[VERSION_AT] += 1);
+        edit_text(&s, &OTHER, |t| *t.last_mut().unwrap() ^= 0xFF);
+        assert!(matches!(
+            s.draft_get(DraftKind::Direct, &PEER),
+            Err(StoreError::NewerSeal(_))
+        ));
+        assert!(matches!(
+            s.draft_get(DraftKind::Direct, &OTHER),
+            Err(StoreError::Decrypt)
+        ));
+        assert_eq!(
+            s.draft_texts(DraftKind::Direct).unwrap(),
+            vec![(THIRD.to_vec(), "text".to_string())]
+        );
+        assert_eq!(
+            (s.newer_rows_skipped(), s.unreadable_rows_skipped()),
+            (1, 1)
+        );
+        s.draft_clear(DraftKind::Direct, &OTHER).unwrap();
+        s.draft_clear(DraftKind::Direct, &THIRD).unwrap();
+        assert!(matches!(
+            s.draft_texts(DraftKind::Direct),
+            Err(StoreError::NewerSeal(_))
+        ));
+    }
+
     #[test]
     fn the_text_is_sealed_on_disk() {
         let s = store();

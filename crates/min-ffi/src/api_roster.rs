@@ -23,7 +23,7 @@ impl NodeApi {
         let rust_policy = ffi_policy_to_rust(policy);
         let roster_id = store
             .roster_create(&owner_id, &name, rust_policy, now_ms)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         let invite = roster_invite::sign_invite(&priv_id, &name, rust_policy, now_ms)
             .map_err(|e| FfiError::InvalidArgument(format!("invite encode: {e}")))?;
         Ok(RosterCreatedInfo {
@@ -70,10 +70,10 @@ impl NodeApi {
                     invite.created_at_ms,
                     now_ms,
                 )
-                .map_err(|e| FfiError::Store(e.to_string()))?;
+                .map_err(FfiError::from)?;
             store
                 .roster_get(&invite.roster_id)
-                .map_err(|e| FfiError::Store(e.to_string()))?
+                .map_err(FfiError::from)?
                 .ok_or_else(|| FfiError::Store("roster vanished after insert".into()))
         })
         .await
@@ -98,9 +98,7 @@ impl NodeApi {
     /// All rosters of the current identity (owned + joined), DESC by `joined_at_ms`.
     pub fn roster_list(&self, identity: String) -> Result<Vec<RosterInfo>, FfiError> {
         let store = self.open_store(&identity)?;
-        let rows = store
-            .roster_list()
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let rows = store.roster_list().map_err(FfiError::from)?;
         rows.iter().map(row_to_info).collect()
     }
 
@@ -112,9 +110,7 @@ impl NodeApi {
     ) -> Result<Vec<RosterMemberInfo>, FfiError> {
         let rid = parse_roster_id_hex(&roster_id_hex)?;
         let store = self.open_store(&identity)?;
-        let members = store
-            .roster_list_members(&rid)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let members = store.roster_list_members(&rid).map_err(FfiError::from)?;
         members
             .into_iter()
             .map(|m| {
@@ -143,7 +139,7 @@ impl NodeApi {
         let store = self.open_store(&identity)?;
         store
             .roster_add_member(&rid, &mid, ffi_role_to_rust(role), current_time_ms())
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         Ok(())
     }
 
@@ -159,7 +155,7 @@ impl NodeApi {
         let store = self.open_store(&identity)?;
         store
             .roster_remove_member(&rid, &mid)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         Ok(())
     }
 
@@ -168,9 +164,7 @@ impl NodeApi {
     pub fn roster_delete(&self, identity: String, roster_id_hex: String) -> Result<(), FfiError> {
         let rid = parse_roster_id_hex(&roster_id_hex)?;
         let store = self.open_store(&identity)?;
-        store
-            .roster_delete(&rid)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        store.roster_delete(&rid).map_err(FfiError::from)?;
         Ok(())
     }
 
@@ -207,7 +201,7 @@ impl NodeApi {
             let store = min_store::Store::open(&store_path, dek).map_err(FfiError::from)?;
             let row = store
                 .roster_get(&rid)
-                .map_err(|e| FfiError::Store(e.to_string()))?
+                .map_err(FfiError::from)?
                 .ok_or_else(|| FfiError::NotFound(format!("roster {roster_id_hex_err}")))?;
             Ok::<_, FfiError>((priv_id, store, row))
         })
@@ -285,7 +279,7 @@ impl NodeApi {
         let store = self.open_store(&identity)?;
         let rows = store
             .roster_posts_list(&rid, limit as usize)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         Ok(rows
             .into_iter()
             .map(|r| ChannelPostInfo {
@@ -307,9 +301,7 @@ impl NodeApi {
         identity: String,
     ) -> Result<Vec<DiscoveredChannelInfo>, FfiError> {
         let store = self.open_store(&identity)?;
-        let rows = store
-            .channel_discovered_list()
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let rows = store.channel_discovered_list().map_err(FfiError::from)?;
         Ok(rows
             .into_iter()
             .map(|r| DiscoveredChannelInfo {
@@ -400,7 +392,7 @@ impl NodeApi {
         let store = self.open_store(&identity)?;
         store
             .roster_block_author(&rid, &blocked, current_time_ms())
-            .map_err(|e| FfiError::Store(e.to_string()))
+            .map_err(FfiError::from)
     }
 
     /// A-S4-group-wire S3: lift the author block (idempotent — lifting
@@ -417,7 +409,7 @@ impl NodeApi {
         store
             .roster_unblock_author(&rid, &blocked)
             .map(|_| ())
-            .map_err(|e| FfiError::Store(e.to_string()))
+            .map_err(FfiError::from)
     }
 
     /// A-S4-group-wire S3: list of blocked authors (64-hex Ed25519),
@@ -429,9 +421,7 @@ impl NodeApi {
     ) -> Result<Vec<String>, FfiError> {
         let rid = parse_roster_id_hex(&roster_id_hex)?;
         let store = self.open_store(&identity)?;
-        let rows = store
-            .roster_blocked_list(&rid)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let rows = store.roster_blocked_list(&rid).map_err(FfiError::from)?;
         Ok(rows.into_iter().map(hex::encode).collect())
     }
 
@@ -449,7 +439,7 @@ impl NodeApi {
         let store = self.open_store(&identity)?;
         let row = store
             .roster_get(&rid)
-            .map_err(|e| FfiError::Store(e.to_string()))?
+            .map_err(FfiError::from)?
             .ok_or_else(|| FfiError::NotFound(format!("roster {roster_id_hex}")))?;
         if row.owner_identity != owner_id {
             return Err(FfiError::InvalidArgument(

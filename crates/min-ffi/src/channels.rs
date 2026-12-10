@@ -145,7 +145,7 @@ impl NodeApi {
         let rows = self
             .open_store(&identity)?
             .channel_hosted_list()
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         Ok(rows
             .into_iter()
             .filter_map(|row| {
@@ -382,7 +382,7 @@ impl NodeApi {
             let store = min_store::Store::open(&store_path, dek).map_err(FfiError::from)?;
             let found = store
                 .channel_discovered_list()
-                .map_err(|e| FfiError::Store(e.to_string()))?
+                .map_err(FfiError::from)?
                 .into_iter()
                 .find(|row| row.channel == channel)
                 .and_then(|row| row.card);
@@ -391,7 +391,7 @@ impl NodeApi {
             }
             store
                 .channel_hosted_list()
-                .map_err(|e| FfiError::Store(e.to_string()))?
+                .map_err(FfiError::from)?
                 .into_iter()
                 .find(|row| row.channel == channel)
                 .map(|row| row.card)
