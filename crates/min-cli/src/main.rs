@@ -625,19 +625,22 @@ fn endpoint_hint(
 }
 
 /// Write a new file only its owner can read (mode 0600): it holds a
-/// secret key. An existing file is never overwritten.
+/// secret key. An existing file is never overwritten: that is an error.
+///
+/// TASK-702: the file appears under its name with all its bytes in it and
+/// its directory entry fsynced
+/// ([`min_store::own_prekeys::create_owner_only_if_absent`]). Creating it
+/// under its name first and writing it then let a second `min` process read
+/// an empty key file, and a power loss leave a half-written or vanished
+/// `db.key` beside a database already encrypted under it. Staging files a
+/// crash left beside `path` go with the next create of `path`.
 fn create_secret_file(path: &std::path::Path, contents: &str) -> Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
+    let created = min_store::own_prekeys::create_owner_only_if_absent(path, contents.as_bytes())
         .with_context(|| format!("create {}", path.display()))?;
-    file.write_all(contents.as_bytes())?;
-    file.sync_all()?;
+    if !created {
+        return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+            .with_context(|| format!("create {}", path.display()));
+    }
     Ok(())
 }
 
@@ -2116,6 +2119,123 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         assert_eq!(load_or_create_db_key(&path).unwrap(), made);
+    }
+
+    /// Rounds of [`a_cli_secret_file_is_never_seen_half_written`].
+    const SECRET_RACE_ROUNDS: usize = 20_000;
+
+    /// TASK-702: a second `min` process loading the database key while the
+    /// first one creates it sees either no key file or the whole one — never
+    /// a file under its final name before its bytes are in it (`must hold 64
+    /// hex characters`). Each round removes the key file, lines both threads
+    /// up on a barrier, and has the reader poll `load_or_create_db_key` once
+    /// the file shows up; the key it reads must be the creator's.
+    #[test]
+    fn a_cli_secret_file_is_never_seen_half_written() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        let path = scratch_dir("key-race").join(DB_KEY_FILE);
+        let start = Arc::new(Barrier::new(2));
+        let end = Arc::new(Barrier::new(2));
+        // Set once the creator has returned: a key file still absent then is
+        // a failure too, and the reader must not poll forever.
+        let returned = Arc::new(AtomicBool::new(false));
+
+        let reader = {
+            let (path, start, end) = (path.clone(), start.clone(), end.clone());
+            let returned = returned.clone();
+            std::thread::spawn(move || {
+                let mut seen = Vec::new();
+                for _ in 0..SECRET_RACE_ROUNDS {
+                    start.wait();
+                    let got = loop {
+                        let gave_up = returned.load(Ordering::Acquire);
+                        if !path.exists() {
+                            if gave_up {
+                                break Err("no key file".to_string());
+                            }
+                            continue;
+                        }
+                        break load_or_create_db_key(&path).map_err(|e| format!("{e:#}"));
+                    };
+                    seen.push(got);
+                    end.wait();
+                }
+                seen
+            })
+        };
+
+        let mut made = Vec::new();
+        for _ in 0..SECRET_RACE_ROUNDS {
+            start.wait();
+            made.push(load_or_create_db_key(&path).map_err(|e| format!("{e:#}")));
+            returned.store(true, Ordering::Release);
+            end.wait();
+            returned.store(false, Ordering::Release);
+            let _ = std::fs::remove_file(&path);
+        }
+        let seen = reader.join().unwrap();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+        let bad: Vec<_> = made
+            .iter()
+            .zip(&seen)
+            .enumerate()
+            .filter(|(_, (made, seen))| !matches!((made, seen), (Ok(a), Ok(b)) if a == b))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "{} of {SECRET_RACE_ROUNDS} rounds saw a half-written key file, the first: {:?}",
+            bad.len(),
+            bad.first()
+        );
+    }
+
+    /// TASK-702: a staging file a crash left beside the key file holds the
+    /// key; the next create of that file removes it, and the `.tmp` older
+    /// writers staged in. Files that are not staging files of this path stay.
+    #[test]
+    fn a_staging_file_left_by_a_crash_goes_with_the_next_secret_create() {
+        let dir = scratch_dir("key-swept");
+        let path = dir.join(DB_KEY_FILE);
+        let left = [
+            dir.join(format!("{DB_KEY_FILE}.staging-1-0")),
+            dir.join(format!("{DB_KEY_FILE}.tmp")),
+        ];
+        let kept = [
+            dir.join(format!("{DB_KEY_FILE}.bak")),
+            dir.join("identity.wrap.staging-1-0"),
+        ];
+        for file in left.iter().chain(&kept) {
+            std::fs::write(file, "ab".repeat(32)).unwrap();
+        }
+
+        load_or_create_db_key(&path).unwrap();
+
+        let still: Vec<_> = left.iter().filter(|f| f.exists()).collect();
+        let gone: Vec<_> = kept.iter().filter(|f| !f.exists()).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(still.is_empty(), "left behind: {still:?}");
+        assert!(gone.is_empty(), "removed: {gone:?}");
+    }
+
+    /// A secret file that is there already is neither overwritten nor
+    /// taken: creating it again is an error and its bytes stay.
+    #[test]
+    fn a_secret_file_is_never_overwritten() {
+        let dir = scratch_dir("secret-exists");
+        let path = dir.join(DB_KEY_FILE);
+        create_secret_file(&path, "first").unwrap();
+        let err = create_secret_file(&path, "second").unwrap_err();
+        let held = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let kind = err
+            .root_cause()
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind);
+        assert_eq!(kind, Some(std::io::ErrorKind::AlreadyExists), "{err:#}");
+        assert_eq!(held, "first");
     }
 
     /// The node's directory and the parents made for it are owner-only.
