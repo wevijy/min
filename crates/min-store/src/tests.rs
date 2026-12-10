@@ -1074,7 +1074,7 @@ fn a_schema_newer_than_this_build_is_refused() {
 
     let reopened = Store::open(&tmp, None);
     assert!(
-        matches!(reopened, Err(StoreError::Migration(_))),
+        matches!(reopened, Err(StoreError::NewerSchema { found, .. }) if found == newer),
         "{:?}",
         reopened.as_ref().err()
     );

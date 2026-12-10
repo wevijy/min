@@ -103,6 +103,27 @@ class TransportSwitchTest {
     }
 
     /**
+     * TASK-683: data a newer Min wrote has one text, wherever it is met — the
+     * core's kind, the address book's snapshot, and the start's marker line.
+     * A store error or a truncated backup keeps its own text.
+     */
+    @Test
+    fun data_of_a_newer_min_has_one_text() {
+        assertEquals(R.string.err_needs_newer_app, transportErrorText(NEEDS_NEWER_APP))
+        val newer = listOf(
+            FfiException.NeedsNewerApp("schema version 77 is newer than this build (76)"),
+            org.min.android.store.NewerContactSnapshotException(2),
+        )
+        for (e in newer) {
+            assertEquals("$e", R.string.err_needs_newer_app, newerAppNotice(e, R.string.backup_bad))
+        }
+        val other = listOf(FfiException.Store("sqlite: busy"), FfiException.InvalidArgument("not a backup"), null)
+        for (e in other) {
+            assertEquals("$e", R.string.backup_bad, newerAppNotice(e, R.string.backup_bad))
+        }
+    }
+
+    /**
      * TASK-579: a switch to the same set still brings up a BLE radio that gave
      * up (no permission or Bluetooth off at its start). The permission granted
      * from the system settings comes back to Min as exactly this switch, and

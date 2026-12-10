@@ -91,6 +91,15 @@ pub enum BackupError {
     /// carries that version byte.
     #[error("unsupported backup-blob version: {0}")]
     UnsupportedVersion(u8),
+    /// TASK-683: a newer Min wrote the blob: a layout version past the
+    /// current one, or a later marker ([`is_newer_magic`]).
+    #[error("backup blob from a newer Min (marker {magic:?}, version {version})")]
+    Newer {
+        /// The blob's first four bytes.
+        magic: [u8; 4],
+        /// The version byte after them.
+        version: u8,
+    },
     /// The arm did not open: the password, the mnemonic or both are wrong.
     #[error("wrong password or mnemonic (which of the two — unknown)")]
     WrongSecrets,
@@ -166,11 +175,36 @@ struct Parsed<'a> {
     content: &'a [u8],
 }
 
+/// TASK-683: whether `magic` is a later backup marker than [`MAGIC`]:
+/// `MNB` and a digit past `1` (`MNB2`, the bump the module doc names for new
+/// Argon2id parameters). Any other marker is not a backup.
+pub fn is_newer_magic(magic: &[u8]) -> bool {
+    let last = MAGIC.len() - 1;
+    magic.len() >= MAGIC.len()
+        && magic[..last] == MAGIC[..last]
+        && magic[last].is_ascii_digit()
+        && magic[last] > MAGIC[last]
+}
+
 fn parse(blob: &[u8]) -> Result<Parsed<'_>, BackupError> {
+    if blob.len() > MAGIC.len() && is_newer_magic(blob) {
+        let mut magic = [0u8; 4];
+        magic.copy_from_slice(&blob[..MAGIC.len()]);
+        return Err(BackupError::Newer {
+            magic,
+            version: blob[MAGIC.len()],
+        });
+    }
     if blob.len() < HEADER_LEN || blob[..MAGIC.len()] != MAGIC {
         return Err(BackupError::NotBackup);
     }
     let version = blob[MAGIC.len()];
+    if version > VERSION {
+        return Err(BackupError::Newer {
+            magic: MAGIC,
+            version,
+        });
+    }
     if version != VERSION {
         return Err(BackupError::UnsupportedVersion(version));
     }
@@ -322,6 +356,25 @@ mod tests {
             unwrap(&blob, PASS, &entropy()).unwrap_err(),
             BackupError::UnsupportedVersion(1)
         ));
+    }
+
+    /// TASK-683: the next version and the next marker are a newer Min's;
+    /// a marker that is not `MNB` and a digit stays "not a backup".
+    #[test]
+    fn a_newer_version_or_marker_is_named_newer() {
+        let blob = wrap(CONTENT, PASS, &entropy()).unwrap();
+        let mut next_version = blob.clone();
+        next_version[MAGIC.len()] = VERSION + 1;
+        let mut next_magic = blob.clone();
+        next_magic[MAGIC.len() - 1] = b'2';
+        for newer in [next_version, next_magic] {
+            let err = unwrap(&newer, PASS, &entropy()).unwrap_err();
+            assert!(matches!(err, BackupError::Newer { .. }), "{err:?}");
+        }
+        let mut foreign = blob;
+        foreign[MAGIC.len() - 1] = b'F';
+        let err = unwrap(&foreign, PASS, &entropy()).unwrap_err();
+        assert!(matches!(err, BackupError::NotBackup), "{err:?}");
     }
 
     #[test]

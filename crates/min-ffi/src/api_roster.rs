@@ -60,8 +60,7 @@ impl NodeApi {
         let now_ms = current_time_ms();
         let invite_sig = invite.invite_sig;
         let row = tokio::task::spawn_blocking(move || {
-            let store = min_store::Store::open(&store_path, dek)
-                .map_err(|e| FfiError::Store(e.to_string()))?;
+            let store = min_store::Store::open(&store_path, dek).map_err(FfiError::from)?;
             store
                 .roster_join(
                     invite.roster_id,
@@ -205,8 +204,7 @@ impl NodeApi {
         let roster_id_hex_err = roster_id_hex.clone();
         let (priv_id, store, row) = tokio::task::spawn_blocking(move || {
             let priv_id = Self::read_identity_with_dek(&id_path, dek)?;
-            let store = min_store::Store::open(&store_path, dek)
-                .map_err(|e| FfiError::Store(e.to_string()))?;
+            let store = min_store::Store::open(&store_path, dek).map_err(FfiError::from)?;
             let row = store
                 .roster_get(&rid)
                 .map_err(|e| FfiError::Store(e.to_string()))?
@@ -355,7 +353,7 @@ impl NodeApi {
                         now_ms,
                     )
                 })
-                .map_err(|e| FfiError::Store(e.to_string()))
+                .map_err(FfiError::from)
         })
         .await
         .map_err(|e| FfiError::Io(format!("channel_introduce join: {e}")))??;

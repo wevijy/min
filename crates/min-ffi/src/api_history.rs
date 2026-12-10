@@ -26,8 +26,8 @@ impl NodeApi {
         }
         let me = self.saved_dest_hash(&identity)?;
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let store =
+            min_store::Store::open(&store_path, self.dek_unlocked()?).map_err(FfiError::from)?;
         let send_id = format!("note-{}", generate_send_id());
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -139,8 +139,8 @@ impl NodeApi {
     /// `status = 'local'` sits in the DELETE itself, not here).
     pub fn saved_delete(&self, identity: String, send_id: String) -> Result<bool, FfiError> {
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let store =
+            min_store::Store::open(&store_path, self.dek_unlocked()?).map_err(FfiError::from)?;
         store
             .outbox_delete_local(&send_id)
             .map_err(|e| FfiError::Store(e.to_string()))
@@ -206,8 +206,8 @@ impl NodeApi {
     /// groups by `peer_hash_hex`. Empty/nonexistent store → `Ok(vec![])`.
     pub fn history(&self, identity: String, limit: u32) -> Result<Vec<HistoryItem>, FfiError> {
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let store =
+            min_store::Store::open(&store_path, self.dek_unlocked()?).map_err(FfiError::from)?;
         let n = limit as usize;
         let mut items: Vec<HistoryItem> = Vec::new();
 
@@ -247,8 +247,8 @@ impl NodeApi {
     ) -> Result<Vec<HistoryItem>, FfiError> {
         let peer = parse_dest_hash(&peer_hash_hex)?;
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let store =
+            min_store::Store::open(&store_path, self.dek_unlocked()?).map_err(FfiError::from)?;
         let mut items: Vec<HistoryItem> = Vec::new();
         for e in store
             .inbox_list_lite_chat_between(peer, from_ms, to_ms)
@@ -284,8 +284,8 @@ impl NodeApi {
         cursor: Option<SearchCursor>,
     ) -> Result<SearchPage, FfiError> {
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let store =
+            min_store::Store::open(&store_path, self.dek_unlocked()?).map_err(FfiError::from)?;
         let page = store
             .search_messages(&query, limit as usize, cursor.map(Into::into))
             .map_err(|e| FfiError::Store(e.to_string()))?;
@@ -309,8 +309,8 @@ impl NodeApi {
     ) -> Result<SearchPage, FfiError> {
         let peer = parse_dest_hash(&peer_hash_hex)?;
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let store =
+            min_store::Store::open(&store_path, self.dek_unlocked()?).map_err(FfiError::from)?;
         let page = store
             .search_messages_in_chat(peer, &query, limit as usize, cursor.map(Into::into))
             .map_err(|e| FfiError::Store(e.to_string()))?;
@@ -331,8 +331,8 @@ impl NodeApi {
     ) -> Result<Option<AttachmentBlob>, FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let store =
+            min_store::Store::open(&store_path, self.dek_unlocked()?).map_err(FfiError::from)?;
         let row = if mine {
             store.outbox_get_attachment(peer_hash, lxmf_ts_f64)
         } else {
@@ -363,8 +363,8 @@ impl NodeApi {
         let group_id = hex::decode(&group_id_hex)
             .map_err(|e| FfiError::InvalidArgument(format!("group_id hex: {e}")))?;
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let store =
+            min_store::Store::open(&store_path, self.dek_unlocked()?).map_err(FfiError::from)?;
         let entries = store
             .group_history(&group_id, limit as i64)
             .map_err(|e| FfiError::Store(e.to_string()))?;

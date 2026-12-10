@@ -28,6 +28,13 @@ interface ContactPrefs {
 /** TASK-568: the key the address book's snapshot lives under in the store. */
 const val CONTACTS_SNAPSHOT_KEY = "android.contacts"
 
+/**
+ * TASK-683: the address book's snapshot is of a layout a newer Min wrote.
+ * Not read, and the book is left as it was; the UI asks to update Min.
+ */
+class NewerContactSnapshotException(val version: Int) :
+    IllegalStateException("contacts snapshot version $version is newer than this build")
+
 class ContactStore(private val prefs: ContactPrefs) {
 
     private fun key(hash: String) = "contact.$hash"
@@ -407,10 +414,17 @@ class ContactStore(private val prefs: ContactPrefs) {
      * TASK-568: put back what [snapshot] took, after a restore: the book
      * becomes the snapshot's — its records written, records of addresses
      * it does not hold (an account restored over) removed. How many values
-     * were written; a snapshot of another version or a cut one changes
+     * were written; a snapshot of an older version or a cut one changes
      * nothing, and a key that is not this book's is skipped.
+     *
+     * @throws NewerContactSnapshotException TASK-683: the snapshot is of a
+     *   version past [SNAPSHOT_VERSION]; the book is not touched. It used to
+     *   read as "nothing written", the same 0 as an empty book.
      */
     fun restoreSnapshot(bytes: ByteArray): Int {
+        bytes.firstOrNull()?.toInt()?.let { version ->
+            if (version > SNAPSHOT_VERSION) throw NewerContactSnapshotException(version)
+        }
         val entries = runCatching {
             java.io.DataInputStream(bytes.inputStream()).use { data ->
                 require(data.readByte().toInt() == SNAPSHOT_VERSION)

@@ -26,6 +26,7 @@ import org.min.android.recovery.BackupRestore
 import org.min.android.security.AppLockVault
 import org.min.android.security.IdentityDek
 import org.min.android.security.sealedContactPrefs
+import org.min.android.service.newerAppNotice
 import org.min.android.store.CONTACTS_SNAPSHOT_KEY
 import org.min.android.store.ContactStore
 import timber.log.Timber
@@ -103,7 +104,7 @@ internal fun rememberRestoreFlow(
                 }
             }.onFailure {
                 Timber.w(it, "backup head read failed")
-                note(BackupNote(resources.getString(R.string.backup_bad), failed = true))
+                note(BackupNote(resources.getString(newerAppNotice(it, R.string.backup_bad)), failed = true))
             }
         }
     }
@@ -119,6 +120,8 @@ internal fun rememberRestoreFlow(
         val password = openedWith
         openedWith = null
         var missing = 0uL
+        // TASK-683: why the apply failed, for the note.
+        var failure: Throwable? = null
         scope.launchRestore(
             // A: teardown of the node on main (the owner of the bind lifecycle = Activity;
             // unbind/stopService — like onRecoveryLogout, NOT from the IO thread).
@@ -183,6 +186,7 @@ internal fun rememberRestoreFlow(
                     }.onSuccess {
                         BackupRestore.discardRestorePoint(point)
                     }.onFailure {
+                        failure = it
                         // C or D failed ⇒ there is no new account. Return the former one.
                         previousDek?.let { dek -> runCatching { IdentityDek.store(ctx, dek) } }
                         BackupRestore.rollbackRestore(app.filesDir, store, point)
@@ -217,7 +221,7 @@ internal fun rememberRestoreFlow(
                 // a loss of an account that no longer exists.
                 app.resetNode()
                 (ctx as? MainActivity)?.onOnboardingComplete()
-                note(BackupNote(resources.getString(R.string.backup_restore_fail), failed = true))
+                note(BackupNote(resources.getString(newerAppNotice(failure, R.string.backup_restore_fail)), failed = true))
             }
         }
     }

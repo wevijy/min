@@ -132,6 +132,16 @@ pub enum StoreError {
         /// What is wrong with it.
         detail: String,
     },
+    /// TASK-683: the database was written by a newer build: its schema
+    /// version is past [`LATEST_SCHEMA_VERSION`]. Not opened, and not
+    /// rewritten, so a newer Min still opens it.
+    #[error("schema version {found} is newer than this build ({supported})")]
+    NewerSchema {
+        /// The version the database records.
+        found: i64,
+        /// The newest version this build knows.
+        supported: i64,
+    },
     /// TASK-331: a sealed file failed to seal or open: a chunk that does not
     /// authenticate, a length that does not match the recorded size.
     #[error("file seal: {0}")]
@@ -728,9 +738,10 @@ impl Store {
         // TASK-303 STORE1-6: a schema from a newer build is not ours to
         // open; writing our version below would also hide it.
         if current > LATEST_SCHEMA_VERSION {
-            return Err(StoreError::Migration(format!(
-                "schema version {current} is newer than this build ({LATEST_SCHEMA_VERSION})"
-            )));
+            return Err(StoreError::NewerSchema {
+                found: current,
+                supported: LATEST_SCHEMA_VERSION,
+            });
         }
         // The list lives at module level (`MIGRATIONS`), so upgrade tests
         // build the "old" DB from IT, not from a copy that would silently

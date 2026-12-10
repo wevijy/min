@@ -74,6 +74,7 @@ import org.min.android.ui.recovery.saveAccountPassword
 import org.min.android.security.AppLockVault
 import org.min.android.security.IdentityDek
 import org.min.android.security.sealedContactPrefs
+import org.min.android.service.newerAppNotice
 import org.min.android.store.CONTACTS_SNAPSHOT_KEY
 import org.min.android.store.ContactStore
 import org.min.android.ui.components.DialogGhostButton
@@ -741,7 +742,7 @@ internal fun <T> RestoreSecretHost(
                 checking = false
                 res.onSuccess(onParsed).onFailure {
                     Timber.w(it, "backup secret refused")
-                    error = resources.getString(R.string.backup_bad)
+                    error = resources.getString(newerAppNotice(it, R.string.backup_bad))
                 }
             }
         },

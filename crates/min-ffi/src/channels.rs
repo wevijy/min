@@ -358,7 +358,7 @@ impl NodeApi {
         tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)
                 .and_then(|store| store.channel_hosted_list())
-                .map_err(|e| FfiError::Store(e.to_string()))?
+                .map_err(FfiError::from)?
                 .into_iter()
                 .find(|row| row.channel == channel)
                 .ok_or_else(|| {
@@ -379,8 +379,7 @@ impl NodeApi {
         let store_path = self.store_path(identity)?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
-            let store = min_store::Store::open(&store_path, dek)
-                .map_err(|e| FfiError::Store(e.to_string()))?;
+            let store = min_store::Store::open(&store_path, dek).map_err(FfiError::from)?;
             let found = store
                 .channel_discovered_list()
                 .map_err(|e| FfiError::Store(e.to_string()))?

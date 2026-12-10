@@ -57,9 +57,6 @@ pub fn account_state_read(
         zeroize::Zeroizing::new(<[u8; 32]>::try_from(device_dek.as_slice()).map_err(|_| {
             FfiError::InvalidArgument("device DEK must be exactly 32 bytes".into())
         })?);
-    let store =
-        min_store::Store::open(&db_path, Some(*dek)).map_err(|e| FfiError::Store(e.to_string()))?;
-    store
-        .account_state_get(&key)
-        .map_err(|e| FfiError::Store(e.to_string()))
+    let store = min_store::Store::open(&db_path, Some(*dek)).map_err(FfiError::from)?;
+    store.account_state_get(&key).map_err(FfiError::from)
 }

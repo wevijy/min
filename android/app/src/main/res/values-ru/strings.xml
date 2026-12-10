@@ -851,6 +851,7 @@
     <string name="err_wifi_iface_missing">Wi-Fi выключен — включите его</string>
     <string name="err_node_connect">Не удалось подключиться к узлу. Проверьте адрес и сеть.</string>
     <string name="err_node_not_confirmed">Узел не подтвердил, что это он, — Min к нему не подключился. Проверьте ссылку на узел.</string>
+    <string name="err_needs_newer_app">Эти данные сохранила более новая версия Min. Обновите Min и попробуйте снова. Ничего не изменено.</string>
     <string name="err_send_failed">Сообщение не отправлено. Его можно отправить ещё раз из чата.</string>
     <string name="err_file_unreadable">Не удалось прочитать файл. Ничего не отправлено.</string>
     <string name="err_file_over_send_limit">Файл больше лимита отправки (Настройки → Данные и память). Ничего не отправлено.</string>

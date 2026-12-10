@@ -284,7 +284,7 @@ impl NodeApi {
         tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)
                 .and_then(|store| op(&store))
-                .map_err(|e| FfiError::Store(e.to_string()))
+                .map_err(FfiError::from)
         })
         .await
         .map_err(|e| FfiError::Io(format!("{label}: {e}")))?
@@ -295,7 +295,6 @@ impl NodeApi {
     /// its own Store inside `min_node::NodeContext`.
     pub(super) fn open_store(&self, identity: &str) -> Result<min_store::Store, FfiError> {
         let path = self.store_path(identity)?;
-        min_store::Store::open(&path, self.dek_unlocked()?)
-            .map_err(|e| FfiError::Store(e.to_string()))
+        min_store::Store::open(&path, self.dek_unlocked()?).map_err(FfiError::from)
     }
 }

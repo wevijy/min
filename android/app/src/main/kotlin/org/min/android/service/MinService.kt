@@ -548,7 +548,10 @@ class MinService : Service() {
         } catch (e: Exception) {
             // TASK-464: the journal takes the exception's class, never its text.
             Timber.w(e, "transport start refused")
-            transportErrorFanout.emit(e.message ?: "connecting to the node failed")
+            // TASK-683: the core's text of this kind does not start with the marker.
+            transportErrorFanout.emit(
+                if (needsNewerApp(e)) NEEDS_NEWER_APP else e.message ?: "connecting to the node failed",
+            )
             failure = e
         }
         if (refused.isNotEmpty()) {

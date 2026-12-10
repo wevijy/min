@@ -369,8 +369,7 @@ impl NodeApi {
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             let me = Self::read_identity_with_dek(&identity_path, dek)?;
-            let store = min_store::Store::open(&store_path, dek)
-                .map_err(|e| FfiError::Store(e.to_string()))?;
+            let store = min_store::Store::open(&store_path, dek).map_err(FfiError::from)?;
             let now_ms = current_time_ms();
             store
                 .outbox_set_edit(
@@ -457,7 +456,7 @@ impl NodeApi {
                     store.erase_direct(peer_hash, &target, for_everyone, min_store::now_ms())
                 })
                 .map(drop)
-                .map_err(|e| FfiError::Store(e.to_string()))
+                .map_err(FfiError::from)
         })
         .await
         .map_err(|e| FfiError::Io(format!("delete_message: {e}")))??;
@@ -519,7 +518,7 @@ impl NodeApi {
             min_store::Store::open(&store_path, dek)
                 .and_then(|store| store.contact_request_accept(&peer_hash))
                 .map(drop)
-                .map_err(|e| FfiError::Store(e.to_string()))
+                .map_err(FfiError::from)
         })
         .await
         .map_err(|e| FfiError::Io(format!("accept_contact_request: {e}")))??;
@@ -548,7 +547,7 @@ impl NodeApi {
             min_store::Store::open(&store_path, dek)
                 .and_then(|store| store.rendezvous_forget(&peer_hash))
                 .map(drop)
-                .map_err(|e| FfiError::Store(e.to_string()))
+                .map_err(FfiError::from)
         })
         .await
         .map_err(|e| FfiError::Io(format!("block_contact: {e}")))??;
@@ -586,7 +585,7 @@ impl NodeApi {
             min_store::Store::open(&store_path, dek)
                 .and_then(|mut store| store.forget_contact(&peer_hash))
                 .map(drop)
-                .map_err(|e| FfiError::Store(e.to_string()))
+                .map_err(FfiError::from)
         })
         .await
         .map_err(|e| FfiError::Io(format!("forget_contact: {e}")))??;
@@ -639,7 +638,7 @@ impl NodeApi {
         let found = tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)
                 .and_then(|mut store| store.forget_rolled_back_states())
-                .map_err(|e| FfiError::Store(e.to_string()))
+                .map_err(FfiError::from)
         })
         .await
         .map_err(|e| FfiError::Io(format!("forget_rolled_back_states: {e}")))??;
@@ -674,7 +673,7 @@ impl NodeApi {
                     store.inbox_mark_peer_read(peer_hash)?;
                     store.inbox_max_lxmf_timestamp(peer_hash)
                 })
-                .map_err(|e| FfiError::Store(e.to_string()))
+                .map_err(FfiError::from)
         })
         .await
         .map_err(|e| FfiError::Io(format!("mark_chat_read join: {e}")))??;
@@ -738,7 +737,7 @@ impl NodeApi {
                 .and_then(|store| {
                     store.inbox_mark_heard(peer_hash, voice_ts_f64, now_ms, send_receipt)
                 })
-                .map_err(|e| FfiError::Store(e.to_string()))
+                .map_err(FfiError::from)
         })
         .await
         .map_err(|e| FfiError::Io(format!("mark_voice_heard join: {e}")))??;
