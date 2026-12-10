@@ -94,6 +94,7 @@ mod tcp_peer;
 mod tls;
 pub use api_account_state::account_state_read;
 pub use api_device::RelayPrefs;
+pub use api_drafts::{ChatDraft, DraftChatKind, DraftText};
 pub use api_files::{
     file_limits_default, ChatFilesUsage, FileLimits, FileMeta, FilePreview, FilePull,
     FilePullState, FileUploadMode, FileUploadState, FilesClearScope, FilesTally, FilesUsage,

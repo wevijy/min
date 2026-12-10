@@ -1,0 +1,58 @@
+min-release-fixture-manifest v1
+alice.account_state android.contacts = 4bde045b6f1fdd5e
+alice.channel 363c9a62c0d9 = name=8ab10da91324e43d description=a524644266885e16 private=false card=97511c5080e493357ce116aded8f505db7612d252191f8d63522dd604fe7bdd3 posts=1
+alice.channel 363c9a62c0d9 post seq=1796908481633 = publisher=42f581118779 created=1796908481 body=c51e1e554f857a3e
+alice.chat d476d36a7ad4 mine ts=- = at=1796908481693 status=AwaitingTransport text=4559a6bbb0e3ac59 title=- edit=- deleted=- react_mine=- react_theirs=- reply=- reply_to=- file=- file_name=- read=true read_at=-
+alice.chat d476d36a7ad4 mine ts=1796908481.284 = at=1796908481284 status=Delivered text=4873d097b90c724c title=- edit=- deleted=- react_mine=- react_theirs=- reply=- reply_to=- file=- file_name=- read=true read_at=-
+alice.chat d476d36a7ad4 mine ts=1796908481.473 = at=1796908481473 status=Delivered text=7365d029861e32c5 title=- edit=- deleted=- react_mine=- react_theirs=- reply=- reply_to=- file="3d33031171d7392f1fac05f7339af405393136942a091613d760b0e2c8403604" file_name="note.txt" read=true read_at=-
+alice.chat d476d36a7ad4 theirs ts=1796908481.006 = at=1796908481281 status=Delivered text=f6e9ab60e41d054d title=- edit=0238837739be4c3e deleted=- react_mine="👍" react_theirs=- reply=- reply_to=- file=- file_name=- read=false read_at=-
+alice.config = fallback=false toml=852e5cdb12884a4e
+alice.draft Direct d476d36a7ad4 = text=950ec4e17e74f576 reply=-
+alice.file 3d33031171d7 = name=note.txt mime=text/plain size=40 dropped=false pulling=false content=19aee89d5fa72ad4
+alice.file count_on_disk = 1
+alice.group b05dd03279f1 = epoch=1 version=3 previous_membership=false
+alice.group b05dd03279f1 message row=1 = mine=true sender="89d2a99fe261228117b63b8e4a9b67cf7db22282b9d9a981" text=db5f1ca204dc9739 at=1796908481565 pending=false
+alice.identity address = hash=273fc74d871bde645eeb48c28f4fb3fc25333b700106e0c3 dest=89d2a99fe261228117b63b8e4a9b67cf7db22282b9d9a981 hybrid=abba3d061141d6d9
+alice.identity phrase = f409f5bb96578267
+alice.propagation stats = PropagationStats { rows: 0, bytes: 0, dests: 0, oldest_received_at_ms: None }
+alice.roster 596637688d61 = name=e58fcab5d6a5be26 policy=Group owner=89d2a99fe261 members=89d2a99fe261:Owner
+alice.sidecar own_prekeys = f6efe753fbe587dc
+alice.sidecar pair_secrets = 9046f7d9eb116b3c
+alice.tombstone d476d36a7ad4 theirs ts=1796908481.414 = pending=0 notify=0 by_peer=1
+backup restore = name=alice files=1 missing=0
+backup.account_state android.contacts = 4bde045b6f1fdd5e
+backup.channel 363c9a62c0d9 = name=8ab10da91324e43d description=a524644266885e16 private=false card=97511c5080e493357ce116aded8f505db7612d252191f8d63522dd604fe7bdd3 posts=1
+backup.channel 363c9a62c0d9 post seq=1796908481633 = publisher=42f581118779 created=1796908481 body=c51e1e554f857a3e
+backup.chat d476d36a7ad4 mine ts=- = at=1796908481693 status=AwaitingTransport text=4559a6bbb0e3ac59 title=- edit=- deleted=- react_mine=- react_theirs=- reply=- reply_to=- file=- file_name=- read=true read_at=-
+backup.chat d476d36a7ad4 mine ts=1796908481.284 = at=1796908481284 status=Delivered text=4873d097b90c724c title=- edit=- deleted=- react_mine=- react_theirs=- reply=- reply_to=- file=- file_name=- read=true read_at=-
+backup.chat d476d36a7ad4 mine ts=1796908481.473 = at=1796908481473 status=Delivered text=7365d029861e32c5 title=- edit=- deleted=- react_mine=- react_theirs=- reply=- reply_to=- file="3d33031171d7392f1fac05f7339af405393136942a091613d760b0e2c8403604" file_name="note.txt" read=true read_at=-
+backup.chat d476d36a7ad4 theirs ts=1796908481.006 = at=1796908481281 status=Delivered text=f6e9ab60e41d054d title=- edit=0238837739be4c3e deleted=- react_mine="👍" react_theirs=- reply=- reply_to=- file=- file_name=- read=false read_at=-
+backup.draft Direct d476d36a7ad4 = text=950ec4e17e74f576 reply=-
+backup.file 3d33031171d7 = name=note.txt mime=text/plain size=40 dropped=false pulling=false content=19aee89d5fa72ad4
+backup.file count_on_disk = 1
+backup.group b05dd03279f1 = epoch=1 version=3 previous_membership=false
+backup.group b05dd03279f1 message row=1 = mine=true sender="89d2a99fe261228117b63b8e4a9b67cf7db22282b9d9a981" text=db5f1ca204dc9739 at=1796908481565 pending=false
+backup.identity address = hash=273fc74d871bde645eeb48c28f4fb3fc25333b700106e0c3 dest=89d2a99fe261228117b63b8e4a9b67cf7db22282b9d9a981 hybrid=abba3d061141d6d9
+backup.identity phrase = f409f5bb96578267
+backup.propagation stats = PropagationStats { rows: 0, bytes: 0, dests: 0, oldest_received_at_ms: None }
+backup.roster 596637688d61 = name=e58fcab5d6a5be26 policy=Group owner=89d2a99fe261 members=89d2a99fe261:Owner
+backup.sidecar own_prekeys = -
+backup.sidecar pair_secrets = -
+backup.tombstone d476d36a7ad4 theirs ts=1796908481.414 = pending=0 notify=0 by_peer=1
+bob.account_state android.contacts = -
+bob.chat 89d2a99fe261 mine ts=1796908481.006 = at=1796908481006 status=Delivered text=f6e9ab60e41d054d title=- edit=0238837739be4c3e deleted=- react_mine=- react_theirs="👍" reply=- reply_to=- file=- file_name=- read=true read_at=-
+bob.chat 89d2a99fe261 theirs ts=1796908481.284 = at=1796908481330 status=Delivered text=4873d097b90c724c title=- edit=- deleted=- react_mine=- react_theirs=- reply=- reply_to=- file=- file_name=- read=false read_at=-
+bob.chat 89d2a99fe261 theirs ts=1796908481.473 = at=1796908481498 status=Delivered text=7365d029861e32c5 title=- edit=- deleted=- react_mine=- react_theirs=- reply=- reply_to=- file="3d33031171d7392f1fac05f7339af405393136942a091613d760b0e2c8403604" file_name="note.txt" read=false read_at=-
+bob.config = fallback=false toml=852e5cdb12884a4e
+bob.file 3d33031171d7 = name=note.txt mime=text/plain size=40 dropped=false pulling=true content=-
+bob.file count_on_disk = 1
+bob.group b05dd03279f1 = epoch=1 version=1 previous_membership=false
+bob.group b05dd03279f1 message row=1 = mine=false sender="89d2a99fe261228117b63b8e4a9b67cf7db22282b9d9a981" text=db5f1ca204dc9739 at=1796908481565 pending=false
+bob.identity address = hash=2a1dd77a1fcf90236abcdecdba3986c9455499944594db23 dest=d476d36a7ad4e453024d1704ec0fb6e8d93dae962b1d47c6 hybrid=51568e831c80cf5e
+bob.identity phrase = 19fba528a298d742
+bob.propagation 89d2a99fe261 9afc408401c0 = received=1796908481714 size=16 stamp=- payload=9afc408401c0f37f
+bob.propagation stats = PropagationStats { rows: 1, bytes: 16, dests: 1, oldest_received_at_ms: Some(1796908481714) }
+bob.roster 596637688d61 = name=e58fcab5d6a5be26 policy=Group owner=89d2a99fe261 members=89d2a99fe261:Owner
+bob.sidecar own_prekeys = 83b7f7ee191b723e
+bob.sidecar pair_secrets = 491f48b4c4272ba1
+bob.tombstone 89d2a99fe261 mine ts=1796908481.414 = pending=0 notify=0 by_peer=0
