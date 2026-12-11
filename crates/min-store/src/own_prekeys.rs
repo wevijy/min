@@ -240,7 +240,49 @@ fn sweep_staging(path: &Path) -> Result<()> {
 /// at once; the sweep of one can then remove another's staging file before
 /// it is linked, and that creator gets an I/O error — loud, with nothing
 /// under `path` from it — as a creator losing an `O_EXCL` race does.
+///
+/// TASK-703: Android's SELinux policy gives an app no `link` on its own
+/// data files, so there the staging file is renamed to `path` instead
+/// ([`Publish::RenameUnderLock`]): create-if-absent holds within the one
+/// process an Android app runs, which is the race TASK-698 is about.
 pub fn create_owner_only_if_absent(path: &Path, blob: &[u8]) -> Result<bool> {
+    create_if_absent(path, blob, Publish::NATIVE)
+}
+
+/// How [`create_if_absent`] puts the staging file under its final name.
+#[derive(Clone, Copy, Debug)]
+enum Publish {
+    /// `link(2)`: fails when the target exists, across processes too.
+    HardLink,
+    /// Check that the target is absent, then `rename(2)`, both under
+    /// [`PUBLISH_LOCK`]: create-if-absent between the writers of one
+    /// process only. Android denies an app `link` (TASK-703) and runs one
+    /// process per app.
+    RenameUnderLock,
+}
+
+impl Publish {
+    /// The way this platform allows.
+    const NATIVE: Self = if cfg!(target_os = "android") {
+        Self::RenameUnderLock
+    } else {
+        Self::HardLink
+    };
+}
+
+/// Held across every rename of a sidecar into place in this process, and by
+/// [`Publish::RenameUnderLock`] across its absence check as well, so no
+/// writer of this process can put a file under the name between the check
+/// and the rename.
+static PUBLISH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn publish_lock() -> std::sync::MutexGuard<'static, ()> {
+    PUBLISH_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn create_if_absent(path: &Path, blob: &[u8], publish: Publish) -> Result<bool> {
     sweep_staging(path)?;
     let staging = Staging::beside(path);
     let linked = (|| {
@@ -249,10 +291,22 @@ pub fn create_owner_only_if_absent(path: &Path, blob: &[u8]) -> Result<bool> {
             file.write_all(blob)?;
             file.sync_all()?;
         }
-        match std::fs::hard_link(&staging.path, path) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-            Err(e) => Err(e),
+        match publish {
+            Publish::HardLink => match std::fs::hard_link(&staging.path, path) {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                Err(e) => Err(e),
+            },
+            Publish::RenameUnderLock => {
+                let _held = publish_lock();
+                match std::fs::symlink_metadata(path) {
+                    Ok(_) => Ok(false),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        std::fs::rename(&staging.path, path).map(|()| true)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
         }
     })();
     let _ = std::fs::remove_file(&staging.path);
@@ -276,6 +330,7 @@ pub(crate) fn write_owner_only_atomic(path: &Path, blob: &[u8]) -> Result<()> {
             file.write_all(blob)?;
             file.sync_all()?;
         }
+        let _held = publish_lock();
         std::fs::rename(&staging.path, path)
     })();
     if renamed.is_err() {
@@ -739,6 +794,83 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// TASK-703: the way Android creates the first epoch — rename under the
+    /// process lock, as the app may not `link` — keeps a file already under
+    /// the name and answers `false`; two writers racing on one absent path
+    /// leave one file, the winner's, and no staging file beside it.
+    #[test]
+    fn creating_by_rename_under_the_lock_keeps_an_existing_file_and_one_racer_wins() {
+        use std::sync::{Arc, Barrier};
+        const ROUNDS: usize = 500;
+        const THEIRS: &[u8] = b"the other creator's epoch";
+
+        let db = db_path("rename-create");
+        cleanup(&db);
+        let sidecar = own_prekeys_path_for(&db);
+        std::fs::write(&sidecar, b"already here").unwrap();
+        let kept = create_if_absent(&sidecar, SLOTS, Publish::RenameUnderLock);
+        assert!(matches!(kept, Ok(false)), "{kept:?}");
+        assert_eq!(std::fs::read(&sidecar).unwrap(), b"already here");
+        std::fs::remove_file(&sidecar).unwrap();
+
+        let start = Arc::new(Barrier::new(2));
+        let end = Arc::new(Barrier::new(2));
+        let other = {
+            let (sidecar, start, end) = (sidecar.clone(), start.clone(), end.clone());
+            std::thread::spawn(move || {
+                let mut won = Vec::new();
+                for _ in 0..ROUNDS {
+                    start.wait();
+                    won.push(
+                        create_if_absent(&sidecar, THEIRS, Publish::RenameUnderLock)
+                            .map_err(|e| e.to_string()),
+                    );
+                    end.wait();
+                    end.wait();
+                }
+                won
+            })
+        };
+        let mut wrong = Vec::new();
+        for round in 0..ROUNDS {
+            start.wait();
+            let mine = create_if_absent(&sidecar, SLOTS, Publish::RenameUnderLock)
+                .map_err(|e| e.to_string());
+            end.wait();
+            let held = std::fs::read(&sidecar).ok();
+            wrong.push((round, mine, held));
+            let _ = std::fs::remove_file(&sidecar);
+            end.wait();
+        }
+        let theirs = other.join().unwrap();
+        let dir = db.parent().unwrap();
+        let prefix = sidecar.file_name().unwrap().to_string_lossy().into_owned();
+        let left: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(&prefix))
+            .collect();
+        cleanup(&db);
+
+        assert!(left.is_empty(), "left beside the sidecar: {left:?}");
+        let wrong: Vec<_> = wrong
+            .into_iter()
+            .zip(theirs)
+            .filter(|((_, mine, held), their)| match (mine, their) {
+                (Ok(true), Ok(false)) => held.as_deref() != Some(SLOTS),
+                (Ok(false), Ok(true)) => held.as_deref() != Some(THEIRS),
+                _ => true,
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "{} of {ROUNDS} rounds did not leave one epoch, the first: {:?}",
+            wrong.len(),
+            wrong.first()
+        );
     }
 
     /// A locked store can neither create nor overwrite the sidecar via
