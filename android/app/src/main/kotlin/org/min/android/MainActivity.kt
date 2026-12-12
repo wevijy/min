@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentSender
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -18,6 +19,7 @@ import android.os.SystemClock
 import android.view.WindowManager
 import androidx.annotation.VisibleForTesting
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,7 +62,6 @@ import org.min.android.service.shouldAskBluetoothEnableAtStart
 import org.min.android.service.shouldOfferBatteryExemption
 import org.min.android.store.ContactStore
 import org.min.android.store.GroupStore
-import org.min.android.store.InterfaceStore
 import org.min.android.ui.applock.LockGateScreen
 import org.min.android.ui.backup.BackupSaveWatch
 import org.min.android.ui.backup.discardDocument
@@ -68,6 +70,9 @@ import org.min.android.ui.gate.BluetoothGateScreen
 import org.min.android.ui.gate.rememberBluetoothGateBlocker
 import org.min.android.ui.recovery.RecoveryGateScreen
 import org.min.android.ui.theme.MinTheme
+import org.min.android.ui.theme.SystemBarAppearance
+import org.min.android.ui.theme.resolveAppDark
+import org.min.android.ui.theme.systemBarAppearance
 import timber.log.Timber
 
 /**
@@ -226,13 +231,30 @@ class MainActivity : FragmentActivity() {
         if (ask && perms.isNotEmpty()) shadeBlePermission.launch(perms.toTypedArray())
     }
 
+    /**
+     * TASK-680: edge-to-edge with the icon contrast of [bars] instead of the phone's
+     * uiMode. `SystemBarStyle.auto` is kept, so everything else stays as the default:
+     * transparent bars and the system's own contrast scrim under 3-button navigation
+     * (on API 29+ = minSdk an `auto` style never uses its scrim arguments).
+     */
+    private fun applySystemBars(bars: SystemBarAppearance) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) {
+                !bars.lightStatusBars
+            },
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) {
+                !bars.lightNavigationBars
+            },
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // FT-7: edge-to-edge. targetSdk35 forces edge-to-edge; we make the bars
         // transparent EXPLICITLY (otherwise the theme's opaque windowBackground draws a
-        // white stripe behind the status bar). Auto-detectDarkMode by uiMode
-        // matches isSystemInDarkTheme in MinTheme → the bar icon contrast is
-        // correct in both modes.
+        // white stripe behind the status bar). The icon contrast here follows the
+        // phone's uiMode; TASK-680: setContent re-applies it from the app's own theme
+        // ([applySystemBars]), which the Appearance setting can set against the phone.
         enableEdgeToEdge()
         // SCRSEC-2: the base FLAG_SECURE of the window = toggle B (self-block, default
         // OFF). The chat screen adds a per-screen reason (peer-noss) via
@@ -254,10 +276,14 @@ class MainActivity : FragmentActivity() {
             // IFACE-BACKING: theme / accent / text size from InterfaceStore
             // (snapshot-state) → the whole UI recomposes when the setting changes.
             val iface = MinApp.from(this).interfaceStore
-            val useDark = when (iface.themeMode) {
-                InterfaceStore.ThemeMode.SYSTEM -> isSystemInDarkTheme()
-                InterfaceStore.ThemeMode.LIGHT -> false
-                InterfaceStore.ThemeMode.DARK -> true
+            val phoneDark = isSystemInDarkTheme()
+            val useDark = resolveAppDark(iface.themeMode, phoneDark)
+            // TASK-680: the bar icons follow the theme the app draws; keyed on the
+            // appearance, so a change of the setting re-applies it.
+            val bars = systemBarAppearance(iface.themeMode, phoneDark)
+            DisposableEffect(bars) {
+                applySystemBars(bars)
+                onDispose {}
             }
             MinTheme(
                 useDarkTheme = useDark,
