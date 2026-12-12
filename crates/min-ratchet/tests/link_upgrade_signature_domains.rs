@@ -405,7 +405,7 @@ const SITES: &[Site] = &[
     site(
         "min-ffi/src/identity_files.rs",
         PrivateBytes,
-        "write_identity",
+        "write_identity_with",
         None,
         "not a format: `at_rest::seal` of the identity file",
     ),
@@ -426,7 +426,7 @@ const SITES: &[Site] = &[
     site(
         "min-identity/src/storage.rs",
         PrivateBytes,
-        "save_identity",
+        "save_identity_with",
         None,
         "not a format: the plaintext identity file, mode 0600",
     ),
