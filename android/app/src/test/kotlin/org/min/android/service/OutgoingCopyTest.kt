@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -116,5 +117,52 @@ class OutgoingCopyTest {
         val dir = tmp.newFolder()
         OutgoingCopy(dir, bytes).deleteWhenDone(null)
         assertEquals(0, left(dir))
+    }
+
+    /** A process killed mid-seal leaves its copy; the next start's sweep takes it. */
+    @Test
+    fun a_copy_left_by_a_dead_process_is_swept() {
+        val dir = tmp.newFolder()
+        File(dir, "original-left-by-a-dead-process").writeBytes(bytes)
+        assertEquals(1, OutgoingCopy.sweep(dir))
+        assertEquals(0, left(dir))
+        assertEquals("no directory, nothing to sweep", 0, OutgoingCopy.sweep(File(dir, "absent")))
+    }
+
+    /**
+     * The sweep runs off the main thread without being waited for, so a send
+     * may already be writing its copy: that copy stays, a stale one next to
+     * it goes.
+     */
+    @Test
+    fun a_copy_of_a_live_send_survives_the_sweep() {
+        val dir = tmp.newFolder()
+        val stale = File(dir, "original-stale").apply { writeBytes(bytes) }
+        val copy = OutgoingCopy(dir, bytes)
+        val live = copy.file()
+        assertEquals("only the stale copy went", 1, OutgoingCopy.sweep(dir))
+        assertEquals(false, stale.exists())
+        assertArrayEquals("the live copy is whole", bytes, live.readBytes())
+        copy.deleteWhenDone(null)
+        assertEquals(0, left(dir))
+    }
+
+    /** The sweep is wired into the app's start, off the main thread. */
+    @Test
+    fun the_app_start_sweeps_the_copies() {
+        val text = org.min.android.MainSourceTree.masked(
+            org.min.android.MainSourceTree.file("MinApp.kt").readText(),
+        )
+        val onCreate = Regex("""override\s+fun\s+onCreate\s*\(\s*\)""").find(text)
+        assertTrue("no onCreate in MinApp — the probe looks at the wrong shape", onCreate != null)
+        val open = text.indexOf('{', onCreate!!.range.last)
+        val body = text.substring(open, org.min.android.MainSourceTree.matching(text, open) + 1)
+        val call = body.indexOf("OutgoingCopy.sweep(")
+        assertTrue("MinApp.onCreate does not sweep the outgoing copies", call >= 0)
+        val io = Regex("""launch\s*\(\s*Dispatchers\.IO\s*\)\s*\{""").findAll(body).any { m ->
+            val close = org.min.android.MainSourceTree.matching(body, m.range.last)
+            call in m.range.last..close
+        }
+        assertTrue("the sweep runs on the main thread", io)
     }
 }

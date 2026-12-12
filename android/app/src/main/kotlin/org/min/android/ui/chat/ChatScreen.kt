@@ -198,27 +198,33 @@ fun ChatScreen(
         mutableStateOf<Triple<ByteArray, ImageAttachment.Encoded, android.net.Uri>?>(null)
     }
 
-    // TASK-708: a picture inline under the cap; an original over it by reference.
-    // TASK-713: either way without the place it was taken (`pictureSend`).
-    fun sendPicture(uri: android.net.Uri, type: String, bytes: ByteArray, isOriginal: Boolean) {
-        val limits = MinApp.from(ctx).fileLimitsStore
-        when (val send = pictureSend(type, bytes, isSaved, isOriginal, limits::refusesSend)) {
-            PictureSend.Refused -> nodeVm.showError(R.string.image_send_original_over_limit)
-            is PictureSend.File -> guardedSend {
-                nodeVm.messaging.sendFile(peerHashHex, uri, draft.trim(), pendingReply, stripped = send.bytes)
-                draft = ""
-                pendingReply = null
-            }
-            is PictureSend.Inline -> guardedSend {
-                nodeVm.messaging.attach(peerHashHex, isSaved, draft.trim(), pendingReply, image = send.type to send.bytes)
-                draft = ""
-                pendingReply = null
-            }
-        }
-    }
     // TASK-190: reading the picked file and re-encoding the image run off the
     // main thread — a camera photo is megabytes and a decode+encode pass.
     val pickScope = rememberCoroutineScope()
+
+    // TASK-708: a picture inline under the cap; an original over it by reference.
+    // TASK-713: either way without the place it was taken (`pictureSend`,
+    // which cuts it off the main thread; the chat state is touched back on it).
+    fun sendPicture(uri: android.net.Uri, type: String, bytes: ByteArray, isOriginal: Boolean) {
+        val limits = MinApp.from(ctx).fileLimitsStore
+        pickScope.launch {
+            when (val send = pictureSend(type, bytes, isSaved, isOriginal, limits::refusesSend)) {
+                PictureSend.Refused -> nodeVm.showError(R.string.image_send_original_over_limit)
+                is PictureSend.File -> guardedSend {
+                    nodeVm.messaging.sendFile(peerHashHex, uri, draft.trim(), pendingReply, stripped = send.bytes)
+                    draft = ""
+                    pendingReply = null
+                }
+                is PictureSend.Inline -> guardedSend {
+                    nodeVm.messaging.attach(
+                        peerHashHex, isSaved, draft.trim(), pendingReply, image = send.type to send.bytes,
+                    )
+                    draft = ""
+                    pendingReply = null
+                }
+            }
+        }
+    }
     val pickImage = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
@@ -1141,15 +1147,18 @@ internal sealed interface PictureSend {
  * stays the original in quality. A shrunk picture is stripped too: it is a
  * re-encode that carries no metadata on the host, and the device's encoder
  * is not measured.
+ *
+ * Suspends: the cut copies the picture, up to `MAX_SOURCE_BYTES`, and runs
+ * off the main thread whoever calls it (`BlockingKdfPolicyTest`).
  */
-internal fun pictureSend(
+internal suspend fun pictureSend(
     type: String,
     bytes: ByteArray,
     isSaved: Boolean,
     isOriginal: Boolean,
     refusesFile: (Long) -> Boolean,
 ): PictureSend {
-    val out = PhotoLocation.strip(bytes)
+    val out = withContext(Dispatchers.Default) { PhotoLocation.strip(bytes) }
     return when (imageRoute(out.size.toLong(), isSaved, isOriginal, refusesFile)) {
         ImageRoute.INLINE -> PictureSend.Inline(type, out)
         ImageRoute.FILE -> PictureSend.File(out)

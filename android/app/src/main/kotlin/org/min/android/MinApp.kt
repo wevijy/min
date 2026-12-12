@@ -46,6 +46,7 @@ import org.min.android.service.DekUnlocks
 import org.min.android.service.MinService
 import org.min.android.service.NodeRepository
 import org.min.android.service.NotificationContent
+import org.min.android.service.OutgoingCopy
 import org.min.android.service.PowerReading
 import org.min.android.service.PowerStateReader
 import org.min.android.service.PlatformInstallSessions
@@ -91,6 +92,12 @@ class MinApp : Application() {
             // TASK-464: how the previous processes ended (a background kill
             // leaves no line of its own).
             runCatching { DiagExits.note(this@MinApp, prefs) }
+        }
+        // TASK-713: stripped photo copies left by a process that died mid-seal.
+        sec9Scope.launch(Dispatchers.IO) {
+            runCatching { OutgoingCopy.sweep(java.io.File(cacheDir, OutgoingCopy.DIR)) }
+                .onSuccess { if (it > 0) Timber.i("outgoing copies swept: %d", it) }
+                .onFailure { Timber.w(it, "outgoing copies sweep failed") }
         }
         // MSGR-APPLOCK A4: relock when the WHOLE process has gone to the background.
         // ProcessLifecycleOwner.ON_STOP fires only on a real

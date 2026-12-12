@@ -4,6 +4,7 @@ package org.min.android.ui.chat
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.ParcelFileDescriptor
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,6 +37,9 @@ class OriginalPhotoLocationTest {
 
     private val noFileLimit: (Long) -> Boolean = { false }
 
+    private fun picture(type: String, bytes: ByteArray, isSaved: Boolean, isOriginal: Boolean) =
+        runBlocking { pictureSend(type, bytes, isSaved, isOriginal, noFileLimit) }
+
     private fun plain(w: Int, h: Int) =
         Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(40, 120, 200)) }
 
@@ -66,7 +70,7 @@ class OriginalPhotoLocationTest {
         for ((route, source) in listOf("INLINE" to small, "FILE" to large)) {
             TestExif.assertHasLocation(source)
             val dir = tmp.newFolder()
-            val sent = when (val send = pictureSend("jpg", source, isSaved = false, isOriginal = true, noFileLimit)) {
+            val sent = when (val send = picture("jpg", source, isSaved = false, isOriginal = true)) {
                 is PictureSend.Inline -> send.bytes.also { assertEquals("INLINE", route) }
                 is PictureSend.File -> sealed(send, dir).also { assertEquals("FILE", route) }
                 PictureSend.Refused -> error("refused")
@@ -86,7 +90,7 @@ class OriginalPhotoLocationTest {
     @Test
     fun an_original_into_saved_leaves_without_its_location() {
         val source = TestExif.photo(plain(320, 240))
-        val send = pictureSend("jpg", source, isSaved = true, isOriginal = true, noFileLimit)
+        val send = picture("jpg", source, isSaved = true, isOriginal = true)
         TestExif.assertNoLocationSamePixels(source, (send as PictureSend.Inline).bytes, TestExif.app1().size)
     }
 
@@ -104,7 +108,7 @@ class OriginalPhotoLocationTest {
         assertTrue("premise: it was shrunk", shrunk!!.recompressed)
         for (bytes in listOf(
             shrunk.bytes,
-            (pictureSend(shrunk.type, shrunk.bytes, false, isOriginal = false, noFileLimit) as PictureSend.Inline).bytes,
+            (picture(shrunk.type, shrunk.bytes, false, isOriginal = false) as PictureSend.Inline).bytes,
         )) {
             val exif = TestExif.exif(bytes)
             assertFalse("no latitude/longitude in the ${shrunk.type}", TestExif.hasLatLong(exif))

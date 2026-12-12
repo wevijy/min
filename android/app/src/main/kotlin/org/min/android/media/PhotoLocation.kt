@@ -8,26 +8,33 @@ import java.io.ByteArrayOutputStream
  * place it was taken. TASK-708 measured that it left with it: the file path
  * seals the picked file byte for byte, its Exif GPS included.
  *
- * **What is cut.** In a JPEG, before the image data:
+ * **What is cut** from a JPEG:
  * - the GPS IFD of an Exif APP1 segment: its entries and the values they
  *   point to are zeroed, and the GPS pointer (tag 0x8825) is taken out of
  *   IFD0. The segment keeps its length, so no other offset moves, and the
  *   rest of the metadata stays: the orientation above all, without which a
- *   phone photo shows on its side;
- * - an XMP APP1 segment that names coordinates (`GPSLatitude` /
- *   `GPSLongitude`) goes whole.
- * An Exif segment with a GPS pointer that does not read as a TIFF goes
- * whole too: what is not understood is not sent.
+ *   phone photo shows on its side. An Exif segment with a GPS pointer that
+ *   does not read as a TIFF goes whole: what is not understood is not sent;
+ * - every XMP APP1 segment, standard and extended, whole. XMP can name a
+ *   place in many spellings (`exif:GPS*`, `Iptc4xmpExt:Location*`, vendor
+ *   tags), and it is what points into the trailer (`GContainer`, `hdrgm`);
+ * - the MPF APP2 segment, which points into the trailer too;
+ * - everything after the primary image's EOI. A motion photo's video can
+ *   carry its own location (`©xyz`, `loci`), and the secondary images of
+ *   MPF (an Ultra HDR gain map, burst frames) their own Exif. So the
+ *   motion clip and the HDR gain map are lost from the "original"; scrubbing
+ *   them one by one is TASK-714.
  *
- * **What is not touched.** The image data and everything after it (a
- * motion photo's video included) are copied byte for byte; nothing is
- * decoded or encoded, so the original stays the original in quality.
- * Not a JPEG (PNG, WebP, HEIF, GIF): handed back as is.
+ * **What is not touched.** The primary image data is copied byte for byte;
+ * nothing is decoded or encoded, so the original stays the original in
+ * quality. Not a JPEG (PNG, WebP, HEIF, GIF): handed back as is.
  */
 object PhotoLocation {
     private const val MARKER = 0xFF
+    private const val STUFFED = 0x00
     private const val SOI = 0xD8
     private const val APP1 = 0xE1
+    private const val APP2 = 0xE2
     private const val SOS = 0xDA
     private const val EOI = 0xD9
     private const val TEM = 0x01
@@ -40,8 +47,10 @@ object PhotoLocation {
     private const val NEXT_IFD = 4
 
     private val EXIF_HEADER = "Exif\u0000\u0000".toByteArray(Charsets.US_ASCII)
+
+    /** Both the standard (`xap/1.0/`) and the extended (`xmp/extension/`) XMP. */
     private val XMP_HEADER = "http://ns.adobe.com/".toByteArray(Charsets.US_ASCII)
-    private val XMP_COORDINATES = listOf("GPSLatitude", "GPSLongitude").map { it.toByteArray(Charsets.US_ASCII) }
+    private val MPF_HEADER = "MPF\u0000".toByteArray(Charsets.US_ASCII)
 
     /** Bytes of one value of each TIFF field type 1..12. */
     private val TYPE_SIZE = intArrayOf(0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8)
@@ -53,6 +62,7 @@ object PhotoLocation {
         out.write(source, 0, 2)
         var changed = false
         var pos = 2
+        var eoi = false
         while (pos + 1 < source.size && u8(source, pos) == MARKER) {
             val marker = u8(source, pos + 1)
             if (marker == MARKER) {
@@ -61,13 +71,21 @@ object PhotoLocation {
                 pos++
                 continue
             }
-            if (marker == SOS || marker == EOI || marker == TEM || marker in RST0..RST7) break
+            if (marker == EOI || marker == TEM || marker in RST0..RST7) {
+                out.write(source, pos, 2)
+                pos += 2
+                if (marker == EOI) {
+                    eoi = true
+                    break
+                }
+                continue
+            }
             if (pos + 4 > source.size) break
             val end = pos + 2 + u16(source, pos + 2, bigEndian = true)
             if (end <= pos + 3 || end > source.size) break
-            if (marker == APP1) {
+            if (marker == APP1 || marker == APP2) {
                 val segment = source.copyOfRange(pos, end)
-                when (scrub(segment)) {
+                when (scrub(marker, segment)) {
                     Scrub.KEEP -> out.write(segment)
                     Scrub.CUT -> {
                         out.write(segment)
@@ -79,18 +97,48 @@ object PhotoLocation {
                 out.write(source, pos, end - pos)
             }
             pos = end
+            if (marker == SOS) {
+                // The entropy-coded data, up to the next marker.
+                val next = scanEnd(source, pos)
+                out.write(source, pos, next - pos)
+                pos = next
+            }
         }
-        if (!changed) return source
-        out.write(source, pos, source.size - pos)
-        return out.toByteArray()
+        if (eoi) {
+            // Whatever follows the primary image goes: a trailer may carry a location.
+            if (pos < source.size) changed = true
+        } else {
+            // Not read to its end (a truncated or unusual file): the rest stays as it is.
+            out.write(source, pos, source.size - pos)
+        }
+        return if (changed) out.toByteArray() else source
+    }
+
+    /** The index of the marker that ends the entropy-coded data from [from]; the size if none. */
+    private fun scanEnd(b: ByteArray, from: Int): Int {
+        var i = from
+        while (i + 1 < b.size) {
+            if (u8(b, i) == MARKER) {
+                val next = u8(b, i + 1)
+                when {
+                    next == STUFFED || next in RST0..RST7 -> i += 2
+                    next == MARKER -> i++
+                    else -> return i
+                }
+            } else {
+                i++
+            }
+        }
+        return b.size
     }
 
     private enum class Scrub { KEEP, CUT, DROP }
 
-    /** Cut the location out of one APP1 [segment] (marker and length included), in place. */
-    private fun scrub(segment: ByteArray): Scrub = when {
-        startsWith(segment, 4, EXIF_HEADER) -> scrubExif(segment, 4 + EXIF_HEADER.size)
-        startsWith(segment, 4, XMP_HEADER) && XMP_COORDINATES.any { contains(segment, it) } -> Scrub.DROP
+    /** Cut the location out of one APP1/APP2 [segment] (marker and length included), in place. */
+    private fun scrub(marker: Int, segment: ByteArray): Scrub = when {
+        marker == APP1 && startsWith(segment, 4, EXIF_HEADER) -> scrubExif(segment, 4 + EXIF_HEADER.size)
+        marker == APP1 && startsWith(segment, 4, XMP_HEADER) -> Scrub.DROP
+        marker == APP2 && startsWith(segment, 4, MPF_HEADER) -> Scrub.DROP
         else -> Scrub.KEEP
     }
 
@@ -167,7 +215,4 @@ object PhotoLocation {
 
     private fun startsWith(b: ByteArray, at: Int, prefix: ByteArray): Boolean =
         b.size >= at + prefix.size && prefix.indices.all { b[at + it] == prefix[it] }
-
-    private fun contains(b: ByteArray, needle: ByteArray): Boolean =
-        (0..b.size - needle.size).any { i -> needle.indices.all { b[i + it] == needle[it] } }
 }

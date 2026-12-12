@@ -45,6 +45,8 @@ class BlockingKdfPolicyTest {
         "openInputStream",
         "recompress",
         "encodeAvatar",
+        // TASK-713: cutting the location copies the picked photo, up to 32 MiB.
+        "strip",
     )
 
     private val offMainThread = Regex("""withContext\s*\(\s*Dispatchers\.(?:IO|Default)\s*\)""")

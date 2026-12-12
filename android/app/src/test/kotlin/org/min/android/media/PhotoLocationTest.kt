@@ -68,31 +68,82 @@ class PhotoLocationTest {
         assertArrayEquals("only the Exif segment went", plainJpeg(), out)
     }
 
-    @Test
-    fun an_xmp_with_coordinates_is_dropped_and_one_without_is_kept() {
-        val withGps = app1(
-            (
-                "http://ns.adobe.com/xap/1.0/\u0000<x:xmpmeta><rdf:Description exif:GPSLatitude=\"55,45.35N\" " +
-                    "exif:GPSLongitude=\"37,37.28E\"/></x:xmpmeta>"
-                ).toByteArray(Charsets.UTF_8),
-        )
-        val clean = "http://ns.adobe.com/xap/1.0/\u0000<x:xmpmeta><rdf:Description xmp:Rating=\"5\"/></x:xmpmeta>"
-        val withoutGps = app1(clean.toByteArray(Charsets.UTF_8))
-        val plain = plainJpeg()
-        assertArrayEquals(plain, PhotoLocation.strip(TestExif.insert(plain, withGps)))
-        val kept = TestExif.insert(plain, withoutGps)
-        assertSame(kept, PhotoLocation.strip(kept))
+    private fun segment(marker: Int, payload: ByteArray): ByteArray {
+        val len = payload.size + 2
+        return byteArrayOf(0xFF.toByte(), marker.toByte(), (len shr 8).toByte(), len.toByte()) + payload
     }
 
-    /** A motion photo carries its video after the end of the JPEG; it goes along untouched. */
+    /**
+     * Every XMP goes, whatever it says: the place has many spellings (here a
+     * lower-case one and an IPTC location in an Extended XMP chunk), and a
+     * clean-looking packet may point into a trailer that is cut.
+     */
     @Test
-    fun what_follows_the_image_is_kept() {
-        val trailer = ByteArray(4096) { (it * 31).toByte() }
-        val source = TestExif.photo(bitmap) + trailer
-        val out = PhotoLocation.strip(source)
-        assertFalse(TestExif.hasLatLong(TestExif.exif(out)))
-        assertArrayEquals(trailer, out.copyOfRange(out.size - trailer.size, out.size))
-        assertEquals(source.size, out.size)
+    fun every_xmp_segment_is_dropped() {
+        val lowerCase = app1(
+            "http://ns.adobe.com/xap/1.0/\u0000<x:xmpmeta exif:gpslatitude=\"55,45.35N\"/>".toByteArray(),
+        )
+        val extended = app1(
+            (
+                "http://ns.adobe.com/xmp/extension/\u0000" + "0".repeat(32) + "\u0000\u0000\u0001\u0000" +
+                    "\u0000\u0000\u0000\u0000<Iptc4xmpExt:LocationShown City=\"Moscow\"/>"
+                ).toByteArray(Charsets.ISO_8859_1),
+        )
+        val clean = app1("http://ns.adobe.com/xap/1.0/\u0000<x:xmpmeta xmp:Rating=\"5\"/>".toByteArray())
+        val plain = plainJpeg()
+        for ((name, xmp) in listOf("lower-case" to lowerCase, "extended" to extended, "clean" to clean)) {
+            assertArrayEquals(
+                "$name XMP dropped, the image byte for byte",
+                plain,
+                PhotoLocation.strip(TestExif.insert(plain, xmp)),
+            )
+        }
+        val all = TestExif.insert(TestExif.insert(TestExif.insert(plain, clean), extended), lowerCase)
+        assertArrayEquals("all three at once", plain, PhotoLocation.strip(all))
+    }
+
+    /** A box of an MP4: size, type, body. */
+    private fun box(type: ByteArray, body: ByteArray): ByteArray {
+        val size = 8 + body.size
+        return byteArrayOf((size shr 24).toByte(), (size shr 16).toByte(), (size shr 8).toByte(), size.toByte()) +
+            type + body
+    }
+
+    /** A motion photo's video after the JPEG, with its own location atom (`©xyz`). */
+    private val motionVideo: ByteArray = run {
+        val xyz = byteArrayOf(0xA9.toByte()) + "xyz".toByteArray()
+        box("ftyp".toByteArray(), "mp42isom".toByteArray()) +
+            box("moov".toByteArray(), box("udta".toByteArray(), box(xyz, "+55.7558+037.6173/".toByteArray())))
+    }
+
+    @Test
+    fun a_motion_photo_leaves_without_its_video() {
+        val plain = plainJpeg()
+        assertArrayEquals(
+            "nothing after EOI, the image byte for byte",
+            plain,
+            PhotoLocation.strip(plain + motionVideo),
+        )
+        val photo = TestExif.photo(bitmap)
+        val out = PhotoLocation.strip(photo + motionVideo)
+        assertEquals("the trailer went", photo.size, out.size)
+        assertFalse("the video's location atom is gone", TestExif.indexOf(out, motionVideo) >= 0)
+        TestExif.assertNoLocationSamePixels(photo, out, TestExif.app1().size)
+    }
+
+    /**
+     * MPF (an Ultra HDR gain map, burst frames): the APP2 index and the
+     * secondary JPEG after the primary, which carries its own Exif GPS.
+     */
+    @Test
+    fun an_mpf_segment_and_its_secondary_image_are_dropped() {
+        val plain = plainJpeg()
+        val mpf = segment(0xE2, "MPF\u0000".toByteArray() + byteArrayOf(0x49, 0x49, 0x2A, 0x00, 0x08, 0, 0, 0))
+        val secondary = TestExif.photo(Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888))
+        TestExif.assertHasLocation(secondary)
+        val out = PhotoLocation.strip(TestExif.insert(plain, mpf) + secondary)
+        assertArrayEquals("neither the index nor the secondary image, the primary byte for byte", plain, out)
+        assertFalse(TestExif.indexOf(out, TestExif.rationals(TestExif.LATITUDE, false)) >= 0)
     }
 
     /** Fill bytes before a marker do not hide a segment behind them. */
