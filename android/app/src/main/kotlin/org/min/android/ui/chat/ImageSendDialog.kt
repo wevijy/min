@@ -31,7 +31,8 @@ import org.min.android.ui.components.MinDialog
 fun ImageSendDialog(
     original: ByteArray,
     encoded: ImageAttachment.Encoded,
-    onSend: (type: String, bytes: ByteArray) -> Unit,
+    // TASK-708: `isOriginal` — the person chose the original; only it may go as the picked file.
+    onSend: (type: String, bytes: ByteArray, isOriginal: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -50,13 +51,13 @@ fun ImageSendDialog(
             )
         },
         confirmButton = {
-            DialogPrimaryButton(onClick = { onSend(encoded.type, encoded.bytes) }) {
+            DialogPrimaryButton(onClick = { onSend(encoded.type, encoded.bytes, false) }) {
                 Text(stringResource(R.string.image_send_compressed))
             }
         },
         dismissButton = {
             DialogGhostButton(
-                onClick = { onSend(ImageAttachment.typeOf(original), original) },
+                onClick = { onSend(ImageAttachment.typeOf(original), original, true) },
             ) {
                 Text(stringResource(R.string.image_send_original))
             }

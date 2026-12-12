@@ -48,6 +48,15 @@ object ImageAttachment {
     const val MAX_SOURCE_BYTES = 32 * 1024 * 1024
 
     /**
+     * TASK-708: the largest picture that leaves inside a message, mirror of
+     * `min_lxmf::MAX_INLINE_ATTACHMENT_BYTES` (a receiver's parse cap of one
+     * `bin`; `OriginalPhotoSendTest` reads it off the Rust source). The node
+     * refuses a larger one with a `Failed` receipt whose reason the chat
+     * never shows, so the chat sends it by reference instead (`imageRoute`).
+     */
+    const val MAX_INLINE_BYTES = 512 * 1024
+
+    /**
      * The result of shrinking.
      *
      * @param type extension for the LXMF attachment (`jpg` / `webp`), as expected by
