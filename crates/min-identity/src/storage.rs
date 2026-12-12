@@ -87,22 +87,29 @@ fn save_identity_with(
     // crash before the write destroyed the previous identity.
     if force {
         write_owner_only_atomic_with(path, &bytes[..], before_write)?;
-    } else if !create_owner_only_if_absent_with(path, &bytes[..], before_write)? {
+    } else if !create_owner_only_if_absent_with(path, &bytes[..], Publish::NATIVE, before_write)? {
         return Err(StorageError::Exists(path.display().to_string()));
     }
     Ok(())
 }
 
-/// Infix of the staging file a write of a secret file uses beside it:
-/// `<path>.staging-<pid>-<n>`, unique to the write.
-const STAGING_INFIX: &str = ".staging-";
+// ---------------------------------------------------------------------------
+// Secret files: staging, publish, sweep (TASK-698, TASK-702, TASK-703, TASK-704).
+// The one copy: `min-store` (own prekeys, pair secrets), `min-cli` (db key,
+// wrapper state, TLS key) and `min-ffi` (sealed identity, salt, seed) write
+// their secret files through these.
+// ---------------------------------------------------------------------------
 
-/// Suffix of the one staging file earlier builds (`min-ffi`) used for every
-/// write of a path; only the sweep still names it, to remove a leftover.
-const LEGACY_STAGING_SUFFIX: &str = ".tmp";
+/// Infix of the staging file a write of the file at `path` goes through
+/// first: `<path>.staging-<pid>-<n>`, unique to the write.
+pub const STAGING_INFIX: &str = ".staging-";
 
-/// File names of the staging files of writes in flight in this process: the
-/// sweep leaves these alone.
+/// Suffix of the one staging file earlier builds used for every write of a
+/// path; only the sweep still names it, to remove one a crash left.
+pub const LEGACY_STAGING_SUFFIX: &str = ".tmp";
+
+/// File names of the staging files of writes in flight in this process, one
+/// entry per write: the sweep leaves these alone.
 static STAGING_IN_FLIGHT: std::sync::Mutex<Vec<std::ffi::OsString>> =
     std::sync::Mutex::new(Vec::new());
 
@@ -129,7 +136,7 @@ impl Staging {
         Self { path }
     }
 
-    /// Write `bytes` to a new owner-only staging file and fsync it.
+    /// Write `bytes` to the owner-only staging file and fsync it.
     fn fill(
         &self,
         bytes: &[u8],
@@ -137,9 +144,12 @@ impl Staging {
     ) -> std::io::Result<()> {
         let mut file = OpenOptions::new()
             .write(true)
-            .create_new(true)
+            .create(true)
+            .truncate(true)
             .mode(IDENTITY_FILE_MODE)
             .open(&self.path)?;
+        // `mode` applies only on creation; a leftover file keeps its old bits.
+        file.set_permissions(fs::Permissions::from_mode(IDENTITY_FILE_MODE))?;
         before_write()?;
         file.write_all(bytes)?;
         file.sync_all()
@@ -173,9 +183,12 @@ fn parent_dir(path: &Path) -> Option<&Path> {
     })
 }
 
-/// Remove the staging files beside `path` that no write in this process is
-/// using — ones a crash left. Each holds a copy of a secret, so every write
-/// of `path` sweeps first, before it changes anything.
+/// TASK-698 review: remove the staging files beside `path` that no write in
+/// this process is using — ones a crash or a failed removal left. A staging
+/// file holds a copy of a secret, so one left behind would outlive the file
+/// that replaced it. Every write of `path` sweeps first, before it changes
+/// anything, and returns the sweep's error. The in-flight list is held for
+/// the whole sweep, so a write that registered its name is never swept.
 fn sweep_staging(path: &Path) -> std::io::Result<()> {
     let (Some(dir), Some(target)) = (parent_dir(path), path.file_name()) else {
         return Ok(());
@@ -212,7 +225,8 @@ fn sweep_staging(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A rename or a new link is durable only once its directory entry is.
+/// AUDIT-4: a rename or a new link is durable only once its directory entry
+/// is; without this fsync a power loss can bring back the old file.
 fn sync_parent_dir(path: &Path) -> std::io::Result<()> {
     match parent_dir(path) {
         Some(dir) => fs::File::open(dir)?.sync_all(),
@@ -220,10 +234,47 @@ fn sync_parent_dir(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// TASK-704: replace the file at `path` with `bytes` atomically: an
-/// owner-only (`0600`) staging file beside it, fsync, rename, fsync of the
-/// directory. A reader sees the old bytes or the new ones, and a crash
-/// leaves the old file whole. Staging files a crash left are swept first.
+/// How [`create_owner_only_if_absent`] puts the staging file under its
+/// final name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Publish {
+    /// `link(2)`: fails when the target exists, across processes too.
+    HardLink,
+    /// Check that the target is absent, then `rename(2)`, both under the
+    /// process-wide publish lock: create-if-absent between the writers of
+    /// one process only. Android denies an app `link` on its data files
+    /// (TASK-703) and runs one process per app.
+    RenameUnderLock,
+}
+
+impl Publish {
+    /// The way this platform allows.
+    pub const NATIVE: Self = if cfg!(target_os = "android") {
+        Self::RenameUnderLock
+    } else {
+        Self::HardLink
+    };
+}
+
+/// Held across every rename of a secret file into place in this process,
+/// and by [`Publish::RenameUnderLock`] across its absence check as well, so
+/// no writer of this process can put a file under the name between the check
+/// and the rename.
+static PUBLISH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn publish_lock() -> std::sync::MutexGuard<'static, ()> {
+    PUBLISH_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Replace the file at `path` with `bytes` atomically: an owner-only
+/// (`0600`) staging file beside it, fsync, rename under the publish lock,
+/// fsync of the directory. A reader sees the old bytes or the new ones, and
+/// a crash leaves the old file whole. Staging files a crash left beside
+/// `path` are swept first; one this write fails to remove after an error is
+/// left to the next write's sweep, as the write's own error is the one
+/// returned.
 pub fn write_owner_only_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_owner_only_atomic_with(path, bytes, &mut || Ok(()))
 }
@@ -238,9 +289,10 @@ pub fn write_owner_only_atomic_with(
 ) -> std::io::Result<()> {
     sweep_staging(path)?;
     let staging = Staging::beside(path);
-    let renamed = staging
-        .fill(bytes, before_write)
-        .and_then(|()| fs::rename(&staging.path, path));
+    let renamed = staging.fill(bytes, before_write).and_then(|()| {
+        let _held = publish_lock();
+        fs::rename(&staging.path, path)
+    });
     if renamed.is_err() {
         let _ = fs::remove_file(&staging.path);
     }
@@ -249,37 +301,66 @@ pub fn write_owner_only_atomic_with(
     sync_parent_dir(path)
 }
 
-/// TASK-704: create the file at `path` holding `bytes` only if there is no
+/// TASK-698: create the file at `path` holding `bytes` only if there is no
 /// file there yet: `Ok(true)` when this call created it, `Ok(false)` when one
-/// was there. The bytes go to an owner-only staging file first and are
-/// fsynced; then the staging file is hard-linked to `path`. `link` fails when
-/// the target exists, so this is create-if-absent as `O_EXCL` is, but the
-/// name appears with its bytes already in it.
+/// was there. The bytes go to an owner-only staging file beside `path` first
+/// and are fsynced; then the staging file is put under the name
+/// ([`Publish::NATIVE`]), so the name appears with its bytes already in it.
+/// Opening `path` itself and writing it then let a reader in between find an
+/// empty file, and a crash leave one.
+///
+/// The staging file is removed before returning. A failure to remove it is
+/// not returned — once published, the file at `path` is the one, and on
+/// `Ok(false)` the caller must re-read — the next write of `path` sweeps it
+/// and returns that error instead.
+///
+/// TASK-702: `min-cli` creates its secret files with this too. There several
+/// processes may create the same file at once; the sweep of one can then
+/// remove another's staging file before it is linked, and that creator gets
+/// an I/O error — loud, with nothing under `path` from it — as a creator
+/// losing an `O_EXCL` race does.
+///
+/// TASK-703: Android's SELinux policy gives an app no `link` on its own data
+/// files, so there the staging file is renamed to `path` instead
+/// ([`Publish::RenameUnderLock`]): create-if-absent holds within the one
+/// process an Android app runs.
 pub fn create_owner_only_if_absent(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
-    create_owner_only_if_absent_with(path, bytes, &mut || Ok(()))
+    create_owner_only_if_absent_with(path, bytes, Publish::NATIVE, &mut || Ok(()))
 }
 
-/// [`create_owner_only_if_absent`] with a test seam: `before_write` runs
-/// right before the bytes go into the staging file.
+/// [`create_owner_only_if_absent`] with the publish way chosen, and a test
+/// seam: `before_write` runs right before the bytes go into the staging file.
 #[doc(hidden)]
 pub fn create_owner_only_if_absent_with(
     path: &Path,
     bytes: &[u8],
+    publish: Publish,
     before_write: &mut dyn FnMut() -> std::io::Result<()>,
 ) -> std::io::Result<bool> {
     sweep_staging(path)?;
     let staging = Staging::beside(path);
-    let linked =
-        staging
-            .fill(bytes, before_write)
-            .and_then(|()| match fs::hard_link(&staging.path, path) {
+    let published = staging
+        .fill(bytes, before_write)
+        .and_then(|()| match publish {
+            Publish::HardLink => match fs::hard_link(&staging.path, path) {
                 Ok(()) => Ok(true),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
                 Err(e) => Err(e),
-            });
+            },
+            Publish::RenameUnderLock => {
+                let _held = publish_lock();
+                match fs::symlink_metadata(path) {
+                    Ok(_) => Ok(false),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        fs::rename(&staging.path, path).map(|()| true)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        });
     let _ = fs::remove_file(&staging.path);
     drop(staging);
-    let created = linked?;
+    let created = published?;
     sync_parent_dir(path)?;
     Ok(created)
 }
@@ -466,6 +547,83 @@ mod tests {
         cleanup(&path);
         assert!(remaining.is_empty(), "leftovers not swept: {remaining:?}");
         assert_eq!(dir_entries, 1, "only the identity file must remain");
+    }
+
+    /// TASK-703 (moved from `min_store::own_prekeys` with the helper): the
+    /// way Android creates a secret file — rename under the process lock, as
+    /// the app may not `link` — keeps a file already under the name and
+    /// answers `false`; two writers racing on one absent path leave one file,
+    /// the winner's, and no staging file beside it.
+    #[test]
+    fn creating_by_rename_under_the_lock_keeps_an_existing_file_and_one_racer_wins() {
+        use std::sync::{Arc, Barrier};
+        const ROUNDS: usize = 500;
+        const MINE: &[u8] = b"slot-bytes-are-opaque-to-the-store";
+        const THEIRS: &[u8] = b"the other creator's epoch";
+        let create = |path: &Path, bytes: &[u8]| {
+            create_owner_only_if_absent_with(path, bytes, Publish::RenameUnderLock, &mut || Ok(()))
+        };
+
+        let sidecar = tempfile();
+        fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
+        fs::write(&sidecar, b"already here").unwrap();
+        let kept = create(&sidecar, MINE);
+        assert!(matches!(kept, Ok(false)), "{kept:?}");
+        assert_eq!(fs::read(&sidecar).unwrap(), b"already here");
+        fs::remove_file(&sidecar).unwrap();
+
+        let start = Arc::new(Barrier::new(2));
+        let end = Arc::new(Barrier::new(2));
+        let other = {
+            let (sidecar, start, end) = (sidecar.clone(), start.clone(), end.clone());
+            std::thread::spawn(move || {
+                let mut won = Vec::new();
+                for _ in 0..ROUNDS {
+                    start.wait();
+                    won.push(create(&sidecar, THEIRS).map_err(|e| e.to_string()));
+                    end.wait();
+                    end.wait();
+                }
+                won
+            })
+        };
+        let mut wrong = Vec::new();
+        for round in 0..ROUNDS {
+            start.wait();
+            let mine = create(&sidecar, MINE).map_err(|e| e.to_string());
+            end.wait();
+            let held = fs::read(&sidecar).ok();
+            wrong.push((round, mine, held));
+            let _ = fs::remove_file(&sidecar);
+            end.wait();
+        }
+        let theirs = other.join().unwrap();
+        let dir = sidecar.parent().unwrap();
+        let prefix = sidecar.file_name().unwrap().to_string_lossy().into_owned();
+        let left: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(&prefix))
+            .collect();
+        cleanup(&sidecar);
+
+        assert!(left.is_empty(), "left beside the sidecar: {left:?}");
+        let wrong: Vec<_> = wrong
+            .into_iter()
+            .zip(theirs)
+            .filter(|((_, mine, held), their)| match (mine, their) {
+                (Ok(true), Ok(false)) => held.as_deref() != Some(MINE),
+                (Ok(false), Ok(true)) => held.as_deref() != Some(THEIRS),
+                _ => true,
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "{} of {ROUNDS} rounds did not leave one file, the first: {:?}",
+            wrong.len(),
+            wrong.first()
+        );
     }
 
     #[test]

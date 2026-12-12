@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use zeroize::Zeroizing;
 
-use crate::own_prekeys::write_owner_only_atomic;
 use crate::{cells, open_with, seal_with, Result, Store, StoreError};
+use min_identity::storage::write_owner_only_atomic;
 
 /// Suffix appended to the database file name to name the sidecar.
 pub const PAIR_SECRETS_SUFFIX: &str = "-pair-secrets";
@@ -114,7 +114,7 @@ pub struct SealedPairSecrets {
 impl SealedPairSecrets {
     /// Replace the sidecar atomically (tmp, fsync, rename).
     pub fn write(self) -> Result<()> {
-        write_owner_only_atomic(&self.path, &self.blob)
+        Ok(write_owner_only_atomic(&self.path, &self.blob)?)
     }
 }
 

@@ -146,8 +146,13 @@ impl NodeApi {
         before_write: &mut dyn FnMut() -> std::io::Result<()>,
     ) -> Result<bool, FfiError> {
         Self::ensure_parent_0700(path)?;
-        min_identity::storage::create_owner_only_if_absent_with(path, bytes, before_write)
-            .map_err(|e| FfiError::Io(e.to_string()))
+        min_identity::storage::create_owner_only_if_absent_with(
+            path,
+            bytes,
+            min_identity::storage::Publish::NATIVE,
+            before_write,
+        )
+        .map_err(|e| FfiError::Io(e.to_string()))
     }
 
     fn ensure_parent_0700(path: &std::path::Path) -> Result<(), FfiError> {
@@ -261,6 +266,17 @@ impl NodeApi {
         phrase: &str,
         force: bool,
     ) -> Result<(), FfiError> {
+        self.write_sealed_entropy_with(name, phrase, force, &mut || Ok(()))
+    }
+
+    /// [`Self::write_sealed_entropy`] with the seam of [`Self::atomic_write_0600_with`].
+    pub(super) fn write_sealed_entropy_with(
+        &self,
+        name: &str,
+        phrase: &str,
+        force: bool,
+        before_write: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> Result<(), FfiError> {
         // SEC-9: dek_unlocked() — a short Mutex lock; `Locked` ⇒ refusal,
         // NOT a silent no-op of the `None` branch.
         let Some(dek) = self.dek_unlocked()? else {
@@ -278,7 +294,15 @@ impl NodeApi {
             MNEMONIC_AT_REST_DOMAIN,
             MNEMONIC_AT_REST_PLACE,
         );
-        Self::atomic_write_0600(&path, &blob)
+        if force {
+            return Self::atomic_write_0600_with(&path, &blob, before_write);
+        }
+        // TASK-704: as in `write_identity`, a seed that appears after the
+        // `exists` check above is not replaced.
+        if !Self::create_0600_if_absent_with(&path, &blob, before_write)? {
+            return Err(FfiError::AlreadyExists(path.display().to_string()));
+        }
+        Ok(())
     }
 
     /// Path to the `messages.db` of identity `name`.

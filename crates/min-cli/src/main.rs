@@ -629,13 +629,13 @@ fn endpoint_hint(
 ///
 /// TASK-702: the file appears under its name with all its bytes in it and
 /// its directory entry fsynced
-/// ([`min_store::own_prekeys::create_owner_only_if_absent`]). Creating it
+/// ([`min_identity::storage::create_owner_only_if_absent`]). Creating it
 /// under its name first and writing it then let a second `min` process read
 /// an empty key file, and a power loss leave a half-written or vanished
 /// `db.key` beside a database already encrypted under it. Staging files a
 /// crash left beside `path` go with the next create of `path`.
 fn create_secret_file(path: &std::path::Path, contents: &str) -> Result<()> {
-    let created = min_store::own_prekeys::create_owner_only_if_absent(path, contents.as_bytes())
+    let created = min_identity::storage::create_owner_only_if_absent(path, contents.as_bytes())
         .with_context(|| format!("create {}", path.display()))?;
     if !created {
         return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))

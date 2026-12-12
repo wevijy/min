@@ -38,6 +38,29 @@ fn a_create_does_not_replace_an_identity_that_appeared_meanwhile() {
     assert_eq!(on_disk.expect("their identity loads"), theirs.hash());
 }
 
+/// `write_sealed_entropy(force = false)`: a seed written for the same name
+/// after the existence check must survive, and this write must report
+/// `AlreadyExists` instead of renaming over it.
+#[test]
+fn a_seed_create_does_not_replace_a_seed_that_appeared_meanwhile() {
+    let dir = config_dir("seed");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x5Au8; 32]))
+        .expect("NodeApi::new");
+    let (_, theirs) = PrivateIdentity::generate_with_mnemonic();
+    let (_, mine) = PrivateIdentity::generate_with_mnemonic();
+    let result = api.write_sealed_entropy_with("alice", &mine, false, &mut || {
+        api.write_sealed_entropy("alice", &theirs, false)
+            .map_err(|e| std::io::Error::other(e.to_string()))
+    });
+    let on_disk = api.identity_mnemonic("alice".into());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        matches!(result, Err(FfiError::AlreadyExists(_))),
+        "expected AlreadyExists, got {result:?}"
+    );
+    assert_eq!(on_disk.expect("their seed reads back"), theirs);
+}
+
 /// Two writes of one path that overlap: the file ends up holding the whole
 /// bytes of one of them, and a write that reports an error has not written
 /// the file. One shared `<path>.tmp` let the second writer's rename publish
