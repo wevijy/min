@@ -9359,6 +9359,7 @@ mod pair_transfer_node_tests {
             &KEY,
             &LINK,
             crate::link::state::LinkRole::Responder.tx_dir(),
+            pkt.context,
             &pkt.encrypted_token,
         )
         .unwrap();
@@ -10022,7 +10023,8 @@ mod pair_carry_direct_tests {
                 });
             assert!(evicted.is_none(), "scene: the only Link");
             let dir = crate::link::state::LinkRole::Responder.tx_dir();
-            let sealed = min_crypto::seal_link(&key, &link_id, dir, 0, b"frame");
+            let sealed =
+                min_crypto::seal_link(&key, &link_id, dir, min_packet::CONTEXT_NONE, 0, b"frame");
             let data = DataPacket::new_for_link(link_id, sealed, min_packet::CONTEXT_NONE);
             let config = crate::config::Config::default();
             let gate = crate::propagation::PropagationGate::from_config(&config.propagation);
@@ -13550,6 +13552,7 @@ mod bundle_relay_node_tests {
                 &KEY,
                 &link_id,
                 crate::link::state::LinkRole::Responder.tx_dir(),
+                min_packet::CONTEXT_PQ_BUNDLE_REQ,
                 0,
                 &min_ratchet::pq_bundle::encode_bundle_busy(30),
             );

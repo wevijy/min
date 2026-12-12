@@ -158,7 +158,7 @@ fn encrypt_link_packet(
     context: u8,
     session_role: crate::link::state::LinkRole,
 ) -> min_packet::DataPacket {
-    let cipher = min_crypto::seal_link(key, &link_id, session_role.rx_dir(), 0, plain);
+    let cipher = min_crypto::seal_link(key, &link_id, session_role.rx_dir(), context, 0, plain);
     min_packet::DataPacket::new_for_link(link_id, cipher, context)
 }
 
@@ -618,4 +618,44 @@ fn g8_malformed_request_dropped_no_panic() {
         &no_stamp_gate(),
     );
     assert_eq!(outcome, opened_only(link_id));
+}
+
+/// TASK-679: the packet context is bound into the Link AEAD. A genuine pair
+/// ack relabelled on the path as a plain payload (`CONTEXT_NONE`) must not
+/// open; the same packet under its own context does.
+#[test]
+fn link_context_relabel_fails_open() {
+    let link_id = [0xC1u8; 16];
+    let key = [0xC2u8; 64];
+    let role = crate::link::state::LinkRole::Responder;
+    let mut registry = crate::link::state::LinkRegistry::new();
+    let _ = registry.insert(session_with_role(link_id, key, role));
+    let ack = min_crypto::pair_envelope::pair_ack(&[0x42u8; 32]);
+    let genuine = encrypt_link_packet(link_id, &key, &ack, min_packet::CONTEXT_PAIR_ACK, role);
+
+    let mut relabelled = genuine.clone();
+    relabelled.context = min_packet::CONTEXT_NONE;
+    let outcome = handle_incoming_link_data(
+        Clock::real(),
+        &relabelled,
+        &mut registry,
+        None,
+        &mut NonceTracker::new(),
+        0,
+        &no_stamp_gate(),
+    );
+    assert_eq!(outcome.opened, None, "a relabelled context must not open");
+
+    // Live control: the untouched packet opens on the same scene.
+    let outcome = handle_incoming_link_data(
+        Clock::real(),
+        &genuine,
+        &mut registry,
+        None,
+        &mut NonceTracker::new(),
+        0,
+        &no_stamp_gate(),
+    );
+    assert_eq!(outcome.opened, Some(link_id));
+    assert_eq!(outcome.pair_ack.as_deref(), Some(&ack[..]));
 }

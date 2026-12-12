@@ -58,7 +58,14 @@ fn session() -> LinkSession {
 }
 
 fn link_packet(context: u8, plain: &[u8]) -> DataPacket {
-    let encrypted = min_crypto::seal_link(&KEY, &LINK_ID, LinkRole::Responder.rx_dir(), 0, plain);
+    let encrypted = min_crypto::seal_link(
+        &KEY,
+        &LINK_ID,
+        LinkRole::Responder.rx_dir(),
+        context,
+        0,
+        plain,
+    );
     DataPacket::new_for_link(LINK_ID, encrypted, context)
 }
 

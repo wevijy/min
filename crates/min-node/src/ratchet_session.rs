@@ -3,7 +3,7 @@
 //! app-message encrypt/decrypt over direct Link (sans-io).
 //!
 //! Wire — `DataPacket-over-Link` with `ctx = CONTEXT_RATCHET` (0x10):
-//!   `seal_link(link_key, link_id, dir, flags, plain)`
+//!   `seal_link(link_key, link_id, dir, CONTEXT_RATCHET, flags, plain)`
 //!   - `flags = F_MLS_HANDSHAKE` ⇒ `plain` = handshake-stream
 //!     (subtype-prefixed, see [`min_ratchet::handshake`]);
 //!   - `flags = F_MLS_APP_MESSAGE` ⇒ `plain` = TLS-bytes MLS PrivateMessage
@@ -399,7 +399,14 @@ pub fn wrap_for_ratchet(
     wrapper_flags: u8,
     link_key: &[u8; 64],
 ) -> Vec<u8> {
-    min_crypto::seal_link(link_key, link_id, dir, wrapper_flags, plain)
+    min_crypto::seal_link(
+        link_key,
+        link_id,
+        dir,
+        CONTEXT_RATCHET,
+        wrapper_flags,
+        plain,
+    )
 }
 
 /// Mirror of [`wrap_for_ratchet`]: `open_link` → `(wrapper_flags, plain)`.
@@ -411,7 +418,7 @@ pub fn unwrap_ratchet(
     dir: u8,
     link_key: &[u8; 64],
 ) -> Result<(u8, Vec<u8>), RatchetSessionError> {
-    min_crypto::open_link(link_key, link_id, dir, wrapped)
+    min_crypto::open_link(link_key, link_id, dir, CONTEXT_RATCHET, wrapped)
         .map_err(|e| RatchetSessionError::Wrap(e.to_string()))
 }
 

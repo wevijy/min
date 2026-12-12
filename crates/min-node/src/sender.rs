@@ -67,7 +67,14 @@ pub fn build_ratchet_datapacket(
     wrapper_flags: u8,
     link_key: &[u8; 64],
 ) -> Vec<u8> {
-    let wrapped = min_crypto::seal_link(link_key, link_id, dir, wrapper_flags, plain);
+    let wrapped = min_crypto::seal_link(
+        link_key,
+        link_id,
+        dir,
+        min_packet::CONTEXT_RATCHET,
+        wrapper_flags,
+        plain,
+    );
     let packet = DataPacket::new_for_link(*link_id, wrapped, min_packet::CONTEXT_RATCHET);
     let wire = packet.to_bytes();
     if let Err(e) = mtu::ensure_relayable(&wire) {

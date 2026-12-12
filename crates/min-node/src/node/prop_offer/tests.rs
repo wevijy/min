@@ -127,6 +127,7 @@ fn answered(frames: &[Vec<u8>], dk: &[u8; 64]) -> Vec<u8> {
         dk,
         &LINK,
         LinkRole::Responder.tx_dir(),
+        pkt.context,
         &pkt.encrypted_token,
     )
     .expect("the session's own key opens it");

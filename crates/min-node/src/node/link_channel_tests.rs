@@ -85,7 +85,14 @@ async fn a_channel_frame_is_proved_back_the_way_it_came() {
         data: message().to_bytes().unwrap(),
     }
     .to_bytes();
-    let sealed = min_crypto::seal_link(&KEY, &LINK_ID, LinkRole::Initiator.tx_dir(), 0, &frame);
+    let sealed = min_crypto::seal_link(
+        &KEY,
+        &LINK_ID,
+        LinkRole::Initiator.tx_dir(),
+        CHANNEL_CONTEXT,
+        0,
+        &frame,
+    );
     let data = DataPacket::new_for_link(LINK_ID, sealed, CHANNEL_CONTEXT);
     let from = TransportAddr::Tcp("127.0.0.1:7".parse().unwrap());
     let config = Config::default();
@@ -119,6 +126,7 @@ async fn a_channel_frame_is_proved_back_the_way_it_came() {
         &KEY,
         &LINK_ID,
         LinkRole::Responder.tx_dir(),
+        proof.context,
         &proof.encrypted_token,
     )
     .expect("sealed under the Link key, in the responder's direction");

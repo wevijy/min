@@ -94,6 +94,7 @@ async fn resource_2node_loopback_100kb_byte_equal() {
                             dk,
                             lid,
                             min_crypto::LINK_DIR_INITIATOR,
+                            dp.context,
                             &dp.encrypted_token,
                         ) else {
                             continue;
@@ -104,6 +105,7 @@ async fn resource_2node_loopback_100kb_byte_equal() {
                                 dk,
                                 lid,
                                 min_crypto::LINK_DIR_RESPONDER,
+                                ctx,
                                 0,
                                 &pl,
                             );
@@ -144,8 +146,9 @@ async fn resource_2node_loopback_100kb_byte_equal() {
     };
 
     let lid = built.pending.expected_link_id;
-    let seal_a =
-        |pl: &[u8]| min_crypto::seal_link(&dk_a, &lid, min_crypto::LINK_DIR_INITIATOR, 0, pl);
+    let seal_a = |ctx: u8, pl: &[u8]| {
+        min_crypto::seal_link(&dk_a, &lid, min_crypto::LINK_DIR_INITIATOR, ctx, 0, pl)
+    };
     let mut a_state = ResourceLinkState::new(dk_a);
     let (_h, (ctx0, adv0)) = a_state
         .start_send(
@@ -154,7 +157,7 @@ async fn resource_2node_loopback_100kb_byte_equal() {
             &[0xC1, 0xC2, 0xC3, 0xC4],
         )
         .expect("start_send");
-    let adv_pkt = DataPacket::new_for_link(lid, seal_a(&adv0), ctx0);
+    let adv_pkt = DataPacket::new_for_link(lid, seal_a(ctx0, &adv0), ctx0);
     client.send_data(&adv_pkt).await.expect("send ADV");
 
     let drive = async {
@@ -165,13 +168,14 @@ async fn resource_2node_loopback_100kb_byte_equal() {
                         &dk_a,
                         &lid,
                         min_crypto::LINK_DIR_RESPONDER,
+                        dp.context,
                         &dp.encrypted_token,
                     ) else {
                         continue;
                     };
                     let r = a_state.route(dp.context, &plain, 0.0);
                     for (ctx, pl) in r.sends {
-                        let pkt = DataPacket::new_for_link(lid, seal_a(&pl), ctx);
+                        let pkt = DataPacket::new_for_link(lid, seal_a(ctx, &pl), ctx);
                         if client.send_data(&pkt).await.is_err() {
                             return;
                         }

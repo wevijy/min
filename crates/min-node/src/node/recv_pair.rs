@@ -186,7 +186,8 @@ pub(super) async fn reack_on_link<T: Transport>(
         return;
     };
     for ack in acks {
-        let sealed = min_crypto::seal_link(&key, &link_id, dir, 0, &ack);
+        let sealed =
+            min_crypto::seal_link(&key, &link_id, dir, min_packet::CONTEXT_PAIR_ACK, 0, &ack);
         let pkt = DataPacket::new_for_link(link_id, sealed, min_packet::CONTEXT_PAIR_ACK);
         transport.broadcast(pkt.to_bytes()).await;
         if let Some(sink) = events_tx {
@@ -213,7 +214,8 @@ fn pair_ack_packet(
         .derived_key(&link_id)
         .zip(links.get(&link_id).map(|s| s.role.tx_dir()));
     if let (true, Some((key, dir))) = (to_sender, sealing) {
-        let sealed = min_crypto::seal_link(&key, &link_id, dir, 0, ack);
+        let sealed =
+            min_crypto::seal_link(&key, &link_id, dir, min_packet::CONTEXT_PAIR_ACK, 0, ack);
         let pkt = DataPacket::new_for_link(link_id, sealed, min_packet::CONTEXT_PAIR_ACK);
         return (pkt.to_bytes(), PairCounter::AckSentLink);
     }

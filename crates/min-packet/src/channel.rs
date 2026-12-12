@@ -37,9 +37,10 @@ pub const CHANNEL_CONTEXT: u8 = 0x0E;
 /// sender that only its peer could have written it, and the sequence, unlike
 /// a packet hash, survives a resend, which is sealed afresh.
 ///
-/// The context byte itself is in clear and NOT in the Link AAD
-/// (`min_crypto::link`: `link_id ‖ dir ‖ flags`), so it is not what makes a
-/// body a proof: see [`CHANNEL_PROOF_TAG`].
+/// The context byte travels in clear but is in the Link AAD since TASK-679
+/// (`min_crypto::link`: `link_id ‖ dir ‖ flags ‖ context`), so a relabelled
+/// packet does not open. [`CHANNEL_PROOF_TAG`] predates that binding and
+/// stays as a second, body-level check.
 pub const CHANNEL_PROOF_CONTEXT: u8 = 0xFD;
 /// Domain tag that opens every Channel proof body, ASCII `min-chpf`.
 ///
@@ -51,8 +52,8 @@ pub const CHANNEL_PROOF_CONTEXT: u8 = 0xFD;
 /// and the sender stopped resending it. With the tag a body is a proof only
 /// if it opens with these 8 bytes, which no fixed-format Link payload of the
 /// peer starts with and a keystream-whitened Resource part matches with
-/// probability 2^-64. Binding the context into the AAD for every context is
-/// a separate wire change.
+/// probability 2^-64. Binding the context into the AAD for every context
+/// came after (TASK-679) and closes the relabel on its own; the tag is kept.
 pub const CHANNEL_PROOF_TAG: [u8; 8] = [0x6D, 0x69, 0x6E, 0x2D, 0x63, 0x68, 0x70, 0x66];
 /// Width of a Channel proof's body: [`CHANNEL_PROOF_TAG`] ‖ the proved
 /// `sequence`, `u16` big-endian.

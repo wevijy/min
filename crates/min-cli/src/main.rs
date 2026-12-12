@@ -1584,10 +1584,11 @@ async fn link_initiator(
         &derived_key,
         &expected_link_id,
         min_crypto::LINK_DIR_INITIATOR,
+        min_packet::CONTEXT_NONE,
         0,
         plaintext.as_bytes(),
     );
-    let link_data = DataPacket::new_for_link(expected_link_id, cipher, 0x00);
+    let link_data = DataPacket::new_for_link(expected_link_id, cipher, min_packet::CONTEXT_NONE);
     client
         .send_data(&link_data)
         .await

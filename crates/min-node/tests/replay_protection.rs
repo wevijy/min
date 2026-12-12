@@ -60,7 +60,14 @@ fn link_datapacket(plain: &[u8]) -> DataPacket {
     // WIRE-CRYPTO-2 S4: session role=Responder ⇒ peer (sender) dir = rx_dir =
     // LINK_DIR_INITIATOR. seal_link replaces the Token+WireToken wrapper; the replay-id
     // is now the 24 B AEAD nonce (see the boot-replay test below).
-    let encrypted = min_crypto::seal_link(&KEY, &LINK_ID, LinkRole::Responder.rx_dir(), 0, plain);
+    let encrypted = min_crypto::seal_link(
+        &KEY,
+        &LINK_ID,
+        LinkRole::Responder.rx_dir(),
+        CONTEXT_NONE,
+        0,
+        plain,
+    );
     DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
 }
 
