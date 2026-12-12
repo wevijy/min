@@ -69,8 +69,11 @@ import org.min.android.ui.components.BatteryExemptionSheet
 import org.min.android.ui.gate.BluetoothGateScreen
 import org.min.android.ui.gate.rememberBluetoothGateBlocker
 import org.min.android.ui.recovery.RecoveryGateScreen
+import org.min.android.ui.theme.BUTTON_NAV_DARK_SCRIM
+import org.min.android.ui.theme.BUTTON_NAV_LIGHT_SCRIM
 import org.min.android.ui.theme.MinTheme
 import org.min.android.ui.theme.SystemBarAppearance
+import org.min.android.ui.theme.isButtonNavigation
 import org.min.android.ui.theme.resolveAppDark
 import org.min.android.ui.theme.systemBarAppearance
 import timber.log.Timber
@@ -233,17 +236,24 @@ class MainActivity : FragmentActivity() {
 
     /**
      * TASK-680: edge-to-edge with the icon contrast of [bars] instead of the phone's
-     * uiMode. `SystemBarStyle.auto` is kept, so everything else stays as the default:
-     * transparent bars and the system's own contrast scrim under 3-button navigation
-     * (on API 29+ = minSdk an `auto` style never uses its scrim arguments).
+     * uiMode. The status bar and the gesture handle keep `SystemBarStyle.auto`, i.e.
+     * transparent (on API 29+ = minSdk an `auto` style never uses its scrim arguments).
+     * Under 3-button navigation the bar gets our own scrim in the phone's theme, see
+     * [SystemBarAppearance.navigationBarScrim].
      */
     private fun applySystemBars(bars: SystemBarAppearance) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) {
                 !bars.lightStatusBars
             },
-            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) {
-                !bars.lightNavigationBars
+            navigationBarStyle = when {
+                !bars.navigationBarScrim ->
+                    SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) {
+                        !bars.lightNavigationBars
+                    }
+                bars.lightNavigationBars ->
+                    SystemBarStyle.light(BUTTON_NAV_LIGHT_SCRIM, BUTTON_NAV_DARK_SCRIM)
+                else -> SystemBarStyle.dark(BUTTON_NAV_DARK_SCRIM)
             },
         )
     }
@@ -278,9 +288,10 @@ class MainActivity : FragmentActivity() {
             val iface = MinApp.from(this).interfaceStore
             val phoneDark = isSystemInDarkTheme()
             val useDark = resolveAppDark(iface.themeMode, phoneDark)
-            // TASK-680: the bar icons follow the theme the app draws; keyed on the
-            // appearance, so a change of the setting re-applies it.
-            val bars = systemBarAppearance(iface.themeMode, phoneDark)
+            // TASK-680: the bar icons follow the theme the app draws, the 3-button bar
+            // the phone's; keyed on the appearance, so a change of the setting or of
+            // the navigation mode re-applies it.
+            val bars = systemBarAppearance(iface.themeMode, phoneDark, isButtonNavigation())
             DisposableEffect(bars) {
                 applySystemBars(bars)
                 onDispose {}
