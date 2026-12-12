@@ -80,6 +80,50 @@ fn import_by_fd_then_read_then_delete() {
     assert!(matches!(gone, Err(FfiError::NotFound(_))), "{gone:?}");
 }
 
+/// TASK-708: a photo sent as a file goes byte-for-byte, its EXIF segment
+/// (GPS included) with it: the import seals what it reads and strips nothing.
+#[test]
+fn a_jpeg_imported_as_a_file_keeps_its_exif_gps() {
+    let (dir, api) = scene("exif");
+    // SOI, APP1 "Exif\0\0" with a TIFF header and the GPS IFD pointer tag
+    // (0x8825), then a scan of filler and EOI.
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x1C];
+    jpeg.extend_from_slice(b"Exif\0\0");
+    jpeg.extend_from_slice(&[b'I', b'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00]);
+    jpeg.extend_from_slice(&[0x01, 0x00, 0x25, 0x88, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00]);
+    jpeg.extend_from_slice(&[0xFF, 0xDA]);
+    jpeg.extend_from_slice(&plaintext(100_000));
+    jpeg.extend_from_slice(&[0xFF, 0xD9]);
+    let source = dir.join("IMG_0001.jpg");
+    std::fs::write(&source, &jpeg).expect("source");
+    let fd = std::fs::File::open(&source).expect("open").into_raw_fd();
+    let rt = runtime();
+    let imported = rt
+        .block_on(api.file_import_fd(
+            "alice".into(),
+            fd,
+            "IMG_0001.jpg".into(),
+            "image/jpeg".into(),
+            None,
+            u64::MAX,
+        ))
+        .expect("import");
+    let back = rt
+        .block_on(api.file_read("alice".into(), imported.file_id_hex, 0, jpeg.len() as u64))
+        .expect("read");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(back.len(), jpeg.len(), "whole file read back");
+    assert!(
+        back == jpeg,
+        "the sealed photo is the picked one, byte for byte"
+    );
+    let gps_tag = [0x25, 0x88];
+    assert!(
+        back.windows(6).any(|w| w == b"Exif\0\0") && back.windows(2).any(|w| w == gps_tag),
+        "EXIF and its GPS pointer are still there"
+    );
+}
+
 #[test]
 fn bad_arguments_are_refused() {
     let (dir, api) = scene("args");

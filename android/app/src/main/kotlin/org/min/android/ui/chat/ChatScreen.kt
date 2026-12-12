@@ -193,7 +193,27 @@ fun ChatScreen(
     // camera wrote it. We shrink it before sending (two orders of magnitude in packet count),
     // but the choice stays with the person — the decision of 2026-08-22: silent
     // quality degradation is dishonest. The dialog shows the cost of both options.
-    var pendingImage by remember { mutableStateOf<Pair<ByteArray, ImageAttachment.Encoded>?>(null) }
+    var pendingImage by remember {
+        mutableStateOf<Triple<ByteArray, ImageAttachment.Encoded, android.net.Uri>?>(null)
+    }
+
+    // TASK-708: a picture inline under the cap; an original over it by reference.
+    fun sendPicture(uri: android.net.Uri, type: String, bytes: ByteArray, isOriginal: Boolean) {
+        val limits = MinApp.from(ctx).fileLimitsStore
+        when (imageRoute(bytes.size.toLong(), isSaved, isOriginal, limits::refusesSend)) {
+            ImageRoute.REFUSED -> nodeVm.showError(R.string.image_send_original_over_limit)
+            ImageRoute.FILE -> guardedSend {
+                nodeVm.messaging.sendFile(peerHashHex, uri, draft.trim(), pendingReply)
+                draft = ""
+                pendingReply = null
+            }
+            ImageRoute.INLINE -> guardedSend {
+                nodeVm.messaging.attach(peerHashHex, isSaved, draft.trim(), pendingReply, image = type to bytes)
+                draft = ""
+                pendingReply = null
+            }
+        }
+    }
     // TASK-190: reading the picked file and re-encoding the image run off the
     // main thread — a camera photo is megabytes and a decode+encode pass.
     val pickScope = rememberCoroutineScope()
@@ -218,15 +238,10 @@ fun ChatScreen(
                     // and to say so (TASK-554: this used to end in silence).
                     encoded == null -> undecodableImageNotice(encoded)?.let(nodeVm::showError)
                     // The original is already smaller than the compressed one: nothing to ask.
-                    !encoded.recompressed -> guardedSend {
-                        nodeVm.messaging.attach(
-                            peerHashHex, isSaved, draft.trim(), pendingReply,
-                            image = encoded.type to encoded.bytes,
-                        )
-                        draft = ""
-                        pendingReply = null
-                    }
-                    else -> pendingImage = bytes to encoded
+                    // TASK-708: an animated original kept as is can be over the inline cap.
+                    // Its bytes are the picked file itself, so the file path sends the same content.
+                    !encoded.recompressed -> sendPicture(uri, encoded.type, encoded.bytes, isOriginal = true)
+                    else -> pendingImage = Triple(bytes, encoded, uri)
                 }
             }
         }
@@ -803,17 +818,14 @@ fun ChatScreen(
 
         // MEDIA-IMAGE-RECOMPRESS: choice "compressed or original". Both branches go
         // through guardedSend — the TOFU confirmation is not bypassed by an attachment.
-        pendingImage?.let { (original, encoded) ->
+        pendingImage?.let { (original, encoded, uri) ->
             ImageSendDialog(
                 original = original,
                 encoded = encoded,
-                onSend = { type, bytes ->
+                onSend = { type, bytes, isOriginal ->
                     pendingImage = null
-                    guardedSend {
-                        nodeVm.messaging.attach(peerHashHex, isSaved, draft.trim(), pendingReply, image = type to bytes)
-                        draft = ""
-                        pendingReply = null
-                    }
+                    // TASK-708: a camera original is megabytes, over the inline cap.
+                    sendPicture(uri, type, bytes, isOriginal)
                 },
                 onDismiss = { pendingImage = null },
             )
@@ -1070,6 +1082,40 @@ internal fun isYesterday(ms: Long, now: Long): Boolean {
 /** TASK-554: what to tell when a picked file did not decode as a picture; null when it did. */
 internal fun undecodableImageNotice(encoded: ImageAttachment.Encoded?): Int? =
     if (encoded == null) R.string.image_send_undecodable else null
+
+/** TASK-708: how a picked picture leaves the chat. */
+internal enum class ImageRoute {
+    /** Inside the message, as a picture (`sendLxmf` `image`). */
+    INLINE,
+
+    /** By reference through the file path (`sendFile`); the peer pulls it. */
+    FILE,
+
+    /** Over this device's file send limit too: not sent, and the chat says why. */
+    REFUSED,
+}
+
+/**
+ * TASK-708: the route of a picture of [size] bytes. A camera original of
+ * megabytes is over the inline cap, and the node refused it with a bare
+ * "failed" mark; it goes by reference instead, as a picked file does. A note
+ * in Saved stays on the device under the store's larger cap, so it keeps the
+ * inline path whatever its size.
+ *
+ * Only an [isOriginal] choice may take the file path: it sends the picked
+ * file byte for byte, EXIF and GPS included, so a shrunk choice goes as its
+ * own bytes whatever their size.
+ */
+internal fun imageRoute(
+    size: Long,
+    isSaved: Boolean,
+    isOriginal: Boolean,
+    refusesFile: (Long) -> Boolean,
+): ImageRoute = when {
+    isSaved || !isOriginal || size <= ImageAttachment.MAX_INLINE_BYTES -> ImageRoute.INLINE
+    refusesFile(size) -> ImageRoute.REFUSED
+    else -> ImageRoute.FILE
+}
 
 private fun refuseTooLarge(ctx: android.content.Context, limit: Int) {
     android.widget.Toast.makeText(

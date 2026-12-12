@@ -42,6 +42,25 @@ internal fun previewFrom(mmr: MediaMetadataRetriever, capBytes: Int): FilePrevie
     return FilePreview(durationMs.coerceIn(0, UInt.MAX_VALUE.toLong()).toUInt(), image)
 }
 
+/**
+ * TASK-708: what a picture sent as a file shows before the download — the
+ * same small frame a video carries, so the peer sees a photo, not a bare
+ * name. [open] is called twice: once for the bounds, once for the frame.
+ *
+ * @return `null` when the bytes do not decode as an image.
+ */
+fun imagePreview(open: () -> java.io.InputStream?, capBytes: Int): FilePreview? {
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    open()?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val opts = android.graphics.BitmapFactory.Options().apply {
+        inSampleSize = ImageAttachment.sampleSizeFor(bounds.outWidth, bounds.outHeight, FRAME_DECODE_EDGE)
+    }
+    val frame = open()?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) } ?: return null
+    val image = encodePreview(frame, capBytes) ?: return null
+    return FilePreview(0u, image)
+}
+
 /** The first rung of [PREVIEW_LADDER] under the target; else the smallest under the cap. */
 private fun encodePreview(frame: Bitmap, capBytes: Int): ByteArray? {
     var smallest: ByteArray? = null
