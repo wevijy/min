@@ -236,6 +236,7 @@ fn state_with_link() -> (NodeLoopState, Arc<PrivateIdentity>, Destination) {
     let mut state = minimal_state(dest.hash);
     let now = std::time::Instant::now();
     let evicted = state.link_registry.insert(LinkSession {
+        established_hops: None,
         link_id: LINK_ID,
         derived_key: Zeroizing::new(KEY),
         role: LinkRole::Responder,

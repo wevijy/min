@@ -172,6 +172,7 @@ const KEY: [u8; 64] = [0xCE; 64];
 fn session() -> LinkSession {
     let now = Instant::now();
     LinkSession {
+        established_hops: None,
         link_id: LINK_ID,
         derived_key: Zeroizing::new(KEY),
         role: LinkRole::Responder,

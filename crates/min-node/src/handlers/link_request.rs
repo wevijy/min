@@ -259,6 +259,7 @@ async fn answer_link_request<T: Transport>(
     let now = clock.now();
     let lp_wire = lp.to_bytes();
     let evicted = link_registry.insert(crate::link::state::LinkSession {
+        established_hops: Some(lr.hops),
         link_id,
         derived_key,
         role: crate::link::state::LinkRole::Responder,

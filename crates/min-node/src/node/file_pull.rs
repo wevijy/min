@@ -1290,6 +1290,7 @@ mod serve_refusal_tests {
         let now = std::time::Instant::now();
         let mut links = LinkRegistry::new();
         let _ = links.insert(LinkSession {
+            established_hops: None,
             link_id: LINK,
             derived_key: zeroize::Zeroizing::new(DK),
             role: LinkRole::Responder,

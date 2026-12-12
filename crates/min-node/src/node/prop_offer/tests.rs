@@ -46,6 +46,7 @@ fn tid(byte: u8) -> [u8; TRANSIENT_ID_LEN] {
 fn session() -> LinkSession {
     let now = Instant::now();
     LinkSession {
+        established_hops: None,
         link_id: LINK,
         derived_key: Zeroizing::new(DK),
         role: LinkRole::Responder,

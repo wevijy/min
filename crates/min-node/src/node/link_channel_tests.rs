@@ -47,6 +47,7 @@ fn state_with_channel(role: LinkRole) -> (NodeLoopState, PrivateIdentity, Destin
     let mut state = minimal_state(dest.hash);
     let now = Instant::now();
     let _ = state.link_registry.insert(LinkSession {
+        established_hops: None,
         link_id: LINK_ID,
         derived_key: Zeroizing::new(KEY),
         role,

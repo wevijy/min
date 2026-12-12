@@ -720,12 +720,15 @@ pub(super) async fn relink_stranded_sessions<T: Transport>(
 /// new connection; the peer resumes on it.
 ///
 /// Raised on the return rather than on the loss: before it there is no
-/// connection to carry the request. Unlike a BLE loss, the peer's distance
-/// does not gate it: a Link to a contact met by card runs on the pair's
-/// rendezvous address, so the distance read for the contact's own address
-/// is the card's 0 (measured in `hub_reconnect_e2e`: `Some(0)` for a Link
-/// raised at 1 hop), and that false 0 would leave the Link dead. A peer
-/// that really is the server dialled costs one needless handshake.
+/// connection to carry the request. Only a Link whose establishing packet
+/// came through a relay is raised again
+/// (`LinkSession::established_hops`): a Link to the neighbour itself has
+/// no transit to lose, and raising it splits what is in flight on it
+/// (`delivery_ack_bytes_sim`). Not the peer's distance, as for a BLE loss:
+/// a Link to a contact met by card runs on the pair's rendezvous address,
+/// so the distance read for the contact's own address is the card's 0
+/// (measured in `hub_reconnect_e2e`: `Some(0)` for a Link whose LinkProof
+/// came at 1 hop), and that false 0 would leave the Link dead.
 pub(super) async fn relink_returned_sessions<T: Transport>(
     back: &TransportAddr,
     links: &[[u8; min_packet::LINK_ID_LEN]],
@@ -745,13 +748,13 @@ pub(super) async fn relink_returned_sessions<T: Transport>(
 enum Through {
     /// A BLE neighbour left; a peer heard directly is left alone.
     BleGone,
-    /// A TCP connection this node dialled is back; every session goes.
+    /// A TCP connection this node dialled is back; a Link that did not
+    /// run through a relay is left alone.
     TcpBack,
 }
 
 /// TASK-654 / TASK-709: unbinds each secure session whose Link is in `links`
-/// (for [`Through::BleGone`], only one whose peer is farther than the
-/// neighbour) and raises its restore-Link at once.
+/// and ran beyond the neighbour, and raises its restore-Link at once.
 async fn relink_through<T: Transport>(
     links: &[[u8; min_packet::LINK_ID_LEN]],
     why: Through,
@@ -774,12 +777,27 @@ async fn relink_through<T: Transport>(
         // `hops` comes from the peer's announce, unsigned: a false 0 leaves
         // the session to the TASK-371 window, as before; a false count above
         // 0 costs one restore handshake. Neither moves traffic anywhere.
-        if why == Through::BleGone && !hops.is_some_and(|h| h > DIRECT_NEIGHBOUR_HOPS) {
+        // TASK-709: for a TCP return, the hops the Link's own establishing
+        // packet arrived with, not the peer's distance: a card-met contact's
+        // Link runs on the pair's rendezvous address, and the distance read
+        // for the contact's own address is the card's 0. A Link of unknown
+        // hops is left alone, as before.
+        let established = state
+            .link_registry
+            .get(link_id)
+            .and_then(|session| session.established_hops);
+        let beyond = match why {
+            Through::BleGone => hops.is_some_and(|h| h > DIRECT_NEIGHBOUR_HOPS),
+            Through::TcpBack => established.is_some_and(|h| h > DIRECT_LINK_HOPS),
+        };
+        debug!(link_id = %hex::encode(link_id), ?why, ?hops, ?established, beyond, "relink: a secure session's Link");
+        if !beyond {
             continue;
         }
         info!(
             peer = %hex::encode(dest),
             ?hops,
+            ?established,
             ?why,
             "TASK-654: the neighbour a secure session's Link went through dropped it — \
                 restore-Link at once"
@@ -793,3 +811,7 @@ async fn relink_through<T: Transport>(
 /// heard directly (measured in `dual_interface_neighbour_sim`: 0 for the
 /// direct arm, 1 through a relay).
 const DIRECT_NEIGHBOUR_HOPS: u8 = 0;
+
+/// TASK-709: the `hops` a Link's establishing packet arrives with from a
+/// peer that is the neighbour itself, with no relay between.
+const DIRECT_LINK_HOPS: u8 = 0;

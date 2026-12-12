@@ -290,6 +290,12 @@ pub struct LinkSession {
     /// answer in the `LinkProof`, never under `min_packet::RNS_MTU`. The
     /// Resource part of this Link is `min_packet::mtu::link_mdu_for(mtu)`.
     pub mtu: u32,
+    /// TASK-709: the `hops` of the packet that established this Link as it
+    /// reached us: the LinkRequest on the responder's side, the LinkProof
+    /// on the initiator's. A fact about this Link when it was made, not
+    /// about the peer's path now. `None` where no such packet was read (a
+    /// pre-auth PQ Link, tests).
+    pub established_hops: Option<u8>,
 }
 
 /// TASK-302: everything but the key, as [`TickAction`] does.
@@ -316,6 +322,7 @@ impl std::fmt::Debug for LinkSession {
             .field("source", &self.source)
             .field("pq", &self.pq)
             .field("mtu", &self.mtu)
+            .field("established_hops", &self.established_hops)
             .finish_non_exhaustive()
     }
 }

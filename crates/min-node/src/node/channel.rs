@@ -891,6 +891,7 @@ pub(super) async fn on_link_proof<T: Transport>(
     let link_id = pending.expected_link_id;
     let now = clock.now();
     let _ = state.link_registry.insert(crate::link::state::LinkSession {
+        established_hops: Some(lp.hops),
         link_id,
         derived_key: Zeroizing::new(dk),
         role: crate::link::state::LinkRole::Initiator,

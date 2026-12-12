@@ -62,6 +62,7 @@ fn pq_envelope_for(recipient: &PrivateIdentity, dest: [u8; ADDRESS_LEN], body: &
 fn session(kind: LinkTargetKind) -> LinkSession {
     let now = Instant::now();
     LinkSession {
+        established_hops: None,
         link_id: LINK_ID,
         derived_key: Zeroizing::new(KEY),
         role: LinkRole::Responder,

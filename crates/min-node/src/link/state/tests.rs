@@ -23,6 +23,7 @@ fn session_of_source(
     source: Option<TransportAddr>,
 ) -> LinkSession {
     LinkSession {
+        established_hops: None,
         link_id: link_id_of(n),
         derived_key: Zeroizing::new([0xCD; 64]),
         role,
@@ -57,6 +58,7 @@ fn registry_at_cap(t0: Instant) -> LinkRegistry {
 
 fn make_session(role: LinkRole, at: Instant) -> LinkSession {
     LinkSession {
+        established_hops: None,
         link_id: [0xAB; 16],
         derived_key: Zeroizing::new([0xCD; 64]),
         role,

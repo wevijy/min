@@ -33,6 +33,7 @@ const COST: u32 = 4;
 fn session(verified_identity: Option<[u8; 64]>) -> LinkSession {
     let now = Instant::now();
     LinkSession {
+        established_hops: None,
         link_id: LINK_ID,
         derived_key: Zeroizing::new(KEY),
         role: LinkRole::Responder,

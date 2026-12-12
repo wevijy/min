@@ -3333,6 +3333,7 @@ mod node_helper_tests {
         let now = Instant::now();
         let mut link_registry = LinkRegistry::new();
         let _ = link_registry.insert(LinkSession {
+            established_hops: None,
             link_id: LINK_ID,
             derived_key: Zeroizing::new([0x2Bu8; 64]),
             role: LinkRole::Responder,
@@ -3449,6 +3450,7 @@ mod node_helper_tests {
         // reasons — the registry is empty and the role is Initiator
         // outside the ceiling — so we assert this rather than silence it with `let _`.
         let evicted = link_registry.insert(crate::link::state::LinkSession {
+            established_hops: None,
             link_id,
             derived_key: Zeroizing::new([0x33u8; 64]),
             role: crate::link::state::LinkRole::Initiator,
@@ -6838,6 +6840,7 @@ mod group_meta_resource_push {
         let mut reg = LinkRegistry::new();
         let now = std::time::Instant::now();
         let evicted = reg.insert(crate::link::state::LinkSession {
+            established_hops: None,
             link_id,
             derived_key: Zeroizing::new(link_key),
             role: crate::link::state::LinkRole::Initiator,
@@ -9281,6 +9284,7 @@ mod pair_transfer_node_tests {
             .state
             .link_registry
             .insert(crate::link::state::LinkSession {
+                established_hops: None,
                 link_id,
                 derived_key: zeroize::Zeroizing::new([0x2B; 64]),
                 role: crate::link::state::LinkRole::Responder,
@@ -10005,6 +10009,7 @@ mod pair_carry_direct_tests {
                 .state
                 .link_registry
                 .insert(crate::link::state::LinkSession {
+                    established_hops: None,
                     link_id,
                     derived_key: Zeroizing::new(key),
                     role: crate::link::state::LinkRole::Initiator,
@@ -12153,6 +12158,7 @@ mod bundle_relay_node_tests {
                 .state
                 .link_registry
                 .insert(crate::link::state::LinkSession {
+                    established_hops: None,
                     link_id,
                     derived_key: Zeroizing::new(KEY),
                     role,
@@ -14877,6 +14883,7 @@ mod first_contact_a4_gate_tests {
         );
         let now = std::time::Instant::now();
         let mut session = LinkSession {
+            established_hops: None,
             link_id: LINK_ID,
             derived_key: Zeroizing::new(LINK_KEY),
             role: LinkRole::Responder,

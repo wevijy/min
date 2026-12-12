@@ -34,6 +34,7 @@ impl End {
     fn new(role: LinkRole, now: Instant) -> Self {
         let mut registry = LinkRegistry::new();
         let _ = registry.insert(LinkSession {
+            established_hops: None,
             link_id: LINK_ID,
             derived_key: Zeroizing::new(KEY),
             role,

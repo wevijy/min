@@ -21,6 +21,7 @@ fn session_with_role(
     // last_inbound in the past — so the tests can tell a refresh from a no-op.
     let then = Instant::now() - std::time::Duration::from_secs(100);
     crate::link::state::LinkSession {
+        established_hops: None,
         link_id,
         derived_key: Zeroizing::new(key),
         role,

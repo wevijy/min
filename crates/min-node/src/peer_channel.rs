@@ -259,6 +259,7 @@ mod tests {
     fn session(link_id: [u8; LINK_ID_LEN]) -> LinkSession {
         let now = Instant::now();
         LinkSession {
+            established_hops: None,
             link_id,
             derived_key: Zeroizing::new([7u8; 64]),
             role: LinkRole::Initiator,

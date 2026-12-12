@@ -54,6 +54,7 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                 _ => crate::link::state::LinkTargetKind::Delivery,
             };
             let pq_evicted = state.link_registry.insert(crate::link::state::LinkSession {
+                established_hops: None,
                 link_id,
                 derived_key: base,
                 role: crate::link::state::LinkRole::Responder,
@@ -146,6 +147,7 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
             mtu,
         } => {
             let _ = state.link_registry.insert(crate::link::state::LinkSession {
+                established_hops: None,
                 link_id,
                 derived_key: base,
                 role: crate::link::state::LinkRole::Initiator,
