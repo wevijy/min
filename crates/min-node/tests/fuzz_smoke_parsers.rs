@@ -199,7 +199,13 @@ fn parsers() -> Vec<Parser> {
             let _ = min_crypto::propagation::parse_envelope_outer(b);
         }),
         ("crypto::open_link", |b| {
-            let _ = min_crypto::link::open_link(&link_base(), &[0x44; 16], 0, b);
+            let _ = min_crypto::link::open_link(
+                &link_base(),
+                &[0x44; 16],
+                0,
+                min_packet::CONTEXT_NONE,
+                b,
+            );
         }),
         ("crypto::aead::open", |b| {
             let _ = min_crypto::aead::open(&[0x55; 32], b"ctx", b);

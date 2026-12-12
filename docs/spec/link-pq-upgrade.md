@@ -67,9 +67,10 @@ packets with context `0x13`. Large messages are carried by a Link Resource.
 A `0x13` packet is sealed like any Link packet
 (`min_crypto::seal_link`): `flags(1) ‖ suite_tag(1) ‖ nonce(24) ‖ ct ‖
 tag(16)`, key = HKDF(Link key, info `"min-link-aead-v2"`, 32 bytes), AAD =
-`suite_tag ‖ link_id(16) ‖ dir(1) ‖ flags(1) ‖ nonce`, where `dir` is the
-sender's role (`0` initiator, `1` responder). The packet context byte is
-**not** in the AAD (§6.1 item 6).
+`suite_tag ‖ link_id(16) ‖ dir(1) ‖ flags(1) ‖ context(1) ‖ nonce`, where
+`dir` is the sender's role (`0` initiator, `1` responder) and `context` is
+the packet's context byte (TASK-679): a packet relabelled to another context
+does not open.
 
 Every resend of a `0x13` packet MUST be sealed afresh. A receiver records the
 nonce in its replay tracker before it acts on the packet; a byte-for-byte

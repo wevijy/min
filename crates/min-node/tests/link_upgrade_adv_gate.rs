@@ -96,7 +96,14 @@ fn ordinary_adv(payload: &[u8]) -> ResourceAdvertisement {
 }
 
 fn unseal_adv(wire: &[u8], dir: u8) -> ResourceAdvertisement {
-    let (_, plain) = open_link(&LINK_KEY, &LINK_ID, dir, wire).expect("own seal opens");
+    let (_, plain) = open_link(
+        &LINK_KEY,
+        &LINK_ID,
+        dir,
+        min_packet::RESOURCE_ADV_CONTEXT,
+        wire,
+    )
+    .expect("own seal opens");
     ResourceAdvertisement::unpack(&plain).expect("own ADV unpacks")
 }
 
@@ -241,7 +248,16 @@ fn u19_real_advertisement_with_a_request_id_is_refused() {
 fn u19_upgrade_link_packets_on_the_wire() {
     // §7.2: ANNOUNCE and ANNOUNCE_ACK 66 B, M4 64 B with the Link header.
     let wire = |dir, plain: &[u8]| {
-        HEADER_MINSIZE_LINK + seal_link(&LINK_KEY, &LINK_ID, dir, 0, plain).len()
+        HEADER_MINSIZE_LINK
+            + seal_link(
+                &LINK_KEY,
+                &LINK_ID,
+                dir,
+                min_ratchet::link_upgrade::CONTEXT_LINK_PQ_UPGRADE,
+                0,
+                plain,
+            )
+            .len()
     };
     assert_eq!(
         wire(LINK_DIR_INITIATOR, &encode_announce(M1_LEN as u16)),
@@ -378,14 +394,21 @@ fn upgrading_context_drops_packets_of_other_transfers() {
         min_packet::resource::RESOURCE_HMU_CONTEXT,
     ] {
         let plain = [0x77u8; 64];
-        let wire = seal_link(&LINK_KEY, &LINK_ID, LINK_DIR_INITIATOR, 0, &plain);
+        let wire = seal_link(&LINK_KEY, &LINK_ID, LINK_DIR_INITIATOR, context, 0, &plain);
         let out = rx.on_link_packet(context, &wire, 1.0);
         assert!(out.opened);
         assert_eq!(out.quarantine_drops, 1, "context {context:#04x}");
     }
     // Control: the same packets on a context without a gate are not counted.
     let (_, mut plain_rx) = pair();
-    let wire = seal_link(&LINK_KEY, &LINK_ID, LINK_DIR_INITIATOR, 0, &[0x77u8; 64]);
+    let wire = seal_link(
+        &LINK_KEY,
+        &LINK_ID,
+        LINK_DIR_INITIATOR,
+        min_packet::resource::RESOURCE_PRF_CONTEXT,
+        0,
+        &[0x77u8; 64],
+    );
     let out = plain_rx.on_link_packet(min_packet::resource::RESOURCE_PRF_CONTEXT, &wire, 1.0);
     assert_eq!(out.quarantine_drops, 0);
 }
@@ -400,7 +423,14 @@ fn a_cancelled_upgrade_transfer_is_a_failed_reception() {
     let out = rx.on_link_packet(ctx, &adv, 1.0);
     assert!(!out.upgrade_rx_failed);
     let hash = unseal_adv(&adv, LINK_DIR_INITIATOR).h;
-    let icl = seal_link(&LINK_KEY, &LINK_ID, LINK_DIR_INITIATOR, 0, &hash);
+    let icl = seal_link(
+        &LINK_KEY,
+        &LINK_ID,
+        LINK_DIR_INITIATOR,
+        min_packet::resource::RESOURCE_ICL_CONTEXT,
+        0,
+        &hash,
+    );
     let out = rx.on_link_packet(min_packet::resource::RESOURCE_ICL_CONTEXT, &icl, 1.0);
     assert!(
         out.upgrade_rx_failed,

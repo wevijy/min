@@ -206,7 +206,14 @@ fn a_garbage_copy_first_does_not_spend_the_link_nonce() {
         &lxmf_raw,
     )
     .expect("seal envelope");
-    let sealed = min_crypto::seal_link(&KEY, &LINK_ID, LinkRole::Responder.rx_dir(), 0, &envelope);
+    let sealed = min_crypto::seal_link(
+        &KEY,
+        &LINK_ID,
+        LinkRole::Responder.rx_dir(),
+        CONTEXT_NONE,
+        0,
+        &envelope,
+    );
     let pkt = DataPacket::new_for_link(LINK_ID, sealed, CONTEXT_NONE);
 
     let mut reg = LinkRegistry::new();

@@ -724,7 +724,7 @@ impl ResourceLinkContext {
         if let Some(gate) = self.upgrade_gate.as_mut() {
             gate.outgoing.push(rhash);
         }
-        Ok((ctx, self.outer_seal(&adv_plain)))
+        Ok((ctx, self.outer_seal(ctx, &adv_plain)))
     }
 
     /// The quarantine verdict on an opened Resource packet (§3.6 I2): `true`
@@ -876,11 +876,13 @@ impl ResourceLinkContext {
     /// S4 outer Link layer: XChaCha20-Poly1305 seal of the outgoing resource payload
     /// (`flags=0`, not ratchet). `dir` = our `tx_dir`. Under this layer the
     /// stream stays XORed with the Resource keystream (see the module doc).
-    fn outer_seal(&self, plain: &[u8]) -> Vec<u8> {
+    /// `context` = the Resource context the packet goes out with (TASK-679: in the AAD).
+    fn outer_seal(&self, context: u8, plain: &[u8]) -> Vec<u8> {
         min_crypto::seal_link(
             &self.state.derived_key,
             &self.link_id,
             self.role.tx_dir(),
+            context,
             0,
             plain,
         )
@@ -889,11 +891,12 @@ impl ResourceLinkContext {
     /// S4 mirror of [`Self::outer_seal`]: open of an incoming resource payload.
     /// `dir` = our `rx_dir` (= the peer's tx_dir; anti-reflection). `Err` ⇒ the caller
     /// drops the packet (keep-link), as before on a Token-decrypt failure.
-    fn outer_open(&self, wire: &[u8]) -> Result<Vec<u8>, ()> {
+    fn outer_open(&self, context: u8, wire: &[u8]) -> Result<Vec<u8>, ()> {
         min_crypto::open_link(
             &self.state.derived_key,
             &self.link_id,
             self.role.rx_dir(),
+            context,
             wire,
         )
         .map(|(_flags, plain)| plain)
@@ -934,7 +937,7 @@ impl ResourceLinkContext {
             self.state
                 .start_send(data, prefix_random, resource_random)?;
         self.outgoing_ids.insert(rhash, (send_id, outbox_id));
-        Ok(Some((ctx, self.outer_seal(&adv_plain))))
+        Ok(Some((ctx, self.outer_seal(ctx, &adv_plain))))
     }
 
     /// P2-A.2: start sending an offline envelope as a **delivery** Resource
@@ -969,7 +972,7 @@ impl ResourceLinkContext {
             self.state
                 .start_send(envelope, prefix_random, resource_random)?;
         self.outgoing_delivery.insert(rhash, transient_id);
-        Ok(Some((ctx, self.outer_seal(&adv_plain))))
+        Ok(Some((ctx, self.outer_seal(ctx, &adv_plain))))
     }
 
     /// `PKT-F10d` G1: whether unfinished outgoing transfers remain on this Link
@@ -1199,7 +1202,7 @@ impl ResourceLinkContext {
             self.outgoing_stages
                 .insert(rhash, sha2::Sha256::digest(data).into());
         }
-        Ok(Some((ctx, self.outer_seal(&adv_plain))))
+        Ok(Some((ctx, self.outer_seal(ctx, &adv_plain))))
     }
 
     /// TASK-669: follow the served segment `rhash`. Its recipient holds the
@@ -1260,7 +1263,7 @@ impl ResourceLinkContext {
     ) -> ResourceRouteOutcome {
         let mut out = ResourceRouteOutcome::default();
         // S4: outer Link layer → XChaCha20-Poly1305 (open of incoming, seal of replies).
-        let Ok(plain) = self.outer_open(encrypted_token) else {
+        let Ok(plain) = self.outer_open(context, encrypted_token) else {
             return out;
         };
         out.opened = true;
@@ -1312,8 +1315,10 @@ impl ResourceLinkContext {
                 if !admitted {
                     self.upgrade_gate_unadmit(&adv.h);
                     out.refused_global += 1;
-                    out.sends
-                        .push((min_packet::RESOURCE_RCL_CONTEXT, self.outer_seal(&adv.h)));
+                    out.sends.push((
+                        min_packet::RESOURCE_RCL_CONTEXT,
+                        self.outer_seal(min_packet::RESOURCE_RCL_CONTEXT, &adv.h),
+                    ));
                     return out;
                 }
             }
@@ -1323,7 +1328,7 @@ impl ResourceLinkContext {
         let declared_after = self.state.incoming_declared_bytes();
         budget.apply_delta(declared_after as i64 - declared_before as i64);
         for (ctx, pl) in r.sends {
-            out.sends.push((ctx, self.outer_seal(&pl)));
+            out.sends.push((ctx, self.outer_seal(ctx, &pl)));
         }
         if let Some((rh, data)) = r.completed {
             match self.upgrade_gate.as_mut() {
@@ -1495,7 +1500,7 @@ impl ResourceLinkContext {
         out.upgrade_rx_failed = self.upgrade_rx_lost();
         out.upgrade_tx_failed = self.upgrade_tx_lost(&r.failed_outgoing);
         for (ctx, pl) in r.sends {
-            out.sends.push((ctx, self.outer_seal(&pl)));
+            out.sends.push((ctx, self.outer_seal(ctx, &pl)));
         }
         for rh in r.failed_outgoing {
             self.outgoing_watched.remove(&rh);
@@ -1522,7 +1527,7 @@ impl ResourceLinkContext {
                 };
                 if let Ok((ctx, adv_plain)) = self.start_pending(pending) {
                     tracing::info!(kind, now, "RES-SERIALIZE: outgoing dequeued (link freed)");
-                    out.sends.push((ctx, self.outer_seal(&adv_plain)));
+                    out.sends.push((ctx, self.outer_seal(ctx, &adv_plain)));
                 }
             }
         } else if !serialize_outgoing_measurement()
@@ -1543,7 +1548,7 @@ impl ResourceLinkContext {
                         if ids.is_some() {
                             out.started_tracked += 1;
                         }
-                        out.started.push((ctx, self.outer_seal(&adv_plain)));
+                        out.started.push((ctx, self.outer_seal(ctx, &adv_plain)));
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, "STAGE-OVERTAKEN-BY-BODY: deferred start failed");
@@ -1568,7 +1573,7 @@ impl ResourceLinkContext {
             ..ResourceContextTick::default()
         };
         for (ctx, pl) in r.sends {
-            out.sends.push((ctx, self.outer_seal(&pl)));
+            out.sends.push((ctx, self.outer_seal(ctx, &pl)));
         }
         out
     }

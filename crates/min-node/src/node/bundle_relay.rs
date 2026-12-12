@@ -619,6 +619,7 @@ pub(super) fn busy_packet(
         &key,
         &link_id,
         role.tx_dir(),
+        min_packet::CONTEXT_PQ_BUNDLE_REQ,
         0,
         &min_ratchet::pq_bundle::encode_bundle_busy(retry_after),
     );

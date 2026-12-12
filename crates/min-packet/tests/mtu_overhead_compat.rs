@@ -49,7 +49,14 @@ fn link_envelope_overhead_matches_seal_link() {
     let link_id = [0x22u8; 16];
     for plain_len in [0usize, 1, 431] {
         let plain = vec![0x5Au8; plain_len];
-        let wire = seal_link(&base, &link_id, LINK_DIR_INITIATOR, 0x00, &plain);
+        let wire = seal_link(
+            &base,
+            &link_id,
+            LINK_DIR_INITIATOR,
+            min_packet::CONTEXT_NONE,
+            0x00,
+            &plain,
+        );
         assert_eq!(
             wire.len() - plain_len,
             mtu::LINK_ENVELOPE_OVERHEAD,

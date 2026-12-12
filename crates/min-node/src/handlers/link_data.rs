@@ -612,14 +612,20 @@ fn open_link_data(
         tracing::debug!(link_id = %hex::encode(link_id), "replay detected on link-data, drop");
         return None;
     }
-    let (_flags, plain) =
-        match min_crypto::open_link(key, &link_id, expected_dir, &data.encrypted_token) {
-            Ok(v) => v,
-            Err(e) => {
-                warn!(error = ?e, "open link data failed");
-                return None;
-            }
-        };
+    // TASK-679: the packet's context byte is in the AAD; a relabel fails the tag.
+    let (_flags, plain) = match min_crypto::open_link(
+        key,
+        &link_id,
+        expected_dir,
+        data.context,
+        &data.encrypted_token,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            warn!(error = ?e, "open link data failed");
+            return None;
+        }
+    };
     // TASK-197: the nonce is spent only by a packet that opened.
     nonce_tracker.record(nonce_id, now_ms);
     Some(plain)

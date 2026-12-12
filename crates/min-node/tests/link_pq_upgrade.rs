@@ -582,7 +582,8 @@ impl ScriptedLink {
 
     /// A Link packet from the test, sealed under `key`.
     fn packet_under(&self, key: &[u8; 64], context: u8, plain: &[u8]) -> Vec<u8> {
-        let sealed = min_crypto::seal_link(key, &self.link_id, self.role.tx_dir(), 0, plain);
+        let sealed =
+            min_crypto::seal_link(key, &self.link_id, self.role.tx_dir(), context, 0, plain);
         DataPacket::new_for_link(self.link_id, sealed, context).to_bytes()
     }
 
@@ -606,6 +607,7 @@ impl ScriptedLink {
             key,
             &self.link_id,
             self.role.rx_dir(),
+            data.context,
             &data.encrypted_token,
         )
         .ok()
@@ -696,10 +698,15 @@ impl ScriptedLink {
             for (context, payload) in out.sends {
                 if self.drop_prf && context == min_packet::RESOURCE_PRF_CONTEXT {
                     let key = self.key.clone();
-                    let plain =
-                        min_crypto::open_link(&key, &self.link_id, self.role.tx_dir(), &payload)
-                            .expect("our own proof opens")
-                            .1;
+                    let plain = min_crypto::open_link(
+                        &key,
+                        &self.link_id,
+                        self.role.tx_dir(),
+                        context,
+                        &payload,
+                    )
+                    .expect("our own proof opens")
+                    .1;
                     self.withheld_prf = Some(plain[..min_packet::RESOURCE_HASH_LEN].to_vec());
                     continue;
                 }
@@ -1056,7 +1063,15 @@ enum Class {
 
 /// Length of a Link token that seals `plain` bytes.
 fn sealed_len(plain: usize) -> usize {
-    min_crypto::seal_link(&[0u8; 64], &[0u8; 16], 0, 0, &vec![0u8; plain]).len()
+    min_crypto::seal_link(
+        &[0u8; 64],
+        &[0u8; 16],
+        0,
+        min_packet::CONTEXT_NONE,
+        0,
+        &vec![0u8; plain],
+    )
+    .len()
 }
 
 fn classify(dir: Dir, bytes: &[u8], log: &[Seen]) -> Class {

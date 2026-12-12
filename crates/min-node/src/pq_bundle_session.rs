@@ -365,6 +365,7 @@ pub fn seal_split_request(
         link_key,
         link_id,
         role.tx_dir(),
+        min_packet::CONTEXT_PQ_BUNDLE_REQ,
         0,
         &encode_split_bundle_request(wanted, want, challenge),
     )

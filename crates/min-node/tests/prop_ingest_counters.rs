@@ -192,6 +192,7 @@ impl Uploader {
             &self.key,
             &self.link_id,
             LinkRole::Initiator.tx_dir(),
+            CONTEXT_NONE,
             0,
             env,
         );

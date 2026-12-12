@@ -1156,7 +1156,8 @@ fn build_keepalive_with(
     dir: u8,
     payload: u8,
 ) -> DataPacket {
-    let cipher = min_crypto::seal_link(derived_key, &link_id, dir, 0, &[payload]);
+    let cipher =
+        min_crypto::seal_link(derived_key, &link_id, dir, CONTEXT_KEEPALIVE, 0, &[payload]);
     DataPacket::new_for_link(link_id, cipher, CONTEXT_KEEPALIVE)
 }
 
@@ -1168,6 +1169,7 @@ pub fn build_lrrtt_packet(link_id: [u8; 16], derived_key: &[u8; 64], rtt: f64) -
         derived_key,
         &link_id,
         min_crypto::LINK_DIR_INITIATOR,
+        LRRTT_CONTEXT,
         0,
         &encode_rtt(rtt),
     );
@@ -1200,9 +1202,11 @@ pub fn build_request_packet(
     }
     .pack();
     let request_id = min_packet::request::truncated_hash(&packed);
-    let cipher = min_crypto::seal_link(derived_key, &link_id, dir, 0, &packed);
+    // Named once: the TASK-438 census counts the places that name it.
+    let context = min_packet::request::REQUEST_CONTEXT;
+    let cipher = min_crypto::seal_link(derived_key, &link_id, dir, context, 0, &packed);
     (
-        DataPacket::new_for_link(link_id, cipher, min_packet::request::REQUEST_CONTEXT),
+        DataPacket::new_for_link(link_id, cipher, context),
         request_id,
     )
 }
@@ -1220,7 +1224,14 @@ pub fn build_response_packet(
         response,
     }
     .pack();
-    let cipher = min_crypto::seal_link(derived_key, &link_id, dir, 0, &packed);
+    let cipher = min_crypto::seal_link(
+        derived_key,
+        &link_id,
+        dir,
+        min_packet::request::RESPONSE_CONTEXT,
+        0,
+        &packed,
+    );
     DataPacket::new_for_link(link_id, cipher, min_packet::request::RESPONSE_CONTEXT)
 }
 
@@ -1261,6 +1272,7 @@ pub fn build_identify_packet(
         derived_key,
         &link_id,
         min_crypto::LINK_DIR_INITIATOR,
+        LINKIDENTIFY_CONTEXT,
         0,
         &plain,
     );
@@ -1274,7 +1286,7 @@ pub fn build_identify_packet(
 /// The payload is sealed with `seal_link` (Link AEAD).
 pub fn build_linkclose_packet(link_id: [u8; 16], derived_key: &[u8; 64], dir: u8) -> DataPacket {
     // Either side may close the link ⇒ `dir` = tx_dir of OUR role (the caller).
-    let cipher = min_crypto::seal_link(derived_key, &link_id, dir, 0, &link_id);
+    let cipher = min_crypto::seal_link(derived_key, &link_id, dir, CONTEXT_LINKCLOSE, 0, &link_id);
     DataPacket::new_for_link(link_id, cipher, CONTEXT_LINKCLOSE)
 }
 

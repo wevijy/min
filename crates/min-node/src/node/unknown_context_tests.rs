@@ -260,10 +260,10 @@ fn state_with_link() -> (NodeLoopState, Arc<PrivateIdentity>, Destination) {
     (state, Arc::new(me), dest)
 }
 
-/// `plain` sealed as the far end (the Link's initiator) seals it.
-fn sealed_by_far_end(plain: &[u8]) -> Vec<u8> {
+/// `plain` sealed as the far end (the Link's initiator) seals it for `context`.
+fn sealed_by_far_end(context: u8, plain: &[u8]) -> Vec<u8> {
     let dir = crate::link::state::LinkRole::Initiator.tx_dir();
-    min_crypto::seal_link(&KEY, &LINK_ID, dir, 0, plain)
+    min_crypto::seal_link(&KEY, &LINK_ID, dir, context, 0, plain)
 }
 
 /// The plaintext of a valid advertisement the far end would send for `data`.
@@ -280,7 +280,7 @@ fn advertisement(data: &[u8]) -> min_packet::resource::ResourceAdvertisement {
         .expect("an advertisement");
     assert_eq!(ctx, min_packet::RESOURCE_ADV_CONTEXT, "scene");
     let dir = crate::link::state::LinkRole::Initiator.tx_dir();
-    let (_, plain) = min_crypto::open_link(&KEY, &LINK_ID, dir, &sealed).expect("scene");
+    let (_, plain) = min_crypto::open_link(&KEY, &LINK_ID, dir, ctx, &sealed).expect("scene");
     min_packet::resource::ResourceAdvertisement::unpack(&plain).expect("scene")
 }
 
@@ -302,9 +302,12 @@ async fn unknown_link_context_and_reserved_adv_bits_are_counted() {
     // Link: an unknown context that opens is counted; one that does not open
     // is no packet of this Link, and a known context is not counted.
     let frames = [
-        (UNKNOWN, sealed_by_far_end(b"newer build")),
+        (UNKNOWN, sealed_by_far_end(UNKNOWN, b"newer build")),
         (UNKNOWN, vec![0xA5; 96]),
-        (min_packet::CONTEXT_KEEPALIVE, sealed_by_far_end(&[0xFF])),
+        (
+            min_packet::CONTEXT_KEEPALIVE,
+            sealed_by_far_end(min_packet::CONTEXT_KEEPALIVE, &[0xFF]),
+        ),
     ];
     for (context, token) in frames {
         on_link_data(
@@ -337,7 +340,10 @@ async fn unknown_link_context_and_reserved_adv_bits_are_counted() {
     for (i, reserved) in [0x40u8, 0x80, 0x00].into_iter().enumerate() {
         let mut adv = advertisement(&[i as u8; 64]);
         adv.f |= reserved;
-        advs.push(sealed_by_far_end(&adv.pack(0)));
+        advs.push(sealed_by_far_end(
+            min_packet::RESOURCE_ADV_CONTEXT,
+            &adv.pack(0),
+        ));
     }
     let broadcast_before = out.broadcast.lock().unwrap().len();
     for (i, sealed) in advs.into_iter().enumerate() {
@@ -385,7 +391,7 @@ async fn unknown_link_context_and_reserved_adv_bits_are_counted() {
     adv.f |= 0x40;
     let r = gated.on_link_packet(
         min_packet::RESOURCE_ADV_CONTEXT,
-        &sealed_by_far_end(&adv.pack(0)),
+        &sealed_by_far_end(min_packet::RESOURCE_ADV_CONTEXT, &adv.pack(0)),
         1.0,
     );
     assert!(r.opened, "scene: the advertisement opened");

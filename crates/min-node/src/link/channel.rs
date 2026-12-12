@@ -326,6 +326,7 @@ impl LinkRegistry {
             &s.derived_key,
             link_id,
             s.role.tx_dir(),
+            CHANNEL_PROOF_CONTEXT,
             0,
             &encode_channel_proof(sequence),
         );
@@ -369,8 +370,14 @@ impl LinkRegistry {
         frames
             .iter()
             .map(|raw| {
-                let cipher =
-                    min_crypto::seal_link(&s.derived_key, link_id, s.role.tx_dir(), 0, raw);
+                let cipher = min_crypto::seal_link(
+                    &s.derived_key,
+                    link_id,
+                    s.role.tx_dir(),
+                    CHANNEL_CONTEXT,
+                    0,
+                    raw,
+                );
                 DataPacket::new_for_link(*link_id, cipher, CHANNEL_CONTEXT)
             })
             .collect()

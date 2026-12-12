@@ -244,7 +244,14 @@ pub fn build_upload_verdict_packet(
     verdict: UploadVerdict,
 ) -> min_packet::DataPacket {
     let plain = encode_upload_verdict(verdict);
-    let cipher = min_crypto::seal_link(derived_key, &link_id, dir, 0, &plain);
+    let cipher = min_crypto::seal_link(
+        derived_key,
+        &link_id,
+        dir,
+        PROPAGATION_VERDICT_CONTEXT,
+        0,
+        &plain,
+    );
     min_packet::DataPacket::new_for_link(link_id, cipher, PROPAGATION_VERDICT_CONTEXT)
 }
 

@@ -588,7 +588,7 @@ fn link_keys(
 }
 
 fn open(key: &[u8; 64], link_id: &[u8; 16], rx_dir: u8, data: &DataPacket) -> Option<Vec<u8>> {
-    min_crypto::open_link(key, link_id, rx_dir, &data.encrypted_token)
+    min_crypto::open_link(key, link_id, rx_dir, data.context, &data.encrypted_token)
         .ok()
         .map(|(_, plain)| plain)
 }
@@ -1488,6 +1488,7 @@ async fn send_0x13<T: Transport>(
         &session.derived_key,
         &link_id,
         session.role.tx_dir(),
+        CTX,
         0,
         plain,
     );
@@ -1507,7 +1508,7 @@ async fn send_0x13_under<T: Transport>(
     let Some(session) = state.link_registry.get(&link_id) else {
         return;
     };
-    let sealed = min_crypto::seal_link(key, &link_id, session.role.tx_dir(), 0, plain);
+    let sealed = min_crypto::seal_link(key, &link_id, session.role.tx_dir(), CTX, 0, plain);
     let pkt = DataPacket::new_for_link(link_id, sealed, CTX);
     transport.broadcast(pkt.to_bytes()).await;
 }

@@ -87,7 +87,14 @@ fn batch_datapacket(messages: &[Vec<u8>]) -> DataPacket {
     plain.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, messages).unwrap());
     // WIRE-CRYPTO-2 S4: session role=Responder ⇒ peer (sender) dir = rx_dir =
     // LINK_DIR_INITIATOR. seal_link replaces the Token+WireToken wrapper.
-    let encrypted = min_crypto::seal_link(&KEY, &LINK_ID, LinkRole::Responder.rx_dir(), 0, &plain);
+    let encrypted = min_crypto::seal_link(
+        &KEY,
+        &LINK_ID,
+        LinkRole::Responder.rx_dir(),
+        CONTEXT_NONE,
+        0,
+        &plain,
+    );
     DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
 }
 
@@ -107,8 +114,14 @@ fn two_msgs_for(bob: &PrivateIdentity) -> ([u8; ADDRESS_LEN], Vec<Vec<u8>>) {
 fn envelope_link_datapacket(envelope: &[u8]) -> DataPacket {
     // WIRE-CRYPTO-2 S4: session role=Responder ⇒ peer (sender) dir = rx_dir =
     // LINK_DIR_INITIATOR. seal_link replaces the Token+WireToken wrapper.
-    let encrypted =
-        min_crypto::seal_link(&KEY, &LINK_ID, LinkRole::Responder.rx_dir(), 0, envelope);
+    let encrypted = min_crypto::seal_link(
+        &KEY,
+        &LINK_ID,
+        LinkRole::Responder.rx_dir(),
+        CONTEXT_NONE,
+        0,
+        envelope,
+    );
     DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
 }
 

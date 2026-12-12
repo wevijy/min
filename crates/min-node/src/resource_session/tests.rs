@@ -820,7 +820,7 @@ fn receiver_rcl_fails_the_tracked_send() {
     let rcl = rcl.expect("the receiver must reject the transfer via RESOURCE_RCL");
 
     // An RCL on a foreign hash is not our failure: inventing it in the UI would be dishonest.
-    let bogus = b.outer_seal(&[0xEEu8; RESOURCE_HASH_LEN]);
+    let bogus = b.outer_seal(RESOURCE_RCL_CONTEXT, &[0xEEu8; RESOURCE_HASH_LEN]);
     assert!(
         a.on_link_packet(RESOURCE_RCL_CONTEXT, &bogus, 0.0)
             .rejected
@@ -1024,7 +1024,7 @@ fn a_link_receiving_a_resource_is_not_reported_as_idle() {
     );
 
     let adv = advertisement_declaring(4096, 0x11);
-    let sealed = a.outer_seal(&adv.pack(0));
+    let sealed = a.outer_seal(RESOURCE_ADV_CONTEXT, &adv.pack(0));
     let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &sealed, 0.0);
     assert_eq!(
         r.accepted, 1,
@@ -1066,12 +1066,20 @@ fn a_huge_declared_size_is_refused_without_overflow() {
         min_packet::RNS_MTU,
     );
     let first = advertisement_declaring(4096, 0x21);
-    let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &a.outer_seal(&first.pack(0)), 0.0);
+    let r = b.on_link_packet(
+        RESOURCE_ADV_CONTEXT,
+        &a.outer_seal(RESOURCE_ADV_CONTEXT, &first.pack(0)),
+        0.0,
+    );
     assert_eq!(r.accepted, 1, "the sum needs a nonzero first term");
 
     let mut huge = advertisement_declaring(4096, 0x22);
     huge.t = u64::MAX;
-    let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &a.outer_seal(&huge.pack(0)), 0.0);
+    let r = b.on_link_packet(
+        RESOURCE_ADV_CONTEXT,
+        &a.outer_seal(RESOURCE_ADV_CONTEXT, &huge.pack(0)),
+        0.0,
+    );
     assert_eq!(r.refused_bytes, 1);
     assert_eq!(b.incoming_count(), 1);
 }
@@ -1106,7 +1114,7 @@ fn a_flood_of_tiny_advertisements_stops_at_the_session_cap() {
     let mut rcls = 0usize;
     for i in 0..(MAX_INCOMING_RESOURCES + EXTRA) {
         let adv = advertisement_declaring(64, i as u8);
-        let sealed = a.outer_seal(&adv.pack(0));
+        let sealed = a.outer_seal(RESOURCE_ADV_CONTEXT, &adv.pack(0));
         let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &sealed, 0.0);
         refused_sessions += r.refused_sessions;
         refused_other += r.refused_bytes + r.refused_oversize;
@@ -1185,7 +1193,7 @@ fn a_few_huge_advertisements_stop_at_the_byte_budget() {
     let mut accepted_counter = 0u64;
     for i in 0..attempts {
         let adv = advertisement_declaring(huge, i as u8);
-        let sealed = a.outer_seal(&adv.pack(0));
+        let sealed = a.outer_seal(RESOURCE_ADV_CONTEXT, &adv.pack(0));
         let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &sealed, 0.0);
         refused_bytes += r.refused_bytes;
         refused_other += r.refused_sessions + r.refused_oversize;
@@ -1249,7 +1257,7 @@ fn an_oversized_advertisement_is_refused_out_loud() {
     );
 
     let adv = advertisement_declaring(min_resource::consts::MAX_TRANSFER_SIZE + 1, 0x5C);
-    let sealed = a.outer_seal(&adv.pack(0));
+    let sealed = a.outer_seal(RESOURCE_ADV_CONTEXT, &adv.pack(0));
     let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &sealed, 0.0);
 
     assert_eq!(
@@ -1455,8 +1463,8 @@ fn only_a_new_step_of_an_upgrade_transfer_is_progress() {
         let replay = to.on_link_packet(pkt.0, &pkt.1, 0.0);
         assert_eq!(replay.duplicate_drops, 1, "{what}: the replay is seen");
         assert!(!replay.upgrade_progressed, "{what}: the replay");
-        let plain = to.outer_open(&pkt.1).expect("opens");
-        let copy = to.on_link_packet(pkt.0, &from.outer_seal(&plain), 0.0);
+        let plain = to.outer_open(pkt.0, &pkt.1).expect("opens");
+        let copy = to.on_link_packet(pkt.0, &from.outer_seal(pkt.0, &plain), 0.0);
         assert!(copy.opened, "{what}: the copy opens");
         assert_eq!(
             copy.duplicate_drops, 0,

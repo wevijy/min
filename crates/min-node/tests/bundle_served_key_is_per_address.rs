@@ -97,7 +97,14 @@ async fn one_link_serves_part_a_for_both_addresses_of_a_node() {
     // Both requests go over this one Link, part A for each address in turn.
     for wanted in [delivery_hash, propagation_hash] {
         let req = encode_split_bundle_request(&wanted, PqBundleWant::Verify, &[0; FRESHNESS_LEN]);
-        let sealed = min_crypto::seal_link(&key, &link_id, LinkRole::Initiator.tx_dir(), 0, &req);
+        let sealed = min_crypto::seal_link(
+            &key,
+            &link_id,
+            LinkRole::Initiator.tx_dir(),
+            min_packet::CONTEXT_PQ_BUNDLE_REQ,
+            0,
+            &req,
+        );
         client
             .send_data(&DataPacket::new_for_link(
                 link_id,

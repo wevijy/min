@@ -165,8 +165,14 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
         let rctx = resource_links.get_mut(link_id).expect("live Link");
         for adv_no in 0..MAX_INCOMING_RESOURCES {
             let adv = advertisement(each, link_no as u8, adv_no as u8);
-            let sealed =
-                min_crypto::seal_link(&dk, link_id, LinkRole::Initiator.tx_dir(), 0, &adv.pack(0));
+            let sealed = min_crypto::seal_link(
+                &dk,
+                link_id,
+                LinkRole::Initiator.tx_dir(),
+                RESOURCE_ADV_CONTEXT,
+                0,
+                &adv.pack(0),
+            );
             let r = rctx.on_link_packet(RESOURCE_ADV_CONTEXT, &sealed, 0.0);
             accepted_total += r.accepted;
             refused_total += r.refused_oversize + r.refused_sessions + r.refused_bytes;
@@ -331,6 +337,7 @@ async fn a_cap_holds_the_product_and_does_not_leak_when_the_registry_evicts() {
                     &dk,
                     &outcome.link_id,
                     LinkRole::Initiator.tx_dir(),
+                    RESOURCE_ADV_CONTEXT,
                     0,
                     &adv.pack(0),
                 );

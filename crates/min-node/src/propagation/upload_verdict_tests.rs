@@ -123,6 +123,7 @@ fn verdict_packet_opens_with_the_peers_directional_key() {
             &dk,
             &link_id,
             min_crypto::LINK_DIR_RESPONDER,
+            pkt.context,
             &pkt.encrypted_token,
         )
         .expect("the client opens the verdict with the key of the same Link");

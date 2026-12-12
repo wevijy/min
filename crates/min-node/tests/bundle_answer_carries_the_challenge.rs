@@ -99,7 +99,14 @@ async fn owner_answers_about_itself_with_the_askers_challenge() {
         (PqBundleWant::Cached, [0xB2; FRESHNESS_LEN]),
     ] {
         let req = encode_split_bundle_request(&delivery_hash, want, &challenge);
-        let sealed = min_crypto::seal_link(&key, &link_id, LinkRole::Initiator.tx_dir(), 0, &req);
+        let sealed = min_crypto::seal_link(
+            &key,
+            &link_id,
+            LinkRole::Initiator.tx_dir(),
+            min_packet::CONTEXT_PQ_BUNDLE_REQ,
+            0,
+            &req,
+        );
         client
             .send_data(&DataPacket::new_for_link(
                 link_id,

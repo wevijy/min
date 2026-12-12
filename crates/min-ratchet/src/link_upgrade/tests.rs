@@ -343,7 +343,14 @@ fn u01_message_sizes_are_the_design_sizes() {
     // Under `seal_link`. The 19-byte Link header takes them to 66 / 66 / 64,
     // pinned against `min-packet` in U19's file.
     for (plain, sealed) in [(&announce, 47), (&ack, 47), (&m4, 45)] {
-        let wire = seal_link(&BASE_CLASSIC, &LINK_ID, LINK_DIR_INITIATOR, 0, plain);
+        let wire = seal_link(
+            &BASE_CLASSIC,
+            &LINK_ID,
+            LINK_DIR_INITIATOR,
+            CONTEXT_LINK_PQ_UPGRADE,
+            0,
+            plain,
+        );
         assert_eq!(wire.len(), sealed);
     }
 }
