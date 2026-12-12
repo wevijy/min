@@ -45,6 +45,9 @@ const HEAL_WINDOW: Duration = Duration::from_secs(60);
 const RECONNECT_WINDOW: Duration = Duration::from_secs(60);
 /// A pause after A is back, before C writes.
 const SETTLE: Duration = Duration::from_secs(1);
+/// TASK-681: a pause before the cut long enough for C's ACK of A's first
+/// message (`ACK_BATCH_WINDOW`, 100 ms) to reach A.
+const ACK_LANDS: Duration = Duration::from_millis(500);
 
 /// A TCP proxy to `upstream`; [`Proxy::cut`] drops every live connection,
 /// and the next one the client makes reaches the hub from a new port.
@@ -156,9 +159,50 @@ async fn received_within(
     .flatten()
 }
 
-/// TASK-651 AC#1.
+/// TASK-651 AC#1. The cut follows C's receipt at once, inside C's
+/// `ACK_BATCH_WINDOW` (100 ms, `node/delivery.rs`), so C's ACK of A's first
+/// message is lost with A's connection. That lost ACK is what heals the
+/// scene (TASK-707 log): A, still waiting for it, sends fast keepalives that
+/// the hub drops (they come from A's new port), so A's Link goes STALE at
+/// ~20 s; at the outbox tick after A's 30 s unacked deadline (~40 s) A
+/// raises a restore-Link and C's queued message rides it. When the ACK wins
+/// the race (a loaded machine), nothing heals: see
+/// [`a_client_reconnect_after_the_ack_keeps_the_hub_transit`].
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn a_client_reconnect_keeps_the_hub_transit() {
+    let took = scene(Duration::ZERO).await;
+    assert!(
+        took.is_some(),
+        "A got nothing within {HEAL_WINDOW:?} after its reconnect"
+    );
+}
+
+/// TASK-681: the same scene, but C's ACK reaches A before the cut, as it
+/// does when the test task wakes late. A owes nothing, keeps its Link on
+/// the slow keepalive, and C's message and its outbox retry die at the
+/// hub's dead transit (`Data link-path send failed`). Red until a client's
+/// reconnect makes the ends replace a Link that crossed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+#[ignore = "TASK-681: red, a reconnected initiator that owes nothing never replaces its Link"]
+async fn a_client_reconnect_after_the_ack_keeps_the_hub_transit() {
+    let took = scene(ACK_LANDS).await;
+    assert!(
+        took.is_some(),
+        "A got nothing within {HEAL_WINDOW:?} after its reconnect"
+    );
+}
+
+/// Runs the scene, cutting A's connection `cut_after` past C's receipt of
+/// A's first message; how long C's message after A's reconnect took.
+async fn scene(cut_after: Duration) -> Option<Duration> {
+    // Opt-in scene log (TASK-707): `RUST_LOG=min_node=debug` names each step.
+    if std::env::var_os("RUST_LOG").is_some() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_test_writer()
+            .with_ansi(false)
+            .try_init();
+    }
     let a_id = PrivateIdentity::generate();
     let b_id = PrivateIdentity::generate();
     let c_id = PrivateIdentity::generate();
@@ -205,8 +249,10 @@ async fn a_client_reconnect_keeps_the_hub_transit() {
         .await
         .unwrap();
     let setup = received_within(&mut evc_rx, SETUP_WINDOW).await;
+    println!("TASK-651: A's first message to C took {setup:?}");
     assert!(setup.is_some(), "scene: the first message must reach C");
 
+    tokio::time::sleep(cut_after).await;
     // A's connection drops; A comes back on a new port at the hub.
     proxy.cut();
     let cut_at = Instant::now();
@@ -228,13 +274,10 @@ async fn a_client_reconnect_keeps_the_hub_transit() {
         .unwrap();
     let took = received_within(&mut eva_rx, HEAL_WINDOW).await;
     println!("TASK-651: C's message after A's reconnect took {took:?}");
-    assert!(
-        took.is_some(),
-        "A got nothing within {HEAL_WINDOW:?} after its reconnect"
-    );
 
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), ja).await;
     let _ = tokio::time::timeout(Duration::from_secs(5), jb).await;
     let _ = tokio::time::timeout(Duration::from_secs(5), jc).await;
+    took
 }
