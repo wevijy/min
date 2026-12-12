@@ -16,8 +16,9 @@
 //!
 //! Arms, registered before the run: A writes C (A initiates the Link), the
 //! proxy is cut and A reconnects, then C writes A. Red: A gets nothing
-//! within [`HEAL_WINDOW`]. Green: it arrives in the window; the time is
-//! printed.
+//! within [`HEAL_BOUND`] (TASK-712: a message that comes by the outbox
+//! retry instead of the replaced Link is late, not healed). Green: it
+//! arrives within the bound; the time is printed.
 
 #![allow(clippy::print_stdout)]
 
@@ -25,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
-use min_node::config::{Config, TransportMode};
+use min_node::config::{Config, TransportMode, DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS};
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_store::Store;
 use min_transport::{connect_persistent, connect_supervised, serve, Iface, MultiTransport};
@@ -39,8 +40,15 @@ use common::tmp_db;
 
 /// How long the first message may take to set the Link up.
 const SETUP_WINDOW: Duration = Duration::from_secs(30);
-/// How long a message after the reconnect may take.
+/// How long the scene waits for the message after the reconnect: past the
+/// outbox retry (~40 s), so a late message prints its time.
 const HEAL_WINDOW: Duration = Duration::from_secs(60);
+/// TASK-712: the most a message after the reconnect may take. One that
+/// reaches A by C's outbox retry instead of the replaced Link cannot come
+/// before C's unacked deadline (30 s; measured 37.2-38.7 s with the tick),
+/// so a third of it is red for that fall-back; it leaves eight times the
+/// slowest restore measured under load (C resumed 1.24 s after A's return).
+const HEAL_BOUND: Duration = Duration::from_secs(DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS / 3);
 /// How long A is given to come back.
 const RECONNECT_WINDOW: Duration = Duration::from_secs(60);
 /// A pause after A is back, before C writes.
@@ -170,10 +178,10 @@ async fn received_within(
 /// [`a_client_reconnect_after_the_ack_keeps_the_hub_transit`].
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn a_client_reconnect_keeps_the_hub_transit() {
-    let took = scene(Duration::ZERO).await;
+    let took = scene(Duration::ZERO, SETTLE).await;
     assert!(
-        took.is_some(),
-        "A got nothing within {HEAL_WINDOW:?} after its reconnect"
+        took.is_some_and(|t| t < HEAL_BOUND),
+        "C's message after A's reconnect took {took:?}, bound {HEAL_BOUND:?}"
     );
 }
 
@@ -185,16 +193,33 @@ async fn a_client_reconnect_keeps_the_hub_transit() {
 /// ran through it (`ratchet_link::relink_returned_sessions`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn a_client_reconnect_after_the_ack_keeps_the_hub_transit() {
-    let took = scene(ACK_LANDS).await;
+    let took = scene(ACK_LANDS, SETTLE).await;
     assert!(
-        took.is_some(),
-        "A got nothing within {HEAL_WINDOW:?} after its reconnect"
+        took.is_some_and(|t| t < HEAL_BOUND),
+        "C's message after A's reconnect took {took:?}, bound {HEAL_BOUND:?}"
+    );
+}
+
+/// TASK-712: C writes as soon as A is back, before A's restore-Link can be
+/// up (measured: C's send 0.88 s ahead of C's resume). The frame goes on the
+/// Link A is replacing and dies at the hub's dead transit (`Data link-path
+/// send failed`); before TASK-712 its row then waited for C's unacked
+/// deadline and the outbox tick (38.7 s, 4 runs of 4). Under load the
+/// scene with [`SETTLE`] falls into the same window (TASK-712: 5 runs of 8
+/// in a round, C's resume 1.04-1.24 s after A's return).
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_message_in_the_relink_window_does_not_wait_for_the_outbox() {
+    let took = scene(ACK_LANDS, Duration::ZERO).await;
+    assert!(
+        took.is_some_and(|t| t < HEAL_BOUND),
+        "C's message in the relink window took {took:?}, bound {HEAL_BOUND:?}"
     );
 }
 
 /// Runs the scene, cutting A's connection `cut_after` past C's receipt of
-/// A's first message; how long C's message after A's reconnect took.
-async fn scene(cut_after: Duration) -> Option<Duration> {
+/// A's first message and letting C write `settle` after A is back; how long
+/// C's message after A's reconnect took.
+async fn scene(cut_after: Duration, settle: Duration) -> Option<Duration> {
     // Opt-in scene log (TASK-707): `RUST_LOG=min_node=debug` names each step.
     if std::env::var_os("RUST_LOG").is_some() {
         let _ = tracing_subscriber::fmt()
@@ -266,8 +291,10 @@ async fn scene(cut_after: Duration) -> Option<Duration> {
     );
     assert_eq!(proxy.accepted(), 2, "scene: A must have reconnected once");
     // Let the hub see A's new connection settle.
-    tokio::time::sleep(SETTLE).await;
+    tokio::time::sleep(settle).await;
 
+    // TASK-712: the scene log orders C's send against the restore steps.
+    tracing::info!("TASK-712: C sends after A's reconnect");
     cmd_c_tx
         .send(send("after", a_dest, b"still there?"))
         .await

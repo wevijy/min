@@ -510,6 +510,12 @@ pub(super) fn resume_restored_session(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    // TASK-712: the Link the session ran on here, if the peer's restore
+    // replaces a live one.
+    let replaced = state
+        .ratchet_registry
+        .established_link_id(&peer_dest)
+        .filter(|old| *old != link_id);
     let row = match state.store.mls_state_load(&peer_dest) {
         Ok(Some(row)) => row,
         Ok(None) => {
@@ -535,6 +541,9 @@ pub(super) fn resume_restored_session(
         Ok(()) => {
             // PKT-F19: see Established on the initiator's path.
             redrive_after_session_up(&state.store, peer_dest, clock.unix_ms_i64());
+            if let Some(old) = replaced {
+                redrive_sent_on_replaced_link(&state.store, peer_dest, &old, clock.unix_ms_i64());
+            }
             state.delivery.delivery_kick = true;
             emit(
                 events_tx,
