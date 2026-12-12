@@ -2,6 +2,7 @@
 package org.min.android.ui.contacts
 
 import androidx.compose.foundation.BorderStroke
+import org.min.android.ui.nfc.exportFailureText
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -127,7 +128,7 @@ internal fun CardShowPane(
     )
     (notice as? NfcNotice.ExportFailed)?.let {
         Text(
-            stringResource(R.string.nfc_err_export),
+            stringResource(exportFailureText(it)),
             color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.placeTag(ChatsPlace.CARD_EXPORT_FAILED),

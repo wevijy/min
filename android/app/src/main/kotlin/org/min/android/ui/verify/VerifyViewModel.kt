@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.service.newerAppNotice
 import timber.log.Timber
 
 sealed interface VerifyUi {
@@ -46,7 +47,7 @@ class VerifyViewModel(app: Application) : AndroidViewModel(app) {
                     onSuccess = { _state.value = VerifyUi.Ready(it.destinationHashHex) },
                     onFailure = { e ->
                         Timber.w(e, "verify: identity load failed")
-                        _state.value = VerifyUi.Error(R.string.id_err_load)
+                        _state.value = VerifyUi.Error(newerAppNotice(e, R.string.id_err_load))
                     },
                 )
             }

@@ -179,11 +179,17 @@ struct Parsed<'a> {
 /// `MNB` and a digit past `1` (`MNB2`, the bump the module doc names for new
 /// Argon2id parameters). Any other marker is not a backup.
 pub fn is_newer_magic(magic: &[u8]) -> bool {
-    let last = MAGIC.len() - 1;
-    magic.len() >= MAGIC.len()
-        && magic[..last] == MAGIC[..last]
-        && magic[last].is_ascii_digit()
-        && magic[last] > MAGIC[last]
+    crate::pwkdf::is_later_marker(&MAGIC, magic)
+}
+
+/// TASK-697: [`BackupError::Newer`] when a newer Min wrote `blob`, read
+/// from its header alone. The caller can refuse such a blob before it asks
+/// for the password and the words; any other fault shows in [`unwrap`].
+pub fn check_newer(blob: &[u8]) -> Result<(), BackupError> {
+    match parse(blob) {
+        Err(e @ BackupError::Newer { .. }) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 fn parse(blob: &[u8]) -> Result<Parsed<'_>, BackupError> {

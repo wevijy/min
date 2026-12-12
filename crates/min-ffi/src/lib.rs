@@ -249,7 +249,9 @@ pub enum FfiError {
 impl From<min_store::StoreError> for FfiError {
     fn from(err: min_store::StoreError) -> Self {
         match err {
-            min_store::StoreError::NewerSchema { .. } => FfiError::NeedsNewerApp(err.to_string()),
+            min_store::StoreError::NewerSchema { .. } | min_store::StoreError::NewerSeal(_) => {
+                FfiError::NeedsNewerApp(err.to_string())
+            }
             other => FfiError::Store(other.to_string()),
         }
     }
@@ -300,6 +302,8 @@ impl From<recovery::RecoveryError> for FfiError {
             R::NotRecovery | R::UnsupportedVersion(_) | R::WeakPassword => {
                 FfiError::InvalidArgument(err.to_string())
             }
+            // TASK-697: a newer Min wrote it; not a password to retry.
+            R::Newer(_) => FfiError::NeedsNewerApp(err.to_string()),
             R::Kdf(m) => FfiError::Identity(format!("argon2: {m}")),
         }
     }

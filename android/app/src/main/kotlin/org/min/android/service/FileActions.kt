@@ -117,7 +117,7 @@ class FileActions internal constructor(
                 .onSuccess { state.update(stopped) }
                 .onFailure { e ->
                     Timber.tag(label).w(e, "FFI call failed")
-                    state.update { it.copy(error = R.string.err_transfer_stop_failed) }
+                    state.update { it.copy(error = newerAppNotice(e, R.string.err_transfer_stop_failed)) }
                 }
         }
     }

@@ -29,7 +29,9 @@ class ErrorNoticePolicyTest {
 
     private val writer = Regex("""\berror\s*=(?!=)\s*([^,)\n]+)""")
     private val stringRes = Regex("""R\.string\.(\w+)""")
-    private val refusal = Regex("""refusalNotice\(\s*\w+\s*,\s*R\.string\.(\w+)\s*\)""")
+    /** TASK-697: `newerAppNotice(e, R.string.x)` is the same shape (`service/Refusals.kt`). */
+    private val refusal = Regex("""(?:refusalNotice|newerAppNotice)\(\s*\w+\s*,\s*R\.string\.(\w+)\s*\)""")
+    private val refusalParam = Regex("""(?:refusalNotice|newerAppNotice)\(\s*\w+\s*,\s*(\w+)\s*\)""")
     /** TASK-517: `transportErrorText(msg)` names one of two resources (`TransportSwitch.kt`). */
     private val transportText = Regex("""transportErrorText\(\s*\w+\s*\)?""")
 
@@ -64,7 +66,8 @@ class ErrorNoticePolicyTest {
                 if (value == "null") continue
                 writers++
                 val at = "$rel:${MainSourceTree.lineAt(text, m.range.first)}"
-                // `refusalNotice(e, R.string.x)` (TASK-502) names its resource
+                // `refusalNotice(e, R.string.x)` (TASK-502) and
+                // `newerAppNotice(e, R.string.x)` (TASK-697) name their resource
                 // as the second argument (the other notice is fixed).
                 val name = stringRes.matchEntire(value)?.groupValues?.get(1)
                     ?: refusal.find(mask, m.range.first)?.takeIf { it.range.first == m.groups[1]!!.range.first }
@@ -74,6 +77,12 @@ class ErrorNoticePolicyTest {
                     // parameter (`launchMemberAction`, `showError`); its callers
                     // name the resource.
                     ?: Regex("""@StringRes\s+${Regex.escape(value)}\s*:\s*Int\b""").find(mask)?.let { "param:$value" }
+                    // TASK-697: the same helper passing that parameter through
+                    // `newerAppNotice(e, error)`.
+                    ?: refusalParam.find(mask, m.range.first)?.takeIf { it.range.first == m.groups[1]!!.range.first }
+                        ?.groupValues?.get(1)
+                        ?.takeIf { p -> Regex("""@StringRes\s+${Regex.escape(p)}\s*:\s*Int\b""").containsMatchIn(mask) }
+                        ?.let { "param:$it" }
                 when {
                     name == null -> offenders += "$at writes `$value`, not a string resource"
                     name in inline && rel == "service/TransportActions.kt" && screensDeclare.isEmpty() -> {}

@@ -54,6 +54,11 @@ pub enum RecoveryError {
     /// that version byte.
     #[error("unsupported recovery-blob version: {0}")]
     UnsupportedVersion(u8),
+    /// TASK-697: a newer Min wrote the blob: a later `MNR` marker, a
+    /// version past the current one, or a sealed DEK of a newer `MNK1`
+    /// version. Carries what was newer.
+    #[error("recovery blob from a newer Min: {0}")]
+    Newer(String),
     /// The sealed DEK did not open: a wrong password, corruption or tampering.
     #[error("wrong password or corrupted recovery blob")]
     WrongPassword,
@@ -122,17 +127,29 @@ pub fn wrap(dek: &[u8; DEK_LEN], password: &str) -> Result<Vec<u8>, RecoveryErro
 /// [`RecoveryError::WrongPassword`] (NOT a panic and NOT a garbage key —
 /// the `at_rest` envelope tag catches it before returning).
 pub fn unwrap(blob: &[u8], password: &str) -> Result<[u8; DEK_LEN], RecoveryError> {
+    if blob.len() >= HEADER_LEN && crate::pwkdf::is_later_marker(&MAGIC, blob) {
+        return Err(RecoveryError::Newer(format!(
+            "marker {}",
+            String::from_utf8_lossy(&blob[..MAGIC.len()])
+        )));
+    }
     if blob.len() < HEADER_LEN || blob[..MAGIC.len()] != MAGIC {
         return Err(RecoveryError::NotRecovery);
     }
     let version = blob[MAGIC.len()];
+    if version > VERSION {
+        return Err(RecoveryError::Newer(format!("version {version}")));
+    }
     if version != VERSION {
         return Err(RecoveryError::UnsupportedVersion(version));
     }
     let salt = &blob[MAGIC.len() + 1..HEADER_LEN];
     let kek = derive_kek(password.as_bytes(), salt)?;
     let plain = at_rest::unseal(&blob[HEADER_LEN..], &kek, RECOVERY_DOMAIN, RECOVERY_PLACE)
-        .map_err(|_| RecoveryError::WrongPassword)?;
+        .map_err(|e| match e {
+            at_rest::AtRestError::NewerVersion(_) => RecoveryError::Newer(e.to_string()),
+            _ => RecoveryError::WrongPassword,
+        })?;
     plain
         .as_slice()
         .try_into()
@@ -214,10 +231,10 @@ mod tests {
             RecoveryError::NotRecovery
         ));
         let mut blob = wrap(&dek(), "passw0rd-strong").unwrap();
-        blob[MAGIC.len()] = 0xFF; // version
+        blob[MAGIC.len()] = 0; // a version this build never wrote; past ours is `Newer`
         assert!(matches!(
             unwrap(&blob, "passw0rd-strong").unwrap_err(),
-            RecoveryError::UnsupportedVersion(0xFF)
+            RecoveryError::UnsupportedVersion(0)
         ));
     }
 

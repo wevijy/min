@@ -40,7 +40,7 @@ class GroupActions internal constructor(
         scope.launch(Dispatchers.IO) {
             runCatching { block() }.onFailure { e ->
                 Timber.tag(label).w(e, "group action failed")
-                state.update { it.copy(error = error) }
+                state.update { it.copy(error = newerAppNotice(e, error)) }
             }
         }
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.rosters
 
+import org.min.android.service.newerAppNotice
 import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.rememberMinHaptics
 import androidx.compose.foundation.background
@@ -125,7 +126,7 @@ fun RosterViewScreen(
             ownerDestHashHex = row?.let { ownerWireTarget(it) }
         } catch (t: Throwable) {
             Timber.w(t, "roster view: roster list load failed")
-            loadError = R.string.rosters_err_view_load
+            loadError = newerAppNotice(t, R.string.rosters_err_view_load)
         }
         try {
             edToDest = edToDestMap(nodeVm.rosters.rosterMembers(activeIdentity, rosterIdHex))
@@ -368,7 +369,7 @@ fun RosterViewScreen(
                             onBack()
                         } catch (t: Throwable) {
                             Timber.w(t, "roster delete failed")
-                            loadError = R.string.rosters_err_delete
+                            loadError = newerAppNotice(t, R.string.rosters_err_delete)
                             showDeleteConfirm = false
                             deleting = false
                         }
@@ -404,7 +405,7 @@ fun RosterViewScreen(
                         onBack()
                     } catch (t: Throwable) {
                         Timber.w(t, "roster leave failed")
-                        loadError = R.string.rosters_err_leave
+                        loadError = newerAppNotice(t, R.string.rosters_err_leave)
                     }
                 }
             },
@@ -559,7 +560,7 @@ internal fun MembersDialog(
             members = membersProvider()
         } catch (t: Throwable) {
             Timber.w(t, "roster members load failed")
-            err = R.string.rosters_err_load
+            err = newerAppNotice(t, R.string.rosters_err_load)
         }
     }
     LaunchedEffect(rosterIdHex) {
@@ -581,7 +582,7 @@ internal fun MembersDialog(
                         onRemove(mem)
                     } catch (t: Throwable) {
                         Timber.w(t, "roster member remove failed")
-                        err = R.string.rosters_err_member_remove
+                        err = newerAppNotice(t, R.string.rosters_err_member_remove)
                     }
                     refreshTick += 1
                 }
@@ -629,7 +630,7 @@ internal fun MembersDialog(
                                                 blocked = blockedProvider().toSet()
                                             } catch (t: Throwable) {
                                                 Timber.w(t, "roster member block failed")
-                                                err = R.string.rosters_err_member_block
+                                                err = newerAppNotice(t, R.string.rosters_err_member_block)
                                             }
                                         }
                                     }) {

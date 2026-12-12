@@ -282,7 +282,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     // TASK-567: cancelled because the PIN screen replaced this
                     // one; the note below goes with it, the next screen says it.
                     if (it is CancellationException) app.backupSaveWatch.mark()
-                    note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true)
+                    note = BackupNote(resources.getString(newerAppNotice(it, R.string.backup_export_fail)), failed = true)
                 }
         }
     }
@@ -341,7 +341,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             result.onSuccess { shareViaProvider(file) }
                 .onFailure {
                     file.delete()
-                    note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true)
+                    note = BackupNote(resources.getString(newerAppNotice(it, R.string.backup_export_fail)), failed = true)
                 }
         }
     }

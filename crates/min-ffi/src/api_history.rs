@@ -35,7 +35,7 @@ impl NodeApi {
             .unwrap_or(0);
         store
             .outbox_insert_local_note(&send_id, me, text.as_bytes(), now_ms)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         Ok(send_id)
     }
 
@@ -74,7 +74,7 @@ impl NodeApi {
                 file_id: None,
                 voice,
             })
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         Ok(send_id)
     }
 
@@ -91,10 +91,7 @@ impl NodeApi {
     ) -> Result<String, FfiError> {
         let file_id = super::api_files::parse_file_id(&file_id_hex)?;
         let (store, me, send_id, now_ms) = self.note_scene(&identity)?;
-        if !store
-            .file_held(&file_id)
-            .map_err(|e| FfiError::Store(e.to_string()))?
-        {
+        if !store.file_held(&file_id).map_err(FfiError::from)? {
             return Err(FfiError::NotFound(format!(
                 "file {file_id_hex} is not on this device"
             )));
@@ -108,7 +105,7 @@ impl NodeApi {
                 file_id: Some(&file_id),
                 ..Default::default()
             })
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         Ok(send_id)
     }
 
@@ -123,7 +120,7 @@ impl NodeApi {
         let store = self.open_store(&identity)?;
         let row = store
             .outbox_note_attachment(&send_id)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         Ok(row.map(|a| AttachmentBlob {
             image_bytes: a.image_bytes,
             image_type: a.image_type,
@@ -141,9 +138,7 @@ impl NodeApi {
         let store_path = self.store_path(&identity)?;
         let store =
             min_store::Store::open(&store_path, self.dek_unlocked()?).map_err(FfiError::from)?;
-        store
-            .outbox_delete_local(&send_id)
-            .map_err(|e| FfiError::Store(e.to_string()))
+        store.outbox_delete_local(&send_id).map_err(FfiError::from)
     }
 
     /// Unit 12: the "Favourites" chat address = the own LXMF delivery address.
@@ -167,7 +162,7 @@ impl NodeApi {
     ) -> Result<PqBinding, FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
         let store = self.open_store(&identity)?;
-        binding_of(&store, peer_hash).map_err(|e| FfiError::Store(e.to_string()))
+        binding_of(&store, peer_hash).map_err(FfiError::from)
     }
 
     /// Batch variant of [`Self::pq_binding`] for a list of contacts: one
@@ -193,7 +188,7 @@ impl NodeApi {
         let store = self.open_store(&identity)?;
         hashes
             .into_iter()
-            .map(|h| binding_of(&store, h).map_err(|e| FfiError::Store(e.to_string())))
+            .map(|h| binding_of(&store, h).map_err(FfiError::from))
             .collect()
     }
 
@@ -211,22 +206,23 @@ impl NodeApi {
         let n = limit as usize;
         let mut items: Vec<HistoryItem> = Vec::new();
 
-        let inbox = store
-            .inbox_list_lite_per_chat(n)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let inbox = store.inbox_list_lite_per_chat(n).map_err(FfiError::from)?;
         if store.unreadable_rows_skipped() > 0 {
             tracing::warn!(
                 unreadable = store.unreadable_rows_skipped(),
                 "TASK-303: inbox rows that do not decrypt were left out of the history"
             );
         }
+        if store.newer_rows_skipped() > 0 {
+            tracing::warn!(
+                newer = store.newer_rows_skipped(),
+                "TASK-697: inbox rows a newer Min sealed were left out of the history"
+            );
+        }
         for e in inbox {
             items.push(inbox_item(&store, e));
         }
-        for e in store
-            .outbox_list_lite_per_chat(n)
-            .map_err(|e| FfiError::Store(e.to_string()))?
-        {
+        for e in store.outbox_list_lite_per_chat(n).map_err(FfiError::from)? {
             items.push(outbox_item(&store, e));
         }
         items.sort_by_key(|i| i.timestamp_ms);
@@ -252,13 +248,13 @@ impl NodeApi {
         let mut items: Vec<HistoryItem> = Vec::new();
         for e in store
             .inbox_list_lite_chat_between(peer, from_ms, to_ms)
-            .map_err(|e| FfiError::Store(e.to_string()))?
+            .map_err(FfiError::from)?
         {
             items.push(inbox_item(&store, e));
         }
         for e in store
             .outbox_list_lite_chat_between(peer, from_ms, to_ms)
-            .map_err(|e| FfiError::Store(e.to_string()))?
+            .map_err(FfiError::from)?
         {
             items.push(outbox_item(&store, e));
         }
@@ -288,7 +284,7 @@ impl NodeApi {
             min_store::Store::open(&store_path, self.dek_unlocked()?).map_err(FfiError::from)?;
         let page = store
             .search_messages(&query, limit as usize, cursor.map(Into::into))
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         Ok(page.into())
     }
 
@@ -313,7 +309,7 @@ impl NodeApi {
             min_store::Store::open(&store_path, self.dek_unlocked()?).map_err(FfiError::from)?;
         let page = store
             .search_messages_in_chat(peer, &query, limit as usize, cursor.map(Into::into))
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         Ok(page.into())
     }
 
@@ -338,7 +334,7 @@ impl NodeApi {
         } else {
             store.inbox_get_attachment(peer_hash, lxmf_ts_f64)
         }
-        .map_err(|e| FfiError::Store(e.to_string()))?;
+        .map_err(FfiError::from)?;
         Ok(row.map(|a| AttachmentBlob {
             image_bytes: a.image_bytes,
             image_type: a.image_type,
@@ -367,7 +363,7 @@ impl NodeApi {
             min_store::Store::open(&store_path, self.dek_unlocked()?).map_err(FfiError::from)?;
         let entries = store
             .group_history(&group_id, limit as i64)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+            .map_err(FfiError::from)?;
         let items: Vec<GroupHistoryItem> = entries
             .into_iter()
             .map(|e| GroupHistoryItem {
@@ -403,7 +399,7 @@ impl NodeApi {
         let store = self.open_store(&identity)?;
         store
             .group_erase(&group_id, row_id, min_store::now_ms())
-            .map_err(|e| FfiError::Store(e.to_string()))
+            .map_err(FfiError::from)
     }
 
     // ---- Lifecycle (async, Phase 2) ----
