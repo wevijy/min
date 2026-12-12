@@ -775,6 +775,7 @@
     <string name="image_send_compressed">Отправить ужатое</string>
     <string name="image_send_original">Отправить оригинал</string>
     <string name="image_send_undecodable">Это не изображение — отправить нечего.</string>
+    <string name="image_send_over_inline_cap">Оригинал слишком велик, чтобы уйти картинкой в сообщении. Ничего не отправлено: отправьте ужатое или приложите снимок как файл.</string>
     <!-- LICENSE-ATTRIBUTION-IN-APP: BSD-3 требует воспроизводить copyright в
          дистрибутиве, а раздаём мы APK — NOTICE в репозитории обязательство
          не закрывает. -->

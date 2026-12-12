@@ -218,14 +218,17 @@ fun ChatScreen(
                     // and to say so (TASK-554: this used to end in silence).
                     encoded == null -> undecodableImageNotice(encoded)?.let(nodeVm::showError)
                     // The original is already smaller than the compressed one: nothing to ask.
-                    !encoded.recompressed -> guardedSend {
-                        nodeVm.messaging.attach(
-                            peerHashHex, isSaved, draft.trim(), pendingReply,
-                            image = encoded.type to encoded.bytes,
-                        )
-                        draft = ""
-                        pendingReply = null
-                    }
+                    // TASK-708: an animated original kept as is can be over the inline cap.
+                    !encoded.recompressed -> inlineImageRefusal(encoded.bytes, isSaved)
+                        ?.let(nodeVm::showError)
+                        ?: guardedSend {
+                            nodeVm.messaging.attach(
+                                peerHashHex, isSaved, draft.trim(), pendingReply,
+                                image = encoded.type to encoded.bytes,
+                            )
+                            draft = ""
+                            pendingReply = null
+                        }
                     else -> pendingImage = bytes to encoded
                 }
             }
@@ -809,7 +812,8 @@ fun ChatScreen(
                 encoded = encoded,
                 onSend = { type, bytes ->
                     pendingImage = null
-                    guardedSend {
+                    // TASK-708: a camera original is megabytes, over the inline cap.
+                    inlineImageRefusal(bytes, isSaved)?.let(nodeVm::showError) ?: guardedSend {
                         nodeVm.messaging.attach(peerHashHex, isSaved, draft.trim(), pendingReply, image = type to bytes)
                         draft = ""
                         pendingReply = null
@@ -1070,6 +1074,16 @@ internal fun isYesterday(ms: Long, now: Long): Boolean {
 /** TASK-554: what to tell when a picked file did not decode as a picture; null when it did. */
 internal fun undecodableImageNotice(encoded: ImageAttachment.Encoded?): Int? =
     if (encoded == null) R.string.image_send_undecodable else null
+
+/**
+ * TASK-708: what to tell when [bytes] cannot leave as a picture in a message
+ * to a peer; null when they can. A camera original of megabytes is over the
+ * inline cap, and the node's refusal reached the chat only as a bare
+ * "failed" mark. A note in Saved stays on the device and is held to the
+ * store's larger cap instead, so it is not refused here.
+ */
+internal fun inlineImageRefusal(bytes: ByteArray, isSaved: Boolean): Int? =
+    if (!isSaved && bytes.size > ImageAttachment.MAX_INLINE_BYTES) R.string.image_send_over_inline_cap else null
 
 private fun refuseTooLarge(ctx: android.content.Context, limit: Int) {
     android.widget.Toast.makeText(

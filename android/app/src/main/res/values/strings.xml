@@ -771,6 +771,7 @@
     <string name="image_send_compressed">Send shrunk</string>
     <string name="image_send_original">Send original</string>
     <string name="image_send_undecodable">This is not an image — nothing to send.</string>
+    <string name="image_send_over_inline_cap">The original is too large to go as a picture in a message. Nothing was sent: send it shrunk, or attach it as a file.</string>
     <string name="about_license_title">Licences</string>
     <string name="about_license_sub">Libraries inside Min</string>
     <string name="licenses_intro">Min is distributed under the Apache 2.0 licence. Below is everything built into the app; tap a row to read its licence.</string>
