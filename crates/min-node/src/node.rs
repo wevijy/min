@@ -1589,6 +1589,19 @@ pub async fn node_loop<T: Transport>(
                 TransportEvent::PeerConnected(addr) => {
                     info!(?addr, "peer connected");
                     state.link_registry.note_peer_connected(&addr);
+                    // TASK-709: Links that ran through this connection
+                    // before it dropped are dead at the far end.
+                    let returned = state.link_registry.take_stranded(&addr);
+                    debug!(?addr, links = returned.len(), "TASK-709: Links through it before");
+                    ratchet_link::relink_returned_sessions(
+                        &addr,
+                        &returned,
+                        env.me,
+                        &transport,
+                        &events_tx,
+                        &mut state,
+                    )
+                    .await;
                     state.file_uploads.note_peer(addr, true);
                     emit(&events_tx, NodeEvent::PeerConnected { addr });
                     nearby::on_connected(addr, &transport, &mut state).await;

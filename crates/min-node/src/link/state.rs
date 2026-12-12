@@ -457,6 +457,10 @@ pub struct LinkRegistry {
     /// newest last, at most [`DEPARTED_KEPT`]. A packet still in flight
     /// from one is no word from a live wide hop.
     departed: Vec<TransportAddr>,
+    /// TASK-709: per departed neighbour, the Links bound to it when it left,
+    /// until it is back ([`Self::take_stranded`]); at most [`DEPARTED_KEPT`]
+    /// neighbours, the oldest goes first.
+    stranded: Vec<(TransportAddr, Vec<[u8; LINK_ID_LEN]>)>,
     /// TASK-692: Links of ours heard over a narrower hop with no wide one
     /// left, by when the first such packet came ([`Self::note_inbound`]).
     narrow_since: HashMap<[u8; LINK_ID_LEN], Instant>,
@@ -606,9 +610,34 @@ impl LinkRegistry {
         raise
     }
 
+    /// TASK-709: `peer` is back; the Links still live here that were bound
+    /// to it when it left ([`Self::forget_peer`]). Each is named once.
+    pub fn take_stranded(&mut self, peer: &TransportAddr) -> Vec<[u8; LINK_ID_LEN]> {
+        let Some(at) = self
+            .stranded
+            .iter()
+            .position(|(gone, _)| super::route::same_peer(gone, peer))
+        else {
+            return Vec::new();
+        };
+        let (_, mut links) = self.stranded.remove(at);
+        links.retain(|link_id| self.sessions.contains_key(link_id));
+        links
+    }
+
     /// TASK-345: `peer` is gone; the sessions bound to it go to every
     /// neighbour until a packet binds them again.
     pub fn forget_peer(&mut self, peer: &TransportAddr) {
+        // TASK-709: what ran through it, for when it is back.
+        let bound = self.routes.bound_to(peer);
+        self.stranded
+            .retain(|(gone, _)| !super::route::same_peer(gone, peer));
+        if !bound.is_empty() {
+            if self.stranded.len() >= DEPARTED_KEPT {
+                self.stranded.remove(0);
+            }
+            self.stranded.push((*peer, bound));
+        }
         self.routes.forget_peer(peer);
         // TASK-692: the wide hop through it is gone too.
         self.wide_hop

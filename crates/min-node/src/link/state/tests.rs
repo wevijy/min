@@ -1041,3 +1041,21 @@ fn a_peer_narrowed_again_waits_out_a_doubling_backoff() {
     heard(&mut reg, radio(), &[third], late);
     assert_eq!(reg.take_narrowed(late), vec![third]);
 }
+
+/// TASK-709: the Links bound to a neighbour when it left are named once
+/// when it is back, and not for another neighbour.
+#[test]
+fn a_returning_neighbour_names_the_links_that_ran_through_it_once() {
+    let t0 = Instant::now();
+    let ours = link_id_of(1);
+    let mut reg = LinkRegistry::new();
+    assert!(reg
+        .insert(wide_link(1, LinkRole::Initiator, t0, PEER))
+        .is_none());
+    heard(&mut reg, wire(), &[ours], t0);
+    reg.forget_peer(&wire().0);
+
+    assert!(reg.take_stranded(&radio().0).is_empty());
+    assert_eq!(reg.take_stranded(&wire().0), vec![ours]);
+    assert!(reg.take_stranded(&wire().0).is_empty(), "named once");
+}

@@ -161,12 +161,12 @@ async fn received_within(
 
 /// TASK-651 AC#1. The cut follows C's receipt at once, inside C's
 /// `ACK_BATCH_WINDOW` (100 ms, `node/delivery.rs`), so C's ACK of A's first
-/// message is lost with A's connection. That lost ACK is what heals the
-/// scene (TASK-707 log): A, still waiting for it, sends fast keepalives that
-/// the hub drops (they come from A's new port), so A's Link goes STALE at
-/// ~20 s; at the outbox tick after A's 30 s unacked deadline (~40 s) A
-/// raises a restore-Link and C's queued message rides it. When the ACK wins
-/// the race (a loaded machine), nothing heals: see
+/// message is lost with A's connection. Before TASK-709 that lost ACK was
+/// what healed the scene (TASK-707 log): A, still waiting for it, sent fast
+/// keepalives that the hub dropped (they came from A's new port), so A's
+/// Link went STALE at ~20 s and A raised a restore-Link at the outbox tick
+/// after its 30 s unacked deadline (~40 s). Since TASK-709 A raises the
+/// restore-Link as its connection comes back, as in
 /// [`a_client_reconnect_after_the_ack_keeps_the_hub_transit`].
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn a_client_reconnect_keeps_the_hub_transit() {
@@ -180,10 +180,10 @@ async fn a_client_reconnect_keeps_the_hub_transit() {
 /// TASK-681: the same scene, but C's ACK reaches A before the cut, as it
 /// does when the test task wakes late. A owes nothing, keeps its Link on
 /// the slow keepalive, and C's message and its outbox retry die at the
-/// hub's dead transit (`Data link-path send failed`). Red until a client's
-/// reconnect makes the ends replace a Link that crossed it.
+/// hub's dead transit (`Data link-path send failed`). TASK-709: A's
+/// connection coming back makes A replace each secure session's Link that
+/// ran through it (`ratchet_link::relink_returned_sessions`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "TASK-681: red, a reconnected initiator that owes nothing never replaces its Link"]
 async fn a_client_reconnect_after_the_ack_keeps_the_hub_transit() {
     let took = scene(ACK_LANDS).await;
     assert!(

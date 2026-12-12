@@ -691,10 +691,9 @@ pub(super) fn note_prekey_intent(
 /// session now, as a Link teardown does (the app is told), and raises the
 /// restore-Link at once; the peer resumes on the new Link.
 ///
-/// Left alone: a TCP or UDP neighbour, whose address returns after a
-/// reconnect with the relay's transit kept; a peer heard directly, whose
-/// frames reach it over any other radio the two share; a peer of unknown
-/// distance.
+/// Left alone: a TCP or UDP neighbour (a TCP one is handled when it is
+/// back, [`relink_returned_sessions`]); a peer heard directly, whose frames
+/// reach it over any other radio the two share; a peer of unknown distance.
 pub(super) async fn relink_stranded_sessions<T: Transport>(
     gone: &TransportAddr,
     links: &[[u8; min_packet::LINK_ID_LEN]],
@@ -706,11 +705,68 @@ pub(super) async fn relink_stranded_sessions<T: Transport>(
     if !matches!(gone, TransportAddr::Ble(_)) {
         return;
     }
+    relink_through(links, Through::BleGone, me, transport, events_tx, state).await;
+}
+
+/// TASK-709: the TCP neighbour `back` that `links` went through when it
+/// left is connected again. The address returns only on a connection this
+/// node dialled, and the far end knows this node by the source port of the
+/// connection that dropped: a relay there keeps the Link's transit under
+/// that dead port and, by TASK-488's security review, may not move it to
+/// the new one, so every frame the peer sends on the Link is lost. Nothing
+/// on this side notices while it owes the peer nothing: the keepalive is
+/// 360 s and the Link goes stale only at 720 s. As at a BLE neighbour's
+/// loss, the session is unbound and the restore-Link raised now, over the
+/// new connection; the peer resumes on it.
+///
+/// Raised on the return rather than on the loss: before it there is no
+/// connection to carry the request. Unlike a BLE loss, the peer's distance
+/// does not gate it: a Link to a contact met by card runs on the pair's
+/// rendezvous address, so the distance read for the contact's own address
+/// is the card's 0 (measured in `hub_reconnect_e2e`: `Some(0)` for a Link
+/// raised at 1 hop), and that false 0 would leave the Link dead. A peer
+/// that really is the server dialled costs one needless handshake.
+pub(super) async fn relink_returned_sessions<T: Transport>(
+    back: &TransportAddr,
+    links: &[[u8; min_packet::LINK_ID_LEN]],
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    if !matches!(back, TransportAddr::Tcp(_)) {
+        return;
+    }
+    relink_through(links, Through::TcpBack, me, transport, events_tx, state).await;
+}
+
+/// TASK-654 / TASK-709: what happened to the neighbour a Link went through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Through {
+    /// A BLE neighbour left; a peer heard directly is left alone.
+    BleGone,
+    /// A TCP connection this node dialled is back; every session goes.
+    TcpBack,
+}
+
+/// TASK-654 / TASK-709: unbinds each secure session whose Link is in `links`
+/// (for [`Through::BleGone`], only one whose peer is farther than the
+/// neighbour) and raises its restore-Link at once.
+async fn relink_through<T: Transport>(
+    links: &[[u8; min_packet::LINK_ID_LEN]],
+    why: Through,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
     for link_id in links {
         let Some(dest) = state.ratchet_registry.dest_for_link(link_id) else {
+            debug!(link_id = %hex::encode(link_id), ?why, "relink: no secure session on the Link");
             continue;
         };
         if state.ratchet_registry.established_link_id(&dest) != Some(*link_id) {
+            debug!(link_id = %hex::encode(link_id), ?why, "relink: the session is on another Link");
             continue;
         }
         let hops =
@@ -718,13 +774,14 @@ pub(super) async fn relink_stranded_sessions<T: Transport>(
         // `hops` comes from the peer's announce, unsigned: a false 0 leaves
         // the session to the TASK-371 window, as before; a false count above
         // 0 costs one restore handshake. Neither moves traffic anywhere.
-        if !hops.is_some_and(|h| h > DIRECT_NEIGHBOUR_HOPS) {
+        if why == Through::BleGone && !hops.is_some_and(|h| h > DIRECT_NEIGHBOUR_HOPS) {
             continue;
         }
         info!(
             peer = %hex::encode(dest),
             ?hops,
-            "TASK-654: the BLE neighbour a secure session's Link went through is gone — \
+            ?why,
+            "TASK-654: the neighbour a secure session's Link went through dropped it — \
                 restore-Link at once"
         );
         note_ratchet_link_closed(&mut state.ratchet_registry, link_id, events_tx);
