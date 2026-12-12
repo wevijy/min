@@ -58,6 +58,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.media.BYTES_PER_MIB
 import org.min.android.media.ImageAttachment
+import org.min.android.media.PhotoLocation
 import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.media.MediaOrigin
@@ -198,17 +199,18 @@ fun ChatScreen(
     }
 
     // TASK-708: a picture inline under the cap; an original over it by reference.
+    // TASK-713: either way without the place it was taken (`pictureSend`).
     fun sendPicture(uri: android.net.Uri, type: String, bytes: ByteArray, isOriginal: Boolean) {
         val limits = MinApp.from(ctx).fileLimitsStore
-        when (imageRoute(bytes.size.toLong(), isSaved, isOriginal, limits::refusesSend)) {
-            ImageRoute.REFUSED -> nodeVm.showError(R.string.image_send_original_over_limit)
-            ImageRoute.FILE -> guardedSend {
-                nodeVm.messaging.sendFile(peerHashHex, uri, draft.trim(), pendingReply)
+        when (val send = pictureSend(type, bytes, isSaved, isOriginal, limits::refusesSend)) {
+            PictureSend.Refused -> nodeVm.showError(R.string.image_send_original_over_limit)
+            is PictureSend.File -> guardedSend {
+                nodeVm.messaging.sendFile(peerHashHex, uri, draft.trim(), pendingReply, stripped = send.bytes)
                 draft = ""
                 pendingReply = null
             }
-            ImageRoute.INLINE -> guardedSend {
-                nodeVm.messaging.attach(peerHashHex, isSaved, draft.trim(), pendingReply, image = type to bytes)
+            is PictureSend.Inline -> guardedSend {
+                nodeVm.messaging.attach(peerHashHex, isSaved, draft.trim(), pendingReply, image = send.type to send.bytes)
                 draft = ""
                 pendingReply = null
             }
@@ -1103,8 +1105,8 @@ internal enum class ImageRoute {
  * inline path whatever its size.
  *
  * Only an [isOriginal] choice may take the file path: it sends the picked
- * file byte for byte, EXIF and GPS included, so a shrunk choice goes as its
- * own bytes whatever their size.
+ * photo's own bytes (TASK-713: with the location cut out, [pictureSend]),
+ * so a shrunk choice goes as its own bytes whatever their size.
  */
 internal fun imageRoute(
     size: Long,
@@ -1115,6 +1117,44 @@ internal fun imageRoute(
     isSaved || !isOriginal || size <= ImageAttachment.MAX_INLINE_BYTES -> ImageRoute.INLINE
     refusesFile(size) -> ImageRoute.REFUSED
     else -> ImageRoute.FILE
+}
+
+/** TASK-713: what leaves for a picked picture, and how ([imageRoute]). */
+internal sealed interface PictureSend {
+    /** Inside the message, as a picture. */
+    class Inline(val type: String, val bytes: ByteArray) : PictureSend
+
+    /**
+     * By reference: [bytes] are sealed through the file path in place of the
+     * picked file, which still carries the place it was taken.
+     */
+    class File(val bytes: ByteArray) : PictureSend
+
+    /** Over this device's file send limit: not sent, and the chat says why. */
+    data object Refused : PictureSend
+}
+
+/**
+ * TASK-713 (decision 2026-12-13): a picked picture leaves without its
+ * location on either route. The location is cut out of the metadata
+ * ([PhotoLocation.strip]); the image data is not re-encoded, so an original
+ * stays the original in quality. A shrunk picture is stripped too: it is a
+ * re-encode that carries no metadata on the host, and the device's encoder
+ * is not measured.
+ */
+internal fun pictureSend(
+    type: String,
+    bytes: ByteArray,
+    isSaved: Boolean,
+    isOriginal: Boolean,
+    refusesFile: (Long) -> Boolean,
+): PictureSend {
+    val out = PhotoLocation.strip(bytes)
+    return when (imageRoute(out.size.toLong(), isSaved, isOriginal, refusesFile)) {
+        ImageRoute.INLINE -> PictureSend.Inline(type, out)
+        ImageRoute.FILE -> PictureSend.File(out)
+        ImageRoute.REFUSED -> PictureSend.Refused
+    }
 }
 
 private fun refuseTooLarge(ctx: android.content.Context, limit: Int) {

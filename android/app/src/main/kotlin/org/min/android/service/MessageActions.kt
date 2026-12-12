@@ -388,19 +388,36 @@ class MessageActions internal constructor(
      * TASK-442: the bubble shows "preparing" as soon as the file is opened,
      * before the seal, which takes long for a big video; a second pick of
      * the same file while it is sealed is refused with a toast.
+     *
+     * TASK-713: [stripped] — the picked photo's bytes with its location cut
+     * out. They are sealed in place of the file's content through a copy in
+     * the cache, deleted once the send is over; [uri] still names the file
+     * and its type. Without them the file goes as it is.
      */
-    fun sendFile(peerHashHex: String, uri: android.net.Uri, content: String, reply: PendingReply? = null) {
-        val identity = app.activeIdentity ?: return
+    fun sendFile(
+        peerHashHex: String,
+        uri: android.net.Uri,
+        content: String,
+        reply: PendingReply? = null,
+        stripped: ByteArray? = null,
+    ) {
+        val copy = stripped?.let { OutgoingCopy(java.io.File(app.cacheDir, OutgoingCopy.DIR), it) }
+        val identity = app.activeIdentity
+        if (identity == null) {
+            copy?.deleteWhenDone(null)
+            return
+        }
         val quote = reply?.quote?.takeCodePoints(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
         val target = reply?.target
         val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
-        pickedFiles.start(
+        val job = pickedFiles.start(
             peerHashHex,
             PendingFileSend(identity, content, quote, target, ttlSecs),
-            open = { openPicked(uri) },
+            open = { openPicked(uri, copy) },
             seal = { pick -> sealPicked(identity, uri, pick) },
             close = { it.close() },
         )
+        copy?.deleteWhenDone(job)
     }
 
     /**
@@ -478,14 +495,20 @@ class MessageActions internal constructor(
         },
     )
 
-    /** Open [uri] read-only: its name, type and size, refused over the send limit. */
-    private fun openPicked(uri: android.net.Uri): PickOpening<android.os.ParcelFileDescriptor> {
+    /**
+     * Open [uri] read-only: its name, type and size, refused over the send
+     * limit. TASK-713: the content is the [copy]'s when there is one.
+     */
+    private fun openPicked(
+        uri: android.net.Uri,
+        copy: OutgoingCopy? = null,
+    ): PickOpening<android.os.ParcelFileDescriptor> {
         val cr = app.contentResolver
         val name = cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
             ?: "file"
         val mime = cr.getType(uri) ?: "application/octet-stream"
-        val pfd = cr.openFileDescriptor(uri, "r") ?: return PickOpening.Unreadable
+        val pfd = sealSource(copy) { cr.openFileDescriptor(uri, "r") } ?: return PickOpening.Unreadable
         if (app.fileLimitsStore.refusesSend(pfd.statSize)) {
             pfd.close()
             return PickOpening.OverLimit
