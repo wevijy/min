@@ -197,10 +197,10 @@ fun ChatScreen(
         mutableStateOf<Triple<ByteArray, ImageAttachment.Encoded, android.net.Uri>?>(null)
     }
 
-    // TASK-708: a picture inline under the cap, by reference over it.
-    fun sendPicture(uri: android.net.Uri, type: String, bytes: ByteArray) {
+    // TASK-708: a picture inline under the cap; an original over it by reference.
+    fun sendPicture(uri: android.net.Uri, type: String, bytes: ByteArray, isOriginal: Boolean) {
         val limits = MinApp.from(ctx).fileLimitsStore
-        when (imageRoute(bytes.size.toLong(), isSaved, limits::refusesSend)) {
+        when (imageRoute(bytes.size.toLong(), isSaved, isOriginal, limits::refusesSend)) {
             ImageRoute.REFUSED -> nodeVm.showError(R.string.image_send_original_over_limit)
             ImageRoute.FILE -> guardedSend {
                 nodeVm.messaging.sendFile(peerHashHex, uri, draft.trim(), pendingReply)
@@ -239,7 +239,8 @@ fun ChatScreen(
                     encoded == null -> undecodableImageNotice(encoded)?.let(nodeVm::showError)
                     // The original is already smaller than the compressed one: nothing to ask.
                     // TASK-708: an animated original kept as is can be over the inline cap.
-                    !encoded.recompressed -> sendPicture(uri, encoded.type, encoded.bytes)
+                    // Its bytes are the picked file itself, so the file path sends the same content.
+                    !encoded.recompressed -> sendPicture(uri, encoded.type, encoded.bytes, isOriginal = true)
                     else -> pendingImage = Triple(bytes, encoded, uri)
                 }
             }
@@ -821,10 +822,10 @@ fun ChatScreen(
             ImageSendDialog(
                 original = original,
                 encoded = encoded,
-                onSend = { type, bytes ->
+                onSend = { type, bytes, isOriginal ->
                     pendingImage = null
                     // TASK-708: a camera original is megabytes, over the inline cap.
-                    sendPicture(uri, type, bytes)
+                    sendPicture(uri, type, bytes, isOriginal)
                 },
                 onDismiss = { pendingImage = null },
             )
@@ -1100,9 +1101,18 @@ internal enum class ImageRoute {
  * "failed" mark; it goes by reference instead, as a picked file does. A note
  * in Saved stays on the device under the store's larger cap, so it keeps the
  * inline path whatever its size.
+ *
+ * Only an [isOriginal] choice may take the file path: it sends the picked
+ * file byte for byte, EXIF and GPS included, so a shrunk choice goes as its
+ * own bytes whatever their size.
  */
-internal fun imageRoute(size: Long, isSaved: Boolean, refusesFile: (Long) -> Boolean): ImageRoute = when {
-    isSaved || size <= ImageAttachment.MAX_INLINE_BYTES -> ImageRoute.INLINE
+internal fun imageRoute(
+    size: Long,
+    isSaved: Boolean,
+    isOriginal: Boolean,
+    refusesFile: (Long) -> Boolean,
+): ImageRoute = when {
+    isSaved || !isOriginal || size <= ImageAttachment.MAX_INLINE_BYTES -> ImageRoute.INLINE
     refusesFile(size) -> ImageRoute.REFUSED
     else -> ImageRoute.FILE
 }
