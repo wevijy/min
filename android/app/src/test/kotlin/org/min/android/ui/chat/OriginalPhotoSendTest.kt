@@ -1,76 +1,74 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.min.android.MinApp
-import org.min.android.R
 import org.min.android.media.ImageAttachment
-import org.min.android.service.NodeViewModel
+import org.min.android.media.imagePreview
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowLooper
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 
 /**
  * TASK-708: "Send original" for a camera photo of megabytes ended in a bare
  * "failed" mark. The node refuses a picture over the inline cap before the
  * queue (`attach_refusal`, `INLINE_ATTACHMENT_OVER_CAP`) with a `Failed`
  * receipt, and the chat turns that receipt into the mark and nothing else.
- * Now the chat refuses such a picture first and says why.
+ * Now such a picture goes by reference through the file path; only what the
+ * file path refuses too is refused, in words.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class OriginalPhotoSendTest {
 
-    /** JPEG magic, then filler: only the size matters on this path. */
-    private fun jpeg(size: Int): ByteArray = ByteArray(size).also {
-        it[0] = 0xFF.toByte()
-        it[1] = 0xD8.toByte()
-        it[2] = 0xFF.toByte()
-        it[3] = 0xE0.toByte()
-    }
+    /** This device's file send limit, as `FileLimitsStore.refusesSend` judges it. */
+    private fun limit(bytes: Long): (Long) -> Boolean = { it > bytes }
 
-    private fun noticeFor(bytes: ByteArray, isSaved: Boolean): Int? {
-        val vm = NodeViewModel(RuntimeEnvironment.getApplication() as MinApp)
-        ShadowLooper.idleMainLooper()
-        inlineImageRefusal(bytes, isSaved)?.let(vm::showError)
-        return vm.state.value.error
-    }
+    private val noFileLimit = limit(Long.MAX_VALUE)
 
     @Test
     fun an_original_photo_is_sent_or_refused_visibly() {
         // Phone photos: 2–8 MB, typically 3–6 MB; and one byte past the cap.
-        val sizes = listOf(ImageAttachment.MAX_INLINE_BYTES + 1, 2 * MB, 3 * MB, 6 * MB, 8 * MB)
+        val sizes = listOf(ImageAttachment.MAX_INLINE_BYTES + 1L, 2 * MB, 3 * MB, 6 * MB, 8 * MB)
         var checked = 0
         for (size in sizes) {
-            val original = jpeg(size)
-            assertEquals("premise: typed as a JPEG", "jpg", ImageAttachment.typeOf(original))
             assertEquals(
-                "an original of $size B to a peer must be refused in words, not end in a bare mark",
-                R.string.image_send_over_inline_cap,
-                noticeFor(original, isSaved = false),
+                "an original of $size B to a peer goes by reference",
+                ImageRoute.FILE,
+                imageRoute(size, isSaved = false, refusesFile = noFileLimit),
+            )
+            assertEquals(
+                "an original of $size B over the file limit is refused in words",
+                ImageRoute.REFUSED,
+                imageRoute(size, isSaved = false, refusesFile = limit(size - 1)),
             )
             checked++
         }
         assertEquals(sizes.size, checked)
     }
 
-    /** Live control: the same path lets a shrunk photo through, up to the cap itself. */
+    /** Live control: a shrunk photo keeps the inline path, up to the cap itself. */
     @Test
-    fun a_shrunk_photo_still_goes() {
-        for (size in listOf(30 * 1024, 200 * 1024, ImageAttachment.MAX_INLINE_BYTES)) {
-            assertNull("a picture of $size B goes", noticeFor(jpeg(size), isSaved = false))
+    fun a_shrunk_photo_still_goes_inline() {
+        for (size in listOf(30 * 1024L, 200 * 1024L, ImageAttachment.MAX_INLINE_BYTES.toLong())) {
+            assertEquals("a picture of $size B", ImageRoute.INLINE, imageRoute(size, false, noFileLimit))
+            // The file limit never touches a picture that goes inline.
+            assertEquals(ImageRoute.INLINE, imageRoute(size, false, limit(0)))
         }
     }
 
     /** A note in Saved never reaches the wire; the store's larger cap holds it. */
     @Test
-    fun an_original_into_saved_is_not_refused() {
-        assertNull(noticeFor(jpeg(3 * MB), isSaved = true))
+    fun an_original_into_saved_stays_inline() {
+        assertEquals(ImageRoute.INLINE, imageRoute(3 * MB, isSaved = true, refusesFile = limit(0)))
     }
 
     /** Two copies of one number drift silently: the cap is the LXMF parse cap of one `bin`. */
@@ -86,7 +84,26 @@ class OriginalPhotoSendTest {
         assertEquals(value, ImageAttachment.MAX_INLINE_BYTES)
     }
 
+    /** The peer sees a photo before the download: the reference carries a frame under the cap. */
+    @Test
+    fun a_photo_sent_as_a_file_carries_a_preview_frame() {
+        val photo = Bitmap.createBitmap(1600, 1200, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(40, 120, 200)) }
+        val jpeg = ByteArrayOutputStream().also { photo.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+        val preview = imagePreview({ ByteArrayInputStream(jpeg) }, PREVIEW_CAP)
+        assertNotNull("a JPEG gives a preview", preview)
+        val image = preview!!.image
+        assertTrue("preview ${image.size} B within 1..$PREVIEW_CAP", image.size in 1..PREVIEW_CAP)
+        val frame = BitmapFactory.decodeByteArray(image, 0, image.size)
+        assertNotNull("the preview decodes", frame)
+        assertTrue("a frame of ${frame.width}x${frame.height}", frame.width in 1..160 && frame.height in 1..160)
+        assertEquals(0u, preview.durationMs)
+        assertNull("not an image ⇒ no preview", imagePreview({ ByteArrayInputStream(ByteArray(64)) }, PREVIEW_CAP))
+    }
+
     private companion object {
-        const val MB = 1_000_000
+        const val MB = 1_000_000L
+
+        /** `min_lxmf::MAX_FILE_REF_PREVIEW_BYTES`. */
+        const val PREVIEW_CAP = 2048
     }
 }

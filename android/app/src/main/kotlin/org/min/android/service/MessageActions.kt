@@ -12,6 +12,7 @@ import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
+import org.min.android.media.imagePreview
 import org.min.android.media.videoPreview
 import org.min.android.store.ContactStore
 import org.min.android.ui.chat.ChatMsg
@@ -504,6 +505,14 @@ class MessageActions internal constructor(
         val preview = if (pick.mime.startsWith("video/")) {
             runCatching { videoPreview(app, uri, app.nodeRepository.filePreviewMaxBytes().toInt()) }
                 .onFailure { Timber.w(it, "video preview failed") }
+                .getOrNull()
+        } else if (pick.mime.startsWith("image/")) {
+            // TASK-708: a photo sent as a file shows as a photo before the download.
+            runCatching {
+                val cap = app.nodeRepository.filePreviewMaxBytes().toInt()
+                withContext(Dispatchers.IO) { imagePreview({ app.contentResolver.openInputStream(uri) }, cap) }
+            }
+                .onFailure { Timber.w(it, "image preview failed") }
                 .getOrNull()
         } else {
             null

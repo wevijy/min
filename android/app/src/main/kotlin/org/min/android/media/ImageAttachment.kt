@@ -52,7 +52,7 @@ object ImageAttachment {
      * `min_lxmf::MAX_INLINE_ATTACHMENT_BYTES` (a receiver's parse cap of one
      * `bin`; `OriginalPhotoSendTest` reads it off the Rust source). The node
      * refuses a larger one with a `Failed` receipt whose reason the chat
-     * never shows, so the chat refuses it first, in words.
+     * never shows, so the chat sends it by reference instead (`imageRoute`).
      */
     const val MAX_INLINE_BYTES = 512 * 1024
 
