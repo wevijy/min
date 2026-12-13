@@ -140,8 +140,9 @@ pub enum ChannelEvent {
     /// retry budget exhausted, policy = `FailMessageKeepLink`: this
     /// message is recognised as undelivered, the Link stays alive.
     DeliveryFailed(PacketId),
-    /// retry budget exhausted, policy = `TeardownLink` (python parity):
-    /// the whole Link is torn down (`outlet.timed_out`), tx_ring cleared.
+    /// retry budget exhausted, policy = `TeardownLink` (python parity, the
+    /// default): the whole Link is torn down (`outlet.timed_out`), tx_ring
+    /// cleared.
     LinkTimedOut,
 }
 
@@ -150,17 +151,16 @@ pub enum ChannelEvent {
 /// UNCONDITIONALLY tears down the whole Link (`_shutdown` + `outlet.timed_out` →
 /// `link.teardown`).
 ///
-/// **A fork with a real UX impact on the messenger** (the choice is up to
-/// the user, not silent):
-/// - [`TeardownLink`](RetryExhaustedAction::TeardownLink) = python-
-///   parity. One undelivered message kills the WHOLE Link → all
-///   in-flight messages fail, a new handshake is needed. Simple,
-///   RNS-compatible, but "one bad message breaks the session".
+/// - [`TeardownLink`](RetryExhaustedAction::TeardownLink) = python
+///   parity and the default of [`Channel::new`] (TASK-722). All in-flight
+///   messages fail and a new Link starts the sequence over. For an ordered
+///   Channel this is the only repair: the protocol has no "skip sequence N".
 /// - [`FailMessageKeepLink`](RetryExhaustedAction::FailMessageKeepLink):
-///   `DeliveryFailed(id)`, drop only this envelope, the Link stays alive,
-///   the other messages go on. Better UX (Telegram reference:
-///   a red "!" on the message, the chat stays alive), but a deliberate deviation from
-///   RNS semantics (`docs/how-min-works.md` §8 "Deliberate deviations from Reticulum").
+///   `DeliveryFailed(id)`, drop only this envelope, the Link stays alive.
+///   Opt-in only: the peer's receiver then waits for the dropped sequence
+///   forever and hands nothing after it upward (TASK-682,
+///   `s2b_failed_message_stalls_the_peer_receiver`), so it fits only a
+///   receiver that can move its `next_rx_sequence`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryExhaustedAction {
     /// Tear the Link down, as RNS does.
@@ -194,8 +194,8 @@ pub struct Channel<O: ChannelOutlet> {
     window_min: u16,
     window_max: u16,
     window_flexibility: u16,
-    /// Retry-exhausted policy (see [`RetryExhaustedAction`]) — a choice of
-    /// the user (a UX fork), not a silent default.
+    /// Retry-exhausted policy (see [`RetryExhaustedAction`]); defaults to
+    /// `TeardownLink`, as `RNS/Channel.py`.
     retry_policy: RetryExhaustedAction,
     /// `fast_rate_rounds` (:295) — consecutive deliveries at an RTT ≤
     /// [`RTT_FAST`]. On reaching [`FAST_RATE_THRESHOLD`] they raise the
@@ -210,12 +210,9 @@ impl<O: ChannelOutlet> Channel<O> {
     /// `Channel.__init__` (:281, :298-307). The window depends on the outlet's RTT:
     /// slow Link (`rtt > RTT_SLOW`) → everything at 1; otherwise the starting
     /// WINDOW/WINDOW_MIN/WINDOW_MAX_SLOW/WINDOW_FLEXIBILITY.
-    /// retry policy by default = `FailMessageKeepLink` (the decision
-    /// 2026-05-17: messenger UX, the Telegram reference goal —
-    /// **a deliberate deviation from RNS** `TeardownLink`, which tears down the whole Link
-    /// because of one undelivered message; rationale — `docs/how-min-works.md`
-    /// §8 "Deliberate deviations from Reticulum"); python parity is available through
-    /// [`with_retry_policy`](Channel::with_retry_policy).
+    /// Retry policy by default = `TeardownLink`, python parity
+    /// (`Channel.py:551-555`, TASK-722); the opt-in alternative is
+    /// selected through [`with_retry_policy`](Channel::with_retry_policy).
     pub fn new(outlet: O) -> Self {
         let slow = sanitize_rtt(outlet.rtt()) > RTT_SLOW;
         let (window, window_min, window_max, window_flexibility) = if slow {
@@ -234,14 +231,13 @@ impl<O: ChannelOutlet> Channel<O> {
             window_min,
             window_max,
             window_flexibility,
-            retry_policy: RetryExhaustedAction::FailMessageKeepLink,
+            retry_policy: RetryExhaustedAction::TeardownLink,
             fast_rate_rounds: 0,
             medium_rate_rounds: 0,
         }
     }
 
-    /// Select a [`RetryExhaustedAction`] (the UX fork — the decision).
-    /// Builder style.
+    /// Select a [`RetryExhaustedAction`]. Builder style.
     pub fn with_retry_policy(mut self, policy: RetryExhaustedAction) -> Self {
         self.retry_policy = policy;
         self

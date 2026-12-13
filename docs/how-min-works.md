@@ -348,9 +348,21 @@ and posts.
 **Channel/Buffer** (`min-channel`, sans-io) is a port of Reticulum's
 `RNS.Channel` and `RNS.Buffer`: sequenced envelopes on Link context
 `CHANNEL_CONTEXT` (0x0E), with stream ids up to `STREAM_ID_MAX` (0x3FFF).
-The crate is complete and tested. `min-node` lists it as a dependency but does
-not call it yet (see Known limitations). The product feature called
+The crate is complete and tested. `min-node` carries it on a Link
+(`min_node::link::channel`, TASK-682): incoming Channel frames and proofs are
+handled and retries ride the Link watchdog (`channel_tick`), but no feature
+opens a Channel or sends on one yet (see Known limitations). The product feature called
 "channels" (section 3.11) is a different thing and does not use this crate.
+
+As in Reticulum, an exhausted retry tears the Link down: `TeardownLink` is
+the core's default (TASK-722), and `FailMessageKeepLink` (fail only that
+envelope, keep the Link) is an opt-in that fits only a receiver able to skip
+a sequence, since failing one frame of an ordered Channel leaves the
+receiver waiting for it forever (TASK-682). Every frame in flight fails by
+its id, and a new Link starts over. A Channel proof means "the peer's
+Channel took the frame", not "the application has it"; delivery is
+confirmed end to end by the Channel's consumer (`min_node::link::channel`).
+A Channel opens only on a Link upgraded to the PQ hybrid.
 
 ### 3.7 LXMF and the 1:1 session
 
@@ -869,8 +881,8 @@ Measure on the side where the mechanism lives.
 - **LXMF is signed with Ed25519 only.** ML-DSA signatures cover PQ bundle
   part B, channel cards, posts and invites, and the LINK-PQ-UPGRADE
   transcript, but not individual LXMF messages.
-- **Channel/Buffer is unused.** `min-channel` is complete, but the node does
-  not use it yet.
+- **Channel/Buffer has no consumer.** The node carries a Channel on a Link
+  (`min_node::link::channel`), but no feature opens one or sends on it yet.
 - **Stored on a node is not delivered.** An offline message handed to a
   propagation node shows as stored. There is no return path that tells the
   sender when the recipient has collected it.
@@ -941,15 +953,6 @@ decision.
   of that gate, `PacketFlags::unpack` reading bits 7–6 as a two-bit
   `header_type` never sees bit 7 set. The pre-Link handshake fragment marker
   (`PREAUTH_FRAG_MARKER` = `0x0A`) carries no bit 7 either.
-- **On a Link, an exhausted retry tears the Link down, as in Reticulum.**
-  The `min-channel` core defaults to `FailMessageKeepLink` (fail only that
-  envelope, keep the Link), but the Channel of a Link selects `TeardownLink`
-  (TASK-682): failing one frame of an ordered Channel leaves the receiver
-  waiting for it forever. Every frame in flight fails by its id, and a new
-  Link starts over. A Channel proof means "the peer's Channel took the
-  frame", not "the application has it"; delivery is confirmed end to end by
-  the Channel's consumer (`min_node::link::channel`). A Channel opens only on
-  a Link upgraded to the PQ hybrid.
 
 ## 9. Where to read next
 
