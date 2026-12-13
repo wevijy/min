@@ -113,8 +113,11 @@ class OnboardingPlacesTest {
         OnboardingPart.CHATS_EMPTY to listOf("ui/chats/ChatsLanding.kt"),
     )
 
-    /** Elements that are not a line of the table: what the redesign added. */
-    private val NEW = setOf("CONNECT_TITLE", "CONNECT_PERMISSIONS", "PHRASE_SHOW", "CHATS_NEAR_LINE")
+    /**
+     * Elements that are not a line of the table: what the redesign added.
+     * CONNECT_INTERNET — the internet choice, form «Б» (decided 2026-12-13).
+     */
+    private val NEW = setOf("CONNECT_TITLE", "CONNECT_PERMISSIONS", "CONNECT_INTERNET", "PHRASE_SHOW", "CHATS_NEAR_LINE")
 
     private fun text(path: String): String = File(MainSourceTree.root(), path).takeIf { it.isFile }?.readText().orEmpty()
 

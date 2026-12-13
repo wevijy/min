@@ -131,6 +131,8 @@ fun OnboardingScreen(
     var restored by rememberSaveable { mutableStateOf(false) }
     // The account's creation moved the steps on once; a recreated screen does not again.
     var advanced by rememberSaveable { mutableStateOf(false) }
+    // TASK-690 (decided 2026-12-13, form «Б»): nearby only or also over the internet; no default.
+    var internet by rememberSaveable { mutableStateOf<Boolean?>(null) }
     // The words typed back are words of the phrase: memory only, never saved state.
     var check by remember { mutableStateOf<PhraseCheckState?>(null) }
     var restoreNote by remember { mutableStateOf<BackupNote?>(null) }
@@ -185,11 +187,15 @@ fun OnboardingScreen(
             step = OnboardingStep.CHECK
         },
         onConnect = {
+            // A restored account keeps the network settings of its copy.
+            if (!restored) internet?.let(vm::chooseInternet)
             askQuestions {
                 if (restored) onComplete() else step = OnboardingStep.PHRASE
             }
         },
         asks = rememberConnectAsks(),
+        internet = internet,
+        onInternet = { internet = it },
         restored = restored,
         onRestore = {
             restoreNote = null
@@ -234,6 +240,8 @@ internal fun OnboardingContent(
     onSaved: () -> Unit,
     onConnect: () -> Unit,
     asks: List<ConnectAsk> = emptyList(),
+    internet: Boolean? = null,
+    onInternet: (Boolean) -> Unit = {},
     restored: Boolean = false,
     onRestore: () -> Unit = {},
     restoring: Boolean = false,
@@ -257,6 +265,9 @@ internal fun OnboardingContent(
     // TASK-690: the phrase is hidden until "Show"; not saved state, so a
     // recreated screen hides it again.
     var phraseShown by remember { mutableStateOf(false) }
+    // TASK-690: screen 2 does not go on without the internet answer; said after the press, as for the name.
+    var internetMissing by remember { mutableStateOf(false) }
+    val connect = { if (!restored && internet == null) internetMissing = true else onConnect() }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -300,7 +311,17 @@ internal fun OnboardingContent(
                     onDone = submit,
                     created = created,
                 )
-                OnboardingStep.CONNECT -> OnboardingConnectStep(asks)
+                OnboardingStep.CONNECT -> OnboardingConnectStep(asks) {
+                    if (!restored) {
+                        InternetChoice(
+                            choice = internet,
+                            onChoose = {
+                                internetMissing = false
+                                onInternet(it)
+                            },
+                        )
+                    }
+                }
                 OnboardingStep.CHECK -> if (check != null) {
                     PhraseCheckStep(check, Modifier.onboardingTag(OnboardingElement.CHECK_FIELDS))
                 } else {
@@ -327,7 +348,11 @@ internal fun OnboardingContent(
                     error = ui.error,
                     restoreNote = restoreNote,
                 )
-                OnboardingStep.CONNECT -> OnboardingConnectButtons(asks = asks, onContinue = onConnect)
+                OnboardingStep.CONNECT -> OnboardingConnectButtons(
+                    asks = asks,
+                    onContinue = connect,
+                    internetMissing = internetMissing && internet == null,
+                )
                 OnboardingStep.CHECK -> {
                     PillButton(
                         text = stringResource(R.string.onb_check_ok),

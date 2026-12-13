@@ -30,6 +30,10 @@
     <string name="onb_connect_go">Разрешить и продолжить</string>
     <string name="onb_connect_next">Продолжить</string>
     <string name="onb_connect_limits">Ограничить расход: Настройки → Сеть</string>
+    <string name="onb_internet_nearby">Только рядом</string>
+    <string name="onb_internet_both">Рядом и через интернет</string>
+    <string name="onb_internet_note">Через интернет сообщения идут через узлы проекта. Узел видит ваш IP-адрес и время, но не текст.</string>
+    <string name="onb_internet_required">Выберите один из вариантов.</string>
     <string name="onb_phrase_show">Показать</string>
     <string name="onb_phrase_hide">Скрыть</string>
     <string name="onb_phrase_hidden">Фраза скрыта. Нажмите «Показать», чтобы увидеть слова.</string>

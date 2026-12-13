@@ -7,6 +7,14 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import org.min.android.ui.theme.MinDimens
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -204,12 +212,81 @@ private fun ConnectAskRow(ask: ConnectAsk) {
 }
 
 /**
+ * TASK-690 (decided 2026-12-13, form «Б»): how messages travel — two equal
+ * buttons, neither chosen beforehand; screen 2 does not go on without an
+ * answer ([OnboardingConnectButtons] says so after a press, where it is
+ * seen whatever the scroll). The answer writes the internet
+ * switch ([OnboardingViewModel.chooseInternet]); the node list and the
+ * contextual prompt are TASK-659's part «В».
+ */
+@Composable
+internal fun InternetChoice(choice: Boolean?, onChoose: (Boolean) -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = MinSpacing.s20)
+            .onboardingTag(OnboardingElement.CONNECT_INTERNET),
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+        ) {
+            ChoiceButton(stringResource(R.string.onb_internet_nearby), selected = choice == false) { onChoose(false) }
+            ChoiceButton(stringResource(R.string.onb_internet_both), selected = choice == true) { onChoose(true) }
+        }
+        Text(
+            stringResource(R.string.onb_internet_note),
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+/** One of the two equal answers: outlined, filled softly with a check once chosen. */
+@Composable
+private fun ChoiceButton(label: String, selected: Boolean, onClick: () -> Unit) {
+    val tone = MaterialTheme.colorScheme.primary
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = MinDimens.touchTarget)
+            .clip(MinShapes.button)
+            .background(if (selected) softFill(tone) else MaterialTheme.colorScheme.surface)
+            .border(BorderWidth, if (selected) tone else MaterialTheme.minColors.text3, MinShapes.button)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (selected) {
+            Icon(MinIcons.Check1, contentDescription = null, tint = tone, modifier = Modifier.size(RowGlyph).padding(end = MinSpacing.s4))
+        }
+        Text(
+            label,
+            color = if (selected) tone else MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.titleSmall,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/**
  * The buttons under [OnboardingConnectStep]: "Allow and continue" runs the
  * system questions, then goes on; with nothing left to ask it only goes on.
  * The line under it says where relay is limited.
  */
 @Composable
-internal fun OnboardingConnectButtons(asks: List<ConnectAsk>, onContinue: () -> Unit) {
+internal fun OnboardingConnectButtons(asks: List<ConnectAsk>, onContinue: () -> Unit, internetMissing: Boolean = false) {
+    if (internetMissing) {
+        Text(
+            stringResource(R.string.onb_internet_required),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
     PillButton(
         text = stringResource(if (asks.isEmpty()) R.string.onb_connect_next else R.string.onb_connect_go),
         onClick = onContinue,
@@ -228,6 +305,7 @@ internal fun OnboardingConnectButtons(asks: List<ConnectAsk>, onContinue: () -> 
 private val ArtSize = 88.dp
 private val ArtGlyph = 44.dp
 private val RowGlyph = 20.dp
+private val BorderWidth = 1.dp
 
 @MinPreviews
 @Composable
@@ -237,7 +315,9 @@ private fun OnboardingConnectPreview() {
             modifier = Modifier.padding(horizontal = MinSpacing.s24, vertical = MinSpacing.s24),
             verticalArrangement = Arrangement.spacedBy(MinSpacing.s12),
         ) {
-            OnboardingConnectStep(asks = listOf(ConnectAsk.NOTIFICATIONS, ConnectAsk.NEARBY_DEVICES))
+            OnboardingConnectStep(asks = listOf(ConnectAsk.NOTIFICATIONS, ConnectAsk.NEARBY_DEVICES)) {
+                InternetChoice(choice = null, onChoose = {})
+            }
             Spacer(Modifier.height(MinSpacing.s16))
             OnboardingConnectButtons(asks = listOf(ConnectAsk.NOTIFICATIONS), onContinue = {})
         }

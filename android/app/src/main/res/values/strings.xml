@@ -30,6 +30,10 @@
     <string name="onb_connect_go">Allow and continue</string>
     <string name="onb_connect_next">Continue</string>
     <string name="onb_connect_limits">Limit the cost: Settings → Network</string>
+    <string name="onb_internet_nearby">Nearby only</string>
+    <string name="onb_internet_both">Nearby and over the internet</string>
+    <string name="onb_internet_note">Over the internet, messages go through the project\'s nodes. A node sees your IP address and the time, but not the text.</string>
+    <string name="onb_internet_required">Choose one of the two.</string>
     <string name="onb_phrase_show">Show</string>
     <string name="onb_phrase_hide">Hide</string>
     <string name="onb_phrase_hidden">The phrase is hidden. Tap Show to see the words.</string>

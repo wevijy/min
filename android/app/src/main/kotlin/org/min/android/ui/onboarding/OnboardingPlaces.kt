@@ -53,6 +53,9 @@ enum class OnboardingElement(val part: OnboardingPart) {
     CONNECT_TITLE(OnboardingPart.CONNECT),
     CONNECT_BODY(OnboardingPart.CONNECT),
     CONNECT_PERMISSIONS(OnboardingPart.CONNECT),
+
+    /** Decided 2026-12-13, form «Б»: "Nearby only" / "Nearby and over the internet", no default. */
+    CONNECT_INTERNET(OnboardingPart.CONNECT),
     CONNECT_GO(OnboardingPart.CONNECT),
     CONNECT_LIMITS(OnboardingPart.CONNECT),
 
