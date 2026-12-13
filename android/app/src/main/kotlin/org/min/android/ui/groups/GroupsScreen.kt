@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.groups
 
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.clickable
@@ -15,8 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.service.GroupSummary
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.FabClearance
 import org.min.android.ui.components.DialogPrimaryButton
@@ -91,7 +91,7 @@ fun GroupsScreen(
                     .padding(MinSpacing.s20),
             ) {
                 Icon(
-                    Icons.Default.Add,
+                    MinIcons.Plus,
                     contentDescription = stringResource(R.string.groups_create),
                 )
             }
@@ -193,7 +193,7 @@ private fun CreateGroupDialog(
         },
         dismissButton = {
             DialogGhostButton(onClick = onDismiss) {
-                Text(stringResource(R.string.groups_cancel))
+                Text(stringResource(R.string.cancel))
             }
         },
     )
@@ -205,7 +205,7 @@ private fun GroupRow(g: GroupSummary, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(MinSpacing.s16),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),

@@ -146,6 +146,7 @@
     <string name="about_tagline">Talk directly — even without the internet</string>
     <!-- PROD-OBS-CRASH: crash-log sharing -->
     <string name="about_share_log">Share diagnostics</string>
+    <string name="about_share_log_busy">Preparing diagnostics…</string>
     <string name="about_clear_log">Clear journal</string>
     <string name="about_clear_log_title">Clear the journal?</string>
     <string name="about_clear_log_body">The journal starts anew. What it has recorded so far is erased and cannot be shared.</string>
@@ -233,7 +234,6 @@
     <string name="net_node_scan">Scan QR</string>
     <string name="net_node_scan_prompt">Point at the node\'s QR code</string>
     <string name="net_add_confirm">Add</string>
-    <string name="net_add_cancel">Cancel</string>
     <string name="net_node_delete_title">Remove node?</string>
     <string name="net_node_delete_body">You will stop communicating through it. Other people\'s link to this node keeps working — it cannot be revoked.</string>
     <string name="net_node_delete_confirm">Remove</string>
@@ -380,13 +380,11 @@
     <string name="chat_rename_dialog_title">Rename contact</string>
     <string name="chat_rename_hint">Name</string>
     <string name="chat_rename_save">Save</string>
-    <string name="chat_rename_cancel">Cancel</string>
     <!-- UX-D-slice3: contact deletion (forget_contact). -->
     <string name="chat_delete_contact">Delete contact</string>
     <string name="chat_delete_dialog_title">Delete contact?</string>
     <string name="chat_delete_dialog_body">The conversation and all data for \"%1$s\" will be permanently deleted.</string>
     <string name="chat_delete_confirm">Delete</string>
-    <string name="chat_delete_cancel">Cancel</string>
     <!-- A-S1-S4b: desync prompt (reset a desynchronized MLS session). -->
     <string name="desync_title">Messages from %1$s don\'t open</string>
     <string name="desync_body">Encryption with %1$s got out of step. Reset it — your old messages stay.</string>
@@ -505,6 +503,7 @@
     <string name="secret_show">Show password</string>
     <string name="secret_hide">Hide password</string>
     <string name="action_confirm">Confirm</string>
+    <string name="cancel">Cancel</string>
     <string name="recovery_key_unavailable">Password not saved: this phone\'s key could not be read.</string>
     <string name="recovery_wrap_failed">Password not saved: encrypting with it failed. Nothing changed — try again.</string>
     <string name="recovery_save_failed">Password not saved: writing it on this phone failed. Nothing changed — try again.</string>
@@ -578,7 +577,6 @@
     <string name="rosters_invite_error">Could not get the invite. Check the connection and try again.</string>
     <string name="channel_post_send_failed">Not sent. Try again later.</string>
     <string name="rosters_invite_hint">Show this QR — the other person scans it to join.</string>
-    <string name="rosters_cancel">Cancel</string>
     <!-- UI-2: scan invite + member-list + delete -->
     <string name="rosters_scan">Accept invite</string>
     <string name="rosters_scan_prompt">Point the camera at an invite QR</string>
@@ -665,7 +663,6 @@
     <string name="groups_create_err">Group not created. Try again.</string>
     <string name="groups_create_title">New group</string>
     <string name="groups_create_confirm">Create</string>
-    <string name="groups_cancel">Cancel</string>
     <string name="groups_name_label">Name</string>
     <string name="groups_members_label">Members</string>
     <string name="groups_members_empty">Add contacts to your chats first.</string>
@@ -703,7 +700,6 @@
     <string name="invite_accept_title">Accept invite?</string>
     <string name="invite_accept_body">%1$s invites you to a group. Accept?</string>
     <string name="invite_accept_confirm">Accept</string>
-    <string name="invite_accept_cancel">Cancel</string>
     <string name="invite_stale_format">This invite is in the old format — it carries no signing key, so there is no way to check who sent it. Ask for a new QR code.</string>
     <string name="group_block_title">Block users</string>
     <string name="group_block_confirm">Block</string>
@@ -912,7 +908,6 @@
     <string name="apk_permission_body">To install %1$s, allow Min to install apps. In the settings that open, turn on “Allow from this source”, then come back.</string>
     <string name="apk_permission_refused">Min still cannot install apps. Without the switch, %1$s will not be installed.</string>
     <string name="apk_permission_open">Open settings</string>
-    <string name="apk_cancel">Cancel</string>
     <string name="apk_writing_title">Preparing to install</string>
     <string name="apk_writing_body">Handing %1$s to the installer: %2$d%%</string>
     <string name="apk_writing_done">Waiting for the system installer…</string>
@@ -976,6 +971,7 @@
     <string name="data_used">%1$s · files: %2$d</string>
     <string name="data_pinned_sub">Sent files a recipient has not downloaded yet. Kept until they do or the wait ends</string>
     <string name="data_clear_cache">Clear cache</string>
+    <string name="data_clear_chat">Clear</string>
     <string name="data_clear_cache_title">Clear the cache?</string>
     <string name="data_clear_cache_sub">Frees every file except those waiting for recipients. A file someone sent you can be downloaded again while they are online</string>
     <string name="data_clear_chat_title">Clear the files of %1$s?</string>
@@ -1118,7 +1114,6 @@
     <string name="card_public_copied">Public link copied</string>
     <string name="card_public_warn">A public link works for everyone who has it, any number of times. Until you revoke it, anyone holding it can write to you and can tell whether you are online. Old copies of the link stop working after 2–3 weeks: take a fresh one here.</string>
     <string name="card_public_create">Create link</string>
-    <string name="card_public_cancel">Cancel</string>
     <string name="card_public_revoke">Revoke public link</string>
     <string name="card_public_revoke_warn">New people will no longer find you by this link. Everyone who has already added you stays in your contacts.</string>
     <string name="card_public_revoke_confirm">Revoke</string>

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.rosters
 
+import androidx.compose.ui.semantics.Role
 import androidx.activity.compose.rememberLauncherForActivityResult
 import org.min.android.service.newerAppNotice
 import org.min.android.ui.theme.MinSpacing
@@ -225,7 +226,7 @@ private fun RosterRow(r: RosterInfo, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .background(MaterialTheme.colorScheme.surface)
             .padding(MinSpacing.s16),
         verticalAlignment = Alignment.CenterVertically,

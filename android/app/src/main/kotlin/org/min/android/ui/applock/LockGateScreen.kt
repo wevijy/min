@@ -340,7 +340,7 @@ fun LockGateScreen(
             },
             dismissButton = {
                 DialogGhostButton(onClick = { showForgot = false }) {
-                    Text(stringResource(android.R.string.cancel))
+                    Text(stringResource(R.string.cancel))
                 }
             },
         )
@@ -362,14 +362,16 @@ private fun KeypadKey(label: String, enabled: Boolean, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         when (label) {
+            // TASK-719 (design audit №33): erase is a backspace key, confirm a
+            // check — not "Back" and the paper plane of Send.
             "del" -> Icon(
-                MinIcons.Back,
+                MinIcons.Backspace,
                 contentDescription = stringResource(R.string.applock_delete),
                 tint = if (enabled) MaterialTheme.colorScheme.onBackground
                 else MaterialTheme.minColors.text3,
             )
             "ok" -> Icon(
-                MinIcons.Send,
+                MinIcons.Check1,
                 contentDescription = stringResource(R.string.applock_unlock),
                 tint = if (enabled) MaterialTheme.colorScheme.primary
                 else MaterialTheme.minColors.text3,

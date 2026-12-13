@@ -286,7 +286,7 @@ internal fun PinSetDialog(
         },
         dismissButton = {
             DialogGhostButton(enabled = !saving, onClick = onDismiss) {
-                Text(stringResource(android.R.string.cancel))
+                Text(stringResource(R.string.cancel))
             }
         },
     )
@@ -375,7 +375,7 @@ private fun PinVerifyDialog(
         },
         dismissButton = {
             DialogGhostButton(enabled = !inFlight, onClick = onDismiss) {
-                Text(stringResource(android.R.string.cancel))
+                Text(stringResource(R.string.cancel))
             }
         },
     )

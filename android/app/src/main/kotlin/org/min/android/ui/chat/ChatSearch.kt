@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -140,7 +141,7 @@ internal fun ChatSearchResults(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClickLabel = openLabel) {
+                    .clickable(onClickLabel = openLabel, role = Role.Button) {
                         focus.clearFocus()
                         onHit(hit)
                     }

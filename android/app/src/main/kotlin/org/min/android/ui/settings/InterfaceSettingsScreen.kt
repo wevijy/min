@@ -26,8 +26,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -333,7 +331,7 @@ internal fun AccentRow(selected: Int, onSelect: (Int) -> Unit, modifier: Modifie
                 ) {
                     if (i == selected) {
                         Icon(
-                            Icons.Filled.Check,
+                            MinIcons.Check1,
                             contentDescription = null,
                             tint = checkTint,
                             modifier = Modifier.size(16.dp),

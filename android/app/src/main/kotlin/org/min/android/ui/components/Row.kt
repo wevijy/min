@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.components
 
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +23,7 @@ const val FOREIGN_NAME_MAX_LINES = 2
 
 /**
  * Min's universal list-row string, from Min.html: left | (title/sub) | right.
- * padding 12×16 (dense 10×16), gap 12, optional onClick.
+ * padding 12×16 (dense 8×16), gap 12, optional onClick.
  *
  * TASK-453: the title and the subtitle wrap, as in the system settings — a
  * cut explanation left a setting unreadable, and a two-line cap still cut a
@@ -47,8 +48,9 @@ fun MinRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = MinSpacing.s16, vertical = if (dense) MinSpacing.s12 else MinSpacing.s12),
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            // TASK-719 (design audit №48): dense was 12 as well and changed nothing.
+            .padding(horizontal = MinSpacing.s16, vertical = if (dense) MinSpacing.s8 else MinSpacing.s12),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {

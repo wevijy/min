@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.components
 
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.clickable
@@ -109,6 +110,7 @@ internal fun NowPlayingContent(
                     .clickable(
                         enabled = now.chat != null,
                         onClickLabel = stringResource(R.string.voice_open_chat),
+                        role = Role.Button,
                         onClick = onOpen,
                     ),
             ) {

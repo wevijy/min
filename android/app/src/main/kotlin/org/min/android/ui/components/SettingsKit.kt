@@ -5,6 +5,8 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -407,6 +409,8 @@ fun SettingsStackRow(
     icon: ImageVector? = null,
     subtitle: String? = null,
     titleEnd: (@Composable () -> Unit)? = null,
+    // TASK-719 (design audit №45): off is said as on [SettingsRow] — a grey title.
+    enabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Row(
@@ -422,7 +426,7 @@ fun SettingsStackRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     title,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.minColors.text3,
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.weight(1f, fill = false),
                 )
@@ -493,7 +497,9 @@ fun TonalButton(
         modifier = if (wide) modifier.fillMaxWidth().heightIn(min = MinDimens.touchTarget) else modifier,
     ) {
         if (icon != null) {
-            Icon(icon, null, modifier = Modifier.size(18.dp).padding(end = MinSpacing.s2))
+            // TASK-719 (design audit №41): the gap after the icon, not padding inside its 18 dp.
+            Icon(icon, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(MinSpacing.s8))
         }
         Text(text, style = MaterialTheme.typography.titleSmall)
     }

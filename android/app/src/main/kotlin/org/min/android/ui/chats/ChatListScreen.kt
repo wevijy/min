@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chats
 
+import androidx.compose.ui.semantics.Role
 import androidx.activity.compose.BackHandler
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.animation.AnimatedContent
@@ -25,8 +26,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -257,7 +256,7 @@ fun ChatListScreen(
             },
             dismissButton = {
                 DialogGhostButton(onClick = { pendingInvite = null }) {
-                    Text(stringResource(R.string.invite_accept_cancel))
+                    Text(stringResource(R.string.cancel))
                 }
             },
         )
@@ -416,7 +415,7 @@ fun ChatListScreen(
                     .placeTag(ChatsPlace.NEW_CONV_FAB),
             ) {
                 Icon(
-                    Icons.Default.Add,
+                    MinIcons.Plus,
                     contentDescription = stringResource(R.string.new_conv_title),
                 )
             }
@@ -645,7 +644,7 @@ internal fun DirectRow(
             },
             dismissButton = {
                 DialogGhostButton(onClick = { deleteOpen = false }) {
-                    Text(stringResource(R.string.chat_delete_cancel))
+                    Text(stringResource(R.string.cancel))
                 }
             },
         )
@@ -1048,7 +1047,7 @@ private fun SearchResultRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .clickable(role = Role.Button, onClick = onOpen)
             .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8)
             .placeTag(ChatsPlace.SEARCH_RESULT),
         verticalAlignment = Alignment.CenterVertically,
@@ -1115,7 +1114,7 @@ private fun RenameContactDialog(
         },
         dismissButton = {
             DialogGhostButton(onClick = onDismiss) {
-                Text(stringResource(R.string.chat_rename_cancel))
+                Text(stringResource(R.string.cancel))
             }
         },
     )

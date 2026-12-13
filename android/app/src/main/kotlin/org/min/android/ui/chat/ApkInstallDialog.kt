@@ -63,7 +63,7 @@ fun ApkInstallDialog(install: ApkInstall) {
                 }) { Text(stringResource(R.string.apk_permission_open)) }
             },
             dismissButton = {
-                DialogGhostButton(onClick = install::dismiss) { Text(stringResource(R.string.apk_cancel)) }
+                DialogGhostButton(onClick = install::dismiss) { Text(stringResource(R.string.cancel)) }
             },
         )
         is ApkInstallState.Writing -> MinDialog(
@@ -86,7 +86,7 @@ fun ApkInstallDialog(install: ApkInstall) {
                 }
             },
             confirmButton = {
-                DialogGhostButton(onClick = install::cancel) { Text(stringResource(R.string.apk_cancel)) }
+                DialogGhostButton(onClick = install::cancel) { Text(stringResource(R.string.cancel)) }
             },
         )
         is ApkInstallState.Confirm -> LaunchedEffect(s) {

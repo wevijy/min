@@ -349,7 +349,7 @@ fun CreateChannelDialog(
             }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.rosters_cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     )
 }

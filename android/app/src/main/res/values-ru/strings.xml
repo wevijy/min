@@ -145,6 +145,7 @@
     <string name="about_tagline">Переписка напрямую — даже без интернета</string>
     <!-- PROD-OBS-CRASH: шаринг crash-лога -->
     <string name="about_share_log">Поделиться диагностикой</string>
+    <string name="about_share_log_busy">Собираем диагностику…</string>
     <string name="about_clear_log">Очистить журнал</string>
     <string name="about_clear_log_title">Очистить журнал?</string>
     <string name="about_clear_log_body">Журнал начнётся заново. Всё, что он записал, сотрётся, и поделиться этим будет нельзя.</string>
@@ -232,7 +233,6 @@
     <string name="net_node_scan">Сканировать QR</string>
     <string name="net_node_scan_prompt">Наведите на QR-код узла</string>
     <string name="net_add_confirm">Добавить</string>
-    <string name="net_add_cancel">Отмена</string>
     <string name="net_node_delete_title">Удалить узел?</string>
     <string name="net_node_delete_body">Вы перестанете через него связываться. У других людей ссылка на этот узел продолжит работать — отозвать её нельзя.</string>
     <string name="net_node_delete_confirm">Удалить</string>
@@ -381,13 +381,11 @@
     <string name="chat_rename_dialog_title">Переименовать контакт</string>
     <string name="chat_rename_hint">Имя</string>
     <string name="chat_rename_save">Сохранить</string>
-    <string name="chat_rename_cancel">Отмена</string>
     <!-- UX-D-slice3: удаление контакта (forget_contact). -->
     <string name="chat_delete_contact">Удалить контакт</string>
     <string name="chat_delete_dialog_title">Удалить контакт?</string>
     <string name="chat_delete_dialog_body">Переписка и все данные «%1$s» будут удалены без возможности восстановления.</string>
     <string name="chat_delete_confirm">Удалить</string>
-    <string name="chat_delete_cancel">Отмена</string>
     <!-- A-S1-S4b: desync-prompt (сброс рассинхронизованной MLS-сессии). -->
     <string name="desync_title">Сообщения от «%1$s» не открываются</string>
     <string name="desync_body">Шифрование с «%1$s» разошлось. Сбросьте его — старые сообщения останутся.</string>
@@ -502,6 +500,7 @@
     <string name="secret_show">Показать пароль</string>
     <string name="secret_hide">Скрыть пароль</string>
     <string name="action_confirm">Подтвердить</string>
+    <string name="cancel">Отмена</string>
     <string name="recovery_key_unavailable">Пароль не сохранён: не удалось прочитать ключ этого телефона.</string>
     <string name="recovery_wrap_failed">Пароль не сохранён: шифрование не удалось. Ничего не изменилось — попробуйте ещё раз.</string>
     <string name="recovery_save_failed">Пароль не сохранён: не удалось записать его на этом телефоне. Ничего не изменилось — попробуйте ещё раз.</string>
@@ -575,7 +574,6 @@
     <string name="rosters_invite_error">Не удалось получить приглашение. Проверьте связь и попробуйте ещё раз.</string>
     <string name="channel_post_send_failed">Не отправлено. Повторите позже.</string>
     <string name="rosters_invite_hint">Покажите QR — собеседник отсканирует и присоединится.</string>
-    <string name="rosters_cancel">Отмена</string>
     <!-- UI-2: scan invite + member-list + delete -->
     <string name="rosters_scan">Принять приглашение</string>
     <string name="rosters_scan_prompt">Наведите камеру на QR приглашения</string>
@@ -664,7 +662,6 @@
     <string name="groups_create_err">Группа не создана. Попробуйте ещё раз.</string>
     <string name="groups_create_title">Новая группа</string>
     <string name="groups_create_confirm">Создать</string>
-    <string name="groups_cancel">Отмена</string>
     <string name="groups_name_label">Название</string>
     <string name="groups_members_label">Участники</string>
     <string name="groups_members_empty">Сначала добавьте контакты в чаты.</string>
@@ -702,7 +699,6 @@
     <string name="invite_accept_title">Принять приглашение?</string>
     <string name="invite_accept_body">%1$s приглашает вас в группу. Принять?</string>
     <string name="invite_accept_confirm">Принять</string>
-    <string name="invite_accept_cancel">Отмена</string>
     <string name="invite_stale_format">Это приглашение прежнего формата — в нём нет ключа подписи, и проверить, от кого оно, нечем. Попросите сгенерировать новый QR.</string>
     <string name="group_block_title">Заблокировать пользователей</string>
     <string name="group_block_confirm">Заблокировать</string>
@@ -918,7 +914,6 @@
     <string name="apk_permission_body">Чтобы установить %1$s, разрешите Min устанавливать приложения. В открывшихся настройках включите «Разрешить установку из этого источника» и вернитесь.</string>
     <string name="apk_permission_refused">Min всё ещё не может устанавливать приложения. Без этого разрешения %1$s не установится.</string>
     <string name="apk_permission_open">Открыть настройки</string>
-    <string name="apk_cancel">Отмена</string>
     <string name="apk_writing_title">Подготовка к установке</string>
     <string name="apk_writing_body">Передаём %1$s установщику: %2$d%%</string>
     <string name="apk_writing_done">Ждём системный установщик…</string>
@@ -979,6 +974,7 @@
     <string name="data_used">%1$s · файлов: %2$d</string>
     <string name="data_pinned_sub">Отправленные файлы, которые получатель ещё не скачал. Хранятся, пока не скачает или не выйдет срок</string>
     <string name="data_clear_cache">Очистить кэш</string>
+    <string name="data_clear_chat">Очистить</string>
     <string name="data_clear_cache_title">Очистить кэш?</string>
     <string name="data_clear_cache_sub">Освобождает все файлы, кроме ждущих получателей. Присланный вам файл можно скачать снова, пока отправитель в сети</string>
     <string name="data_clear_chat_title">Очистить файлы чата %1$s?</string>
@@ -1121,7 +1117,6 @@
     <string name="card_public_copied">Публичная ссылка скопирована</string>
     <string name="card_public_warn">Публичная ссылка работает у всех, у кого она есть, сколько угодно раз. Пока вы её не отзовёте, каждый, у кого она есть, может написать вам и видеть, в сети ли вы. Старые копии ссылки перестают работать через 2–3 недели — берите свежую здесь.</string>
     <string name="card_public_create">Создать ссылку</string>
-    <string name="card_public_cancel">Отмена</string>
     <string name="card_public_revoke">Отозвать публичную ссылку</string>
     <string name="card_public_revoke_warn">Новые люди больше не найдут вас по этой ссылке. Все, кто уже добавил вас, останутся в контактах.</string>
     <string name="card_public_revoke_confirm">Отозвать</string>

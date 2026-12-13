@@ -389,6 +389,13 @@ object MinIcons {
         moveTo(18f, 6f); lineTo(6f, 18f)
     }
 
+    /** TASK-719 (design audit №33): erase the last digit of a PIN — a key with a cross, not "Back". */
+    val Backspace: ImageVector = stroke("backspace") {
+        moveTo(9f, 5f); horizontalLineTo(21f); verticalLineTo(19f); horizontalLineTo(9f); lineTo(3f, 12f); close()
+        moveTo(12f, 9f); lineToRelative(6f, 6f)
+        moveTo(18f, 9f); lineToRelative(-6f, 6f)
+    }
+
     val Edit: ImageVector = stroke("edit") {
         moveTo(4f, 20f); horizontalLineToRelative(4f); lineTo(18.5f, 9.5f)
         arcToRelative(2.1f, 2.1f, 0f, false, false, -3f, -3f)

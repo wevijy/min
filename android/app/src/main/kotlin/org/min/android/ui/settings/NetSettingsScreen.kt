@@ -43,8 +43,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -160,6 +162,18 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     info = InfoCard(MinIcons.Wifi, R.string.net_wifi_title, listOf(R.string.net_wifi_info)),
                     onToggle = { nodeVm.transport.setTransport(wifi = it, ble = ui.bleOn) },
                 )
+                // TASK-719 (design audit №23): the switch's failure under the
+                // switch, not after every group at the end of the screen.
+                ui.error?.takeIf { it in SET_TRANSPORT_ERRORS }?.let {
+                    Text(
+                        stringResource(it),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .padding(start = MinSpacing.s16, end = MinSpacing.s16, bottom = MinSpacing.s8)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
                 // TASK-474: a VPN over Min drops what the Wi-Fi neighbours send.
                 if (wifiVpnHint(ui.wifiOn, vpnCovers)) WifiVpnHintRow(Modifier.settingTag(Setting.VPN_HINT))
                 // TASK-579: Bluetooth is a condition of using Min, shown, not switched.
@@ -260,14 +274,6 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     }
                 }
             }
-            ui.error?.takeIf { it in SET_TRANSPORT_ERRORS }?.let {
-                Text(
-                    stringResource(it),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
-                )
-            }
 
             // MSGR-DELIVERY (decision 2026-07-25): the "Relays" section
             // is removed. It promised more than it did: a list with priorities and
@@ -295,7 +301,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             },
             dismissButton = {
                 DialogGhostButton(onClick = { nodeToDelete = null }) {
-                    Text(stringResource(R.string.net_add_cancel))
+                    Text(stringResource(R.string.cancel))
                 }
             },
         )
@@ -578,7 +584,7 @@ private fun AddDialog(
             ) { Text(stringResource(R.string.net_add_confirm)) }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.net_add_cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     )
 }

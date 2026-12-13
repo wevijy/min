@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.backup
 
+import org.min.android.ui.theme.TabularFigures
 import androidx.biometric.BiometricManager
 import org.min.android.ui.theme.MinSpacing
 import androidx.biometric.BiometricPrompt
@@ -43,7 +44,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -324,10 +324,10 @@ private fun MnemonicDialog(
                                 Text(
                                     text = "${col * half + i + 1}. $w",
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    fontFamily = FontFamily.Monospace,
                                     // SEC-17 UI: a 24-word phrase is smaller, so that it fits.
-                                    style = if (words.size > 12) MaterialTheme.typography.bodyMedium
-                                            else MaterialTheme.typography.bodyLarge,
+                                    // TASK-719 (design audit №50): tabular figures, not monospace.
+                                    style = (if (words.size > 12) MaterialTheme.typography.bodyMedium
+                                            else MaterialTheme.typography.bodyLarge).copy(fontFeatureSettings = TabularFigures),
                                     modifier = Modifier.padding(vertical = MinSpacing.s4),
                                 )
                             }
@@ -488,7 +488,7 @@ private fun BackupGateDialog(
         },
         dismissButton = {
             DialogGhostButton(onClick = onDismiss) {
-                Text(stringResource(android.R.string.cancel))
+                Text(stringResource(R.string.cancel))
             }
         },
     )

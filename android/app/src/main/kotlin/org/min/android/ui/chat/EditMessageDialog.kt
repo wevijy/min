@@ -51,7 +51,7 @@ internal fun EditMessageDialog(
         },
         dismissButton = {
             DialogGhostButton(onClick = onDismiss) {
-                Text(stringResource(R.string.rosters_cancel))
+                Text(stringResource(R.string.cancel))
             }
         },
     )

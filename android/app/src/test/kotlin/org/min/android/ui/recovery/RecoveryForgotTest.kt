@@ -81,7 +81,7 @@ class RecoveryForgotTest {
         assertTrue("the confirmation says what goes", shown(R.string.wipe_all_body))
 
         // Control arm: Cancel erases nothing.
-        click(android.R.string.cancel)
+        click(R.string.cancel)
         assertEquals(0, wipes)
 
         compose.onNode(hasText(s(R.string.recovery_forgot)) and hasClickAction()).performScrollTo().performClick()

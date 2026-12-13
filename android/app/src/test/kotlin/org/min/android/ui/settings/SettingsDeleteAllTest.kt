@@ -60,7 +60,7 @@ class SettingsDeleteAllTest {
         assertEquals("and erases nothing yet", 0, wipes)
 
         // Control: cancelling erases nothing.
-        compose.onNode(hasText(app.getString(android.R.string.cancel)) and hasClickAction()).performClick()
+        compose.onNode(hasText(app.getString(R.string.cancel)) and hasClickAction()).performClick()
         compose.waitForIdle()
         assertEquals(0, wipes)
 

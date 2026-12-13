@@ -6,8 +6,10 @@ import org.min.android.ui.theme.MinSpacing
 import android.os.Build
 import android.widget.Toast
 import org.min.android.security.SensitiveClipboard
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -20,15 +22,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinSheet
 import org.min.android.ui.components.SheetAction
+import org.min.android.ui.theme.MinDimens
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
@@ -80,19 +87,28 @@ internal fun MessageActionSheet(
                     .chatTag(ChatElement.REACTIONS)
                     .fillMaxWidth()
                     .padding(horizontal = MinSpacing.s4, vertical = MinSpacing.s4),
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 for (e in REACT_EMOJI_SET) {
-                    Text(
-                        e,
-                        style = MaterialTheme.typography.titleLarge,
+                    // TASK-719 (design audit №32): a 48 dp tall target with the
+                    // role of a toggle, and the reaction already mine is lit.
+                    // Eight share the row's width, so on a narrow phone each is under 48 dp wide.
+                    val mineNow = msg.reactionMineEmoji == e
+                    Box(
                         modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = MinDimens.touchTarget)
+                            .clip(MinShapes.inBubbleChip)
+                            .background(if (mineNow) MaterialTheme.minColors.surface2 else Color.Transparent)
                             // Toggle: the same emoji as my current reaction ⇒ unreact.
-                            .clickable(
-                                onClick = act { onReact(if (msg.reactionMineEmoji == e) "" else e) },
-                            )
-                            .padding(MinSpacing.s8),
-                    )
+                            .toggleable(
+                                value = mineNow,
+                                role = Role.Switch,
+                                onValueChange = { act { onReact(if (mineNow) "" else e) }() },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(e, style = MaterialTheme.typography.titleLarge)
+                    }
                 }
             }
         }

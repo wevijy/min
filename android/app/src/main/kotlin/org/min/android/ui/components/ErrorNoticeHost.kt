@@ -29,6 +29,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.MinPreviews
 
 /**
@@ -107,10 +108,20 @@ fun ErrorNoticeHost(
         host.showSnackbar(resources.getString(text), withDismissAction = true, duration = SnackbarDuration.Indefinite)
         notice = null
     }
-    SnackbarHost(host, modifier)
+    MinSnackbarHost(host, modifier)
 }
 
-/** The snackbar [ErrorNoticeHost] shows, as `SnackbarHost` draws it by default. */
+/**
+ * TASK-719 (design audit №56): Min's snackbar — the card's corners instead of
+ * Material's 4 dp; the colours are the theme's inverse roles, set in `Theme.kt`.
+ * Every snackbar of the app is drawn by this host.
+ */
+@Composable
+fun MinSnackbarHost(host: SnackbarHostState, modifier: Modifier = Modifier) {
+    SnackbarHost(host, modifier) { data -> Snackbar(data, shape = MinShapes.card) }
+}
+
+/** The snackbar [ErrorNoticeHost] shows, as [MinSnackbarHost] draws it. */
 @MinPreviews
 @Composable
 private fun ErrorNoticePreview() {
@@ -128,6 +139,6 @@ private fun ErrorNoticePreview() {
         }
     }
     MinPreviewSurface {
-        Box(Modifier.padding(vertical = MinSpacing.s24)) { Snackbar(data) }
+        Box(Modifier.padding(vertical = MinSpacing.s24)) { Snackbar(data, shape = MinShapes.card) }
     }
 }

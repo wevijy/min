@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import androidx.compose.ui.semantics.Role
 import org.min.android.ui.components.sharedAvatarKey
 import androidx.compose.animation.AnimatedContent
 import org.min.android.ui.theme.MinSpacing
-import androidx.compose.material3.SnackbarHost
+import org.min.android.ui.components.MinSnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import org.min.android.ui.components.textOrEmpty
 import org.min.android.ui.components.rememberKeptInput
@@ -711,7 +712,7 @@ fun ChatScreen(
             listState,
             Modifier.align(Alignment.BottomCenter).padding(bottom = MinSpacing.s12 + barHeight).chatTag(ChatElement.NEW_MESSAGES),
         )
-        SnackbarHost(chatSnackbar, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = barHeight))
+        MinSnackbarHost(chatSnackbar, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = barHeight))
         },
         ) { backdrop ->
 
@@ -989,7 +990,7 @@ internal fun ChatTrustBanner(
             .chatTag(ChatElement.TRUST_BANNER)
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onVerify)
+            .clickable(role = Role.Button, onClick = onVerify)
             .padding(start = MinSpacing.s16, end = if (collision) MinSpacing.s16 else MinSpacing.s4),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
@@ -1093,7 +1094,7 @@ private fun UnverifiedSendDialog(
         },
         dismissButton = {
             DialogGhostButton(onClick = onVerify ?: onDismiss) {
-                Text(stringResource(if (onVerify != null) R.string.sec_verify_now else R.string.rosters_cancel))
+                Text(stringResource(if (onVerify != null) R.string.sec_verify_now else R.string.cancel))
             }
         },
     )
@@ -1132,7 +1133,7 @@ private fun DatePill(label: String) {
     ) {
         Box(
             modifier = Modifier
-                .clip(MinShapes.toggle)
+                .clip(MinShapes.datePill)
                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
                 .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s4),
         ) {

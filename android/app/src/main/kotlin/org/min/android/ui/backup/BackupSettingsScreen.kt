@@ -602,7 +602,7 @@ private fun AcknowledgeDialog(onContinue: () -> Unit, onDismiss: () -> Unit) {
             }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     )
 }
@@ -659,7 +659,7 @@ private fun RecoveryVerifyDialog(
             }
         },
         dismissButton = {
-            DialogGhostButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     )
 }
@@ -713,7 +713,7 @@ private fun BackupPassDialog(@StringRes intro: Int, onConfirm: (String) -> Unit,
             }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     )
 }
@@ -818,7 +818,7 @@ internal fun SecretDialog(
         },
         dismissButton = {
             DialogGhostButton(onClick = onDismiss, enabled = !checking) {
-                Text(stringResource(android.R.string.cancel))
+                Text(stringResource(R.string.cancel))
             }
         },
     )
@@ -859,7 +859,7 @@ internal fun RestoreConfirmDialog(
             }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     )
 }
@@ -892,7 +892,7 @@ internal fun WipeConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
             }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     )
 }

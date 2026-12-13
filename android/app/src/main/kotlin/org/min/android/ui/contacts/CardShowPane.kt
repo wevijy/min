@@ -269,7 +269,7 @@ private fun PublicQuestion(text: String, confirm: String, onConfirm: () -> Unit,
             .placeTag(ChatsPlace.CARD_PUBLIC_ASK),
     )
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
-        CardButton(null, stringResource(R.string.card_public_cancel), onCancel, Modifier.weight(1f))
+        CardButton(null, stringResource(R.string.cancel), onCancel, Modifier.weight(1f))
         CardButton(null, confirm, onConfirm, Modifier.weight(1f))
     }
 }

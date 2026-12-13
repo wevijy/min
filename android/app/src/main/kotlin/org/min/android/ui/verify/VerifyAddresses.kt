@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.verify
 
+import org.min.android.ui.theme.TabularFigures
 import androidx.compose.foundation.clickable
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Column
@@ -17,7 +18,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import org.min.android.R
 import androidx.compose.foundation.layout.size
@@ -95,8 +95,8 @@ private fun AddressRow(label: String, hex: String) {
             Text(
                 addressLines(hex),
                 color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyMedium,
-                fontFamily = FontFamily.Monospace,
+                // TASK-719 (design audit №50): tabular figures, not monospace.
+                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = TabularFigures),
                 modifier = Modifier.padding(top = MinSpacing.s4),
             )
         }

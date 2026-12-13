@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.Image
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
@@ -133,7 +134,9 @@ fun FileRefChip(
     Column(
         modifier = modifier
             .clip(MinShapes.inBubbleChip)
-            .background(MaterialTheme.minColors.surface2)
+            // TASK-719 (design audit №35): surface2 is the incoming bubble's own
+            // colour, so a tile in it vanished; surface stands off both bubbles.
+            .background(MaterialTheme.colorScheme.surface)
             .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
     ) {
         if (previewImage != null || isVideo) {
@@ -147,17 +150,28 @@ fun FileRefChip(
         Box {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.clickable(enabled = whole) { menuOpen = true },
+                modifier = Modifier.clickable(enabled = whole, role = Role.Button) { menuOpen = true },
             ) {
                 Icon(MinIcons.File, null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(18.dp))
-                Text(
-                    text = listOfNotNull(meta?.name ?: fallbackName, sizeText, durationLine).joinToString("  ·  "),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = MinSpacing.s8),
-                )
+                // TASK-719 (design audit №36): the size and the length on their own
+                // line, so a long name no longer cuts them off.
+                Column(modifier = Modifier.padding(start = MinSpacing.s8)) {
+                    Text(
+                        text = meta?.name ?: fallbackName,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    listOfNotNull(sizeText, durationLine).takeIf { it.isNotEmpty() }?.let { facts ->
+                        Text(
+                            text = facts.joinToString("  ·  "),
+                            color = MaterialTheme.minColors.text2,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
@@ -197,7 +211,9 @@ fun PreparingFileChip(name: String, sizeBytes: Long, onCancel: () -> Unit, modif
     Column(
         modifier = modifier
             .clip(MinShapes.inBubbleChip)
-            .background(MaterialTheme.minColors.surface2)
+            // TASK-719 (design audit №35): surface2 is the incoming bubble's own
+            // colour, so a tile in it vanished; surface stands off both bubbles.
+            .background(MaterialTheme.colorScheme.surface)
             .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -376,7 +392,7 @@ private fun FilePreviewTile(image: ImageBitmap?, durationMs: Long, playable: Boo
             .aspectRatio(aspect)
             .clip(MinShapes.inBubbleChip)
             .background(MaterialTheme.minColors.border)
-            .clickable(enabled = playable, onClick = onPlay),
+            .clickable(enabled = playable, role = Role.Button, onClick = onPlay),
     ) {
         if (image != null) {
             Image(image, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize().testTag(VIDEO_FRAME_TAG))
@@ -473,7 +489,8 @@ private fun FileRefState(
                 )
             }
             IconButton(onClick = { actions.pause(fileIdHex) }) {
-                Icon(MinIcons.X, stringResource(R.string.file_pause), tint = secondary)
+                // TASK-719 (design audit №33): a pause is drawn as a pause, not a cross.
+                Icon(MinIcons.Pause, stringResource(R.string.file_pause), tint = secondary)
             }
         }
         FilePhase.ASK_SLOW -> Column {

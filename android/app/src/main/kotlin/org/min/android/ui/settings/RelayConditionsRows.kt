@@ -17,7 +17,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -126,7 +125,7 @@ private fun MeteredBudgetDialog(budgetMb: Int, onDismiss: () -> Unit, onSave: (I
             }
         },
         confirmButton = { DialogPrimaryButton(onClick = { onSave(typed) }) { Text(stringResource(R.string.id_save)) } },
-        dismissButton = { DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) } },
+        dismissButton = { DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
 }
 
@@ -147,13 +146,14 @@ private fun ThresholdSliderRow(threshold: Int, enabled: Boolean, onCommit: (Int)
     val range = RelayConditions.THRESHOLD_RANGE
     SettingsStackRow(
         title = stringResource(R.string.net_relay_threshold_title),
-        modifier = Modifier.settingTag(Setting.RELAY_THRESHOLD).alpha(if (enabled) 1f else DISABLED_ALPHA),
+        modifier = Modifier.settingTag(Setting.RELAY_THRESHOLD),
         icon = MinIcons.Battery,
         subtitle = if (enabled) null else stringResource(R.string.net_relay_threshold_sub_unused),
+        enabled = enabled,
         titleEnd = {
             Text(
                 stringResource(R.string.net_relay_threshold_value, shown),
-                color = MaterialTheme.colorScheme.primary,
+                color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text3,
                 style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.padding(start = MinSpacing.s8),
             )
@@ -185,9 +185,6 @@ private fun ThresholdSliderRow(threshold: Int, enabled: Boolean, onCommit: (Int)
         }
     }
 }
-
-/** How faded the threshold row is while it is not used. */
-private const val DISABLED_ALPHA = 0.4f
 
 @MinPreviews
 @Composable

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.about
 
+import org.min.android.ui.theme.TabularFigures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -165,9 +165,12 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s12, bottom = MinSpacing.s4),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    // TASK-719 (design audit №20): while the journal is read the
+                    // button says so and takes no second tap.
                     TonalButton(
-                        stringResource(R.string.about_share_log),
+                        stringResource(if (report != null) R.string.about_share_log_busy else R.string.about_share_log),
                         onClick = { report = BugReportRequest() },
+                        enabled = report == null,
                         wide = true,
                         icon = MinIcons.Share,
                         modifier = Modifier.settingTag(Setting.SHARE_DIAGNOSTICS),
@@ -204,7 +207,7 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
             },
             dismissButton = {
                 DialogGhostButton(onClick = { confirmClear = false }) {
-                    Text(stringResource(android.R.string.cancel))
+                    Text(stringResource(R.string.cancel))
                 }
             },
         )
@@ -252,8 +255,9 @@ private fun InfoRow(label: String, value: String, mono: Boolean = false) {
         Text(
             value,
             color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.bodyMedium,
-            fontFamily = if (mono) FontFamily.Monospace else null,
+            // TASK-719 (design audit №50): figures of one width, in the app's font.
+            style = if (mono) MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = TabularFigures)
+            else MaterialTheme.typography.bodyMedium,
         )
     }
 }

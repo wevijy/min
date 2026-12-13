@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.components
 
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -22,7 +23,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import org.min.android.media.ImageAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -100,7 +100,9 @@ fun Avatar(
                 text = initial,
                 color = ink,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = (size.value * 0.42f).sp,
+                // TASK-719 (design audit №55): sized from the circle in dp, so a
+                // larger system font does not push the letter out of it.
+                fontSize = with(LocalDensity.current) { (size * 0.42f).toSp() },
             )
         }
     }

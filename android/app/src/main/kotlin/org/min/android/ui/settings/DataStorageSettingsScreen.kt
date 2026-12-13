@@ -207,6 +207,14 @@ private fun StorageSection(nodeVm: NodeViewModel, middle: @Composable () -> Unit
                         { confirm = StorageClear(FilesClearScope.CACHE, chat.peerHashHex, name) }
                     },
                     left = { Avatar(name = name, size = ChatAvatar) },
+                    // TASK-719 (design audit №26): what the tap does, said on the row.
+                    right = {
+                        Text(
+                            stringResource(R.string.data_clear_chat),
+                            color = if (busy) MaterialTheme.minColors.text3 else MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    },
                 )
             }
         }
@@ -222,8 +230,11 @@ private fun StorageSection(nodeVm: NodeViewModel, middle: @Composable () -> Unit
     }
 }
 
-/** Size of a chat's avatar in the per-chat list. */
-private val ChatAvatar = 32.dp
+/**
+ * Size of a chat's avatar in the per-chat list: 40, so its text starts at
+ * 68 dp with the setting rows around it (TASK-719, design audit №26).
+ */
+private val ChatAvatar = 40.dp
 
 /**
  * The summary on top of 5.1: what files take on this phone, a bar of the
@@ -354,7 +365,7 @@ private fun StorageClearDialog(
             DialogPrimaryButton(stop = true, onClick = { onConfirm(clear) }) { Text(stringResource(R.string.data_clear_cache)) }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     )
 }

@@ -35,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.center
@@ -166,7 +167,15 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerPanels(
                 .padding(start = MinSpacing.s20, end = MinSpacing.s20, top = MinSpacing.s16, bottom = MinSpacing.s24),
         ) {
             if (image.origin.caption.isNotBlank()) {
-                Text(image.origin.caption, color = ViewerInk, style = MaterialTheme.typography.bodyLarge)
+                // TASK-719 (design audit №36): a long caption does not cover the
+                // picture; the whole of it stays in the bubble.
+                Text(
+                    image.origin.caption,
+                    color = ViewerInk,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = CAPTION_MAX_LINES,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             val size = humanSize(LocalContext.current, image.byteSize.toLong())
             val meta = image.picture?.let {
@@ -366,3 +375,6 @@ private fun ImageViewerFailedPreview() {
         }
     }
 }
+
+/** Lines of a caption over the picture (TASK-719, design audit №36). */
+private const val CAPTION_MAX_LINES = 4

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.identity
 
+import org.min.android.ui.theme.TabularFigures
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -41,7 +42,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -387,8 +387,8 @@ private fun IdCard(hash: String) {
             Text(
                 hash,
                 color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyMedium,
-                fontFamily = FontFamily.Monospace,
+                // TASK-719 (design audit №50): tabular figures, not monospace.
+                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = TabularFigures),
             )
             TextButton(onClick = {
                 clipboard.setText(AnnotatedString(hash.filterNot { it.isWhitespace() }))
@@ -470,7 +470,7 @@ private fun StatusDialog(saved: String, onSave: (String) -> Unit, onDismiss: () 
             DialogPrimaryButton(onClick = { onSave(draft.trim()) }) { Text(stringResource(R.string.id_save)) }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     )
 }
@@ -559,7 +559,7 @@ private fun EditNameDialog(
         },
         dismissButton = {
             DialogGhostButton(enabled = !saving, onClick = onDismiss) {
-                Text(stringResource(android.R.string.cancel))
+                Text(stringResource(R.string.cancel))
             }
         },
     )

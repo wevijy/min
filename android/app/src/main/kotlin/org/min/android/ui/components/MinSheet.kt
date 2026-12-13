@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.components
 
+import androidx.compose.ui.semantics.Role
 import androidx.activity.compose.BackHandler
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.BorderStroke
@@ -139,7 +140,7 @@ fun SheetAction(
             .fillMaxWidth()
             .heightIn(min = MinDimens.touchTarget)
             .clip(MinShapes.menuItem)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(MinSpacing.s12),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
@@ -302,7 +303,7 @@ fun ConfirmStopDialog(
         },
         dismissButton = {
             DialogGhostButton(onClick = onDismiss) {
-                Text(cancelLabel ?: stringResource(android.R.string.cancel))
+                Text(cancelLabel ?: stringResource(R.string.cancel))
             }
         },
     )

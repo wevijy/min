@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.licenses
 
+import androidx.compose.ui.semantics.Role
 import androidx.activity.compose.BackHandler
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
@@ -10,10 +11,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -71,6 +75,9 @@ fun LicensesScreen(onBack: () -> Unit) {
     val entries = (state as? CatalogState.Ready)?.entries
     val open = openIndex?.let { entries?.getOrNull(it) }
     BackHandler(enabled = openIndex != null) { openIndex = null }
+    // TASK-719 (design audit №19): held here, above the list that leaves
+    // while a licence is open, so Back returns to the same place.
+    val listState = rememberLazyListState()
 
     Column(
         modifier = Modifier
@@ -97,15 +104,15 @@ fun LicensesScreen(onBack: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(MinSpacing.s16),
             )
-            is CatalogState.Ready -> LicensesList(s.entries, onOpen = { openIndex = it })
+            is CatalogState.Ready -> LicensesList(s.entries, listState, onOpen = { openIndex = it })
         }
     }
 }
 
 @Composable
-private fun LicensesList(entries: List<LicenseEntry>, onOpen: (Int) -> Unit) {
+private fun LicensesList(entries: List<LicenseEntry>, state: LazyListState, onOpen: (Int) -> Unit) {
     val groups = entries.withIndex().groupBy { it.value.kind }
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(state = state, modifier = Modifier.fillMaxSize()) {
         item {
             Text(
                 stringResource(R.string.licenses_intro),
@@ -152,7 +159,7 @@ private fun EntryRow(entry: LicenseEntry, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .heightIn(min = MinDimens.touchTarget)
             .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
         verticalAlignment = Alignment.CenterVertically,
@@ -174,7 +181,8 @@ private fun EntryRow(entry: LicenseEntry, onClick: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        Icon(MinIcons.Chevron, contentDescription = null, tint = MaterialTheme.minColors.text3)
+        // TASK-719 (design audit №46): the 18 dp chevron of every other row.
+        Icon(MinIcons.Chevron, contentDescription = null, tint = MaterialTheme.minColors.text3, modifier = Modifier.size(18.dp))
     }
 }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.groups
 
+import androidx.compose.ui.semantics.Role
 import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.rememberMinHaptics
 import org.min.android.ui.components.rememberClockTime
@@ -435,7 +436,7 @@ private fun GroupChatMenu(
                 onToggleMute()
             },
         )
-        HorizontalDivider()
+        HorizontalDivider(color = MaterialTheme.minColors.border)
         DropdownMenuItem(
             text = {
                 Text(
@@ -548,7 +549,7 @@ private fun RemoveGroupMemberDialog(
         },
         dismissButton = {
             DialogGhostButton(onClick = onDismiss) {
-                Text(stringResource(R.string.groups_cancel))
+                Text(stringResource(R.string.cancel))
             }
         },
     )
@@ -745,7 +746,7 @@ private fun LeaveGroupConfirmDialog(
         },
         dismissButton = {
             DialogGhostButton(onClick = onDismiss) {
-                Text(stringResource(R.string.groups_cancel))
+                Text(stringResource(R.string.cancel))
             }
         },
     )
@@ -786,7 +787,7 @@ private fun AddGroupMemberDialog(
         },
         dismissButton = {
             DialogGhostButton(onClick = onDismiss) {
-                Text(stringResource(R.string.groups_cancel))
+                Text(stringResource(R.string.cancel))
             }
         },
     )
@@ -823,7 +824,7 @@ internal fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?, onRetry: (
                 // Only a failed bubble is actionable; a disabled clickable on
                 // every other one would read as "disabled" to TalkBack.
                 .then(
-                    if (msg.failed) Modifier.clickable(onClickLabel = retryLabel, onClick = onRetry)
+                    if (msg.failed) Modifier.clickable(onClickLabel = retryLabel, role = Role.Button, onClick = onRetry)
                     else Modifier,
                 )
                 .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),

@@ -153,7 +153,9 @@ private fun ContentOption(title: String, previewTitle: String, active: Boolean, 
             .fillMaxWidth()
             .selectable(selected = active, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+        // TASK-719 (design audit №44): the gap of a settings row, so the text
+        // starts in the column of the rows around it.
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16),
     ) {
         RadioButton(selected = active, onClick = null, modifier = Modifier.size(SettingsIconSize))
         Column(modifier = Modifier.weight(1f)) {

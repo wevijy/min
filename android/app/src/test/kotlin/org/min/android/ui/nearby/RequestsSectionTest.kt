@@ -106,7 +106,7 @@ class RequestsSectionTest {
         compose.waitForIdle()
         assertTrue("nothing blocked at one touch", acted.isEmpty())
         assertTrue("the question is on screen", shown(res.getString(R.string.chat_block_dialog_title, "b0b0b0b0")))
-        compose.onNode(hasText(res.getString(android.R.string.cancel)) and hasClickAction()).performClick()
+        compose.onNode(hasText(res.getString(R.string.cancel)) and hasClickAction()).performClick()
         compose.waitForIdle()
         assertTrue("Cancel blocks nothing", acted.isEmpty())
         assertTrue("the request stays", shown("hello, I have your link"))

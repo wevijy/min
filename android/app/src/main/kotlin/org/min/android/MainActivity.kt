@@ -787,7 +787,7 @@ class MainActivity : FragmentActivity() {
                 .setPositiveButton(android.R.string.ok) { _, _ ->
                     notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
-                .setNegativeButton(android.R.string.cancel) { _, _ -> maybeRequestBlePermissions() }
+                .setNegativeButton(R.string.cancel) { _, _ -> maybeRequestBlePermissions() }
                 .setOnCancelListener { maybeRequestBlePermissions() }
                 .show()
         } else {
@@ -815,7 +815,7 @@ class MainActivity : FragmentActivity() {
                 .setPositiveButton(android.R.string.ok) { _, _ ->
                     blePermission.launch(perms)
                 }
-                .setNegativeButton(android.R.string.cancel) { _, _ -> maybeAskBluetoothEnable() }
+                .setNegativeButton(R.string.cancel) { _, _ -> maybeAskBluetoothEnable() }
                 .setOnCancelListener { maybeAskBluetoothEnable() }
                 .show()
         } else {

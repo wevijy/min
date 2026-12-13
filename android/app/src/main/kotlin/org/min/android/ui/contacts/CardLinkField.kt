@@ -39,6 +39,7 @@ import org.min.android.ui.chats.ChatsPlace
 import org.min.android.ui.chats.placeTag
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.nearby.shortId
+import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
@@ -104,7 +105,8 @@ internal fun LinkField(link: CardLink, onPaste: (String) -> Unit, onClear: () ->
 private fun PasteButton(onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .heightIn(min = 40.dp)
+            // TASK-719 (design audit №32): the 48 dp minimum, not 40.
+            .heightIn(min = MinDimens.touchTarget)
             .clip(MinShapes.button)
             .background(MaterialTheme.minColors.accent.copy(alpha = PASTE_TINT))
             .clickable(role = Role.Button, onClick = onClick)

@@ -211,7 +211,7 @@ fun RecoverySettingsScreen(
             },
             dismissButton = {
                 DialogGhostButton(enabled = !busy, onClick = { showLogout = false }) {
-                    Text(stringResource(android.R.string.cancel))
+                    Text(stringResource(R.string.cancel))
                 }
             },
         )
@@ -455,7 +455,7 @@ internal fun PasswordSetDialog(
         },
         dismissButton = {
             DialogGhostButton(enabled = !busy, onClick = onDismiss) {
-                Text(stringResource(android.R.string.cancel))
+                Text(stringResource(R.string.cancel))
             }
         },
     )

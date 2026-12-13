@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHost
+import org.min.android.ui.components.MinSnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -121,7 +121,7 @@ fun NearbyScreen(
             Spacer(Modifier.height(barHeight))
         }
         AddContactFab(onClick = addContact, bottomInset = barHeight)
-        SnackbarHost(requestsUndo, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = barHeight))
+        MinSnackbarHost(requestsUndo, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = barHeight))
     }
     sheet?.let { opened ->
         // A second deep link while the sheet is open starts it over.

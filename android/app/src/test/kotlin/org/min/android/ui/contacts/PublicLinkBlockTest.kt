@@ -60,7 +60,7 @@ class PublicLinkBlockTest {
         compose.onNodeWithText(app.getString(R.string.card_public_warn)).assertIsDisplayed()
         assertEquals("a link was made before the warning was answered", 0, links)
 
-        tap(R.string.card_public_cancel)
+        tap(R.string.cancel)
         assertEquals(0, links)
         compose.onAllNodesWithText(app.getString(R.string.card_public_warn)).assertCountEquals(0)
 

@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -260,7 +261,9 @@ private fun ChoiceButton(label: String, selected: Boolean, onClick: () -> Unit) 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (selected) {
-            Icon(MinIcons.Check1, contentDescription = null, tint = tone, modifier = Modifier.size(RowGlyph).padding(end = MinSpacing.s4))
+            // TASK-719 (design audit №41): the gap after the glyph, not padding inside its size.
+            Icon(MinIcons.Check1, contentDescription = null, tint = tone, modifier = Modifier.size(RowGlyph))
+            Spacer(Modifier.width(MinSpacing.s4))
         }
         Text(
             label,

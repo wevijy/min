@@ -22,8 +22,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -209,7 +207,7 @@ fun RosterViewScreen(
                         // works correctly member-side via FK CASCADE.
                         // TASK-182 item 14: the destructive item goes last, after a
                         // divider, in the stop colour (prototype channel menu).
-                        HorizontalDivider()
+                        HorizontalDivider(color = MaterialTheme.minColors.border)
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -382,7 +380,7 @@ fun RosterViewScreen(
             },
             dismissButton = {
                 DialogGhostButton(onClick = { showDeleteConfirm = false }) {
-                    Text(stringResource(R.string.rosters_cancel))
+                    Text(stringResource(R.string.cancel))
                 }
             },
         )
@@ -438,7 +436,7 @@ private fun LeaveConfirmDialog(
         },
         dismissButton = {
             DialogGhostButton(onClick = onDismiss) {
-                Text(stringResource(R.string.rosters_cancel))
+                Text(stringResource(R.string.cancel))
             }
         },
     )
@@ -525,7 +523,7 @@ private fun Composer(onSend: (String) -> Unit) {
             enabled = draft.isNotBlank(),
         ) {
             Icon(
-                Icons.AutoMirrored.Filled.Send,
+                MinIcons.Send,
                 contentDescription = stringResource(R.string.rosters_post_send),
                 tint = MaterialTheme.colorScheme.primary,
             )

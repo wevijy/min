@@ -2,6 +2,7 @@
 package org.min.android.ui.groups
 
 import androidx.compose.foundation.layout.Row
+import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -50,6 +51,8 @@ internal fun MemberCheckList(
                         role = Role.Checkbox,
                         onValueChange = { onToggle(hash) },
                     )
+                    // TASK-719 (design audit №32): a 48 dp row, not the checkbox's 20 plus 8.
+                    .heightIn(min = MinDimens.touchTarget)
                     .padding(vertical = MinSpacing.s4),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

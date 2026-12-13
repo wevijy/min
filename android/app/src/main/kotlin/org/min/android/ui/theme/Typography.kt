@@ -86,3 +86,11 @@ val MinTypography = Typography(
     // Tab labels, badges, time in the bubble.
     labelSmall = s(11, 14, FontWeight.Medium),
 )
+
+/**
+ * TASK-719 (design audit №50): the OpenType feature for figures of one
+ * width — a version, a phrase's numbers, an address read digit by digit —
+ * in the app's own font, instead of a monospace one (min-ui: no "tech"
+ * monospace). `TextStyle.copy(fontFeatureSettings = TabularFigures)`.
+ */
+const val TabularFigures = "tnum"

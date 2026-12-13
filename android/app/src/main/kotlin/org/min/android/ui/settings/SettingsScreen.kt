@@ -259,7 +259,7 @@ internal fun SettingsProfileHeader(name: String, own: OwnAvatarLook?, onClick: (
             .clip(MinShapes.card)
             .background(MaterialTheme.colorScheme.surface)
             .border(1.dp, MaterialTheme.minColors.border, MinShapes.card)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(MinSpacing.s16),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16),

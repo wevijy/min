@@ -34,8 +34,9 @@ fun MenuIcon(icon: ImageVector, stop: Boolean = false) {
  */
 @Composable
 fun MenuCheck() {
+    // TASK-719 (design audit №33): one check for "chosen"; the double one means "read".
     Icon(
-        MinIcons.Check2,
+        MinIcons.Check1,
         stringResource(R.string.menu_item_checked),
         tint = MaterialTheme.minColors.ok,
         modifier = Modifier.size(16.dp),

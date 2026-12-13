@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.identity
 
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.Canvas
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
@@ -138,7 +139,7 @@ fun AvatarColorSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             PillButton(
-                text = stringResource(android.R.string.cancel),
+                text = stringResource(R.string.cancel),
                 onClick = onDismiss,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -162,7 +163,7 @@ private fun AutoButton(selected: Boolean, onClick: () -> Unit) {
             .padding(MinSpacing.s4)
             .clip(CircleShape)
             .background(Brush.linearGradient(listOf(AutoSwatchStart, AutoSwatchEnd)))
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = label
                 this.selected = selected

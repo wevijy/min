@@ -66,11 +66,8 @@ object MinShapes {
      */
     val post = RoundedCornerShape(12.dp)
 
-    /** Outlined compact action in a list row (`.icon-btn`). */
-    val outlinedAction = RoundedCornerShape(12.dp)
-
-    /** The date separator pill (`.date-pill`). */
-    val toggle = RoundedCornerShape(13.dp)
+    /** The date separator pill (`.date-pill`). TASK-719 (design audit №48): named for what it shapes. */
+    val datePill = RoundedCornerShape(13.dp)
 
     /** Pill and dialog buttons (`.pill-btn`, `.btn-primary`, `.btn-ghost.btn-wide`). */
     val button = RoundedCornerShape(14.dp)
@@ -92,9 +89,6 @@ object MinShapes {
 
     /** Contact card QR and the scanner viewfinder (TASK-396/397, artboards `Card`, `Scan`: 28 px). */
     val qrCard = RoundedCornerShape(28.dp)
-
-    /** Status strip at the top of Nearby (`.hero-strip`). */
-    val heroStrip = RoundedCornerShape(18.dp)
 
     /** Dialog window. The prototype has no dialog; it takes the sheet's 20 px. */
     val dialog = RoundedCornerShape(20.dp)

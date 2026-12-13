@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import androidx.compose.ui.semantics.Role
 import org.min.android.ui.components.rememberClockTime
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -452,7 +453,8 @@ private fun BubbleFile(
             modifier = Modifier
                 .padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8)
                 .clip(MinShapes.inBubbleChip)
-                .background(MaterialTheme.minColors.surface2)
+                // TASK-719 (design audit №35): not surface2, the incoming bubble's colour.
+                .background(MaterialTheme.colorScheme.surface)
                 .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
         ) {
             Icon(
@@ -607,7 +609,7 @@ private fun BubbleQuote(
             .chatTag(ChatElement.QUOTE)
             .padding(bottom = MinSpacing.s4)
             .height(IntrinsicSize.Min)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
     ) {
         QuoteBar(Modifier.semantics { contentDescription = quotedDesc })
         QuoteBody(quote, color, maxLines = 2, thumbs)
@@ -723,7 +725,8 @@ private fun ReactionChip(emoji: String, isMine: Boolean) {
     val bg = if (isMine) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
     } else {
-        MaterialTheme.minColors.surface2
+        // TASK-719 (design audit №35): not surface2, the incoming bubble's colour.
+        MaterialTheme.colorScheme.surface
     }
     Box(
         modifier = Modifier
