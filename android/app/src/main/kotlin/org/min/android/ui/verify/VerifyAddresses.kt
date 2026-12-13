@@ -22,9 +22,6 @@ import androidx.compose.ui.unit.dp
 import org.min.android.R
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import org.min.android.ui.chats.ChatsPlace
 import org.min.android.ui.chats.placeTag
 import org.min.android.ui.components.MinIcons
@@ -73,7 +70,7 @@ internal fun VerifyAddresses(peerHashHex: String, ownHashHex: String) {
 private fun AddressRow(label: String, hex: String) {
     val clipboard = LocalClipboardManager.current
     val feedback = rememberCopyFeedback()
-    val action = stringResource(if (feedback.shown) R.string.copied else R.string.id_copy)
+    val action = stringResource(R.string.id_copy)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -100,11 +97,12 @@ private fun AddressRow(label: String, hex: String) {
                 modifier = Modifier.padding(top = MinSpacing.s4),
             )
         }
+        // TASK-719 (design audit №7): "Copied" is the snackbar's; the icon stays.
         Icon(
-            if (feedback.shown) MinIcons.Check1 else MinIcons.Copy,
+            MinIcons.Copy,
             contentDescription = null,
-            tint = if (feedback.shown) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text2,
-            modifier = Modifier.size(20.dp).copyPulse(feedback).semantics { liveRegion = LiveRegionMode.Polite },
+            tint = MaterialTheme.minColors.text2,
+            modifier = Modifier.size(20.dp).copyPulse(feedback),
         )
     }
 }

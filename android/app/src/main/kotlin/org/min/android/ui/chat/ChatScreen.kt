@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import org.min.android.ui.components.MinNotices
 import androidx.compose.ui.semantics.Role
 import org.min.android.ui.components.sharedAvatarKey
 import androidx.compose.animation.AnimatedContent
@@ -1248,11 +1249,8 @@ internal suspend fun pictureSend(
 }
 
 private fun refuseTooLarge(ctx: android.content.Context, limit: Int) {
-    android.widget.Toast.makeText(
-        ctx,
-        ctx.getString(R.string.attach_too_large, limit / BYTES_PER_MIB),
-        android.widget.Toast.LENGTH_LONG,
-    ).show()
+    // TASK-719 (design audit №7): a Min snackbar, not a system toast.
+    MinNotices.say(ctx.getString(R.string.attach_too_large, limit / BYTES_PER_MIB))
 }
 
 /** TASK-415: the viewer's panels for [msg] — who sent it, when, its caption. */
@@ -1263,7 +1261,7 @@ private fun startOutside(ctx: android.content.Context, intent: android.content.I
     try {
         ctx.startActivity(start)
     } catch (_: android.content.ActivityNotFoundException) {
-        android.widget.Toast.makeText(ctx, R.string.file_no_app, android.widget.Toast.LENGTH_LONG).show()
+        MinNotices.say(ctx.getString(R.string.file_no_app))
     }
 }
 

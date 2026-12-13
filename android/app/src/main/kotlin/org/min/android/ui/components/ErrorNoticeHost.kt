@@ -79,6 +79,9 @@ fun ShowsErrorsInline(errors: Set<Int>) {
  * come again on the next screen), and shows it as a snackbar with a close
  * action that stays until closed (TASK-554). An error an open screen shows
  * itself ([ShowsErrorsInline]) is left in the slot for that screen.
+ *
+ * TASK-719 (design audit №7): it also shows every [MinNotices] notice — the
+ * result of an action — as a short snackbar, in place of the system toast.
  */
 @Composable
 fun ErrorNoticeHost(
@@ -107,6 +110,9 @@ fun ErrorNoticeHost(
         // (`Long`, about 10 s) was gone before a user who looked away saw it.
         host.showSnackbar(resources.getString(text), withDismissAction = true, duration = SnackbarDuration.Indefinite)
         notice = null
+    }
+    LaunchedEffect(Unit) {
+        MinNotices.notices.collect { said -> host.showSnackbar(said, duration = SnackbarDuration.Short) }
     }
     MinSnackbarHost(host, modifier)
 }

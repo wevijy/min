@@ -469,7 +469,7 @@ class MessageActions internal constructor(
 
             override fun dropped(peerHashHex: String, bubbleId: String, cause: Exception, size: Long) {
                 dropPreparingFile(peerHashHex, bubbleId)
-                app.toast(importFailureNotice(cause, app.filesDir.usableSpace, size))
+                app.notice(importFailureNotice(cause, app.filesDir.usableSpace, size))
             }
 
             override fun stillShown(peerHashHex: String, bubbleId: String): Boolean =
@@ -484,7 +484,7 @@ class MessageActions internal constructor(
             }
 
             override fun refused(why: PickRefusal) {
-                app.toast(
+                app.notice(
                     when (why) {
                         PickRefusal.UNREADABLE -> R.string.err_file_unreadable
                         PickRefusal.OVER_LIMIT -> R.string.err_file_over_send_limit
@@ -654,7 +654,7 @@ class MessageActions internal constructor(
             .onFailure { e ->
                 Timber.w(e, "sendFile failed")
                 markFailed(peerHashHex, sendId)
-                app.toast(newerAppNotice(e, R.string.err_send_failed))
+                app.notice(newerAppNotice(e, R.string.err_send_failed))
             }
     }
 
@@ -685,7 +685,7 @@ class MessageActions internal constructor(
             .onFailure { e ->
                 Timber.w(e, "savedAddFile failed")
                 dropPreparingFile(savedHashHex, bubbleId)
-                app.toast(newerAppNotice(e, R.string.err_saved_failed))
+                app.notice(newerAppNotice(e, R.string.err_saved_failed))
             }
     }
 
@@ -701,7 +701,7 @@ class MessageActions internal constructor(
         val identity = app.activeIdentity ?: return
         scope.launch {
             // A failure later on, in the send or the note, has its own word.
-            app.toast(forwardNow(identity, fromPeer, fromSaved, msg, toPeer, toSaved))
+            app.notice(forwardNow(identity, fromPeer, fromSaved, msg, toPeer, toSaved))
         }
     }
 
@@ -952,7 +952,7 @@ class MessageActions internal constructor(
                 }
                 .onFailure { e ->
                     Timber.w(e, "savedAdd failed")
-                    app.toast(
+                    app.notice(
                         if (e is FfiException.NotFound) R.string.forward_file_not_here else newerAppNotice(e, R.string.err_saved_failed),
                     )
                 }

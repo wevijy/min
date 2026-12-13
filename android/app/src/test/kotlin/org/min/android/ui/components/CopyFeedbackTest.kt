@@ -12,8 +12,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -41,10 +39,10 @@ import org.robolectric.shadows.ShadowToast
 import java.time.Duration
 
 /**
- * TASK-391: a copy of the phrase or of the intro link is confirmed on the
- * button that copied, for [COPIED_SHOWN_FOR], and announced politely. No
- * toast: from Android 13 the system overlay already says "copied", and a
- * popup of ours would be the duplicate.
+ * TASK-391, TASK-719 (design audit №7, decision 2026-12-13): a copy
+ * of the phrase or of the intro link is confirmed by the one Min snackbar
+ * ([MinNotices]) — not on the button, not by a system toast. The button
+ * keeps its label.
  *
  * The 60 s clearing of the phrase is pinned by
  * `SensitiveClipboardTest.the_copied_secret_is_cleared_after_the_timeout`.
@@ -58,34 +56,35 @@ class CopyFeedbackTest {
     private val app = RuntimeEnvironment.getApplication()
     private val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
-    private val politeLive = SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)
+    /** Notices left by an earlier test: the channel is the app's, one per process. */
+    private fun drainNotices() {
+        while (MinNotices.takeForTest() != null) Unit
+    }
 
-    private fun assertConfirmsThenReverts(idle: String, done: String) {
+    private fun assertSaidBySnackbar(label: String, notice: String) {
         compose.mainClock.autoAdvance = false
-        compose.onNodeWithText(idle).performClick()
+        compose.onNodeWithText(label).performClick()
         compose.mainClock.advanceTimeBy(100)
-        compose.onAllNodesWithText(done).assertCountEquals(1)
-        compose.onAllNodesWithText(idle).assertCountEquals(0)
-        compose.onAllNodes(politeLive and androidx.compose.ui.test.hasText(done))
-            .assertCountEquals(1)
-        assertNull("a toast duplicates the system overlay", ShadowToast.getLatestToast())
-
-        compose.mainClock.advanceTimeBy(COPIED_SHOWN_FOR.inWholeMilliseconds + 100)
-        compose.onAllNodesWithText(idle).assertCountEquals(1)
-        compose.onAllNodesWithText(done).assertCountEquals(0)
+        assertEquals("the snackbar says it", notice, MinNotices.takeForTest())
+        assertNull("said once", MinNotices.takeForTest())
+        compose.onAllNodesWithText(label).assertCountEquals(1)
+        compose.onAllNodesWithText(notice).assertCountEquals(0)
+        assertNull("no system toast", ShadowToast.getLatestToast())
     }
 
     @Test
-    fun phrase_copy_is_confirmed_on_the_button_and_reverts() {
+    fun phrase_copy_is_confirmed_by_the_snackbar() {
+        drainNotices()
         compose.setContent { MinTheme { SecretCopyButton(secret = "alpha beta") } }
-        assertConfirmsThenReverts(app.getString(R.string.id_copy), app.getString(R.string.copied))
+        assertSaidBySnackbar(app.getString(R.string.id_copy), app.getString(R.string.copied))
         val clip = cm.primaryClip!!
         assertEquals("alpha beta", clip.getItemAt(0).text.toString())
         assertTrue(clip.description.extras.getBoolean(SensitiveClipboard.EXTRA_IS_SENSITIVE))
     }
 
     @Test
-    fun link_copy_is_confirmed_on_the_button_and_reverts() {
+    fun link_copy_is_confirmed_by_the_snackbar() {
+        drainNotices()
         // TASK-414: the one link button of "Show"; the VM answers a tap with the link.
         val link = "min://intro/abc"
         compose.setContent {
@@ -98,7 +97,7 @@ class CopyFeedbackTest {
                 }
             }
         }
-        assertConfirmsThenReverts(
+        assertSaidBySnackbar(
             app.getString(R.string.card_link),
             app.getString(R.string.card_link_copied),
         )
@@ -148,7 +147,7 @@ class CopyFeedbackTest {
                 MinTheme {
                     feedback = rememberCopyFeedback()
                     TextButton(onClick = feedback::copied) {
-                        CopyLabel(feedback, idle = IDLE, done = DONE)
+                        CopyLabel(feedback, label = IDLE)
                     }
                 }
             }
@@ -157,19 +156,18 @@ class CopyFeedbackTest {
     }
 
     @Test
-    fun every_tap_vibrates_although_the_label_already_reads_copied() {
+    fun every_tap_vibrates_and_is_said() {
+        drainNotices()
         val haptics = CountingHaptics()
         setCopyButton(haptics)
         compose.onNodeWithText(IDLE).performClick()
         compose.mainClock.advanceTimeBy(100)
-        compose.onNodeWithText(DONE).performClick()
+        compose.onNodeWithText(IDLE).performClick()
         compose.mainClock.advanceTimeBy(100)
-        assertEquals(
-            "the label reads copied all along",
-            1,
-            compose.onAllNodesWithText(DONE).fetchSemanticsNodes().size,
-        )
+        assertEquals("the label stays", 1, compose.onAllNodesWithText(IDLE).fetchSemanticsNodes().size)
         assertEquals(listOf(MinHaptic.Copy, MinHaptic.Copy), haptics.performed)
+        assertEquals(app.getString(R.string.copied), MinNotices.takeForTest())
+        assertEquals(app.getString(R.string.copied), MinNotices.takeForTest())
     }
 
     @Test
@@ -180,9 +178,9 @@ class CopyFeedbackTest {
         assertTrue("first tap: scale ${feedback.pulse}", feedback.pulse > 1f)
         compose.mainClock.advanceTimeBy(PULSE_SETTLED_MS)
         assertEquals("settled after the first tap", 1f, feedback.pulse)
-        compose.onNodeWithText(DONE).performClick()
+        compose.onNodeWithText(IDLE).performClick()
         compose.mainClock.advanceTimeBy(PULSE_PROBE_MS)
-        assertTrue("second tap, label already copied: scale ${feedback.pulse}", feedback.pulse > 1f)
+        assertTrue("second tap: scale ${feedback.pulse}", feedback.pulse > 1f)
     }
 
     @Test
@@ -198,12 +196,11 @@ class CopyFeedbackTest {
 
     private companion object {
         const val IDLE = "Copy"
-        const val DONE = "Copied"
 
         /** Inside the rise of the pulse. */
         const val PULSE_PROBE_MS = 48L
 
-        /** Past rise and fall, inside the "copied" countdown. */
+        /** Past rise and fall. */
         const val PULSE_SETTLED_MS = 600L
     }
 }

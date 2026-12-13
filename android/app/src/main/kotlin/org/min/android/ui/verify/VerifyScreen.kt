@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.verify
 
+import org.min.android.ui.components.MinNotices
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import android.widget.Toast
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
@@ -217,7 +217,8 @@ private fun PeerLinkGroup(
                     if (pair != null) {
                         bugReport = BugReportRequest(pair)
                     } else {
-                        Toast.makeText(ctx, R.string.chat_ask_bug_report_failed, Toast.LENGTH_LONG).show()
+                        // TASK-719 (design audit №7): a Min snackbar, not a system toast.
+                        MinNotices.say(ctx.getString(R.string.chat_ask_bug_report_failed))
                     }
                 }
             },

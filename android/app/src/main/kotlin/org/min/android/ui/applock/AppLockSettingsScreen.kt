@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.applock
 
+import org.min.android.ui.components.MinNotices
 import org.min.android.ui.components.FieldError
 import androidx.biometric.BiometricManager
 import org.min.android.ui.theme.MinSpacing
@@ -26,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import android.widget.Toast
 import org.min.android.security.AppLockCrypto
 import org.min.android.security.AppLockVault
 import org.min.android.MinApp
@@ -122,7 +122,8 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                                 true
                             }
                             if (step is RecoveryStep.Failed) {
-                                Toast.makeText(ctx, step.notice, Toast.LENGTH_LONG).show()
+                                // TASK-719 (design audit №7): a Min snackbar, not a system toast.
+                                MinNotices.say(ctx.getString(step.notice))
                             } else {
                                 bio = vault.isBiometricEnabled()
                             }

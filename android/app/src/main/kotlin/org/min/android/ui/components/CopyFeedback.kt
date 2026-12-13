@@ -11,57 +11,41 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import org.min.android.R
 import org.min.android.security.SensitiveClipboard
 import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.MinMotion
 import org.min.android.ui.theme.rememberMinHaptics
-import kotlin.time.Duration.Companion.seconds
-
-/** How long a copy button reads "Copied" after a tap (TASK-391). */
-internal val COPIED_SHOWN_FOR = 2.seconds
 
 /**
- * TASK-391: the confirmation of a copy, shown on the button that copied.
+ * TASK-391: the confirmation of a copy.
  *
- * Not a toast or a snackbar: from Android 13 the system shows its own
- * clipboard overlay, and a second popup next to it is the duplicate the
- * platform guidance warns against. A label on the tapped control is the
- * only confirmation below Android 13 and a quiet echo of the overlay above.
+ * TASK-719 (design audit №7, decision 2026-12-13): "Copied" is said
+ * by one Min snackbar ([MinNotices]) on every Android version — not on the
+ * button, not by a toast. The button keeps its label.
  *
- * TASK-416: a repeated tap used to only restart the countdown — the label
- * already read "Copied", so nothing on screen moved and the tap looked
- * lost. Every tap now gives a confirming haptic and a short pulse of the
- * label ([pulse], none when the system removes animations).
+ * TASK-416: a repeated tap is felt and seen too: every tap gives a
+ * confirming haptic and a short pulse of the button ([pulse], none when the
+ * system removes animations).
  */
 @Stable
 class CopyFeedback internal constructor() {
     internal var taps by mutableIntStateOf(0)
         private set
 
-    /** True while the button should read "copied". */
-    var shown by mutableStateOf(false)
-        internal set
-
-    /** Scale of the label: 1 at rest, briefly above it after each tap. */
+    /** Scale of the button: 1 at rest, briefly above it after each tap. */
     var pulse by mutableFloatStateOf(1f)
         internal set
 
-    /** Call after the clip is set; a repeated tap restarts the countdown. */
+    /** Call after the clip is set. */
     fun copied() {
-        shown = true
         taps++
     }
 }
@@ -70,25 +54,23 @@ class CopyFeedback internal constructor() {
 private const val PULSE_PEAK = 1.08f
 
 /**
- * A [CopyFeedback] that confirms each tap (haptic, label pulse) and returns
- * to the idle label [COPIED_SHOWN_FOR] after the last one.
+ * A [CopyFeedback] that confirms each tap: a haptic, a pulse and the
+ * snackbar [notice] ("Copied" unless given).
  */
 @Composable
-fun rememberCopyFeedback(): CopyFeedback {
+fun rememberCopyFeedback(notice: String = stringResource(R.string.copied)): CopyFeedback {
     val feedback = remember { CopyFeedback() }
     val haptics = rememberMinHaptics()
     val still = rememberReduceMotion()
+    val said by rememberUpdatedState(notice)
     LaunchedEffect(feedback.taps) {
         if (feedback.taps == 0) return@LaunchedEffect
         haptics.play(MinHaptic.Copy)
+        MinNotices.say(said)
         if (!still) {
-            launch {
-                animate(feedback.pulse, PULSE_PEAK, animationSpec = MinMotion.tap()) { v, _ -> feedback.pulse = v }
-                animate(feedback.pulse, 1f, animationSpec = MinMotion.tap()) { v, _ -> feedback.pulse = v }
-            }
+            animate(feedback.pulse, PULSE_PEAK, animationSpec = MinMotion.tap()) { v, _ -> feedback.pulse = v }
+            animate(feedback.pulse, 1f, animationSpec = MinMotion.tap()) { v, _ -> feedback.pulse = v }
         }
-        delay(COPIED_SHOWN_FOR)
-        feedback.shown = false
     }
     return feedback
 }
@@ -99,12 +81,12 @@ fun Modifier.copyPulse(feedback: CopyFeedback): Modifier = graphicsLayer {
     scaleY = feedback.pulse
 }
 
-/** The label of a copy button: [idle], or [done] while [feedback] is shown, announced politely. */
+/** The label of a copy button, pulsing with [feedback]'s taps. */
 @Composable
-fun CopyLabel(feedback: CopyFeedback, idle: String, done: String, modifier: Modifier = Modifier) {
+fun CopyLabel(feedback: CopyFeedback, label: String, modifier: Modifier = Modifier) {
     Text(
-        text = if (feedback.shown) done else idle,
-        modifier = modifier.copyPulse(feedback).semantics { liveRegion = LiveRegionMode.Polite },
+        text = label,
+        modifier = modifier.copyPulse(feedback),
         color = MaterialTheme.colorScheme.primary,
         style = MaterialTheme.typography.bodyMedium,
     )
@@ -112,7 +94,7 @@ fun CopyLabel(feedback: CopyFeedback, idle: String, done: String, modifier: Modi
 
 /**
  * Copies the recovery phrase through [SensitiveClipboard] (marked sensitive,
- * cleared after a minute) and confirms it on the button.
+ * cleared after a minute) and confirms it with the snackbar.
  */
 @Composable
 fun SecretCopyButton(secret: String, modifier: Modifier = Modifier, enabled: Boolean = true) {
@@ -126,6 +108,6 @@ fun SecretCopyButton(secret: String, modifier: Modifier = Modifier, enabled: Boo
         enabled = enabled,
         modifier = modifier,
     ) {
-        CopyLabel(feedback, stringResource(R.string.id_copy), stringResource(R.string.copied))
+        CopyLabel(feedback, stringResource(R.string.id_copy))
     }
 }

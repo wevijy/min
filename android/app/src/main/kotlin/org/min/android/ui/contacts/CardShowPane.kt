@@ -135,8 +135,8 @@ internal fun CardShowPane(
         )
     }
     val context = LocalContext.current
-    val feedback = rememberCopyFeedback()
-    val publicFeedback = rememberCopyFeedback()
+    val feedback = rememberCopyFeedback(stringResource(R.string.card_link_copied))
+    val publicFeedback = rememberCopyFeedback(stringResource(R.string.card_public_copied))
     // Keyed by the notice, not the text: a second tap builds an equal link
     // and must be confirmed again.
     val ready = notice as? NfcNotice.LinkReady
@@ -154,9 +154,10 @@ internal fun CardShowPane(
         CardButton(MinIcons.Tap, stringResource(R.string.card_tap), onTap, Modifier.weight(1f).placeTag(ChatsPlace.CARD_TAP))
         CardButton(
             MinIcons.Link,
-            if (feedback.shown) stringResource(R.string.card_link_copied) else stringResource(R.string.card_link),
+            // TASK-719 (design audit №7): "Link copied" is the snackbar's; the label stays.
+            stringResource(R.string.card_link),
             onLink,
-            Modifier.weight(1f).copyPulse(feedback).semantics { liveRegion = LiveRegionMode.Polite }.placeTag(ChatsPlace.CARD_LINK),
+            Modifier.weight(1f).copyPulse(feedback).placeTag(ChatsPlace.CARD_LINK),
         )
     }
     PublicLinkBlock(
@@ -198,7 +199,6 @@ internal fun PublicLinkBlock(
                     icon = null,
                     label = stringResource(
                         when {
-                            copied.shown -> R.string.card_public_copied
                             active -> R.string.card_public_copy
                             else -> R.string.card_public
                         },
@@ -207,7 +207,6 @@ internal fun PublicLinkBlock(
                     modifier = Modifier
                         .fillMaxWidth()
                         .copyPulse(copied)
-                        .semantics { liveRegion = LiveRegionMode.Polite }
                         .placeTag(ChatsPlace.CARD_PUBLIC_LINK),
                 )
                 if (revokeFailed) {

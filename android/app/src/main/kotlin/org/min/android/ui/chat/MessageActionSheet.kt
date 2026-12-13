@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import org.min.android.ui.components.MinNotices
 import android.content.Context
 import org.min.android.ui.theme.MinSpacing
-import android.os.Build
-import android.widget.Toast
 import org.min.android.security.SensitiveClipboard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -195,13 +194,12 @@ internal fun BubbleSheets(
  * TASK-564: puts a message's text on the clipboard, marked sensitive so the
  * system preview and clipboard sync keep it to themselves, and cleared after
  * the delay chosen in Privacy like a secret (decision 2026-11-15).
- * Android 13+ confirms the copy itself; older releases get a toast.
+ * TASK-719 (design audit №7, decision 2026-12-13): "Copied" is said
+ * by the Min snackbar on every Android version, not by a toast.
  */
 internal fun copyMessageText(context: Context, text: String) {
     SensitiveClipboard.copy(context, text)
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        Toast.makeText(context, R.string.chat_copied, Toast.LENGTH_SHORT).show()
-    }
+    MinNotices.say(context.getString(R.string.chat_copied))
 }
 
 internal val REACT_EMOJI_SET =

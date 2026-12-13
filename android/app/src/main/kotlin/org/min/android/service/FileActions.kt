@@ -65,7 +65,7 @@ class FileActions internal constructor(
             try {
                 app.nodeRepository.fileDownload(fileIdHex, acceptSlow)
             } catch (_: FfiException.NotRunning) {
-                withContext(Dispatchers.Main) { app.toast(R.string.file_needs_network) }
+                withContext(Dispatchers.Main) { app.notice(R.string.file_needs_network) }
             }
         }
     }
@@ -87,7 +87,7 @@ class FileActions internal constructor(
             try {
                 app.nodeRepository.fileUpload(fileIdHex)
             } catch (_: FfiException.NotRunning) {
-                withContext(Dispatchers.Main) { app.toast(R.string.file_upload_needs_network) }
+                withContext(Dispatchers.Main) { app.notice(R.string.file_upload_needs_network) }
             }
         }
     }
@@ -241,7 +241,7 @@ class FileActions internal constructor(
     fun save(picture: ExportItem): Job = saver.save { picture }
 
     private val saver = DownloadsSaver(app.exportScope, ::copyToDownloads, app.dekHold) { saved ->
-        app.toast(if (saved) R.string.file_saved else R.string.file_not_saved)
+        app.notice(if (saved) R.string.file_saved else R.string.file_not_saved)
     }
 
     /** The sealed file as the copy reads it; `null` when unknown. */
@@ -363,7 +363,11 @@ internal fun clearedState(s: NodeUiState, freed: FilesTally?): NodeUiState =
         )
     }
 
-/** A short notice; chat screens show no `NodeUiState.error`. Main thread. */
-internal fun MinApp.toast(@androidx.annotation.StringRes text: Int) {
-    android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
+/**
+ * A short notice; chat screens show no `NodeUiState.error`. TASK-719 (design
+ * audit №7): a Min snackbar ([org.min.android.ui.components.MinNotices]),
+ * not a system toast; any thread.
+ */
+internal fun MinApp.notice(@androidx.annotation.StringRes text: Int) {
+    org.min.android.ui.components.MinNotices.say(getString(text))
 }

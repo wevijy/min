@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.settings
 
-import android.widget.Toast
+import org.min.android.ui.components.MinNotices
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -176,7 +176,8 @@ private fun StorageSection(nodeVm: NodeViewModel, middle: @Composable () -> Unit
             } else {
                 resources.getString(R.string.data_clear_failed)
             }
-            Toast.makeText(ctx, said, Toast.LENGTH_SHORT).show()
+            // TASK-719 (design audit №7): a Min snackbar, not a system toast.
+            MinNotices.say(said)
         }
     }
 

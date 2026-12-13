@@ -14,7 +14,7 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.min.android.service.toast
+import org.min.android.service.notice
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.diag.DiagJournal
@@ -72,7 +72,7 @@ private suspend fun share(app: MinApp, report: Diagnostics, chooserTitle: String
     // TASK-554: a report that could not be written or handed over is said, not dropped.
     val file = withContext(Dispatchers.IO) {
         runCatching { DiagJournal.reportFile(app, report.text) }.getOrNull()
-    } ?: return app.toast(R.string.about_share_failed)
+    } ?: return app.notice(R.string.about_share_failed)
     runCatching {
         val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
         val send = Intent(Intent.ACTION_SEND).apply {
@@ -81,5 +81,5 @@ private suspend fun share(app: MinApp, report: Diagnostics, chooserTitle: String
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         app.startActivity(Intent.createChooser(send, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.onFailure { app.toast(R.string.about_share_failed) }
+    }.onFailure { app.notice(R.string.about_share_failed) }
 }

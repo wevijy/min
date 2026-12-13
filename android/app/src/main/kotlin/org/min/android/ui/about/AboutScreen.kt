@@ -37,7 +37,7 @@ import kotlinx.coroutines.withContext
 import org.min.android.BuildConfig
 import org.min.android.R
 import org.min.android.diag.DiagJournal
-import org.min.android.service.toast
+import org.min.android.service.notice
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.InfoCard
@@ -96,7 +96,7 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
     fun clearJournal() {
         scope.launch {
             val ok = withContext(Dispatchers.IO) { runCatching { DiagJournal.rotate(app, app.prefs) }.isSuccess }
-            app.toast(if (ok) R.string.about_log_cleared else R.string.about_log_clear_failed)
+            app.notice(if (ok) R.string.about_log_cleared else R.string.about_log_clear_failed)
         }
     }
 
@@ -106,7 +106,7 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
             val ok = withContext(Dispatchers.IO) { runCatching { DiagJournal.setEnabled(app, app.prefs, on) }.isSuccess }
             if (!ok) {
                 journalOn = !on
-                app.toast(R.string.about_log_switch_failed)
+                app.notice(R.string.about_log_switch_failed)
             }
         }
     }

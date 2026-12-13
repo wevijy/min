@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import org.min.android.ui.components.MinNotices
 import android.content.ActivityNotFoundException
 import org.min.android.ui.theme.MinSpacing
 import android.content.Intent
 import android.provider.Settings
-import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -98,7 +98,8 @@ fun ApkInstallDialog(install: ApkInstall) {
             install.confirmLaunched()
         }
         ApkInstallState.Installed -> LaunchedEffect(s) {
-            Toast.makeText(ctx, R.string.apk_installed, Toast.LENGTH_LONG).show()
+            // TASK-719 (design audit №7): a Min snackbar, not a system toast.
+            MinNotices.say(ctx.getString(R.string.apk_installed))
             install.dismiss()
         }
         is ApkInstallState.Failed -> MinDialog(

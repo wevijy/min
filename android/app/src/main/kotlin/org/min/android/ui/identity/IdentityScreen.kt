@@ -394,7 +394,7 @@ private fun IdCard(hash: String) {
                 clipboard.setText(AnnotatedString(hash.filterNot { it.isWhitespace() }))
                 feedback.copied()
             }) {
-                CopyLabel(feedback, stringResource(R.string.id_copy), stringResource(R.string.copied))
+                CopyLabel(feedback, stringResource(R.string.id_copy))
             }
         }
     }
