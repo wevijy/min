@@ -29,8 +29,6 @@ data class OnboardingState(
     /** TASK-190: the phrase step came back without its phrase (the process
      * died on it) and the phrase could not be read again. */
     val phraseLost: Boolean = false,
-    /** TASK-435: the relay question is answered and the answer is on disk. */
-    val relayAnswered: Boolean = false,
 )
 
 /**
@@ -76,12 +74,14 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * TASK-435, decided 2026-12-07: the onboarding step says that the phone helps
-     * the network and where to limit it; there is nothing to answer, relay is
-     * always on ([MinApp.relayForwarding]). "Got it" ends onboarding.
+     * TASK-690 (decided 2026-12-13, form «Б»): screen 2's "Nearby only" /
+     * "Nearby and over the internet" writes the existing internet switch,
+     * [MinApp.tcpOn], and keeps the answer itself ([MinApp.internetChosen]).
      */
-    fun acknowledgeRelay() {
-        _state.update { it.copy(relayAnswered = true) }
+    fun chooseInternet(on: Boolean) {
+        val app = getApplication<MinApp>()
+        app.internetChosen = on
+        app.tcpOn = on
     }
 
     fun complete(name: String) {

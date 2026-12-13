@@ -5,22 +5,39 @@
 
     <!-- onboarding -->
     <string name="onb_tag">Stay in touch when networks go down</string>
-    <string name="onb_pitch">Messages over Wi-Fi and Bluetooth — even with no internet.\nNo phone number, no account, no servers.</string>
+    <string name="onb_pitch">Messages over Wi-Fi and Bluetooth — works even with no internet.\nNo account and no phone number.</string>
     <string name="onb_start">Get started</string>
     <string name="onb_name_label">Your name</string>
-    <string name="onb_name_hint">How others nearby will see you</string>
+    <string name="onb_name_hint">This is how people nearby will see you</string>
     <string name="onb_gen_keys">Creating your keys…</string>
     <string name="onb_err_create">Couldn\'t create the profile. Try again.</string>
     <!-- IDEXPORT base-3 M4: mandatory backup-phrase display on create -->
     <string name="onb_backup_title">Your recovery phrase</string>
     <string name="onb_backup_hint">This is the only way to recover your account. Write the words down offline, in order, and keep them safe.</string>
-    <string name="onb_backup_saved">I wrote it down</string>
-    <string name="onb_relay_title">You help the network</string>
-    <string name="onb_relay_body">Your phone passes neighbours\' messages further along the network, so they reach places a direct link cannot.</string>
-    <string name="onb_relay_cost">It uses battery and data: off the charger only while the battery is above %1$d%%, and to an internet node only over an unmetered network.</string>
-    <string name="onb_relay_private">Your phone cannot read the messages it passes on.</string>
-    <string name="onb_relay_hint">You can limit it by battery and mobile data in Settings → Network.</string>
-    <string name="onb_relay_ok">Got it</string>
+    <string name="onb_backup_saved">Phrase written down</string>
+    <string name="onb_connect_title">Min links phones directly</string>
+    <string name="onb_connect_body">Messages travel over Bluetooth and Wi-Fi from phone to phone. Your phone passes other people\'s messages on, too — it cannot read them.</string>
+    <string name="onb_connect_ask">Now the phone will ask for permissions:</string>
+    <string name="onb_connect_notif">notifications</string>
+    <string name="onb_connect_notif_why">so messages arrive while Min is closed</string>
+    <string name="onb_connect_nearby">nearby devices</string>
+    <string name="onb_connect_nearby_why">to find people</string>
+    <string name="onb_connect_location">location</string>
+    <string name="onb_connect_location_why">below Android 12, a Bluetooth search for nearby phones needs it</string>
+    <string name="onb_connect_bluetooth">turn Bluetooth on</string>
+    <string name="onb_connect_bluetooth_why">without it Min cannot see people nearby</string>
+    <string name="onb_connect_row">%1$s — %2$s</string>
+    <string name="onb_connect_go">Allow and continue</string>
+    <string name="onb_connect_next">Continue</string>
+    <string name="onb_connect_limits">Limit the cost: Settings → Network</string>
+    <string name="onb_internet_nearby">Nearby only</string>
+    <string name="onb_internet_both">Nearby and over the internet</string>
+    <string name="onb_internet_note">Over the internet, messages go through the project\'s nodes. A node sees your IP address and the time, but not the text.</string>
+    <string name="onb_internet_required">Choose one of the two.</string>
+    <string name="onb_phrase_show">Show</string>
+    <string name="onb_phrase_hide">Hide</string>
+    <string name="onb_phrase_hidden">The phrase is hidden. Tap Show to see the words.</string>
+    <string name="onb_phrase_mask" translatable="false">•••••</string>
     <!-- SEC-17 UI: opt-in 24-word high-security identity -->
 
     <!-- identity -->
@@ -981,6 +998,12 @@
     <string name="backup_restored_missing">Restored. Files not in the backup: %1$d</string>
     <!-- TASK-676: chats, contacts and the contact card redesigned (design page chats-v1). -->
     <string name="chats_empty_title_direct">Your chats will be here</string>
+    <!-- TASK-690/570: the empty Chats say only "someone nearby / nobody". -->
+    <plurals name="chats_empty_near">
+        <item quantity="one">%1$d Min device nearby. Swap cards — the button is below</item>
+        <item quantity="other">%1$d Min devices nearby. Swap cards — the button is below</item>
+    </plurals>
+    <string name="chats_empty_nobody">Nobody with Min nearby yet</string>
     <string name="chats_empty_title_all">Your chats, groups and channels will be here</string>
     <string name="chats_empty_body">Add your first contact: show your card or scan a friend\'s.</string>
     <string name="chats_search_close">Close search</string>
@@ -1124,8 +1147,8 @@
     <string name="net_node_link_broken">This link is incomplete. Copy it again or scan its QR code.</string>
     <string name="card_scan_rejected">This code did not pass the check. Scan it again, or ask your friend to show it again.</string>
     <string name="card_link_rejected">This link did not pass the check. Ask your friend to send it again.</string>
-    <string name="onb_restore">Restore from a backup</string>
-    <string name="onb_step">Step %1$d of %2$d</string>
+    <string name="onb_restore">I already have an account</string>
+    <string name="onb_step">%1$d of %2$d</string>
     <string name="onb_next">Next</string>
     <string name="onb_name_fixed">Your account is created. You can change the name later in Settings.</string>
     <string name="onb_check_title">Check your phrase</string>

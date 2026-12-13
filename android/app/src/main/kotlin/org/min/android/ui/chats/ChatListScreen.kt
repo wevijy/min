@@ -80,7 +80,6 @@ import org.min.android.ui.components.ConfigIgnoredBanner
 import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
-import org.min.android.ui.components.EmptyState
 import org.min.android.ui.components.MinSearchField
 import org.min.android.ui.components.fabClearance
 import org.min.android.ui.components.MinDialog
@@ -336,12 +335,10 @@ fun ChatListScreen(
                     }
                 } else if (shown == FeedMode.EMPTY) {
                     // TASK-676 (1.2, P6): the action under the hand, not a sentence naming "+".
-                    EmptyState(
-                        icon = MinIcons.Chat,
-                        title = stringResource(chatsEmptyText()),
-                        body = stringResource(R.string.chats_empty_body),
-                        action = stringResource(R.string.nearby_add_contact),
-                        onAction = { cardSheet = CardSheetState.ADD_CONTACT },
+                    // TASK-690/570: and whether anyone with Min is nearby.
+                    ChatsEmptyLanding(
+                        line = landingLine(nearbyDevices(ui)),
+                        onAddContact = { cardSheet = CardSheetState.ADD_CONTACT },
                         modifier = Modifier.padding(top = MinSpacing.s32).placeTag(ChatsPlace.EMPTY_STATE),
                     )
                 } else {

@@ -944,6 +944,19 @@ class MinApp : Application() {
         set(value) = prefs.edit().putBoolean(KEY_TCP_ON, value).apply()
 
     /**
+     * TASK-690 (decided 2026-12-13, form «Б»): the answer of onboarding's
+     * "Nearby only" / "Nearby and over the internet"; null until given.
+     * Kept apart from [tcpOn], which mirrors the active nodes and is
+     * rewritten by [MinService] on every transport change: the answer is
+     * what TASK-659 reads when it brings the built-in nodes.
+     */
+    var internetChosen: Boolean?
+        get() = if (prefs.contains(KEY_INTERNET_CHOSEN)) prefs.getBoolean(KEY_INTERNET_CHOSEN, false) else null
+        set(value) = prefs.edit().apply {
+            if (value == null) remove(KEY_INTERNET_CHOSEN) else putBoolean(KEY_INTERNET_CHOSEN, value)
+        }.apply()
+
+    /**
      * NET-REDESIGN: the list of saved connection nodes (host:port). Order
      * = order of addition. The active TCP node (green dot) is the one in
      * [lastNodeAddress] when [tcpOn]. Stored as a newline-separated string
@@ -991,6 +1004,7 @@ class MinApp : Application() {
         const val KEY_BT_ENABLE_DECLINED = "bt_enable_declined" // TASK-450 (default OFF)
         const val KEY_BATTERY_ASK_DECLINED = "battery_ask_declined" // TASK-451 (default OFF)
         const val KEY_TCP_ON = "tcp_on" // ANDROID-TCP-CLIENT (default OFF)
+        const val KEY_INTERNET_CHOSEN = "internet_chosen" // TASK-690 (no default: asked at onboarding)
         const val KEY_NODE_ADDRS = "node_addresses" // NET-REDESIGN (newline list)
         const val KEY_ACTIVE_NODES = "active_nodes" // several active nodes (newline list)
         const val KEY_NODE_STOPPED = "node_stopped_by_user" // TASK-428 (default OFF)

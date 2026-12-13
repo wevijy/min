@@ -117,8 +117,21 @@ class MainActivity : FragmentActivity() {
     private val bluetoothEnable =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             MinApp.from(this).bluetoothEnableDeclined = result.resultCode != RESULT_OK
-            maybeOfferBatteryExemption()
+            endOfQuestionChain()
         }
+
+    // TASK-690: the onboarding is on screen. Its screen 2 asks the start
+    // questions itself, so nothing asks them over it, and the Bluetooth gate
+    // does not stand over it either.
+    private val onboardingOpen = mutableStateOf(false)
+
+    // TASK-690: screen 2 ran the questions in this activity; what is left of
+    // the start is the battery sheet, as before.
+    private var askedAtOnboarding = false
+
+    // TASK-690: what screen 2 does once the questions are answered, in the
+    // place of the battery sheet.
+    private var afterQuestions: (() -> Unit)? = null
 
     // TASK-456: the BLE grant asked for from the notification's Bluetooth
     // button; as for the Nearby pill, the resume reads the answer.
@@ -272,10 +285,14 @@ class MainActivity : FragmentActivity() {
         // in the correct state.
         setScreenSecure(false)
         freshStart = savedInstanceState == null
+        askedAtOnboarding = savedInstanceState?.getBoolean(KEY_ASKED_AT_ONBOARDING) ?: false
+        // TASK-690: recreated over the onboarding (a rotation, the theme): the
+        // account exists already, but the questions are still screen 2's.
+        onboardingOpen.value = savedInstanceState?.getBoolean(KEY_ONBOARDING_OPEN) ?: false
         // TASK-565: nothing is asked before onboarding — a stock dialog over the
         // first screen, before the person knows what Min is. The questions come
         // when the node first starts ([onOnboardingComplete]), which needs them.
-        if (MinApp.from(this).isOnboarded) askStartupPermissions()
+        if (MinApp.from(this).isOnboarded && !onboardingOpen.value) askStartupPermissions()
         lockEnabled.value = appLockVault.isEnabled()
         onboarded.value = MinApp.from(this).isOnboarded
         consumeChatExtra()
@@ -346,7 +363,7 @@ class MainActivity : FragmentActivity() {
                     // PIN: the lock is the security boundary and comes first,
                     // the Bluetooth gate is a condition of working, not of access.
                     val bleGate = rememberBluetoothGateBlocker()
-                        ?.takeIf { onboarded.value && MinApp.from(this@MainActivity).isOnboarded }
+                        ?.takeIf { onboarded.value && MinApp.from(this@MainActivity).isOnboarded && !onboardingOpen.value }
                     // TASK-553: the back stack outlives a gate ([GatedApp]).
                     val gate: (@Composable () -> Unit)? = if (requires) {
                         {
@@ -422,6 +439,13 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // TASK-690: a rotation between screen 2 and the end of onboarding keeps it.
+        outState.putBoolean(KEY_ASKED_AT_ONBOARDING, askedAtOnboarding)
+        outState.putBoolean(KEY_ONBOARDING_OPEN, onboardingOpen.value)
+    }
+
     override fun onStart() {
         super.onStart()
         // MSGR-APPLOCK A4: re-read "lock enabled" on every ON_START
@@ -468,7 +492,41 @@ class MainActivity : FragmentActivity() {
         onboarded.value = true
         MinApp.from(this).startNodeService()
         bindNode()
+        when {
+            // TASK-690: screen 2 asked them; the battery sheet ends the start, as before.
+            askedAtOnboarding -> maybeOfferBatteryExemption()
+            // A restore from onboarding: screen 2 comes next and asks them there.
+            onboardingOpen.value -> Unit
+            else -> askStartupPermissions()
+        }
+    }
+
+    /** TASK-690: the onboarding is on screen ([held]) or gone. */
+    fun holdStartQuestions(held: Boolean) {
+        onboardingOpen.value = held
+    }
+
+    /**
+     * TASK-690: onboarding's screen 2 — the start questions (notifications,
+     * the BLE grant, turning Bluetooth on) without the battery sheet, then
+     * [then]. Asked whether or not this is a fresh start: the person pressed
+     * the button for them.
+     */
+    fun askConnectQuestions(then: () -> Unit) {
+        askedAtOnboarding = true
+        afterQuestions = then
         askStartupPermissions()
+    }
+
+    /** The chain's end: screen 2's continuation, or else the battery sheet. */
+    private fun endOfQuestionChain() {
+        val then = afterQuestions
+        if (then != null) {
+            afterQuestions = null
+            then()
+        } else {
+            maybeOfferBatteryExemption()
+        }
     }
 
     /** Notifications first, then BLE after its answer (TASK-395 item a). */
@@ -773,16 +831,16 @@ class MainActivity : FragmentActivity() {
      */
     private fun maybeAskBluetoothEnable() {
         val app = MinApp.from(this)
-        if (!freshStart) return
+        if (!freshStart && afterQuestions == null) return
         if (!shouldAskBluetoothEnableAtStart(app.bleOn, bleBlocker(this), app.bluetoothEnableDeclined)) {
-            maybeOfferBatteryExemption()
+            endOfQuestionChain()
             return
         }
         try {
             bluetoothEnable.launch(bluetoothEnableRequest())
         } catch (e: ActivityNotFoundException) {
             Timber.w(e, "no Bluetooth enable activity")
-            maybeOfferBatteryExemption()
+            endOfQuestionChain()
         }
     }
 
@@ -808,6 +866,9 @@ class MainActivity : FragmentActivity() {
     companion object {
         /** TASK-456: ask for the BLE grant ([org.min.android.service.shadeFixIntent]). */
         const val EXTRA_FIX_BLE = "fix_ble"
+
+        private const val KEY_ASKED_AT_ONBOARDING = "asked_at_onboarding"
+        private const val KEY_ONBOARDING_OPEN = "onboarding_open"
     }
 }
 

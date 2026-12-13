@@ -106,9 +106,10 @@ internal class PhraseCheckState(private val words: List<String>, val positions: 
 
 /** The fields of a [PhraseCheckState]: one per asked word, the wrong one marked. */
 @Composable
-internal fun PhraseCheckStep(state: PhraseCheckState) {
+internal fun PhraseCheckStep(state: PhraseCheckState, modifier: Modifier = Modifier) {
     SecretOnScreen() // TASK-194: the answers are words of the phrase.
     Column(
+        modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {

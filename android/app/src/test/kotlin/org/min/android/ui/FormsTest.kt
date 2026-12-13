@@ -69,7 +69,7 @@ class FormsTest {
                     onName = { name = it },
                     onStart = { started++ },
                     onSaved = {},
-                    onRelayAnswer = {},
+                    onConnect = {},
                 )
             }
         }

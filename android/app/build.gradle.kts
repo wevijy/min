@@ -222,6 +222,11 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.systemProperties["robolectric.pixelCopyRenderMode"] = "hardware"
+                // TASK-690: the whole suite runs in one test JVM and its heap grows
+                // class by class; at Gradle's default 512 MiB it ran out late in the
+                // alphabet (ui.rosters) once the onboarding screenshots and tests
+                // were added, and the base commit passed with no room to spare.
+                it.maxHeapSize = "1g"
                 // TASK-458: `IntroCarrierVectorsTest` reads the Rust side's corpus;
                 // without the input a corpus change leaves the test UP-TO-DATE.
                 it.inputs.file(
