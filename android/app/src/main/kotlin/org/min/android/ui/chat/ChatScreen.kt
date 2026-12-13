@@ -316,6 +316,19 @@ fun ChatScreen(
             upload = files::upload,
             cancelUpload = files::cancelUpload,
             uploadByHand = files::uploadByHand,
+            picture = files::pictureBytes,
+            // TASK-710: a picture file opens where an inline picture does.
+            openPicture = { id ->
+                pickScope.launch {
+                    val bytes = files.pictureBytes(id)
+                    if (bytes != null) {
+                        val msg = latestMessages.lastOrNull { it.fileIdHex == id }
+                        viewer.openImage(bytes, mediaOrigin(msg, peerName, youLabel))
+                    } else {
+                        launch(files.openIntent(id), chooser = false)
+                    }
+                }
+            },
         )
     }
     // TASK-667: the thumbnails of reply quotes, from the chat as it is now.

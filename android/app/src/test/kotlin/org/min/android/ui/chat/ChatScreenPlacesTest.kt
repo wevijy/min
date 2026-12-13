@@ -43,6 +43,7 @@ class ChatScreenPlacesTest {
             "PHOTO_CLEAN_LOCATION", // TASK-715: the switch that removes the place at the original
             "FAILED_REASON", // TASK-711: why the last undelivered was not delivered
             "DETAILS_REASON", // TASK-711: the same in «Подробнее о сообщении»
+            "FILE_PICTURE", // TASK-710: a picture sent as a file, drawn as a picture
         )
     }
 
@@ -115,7 +116,7 @@ class ChatScreenPlacesTest {
         ChatPlace.PROFILE to listOf("ui/verify/VerifyScreen.kt"),
         ChatPlace.BANNER to listOf("ui/chat/ChatScreen.kt", "ui/chat/CardTakenNote.kt"),
         ChatPlace.FEED to listOf("ui/chat/ChatScreen.kt", "ui/chat/ChatSearch.kt"),
-        ChatPlace.BUBBLE to listOf("ui/chat/Bubble.kt"),
+        ChatPlace.BUBBLE to listOf("ui/chat/Bubble.kt", "ui/chat/FileRefChip.kt"),
         ChatPlace.MESSAGE_MENU to listOf("ui/chat/MessageActionSheet.kt"),
         ChatPlace.MESSAGE_DETAILS to listOf("ui/chat/MessageDetailsSheet.kt"),
         ChatPlace.INPUT_BAR to listOf("ui/chat/ChatInputBar.kt", "ui/chat/QuoteStrip.kt"),

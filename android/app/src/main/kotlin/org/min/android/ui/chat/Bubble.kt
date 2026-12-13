@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -228,7 +229,12 @@ fun Bubble(
                 // usual file chip (a single ▶/⏸ button). TASK-332: by the
                 // sender's mark, not the extension — an .m4a sent as a file
                 // stays a file.
-                fileRef?.invoke(Modifier.padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8))
+                // TASK-710: a picture file held long opens the menu, as an inline picture does.
+                fileRef?.let { ref ->
+                    CompositionLocalProvider(LocalBubbleHold provides if (hasMenu) longPressMenu else null) {
+                        ref(Modifier.padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8))
+                    }
+                }
                 msg.fileName?.takeIf { fileRef == null }?.let { fname ->
                     BubbleFile(msg, fname, loadAttachment, voiceChat, voiceUnheard, onVoiceStarted, voiceQueue)
                 }

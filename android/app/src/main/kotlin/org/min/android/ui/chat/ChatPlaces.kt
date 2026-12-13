@@ -91,6 +91,7 @@ enum class ChatElement(val place: ChatPlace) {
     QUOTE(ChatPlace.BUBBLE),
     EDITED(ChatPlace.BUBBLE),
     REACTION_CHIPS(ChatPlace.BUBBLE),
+    FILE_PICTURE(ChatPlace.BUBBLE),
 
     REACTIONS(ChatPlace.MESSAGE_MENU),
     RETRY(ChatPlace.MESSAGE_MENU),

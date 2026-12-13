@@ -307,3 +307,11 @@ object ImageAttachment {
         else -> "jpg"
     }
 }
+
+/**
+ * TASK-710: a file the bubble shows as a picture once it is here — one the
+ * sender typed as an image (`image/…`; the app's picker and the CLI's `mime_for` both do).
+ */
+fun isPictureFile(mime: String): Boolean = mime.startsWith(PICTURE_MIME_PREFIX)
+
+private const val PICTURE_MIME_PREFIX = "image/"

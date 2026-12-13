@@ -5,7 +5,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.Image
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -47,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.media.ImageAttachment
 import org.min.android.media.durationText
+import org.min.android.media.isPictureFile
 import org.min.android.media.isVideoFile
 import org.min.android.service.FileLive
 import org.min.android.service.FilePhase
@@ -56,6 +61,8 @@ import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.min_ffi.FileMeta
 import uniffi.min_ffi.FilePreview
 import uniffi.min_ffi.FilePull
@@ -83,6 +90,10 @@ class FileRefActions(
     val cancelUpload: (fileIdHex: String) -> Unit,
     /** TASK-336: uploads go only by the bubble's button. */
     val uploadByHand: () -> Boolean,
+    /** TASK-710: the bytes of a picture file that is here; `null` keeps its file tile. */
+    val picture: suspend (fileIdHex: String) -> ByteArray? = { null },
+    /** TASK-710: a tap on that picture, as on an inline one: the in-app viewer. */
+    val openPicture: (fileIdHex: String) -> Unit = {},
 )
 
 /**
@@ -117,6 +128,17 @@ fun FileRefChip(
     val sizeText = size?.let { humanSize(ctx, it) }
     val whole = shown?.phase == FilePhase.WHOLE || shown?.phase == FilePhase.DONE
     val isVideo = meta?.let { isVideoFile(it.name, it.mime) } == true
+    // TASK-710: a picture file, once here, is drawn as the picture it is.
+    val asPicture = whole && meta?.let { isPictureFile(it.mime) && !isVideo } == true
+    val picture by produceState<BubblePicture?>(initialValue = null, key1 = fileIdHex, key2 = asPicture) {
+        value = if (asPicture) {
+            actions.picture(fileIdHex)?.let { bytes ->
+                withContext(Dispatchers.Default) { runCatching { decodeBubblePicture(bytes) }.getOrNull() }
+            }
+        } else {
+            null
+        }
+    }
     // TASK-634: a video whose reference brought no preview (the CLI's `/file`)
     // gets one from the file itself once it is here.
     val buildHere = whole && isVideo && meta?.preview == null
@@ -131,6 +153,12 @@ fun FileRefChip(
     val durationLine = preview?.durationMs?.takeIf { !isVideo && previewImage == null && it > 0u }
         ?.let { durationText(it.toLong()) }
     var menuOpen by remember { mutableStateOf(false) }
+    val shownPicture = picture
+    // TASK-710: the peer's picture stands alone in the bubble, as an inline one does.
+    if (shownPicture != null && !mine) {
+        FilePicture(shownPicture, onOpen = { actions.openPicture(fileIdHex) }, modifier = modifier)
+        return
+    }
     Column(
         modifier = modifier
             .clip(MinShapes.inBubbleChip)
@@ -139,15 +167,19 @@ fun FileRefChip(
             .background(MaterialTheme.colorScheme.surface)
             .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
     ) {
-        if (previewImage != null || isVideo) {
+        if (shownPicture != null) {
+            // One's own keeps the lines of where the peer stands under it.
+            FilePicture(shownPicture, onOpen = { actions.openPicture(fileIdHex) }, Modifier.padding(bottom = MinSpacing.s8))
+        } else if (previewImage != null || isVideo) {
             FilePreviewTile(
                 image = previewImage,
                 durationMs = preview?.durationMs?.toLong() ?: 0L,
+                video = isVideo,
                 playable = whole && isVideo,
                 onPlay = { actions.play(fileIdHex) },
             )
         }
-        Box {
+        if (shownPicture == null) Box {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.clickable(enabled = whole, role = Role.Button) { menuOpen = true },
@@ -380,10 +412,11 @@ private fun FileUploadLine(
  * TASK-335: the frame the sender attached, with the length over it; a tap
  * plays the video once it is downloaded. TASK-634: without a frame (none
  * came, none built yet) the tile stands on a plain field, so a video still
- * reads as a video.
+ * reads as a video. TASK-710: ▶ only on a [video]; a picture's frame is
+ * not one.
  */
 @Composable
-private fun FilePreviewTile(image: ImageBitmap?, durationMs: Long, playable: Boolean, onPlay: () -> Unit) {
+private fun FilePreviewTile(image: ImageBitmap?, durationMs: Long, video: Boolean, playable: Boolean, onPlay: () -> Unit) {
     val aspect = image?.let { (it.width.toFloat() / it.height).coerceIn(PREVIEW_ASPECT_MIN, PREVIEW_ASPECT_MAX) }
         ?: VIDEO_ASPECT_NO_FRAME
     Box(
@@ -399,12 +432,14 @@ private fun FilePreviewTile(image: ImageBitmap?, durationMs: Long, playable: Boo
         if (image != null) {
             Image(image, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize().testTag(VIDEO_FRAME_TAG))
         }
-        Icon(
-            MinIcons.Play,
-            if (playable) stringResource(R.string.video_play) else null,
-            tint = if (image != null) Color.White else MaterialTheme.minColors.text2,
-            modifier = Modifier.align(Alignment.Center).size(36.dp),
-        )
+        if (video) {
+            Icon(
+                MinIcons.Play,
+                if (playable) stringResource(R.string.video_play) else null,
+                tint = if (image != null) Color.White else MaterialTheme.minColors.text2,
+                modifier = Modifier.align(Alignment.Center).size(36.dp).testTag(VIDEO_PLAY_TAG),
+            )
+        }
         if (durationMs > 0) {
             Text(
                 text = durationText(durationMs),
@@ -425,6 +460,47 @@ internal const val VIDEO_TILE_TAG = "file_video_tile"
 
 /** TASK-634: the frame on that tile. */
 internal const val VIDEO_FRAME_TAG = "file_video_frame"
+
+/** TASK-710: the ▶ on that tile, a video's only. */
+internal const val VIDEO_PLAY_TAG = "file_video_play"
+
+/**
+ * TASK-710: the long press of the bubble a file is drawn in, `null` without
+ * a menu. A picture inside takes the bubble's taps, so it passes the hold on.
+ */
+internal val LocalBubbleHold = compositionLocalOf<(() -> Unit)?> { null }
+
+/**
+ * TASK-710: a picture file that is here, drawn as an inline picture is
+ * ([BubbleImage]): within the same height, a tap opens the in-app viewer
+ * and a long press is the bubble's menu.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FilePicture(picture: BubblePicture, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    val shown = modifier
+        .heightIn(max = FILE_PICTURE_MAX_HEIGHT)
+        .clip(MinShapes.media)
+        .chatTag(ChatElement.FILE_PICTURE)
+        .combinedClickable(
+            onClickLabel = stringResource(R.string.viewer_open),
+            hapticFeedbackEnabled = false,
+            onLongClick = LocalBubbleHold.current,
+            onClick = onOpen,
+        )
+    when (picture) {
+        is BubblePicture.Moving -> BubbleGif(picture.drawable, shown)
+        is BubblePicture.Still -> Image(
+            bitmap = picture.bitmap,
+            contentDescription = stringResource(R.string.chat_image_attachment),
+            contentScale = ContentScale.Fit,
+            modifier = shown,
+        )
+    }
+}
+
+/** The height an inline picture takes in its bubble ([BubbleImage]). */
+private val FILE_PICTURE_MAX_HEIGHT = 240.dp
 
 private val PREVIEW_WIDTH = 200.dp
 private const val PREVIEW_ASPECT_MIN = 0.5f

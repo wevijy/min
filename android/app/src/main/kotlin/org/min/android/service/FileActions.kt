@@ -20,8 +20,10 @@ import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.coroutine.launchFfi
 import org.min.android.media.FileProxyProvider
+import org.min.android.media.ImageAttachment
 import org.min.android.media.LocalVideoPreviews
 import org.min.android.media.PlayableVideo
+import org.min.android.media.isPictureFile
 import org.min.android.media.isVideoFile
 import org.min.android.media.LocalPreviewParses
 import org.min.android.media.localVideoPreview
@@ -199,6 +201,35 @@ class FileActions internal constructor(
             val video = playable(fileIdHex) ?: return@getOrBuild null
             LocalPreviewParses.run { localVideoPreview(video, app.nodeRepository.filePreviewMaxBytes().toInt()) }
         }
+    }
+
+    /**
+     * TASK-710: the bytes of a picture file that is here whole, for its
+     * bubble and the in-app viewer; `null` unless it is a picture
+     * ([isPictureFile]) of at most [ImageAttachment.MAX_SOURCE_BYTES] (the
+     * picker's ceiling) that reads to its end.
+     */
+    suspend fun pictureBytes(fileIdHex: String): ByteArray? {
+        val identity = app.activeIdentity ?: return null
+        val meta = info(fileIdHex) ?: return null
+        val size = meta.size.toLong()
+        if (!isPictureFile(meta.mime) || size <= 0 || size > ImageAttachment.MAX_SOURCE_BYTES) return null
+        val repo = app.nodeRepository
+        val out = ByteArray(size.toInt())
+        var at = 0
+        try {
+            while (at < out.size) {
+                val len = minOf(SAVE_BLOCK, (out.size - at).toLong())
+                val block = repo.fileRead(identity, fileIdHex, at.toULong(), len.toULong())
+                if (block.isEmpty()) return null
+                block.copyInto(out, at)
+                at += block.size
+            }
+        } catch (e: FfiException) {
+            Timber.w(e, "picture file read failed")
+            return null
+        }
+        return out
     }
 
     /** `ACTION_SEND` of the file as a virtual file; `null` when unknown. */
