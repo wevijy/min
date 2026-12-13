@@ -895,6 +895,13 @@ class MinApp : Application() {
     fun myAvatar(): org.min.android.store.OwnAvatarLook? = activeIdentity?.let { profileStore.ownAvatar(it) }
 
     /**
+     * TASK-720: the own status, the line under the name on top of Settings.
+     * `null` — none set, or no identity selected. Sealed prefs: read it off
+     * the main thread.
+     */
+    fun myStatus(): String? = activeIdentity?.let { profileStore.statusText(it) }
+
+    /**
      * FT-net4 bug-3: the target set of transports (Wi-Fi/BLE toggles) is persisted,
      * so that a START_STICKY service restart (null-intent) and a cold process start
      * can re-arm the transport without a manual tap. The source of truth is

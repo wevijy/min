@@ -6,13 +6,13 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.R
+import org.min.android.ui.identity.DeleteAllDataRow
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -20,8 +20,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * TASK-563: "Delete all data" sits at the bottom of the settings hub and
- * erases only after the confirmation; cancelling erases nothing.
+ * TASK-563: "Delete all data" erases only after the confirmation;
+ * cancelling erases nothing. TASK-720: the row stands in Account by "Log
+ * out" (its place is checked by `every_setting_has_a_place`).
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -42,10 +43,7 @@ class SettingsDeleteAllTest {
         var wipes = 0
         compose.setContent {
             MinTheme {
-                SettingsScreen(
-                    onOpenIdentity = {}, onOpenNet = {},
-                    onOpenPrivacy = {}, onOpenInterface = {}, onOpenData = {},
-                    onCheckPhrase = {}, onOpenAbout = {},
+                DeleteAllDataRow(
                     wipeAll = {
                         wipes++
                         true
@@ -54,7 +52,7 @@ class SettingsDeleteAllTest {
             }
         }
         val row = compose.onNode(hasText(s(R.string.s_delete_all)) and hasClickAction())
-        row.performScrollTo().performClick()
+        row.performClick()
         compose.waitForIdle()
         assertTrue("it asks first", shown(s(R.string.wipe_all_title)))
         assertEquals("and erases nothing yet", 0, wipes)
@@ -64,7 +62,7 @@ class SettingsDeleteAllTest {
         compose.waitForIdle()
         assertEquals(0, wipes)
 
-        row.performScrollTo().performClick()
+        row.performClick()
         compose.waitForIdle()
         compose.onNode(hasText(s(R.string.wipe_all_confirm)) and hasClickAction()).performClick()
         compose.waitForIdle()

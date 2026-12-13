@@ -110,16 +110,12 @@
     <string name="btn_add">Добавить</string>
 
     <!-- settings index -->
-    <string name="settings_title">Настройки</string>
     <string name="s_account">Аккаунт и идентификатор</string>
-    <string name="s_account_sub">Аккаунт · профиль, ID, копия</string>
+    <string name="s_account_sub">Профиль и ID</string>
     <string name="s_net">Сеть</string>
-    <string name="s_net_sub">Wi-Fi, Bluetooth, помощь сети</string>
     <string name="s_data">Данные и память</string>
-    <string name="s_data_sub">Память и автозагрузка</string>
     <string name="s_about">О приложении</string>
     <string name="s_interface">Оформление</string>
-    <string name="s_interface_sub">Тема, цвет, размер текста</string>
     <!-- interface sub-screen (M4 design-first shell) -->
     <string name="iface_title">Оформление</string>
     <string name="iface_language">Язык</string>
@@ -176,7 +172,6 @@
     <string name="about_metric_ble_dropped">Потеряно кусков Bluetooth</string>
     <!-- U6 FT-9/FT-10: хабы настроек -->
     <string name="s_privacy">Приватность</string>
-    <string name="s_privacy_sub">Блокировка и скриншоты</string>
     <string name="privacy_title">Приватность</string>
     <!-- SCRSEC-2: A (default ON) — попросить собеседников; B (default OFF) — скрыть свой экран -->
     <!-- TASK-595: сколько скопированное сообщение, ссылка-контакт или фраза восстановления лежит в буфере обмена -->
@@ -222,7 +217,6 @@
     <string name="net_relay_metered_sub">Через интернет-узел по мобильным данным — не больше этого чужого трафика за сутки, потом только по Wi-Fi. Свои сообщения не ограничены. Через Bluetooth и локальный Wi-Fi телефон передаёт и так</string>
     <string name="net_relay_metered_sub_zero">Через интернет-узел — только по безлимитной сети, обычно Wi-Fi. Свои сообщения не ограничены. Через Bluetooth и локальный Wi-Fi телефон передаёт и так</string>
 
-    <string name="net_nodes_label">Интернет-узлы</string>
     <string name="net_node_add">Добавить узел</string>
     <string name="net_node_connected">Подключён</string>
     <string name="net_node_local_saved">Локальный · не подключён</string>
@@ -243,9 +237,6 @@
     <string name="net_prop_saved">Сохранено</string>
 
     <!-- `PROP-ACK-MVP`: discoverable propagation-node list. -->
-    <string name="net_propagation_label">Почтовые узлы</string>
-    <string name="net_propagation_note">Хранят сообщения, пока вы не в сети</string>
-    <string name="net_propagation_empty">Пока не услышано ни одного узла</string>
     <string name="net_propagation_disabled_badge">не принимает почту сейчас</string>
 
     <!-- foreground service -->
@@ -511,8 +502,7 @@
 
     <!-- IDEXPORT #3 — зашифрованный backup -->
     <string name="s_backup">Резервная копия</string>
-    <string name="s_backup_sub">Файл для переноса аккаунта</string>
-    <string name="backup_title">Резервная копия</string>
+    <string name="backup_title">Фраза и резервная копия</string>
     <string name="backup_export">Сохранить файлом</string>
     <string name="backup_export_sub">В папку на этом телефоне</string>
     <string name="backup_share">Поделиться файлом</string>
@@ -1158,7 +1148,6 @@
     <string name="net_node_link_mail_sub">Узел держит ваши сообщения, пока вы не в сети.</string>
     <string name="net_node_link_broken_title">Ссылка не открылась</string>
     <string name="net_node_link_known_title">Узел уже добавлен</string>
-    <string name="net_node_mail_here">почта здесь</string>
     <string name="net_node_seen">в сети %1$s назад</string>
     <string name="net_node_connect">Подключить</string>
     <string name="net_node_disconnect">Отключить</string>
@@ -1205,8 +1194,6 @@
     <string name="net_wifi_title">Wi-Fi</string>
     <string name="net_ble_title">Bluetooth</string>
     <string name="s_notifications">Уведомления</string>
-    <string name="s_notifications_sub">Что видно, сообщения в фоне</string>
-    <string name="s_data_sub_used">Занято %1$s</string>
     <string name="s_about_sub_version">Версия %1$s</string>
     <string name="s_notif_off_action">Включить</string>
     <string name="phrase_check_action">Проверить</string>
@@ -1226,7 +1213,6 @@
     <string name="account_phrase_unchecked">Не проверена</string>
     <string name="account_password_set">Задан</string>
     <string name="account_password_unset">Не задан</string>
-    <string name="account_recovery_footer">Для переноса на новый телефон нужны все три: фраза, пароль и файл копии.</string>
     <string name="account_logout_sub">Переписки останутся. Вход — по паролю</string>
     <string name="backup_make">Сделать копию</string>
     <string name="backup_restore_label">Восстановить</string>
@@ -1268,7 +1254,6 @@
     <string name="net_relay_threshold_value">%1$d %%</string>
     <string name="net_relay_metered_row_sub">В сутки · сегодня %1$s МБ</string>
     <string name="net_relay_metered_wifi_only">Только Wi-Fi</string>
-    <string name="net_nodes_footer">Через них Min достаёт собеседников через интернет.</string>
     <string name="data_summary_files">на телефоне · файлов: %1$d</string>
     <string name="data_cache_part">Кэш · %1$s</string>
     <string name="data_waiting_part">Ждут получателей · %1$s</string>
@@ -1339,4 +1324,21 @@
     <string name="profile_secure_pending">Устанавливается…</string>
     <string name="profile_secure_off">Нажмите, чтобы установить</string>
     <string name="sec_unverified_banner_close">Скрыть напоминание</string>
+    <!-- TASK-720: Nodes, one list -->
+    <string name="nodes_title">Узлы</string>
+    <string name="nodes_footer">Через узлы Min достаёт собеседников через интернет. Почту, пока вы не в сети, хранит один узел: включите на другом — почта переедет туда.</string>
+    <string name="nodes_mail_here">Хранить мою почту здесь</string>
+    <string name="nodes_heard">Найден в сети</string>
+    <string name="nodes_not_heard">Не слышен</string>
+    <!-- TASK-720: the first screen of Settings -->
+    <string name="s_group_account">Аккаунт и защита</string>
+    <string name="s_group_connection">Связь</string>
+    <string name="s_group_app">Приложение</string>
+    <string name="s_group_help">Справка</string>
+    <string name="s_net_value_both">Wi-Fi и Bluetooth</string>
+    <string name="s_net_value_ble">Только Bluetooth</string>
+    <string name="s_nodes_value_linked">Подключено: %1$d</string>
+    <string name="s_nodes_value_off">Не подключены</string>
+    <string name="s_nodes_value_none">Нет</string>
+    <string name="s_notif_value_off">Выключены</string>
 </resources>

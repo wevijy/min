@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.privacy
 
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -18,14 +17,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
-import org.min.android.security.AppLockVault
-import org.min.android.security.ScreenSecurityPolicy
-import org.min.android.security.SensitiveClipboard
-import org.min.android.ui.components.Choice
-import org.min.android.ui.components.ChoiceValueRow
 import org.min.android.ui.components.InfoCard
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
@@ -37,24 +30,19 @@ import org.min.android.ui.settings.settingTag
 import org.min.android.ui.theme.MinSpacing
 
 /**
- * U6 FT-9, TASK-674 (3.1): "Privacy" in two groups — what this phone does
- * (the lock, hiding the screen, the clipboard) and what the people you talk
- * to see (receipts, typing, the two requests) — and the blocked list. The
- * notification rows moved to "Notifications". Long explanations live in the
- * (i) cards. [LocalContext] here is `MainActivity`, so `setScreenSecure()`
- * resolves.
+ * U6 FT-9, TASK-674 (3.1), TASK-720: "Privacy" — what the people you talk
+ * to see (receipts, typing, the two requests) and the blocked list. What
+ * this phone does (the lock, hiding the screen, the clipboard) is "App
+ * lock", entered from the first screen of Settings; the notification rows
+ * are "Notifications". Long explanations live in the (i) cards.
  */
 @Composable
 fun PrivacySettingsScreen(
     onBack: () -> Unit,
-    onOpenAppLock: () -> Unit,
     onOpenBlocked: () -> Unit,
     /** TASK-674: how many contacts are blocked, shown at the row's end. */
     blockedCount: Int = 0,
 ) {
-    val ctx = LocalContext.current
-    val app = remember { MinApp.from(ctx) }
-    val lockOn = remember { AppLockVault.real(app.prefs).isEnabled() }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -63,7 +51,6 @@ fun PrivacySettingsScreen(
         ScreenHeader(title = stringResource(R.string.privacy_title), onBack = onBack)
         // TASK-190: rows with subtitles outgrow a landscape phone.
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            ThisPhoneGroup(lockOn = lockOn, onOpenAppLock = onOpenAppLock)
             PeersGroup()
             SettingsGroup {
                 SettingsRow(
@@ -78,63 +65,6 @@ fun PrivacySettingsScreen(
             }
             Spacer(Modifier.height(MinSpacing.s24))
         }
-    }
-}
-
-/** The lock, hiding this phone's screen (SCRSEC-2 B) and how long the clipboard keeps a copy. */
-@Composable
-private fun ThisPhoneGroup(lockOn: Boolean, onOpenAppLock: () -> Unit) {
-    val ctx = LocalContext.current
-    val app = remember { MinApp.from(ctx) }
-    var selfScr by remember { mutableStateOf(app.selfScreenSecurity) }
-    // TASK-576: below Android 13 the lock hides the screen whatever the toggle says.
-    val lockHides = remember { ScreenSecurityPolicy.lockHidesScreen(lockOn, Build.VERSION.SDK_INT) }
-    // TASK-595: how long a copied message, link or phrase stays on the clipboard.
-    var clipClear by remember { mutableStateOf(SensitiveClipboard.clearAfter(ctx)) }
-    SettingsGroup(label = stringResource(R.string.privacy_sec_lock)) {
-        SettingsRow(
-            title = stringResource(R.string.s_applock),
-            modifier = Modifier.settingTag(Setting.APP_LOCK),
-            subtitle = stringResource(if (lockOn) R.string.applock_state_on else R.string.applock_state_off),
-            icon = MinIcons.Lock,
-            trailing = Trailing.Chevron,
-            onClick = onOpenAppLock,
-        )
-        SettingsRow(
-            title = stringResource(R.string.s_scrsec),
-            modifier = Modifier.settingTag(Setting.HIDE_SCREEN),
-            subtitle = stringResource(if (lockHides && !selfScr) R.string.s_scrsec_lock_sub else R.string.s_scrsec_sub),
-            icon = MinIcons.Phone,
-            trailing = Trailing.Switch(selfScr),
-            info = InfoCard(
-                MinIcons.Phone,
-                R.string.s_scrsec,
-                listOf(R.string.s_scrsec_info_1, R.string.s_scrsec_info_2),
-                note = R.string.s_scrsec_info_note,
-            ),
-            onToggle = { on ->
-                // B: the local FLAG_SECURE — applied at once (the window base).
-                app.selfScreenSecurity = on
-                (ctx as? MainActivity)?.setScreenSecure(false)
-                selfScr = on
-            },
-        )
-        ChoiceValueRow(
-            title = stringResource(R.string.s_clip_clear),
-            modifier = Modifier.settingTag(Setting.CLEAR_CLIPBOARD),
-            icon = MinIcons.Clipboard,
-            sheetSubtitle = stringResource(R.string.s_clip_clear_sheet),
-            choices = listOf(
-                Choice(stringResource(R.string.s_clip_clear_30s)),
-                Choice(stringResource(R.string.s_clip_clear_1m)),
-            ),
-            selected = SensitiveClipboard.CLEAR_AFTER_CHOICES.indexOf(clipClear),
-            onSelect = { i ->
-                val chosen = SensitiveClipboard.CLEAR_AFTER_CHOICES[i]
-                app.clipboardClearSeconds = chosen.seconds.toInt()
-                clipClear = chosen
-            },
-        )
     }
 }
 

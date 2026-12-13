@@ -8,6 +8,9 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.onAllNodesWithText
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -21,8 +24,9 @@ import org.robolectric.RuntimeEnvironment
 
 /**
  * TASK-718 (design review findings 21–22): the server row says its state in
- * words — connected or not, "mail here", when it was last on contact — and
- * connects only by its own button, not by a tap anywhere on the row.
+ * words — connected or not, when it was last on contact — and connects only
+ * by its own button, not by a tap anywhere on the row. TASK-720: whether it
+ * keeps my mail is a switch under it, and only a node that can has one.
  */
 @RunWith(RobolectricTestRunner::class)
 class ServerRowStatesTest {
@@ -35,6 +39,7 @@ class ServerRowStatesTest {
     @Test
     fun server_row_states_are_named() {
         var taps = 0
+        val mailSwitched = mutableListOf<Boolean>()
         compose.setContent {
             MinTheme {
                 Column {
@@ -44,6 +49,7 @@ class ServerRowStatesTest {
                         active = true,
                         linked = true,
                         mailHere = true,
+                        onMailHere = { mailSwitched += it },
                         onConnect = { taps++ },
                         onDelete = {},
                     )
@@ -60,8 +66,11 @@ class ServerRowStatesTest {
             }
         }
         val connected = s(R.string.net_node_connected)
-        val mailHere = s(R.string.net_node_mail_here)
-        compose.onNodeWithText("$connected · $mailHere").assertExists()
+        compose.onNodeWithText(connected).assertExists()
+        // One switch, under the node that names its `id`; the other has none.
+        compose.onAllNodesWithText(s(R.string.nodes_mail_here)).assertCountEquals(1)
+        compose.onNodeWithText(s(R.string.nodes_mail_here)).assertIsOn().performClick()
+        assertEquals(listOf(false), mailSwitched)
         val seen = s(R.string.net_node_seen, "5 min")
         compose.onNodeWithText("${s(R.string.net_node_saved)} · $seen").assertExists()
 

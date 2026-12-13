@@ -124,7 +124,10 @@ class OnboardingFlowTest {
                         },
                     )
                 } else {
-                    PhraseCheckCard(onOpen = {})
+                    // TASK-720: the hub reads the flag as it enters composition
+                    // and hands the card what it read.
+                    val pending = remember { PhraseCheckFlag(MinApp.from(app).prefs).pending }
+                    PhraseCheckCard(pending = pending, onOpen = {})
                 }
             }
         }

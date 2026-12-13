@@ -111,16 +111,12 @@
     <string name="btn_add">Add</string>
 
     <!-- settings index -->
-    <string name="settings_title">Settings</string>
     <string name="s_account">Account &amp; identity</string>
-    <string name="s_account_sub">Account · profile, ID, backup</string>
+    <string name="s_account_sub">Profile and ID</string>
     <string name="s_net">Network</string>
-    <string name="s_net_sub">Wi-Fi, Bluetooth, helping the network</string>
     <string name="s_data">Data and storage</string>
-    <string name="s_data_sub">Storage and auto-download</string>
     <string name="s_about">About</string>
     <string name="s_interface">Appearance</string>
-    <string name="s_interface_sub">Theme, color, text size</string>
     <!-- interface sub-screen (M4 design-first shell) -->
     <string name="iface_title">Appearance</string>
     <string name="iface_language">Language</string>
@@ -177,7 +173,6 @@
     <string name="about_metric_ble_dropped">Lost Bluetooth chunks</string>
     <!-- U6 FT-9/FT-10: settings hubs -->
     <string name="s_privacy">Privacy</string>
-    <string name="s_privacy_sub">Lock and screenshots</string>
     <string name="privacy_title">Privacy</string>
     <!-- SCRSEC-2: A (default ON) — ask peers; B (default OFF) — hide own screen -->
     <!-- TASK-595: how long a copied message, contact link or recovery phrase stays on the clipboard -->
@@ -223,7 +218,6 @@
     <string name="net_relay_metered_sub">Through an internet node over mobile data, up to this much of other people\'s traffic a day; after that, only over Wi-Fi. Your own messages are not limited. Over Bluetooth and the local Wi-Fi your phone relays anyway</string>
     <string name="net_relay_metered_sub_zero">Through an internet node only over an unmetered network, usually Wi-Fi. Your own messages are not limited. Over Bluetooth and the local Wi-Fi your phone relays anyway</string>
 
-    <string name="net_nodes_label">Internet nodes</string>
     <string name="net_node_add">Add node</string>
     <string name="net_node_connected">Connected</string>
     <string name="net_node_local_saved">Local · not connected</string>
@@ -244,9 +238,6 @@
     <string name="net_prop_saved">Saved</string>
 
     <!-- `PROP-ACK-MVP`: discoverable propagation-node list. -->
-    <string name="net_propagation_label">Mail nodes</string>
-    <string name="net_propagation_note">They keep your messages while you are offline</string>
-    <string name="net_propagation_empty">No node heard yet</string>
     <string name="net_propagation_disabled_badge">not accepting mail right now</string>
 
     <!-- foreground service -->
@@ -514,8 +505,7 @@
 
     <!-- IDEXPORT #3 — encrypted backup -->
     <string name="s_backup">Backup</string>
-    <string name="s_backup_sub">A file to move the account</string>
-    <string name="backup_title">Backup</string>
+    <string name="backup_title">Phrase and backup</string>
     <string name="backup_export">Save as file</string>
     <string name="backup_export_sub">To a folder on this phone</string>
     <string name="backup_share">Share file</string>
@@ -1156,7 +1146,6 @@
     <string name="net_node_link_mail_sub">It holds your messages while you are offline.</string>
     <string name="net_node_link_broken_title">The link did not open</string>
     <string name="net_node_link_known_title">Node already added</string>
-    <string name="net_node_mail_here">mail here</string>
     <string name="net_node_seen">online %1$s ago</string>
     <string name="net_node_connect">Connect</string>
     <string name="net_node_disconnect">Disconnect</string>
@@ -1201,8 +1190,6 @@
     <string name="net_wifi_title">Wi-Fi</string>
     <string name="net_ble_title">Bluetooth</string>
     <string name="s_notifications">Notifications</string>
-    <string name="s_notifications_sub">What shows, messages in the background</string>
-    <string name="s_data_sub_used">%1$s used</string>
     <string name="s_about_sub_version">Version %1$s</string>
     <string name="s_notif_off_action">Turn on</string>
     <string name="phrase_check_action">Check</string>
@@ -1222,7 +1209,6 @@
     <string name="account_phrase_unchecked">Not checked</string>
     <string name="account_password_set">Set</string>
     <string name="account_password_unset">Not set</string>
-    <string name="account_recovery_footer">A new phone needs all three: the phrase, the password and the backup file.</string>
     <string name="account_logout_sub">Conversations stay. You log back in with the password</string>
     <string name="backup_make">Make a backup</string>
     <string name="backup_restore_label">Restore</string>
@@ -1264,7 +1250,6 @@
     <string name="net_relay_threshold_value">%1$d%%</string>
     <string name="net_relay_metered_row_sub">Per day · today %1$s MB</string>
     <string name="net_relay_metered_wifi_only">Wi-Fi only</string>
-    <string name="net_nodes_footer">Through them Min reaches people over the internet.</string>
     <string name="data_summary_files">on this phone · files: %1$d</string>
     <string name="data_cache_part">Cache · %1$s</string>
     <string name="data_waiting_part">Waiting for recipients · %1$s</string>
@@ -1333,4 +1318,21 @@
     <string name="profile_secure_pending">Establishing…</string>
     <string name="profile_secure_off">Tap to establish</string>
     <string name="sec_unverified_banner_close">Hide this note</string>
+    <!-- TASK-720: Nodes, one list -->
+    <string name="nodes_title">Nodes</string>
+    <string name="nodes_footer">Through nodes Min reaches people over the internet. One node keeps your mail while you are offline: switch it on for another, and the mail moves there.</string>
+    <string name="nodes_mail_here">Keep my mail here</string>
+    <string name="nodes_heard">Heard on the network</string>
+    <string name="nodes_not_heard">Not heard</string>
+    <!-- TASK-720: the first screen of Settings -->
+    <string name="s_group_account">Account and security</string>
+    <string name="s_group_connection">Connection</string>
+    <string name="s_group_app">App</string>
+    <string name="s_group_help">Help</string>
+    <string name="s_net_value_both">Wi-Fi and Bluetooth</string>
+    <string name="s_net_value_ble">Bluetooth only</string>
+    <string name="s_nodes_value_linked">Connected: %1$d</string>
+    <string name="s_nodes_value_off">Not connected</string>
+    <string name="s_nodes_value_none">None</string>
+    <string name="s_notif_value_off">Off</string>
 </resources>

@@ -1,74 +1,126 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.settings
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import androidx.compose.foundation.background
+
 import androidx.compose.foundation.border
+
 import androidx.compose.foundation.layout.Arrangement
+
 import androidx.compose.foundation.layout.Box
+
 import androidx.compose.foundation.layout.Column
+
 import androidx.compose.foundation.layout.Row
+
 import androidx.compose.ui.text.style.TextAlign
+
 import androidx.compose.foundation.layout.Spacer
+
 import androidx.compose.foundation.layout.fillMaxSize
+
 import androidx.compose.foundation.layout.fillMaxWidth
+
 import androidx.compose.foundation.layout.height
+
 import androidx.compose.foundation.layout.heightIn
+
 import androidx.compose.foundation.layout.padding
+
 import androidx.compose.foundation.layout.size
+
 import androidx.compose.foundation.layout.widthIn
+
 import androidx.compose.foundation.rememberScrollState
+
 import androidx.compose.foundation.selection.selectable
+
 import androidx.compose.foundation.selection.selectableGroup
+
 import androidx.compose.foundation.shape.CircleShape
+
 import androidx.compose.foundation.verticalScroll
+
 import androidx.compose.material3.Icon
+
 import androidx.compose.material3.MaterialTheme
+
 import androidx.compose.material3.Text
+
 import androidx.compose.runtime.Composable
+
 import androidx.compose.runtime.remember
+
 import androidx.compose.ui.Alignment
+
 import androidx.compose.ui.Modifier
+
 import androidx.compose.ui.draw.clip
+
 import androidx.compose.ui.graphics.Color
+
 import androidx.compose.ui.graphics.vector.ImageVector
+
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalConfiguration
+
 import androidx.compose.ui.platform.LocalContext
+
 import androidx.compose.ui.res.stringResource
+
 import androidx.compose.ui.semantics.Role
+
 import androidx.compose.ui.semantics.contentDescription
+
 import androidx.compose.ui.semantics.semantics
+
 import androidx.compose.ui.text.TextStyle
+
 import androidx.compose.ui.text.font.FontWeight
+
 import androidx.compose.ui.unit.Constraints
+
 import androidx.compose.ui.unit.dp
+
 import org.min.android.MinApp
+
 import org.min.android.R
+
 import org.min.android.store.InterfaceStore
+
 import org.min.android.ui.components.MinIcons
+
 import org.min.android.ui.components.ScreenHeader
+
 import org.min.android.ui.components.SettingsGroup
+
 import org.min.android.ui.components.SettingsIconSize
-import org.min.android.ui.components.SettingsRow
+
 import org.min.android.ui.components.SettingsStackRow
-import org.min.android.ui.components.Trailing
+
 import org.min.android.ui.theme.AccentChoicesDark
+
 import org.min.android.ui.theme.AccentChoicesLight
+
 import org.min.android.ui.theme.LocalIsDarkTheme
+
 import org.min.android.ui.theme.MinDimens
+
 import org.min.android.ui.theme.MinPreviewSurface
+
 import org.min.android.ui.theme.MinPreviews
+
 import org.min.android.ui.theme.MinShapes
+
 import org.min.android.ui.theme.MinSpacing
+
 import org.min.android.ui.theme.PalADarkPrimaryFg
+
 import org.min.android.ui.theme.PalALightPrimaryFg
+
 import org.min.android.ui.theme.chatWallpaperColor
+
 import org.min.android.ui.theme.minColors
+
 
 /**
  * UI-REDESIGN M4 + IFACE-BACKING, TASK-674 (6.1): "Appearance" (was
@@ -134,7 +186,6 @@ fun InterfaceSettingsScreen(onBack: () -> Unit) {
                     selected = store.textSize,
                     onSelect = { store.setTextSize(it) },
                 )
-                LanguageRow()
             }
             Spacer(modifier = Modifier.height(MinSpacing.s24))
         }
@@ -248,41 +299,6 @@ private fun WallpaperChoices(selected: Int, onSelect: (Int) -> Unit) {
 
 private val WallpaperSample = 56.dp
 private val SampleLine = 8.dp
-
-/**
- * Opens the language picker: on Android 13+ the per-app one (the app's
- * languages come from the generated locale config), below that the system
- * language settings, which the app follows.
- */
-@Composable
-private fun LanguageRow() {
-    val ctx = LocalContext.current
-    val locale = LocalConfiguration.current.locales[0]
-    val current = locale.getDisplayLanguage(locale).replaceFirstChar { it.titlecase(locale) }
-    SettingsRow(
-        title = stringResource(R.string.iface_language),
-        modifier = Modifier.settingTag(Setting.LANGUAGE),
-        icon = MinIcons.Language,
-        trailing = Trailing.Value(current),
-        onClick = {
-            val system = Intent(Settings.ACTION_LOCALE_SETTINGS)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val perApp = Intent(
-                    Settings.ACTION_APP_LOCALE_SETTINGS,
-                    Uri.fromParts("package", ctx.packageName, null),
-                )
-                // Some vendor builds drop the per-app screen; the system one stays.
-                try {
-                    ctx.startActivity(perApp)
-                } catch (_: ActivityNotFoundException) {
-                    ctx.startActivity(system)
-                }
-            } else {
-                ctx.startActivity(system)
-            }
-        },
-    )
-}
 
 @Composable
 internal fun AccentRow(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {

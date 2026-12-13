@@ -11,8 +11,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotSelected
-import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -32,11 +33,11 @@ import org.min.android.recovery.RecoverySession
 import org.min.android.security.AppLockVault
 import org.min.android.security.ByteSealer
 import org.min.android.security.LockStore
-import org.min.android.store.PropagationNodeInfo
 import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.NowPlayingContent
 import org.min.android.ui.recovery.RecoveryGateScreen
-import org.min.android.ui.settings.PropagationNodeRow
+import org.min.android.ui.settings.MailNodeRow
+import org.min.android.ui.settings.MailOnlyNode
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -117,15 +118,18 @@ class A11yStateTest {
 
     @Test
     fun mailNodeSelectionIsSemantic() {
-        val node = PropagationNodeInfo("ab".repeat(16), "Library node", stampCost = 0, enabled = true, lastSeenMs = 0)
+        // TASK-720: the choice is the switch under each mail node, its state heard as on/off.
+        val node = MailOnlyNode("ab".repeat(16), "Library node", takesMail = true, lastSeenMs = 0L)
         show {
             Column {
-                PropagationNodeRow(node = node, active = true, onSelect = {})
-                PropagationNodeRow(node = node.copy(name = "Other node"), active = false, onSelect = {})
+                MailNodeRow(node = node, mailHere = true, seen = null, onMailHere = {})
+                MailNodeRow(node = node.copy(name = "Other node"), mailHere = false, seen = null, onMailHere = {})
             }
         }
-        compose.onNodeWithText("Library node").assertIsSelected()
-        compose.onNodeWithText("Other node").assertIsNotSelected()
+        val switches = compose.onAllNodesWithText(s(R.string.nodes_mail_here))
+        switches.assertCountEquals(2)
+        switches[0].assertIsOn()
+        switches[1].assertIsOff()
     }
 
     private class MemoryStore : LockStore {

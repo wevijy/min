@@ -2,46 +2,103 @@
 package org.min.android.ui.applock
 
 import org.min.android.ui.components.MinNotices
+
 import org.min.android.ui.components.FieldError
+
 import androidx.biometric.BiometricManager
+
 import org.min.android.ui.theme.MinSpacing
+
 import androidx.compose.foundation.background
+
 import androidx.compose.foundation.layout.Column
+
 import androidx.compose.foundation.layout.fillMaxSize
+
 import androidx.compose.foundation.layout.padding
+
 import androidx.compose.foundation.rememberScrollState
+
 import androidx.compose.foundation.verticalScroll
+
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
+
 import androidx.compose.material3.Text
+
 import androidx.compose.runtime.Composable
+
 import androidx.compose.runtime.getValue
+
 import androidx.compose.runtime.mutableStateOf
+
 import androidx.compose.runtime.remember
+
 import androidx.compose.runtime.rememberCoroutineScope
+
 import androidx.compose.runtime.setValue
+
 import kotlinx.coroutines.Dispatchers
+
 import kotlinx.coroutines.launch
+
 import kotlinx.coroutines.withContext
+
 import androidx.compose.ui.Modifier
+
 import androidx.compose.ui.platform.LocalContext
+
 import androidx.compose.ui.platform.LocalResources
+
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+
 import org.min.android.security.AppLockCrypto
+
 import org.min.android.security.AppLockVault
+
 import org.min.android.MinApp
+
 import org.min.android.R
+
 import org.min.android.ui.components.SecretField
+
 import org.min.android.ui.components.DialogGhostButton
+
 import org.min.android.ui.components.DialogPrimaryButton
+
 import org.min.android.ui.components.MinDialog
-import org.min.android.ui.components.MinRow
-import org.min.android.ui.components.switchRow
+
 import org.min.android.ui.components.ScreenHeader
+
+import org.min.android.ui.components.Choice
+
+import org.min.android.ui.components.ChoiceValueRow
+
+import org.min.android.ui.components.InfoCard
+
+import org.min.android.ui.components.MinIcons
+
+import org.min.android.ui.components.SettingsGroup
+
+import org.min.android.ui.components.SettingsRow
+
+import org.min.android.ui.components.Trailing
+
+import org.min.android.ui.settings.Setting
+
+import org.min.android.ui.settings.settingTag
+
+import org.min.android.MainActivity
+
+import org.min.android.security.ScreenSecurityPolicy
+
+import org.min.android.security.SensitiveClipboard
+
+import android.os.Build
+
 import org.min.android.ui.recovery.RecoveryStep
+
 import org.min.android.ui.recovery.recoveryStep
-import org.min.android.ui.theme.minColors
+
 
 /**
  * MSGR-APPLOCK A4 — lock settings. Atomic enable flow (advisor):
@@ -85,71 +142,65 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
             .background(MaterialTheme.colorScheme.background),
     ) {
         ScreenHeader(title = stringResource(R.string.applock_title), onBack = onBack)
-        Column(
-            modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .background(MaterialTheme.colorScheme.surface),
-        ) {
-            // TASK-190: the row is the switch (one focus stop, role and state);
-            // the Switch inside only draws.
-            MinRow(
-                title = stringResource(R.string.applock_enable),
-                modifier = Modifier.switchRow(on = enabled) {
-                    if (enabled) showDisable = true else showSet = true
-                },
-                subtitle = stringResource(R.string.applock_enable_sub),
-                right = { Switch(checked = enabled, onCheckedChange = null) },
-            )
-            if (enabled) {
-                MinRow(
-                    title = stringResource(R.string.applock_change),
-                    onClick = { showChangeVerify = true },
+        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            SettingsGroup(footer = stringResource(R.string.applock_footer)) {
+                // TASK-190: the row is the switch (one focus stop, role and state).
+                SettingsRow(
+                    title = stringResource(R.string.applock_enable),
+                    subtitle = stringResource(R.string.applock_enable_sub),
+                    icon = MinIcons.Lock,
+                    trailing = Trailing.Switch(enabled),
+                    onToggle = { if (enabled) showDisable = true else showSet = true },
                 )
-            }
-            // FT-6: the biometric row is ALWAYS visible (discoverability), but
-            // it is enabled only when a PIN is set AND the hardware is available.
-            // Otherwise it is disabled with a hint about WHY (not silently hidden).
-            val bioToggleEnabled = enabled && biometricAvailable
-            MinRow(
-                title = stringResource(R.string.applock_biometric),
-                modifier = Modifier.switchRow(on = bio, enabled = bioToggleEnabled) { on ->
-                    // TASK-210: turning it on costs the PIN.
-                    if (on) {
-                        showBioVerify = true
-                    } else {
-                        // TASK-538: a write the disk refused leaves biometrics on and says so.
-                        pinScope.launch {
-                            val step = recoveryStep(R.string.applock_save_failed) {
-                                vault.disableBiometric()
-                                true
-                            }
-                            if (step is RecoveryStep.Failed) {
-                                // TASK-719 (design audit №7): a Min snackbar, not a system toast.
-                                MinNotices.say(resources.getString(step.notice))
-                            } else {
-                                bio = vault.isBiometricEnabled()
+                if (enabled) {
+                    SettingsRow(
+                        title = stringResource(R.string.applock_change),
+                        icon = MinIcons.Key,
+                        trailing = Trailing.Chevron,
+                        onClick = { showChangeVerify = true },
+                    )
+                }
+                // FT-6: the biometric row is ALWAYS visible (discoverability), but
+                // it is enabled only when a PIN is set AND the hardware is available.
+                // Otherwise it is disabled with a hint about WHY (not silently hidden).
+                val bioToggleEnabled = enabled && biometricAvailable
+                SettingsRow(
+                    title = stringResource(R.string.applock_biometric),
+                    subtitle = stringResource(
+                        when {
+                            !enabled -> R.string.applock_biometric_needs_pin
+                            !biometricAvailable -> R.string.applock_biometric_unavailable
+                            else -> R.string.applock_biometric_sub
+                        },
+                    ),
+                    icon = MinIcons.Eye,
+                    trailing = Trailing.Switch(bio),
+                    enabled = bioToggleEnabled,
+                    onToggle = { on ->
+                        // TASK-210: turning it on costs the PIN.
+                        if (on) {
+                            showBioVerify = true
+                        } else {
+                            // TASK-538: a write the disk refused leaves biometrics on and says so.
+                            pinScope.launch {
+                                val step = recoveryStep(R.string.applock_save_failed) {
+                                    vault.disableBiometric()
+                                    true
+                                }
+                                if (step is RecoveryStep.Failed) {
+                                    // TASK-719 (design audit №7): a Min snackbar, not a system toast.
+                                    MinNotices.say(resources.getString(step.notice))
+                                } else {
+                                    bio = vault.isBiometricEnabled()
+                                }
                             }
                         }
-                    }
-                },
-                subtitle = stringResource(
-                    when {
-                        !enabled -> R.string.applock_biometric_needs_pin
-                        !biometricAvailable -> R.string.applock_biometric_unavailable
-                        else -> R.string.applock_biometric_sub
                     },
-                ),
-                right = {
-                    Switch(checked = bio, enabled = bioToggleEnabled, onCheckedChange = null)
-                },
-            )
+                )
+            }
+            // TASK-720: what this phone shows and keeps — moved here from Privacy.
+            ThisPhoneGroup(lockOn = enabled)
         }
-        Text(
-            stringResource(R.string.applock_footer),
-            color = MaterialTheme.minColors.text3,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(MinSpacing.s16),
-        )
     }
 
     // PIN setup (enable flow): atomically enables the lock.
@@ -210,6 +261,59 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                 showBioVerify = false
             },
             onDismiss = { showBioVerify = false },
+        )
+    }
+}
+
+/**
+ * Hiding this phone's screen (SCRSEC-2 B) and how long the clipboard keeps
+ * a copy (TASK-595). TASK-720: moved here from Privacy; [lockOn] is the
+ * live state of the lock above, which hides the screen below Android 13.
+ */
+@Composable
+private fun ThisPhoneGroup(lockOn: Boolean) {
+    val ctx = LocalContext.current
+    val app = remember { MinApp.from(ctx) }
+    var selfScr by remember { mutableStateOf(app.selfScreenSecurity) }
+    // TASK-576: below Android 13 the lock hides the screen whatever the toggle says.
+    val lockHides = ScreenSecurityPolicy.lockHidesScreen(lockOn, Build.VERSION.SDK_INT)
+    // TASK-595: how long a copied message, link or phrase stays on the clipboard.
+    var clipClear by remember { mutableStateOf(SensitiveClipboard.clearAfter(ctx)) }
+    SettingsGroup(label = stringResource(R.string.privacy_sec_lock)) {
+        SettingsRow(
+            title = stringResource(R.string.s_scrsec),
+            modifier = Modifier.settingTag(Setting.HIDE_SCREEN),
+            subtitle = stringResource(if (lockHides && !selfScr) R.string.s_scrsec_lock_sub else R.string.s_scrsec_sub),
+            icon = MinIcons.Phone,
+            trailing = Trailing.Switch(selfScr),
+            info = InfoCard(
+                MinIcons.Phone,
+                R.string.s_scrsec,
+                listOf(R.string.s_scrsec_info_1, R.string.s_scrsec_info_2),
+                note = R.string.s_scrsec_info_note,
+            ),
+            onToggle = { on ->
+                // B: the local FLAG_SECURE — applied at once (the window base).
+                app.selfScreenSecurity = on
+                (ctx as? MainActivity)?.setScreenSecure(false)
+                selfScr = on
+            },
+        )
+        ChoiceValueRow(
+            title = stringResource(R.string.s_clip_clear),
+            modifier = Modifier.settingTag(Setting.CLEAR_CLIPBOARD),
+            icon = MinIcons.Clipboard,
+            sheetSubtitle = stringResource(R.string.s_clip_clear_sheet),
+            choices = listOf(
+                Choice(stringResource(R.string.s_clip_clear_30s)),
+                Choice(stringResource(R.string.s_clip_clear_1m)),
+            ),
+            selected = SensitiveClipboard.CLEAR_AFTER_CHOICES.indexOf(clipClear),
+            onSelect = { i ->
+                val chosen = SensitiveClipboard.CLEAR_AFTER_CHOICES[i]
+                app.clipboardClearSeconds = chosen.seconds.toInt()
+                clipClear = chosen
+            },
         )
     }
 }

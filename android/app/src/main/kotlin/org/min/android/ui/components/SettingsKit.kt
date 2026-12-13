@@ -113,8 +113,12 @@ sealed interface Trailing {
     /** The row is the switch; the M3 switch only shows its state. */
     data class Switch(val on: Boolean) : Trailing
 
-    /** The current value; with [opens], a chevron says a tap changes it. */
-    data class Value(val text: String, val opens: Boolean = true) : Trailing
+    /**
+     * The current value; with [opens], a chevron says a tap changes it.
+     * TASK-720: [color] marks a value that asks for attention ("Not
+     * checked", "Off" for notifications); unset, the quiet second colour.
+     */
+    data class Value(val text: String, val opens: Boolean = true, val color: Color? = null) : Trailing
 
     /** Nothing at the end. */
     data object None : Trailing
@@ -223,6 +227,9 @@ fun SettingsRow(
     end: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     onToggle: ((Boolean) -> Unit)? = null,
+    /** TASK-720: a destructive row ("Delete all data") takes the error colour for both. */
+    titleColor: Color = MaterialTheme.colorScheme.onSurface,
+    iconTint: Color = MaterialTheme.minColors.text2,
 ) {
     var showInfo by rememberSaveable { mutableStateOf(false) }
     val connector = MaterialTheme.minColors.text3
@@ -248,13 +255,13 @@ fun SettingsRow(
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16),
     ) {
         if (icon != null) {
-            Icon(icon, null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(SettingsIconSize))
+            Icon(icon, null, tint = iconTint, modifier = Modifier.size(SettingsIconSize))
         }
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     title,
-                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.minColors.text3,
+                    color = if (enabled) titleColor else MaterialTheme.minColors.text3,
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.weight(1f, fill = false),
                 )
@@ -299,7 +306,7 @@ private fun TrailingPart(trailing: Trailing) {
         is Trailing.Value -> Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 trailing.text,
-                color = MaterialTheme.minColors.text2,
+                color = trailing.color ?: MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.End,
                 modifier = Modifier.widthIn(max = ValueMaxWidth),
