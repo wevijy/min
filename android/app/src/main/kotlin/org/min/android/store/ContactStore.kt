@@ -50,6 +50,7 @@ class ContactStore(private val prefs: ContactPrefs) {
     private fun unverifiedAckKey(hash: String) = "contact.$hash.unverified_ack"
     private fun profileAtKey(hash: String) = "contact.$hash.profile_at"
     private fun trustBannerClosedKey(hash: String) = "contact.$hash.trust_banner_closed"
+    private fun cardImportedAtKey(hash: String) = "contact.$hash.card_imported_at"
 
     /** The stored alias, or `null` if not set. */
     fun nameFor(hash: String): String? = prefs.getString(key(hash))
@@ -268,6 +269,18 @@ class ContactStore(private val prefs: ContactPrefs) {
      */
     fun isTrustBannerClosed(hash: String): Boolean = prefs.getString(trustBannerClosedKey(hash)) == "1"
 
+    /**
+     * TASK-691: when [hash]'s card was last imported here. The import stamps
+     * the peer's `known_destinations` row "heard now", so a "last heard" at
+     * or before this moment is the card, not the peer ([heardAfterCard]).
+     */
+    fun cardImportedAt(hash: String): Long? = prefs.getString(cardImportedAtKey(hash))?.toLongOrNull()
+
+    /** Records that [hash]'s card was imported at [atMs]. */
+    fun markCardImported(hash: String, atMs: Long) {
+        prefs.putString(cardImportedAtKey(hash), atMs.toString())
+    }
+
     /** Closes the "not verified" strip of [hash]'s chat for good. */
     fun closeTrustBanner(hash: String) {
         prefs.putString(trustBannerClosedKey(hash), "1")
@@ -399,6 +412,7 @@ class ContactStore(private val prefs: ContactPrefs) {
         prefs.remove(unverifiedAckKey(hash))
         prefs.remove(profileAtKey(hash))
         prefs.remove(trustBannerClosedKey(hash))
+        prefs.remove(cardImportedAtKey(hash))
         writeContacts(contacts() - hash)
     }
 

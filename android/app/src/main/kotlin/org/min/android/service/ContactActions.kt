@@ -137,9 +137,10 @@ class ContactActions internal constructor(
      */
     suspend fun peerLastHeardMs(hash: String): Long? {
         val identity = app.activeIdentity ?: return null
-        return withContext(Dispatchers.IO) {
+        val heard = withContext(Dispatchers.IO) {
             runCatching { app.nodeRepository.peerLastHeardMs(identity, hash) }.getOrNull()
         }
+        return heardAfterCard(heard, contactStore.cardImportedAt(hash))
     }
 
     /**
@@ -404,3 +405,12 @@ internal fun seedContactChats(
 ): Boolean = contacts.fold(false) { added, hash ->
     seedIntroducedChat(chats, hash, nameFor(hash), hash in blocked) || added
 }
+
+/**
+ * TASK-691: [heardMs] as a sign of the peer, or `null`. Importing a card
+ * stamps the peer's row "heard now" (`intro_card_import`), so a time at or
+ * before the last import ([cardImportedAtMs]) is the card, not the peer: the
+ * header would say "online 1 min ago" of somebody never heard.
+ */
+internal fun heardAfterCard(heardMs: Long?, cardImportedAtMs: Long?): Long? =
+    heardMs?.takeIf { cardImportedAtMs == null || it > cardImportedAtMs }

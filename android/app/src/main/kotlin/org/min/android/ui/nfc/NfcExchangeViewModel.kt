@@ -589,6 +589,9 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         }
         return peer.fold(
             onSuccess = { p ->
+                // TASK-691: the import stamped the peer's row "heard now"; the
+                // chat header must not read a card as a sign of the peer.
+                contacts.markCardImported(p.destHashHex, System.currentTimeMillis())
                 // The card's name is its owner's claim (signed since TASK-584) ⇒ it
                 // goes on the same shelf as a name heard, not into the user's alias,
                 // and only for an address that has none yet.

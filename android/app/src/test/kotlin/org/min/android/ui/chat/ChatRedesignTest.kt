@@ -14,6 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.min.android.service.heardAfterCard
 import org.min.android.store.ContactPrefs
 import org.min.android.store.ContactStore
 import org.min.android.ui.theme.AccentChoicesDark
@@ -123,6 +124,26 @@ class ChatRedesignTest {
                 assertTrue("$where: read on the bubble", contrast(read, palette.bubbleMe) >= MIN_GLYPH)
             }
         }
+    }
+
+    /**
+     * Found on the emulator: right after a card import the header read
+     * "на связи 1 мин назад" of a peer never heard — the import stamps the
+     * peer's row. A time at or before the import is the card's.
+     */
+    @Test
+    fun a_card_import_is_not_a_sign_of_the_peer() {
+        val imported = 1_000_000L
+        assertNull(heardAfterCard(heardMs = imported - 5, cardImportedAtMs = imported))
+        assertNull(heardAfterCard(heardMs = imported, cardImportedAtMs = imported))
+        assertEquals(imported + 1, heardAfterCard(heardMs = imported + 1, cardImportedAtMs = imported))
+        assertEquals(42L, heardAfterCard(heardMs = 42L, cardImportedAtMs = null))
+        assertNull(heardAfterCard(heardMs = null, cardImportedAtMs = imported))
+
+        val store = ContactStore(MemPrefs()).apply { markCardImported(PEER, imported) }
+        assertEquals(imported, store.cardImportedAt(PEER))
+        store.forget(PEER)
+        assertNull("forgetting the contact drops the stamp", store.cardImportedAt(PEER))
     }
 
     @Test
