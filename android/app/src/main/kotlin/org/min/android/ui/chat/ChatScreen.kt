@@ -221,7 +221,7 @@ fun ChatScreen(
                 PictureSend.Unclean -> nodeVm.showError(R.string.photo_clean_refused)
                 is PictureSend.File -> guardedSend {
                     nodeVm.messaging.sendFile(peerHashHex, uri, draft.trim(), pendingReply, stripped = send.bytes)
-                    if (send.cut) MinNotices.say(ctx.getString(R.string.photo_clean_cut))
+                    if (send.cut) MinNotices.say(resources.getString(R.string.photo_clean_cut))
                     draft = ""
                     pendingReply = null
                 }
@@ -229,7 +229,7 @@ fun ChatScreen(
                     nodeVm.messaging.attach(
                         peerHashHex, isSaved, draft.trim(), pendingReply, image = send.type to send.bytes,
                     )
-                    if (send.cut) MinNotices.say(ctx.getString(R.string.photo_clean_cut))
+                    if (send.cut) MinNotices.say(resources.getString(R.string.photo_clean_cut))
                     draft = ""
                     pendingReply = null
                 }
