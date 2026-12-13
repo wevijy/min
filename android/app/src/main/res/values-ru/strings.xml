@@ -224,9 +224,9 @@
     <string name="net_nodes_label">Интернет-узлы</string>
     <string name="net_node_add">Добавить узел</string>
     <string name="net_node_connected">Подключён</string>
-    <string name="net_node_local_saved">Локальный · сохранён</string>
+    <string name="net_node_local_saved">Локальный · не подключён</string>
     <string name="net_node_no_link">Нет связи</string>
-    <string name="net_node_saved">Сохранён</string>
+    <string name="net_node_saved">Не подключён</string>
     <string name="net_node_unverified">не подтверждён</string>
     <string name="net_node_unverified_note">Узел не подтверждён — проверить, что это именно тот сервер, невозможно. Сообщения зашифрованы в любом случае. Соединение с этим узлом фильтры распознают как неизвестный протокол.</string>
     <string name="net_node_scan">Сканировать QR</string>
@@ -1147,6 +1147,18 @@
     <string name="net_node_required">Вставьте ссылку или адрес узла.</string>
     <string name="net_node_duplicate">Этот узел уже в списке.</string>
     <string name="net_node_link_broken">Ссылка неполная. Скопируйте её снова или отсканируйте QR-код.</string>
+    <!-- TASK-718: a min://node link opened from outside, and the server row. -->
+    <string name="net_node_link_title">Добавить узел?</string>
+    <string name="net_node_link_address">Адрес</string>
+    <string name="net_node_link_from">От кого</string>
+    <string name="net_node_link_mail">Хранить мою почту на этом узле</string>
+    <string name="net_node_link_mail_sub">Узел держит ваши сообщения, пока вы не в сети.</string>
+    <string name="net_node_link_broken_title">Ссылка не открылась</string>
+    <string name="net_node_link_known_title">Узел уже добавлен</string>
+    <string name="net_node_mail_here">почта здесь</string>
+    <string name="net_node_seen">на связи %1$s назад</string>
+    <string name="net_node_connect">Подключить</string>
+    <string name="net_node_disconnect">Отключить</string>
     <string name="card_scan_rejected">Код не прошёл проверку. Отсканируйте его снова или попросите друга показать его заново.</string>
     <string name="card_link_rejected">Ссылка не прошла проверку. Попросите друга прислать её заново.</string>
     <string name="onb_restore">У меня уже есть аккаунт</string>

@@ -89,17 +89,17 @@ class AndroidManifestIntroDeepLinkTest {
     }
 
     @Test
-    fun only_intro_gained_a_data_element() {
-        // ONBOARD-1 — only intro; contact / invite / node are out of scope (Surgical
-        // Changes). Exactly one `<data` must be in the manifest as a whole —
-        // the one of intro. Zero here would mean "the edit was not seen", not
-        // "there are no schemes" — the manifest is already read by the test above.
+    fun only_intro_and_node_have_a_data_element() {
+        // ONBOARD-1 — intro; TASK-718 — node. contact / invite stay paste-only.
+        // Exactly two `<data` must be in the manifest as a whole. Zero here
+        // would mean "the edit was not seen", not "there are no schemes" —
+        // the manifest is already read by the test above.
         val text = manifestText()
         val dataElements = MainSourceTree.countOf(text, "<data")
         assertEquals(
-            "the manifest must keep exactly one <data> (min://intro); " +
-                "contact/invite/node are out of scope of this diff",
-            1,
+            "the manifest must keep exactly two <data> (min://intro, min://node); " +
+                "contact/invite are paste-only",
+            2,
             dataElements,
         )
     }
