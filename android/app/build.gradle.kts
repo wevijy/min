@@ -258,9 +258,6 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
-    // material3 stopped pulling the icon set in transitively (BOM 2026.09);
-    // the screens use Icons.* from here.
-    implementation("androidx.compose.material:material-icons-core")
     // @Preview annotations only (MOBILE-UI-SKILL); no tooling runtime in the APK.
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.activity:activity-compose:1.13.0")

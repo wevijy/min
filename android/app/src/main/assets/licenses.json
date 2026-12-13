@@ -3541,32 +3541,6 @@
   },
   {
    "kind": "maven",
-   "name": "androidx.compose.material:material-icons-core",
-   "version": "1.7.8",
-   "source": "https://mvnrepository.com/artifact/androidx.compose.material/material-icons-core/1.7.8",
-   "license": "Apache-2.0",
-   "texts": [
-    {
-     "file": "Apache-2.0 (standard text)",
-     "id": "c71d239df917"
-    }
-   ]
-  },
-  {
-   "kind": "maven",
-   "name": "androidx.compose.material:material-icons-core-android",
-   "version": "1.7.8",
-   "source": "https://mvnrepository.com/artifact/androidx.compose.material/material-icons-core-android/1.7.8",
-   "license": "Apache-2.0",
-   "texts": [
-    {
-     "file": "Apache-2.0 (standard text)",
-     "id": "c71d239df917"
-    }
-   ]
-  },
-  {
-   "kind": "maven",
    "name": "androidx.compose.material:material-ripple",
    "version": "1.12.1",
    "source": "https://mvnrepository.com/artifact/androidx.compose.material/material-ripple/1.12.1",
@@ -5352,19 +5326,6 @@
    "name": "org.jetbrains.kotlin:kotlin-stdlib",
    "version": "2.4.20",
    "source": "https://mvnrepository.com/artifact/org.jetbrains.kotlin/kotlin-stdlib/2.4.20",
-   "license": "Apache-2.0",
-   "texts": [
-    {
-     "file": "Apache-2.0 (standard text)",
-     "id": "c71d239df917"
-    }
-   ]
-  },
-  {
-   "kind": "maven",
-   "name": "org.jetbrains.kotlin:kotlin-stdlib-common",
-   "version": "2.4.20",
-   "source": "https://mvnrepository.com/artifact/org.jetbrains.kotlin/kotlin-stdlib-common/2.4.20",
    "license": "Apache-2.0",
    "texts": [
     {
