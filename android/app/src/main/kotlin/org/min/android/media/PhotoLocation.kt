@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.media
 
+import android.annotation.SuppressLint
+import android.media.ExifInterface
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 
 /**
@@ -23,7 +26,7 @@ import java.io.ByteArrayOutputStream
  *   carry its own location (`©xyz`, `loci`), and the secondary images of
  *   MPF (an Ultra HDR gain map, burst frames) their own Exif. So the
  *   motion clip and the HDR gain map are lost from the "original"; scrubbing
- *   them one by one is TASK-714.
+ *   them one by one is TASK-714, [clean].
  *
  * **What is not touched.** The primary image data is copied byte for byte;
  * nothing is decoded or encoded, so the original stays the original in
@@ -114,10 +117,234 @@ object PhotoLocation {
         return if (changed) out.toByteArray() else source
     }
 
-    /** The index of the marker that ends the entropy-coded data from [from]; the size if none. */
-    private fun scanEnd(b: ByteArray, from: Int): Int {
+    /** The outcome of [clean]: the cleaned bytes, or why there are none. */
+    sealed interface Clean {
+        class Cleaned(val bytes: ByteArray) : Clean
+
+        data class Refused(val reason: Reason) : Clean
+    }
+
+    /** Why [clean] refused; the caller says it in words (TASK-715). */
+    enum class Reason {
+        /** Not a JPEG: HEIF, PNG, WebP are TASK-717. */
+        NOT_JPEG,
+
+        /** A JPEG segment, the Exif, the XMP or the MPF index does not read. */
+        UNREADABLE,
+
+        /** Extended XMP that names a location: its chunks are not rewritten. */
+        EXTENDED_XMP,
+
+        /** Bytes after the primary image that are neither an MPF image nor an MP4 clip, or a clip the XMP does not point at. */
+        TRAILER,
+
+        /** After the clean the platform's ExifInterface still reads a location. */
+        STILL_LOCATED,
+    }
+
+    private class Unclean(val reason: Reason) : Exception()
+
+    private val XMP_STANDARD = "http://ns.adobe.com/xap/1.0/\u0000".toByteArray(Charsets.US_ASCII)
+    private val XMP_EXTENDED = "http://ns.adobe.com/xmp/extension/\u0000".toByteArray(Charsets.US_ASCII)
+    private const val XMP_GUID = 32
+    private const val MP_ENTRY_TAG = 0xB002
+    private const val MP_ENTRY = 16
+
+    /**
+     * TASK-714 (decision 2026-12-13): [source] without its location in
+     * any part, and without losing a part. Unlike [strip], nothing is dropped
+     * and no byte moves: every edit keeps its length, so the MPF offsets
+     * (from the MPF header) and the motion clip's length in the XMP (counted
+     * from the end of the file) stay valid by construction.
+     *
+     * - the Exif GPS IFD of the primary and of every MPF image (an Ultra HDR
+     *   gain map): zeroed as in [strip];
+     * - standard XMP: the location properties blanked ([XmpLocation]), the
+     *   container directory and the `GCamera`/`hdrgm` description kept;
+     *   Extended XMP that names a location is refused, not rewritten (its
+     *   chunks carry an MD5 of the whole);
+     * - the motion clip after the images: location boxes turned into `free`
+     *   ([Mp4Location]); its length must match what the XMP declares.
+     *
+     * Fail closed: whatever does not read, and a result in which the
+     * platform's ExifInterface still finds a latitude, is [Clean.Refused]; the
+     * original is never handed back as is. Not covered, as in [strip]:
+     * MakerNote, IPTC in APP13.
+     */
+    fun clean(source: ByteArray): Clean {
+        if (source.size < 4 || u8(source, 0) != MARKER || u8(source, 1) != SOI) return Clean.Refused(Reason.NOT_JPEG)
+        val b = source.copyOf()
+        val jpegs = mutableListOf<IntRange>()
+        try {
+            val primary = cleanJpeg(b, 0, b.size)
+            jpegs += 0 until primary.end
+            var cursor = primary.end
+            val images = primary.mpf?.let { mpfImages(b, it) }.orEmpty().sortedBy { it.first }
+            for (image in images) {
+                if (image.first < cursor) throw Unclean(Reason.TRAILER)
+                requireZeros(b, cursor, image.first)
+                val part = cleanJpeg(b, image.first, image.last + 1)
+                requireZeros(b, part.end, image.last + 1)
+                jpegs += image
+                cursor = image.last + 1
+            }
+            val clip = if (cursor < b.size && !isZeros(b, cursor, b.size)) {
+                try {
+                    Mp4Location.scrub(b, cursor, b.size)
+                } catch (_: Mp4Location.Malformed) {
+                    throw Unclean(Reason.TRAILER)
+                }
+                b.size - cursor
+            } else {
+                0
+            }
+            val declared = primary.xmp.flatMap { (from, to) ->
+                XmpLocation.attributes(b, from, to, "MicroVideoOffset") +
+                    XmpLocation.attributes(b, from, to, "Length") { it["Semantic"] == "MotionPhoto" }
+            }
+            if (declared.any { it.trim().toLongOrNull() != clip.toLong() }) throw Unclean(Reason.TRAILER)
+        } catch (e: Unclean) {
+            return Clean.Refused(e.reason)
+        } catch (_: XmpLocation.Malformed) {
+            return Clean.Refused(Reason.UNREADABLE)
+        } catch (_: RuntimeException) {
+            // A bound this parser missed (an index, a negative size): not read, so not sent.
+            return Clean.Refused(Reason.UNREADABLE)
+        }
+        if (jpegs.any { readsLocation(b, it) }) return Clean.Refused(Reason.STILL_LOCATED)
+        return Clean.Cleaned(b)
+    }
+
+    /** Whether the platform reader finds a location in the JPEG at [range] of [b]; unreadable counts as found. */
+    // The platform reader on purpose (AC#3 of TASK-714): an independent second reader, not a
+    // new dependency; the bugs the lint check names are in releases below minSdk 29.
+    @SuppressLint("ExifInterface")
+    private fun readsLocation(b: ByteArray, range: IntRange): Boolean = try {
+        val exif = ExifInterface(ByteArrayInputStream(b, range.first, range.last + 1 - range.first))
+        exif.getLatLong(FloatArray(2)) ||
+            exif.getAttribute(ExifInterface.TAG_GPS_LATITUDE) != null ||
+            exif.getAttribute(ExifInterface.TAG_GPS_LONGITUDE) != null
+    } catch (_: Exception) {
+        true
+    }
+
+    /** A JPEG cleaned in place: where it ends (past EOI), its MPF TIFF header, its standard XMP texts. */
+    private class Jpeg(val end: Int, val mpf: Int?, val xmp: List<Pair<Int, Int>>)
+
+    /** Clean the JPEG at [start] of [b], which must end (EOI) by [limit], in place. */
+    private fun cleanJpeg(b: ByteArray, start: Int, limit: Int): Jpeg {
+        if (limit - start < 4 || u8(b, start) != MARKER || u8(b, start + 1) != SOI) throw Unclean(Reason.UNREADABLE)
+        var mpf: Int? = null
+        val xmp = mutableListOf<Pair<Int, Int>>()
+        val extended = mutableMapOf<String, ByteArray>()
+        var pos = start + 2
+        while (true) {
+            if (pos + 1 >= limit || u8(b, pos) != MARKER) throw Unclean(Reason.UNREADABLE)
+            val marker = u8(b, pos + 1)
+            if (marker == MARKER) {
+                pos++
+                continue
+            }
+            if (marker == EOI) {
+                checkExtended(extended)
+                return Jpeg(pos + 2, mpf, xmp)
+            }
+            if (marker == TEM || marker in RST0..RST7) {
+                pos += 2
+                continue
+            }
+            if (pos + 4 > limit) throw Unclean(Reason.UNREADABLE)
+            val end = pos + 2 + u16(b, pos + 2, bigEndian = true)
+            if (end <= pos + 3 || end > limit) throw Unclean(Reason.UNREADABLE)
+            val payload = pos + 4
+            when {
+                marker == APP1 && startsWith(b, payload, EXIF_HEADER) -> {
+                    val segment = b.copyOfRange(pos, end)
+                    when (scrubExif(segment, 4 + EXIF_HEADER.size)) {
+                        Scrub.DROP -> throw Unclean(Reason.UNREADABLE)
+                        Scrub.CUT -> System.arraycopy(segment, 0, b, pos, segment.size)
+                        Scrub.KEEP -> Unit
+                    }
+                }
+                marker == APP1 && startsWith(b, payload, XMP_STANDARD) -> {
+                    val text = payload + XMP_STANDARD.size
+                    XmpLocation.scrub(b, text, end)
+                    xmp += text to end
+                }
+                marker == APP1 && startsWith(b, payload, XMP_EXTENDED) -> extendedChunk(b, payload + XMP_EXTENDED.size, end, extended)
+                marker == APP1 && startsWith(b, payload, XMP_HEADER) -> throw Unclean(Reason.UNREADABLE)
+                marker == APP2 && startsWith(b, payload, MPF_HEADER) -> mpf = payload + MPF_HEADER.size
+            }
+            pos = end
+            if (marker == SOS) pos = scanEnd(b, pos, limit)
+        }
+    }
+
+    /** One Extended XMP chunk (GUID, full length, offset, data) put into its packet in [packets]. */
+    private fun extendedChunk(b: ByteArray, at: Int, end: Int, packets: MutableMap<String, ByteArray>) {
+        if (end - at < XMP_GUID + 8) throw Unclean(Reason.UNREADABLE)
+        val guid = String(b, at, XMP_GUID, Charsets.US_ASCII)
+        val full = u32(b, at + XMP_GUID, bigEndian = true)
+        val offset = u32(b, at + XMP_GUID + 4, bigEndian = true)
+        val data = at + XMP_GUID + 8
+        if (full > b.size || offset + (end - data) > full) throw Unclean(Reason.UNREADABLE)
+        val packet = packets.getOrPut(guid) { ByteArray(full.toInt()) }
+        if (packet.size.toLong() != full) throw Unclean(Reason.UNREADABLE)
+        System.arraycopy(b, data, packet, offset.toInt(), end - data)
+    }
+
+    /** Extended XMP is kept only when, put together, it names no location. */
+    private fun checkExtended(packets: Map<String, ByteArray>) {
+        for (packet in packets.values) {
+            val located = try {
+                XmpLocation.hasLocation(packet, 0, packet.size)
+            } catch (_: XmpLocation.Malformed) {
+                true
+            }
+            if (located) throw Unclean(Reason.EXTENDED_XMP)
+        }
+    }
+
+    /** The images an MPF index (TIFF header at [tiff]) lists after the primary, as absolute ranges. */
+    private fun mpfImages(b: ByteArray, tiff: Int): List<IntRange> {
+        fun fail(): Nothing = throw Unclean(Reason.UNREADABLE)
+        if (tiff + 8 > b.size) fail()
+        val be = when {
+            u8(b, tiff) == 0x4D && u8(b, tiff + 1) == 0x4D -> true
+            u8(b, tiff) == 0x49 && u8(b, tiff + 1) == 0x49 -> false
+            else -> fail()
+        }
+        if (u16(b, tiff + 2, be) != TIFF_MAGIC) fail()
+        val ifd = tiff + u32(b, tiff + 4, be)
+        if (ifd + 2 > b.size) fail()
+        val n = u16(b, ifd.toInt(), be)
+        if (ifd + 2 + IFD_ENTRY.toLong() * n > b.size) fail()
+        val entry = (0 until n).map { ifd.toInt() + 2 + it * IFD_ENTRY }.firstOrNull { u16(b, it, be) == MP_ENTRY_TAG }
+            ?: fail()
+        val count = u32(b, entry + 4, be)
+        val list = tiff + u32(b, entry + 8, be)
+        if (count % MP_ENTRY != 0L || list + count > b.size) fail()
+        return (0 until (count / MP_ENTRY).toInt()).mapNotNull {
+            val at = list.toInt() + it * MP_ENTRY
+            val size = u32(b, at + 4, be)
+            val offset = u32(b, at + 8, be)
+            if (offset == 0L) return@mapNotNull null // the primary
+            val first = tiff + offset
+            if (size < 4 || first + size > b.size) fail()
+            first.toInt() until (first + size).toInt()
+        }
+    }
+
+    private fun isZeros(b: ByteArray, from: Int, to: Int) = (from until to).all { b[it].toInt() == 0 }
+
+    private fun requireZeros(b: ByteArray, from: Int, to: Int) {
+        if (!isZeros(b, from, to)) throw Unclean(Reason.TRAILER)
+    }
+
+    /** The index of the marker that ends the entropy-coded data from [from]; [limit] if none. */
+    private fun scanEnd(b: ByteArray, from: Int, limit: Int = b.size): Int {
         var i = from
-        while (i + 1 < b.size) {
+        while (i + 1 < limit) {
             if (u8(b, i) == MARKER) {
                 val next = u8(b, i + 1)
                 when {
@@ -129,7 +356,7 @@ object PhotoLocation {
                 i++
             }
         }
-        return b.size
+        return limit
     }
 
     private enum class Scrub { KEEP, CUT, DROP }
