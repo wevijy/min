@@ -1624,6 +1624,12 @@ mod roster_post_queue_overflow_tests;
 #[allow(clippy::print_stdout)]
 mod start_drop_orphan_tests;
 
+/// TASK-725: the workspace's one helper for a test port that is let go and
+/// taken again (see the file's doc).
+#[cfg(test)]
+#[path = "../../min-transport/tests/support/port.rs"]
+mod test_port;
+
 /// TASK-305: an `async` export does its store work off the async worker. On a
 /// current-thread runtime a neighbour task gets no step while a call blocks
 /// the only worker, and gets steps while the call awaits a blocking task.

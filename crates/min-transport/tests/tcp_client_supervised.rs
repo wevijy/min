@@ -11,11 +11,8 @@ use tokio::net::TcpListener;
 
 const WINDOW: Duration = Duration::from_secs(10);
 
-/// A loopback port nobody listens on right now.
-async fn free_port() -> String {
-    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    probe.local_addr().unwrap().to_string()
-}
+#[path = "support/port.rs"]
+mod port;
 
 async fn next_event(events: &mut tokio::sync::mpsc::Receiver<ClientEvent>) -> ClientEvent {
     tokio::time::timeout(WINDOW, events.recv())
@@ -26,7 +23,7 @@ async fn next_event(events: &mut tokio::sync::mpsc::Receiver<ClientEvent>) -> Cl
 
 #[tokio::test]
 async fn starts_while_the_server_is_down_and_reconnects_after_a_drop() {
-    let addr = free_port().await;
+    let addr = port::free_addr();
     let mut client = connect_supervised(&addr, None)
         .await
         .expect("a dead server must not fail the start");
@@ -69,7 +66,7 @@ async fn starts_while_the_server_is_down_and_reconnects_after_a_drop() {
 
 #[tokio::test]
 async fn frames_sent_while_down_are_dropped_and_counted() {
-    let addr = free_port().await;
+    let addr = port::free_addr();
     let client = connect_supervised(&addr, None).await.unwrap();
     let sender = client.sender();
     assert!(sender.try_send(b"stale".to_vec()));

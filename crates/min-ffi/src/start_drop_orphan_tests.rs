@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use crate::test_port::free_port;
 use std::time::{Duration, Instant};
 
 const LISTEN_ADDR: &str = "127.0.0.1:0";
@@ -243,36 +244,6 @@ fn transport_tasks() -> usize {
     tokio::runtime::Handle::current()
         .metrics()
         .num_alive_tasks()
-}
-
-/// Lowest port [`free_port`] picks: above the privileged range.
-const FIXED_PORT_FLOOR: u16 = 1024;
-/// Picks [`free_port`] tries before giving up.
-const PORT_PICKS: usize = 64;
-
-/// A port that is free now and that the kernel hands to no one by itself
-/// (TASK-412). A `bind(0)` port comes from the ephemeral range, and once
-/// the probe lets it go, any `bind(0)` or outgoing `connect` of another
-/// process may get it: a foreign listener then reads as `bound`, a restart
-/// or the start's own bind fails with `AddrInUse`. Measured with a foreign
-/// `bind(0)` churn: 36 of 40 iterations of this file red. A port below
-/// `ip_local_port_range` is taken only by an explicit bind.
-fn free_port() -> u16 {
-    let ephemeral_low = ephemeral_port_low();
-    (0..PORT_PICKS)
-        .map(|_| rand::random_range(FIXED_PORT_FLOOR..ephemeral_low))
-        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
-        .expect("no free port below the ephemeral range")
-}
-
-/// The low end of the kernel's ephemeral port range.
-fn ephemeral_port_low() -> u16 {
-    std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
-        .expect("ip_local_port_range")
-        .split_whitespace()
-        .next()
-        .and_then(|low| low.parse().ok())
-        .expect("ip_local_port_range low end")
 }
 
 /// `true` while a listener holds any of `addrs`: our own bind fails with

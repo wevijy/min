@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 
 use min_transport::{connect_supervised, serve, Iface, MultiTransport, Transport};
 use tokio::io::AsyncReadExt;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 
 const BLOCKS: usize = 80;
 /// Below the 512-frame per-peer queue, so the live peer never drops: a
@@ -67,12 +67,12 @@ async fn live_server() -> (Iface, tokio::task::JoinHandle<()>) {
     (Iface::Server(server), drain)
 }
 
-/// A port nobody listens on: bound, read, released.
+#[path = "support/port.rs"]
+mod port;
+
+/// A port nobody listens on, below the ephemeral range (TASK-725).
 async fn closed_port() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    drop(listener);
-    addr
+    port::free_addr()
 }
 
 /// Mean nanoseconds per broadcast over one block.

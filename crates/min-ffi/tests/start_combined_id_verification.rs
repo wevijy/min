@@ -29,6 +29,9 @@ use std::path::PathBuf;
 
 use min_ffi::{FfiError, NodeApi, TcpPeer};
 
+#[path = "../../min-transport/tests/support/port.rs"]
+mod port;
+
 fn temp_dir(tag: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
     p.push(format!(
@@ -220,10 +223,9 @@ fn start_combined_starts_on_the_live_server_when_others_are_down() {
             .await
             .expect("bob start_listen");
         let bob_dest_hash_hex = bob.saved_chat_hash("bob".to_string()).unwrap();
-        let dead = || {
-            let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            probe.local_addr().unwrap().to_string()
-        };
+        // Below the ephemeral range: a foreign `bind(0)` cannot bring it to
+        // life and change the scene (TASK-725).
+        let dead = port::free_addr;
 
         let result = alice
             .start_combined(

@@ -23,6 +23,9 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
+#[path = "../../min-transport/tests/support/port.rs"]
+mod port;
+
 const WINDOW: Duration = Duration::from_secs(30);
 
 struct Peer {
@@ -200,10 +203,9 @@ async fn a_dead_server_does_not_stop_the_others_and_joins_when_it_comes_up() {
     let cancel = CancellationToken::new();
     let s1 = serve("127.0.0.1:0", None).await.expect("S1 bind");
     let a1 = s1.local_addr.to_string();
-    let a2 = {
-        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        probe.local_addr().unwrap().to_string()
-    };
+    // S2 binds late on this port: below the ephemeral range no one else's
+    // `bind(0)` or `connect` takes it meanwhile (TASK-725).
+    let a2 = port::free_addr();
     let _s1 = spawn_node("s1-late", vec![Iface::Server(s1)], true, &cancel);
 
     let bob_link = connect_persistent(&a1, None).await.expect("Bob → S1");

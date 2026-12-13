@@ -196,11 +196,9 @@ fn label_fields_pass_and_a_value_field_does_not() {
 /// server that refuses — reaches the journal with the port and no IP.
 #[test]
 fn a_refused_tcp_connect_is_logged_without_the_ip() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // Below the ephemeral range, so no one else's `bind(0)` makes it answer
+    // (TASK-725).
+    let port = crate::test_port::free_port();
     let lines = lines_of(|| {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
