@@ -111,8 +111,17 @@ fn deliver(reg: &mut LinkRegistry, pkt: &DataPacket) -> LinkDataOutcome {
 #[test]
 fn a_channel_packet_reaches_the_link_channel() {
     let mut reg = LinkRegistry::new();
-    let _ = reg.insert(session());
-    assert!(reg.open_channel(&LINK_ID), "scene: the Link is live");
+    let mut live = session();
+    // TASK-682: a Channel opens only on a Link upgraded to the PQ hybrid.
+    live.pq.security = min_node::link::state::LinkSecurity::Upgraded(Box::new(
+        min_ratchet::link_upgrade::VerifiedPeer {
+            address: [0x5E; min_identity::ADDRESS_LEN],
+            identity: min_identity::PrivateIdentity::generate().public(),
+        },
+    ));
+    let _ = reg.insert(live);
+    reg.open_channel(&LINK_ID)
+        .expect("scene: the Link is live and upgraded");
 
     let out = deliver(&mut reg, &link_packet(CHANNEL_CONTEXT, &channel_frame(0)));
 

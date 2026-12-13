@@ -242,6 +242,26 @@ pub(super) async fn on_watchdog<T: Transport>(
         for event in tick.events {
             tracing::debug!(link_id = %hex::encode(tick.link_id), ?event, "channel");
         }
+        // TASK-682: the Channel gave its Link up; the registry closed it.
+        if let Some(pkt) = tick.teardown {
+            info!(link_id = %hex::encode(tick.link_id), "channel retries exhausted → Link teardown");
+            let _ = transport.broadcast(pkt.to_bytes()).await;
+            // The peer stopped answering, as on STALE: a pull on it resumes.
+            super::file_pull::end_on_stale(&tick.link_id, events_tx, state);
+            forget_link_satellites(
+                &tick.link_id,
+                &mut state.resources.resource_links,
+                &mut state.resources.resource_budget,
+                &mut state.bundles.bundle_served,
+                &mut state.propagation.sync_links,
+                &mut state.resources.tracked_uploads,
+                &mut state.ratchet_registry,
+                &mut state.link_pq,
+                &state.store,
+                events_tx,
+                "CHANNEL",
+            );
+        }
     }
     close_pair_links_past_their_period(clock, events_tx, transport, state).await;
 }

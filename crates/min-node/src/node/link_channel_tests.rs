@@ -8,7 +8,7 @@
 use super::tests::queue_rebuild_refuses_multi_file::minimal_state;
 use super::*;
 use crate::link::state::{LinkRole, LinkSession, LinkState, LinkTargetKind};
-use min_packet::{StreamDataMessage, CHANNEL_CONTEXT, CHANNEL_PROOF_CONTEXT};
+use min_packet::{DataTarget, StreamDataMessage, CHANNEL_CONTEXT, CHANNEL_PROOF_CONTEXT};
 use min_ratchet::prekey_rotation::OfflinePrekeyStore;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -61,10 +61,22 @@ fn state_with_channel(role: LinkRole) -> (NodeLoopState, PrivateIdentity, Destin
         rtt: Some(0.05),
         responder_lp_wire: None,
         source: None,
-        pq: Default::default(),
+        // TASK-682: a Channel opens only on a Link upgraded to the PQ hybrid.
+        pq: crate::link::state::LinkPq {
+            security: crate::link::state::LinkSecurity::Upgraded(Box::new(
+                min_ratchet::link_upgrade::VerifiedPeer {
+                    address: [0x5E; min_identity::ADDRESS_LEN],
+                    identity: PrivateIdentity::generate().public(),
+                },
+            )),
+            ..Default::default()
+        },
         mtu: min_packet::RNS_MTU,
     });
-    assert!(state.link_registry.open_channel(&LINK_ID), "scene");
+    state
+        .link_registry
+        .open_channel(&LINK_ID)
+        .expect("scene: the Link is live and upgraded");
     (state, me, dest)
 }
 
@@ -181,5 +193,65 @@ async fn the_watchdog_puts_a_channel_resend_on_the_wire() {
     assert_ne!(
         resends[0].encrypted_token, first[0].encrypted_token,
         "sealed afresh"
+    );
+}
+
+/// TASK-682 AC#1, the loop's half: when the Channel gives its Link up, the
+/// watchdog puts the `LINKCLOSE` on the wire and the Link is gone, so the
+/// peer does not keep a half-open Link holding frames nobody will resend.
+#[tokio::test]
+async fn the_watchdog_closes_a_link_whose_channel_gave_up() {
+    let (mut state, me, dest) = state_with_channel(LinkRole::Initiator);
+    // Sent long enough ago that every retry but the last has run, and the
+    // last deadline has passed too.
+    let long_ago = Instant::now()
+        .checked_sub(min_channel::PACKET_TIMEOUT_MAX * (min_channel::MAX_TRIES + 1))
+        .expect("the test host has been up that long");
+    state
+        .link_registry
+        .channel_send(&LINK_ID, &message(), long_ago)
+        .unwrap();
+    for k in 1..min_channel::MAX_TRIES {
+        let at = long_ago + min_channel::PACKET_TIMEOUT_MAX * k + std::time::Duration::from_secs(1);
+        let ticks = state.link_registry.channel_tick(at);
+        assert!(ticks.iter().all(|t| t.teardown.is_none()), "scene: try {k}");
+    }
+
+    let config = Config::default();
+    let gate = crate::propagation::PropagationGate::from_config(&config.propagation);
+    let pathfinder = PathfinderConfig::default();
+    let (dk, _) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(&[7; 32]);
+    let me = Arc::new(me);
+    let env = LoopEnv {
+        clock: Clock::real(),
+        config: &config,
+        delivery_policy: DeliveryPolicy::from_config(&config.outbox),
+        identity_name: "test",
+        me: &me,
+        my_lxmf_dest: &dest,
+        my_propagation_dest: &None,
+        pathfinder_cfg: &pathfinder,
+        legacy_offline_dk: &dk,
+        propagation_gate: &gate,
+        events_tx: &None,
+    };
+    let out = Capture::default();
+
+    ticks::on_watchdog(&env, &out, &mut state).await;
+
+    let closes = out
+        .broadcast
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|w| DataPacket::from_bytes(w).ok())
+        .filter(|p| {
+            p.context == min_packet::CONTEXT_LINKCLOSE && p.target == DataTarget::Link(LINK_ID)
+        })
+        .count();
+    assert_eq!(closes, 1, "the LINKCLOSE went to the wire");
+    assert!(
+        state.link_registry.get(&LINK_ID).is_none(),
+        "the Link is gone"
     );
 }

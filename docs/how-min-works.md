@@ -941,13 +941,15 @@ decision.
   of that gate, `PacketFlags::unpack` reading bits 7–6 as a two-bit
   `header_type` never sees bit 7 set. The pre-Link handshake fragment marker
   (`PREAUTH_FRAG_MARKER` = `0x0A`) carries no bit 7 either.
-- **An exhausted retry fails the message, not the Link.** In `min-channel`
-  the default `RetryExhaustedAction` is `FailMessageKeepLink`: the channel
-  emits `DeliveryFailed(id)` and drops only that envelope, and the Link and
-  the other messages in flight live on. The reference tears the whole Link
-  down (`TeardownLink`), which fails every message in flight and forces a new
-  handshake. Reticulum parity is still available through
-  `Channel::with_retry_policy`.
+- **On a Link, an exhausted retry tears the Link down, as in Reticulum.**
+  The `min-channel` core defaults to `FailMessageKeepLink` (fail only that
+  envelope, keep the Link), but the Channel of a Link selects `TeardownLink`
+  (TASK-682): failing one frame of an ordered Channel leaves the receiver
+  waiting for it forever. Every frame in flight fails by its id, and a new
+  Link starts over. A Channel proof means "the peer's Channel took the
+  frame", not "the application has it"; delivery is confirmed end to end by
+  the Channel's consumer (`min_node::link::channel`). A Channel opens only on
+  a Link upgraded to the PQ hybrid.
 
 ## 9. Where to read next
 
