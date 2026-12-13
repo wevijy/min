@@ -28,7 +28,7 @@
     <string name="onb_connect_bluetooth_why">without it Min cannot see people nearby</string>
     <string name="onb_connect_row">%1$s — %2$s</string>
     <string name="onb_connect_go">Allow and continue</string>
-    <string name="onb_connect_next">Continue</string>
+    <string name="onb_connect_next">Next</string>
     <string name="onb_connect_limits">Limit the cost: Settings → Network</string>
     <string name="onb_internet_nearby">Nearby only</string>
     <string name="onb_internet_both">Nearby and over the internet</string>
@@ -389,7 +389,7 @@
     <string name="desync_title">Messages from %1$s don\'t open</string>
     <string name="desync_body">Encryption with %1$s got out of step. Reset it — your old messages stay.</string>
     <string name="desync_reset">Reset</string>
-    <string name="desync_dismiss">Later</string>
+    <string name="desync_dismiss">Not now</string>
     <string name="chat_image_attachment">Image attachment</string>
     <!-- TASK-671: an animated GIF in a bubble; the badge is the same word in every language. -->
     <string name="chat_gif_attachment">GIF animation</string>
@@ -447,7 +447,7 @@
     <string name="applock_digits_entered">Digits entered: %1$d</string>
     <string name="applock_forgot">Forgot PIN?</string>
     <string name="applock_forgot_body">The PIN cannot be recovered — it only guards against someone accessing an unlocked device. Resetting removes the lock. Your messages stay intact (they are encrypted separately).\n\nAfter a reset the recovery phrase is no longer shown on this device: there would be nothing left to prove ownership with.</string>
-    <string name="applock_forgot_confirm">Reset lock</string>
+    <string name="applock_forgot_confirm">Reset PIN</string>
     <!-- MSGR-APPLOCK A4: settings + biometrics -->
     <string name="s_applock">App lock</string>
     <string name="applock_title">App lock</string>
@@ -580,7 +580,7 @@
     <!-- UI-2: scan invite + member-list + delete -->
     <string name="rosters_scan">Accept invite</string>
     <string name="rosters_scan_prompt">Point the camera at an invite QR</string>
-    <string name="rosters_scan_invalid">Not a channel/group invite</string>
+    <string name="rosters_scan_invalid">Not an invite to a channel or a group</string>
     <string name="rosters_err_load">Couldn\'t load the list. Try again in a moment.</string>
     <string name="rosters_err_accept">Couldn\'t accept the invitation. Try again.</string>
     <string name="rosters_err_view_load">Couldn\'t load the channel. Go back and open it again.</string>
@@ -604,10 +604,10 @@
     <string name="rosters_member_role">%1$s · %2$s</string>
     <!-- UI-3: roster-view (channel feed + composer + menu) -->
     <string name="rosters_view_menu">Channel menu</string>
-    <string name="rosters_posts_empty">No posts yet.</string>
+    <string name="rosters_posts_empty">No posts yet</string>
     <string name="rosters_post_hint">Post to channel…</string>
     <string name="rosters_post_send">Send</string>
-    <string name="rosters_delete_title">Delete?</string>
+    <string name="rosters_delete_title">Delete the channel?</string>
     <string name="rosters_delete_confirm">Delete \"%1$s\"? This removes all subscribers.</string>
     <!-- ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH: push invite directly to a contact -->
     <string name="rosters_invite_member">Invite contact</string>

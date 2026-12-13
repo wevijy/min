@@ -250,7 +250,8 @@ fun LockGateScreen(
         Text(
             status,
             color = when {
-                lockRemaining > 0 || error || writeFailed || tooShort -> MaterialTheme.minColors.warn
+                // TASK-719 (design audit №17): a refusal in the error colour, as every field error.
+                lockRemaining > 0 || error || writeFailed || tooShort -> MaterialTheme.colorScheme.error
                 inFlight -> MaterialTheme.minColors.text2
                 else -> MaterialTheme.colorScheme.onBackground
             },

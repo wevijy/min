@@ -60,6 +60,8 @@ import org.min.android.ui.theme.minColors
  * a swipe, scrim tap or Back it refused is reported to [onBlockedDismiss].
  * [secure] marks a sheet that shows a secret (recovery phrase, backup
  * password): its window gets FLAG_SECURE whatever the activity has.
+ * [edgeToEdge] drops the side padding for a sheet whose rows run the full
+ * width and pad themselves (a list of people, a card of settings rows).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,6 +73,7 @@ fun MinSheet(
     // TASK-658: the message sheet leaves the dim to the chat, which keeps the
     // lifted message bright (`MessageSpotlight`).
     scrimColor: Color = BottomSheetDefaults.ScrimColor,
+    edgeToEdge: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // Read through state: the sheet state keeps the first lambda it is given,
@@ -104,8 +107,9 @@ fun MinSheet(
         // Back in the sheet's window calls `hide()` directly, past
         // `confirmValueChange`: a sheet that refuses to hide catches it here.
         BackHandler(enabled = !dismissible) { onBlockedDismiss?.invoke() }
+        val side = if (edgeToEdge) 0.dp else MinSpacing.s12
         Column(
-            modifier = Modifier.padding(start = MinSpacing.s12, end = MinSpacing.s12, bottom = MinSpacing.s24),
+            modifier = Modifier.padding(start = side, end = side, bottom = MinSpacing.s24),
             content = content,
         )
     }

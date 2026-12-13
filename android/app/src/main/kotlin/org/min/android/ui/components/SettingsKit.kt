@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.components
 
+import androidx.compose.ui.semantics.heading
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -183,7 +184,9 @@ fun SettingsGroupLabel(text: String, count: Int? = null) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = MinSpacing.s28, end = MinSpacing.s28, top = MinSpacing.s20, bottom = MinSpacing.s8),
+            .padding(start = MinSpacing.s28, end = MinSpacing.s28, top = MinSpacing.s20, bottom = MinSpacing.s8)
+            // TASK-719 (design audit №40): a heading for TalkBack, as [ListSectionLabel].
+            .semantics(mergeDescendants = true) { heading() },
     ) {
         Text(
             text.uppercase(),

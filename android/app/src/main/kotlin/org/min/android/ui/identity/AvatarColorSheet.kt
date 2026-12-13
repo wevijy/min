@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.identity
 
+import org.min.android.ui.components.MinSheet
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.Canvas
 import org.min.android.ui.theme.MinSpacing
@@ -20,11 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -88,13 +87,11 @@ fun AvatarColorSheet(
         mutableStateOf(saved ?: AvatarColor(hueOverride ?: nameHue(name), AUTO_SATURATION, AUTO_LIGHTNESS))
     }
     var auto by remember { mutableStateOf(saved == null) }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
+    // TASK-719 (design audit №8): Min's sheet — its corners and handle.
+    MinSheet(onDismiss = onDismiss) {
         Column(
-            modifier = Modifier.padding(start = MinSpacing.s24, end = MinSpacing.s24, bottom = MinSpacing.s24),
+            // The sheet pads 12 at the sides and 24 below; together the 24 they had.
+            modifier = Modifier.padding(horizontal = MinSpacing.s12),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(MinSpacing.s16),
         ) {

@@ -224,7 +224,8 @@ fun RecoveryGateScreen(
         }
         Text(
             status,
-            color = if (locked || error || writeFailed) MaterialTheme.minColors.warn
+            // TASK-719 (design audit №17): a refusal in the error colour, as every field error.
+            color = if (locked || error || writeFailed) MaterialTheme.colorScheme.error
             else MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.bodyMedium,
             // TASK-555: a wrong password or the wait is announced, not only drawn.

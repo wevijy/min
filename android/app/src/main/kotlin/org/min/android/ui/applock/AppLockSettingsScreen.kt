@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.applock
 
+import org.min.android.ui.components.FieldError
 import androidx.biometric.BiometricManager
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
@@ -26,9 +27,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import android.widget.Toast
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import org.min.android.security.AppLockCrypto
 import org.min.android.security.AppLockVault
 import org.min.android.MinApp
@@ -252,12 +250,7 @@ internal fun PinSetDialog(
                     failure != null -> stringResource(failure!!)
                     else -> " "
                 }
-                Text(
-                    err,
-                    color = MaterialTheme.minColors.warn,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
+                FieldError(err)
             }
         },
         confirmButton = {
@@ -333,13 +326,7 @@ private fun PinVerifyDialog(
                     tooShort -> R.string.applock_pin_policy
                     else -> failure
                 }
-                if (err != null) {
-                    Text(
-                        stringResource(err),
-                        color = MaterialTheme.minColors.warn,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+                if (err != null) FieldError(stringResource(err))
             }
         },
         confirmButton = {

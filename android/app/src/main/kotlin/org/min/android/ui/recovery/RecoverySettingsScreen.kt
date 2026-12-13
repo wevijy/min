@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.recovery
 
+import org.min.android.ui.components.FieldError
 import android.util.Base64
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
@@ -268,11 +269,7 @@ private fun RecoveryOptionsPreview() {
 @Composable
 private fun WrongSecret(shown: Boolean, message: Int) {
     if (!shown) return
-    Text(
-        stringResource(message),
-        color = MaterialTheme.minColors.warn,
-        style = MaterialTheme.typography.bodySmall,
-    )
+    FieldError(stringResource(message))
 }
 
 /**
@@ -436,11 +433,7 @@ internal fun PasswordSetDialog(
                     !match -> stringResource(R.string.recovery_pw_mismatch)
                     else -> " "
                 }
-                Text(
-                    err,
-                    color = MaterialTheme.minColors.warn,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                FieldError(err)
                 failure?.let { WrongSecret(shown = true, message = it) }
             }
         },

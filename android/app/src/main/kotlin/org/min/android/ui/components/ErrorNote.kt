@@ -43,3 +43,19 @@ fun ErrorNote(@StringRes text: Int, onDismiss: () -> Unit, modifier: Modifier = 
         TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
     }
 }
+
+/**
+ * TASK-719 (design audit №17): why a field or a form cannot go on, under it.
+ * One look for all of them — the error colour (warn is the accent in the
+ * dark theme, a warning, not a refusal) — and read out when it appears.
+ * A blank [text] keeps the line's height for an error to come.
+ */
+@Composable
+fun FieldError(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
+}

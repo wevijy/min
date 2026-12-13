@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
-import androidx.compose.foundation.layout.PaddingValues
+import org.min.android.ui.components.MinSheet
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -38,11 +36,8 @@ internal fun ForwardSheet(
     onSaved: () -> Unit,
     onContact: (ContactRow) -> Unit,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
+    // TASK-719 (design audit №8): Min's sheet — its corners and handle.
+    MinSheet(onDismiss = onDismiss, edgeToEdge = true) {
         ForwardTargetList(showSaved, contacts, onSaved, onContact)
     }
 }
@@ -55,7 +50,7 @@ internal fun ForwardTargetList(
     onSaved: () -> Unit,
     onContact: (ContactRow) -> Unit,
 ) {
-    LazyColumn(contentPadding = PaddingValues(bottom = MinSpacing.s24)) {
+    LazyColumn {
         item(key = "title") {
             Text(
                 stringResource(R.string.forward_title),

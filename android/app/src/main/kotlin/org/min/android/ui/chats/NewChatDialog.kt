@@ -14,7 +14,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.res.stringResource
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -37,8 +35,8 @@ import org.min.android.uri.ContactUri
 import org.min.android.uri.InviteUri
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.MinSheet
 import org.min.android.ui.components.PillButton
-import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
@@ -108,116 +106,112 @@ fun NewChatDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = MinShapes.dialog,
-            color = MaterialTheme.colorScheme.surface,
+    // TASK-719 (design audit №8): a sheet from below, as the other dialogs.
+    MinSheet(onDismiss = onDismiss) {
+        // TASK-190: in landscape or at font scale 1.3 the dialog is taller
+        // than the window; it scrolls instead of cutting off its buttons.
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = MinSpacing.s8),
         ) {
-            // TASK-190: in landscape or at font scale 1.3 the dialog is taller
-            // than the window; it scrolls instead of cutting off its buttons.
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(MinSpacing.s20),
+            Text(
+                stringResource(R.string.newchat_title),
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleLarge,
+            )
+            Spacer(Modifier.height(MinSpacing.s16))
+            OutlinedTextField(
+                value = hashInput,
+                onValueChange = { typed ->
+                    // UX-D: pasting a `min://contact?...` URI extracts the hash
+                    // like a scan, BUT does not make it verified (paste = manual input,
+                    // not trusted out-of-band — MSGR-VERIFY).
+                    val parsed = ContactUri.parse(typed)
+                    if (parsed != null) {
+                        hashInput = parsed.hash
+                        if (parsed.name.isNotEmpty() && nameInput.isBlank()) {
+                            nameInput = parsed.name
+                        }
+                    } else {
+                        hashInput = typed
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                isError = showInvalid,
+                placeholder = { Text(stringResource(R.string.newchat_hash_hint, AddressWidth.HEX_CHARS)) },
+                textStyle = MaterialTheme.typography.bodyMedium
+                    .copy(fontFamily = FontFamily.Monospace),
+                trailingIcon = {
+                    IconButton(onClick = {
+                        scanLauncher.launch(
+                            ScanOptions()
+                                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                .setBeepEnabled(false)
+                                // FT-2: portrait capture + lock — otherwise the
+                                // default CaptureActivity flips the screen to landscape
+                                // (even without autorotate).
+                                .setCaptureActivity(PortraitCaptureActivity::class.java)
+                                .setOrientationLocked(true)
+                                .setPrompt(scanPrompt),
+                        )
+                    }) {
+                        Icon(
+                            MinIcons.Qr,
+                            contentDescription = stringResource(R.string.newchat_scan),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                },
+            )
+            if (showInvalid) {
+                Spacer(Modifier.height(MinSpacing.s8))
+                Text(
+                    stringResource(R.string.newchat_invalid, AddressWidth.HEX_CHARS),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (staleInvite) {
+                Spacer(Modifier.height(MinSpacing.s8))
+                Text(
+                    stringResource(R.string.invite_stale_format),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Spacer(Modifier.height(MinSpacing.s12))
+            OutlinedTextField(
+                value = nameInput,
+                onValueChange = { nameInput = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text(stringResource(R.string.newchat_name_hint)) },
+            )
+            Spacer(Modifier.height(MinSpacing.s20))
+            PillButton(
+                text = stringResource(R.string.newchat_start),
+                onClick = {
+                    normalized?.let {
+                        // verified only if the confirmed hash is exactly
+                        // equal to the scanned one (not edited).
+                        onConfirm(it, nameInput.trim(), scannedHash == it)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                primary = true,
+                enabled = normalized != null,
+            )
+            Spacer(Modifier.height(MinSpacing.s4))
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
             ) {
                 Text(
-                    stringResource(R.string.newchat_title),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleLarge,
+                    stringResource(R.string.close),
+                    color = MaterialTheme.minColors.text2,
                 )
-                Spacer(Modifier.height(MinSpacing.s16))
-                OutlinedTextField(
-                    value = hashInput,
-                    onValueChange = { typed ->
-                        // UX-D: pasting a `min://contact?...` URI extracts the hash
-                        // like a scan, BUT does not make it verified (paste = manual input,
-                        // not trusted out-of-band — MSGR-VERIFY).
-                        val parsed = ContactUri.parse(typed)
-                        if (parsed != null) {
-                            hashInput = parsed.hash
-                            if (parsed.name.isNotEmpty() && nameInput.isBlank()) {
-                                nameInput = parsed.name
-                            }
-                        } else {
-                            hashInput = typed
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    isError = showInvalid,
-                    placeholder = { Text(stringResource(R.string.newchat_hash_hint, AddressWidth.HEX_CHARS)) },
-                    textStyle = MaterialTheme.typography.bodyMedium
-                        .copy(fontFamily = FontFamily.Monospace),
-                    trailingIcon = {
-                        IconButton(onClick = {
-                            scanLauncher.launch(
-                                ScanOptions()
-                                    .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                                    .setBeepEnabled(false)
-                                    // FT-2: portrait capture + lock — otherwise the
-                                    // default CaptureActivity flips the screen to landscape
-                                    // (even without autorotate).
-                                    .setCaptureActivity(PortraitCaptureActivity::class.java)
-                                    .setOrientationLocked(true)
-                                    .setPrompt(scanPrompt),
-                            )
-                        }) {
-                            Icon(
-                                MinIcons.Qr,
-                                contentDescription = stringResource(R.string.newchat_scan),
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    },
-                )
-                if (showInvalid) {
-                    Spacer(Modifier.height(MinSpacing.s8))
-                    Text(
-                        stringResource(R.string.newchat_invalid, AddressWidth.HEX_CHARS),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                if (staleInvite) {
-                    Spacer(Modifier.height(MinSpacing.s8))
-                    Text(
-                        stringResource(R.string.invite_stale_format),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Spacer(Modifier.height(MinSpacing.s12))
-                OutlinedTextField(
-                    value = nameInput,
-                    onValueChange = { nameInput = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    placeholder = { Text(stringResource(R.string.newchat_name_hint)) },
-                )
-                Spacer(Modifier.height(MinSpacing.s20))
-                PillButton(
-                    text = stringResource(R.string.newchat_start),
-                    onClick = {
-                        normalized?.let {
-                            // verified only if the confirmed hash is exactly
-                            // equal to the scanned one (not edited).
-                            onConfirm(it, nameInput.trim(), scannedHash == it)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    primary = true,
-                    enabled = normalized != null,
-                )
-                Spacer(Modifier.height(MinSpacing.s4))
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                ) {
-                    Text(
-                        stringResource(R.string.close),
-                        color = MaterialTheme.minColors.text2,
-                    )
-                }
             }
         }
     }

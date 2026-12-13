@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.backup
 
+import org.min.android.ui.components.FieldError
+import org.min.android.ui.components.MinSheet
 import org.min.android.ui.theme.TabularFigures
 import androidx.biometric.BiometricManager
 import org.min.android.ui.theme.MinSpacing
@@ -48,9 +50,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -298,58 +297,52 @@ private fun MnemonicDialog(
 ) {
     val words = phrase.split(" ").filter { it.isNotBlank() }
     val half = (words.size + 1) / 2
-    Dialog(
-        onDismissRequest = onDismiss,
-        // TASK-194: the phrase is on screen; a dialog is a window of its own.
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-    ) {
-        androidx.compose.material3.Surface(
-            shape = MinShapes.dialog,
-            color = MaterialTheme.colorScheme.surface,
+    // TASK-719 (design audit №8): a sheet from below, as every other dialog of
+    // the app, not a window in the middle. TASK-194: the phrase is on screen,
+    // and the sheet is a window of its own — it sets FLAG_SECURE itself.
+    MinSheet(onDismiss = onDismiss, secure = true) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MinSpacing.s8),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(
-                modifier = Modifier.padding(MinSpacing.s20),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    stringResource(R.string.id_backup_phrase),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                Spacer(Modifier.height(MinSpacing.s16))
-                Row(horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16)) {
-                    listOf(words.take(half), words.drop(half)).forEachIndexed { col, group ->
-                        Column {
-                            group.forEachIndexed { i, w ->
-                                Text(
-                                    text = "${col * half + i + 1}. $w",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    // SEC-17 UI: a 24-word phrase is smaller, so that it fits.
-                                    // TASK-719 (design audit №50): tabular figures, not monospace.
-                                    style = (if (words.size > 12) MaterialTheme.typography.bodyMedium
-                                            else MaterialTheme.typography.bodyLarge).copy(fontFeatureSettings = TabularFigures),
-                                    modifier = Modifier.padding(vertical = MinSpacing.s4),
-                                )
-                            }
+            Text(
+                stringResource(R.string.id_backup_phrase),
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleLarge,
+            )
+            Spacer(Modifier.height(MinSpacing.s16))
+            Row(horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16)) {
+                listOf(words.take(half), words.drop(half)).forEachIndexed { col, group ->
+                    Column {
+                        group.forEachIndexed { i, w ->
+                            Text(
+                                text = "${col * half + i + 1}. $w",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                // SEC-17 UI: a 24-word phrase is smaller, so that it fits.
+                                // TASK-719 (design audit №50): tabular figures, not monospace.
+                                style = (if (words.size > 12) MaterialTheme.typography.bodyMedium
+                                        else MaterialTheme.typography.bodyLarge).copy(fontFeatureSettings = TabularFigures),
+                                modifier = Modifier.padding(vertical = MinSpacing.s4),
+                            )
                         }
                     }
                 }
-                Spacer(Modifier.height(MinSpacing.s12))
-                Text(
-                    stringResource(R.string.id_backup_warn),
-                    color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.bodySmall,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(MinSpacing.s12))
-                Row(horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8)) {
-                    SecretCopyButton(secret = phrase)
-                    TextButton(onClick = onDismiss) {
-                        Text(
-                            stringResource(R.string.close),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
+            }
+            Spacer(Modifier.height(MinSpacing.s12))
+            Text(
+                stringResource(R.string.id_backup_warn),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(MinSpacing.s12))
+            Row(horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8)) {
+                SecretCopyButton(secret = phrase)
+                TextButton(onClick = onDismiss) {
+                    Text(
+                        stringResource(R.string.close),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
             }
         }
@@ -442,13 +435,7 @@ private fun BackupGateDialog(
                     tooShort -> R.string.applock_pin_policy
                     else -> null
                 }
-                if (notice != null) {
-                    Text(
-                        stringResource(notice),
-                        color = MaterialTheme.minColors.warn,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+                if (notice != null) FieldError(stringResource(notice))
                 if (bioOk) {
                     TextButton(onClick = { promptBiometric() }) {
                         Text(

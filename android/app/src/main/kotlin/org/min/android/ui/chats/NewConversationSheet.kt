@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chats
 
+import org.min.android.ui.components.MinSheet
 import androidx.compose.foundation.background
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -18,9 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -108,13 +106,9 @@ fun NewConversationSheet(
     onNewGroup: () -> Unit,
     onNewChannel: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
-        LazyColumn(contentPadding = PaddingValues(bottom = MinSpacing.s24)) {
+    // TASK-719 (design audit №8): Min's sheet — its corners and handle.
+    MinSheet(onDismiss = onDismiss, edgeToEdge = true) {
+        LazyColumn {
             item(key = "title") {
                 Text(
                     stringResource(R.string.new_conv_title),

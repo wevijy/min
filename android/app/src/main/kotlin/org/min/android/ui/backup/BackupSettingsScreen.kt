@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.backup
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
+import org.min.android.ui.components.FieldError
 import android.content.ContentResolver
 import org.min.android.ui.theme.MinSpacing
 import android.content.Context
@@ -590,8 +593,15 @@ private fun AcknowledgeDialog(onContinue: () -> Unit, onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = MinSpacing.s12),
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = ack, onCheckedChange = { ack = it })
+                // TASK-719 (design audit №53): the words tick the box too — one
+                // toggle for the whole row, as the member list's.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(value = ack, role = Role.Checkbox, onValueChange = { ack = it }),
+                ) {
+                    Checkbox(checked = ack, onCheckedChange = null)
                     Text(stringResource(R.string.backup_warn_ack))
                 }
             }
@@ -636,13 +646,7 @@ private fun RecoveryVerifyDialog(
                     stringResource(if (pin) R.string.applock_enter_pin else R.string.recovery_pw_label),
                     digits = pin,
                 )
-                if (error) {
-                    Text(
-                        stringResource(if (pin) R.string.applock_wrong_pin else R.string.recovery_wrong),
-                        color = MaterialTheme.minColors.warn,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+                if (error) FieldError(stringResource(if (pin) R.string.applock_wrong_pin else R.string.recovery_wrong))
             }
         },
         confirmButton = {
@@ -697,11 +701,7 @@ private fun BackupPassDialog(@StringRes intro: Int, onConfirm: (String) -> Unit,
                     !match -> stringResource(R.string.recovery_pw_mismatch)
                     else -> " "
                 }
-                Text(
-                    err,
-                    color = MaterialTheme.minColors.warn,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                FieldError(err)
             }
         },
         confirmButton = {

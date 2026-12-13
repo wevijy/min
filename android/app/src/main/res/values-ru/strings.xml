@@ -28,7 +28,7 @@
     <string name="onb_connect_bluetooth_why">без него Min не видит людей рядом</string>
     <string name="onb_connect_row">%1$s — %2$s</string>
     <string name="onb_connect_go">Разрешить и продолжить</string>
-    <string name="onb_connect_next">Продолжить</string>
+    <string name="onb_connect_next">Далее</string>
     <string name="onb_connect_limits">Ограничить расход: Настройки → Сеть</string>
     <string name="onb_internet_nearby">Только рядом</string>
     <string name="onb_internet_both">Рядом и через интернет</string>
@@ -348,7 +348,7 @@
     <string name="msg_status_delivered">Доставлено</string>
     <string name="msg_status_read">Прочитано</string>
     <string name="msg_status_failed">Не доставлено</string>
-    <string name="msg_status_waiting">Ждёт адресата</string>
+    <string name="msg_status_waiting">Ждёт получателя</string>
     <string name="msg_status_awaiting_transport">Ждёт связи</string>
     <string name="msg_retry_hint">Нажмите, чтобы отправить снова</string>
     <!-- Единица 11: закрепление чата вверху ленты (device-local). -->
@@ -390,7 +390,7 @@
     <string name="desync_title">Сообщения от «%1$s» не открываются</string>
     <string name="desync_body">Шифрование с «%1$s» разошлось. Сбросьте его — старые сообщения останутся.</string>
     <string name="desync_reset">Сбросить</string>
-    <string name="desync_dismiss">Позже</string>
+    <string name="desync_dismiss">Не сейчас</string>
     <string name="chat_image_attachment">Изображение-вложение</string>
     <string name="chat_gif_attachment">GIF-анимация</string>
     <!-- A-S4d: Secure-session indicator. Tap by gray = init handshake. -->
@@ -443,8 +443,8 @@
     <string name="applock_delete">Удалить</string>
     <string name="applock_digits_entered">Введено цифр: %1$d</string>
     <string name="applock_forgot">Забыли PIN?</string>
-    <string name="applock_forgot_body">PIN восстановить нельзя — это лишь защита от чужого доступа к разблокированному устройству. Сброс снимет замок. Ваши сообщения сохранятся (они зашифрованы отдельно).\n\nПосле сброса фраза восстановления на этом устройстве больше не показывается: доказать владение будет нечем.</string>
-    <string name="applock_forgot_confirm">Сбросить замок</string>
+    <string name="applock_forgot_body">PIN восстановить нельзя — это лишь защита от чужого доступа к разблокированному устройству. Сброс снимет блокировку. Ваши сообщения сохранятся (они зашифрованы отдельно).\n\nПосле сброса фраза восстановления на этом устройстве больше не показывается: доказать владение будет нечем.</string>
+    <string name="applock_forgot_confirm">Сбросить PIN</string>
     <!-- MSGR-APPLOCK A4: настройки + биометрия -->
     <string name="s_applock">Блокировка приложения</string>
     <string name="applock_title">Блокировка приложения</string>
@@ -530,7 +530,7 @@
     <string name="backup_recovery_title">Подтвердите паролем аккаунта</string>
     <string name="backup_recovery_hint">Этим же паролем запрётся файл копии. Введите его.</string>
     <string name="backup_pin_title">Подтвердите PIN</string>
-    <string name="backup_pin_hint">Экспорт защищён PIN замка приложения. Введите его.</string>
+    <string name="backup_pin_hint">Экспорт защищён PIN блокировки приложения. Введите его.</string>
     <string name="backup_pw_title">Пароль аккаунта</string>
     <string name="backup_pw_policy">От 12 знаков, и среди них два вида из четырёх: строчные буквы, заглавные, цифры, другие знаки. Или любые 20 знаков</string>
     <string name="backup_pw_hint">Четыре несвязанных слова подряд надёжнее короткого «Пароль123!» и запоминаются легче. Пробелы можно.</string>
@@ -577,7 +577,7 @@
     <!-- UI-2: scan invite + member-list + delete -->
     <string name="rosters_scan">Принять приглашение</string>
     <string name="rosters_scan_prompt">Наведите камеру на QR приглашения</string>
-    <string name="rosters_scan_invalid">Это не приглашение в канал/группу</string>
+    <string name="rosters_scan_invalid">Это не приглашение в канал или группу</string>
     <string name="rosters_err_load">Не удалось загрузить список. Попробуйте ещё раз чуть позже.</string>
     <string name="rosters_err_accept">Не удалось принять приглашение. Попробуйте ещё раз.</string>
     <string name="rosters_err_view_load">Не удалось загрузить канал. Вернитесь назад и откройте его снова.</string>
@@ -601,10 +601,10 @@
     <string name="rosters_member_role">%1$s · %2$s</string>
     <!-- UI-3: roster-view (channel feed + composer + menu) -->
     <string name="rosters_view_menu">Меню канала</string>
-    <string name="rosters_posts_empty">Постов пока нет.</string>
+    <string name="rosters_posts_empty">Постов пока нет</string>
     <string name="rosters_post_hint">Сообщение в канал…</string>
     <string name="rosters_post_send">Опубликовать</string>
-    <string name="rosters_delete_title">Удалить?</string>
+    <string name="rosters_delete_title">Удалить канал?</string>
     <string name="rosters_delete_confirm">Удалить «%1$s»? Это снимет всех подписчиков.</string>
     <!-- ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH: invite pushed straight to a contact -->
     <string name="rosters_invite_member">Пригласить контакт</string>
@@ -635,7 +635,7 @@
     <string name="chat_msg_needs_newer_app">Это сообщение требует более новой версии Min</string>
     <!-- TASK-417: удаление сообщения у себя или у всех -->
     <string name="chat_msg_delete_title">Удалить сообщение?</string>
-    <string name="chat_msg_delete_warning">«Удалить у всех» попросит приложение собеседника тоже стереть сообщение. Удаление не гарантировано: у собеседника могла остаться копия в его бэкапе, и восстановление из бэкапа вернёт сообщение.</string>
+    <string name="chat_msg_delete_warning">«Удалить у всех» попросит приложение собеседника тоже стереть сообщение. Удаление не гарантировано: у собеседника могла остаться резервная копия, и восстановление из неё вернёт сообщение.</string>
     <string name="chat_msg_delete_for_me">Удалить у себя</string>
     <string name="chat_msg_delete_for_everyone">Удалить у всех</string>
     <!-- MSGR-BLOCK-unblock-ui: Settings entry-point для разблокировки контактов -->
@@ -673,7 +673,7 @@
     <string name="group_add_confirm">Добавить</string>
     <string name="group_add_no_candidates">Все ваши контакты уже в этой группе.</string>
     <string name="group_chat_menu">Меню группы</string>
-    <string name="group_chat_remove_member">Удалить участника</string>
+    <string name="group_chat_remove_member">Исключить участника</string>
     <string name="group_chat_leave">Покинуть группу</string>
     <string name="group_members_title">Участники</string>
     <string name="group_members_you">%1$s (вы)</string>
@@ -685,8 +685,8 @@
     <string name="group_chat_only_inviter_banner">Группу пока подтвердил только пригласивший</string>
     <string name="group_chat_block_member">Заблокировать</string>
     <string name="group_chat_unblock_member">Разблокировать</string>
-    <string name="group_chat_invite_qr">Показать QR приглашение</string>
-    <string name="group_invite_qr_title">QR приглашение в группу</string>
+    <string name="group_chat_invite_qr">Показать QR-приглашение</string>
+    <string name="group_invite_qr_title">QR-приглашение в группу</string>
     <string name="group_invite_qr_body">Покажите этот QR другу или гостю. Один QR — одно приглашение; для следующего человека сгенерируйте новый.</string>
     <string name="group_invite_qr_generating">Готовим приглашение…</string>
     <string name="group_invite_qr_failed">Не удалось подготовить приглашение. Закройте и попробуйте ещё раз.</string>
@@ -808,7 +808,7 @@
     <string name="verify_scan">Сканировать QR собеседника</string>
     <string name="verify_peer_address">Адрес контакта</string>
     <string name="verify_own_address">Ваш адрес</string>
-    <string name="msg_status_stored_on_node">На узле, адресат ещё не забрал</string>
+    <string name="msg_status_stored_on_node">На узле, получатель ещё не забрал</string>
     <!-- ONBOARD-PQ-BOUND-NOT-IN-UI: состояние знакомства, а не связи. -->
     <string name="pq_core_only">Ключ собеседника ещё в пути — придёт, когда вы оба будете на связи</string>
     <string name="pq_unknown">Пока не знаем этот адрес — ждём, когда он появится в сети</string>
@@ -965,7 +965,7 @@
     <string name="file_uploading_no_percent">Выгрузка на узел</string>
     <string name="file_upload_cancel">Остановить выгрузку</string>
     <string name="file_on_node">На узле: получатель скачает без вас</string>
-    <string name="file_node_refused">Узел не принял: скачает, когда вы оба онлайн</string>
+    <string name="file_node_refused">Узел не принял: скачается, когда вы оба будете на связи</string>
     <string name="file_upload_needs_network">Для выгрузки включите сеть</string>
     <string name="file_gone">Удалён с устройства</string>
     <string name="data_nothing">Файлов на устройстве нет</string>
