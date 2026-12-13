@@ -53,6 +53,10 @@ data class ChatMsg(
     val timeMs: Long,
     val sendId: String? = null,
     val status: MsgStatus = MsgStatus.SENDING,
+    // TASK-711: why the node gave up on this send, from its `Failed` receipt;
+    // `null` while the send is not failed or the node named nothing. Live
+    // only: history does not carry the node's reason.
+    val failure: SendFailure? = null,
     val verified: Boolean = true,
     // MSGR-REPLY R3+persist: the quote snapshot (self-contained, not a reply-to id).
     // Persisted: history backfill restores it from messages.db v7

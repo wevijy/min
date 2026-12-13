@@ -82,6 +82,7 @@ enum class ChatElement(val place: ChatPlace) {
 
     DELIVERY_MARK(ChatPlace.BUBBLE),
     FAILED_WORDS(ChatPlace.BUBBLE),
+    FAILED_REASON(ChatPlace.BUBBLE),
     WAIT_WORDS(ChatPlace.BUBBLE),
     UNVERIFIED_MARK(ChatPlace.BUBBLE),
     EPHEMERAL_BADGE(ChatPlace.BUBBLE),
@@ -101,6 +102,7 @@ enum class ChatElement(val place: ChatPlace) {
     DELETE(ChatPlace.MESSAGE_MENU),
 
     DETAILS_STATE(ChatPlace.MESSAGE_DETAILS),
+    DETAILS_REASON(ChatPlace.MESSAGE_DETAILS),
     DETAILS_SENT_AT(ChatPlace.MESSAGE_DETAILS),
     DETAILS_NEXT(ChatPlace.MESSAGE_DETAILS),
 

@@ -10,6 +10,7 @@ import org.min.android.ui.chat.ReplyTarget
 import org.min.android.ui.chat.asReplyTarget
 import org.min.android.ui.chat.indexOfReplyTarget
 import org.min.android.ui.chat.previewText
+import org.min.android.ui.chat.sendFailureOf
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.ReactionSide
 import uniffi.min_ffi.SendStatus
@@ -346,6 +347,24 @@ object NodeStateReducer {
      */
     fun receiptStatus(current: MsgStatus, incoming: MsgStatus): MsgStatus =
         if (current == MsgStatus.DELIVERED) current else incoming
+
+    /**
+     * TASK-711: [msg] after the node's receipt [status]. A `Failed` receipt
+     * leaves its reason on the bubble ([SendFailure]); any state but failed
+     * carries none, so a retried message does not keep the last one.
+     */
+    fun applyReceipt(msg: ChatMsg, status: SendStatus): ChatMsg {
+        val incoming = when (status) {
+            is SendStatus.Delivered -> MsgStatus.DELIVERED
+            is SendStatus.Failed -> MsgStatus.FAILED
+            is SendStatus.WaitingForPeer -> MsgStatus.WAITING
+            is SendStatus.StoredOnNode -> MsgStatus.STORED_ON_NODE
+            else -> MsgStatus.SENDING
+        }
+        val next = receiptStatus(msg.status, incoming)
+        val failure = if (next == MsgStatus.FAILED && status is SendStatus.Failed) sendFailureOf(status.reason) else null
+        return msg.copy(status = next, failure = failure)
+    }
 
     /**
      * TASK-515 (2): the chat-list row after the message [editedId] of [list]

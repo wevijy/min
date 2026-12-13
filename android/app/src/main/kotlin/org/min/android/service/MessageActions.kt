@@ -1097,7 +1097,8 @@ class MessageActions internal constructor(
     private fun markFailed(peerHashHex: String, sendId: String) {
         val list = msgMap[peerHashHex] ?: return
         val i = list.indexOfFirst { it.sendId == sendId }
-        if (i >= 0) list[i] = list[i].copy(status = MsgStatus.FAILED)
+        // TASK-711: the app's own refusal; a node's earlier reason no longer holds.
+        if (i >= 0) list[i] = list[i].copy(status = MsgStatus.FAILED, failure = null)
         publish()
     }
 
@@ -1122,7 +1123,7 @@ class MessageActions internal constructor(
         val list = msgMap[peerHashHex] ?: return
         val sendId = msg.sendId ?: return
         val i = list.indexOfFirst { it.sendId == sendId }
-        if (i >= 0) list[i] = list[i].copy(status = MsgStatus.SENDING)
+        if (i >= 0) list[i] = list[i].copy(status = MsgStatus.SENDING, failure = null)
         publish()
         val binder = AppContainer.binder.value
         if (binder == null) {

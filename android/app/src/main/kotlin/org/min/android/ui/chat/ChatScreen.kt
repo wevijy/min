@@ -522,8 +522,8 @@ fun ChatScreen(
         }
         // TASK-658: new messages arrive in motion, a sent one out of the input bar.
         val arrivals = rememberFeedArrivals(messages)
-        // TASK-691: the one bubble that says how long it waits.
-        val waitingId = remember(messages) { lastWaitingId(messages) }
+        // TASK-691: the one bubble that says how long it waits; TASK-711: and the one that says why it failed.
+        val wordsIds = remember(messages) { setOfNotNull(lastWaitingId(messages), lastFailedId(messages)) }
         val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = HIGHLIGHT_ALPHA)
         AnimatedContent(mode, Modifier.fillMaxSize(), transitionSpec = { MinMotion.contentSwap() }, label = "chat-feed") { shown ->
             if (shown == FeedMode.RESULTS) {
@@ -578,7 +578,7 @@ fun ChatScreen(
                         }
                         Bubble(
                             msg,
-                            waitShown = msg.id == waitingId,
+                            wordsShown = msg.id in wordsIds,
                             // TASK-691: details of one's own message; a note in Saved went nowhere.
                             detailsTo = peerName.takeIf { msg.mine && !isSaved },
                             modifier = Modifier

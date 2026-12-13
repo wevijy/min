@@ -870,16 +870,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 signals.onMessageReceived(ev.sourceHashHex)
             }
             is NodeEvent.SendReceipt -> {
-                val st = when (ev.status) {
-                    is SendStatus.Delivered -> MsgStatus.DELIVERED
-                    is SendStatus.Failed -> MsgStatus.FAILED
-                    is SendStatus.WaitingForPeer -> MsgStatus.WAITING
-                    is SendStatus.StoredOnNode -> MsgStatus.STORED_ON_NODE
-                    else -> MsgStatus.SENDING
-                }
+                // TASK-711: a failed send keeps the node's reason for its bubble.
                 msgMap.values.forEach { list ->
                     val i = list.indexOfFirst { it.sendId == ev.sendId }
-                    if (i >= 0) list[i] = list[i].copy(status = NodeStateReducer.receiptStatus(list[i].status, st))
+                    if (i >= 0) list[i] = NodeStateReducer.applyReceipt(list[i], ev.status)
                 }
                 // MSGR-ATTACH-progress: remove the progress on the final
                 // Delivered/Failed (Sending → progress keeps going

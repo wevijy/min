@@ -41,6 +41,8 @@ class ChatScreenPlacesTest {
             "TRUST_BANNER_CLOSE", // 2026-12-13 q.15: the strip closes
             "PHOTO_ORIGINAL_NOTE", // TASK-716: the original goes as is, with the place it was taken
             "PHOTO_CLEAN_LOCATION", // TASK-715: the switch that removes the place at the original
+            "FAILED_REASON", // TASK-711: why the last undelivered was not delivered
+            "DETAILS_REASON", // TASK-711: the same in «Подробнее о сообщении»
         )
     }
 

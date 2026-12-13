@@ -39,6 +39,13 @@ internal fun ChatMsg.inTransit(): Boolean = mine && !system && shownStatus() in 
  */
 internal fun lastWaitingId(messages: List<ChatMsg>): String? = messages.lastOrNull { it.inTransit() }?.id
 
+/**
+ * TASK-711: the one message whose bubble says why it was not delivered —
+ * the last of one's own that failed, as [lastWaitingId] is for the waiting.
+ */
+internal fun lastFailedId(messages: List<ChatMsg>): String? =
+    messages.lastOrNull { it.mine && !it.system && it.shownStatus() == MsgStatus.FAILED }?.id
+
 /** The full words of a delivery state; [read] only counts for a delivered message. */
 @StringRes
 internal fun statusWords(status: MsgStatus, read: Boolean): Int = when {
@@ -92,7 +99,7 @@ internal fun MessageDetailsSheet(
 }
 
 @Composable
-private fun MessageDetails(msg: ChatMsg, peerName: String, showRead: Boolean, nowMs: Long) {
+internal fun MessageDetails(msg: ChatMsg, peerName: String, showRead: Boolean, nowMs: Long) {
     val ctx = LocalContext.current
     val status = msg.shownStatus()
     val read = showRead && msg.readAtMs != null
@@ -138,6 +145,14 @@ private fun MessageDetails(msg: ChatMsg, peerName: String, showRead: Boolean, no
                 state,
                 color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyLarge,
+            )
+        }
+        // TASK-711: why the node gave up on it, in words.
+        msg.failure?.takeIf { status == MsgStatus.FAILED }?.let { failure ->
+            DetailLine(
+                stringResource(R.string.msg_details_reason),
+                stringResource(failure.words),
+                Modifier.chatTag(ChatElement.DETAILS_REASON),
             )
         }
         DetailLine(

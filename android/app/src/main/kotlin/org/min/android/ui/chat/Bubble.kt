@@ -48,6 +48,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -147,8 +148,9 @@ fun Bubble(
     // TASK-667: where the quote's thumbnail comes from; `null` = icons only.
     quoteThumbs: QuoteThumbs? = null,
     // TASK-691: this is the last of one's own still on its way; its status
-    // says in words how long it waits ("Ждёт адресата · 2 ч").
-    waitShown: Boolean = false,
+    // says in words how long it waits ("Ждёт адресата · 2 ч"). TASK-711: or
+    // the last of one's own not delivered; it says why, when the node named it.
+    wordsShown: Boolean = false,
     // TASK-691: the peer "Message details" speaks of; `null` offers no details.
     detailsTo: String? = null,
 ) {
@@ -276,7 +278,7 @@ fun Bubble(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BubbleReactions(msg, Modifier.weight(1f))
-                BubbleStatus(msg, ephemeral, time, showRead, waitShown)
+                BubbleStatus(msg, ephemeral, time, showRead, wordsShown)
             }
             // TASK-182 item 7: actions live in a bottom sheet (MessageActionSheet);
             // TASK-691: details open from it ([BubbleSheets]).
@@ -482,50 +484,63 @@ private fun BubbleStatus(
     ephemeral: Boolean,
     time: String,
     showRead: Boolean,
-    waitShown: Boolean,
+    wordsShown: Boolean,
 ) {
     val mine = msg.mine
     val meta = if (mine) MaterialTheme.minColors.bubbleMeMeta else MaterialTheme.minColors.text2
     // TASK-658: one of mine failing while on screen is felt, not only seen.
     HapticOnTurn(mine && msg.status == MsgStatus.FAILED, MinHaptic.Failure)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
-    ) {
-        if (!mine && !msg.verified) {
-            // TASK-190: named, so TalkBack says what the sign warns of.
-            val unverified = stringResource(R.string.chat_unverified)
-            Icon(
-                MinIcons.Warning,
-                contentDescription = unverified,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(14.dp).chatTag(ChatElement.UNVERIFIED_MARK),
+    // TASK-711: the last of mine not delivered says why, above its ⚠ words.
+    val reason = msg.failure?.takeIf { mine && wordsShown && msg.shownStatus() == MsgStatus.FAILED }
+    Column(horizontalAlignment = Alignment.End) {
+        if (reason != null) {
+            Text(
+                stringResource(reason.words),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.labelSmall,
+                textAlign = TextAlign.End,
+                modifier = Modifier.chatTag(ChatElement.FAILED_REASON),
             )
         }
-        if (ephemeral) {
-            Icon(
-                MinIcons.Clock,
-                contentDescription = stringResource(R.string.chat_ephemeral_badge),
-                tint = meta,
-                modifier = Modifier.size(11.dp).chatTag(ChatElement.EPHEMERAL_BADGE),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
+        ) {
+            if (!mine && !msg.verified) {
+                // TASK-190: named, so TalkBack says what the sign warns of.
+                val unverified = stringResource(R.string.chat_unverified)
+                Icon(
+                    MinIcons.Warning,
+                    contentDescription = unverified,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(14.dp).chatTag(ChatElement.UNVERIFIED_MARK),
+                )
+            }
+            if (ephemeral) {
+                Icon(
+                    MinIcons.Clock,
+                    contentDescription = stringResource(R.string.chat_ephemeral_badge),
+                    tint = meta,
+                    modifier = Modifier.size(11.dp).chatTag(ChatElement.EPHEMERAL_BADGE),
+                )
+            }
+            if (msg.viaRelay) {
+                Icon(
+                    MinIcons.ViaRelay,
+                    contentDescription = stringResource(R.string.chat_via_relay),
+                    tint = meta,
+                    modifier = Modifier.size(11.dp).chatTag(ChatElement.VIA_RELAY),
+                )
+            }
+            Text(
+                time,
+                color = meta,
+                style = MaterialTheme.typography.labelSmall,
             )
+            // Unit 12: a note in "Favourites" has no delivery states —
+            // the whole row of badges is turned off for it.
+            if (mine && msg.status != MsgStatus.LOCAL) DeliveryMark(msg, showRead, wordsShown, meta)
         }
-        if (msg.viaRelay) {
-            Icon(
-                MinIcons.ViaRelay,
-                contentDescription = stringResource(R.string.chat_via_relay),
-                tint = meta,
-                modifier = Modifier.size(11.dp).chatTag(ChatElement.VIA_RELAY),
-            )
-        }
-        Text(
-            time,
-            color = meta,
-            style = MaterialTheme.typography.labelSmall,
-        )
-        // Unit 12: a note in "Favourites" has no delivery states —
-        // the whole row of badges is turned off for it.
-        if (mine && msg.status != MsgStatus.LOCAL) DeliveryMark(msg, showRead, waitShown, meta)
     }
 }
 
@@ -537,10 +552,10 @@ private fun BubbleStatus(
  * Read draws ✓✓ in the bubble's ink, so it is told from delivered by colour
  * as well as by the second check. The seven states live in "Message
  * details"; TalkBack still hears each one here ([statusWords]). The last of
- * one's own still on its way says in words how long it waits ([waitShown]).
+ * one's own still on its way says in words how long it waits ([wordsShown]).
  */
 @Composable
-private fun DeliveryMark(msg: ChatMsg, showRead: Boolean, waitShown: Boolean, meta: Color) {
+private fun DeliveryMark(msg: ChatMsg, showRead: Boolean, wordsShown: Boolean, meta: Color) {
     val read = showRead && msg.readAtMs != null
     // TASK-515 (1): a read message was delivered, whatever receipt came last.
     val status = msg.shownStatus()
@@ -554,7 +569,7 @@ private fun DeliveryMark(msg: ChatMsg, showRead: Boolean, waitShown: Boolean, me
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.chatTag(ChatElement.FAILED_WORDS),
         )
-    } else if (waiting && waitShown) {
+    } else if (waiting && wordsShown) {
         val age = ageText(ageOf(rememberMinuteClock() - msg.timeMs))
         Text(
             stringResource(R.string.msg_wait_line, stringResource(waitWords(status)), age),
