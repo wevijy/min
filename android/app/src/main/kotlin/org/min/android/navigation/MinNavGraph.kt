@@ -182,6 +182,14 @@ fun MinNavGraph(
     }
     // A-S1-S4b: an activity-scoped VM at the graph level — needed for the global
     // desync prompt over any screen (the NavHost below hosts it).
+    // TASK-721: the account exists from onboarding's name step on, so
+    // `isOnboarded` turns true mid-onboarding. A new start destination
+    // rebuilds the graph and resets the back stack to "Chats", past
+    // onboarding's own end (the service start, the phrase). The start is the
+    // one the controller's graph already has: it outlives a gate too.
+    val startDestination = remember(navController) {
+        navController.startRouteOrNull() ?: if (isOnboarded) Routes.MAIN else Routes.ONBOARDING
+    }
     val rootActivity = LocalActivity.current as ComponentActivity
     val rootNodeVm: NodeViewModel = viewModel(viewModelStoreOwner = rootActivity)
     val rootUi by rootNodeVm.state.collectAsStateWithLifecycle()
@@ -204,7 +212,7 @@ fun MinNavGraph(
     CompositionLocalProvider(LocalSharedTransitionScope provides this) {
     NavHost(
         navController = navController,
-        startDestination = if (isOnboarded) Routes.MAIN else Routes.ONBOARDING,
+        startDestination = startDestination,
         modifier = Modifier.fillMaxSize(),
         // TASK-605: the library default is a 700 ms fade.
         enterTransition = { MinMotion.screenEnter() },
@@ -489,3 +497,11 @@ fun MinNavGraph(
     }
     }
 }
+
+/** The start route of the graph [NavHost] set before, or null before the first one. */
+private fun NavHostController.startRouteOrNull(): String? =
+    try {
+        graph.startDestinationRoute
+    } catch (_: IllegalStateException) {
+        null
+    }
