@@ -215,6 +215,52 @@ class OriginalPhotoLocationTest {
         assertTrue("live control: the same PNG as is", picture("png", png, false, PhotoChoice.ORIGINAL) is PictureSend.Inline)
     }
 
+    /**
+     * TASK-715, review of `683cf157`: the cut after a refused clean is
+     * accepted only if what remains holds no location. Two shapes where the
+     * strip leaves one: a second Exif APP1 whose GPS IFD hangs off IFD1
+     * (where the scrubber does not look), and a segment that does not parse,
+     * so the strip copies the rest — a motion clip with its location — as it
+     * is. Either the send is refused, or no planted location is in its bytes.
+     */
+    @Test
+    fun an_original_cut_after_a_refused_clean_carries_no_location() {
+        val plain = jpeg(plain(320, 240))
+        val latitude = TestExif.rationals(TestExif.LATITUDE, false)
+        val secondExif = TestExif.insert(TestExif.insert(plain, TestContainer.exifWithGpsInIfd1()), TestExif.app1()) +
+            TestExif.app1()
+        val photo = TestExif.photo(plain(320, 240))
+        val eoi = photo.size - 2
+        val broken = photo.copyOfRange(0, eoi) + byteArrayOf(0xFF.toByte(), 0xC4.toByte(), 0xFF.toByte(), 0xFF.toByte()) +
+            photo.copyOfRange(eoi, photo.size) + TestContainer.motionClip()
+        val verdicts = listOf(
+            Triple("a second Exif with GPS off IFD1", secondExif, listOf(latitude)),
+            Triple("a segment that does not parse, a clip behind it", broken, listOf(TestContainer.bytes(TestContainer.ISO6709))),
+        ).map { (name, source, planted) ->
+            try {
+                assertTrue("$name: premise, the clean refuses it", PhotoLocation.clean(source) is PhotoLocation.Clean.Refused)
+                for (needle in planted) assertTrue("$name: premise, planted", TestExif.indexOf(source, needle) >= 0)
+                val send = picture("jpg", source, false, PhotoChoice.ORIGINAL_CLEANED)
+                // Execution proof: which way each shape went, in the report's stdout.
+                println("$name: ${if (send is PictureSend.Inline) "sent, cut=${send.cut}" else send.toString()}")
+                when (send) {
+                    PictureSend.Unclean -> Unit
+                    is PictureSend.Inline -> for (needle in planted) {
+                        assertFalse("$name: sent with its location", TestExif.indexOf(send.bytes, needle) >= 0)
+                    }
+                    else -> error("$name: $send")
+                }
+                "$name ok"
+            } catch (e: AssertionError) {
+                "${e.message}"
+            }
+        }
+        assertEquals(
+            listOf("a second Exif with GPS off IFD1 ok", "a segment that does not parse, a clip behind it ok"),
+            verdicts,
+        )
+    }
+
     /** "Saved" keeps a picture on the device, but a note there can be forwarded later. */
     @Test
     fun an_original_into_saved_leaves_without_its_location() {

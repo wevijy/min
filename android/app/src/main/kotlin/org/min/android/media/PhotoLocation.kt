@@ -233,8 +233,9 @@ object PhotoLocation {
      * TASK-715 (decision 2026-12-13): [source] without its location, by
      * request. The lossless [clean] first; what it refuses (fail closed) is
      * [strip]ped instead, which cuts off what follows the image and every
-     * XMP, and the platform reader must then find no location in the result.
-     * Not a JPEG, or nothing left to cut, or a location still read: refused.
+     * XMP, and the result must then pass [clean] itself (review of
+     * `683cf157`: the strip copies a part it does not parse as it is).
+     * Not a JPEG, nothing left to cut, or a cut [clean] refuses: refused.
      *
      * Suspends: both passes copy the picture, up to `MAX_SOURCE_BYTES`, and
      * run off the main thread whoever calls it (`BlockingKdfPolicyTest`).
@@ -246,7 +247,10 @@ object PhotoLocation {
         }
         if (refused == Reason.NOT_JPEG) return@withContext Scrubbed.Refused(refused)
         val cut = strip(source)
-        if (cut === source || readsLocation(cut, cut.indices)) Scrubbed.Refused(refused) else Scrubbed.Cut(cut)
+        // The cut is accepted only as the strict clean accepts it: the strip copies
+        // what it does not parse as it is, and one platform read is not the whole file.
+        val checked = if (cut === source) null else clean(cut) as? Clean.Cleaned
+        if (checked == null) Scrubbed.Refused(refused) else Scrubbed.Cut(checked.bytes)
     }
 
     /** Whether the platform reader finds a location in the JPEG at [range] of [b]; unreadable counts as found. */
