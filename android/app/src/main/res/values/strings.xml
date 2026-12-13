@@ -270,7 +270,6 @@
 
     <!-- chat -->
     <string name="chat_input">Message</string>
-    <string name="chat_conn_online">Online</string>
     <!-- MSGR-TYPING: typing indicator (replaces conn-status while peer actively typing). -->
     <string name="chat_typing">typing…</string>
     <!-- SCRSEC-2 M3: service line about the peer's screenshot -->
@@ -331,7 +330,7 @@
     <string name="msg_status_read">Read</string>
     <string name="msg_status_failed">Not delivered</string>
     <string name="msg_status_waiting">Waiting for recipient</string>
-    <string name="msg_status_awaiting_transport">Waiting for a network</string>
+    <string name="msg_status_awaiting_transport">Waiting for a connection</string>
     <string name="msg_retry_hint">Tap to send again</string>
     <!-- Unit 11: pinning a chat to the top of the list (device-local). -->
     <string name="saved_title">Saved</string>
@@ -381,7 +380,7 @@
     <string name="chat_gif_badge" translatable="false">GIF</string>
     <!-- A-S4d: Secure-session indicator. Tap by gray = init handshake. -->
     <string name="chat_secure_session">Secure connection</string>
-    <string name="attach_image">Image</string>
+    <string name="attach_image">Photo</string>
     <string name="attach_too_large">The file is larger than %1$d MB and was not sent.</string>
     <string name="attach_file">File</string>
     <!-- MSGR-VOICE: voice-notes -->
@@ -766,10 +765,6 @@
     <!-- The card as a loop of QR codes: a third carrier, without a network. -->
     <string name="intro_qr_progress">Collected %1$d of %2$d</string>
     <string name="intro_qr_corrupt">Read wrong — collecting again</string>
-    <string name="image_send_title">Send photo</string>
-    <string name="image_send_body">Shrunk from %1$s to %2$s, so it travels in %3$d packets instead of %4$d. The original goes as-is and will occupy the air for a long time.</string>
-    <string name="image_send_compressed">Send shrunk</string>
-    <string name="image_send_original">Send original</string>
     <string name="image_send_undecodable">This is not an image — nothing to send.</string>
     <string name="image_send_original_over_limit">The original is over the file send limit (Settings → Data and storage). Nothing was sent: send it shrunk.</string>
     <string name="about_license_title">Licences</string>
@@ -1257,4 +1252,47 @@
     <string name="about_counters">Counters</string>
     <string name="about_report_label">Bug report</string>
     <string name="about_journal_info">Errors and counters, without names, addresses or message texts. Stays on the phone until you share it, and starts afresh when you clear it.</string>
+    <!-- TASK-691: the chat screen redesign -->
+    <string name="chat_peer_near">nearby</string>
+    <string name="chat_peer_near_via">nearby · %1$s</string>
+    <string name="chat_peer_online">online</string>
+    <string name="chat_peer_seen">online %1$s ago</string>
+    <string name="chat_peer_away">not online</string>
+    <string name="chat_age_min">%1$d min</string>
+    <string name="chat_age_hour">%1$d h</string>
+    <string name="chat_age_day">%1$d d</string>
+    <string name="msg_wait_line">%1$s · %2$s</string>
+    <string name="msg_status_on_node_short">On a node</string>
+    <string name="chat_msg_details">Message details</string>
+    <string name="msg_details_title">About this message</string>
+    <string name="msg_details_sent">Sent</string>
+    <string name="msg_details_to">To</string>
+    <string name="msg_details_next_sending">It is leaving now. If %1$s is not online, it waits and leaves by itself.</string>
+    <string name="msg_details_next_waiting">It leaves by itself when %1$s is online. If it is not delivered within 7 days, it becomes “Not delivered”, and you can send it again.</string>
+    <string name="msg_details_next_transport">Wi-Fi and Bluetooth are off in Min, so there is nothing to send it with. It leaves by itself once one is on.</string>
+    <string name="msg_details_next_node">It waits on a node. %1$s picks it up when online; your phone does not have to wait.</string>
+    <string name="msg_details_next_delivered">It reached the other phone.</string>
+    <string name="msg_details_next_read">It has been read.</string>
+    <string name="msg_details_next_failed">It did not get through. Send it again from the message menu.</string>
+    <string name="msg_details_no_history">The phone keeps no history of the steps: only where the message is now.</string>
+    <string name="chat_empty_near">%1$s is nearby — write, the message arrives at once.</string>
+    <string name="chat_empty_online">%1$s is online — write, the message leaves at once.</string>
+    <string name="chat_empty_away">Write — the message waits and leaves when %1$s is online.</string>
+    <string name="photo_preview_close">Close</string>
+    <string name="photo_caption_hint">Caption…</string>
+    <string name="photo_cost_shrunk">Normal quality — %1$s. Hold Send to send the original.</string>
+    <string name="photo_cost_single">Photo — %1$s.</string>
+    <string name="photo_send_original">Send original · %1$s</string>
+    <plurals name="photo_original_banner">
+        <item quantity="one">Original — %1$s: %2$d time more packets, and it takes as much longer.</item>
+        <item quantity="other">Original — %1$s: %2$d times more packets, and it takes as much longer.</item>
+    </plurals>
+    <string name="photo_original_close">Send normal quality instead</string>
+    <string name="photo_original_over_limit">The original is larger than %1$s — it cannot be sent this way.</string>
+    <string name="profile_link_label">Connection</string>
+    <string name="profile_link_footer">For sorting out problems with the connection.</string>
+    <string name="profile_secure_on">Established</string>
+    <string name="profile_secure_pending">Establishing…</string>
+    <string name="profile_secure_off">Tap to establish</string>
+    <string name="sec_unverified_banner_close">Hide this note</string>
 </resources>

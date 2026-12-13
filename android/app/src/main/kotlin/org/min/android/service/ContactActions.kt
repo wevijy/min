@@ -130,6 +130,20 @@ class ContactActions internal constructor(
     }
 
     /**
+     * TASK-691: when this device last heard [hash] — its announce or its
+     * keys (`NodeApi.peerLastHeardMs`, a store read); `null` when never, or
+     * when the read failed. The chat header says "seen N ago" from it, never
+     * from the last message, which may be one's own.
+     */
+    suspend fun peerLastHeardMs(hash: String): Long? {
+        val identity = app.activeIdentity ?: return null
+        val heard = withContext(Dispatchers.IO) {
+            runCatching { app.nodeRepository.peerLastHeardMs(identity, hash) }.getOrNull()
+        }
+        return heardAfterCard(heard, contactStore.cardImportedAt(hash))
+    }
+
+    /**
      * SEC-15 TOFU: whether confirmation is needed before sending to this contact.
      * `true` = the contact is NOT QR-verified AND the user has not yet confirmed
      * sending to them (one-time ack). A verified contact → `false` (no dialog).
@@ -198,6 +212,14 @@ class ContactActions internal constructor(
 
     /** MSGR-BLOCK (mute-only): whether the contact's missed-message notifications are muted. */
     fun isContactMuted(hash: String): Boolean = contactStore.isMuted(hash)
+
+    /** TASK-691: the "not verified" strip of [hash]'s chat was closed (sealed at rest). */
+    fun isTrustBannerClosed(hash: String): Boolean = contactStore.isTrustBannerClosed(hash)
+
+    /** TASK-691: close the "not verified" strip of [hash]'s chat for good. */
+    fun closeTrustBanner(hash: String) {
+        contactStore.closeTrustBanner(hash)
+    }
 
     /** Set/clear mute (sealed at rest, SEC-1c). Mute ≠ block: */
     fun setContactMuted(hash: String, muted: Boolean) {
@@ -383,3 +405,12 @@ internal fun seedContactChats(
 ): Boolean = contacts.fold(false) { added, hash ->
     seedIntroducedChat(chats, hash, nameFor(hash), hash in blocked) || added
 }
+
+/**
+ * TASK-691: [heardMs] as a sign of the peer, or `null`. Importing a card
+ * stamps the peer's row "heard now" (`intro_card_import`), so a time at or
+ * before the last import ([cardImportedAtMs]) is the card, not the peer: the
+ * header would say "online 1 min ago" of somebody never heard.
+ */
+internal fun heardAfterCard(heardMs: Long?, cardImportedAtMs: Long?): Long? =
+    heardMs?.takeIf { cardImportedAtMs == null || it > cardImportedAtMs }

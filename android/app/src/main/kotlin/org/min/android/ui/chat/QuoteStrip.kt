@@ -111,6 +111,7 @@ private val THUMB_SIZE = 36.dp
 internal fun ReplyComposerStrip(quote: QuoteView.Text, thumbs: QuoteThumbs?, onCancel: () -> Unit) {
     Row(
         modifier = Modifier
+            .chatTag(ChatElement.REPLY_STRIP)
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
             .padding(start = MinSpacing.s12, end = MinSpacing.s4, top = MinSpacing.s8)

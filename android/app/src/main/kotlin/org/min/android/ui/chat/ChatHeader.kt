@@ -2,7 +2,6 @@
 package org.min.android.ui.chat
 
 import org.min.android.ui.components.SharedAvatar
-import android.widget.Toast
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.Role
@@ -26,39 +25,55 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import org.min.android.R
-import org.min.android.ui.about.BugReportHost
-import org.min.android.ui.about.BugReportRequest
-import org.min.android.ui.about.PairCode
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.nearby.Presence
+import uniffi.min_ffi.PeerLink
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.minColors
-import kotlinx.coroutines.launch
 
 /**
- * TASK-410: the status line under the peer's name — about the peer only
- * (TASK-574, decision 2026-11-26: how this phone is connected is in
- * Settings → Network). Nearby, or on a live Link through the network; a
- * peer neither shows no line, `null`.
+ * TASK-410, TASK-691: what the line under the peer's name says about the
+ * peer — never about this phone (TASK-574, decision 2026-11-26: how
+ * this phone is connected is in Settings → Network). The line is always
+ * there: an empty one read as "still loading" in the commonest mesh state.
  */
-internal fun chatStatusRes(presence: Presence): Int? = when (presence) {
-    is Presence.Near -> R.string.nearby_presence_near
-    Presence.Far -> R.string.chat_conn_online
-    is Presence.Away -> null
+internal sealed interface PeerLine {
+    /** A direct neighbour, over [links] (Wi-Fi, Bluetooth; TCP is never named). */
+    data class Near(val links: List<PeerLink>) : PeerLine
+
+    /** Heard through a node or over several hops. */
+    data object Online : PeerLine
+
+    /** Not heard now; last heard [age] ago. */
+    data class Seen(val age: Age) : PeerLine
+
+    /** Not heard now, and never heard as far as this phone knows. */
+    data object Away : PeerLine
+}
+
+/**
+ * TASK-691 (decision 2026-12-12): an unreachable peer reads "online
+ * N ago" from [lastHeardMs], the last time this phone heard the peer itself
+ * (`ContactActions.peerLastHeardMs`). The last message of the chat is not
+ * that time — it may be one's own — so without [lastHeardMs] the line says
+ * only "not online".
+ */
+internal fun peerLine(presence: Presence, lastHeardMs: Long?, nowMs: Long): PeerLine = when (presence) {
+    is Presence.Near -> PeerLine.Near(presence.links.filter { it != PeerLink.TCP })
+    Presence.Far -> PeerLine.Online
+    is Presence.Away -> lastHeardMs?.takeIf { it > 0L }?.let { PeerLine.Seen(ageOf(nowMs - it)) } ?: PeerLine.Away
 }
 
 /**
@@ -79,8 +94,10 @@ internal fun ChatHeader(
     isSaved: Boolean,
     peerStatus: String?,
     verified: Boolean,
-    /** TASK-410: where the peer is heard; [Presence.Away] shows no line (TASK-574). */
+    /** TASK-410: where the peer is heard. */
     presence: Presence,
+    /** TASK-691: when this phone last heard the peer; `null` = never, or not read yet. */
+    lastHeardMs: Long? = null,
     isPeerTyping: Boolean,
     /// ONBOARD-PQ-BOUND-NOT-IN-UI: the peer acquaintance state.
     /// `null` — not read yet (first frame), or this is the Saved chat.
@@ -91,8 +108,6 @@ internal fun ChatHeader(
     onTtlSelect: (Int?) -> Unit,
     muted: Boolean,
     onMutedToggle: () -> Unit,
-    secureEstablished: Boolean,
-    securePending: Boolean,
     // Unit 13: search in this chat. Also present in the Saved chat — notes are searched
     // by exactly the same path as conversations (unit 12 put them into the outbox
     // for exactly this purpose).
@@ -100,9 +115,6 @@ internal fun ChatHeader(
     onSearchToggle: () -> Unit,
     onBack: () -> Unit,
     onVerify: () -> Unit,
-    onEstablishSecure: () -> Unit,
-    /** TASK-361: ask the peer for a pair bug report; the pair code, or null. */
-    onAskBugReport: suspend () -> PairCode?,
     /** TASK-564: the name and avatar open the contact; null in Saved. */
     onOpenProfile: (() -> Unit)? = null,
 ) {
@@ -119,7 +131,7 @@ internal fun ChatHeader(
             .padding(start = MinSpacing.s12, end = MinSpacing.s12, top = MinSpacing.s8, bottom = MinSpacing.s12),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) {
+        IconButton(onClick = onBack, modifier = Modifier.chatTag(ChatElement.BACK)) {
             Icon(MinIcons.Back, stringResource(R.string.nav_back), tint = MaterialTheme.colorScheme.onSurface)
         }
         // The avatar is the same target as the name: one stop for TalkBack.
@@ -134,7 +146,7 @@ internal fun ChatHeader(
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f, fill = false).chatTag(ChatElement.PEER_NAME),
                 )
                 // The timer left the header for the menu; the clock by the
                 // name keeps an active one visible.
@@ -143,7 +155,7 @@ internal fun ChatHeader(
                         MinIcons.Clock,
                         stringResource(R.string.chat_ephemeral),
                         tint = MaterialTheme.minColors.text2,
-                        modifier = Modifier.padding(start = MinSpacing.s8).size(16.dp),
+                        modifier = Modifier.padding(start = MinSpacing.s8).size(16.dp).chatTag(ChatElement.EPHEMERAL_CLOCK),
                     )
                 }
                 if (verified) {
@@ -151,7 +163,7 @@ internal fun ChatHeader(
                         MinIcons.Check2,
                         stringResource(R.string.chat_identity_verified),
                         tint = MaterialTheme.minColors.ok,
-                        modifier = Modifier.padding(start = MinSpacing.s8).size(18.dp),
+                        modifier = Modifier.padding(start = MinSpacing.s8).size(18.dp).chatTag(ChatElement.VERIFIED_MARK),
                     )
                 }
             }
@@ -163,6 +175,7 @@ internal fun ChatHeader(
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.chatTag(ChatElement.PEER_STATUS),
                 )
             }
             // MSGR-TYPING: the "X is typing…" indicator instead of the conn status
@@ -182,6 +195,7 @@ internal fun ChatHeader(
                     text = stringResource(R.string.chat_typing),
                     color = MaterialTheme.minColors.okInk,
                     style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.chatTag(ChatElement.TYPING),
                 )
             } else if (pqBinding != null && pqBinding != uniffi.min_ffi.PqBinding.BOUND) {
                 // ONBOARD-PQ-BOUND-NOT-IN-UI: while the peer's PQ key has not been fetched,
@@ -214,29 +228,13 @@ internal fun ChatHeader(
                     // and one line cuts it at font scale 1.3 (360 dp wide).
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.chatTag(ChatElement.KEY_STATE),
                 )
             } else {
-                chatStatusRes(presence)?.let { status ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.minColors.okInk),
-                        )
-                        Text(
-                            stringResource(status),
-                            color = MaterialTheme.minColors.okInk,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                }
+                PeerLineText(peerLine(presence, lastHeardMs, rememberMinuteClock()))
             }
         }
-        IconButton(onClick = onSearchToggle) {
+        IconButton(onClick = onSearchToggle, modifier = Modifier.chatTag(ChatElement.SEARCH)) {
             Icon(
                 MinIcons.Search,
                 stringResource(R.string.chat_search_cd),
@@ -249,19 +247,17 @@ internal fun ChatHeader(
         }
         if (!isSaved) Box {
             var moreOpen by remember { mutableStateOf(false) }
-            var bugReport by remember { mutableStateOf<BugReportRequest?>(null) }
-            val scope = rememberCoroutineScope()
-            val ctx = LocalContext.current
-            BugReportHost(bugReport, onDone = { bugReport = null })
-            IconButton(onClick = { moreOpen = true }) {
+            IconButton(onClick = { moreOpen = true }, modifier = Modifier.chatTag(ChatElement.MENU)) {
                 Icon(
                     MinIcons.More,
                     stringResource(R.string.chat_menu_cd),
                     tint = MaterialTheme.colorScheme.onSurface,
                 )
             }
-            // One menu for what used to be three header buttons (timer,
-            // shield, lock), in the prototype's order.
+            // TASK-691 (decision 2026-12-13, question 16): three items,
+            // in the design page's order (1.7). "Secure connection" and "Ask
+            // for a bug report" moved to the contact's own screen, which the
+            // name opens (`VerifyScreen`, "Connection").
             DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_ephemeral)) },
@@ -277,28 +273,7 @@ internal fun ChatHeader(
                         moreOpen = false
                         onTtlMenuOpen(true)
                     },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_verify_cd)) },
-                    leadingIcon = { MenuIcon(MinIcons.Shield) },
-                    onClick = {
-                        moreOpen = false
-                        onVerify()
-                    },
-                )
-                // A-S4d: tap starts EstablishSecureSession; there is no
-                // "disable secure" — after PQ-BODY-1 P1b the 1-1 body goes
-                // through MLS without an opportunistic fallback (fail-closed).
-                // The check follows the real session, not a local toggle.
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_secure_session)) },
-                    leadingIcon = { MenuIcon(MinIcons.Lock) },
-                    trailingIcon = { if (secureEstablished) MenuCheck() },
-                    enabled = !securePending,
-                    onClick = {
-                        moreOpen = false
-                        onEstablishSecure()
-                    },
+                    modifier = Modifier.chatTag(ChatElement.MENU_EPHEMERAL),
                 )
                 // MSGR-BLOCK (mute-only): messages still arrive, only the
                 // missed-message notification is silenced.
@@ -310,23 +285,16 @@ internal fun ChatHeader(
                         moreOpen = false
                         onMutedToggle()
                     },
+                    modifier = Modifier.chatTag(ChatElement.MENU_MUTE),
                 )
-                // TASK-361: the peer gets a code and a prompt; our own report
-                // opens under the same code, so the two name common peers alike.
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_ask_bug_report)) },
-                    leadingIcon = { MenuIcon(MinIcons.Info) },
+                    text = { Text(stringResource(R.string.chat_verify_cd)) },
+                    leadingIcon = { MenuIcon(MinIcons.Shield) },
                     onClick = {
                         moreOpen = false
-                        scope.launch {
-                            val pair = onAskBugReport()
-                            if (pair != null) {
-                                bugReport = BugReportRequest(pair)
-                            } else {
-                                Toast.makeText(ctx, R.string.chat_ask_bug_report_failed, Toast.LENGTH_LONG).show()
-                            }
-                        }
+                        onVerify()
                     },
+                    modifier = Modifier.chatTag(ChatElement.MENU_VERIFY),
                 )
             }
             DropdownMenu(
@@ -361,6 +329,57 @@ internal fun ChatHeader(
     }
 }
 
+/**
+ * TASK-691: the line about the peer. A green dot only where the peer can be
+ * reached now; "not online" is the commonest mesh state, said in the quiet
+ * tone and without a dot (`min-ui`: no peers is not an error).
+ */
+@Composable
+private fun PeerLineText(line: PeerLine) {
+    val reachable = line is PeerLine.Near || line is PeerLine.Online
+    val tone = if (reachable) MaterialTheme.minColors.okInk else MaterialTheme.minColors.text2
+    val text = when (line) {
+        is PeerLine.Near -> line.links.mapNotNull { linkName(it) }
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString(stringResource(R.string.nearby_label_separator))
+            ?.let { stringResource(R.string.chat_peer_near_via, it) }
+            ?: stringResource(R.string.chat_peer_near)
+        PeerLine.Online -> stringResource(R.string.chat_peer_online)
+        is PeerLine.Seen -> stringResource(R.string.chat_peer_seen, ageText(line.age))
+        PeerLine.Away -> stringResource(R.string.chat_peer_away)
+    }
+    Row(
+        modifier = Modifier.chatTag(ChatElement.PEER_LINE),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
+    ) {
+        if (reachable) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(tone),
+            )
+        }
+        Text(
+            text,
+            color = tone,
+            style = MaterialTheme.typography.labelMedium,
+            // Two lines at font scale 1.3: the header leaves the line ~130 dp.
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** The name of a link a neighbour is heard on; TCP is a server, never named. */
+@Composable
+private fun linkName(link: PeerLink): String? = when (link) {
+    PeerLink.WIFI -> stringResource(R.string.nearby_link_wifi)
+    PeerLink.BLE -> stringResource(R.string.nearby_link_ble)
+    PeerLink.TCP -> null
+}
+
 /** Timer choices of the chat menu, in seconds; `null` is "off". */
 private val EPHEMERAL_CHOICES = listOf(null, 3600, 86400)
 
@@ -380,8 +399,8 @@ private fun ChatHeaderCardTakenPreview() {
             presence = Presence.Away(0L), isPeerTyping = false,
             pqBinding = uniffi.min_ffi.PqBinding.CARD_TAKEN, ttlSel = null, ttlMenuOpen = false,
             onTtlMenuOpen = {}, onTtlSelect = {}, muted = false, onMutedToggle = {},
-            secureEstablished = false, securePending = false, searchOpen = false, onSearchToggle = {},
-            onBack = {}, onVerify = {}, onEstablishSecure = {}, onAskBugReport = { null }, onOpenProfile = {},
+            searchOpen = false, onSearchToggle = {},
+            onBack = {}, onVerify = {}, onOpenProfile = {},
         )
     }
 }

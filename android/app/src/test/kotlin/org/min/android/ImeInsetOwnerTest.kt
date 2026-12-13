@@ -77,11 +77,13 @@ class ImeInsetOwnerTest {
         "ui/chat/ImageViewerDialog.kt",
         "ui/chat/VideoPlayerDialog.kt",
         "ui/chat/MediaViewerChrome.kt",
+        // TASK-691: the photo preview, its own edge-to-edge window with a caption field.
+        "ui/chat/PhotoSendPreview.kt",
     )
 
     @Test
     fun the_exception_holds_only_for_edge_to_edge_dialogs() {
-        for (path in listOf("ui/chat/ImageViewerDialog.kt", "ui/chat/VideoPlayerDialog.kt")) {
+        for (path in listOf("ui/chat/ImageViewerDialog.kt", "ui/chat/VideoPlayerDialog.kt", "ui/chat/PhotoSendPreview.kt")) {
             val masked = MainSourceTree.masked(MainSourceTree.file(path).readText())
             assertTrue(
                 "$path no longer opens an edge-to-edge dialog — its insets are the root's again",

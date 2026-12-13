@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.ui.chat
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.min.android.R
+import org.min.android.media.ImageAttachment
+import org.min.android.ui.components.MenuIcon
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.theme.MinHaptic
+import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.theme.MinSpacing
+import org.min.android.ui.theme.minColors
+import org.min.android.ui.theme.rememberMinHaptics
+import org.min.android.ui.theme.softFill
+import org.min.android.ui.takeWithoutSplitting
+
+/**
+ * TASK-691: how many times more packets the original costs than the shrunk
+ * picture, rounded up — the number the banner names once the original is
+ * chosen. Packets, not megabytes: the air time grows with them.
+ */
+internal fun originalCostRatio(originalBytes: Int, shrunkBytes: Int): Int {
+    val shrunk = packetsFor(shrunkBytes).coerceAtLeast(1)
+    return (packetsFor(originalBytes) + shrunk - 1) / shrunk
+}
+
+/**
+ * TASK-691 §4 (decisions 2026-12-12 and 2026-12-13): the picked photo
+ * before it leaves, in place of the old dialog that named packets and showed
+ * no picture.
+ *
+ * - The shrunk picture and its cost are on screen; it is what goes by
+ *   default (MEDIA-IMAGE-RECOMPRESS: no silent loss of quality, so the
+ *   shrinking is named).
+ * - The original hides behind a long press on Send; once chosen, a banner
+ *   says how many times more packets it takes, and the person can go back.
+ *   An original over this device's file limit is not offered: the item says
+ *   why, here, before anything leaves.
+ * - The caption is the draft of the chat, shown and editable: before, the
+ *   draft left as the caption unseen ([caption] is the same text).
+ *
+ * A picture that was not shrunk ([ImageAttachment.Encoded.recompressed]
+ * false — already smaller, or an animation kept as is) has one version and
+ * no choice; it still shows, so the caption is still seen.
+ *
+ * [onSend] keeps the TASK-708 contract: `isOriginal` is true only for the
+ * picked file's own bytes, the only ones that may take the file route.
+ */
+@Composable
+internal fun PhotoSendPreview(
+    original: ByteArray,
+    encoded: ImageAttachment.Encoded,
+    caption: String,
+    onCaption: (String) -> Unit,
+    originalRefused: Boolean,
+    limitText: String,
+    onSend: (type: String, bytes: ByteArray, isOriginal: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        // Its own window, edge to edge: it owns its insets, the keyboard's too
+        // (`ImeInsetOwnerTest`, the own-window exception).
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        SystemBarIconsForTheme()
+        PhotoSendContent(original, encoded, caption, onCaption, originalRefused, limitText, onSend, onDismiss)
+    }
+}
+
+/**
+ * The dialog's own window does not inherit the activity's bar icons: on the
+ * light theme the clock and battery were drawn white on white (seen on the
+ * emulator). Dark icons over a light background, light ones over dark.
+ */
+@Composable
+private fun SystemBarIconsForTheme() {
+    val view = LocalView.current
+    val lightBackground = MaterialTheme.colorScheme.background.luminance() > HALF_LUMINANCE
+    DisposableEffect(view, lightBackground) {
+        val window = (view.parent as? DialogWindowProvider)?.window
+        window?.let { WindowCompat.getInsetsController(it, view) }?.run {
+            isAppearanceLightStatusBars = lightBackground
+            isAppearanceLightNavigationBars = lightBackground
+        }
+        onDispose {}
+    }
+}
+
+private const val HALF_LUMINANCE = 0.5f
+
+@Composable
+private fun PhotoSendContent(
+    original: ByteArray,
+    encoded: ImageAttachment.Encoded,
+    caption: String,
+    onCaption: (String) -> Unit,
+    originalRefused: Boolean,
+    limitText: String,
+    onSend: (type: String, bytes: ByteArray, isOriginal: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val choice = encoded.recompressed
+    var originalChosen by rememberSaveable { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
+        IconButton(onClick = onDismiss, modifier = Modifier.padding(MinSpacing.s4)) {
+            Icon(MinIcons.X, stringResource(R.string.photo_preview_close), tint = MaterialTheme.colorScheme.onSurface)
+        }
+        PhotoPicture(encoded.bytes, Modifier.weight(1f))
+        PhotoCost(original.size, encoded.bytes.size, choice, originalChosen, onBack = { originalChosen = false })
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+        ) {
+            PhotoCaptionField(caption, onCaption, Modifier.weight(1f))
+            PhotoSendButton(
+                originalLabel = stringResource(R.string.photo_send_original, humanSize(ctx, original.size.toLong())),
+                choice = choice,
+                originalRefused = originalRefused,
+                limitText = limitText,
+                onChooseOriginal = { originalChosen = true },
+                onSend = {
+                    when {
+                        !choice -> onSend(encoded.type, encoded.bytes, true)
+                        originalChosen -> onSend(ImageAttachment.typeOf(original), original, true)
+                        else -> onSend(encoded.type, encoded.bytes, false)
+                    }
+                },
+            )
+        }
+    }
+}
+
+/**
+ * The cost under the picture; once the original is chosen, the banner of
+ * how many times more packets it takes, with the way back.
+ */
+@Composable
+private fun PhotoCost(originalBytes: Int, shrunkBytes: Int, choice: Boolean, originalChosen: Boolean, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val cost = when {
+        !choice -> stringResource(R.string.photo_cost_single, humanSize(ctx, shrunkBytes.toLong()))
+        originalChosen -> pluralStringResource(
+            R.plurals.photo_original_banner,
+            originalCostRatio(originalBytes, shrunkBytes),
+            humanSize(ctx, originalBytes.toLong()),
+            originalCostRatio(originalBytes, shrunkBytes),
+        )
+        else -> stringResource(R.string.photo_cost_shrunk, humanSize(ctx, shrunkBytes.toLong()))
+    }
+    Column(
+        modifier = Modifier
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8)
+            .fillMaxWidth()
+            .then(
+                if (originalChosen) {
+                    Modifier.clip(MinShapes.card).background(softFill(MaterialTheme.minColors.accent))
+                        .padding(MinSpacing.s12)
+                } else {
+                    Modifier
+                },
+            )
+            .chatTag(ChatElement.PHOTO_COST),
+    ) {
+        Text(
+            cost,
+            color = if (originalChosen) MaterialTheme.minColors.accentInk else MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        if (originalChosen) {
+            TextButton(onClick = onBack) {
+                Text(stringResource(R.string.photo_original_close), color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+/**
+ * Send, and behind its long press the original ([choice] only). Its own
+ * composable: the preview grew toward the register ceiling
+ * (`check-compose-registers`).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PhotoSendButton(
+    originalLabel: String,
+    choice: Boolean,
+    originalRefused: Boolean,
+    limitText: String,
+    onChooseOriginal: () -> Unit,
+    onSend: () -> Unit,
+) {
+    var sendMenu by rememberSaveable { mutableStateOf(false) }
+    val sendLabel = stringResource(R.string.chat_send_cd)
+    val haptics = rememberMinHaptics()
+    Box {
+        Box(
+            modifier = Modifier
+                .size(PHOTO_SEND_SIZE)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary)
+                .combinedClickable(
+                    onClickLabel = sendLabel,
+                    onLongClickLabel = if (choice) originalLabel else null,
+                    // The feel comes from the theme's vocabulary (`HapticsPolicyTest`).
+                    hapticFeedbackEnabled = false,
+                    onLongClick = if (choice) {
+                        {
+                            haptics.play(MinHaptic.SendOptions)
+                            sendMenu = true
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        haptics.play(MinHaptic.Send)
+                        onSend()
+                    },
+                )
+                .chatTag(ChatElement.PHOTO_SEND),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(MinIcons.Send, sendLabel, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
+        }
+        DropdownMenu(expanded = sendMenu, onDismissRequest = { sendMenu = false }) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        if (originalRefused) {
+                            stringResource(R.string.photo_original_over_limit, limitText)
+                        } else {
+                            originalLabel
+                        },
+                    )
+                },
+                leadingIcon = { MenuIcon(MinIcons.Image) },
+                enabled = !originalRefused,
+                onClick = {
+                    sendMenu = false
+                    onChooseOriginal()
+                },
+                modifier = Modifier.chatTag(ChatElement.PHOTO_ORIGINAL),
+            )
+        }
+    }
+}
+
+/** The caption: the chat's draft, in view and editable before it leaves with the photo. */
+@Composable
+private fun PhotoCaptionField(caption: String, onCaption: (String) -> Unit, modifier: Modifier) {
+    TextField(
+        value = caption,
+        onValueChange = { onCaption(it.takeWithoutSplitting(CAPTION_MAX_CHARS)) },
+        placeholder = { Text(stringResource(R.string.photo_caption_hint)) },
+        maxLines = 4,
+        shape = MinShapes.inputField,
+        colors = TextFieldDefaults.colors(
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+        ),
+        modifier = modifier.chatTag(ChatElement.PHOTO_CAPTION),
+    )
+}
+
+/** The picture that leaves by default, fitted into the space above the cost. */
+@Composable
+private fun PhotoPicture(bytes: ByteArray, modifier: Modifier) {
+    Box(
+        modifier = modifier.fillMaxWidth().padding(horizontal = MinSpacing.s16),
+        contentAlignment = Alignment.Center,
+    ) {
+        previewBitmap(bytes)?.let { bitmap ->
+            Image(
+                bitmap = bitmap,
+                contentDescription = stringResource(R.string.chat_image_attachment),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.clip(MinShapes.media).chatTag(ChatElement.PHOTO),
+            )
+        }
+    }
+}
+
+/** The shrunk picture decoded off the main thread; `null` until it is, or if it never is. */
+@Composable
+private fun previewBitmap(bytes: ByteArray): ImageBitmap? {
+    @Suppress("ProduceStateDoesNotAssignValue")
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = bytes) {
+        value = withContext(Dispatchers.Default) {
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    return bitmap
+}
+
+/** The send button: the field's height, a full touch target. */
+private val PHOTO_SEND_SIZE = 48.dp
+
+/** A caption is a message text; the same ceiling as an edit (`ChatScreen`). */
+private const val CAPTION_MAX_CHARS = 8192

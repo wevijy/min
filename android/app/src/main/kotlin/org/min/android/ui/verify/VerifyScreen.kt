@@ -2,6 +2,17 @@
 package org.min.android.ui.verify
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.widget.Toast
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
+import org.min.android.ui.about.BugReportHost
+import org.min.android.ui.about.BugReportRequest
+import org.min.android.ui.about.PairCode
+import org.min.android.ui.chat.ChatElement
+import org.min.android.ui.chat.chatTag
+import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.SharedAvatar
 import org.min.android.ui.components.sharedAvatarKey
@@ -145,7 +156,73 @@ fun VerifyScreen(
                     qr = { VerifyCardQr() },
                 )
             }
+            // TASK-691 (decision 2026-12-13, question 16): the two
+            // items that left the chat's «⋮» menu.
+            PeerLinkGroup(
+                established = peerHashHex in ui.secureSessions,
+                pending = peerHashHex in ui.securePending,
+                onEstablish = { nodeVm.signals.establishSecure(peerHashHex) },
+                onAskBugReport = { nodeVm.signals.askBugReport(peerHashHex)?.let { PairCode(it, peerHashHex) } },
+            )
         }
+    }
+}
+
+/**
+ * TASK-691: "Secure connection" and "Ask for a bug report", moved here from
+ * the chat header's menu. A-S4d: a tap starts the secure session; there is
+ * no "turn it off" — the 1:1 body goes through MLS without a fallback, and
+ * the mark follows the real session. TASK-361: the peer gets a code and a
+ * prompt; our own report opens under the same code.
+ */
+@Composable
+private fun PeerLinkGroup(
+    established: Boolean,
+    pending: Boolean,
+    onEstablish: () -> Unit,
+    onAskBugReport: suspend () -> PairCode?,
+) {
+    var bugReport by remember { mutableStateOf<BugReportRequest?>(null) }
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    BugReportHost(bugReport, onDone = { bugReport = null })
+    SettingsGroup(
+        label = stringResource(R.string.profile_link_label),
+        footer = stringResource(R.string.profile_link_footer),
+    ) {
+        SettingsRow(
+            title = stringResource(R.string.chat_secure_session),
+            subtitle = stringResource(
+                when {
+                    established -> R.string.profile_secure_on
+                    pending -> R.string.profile_secure_pending
+                    else -> R.string.profile_secure_off
+                },
+            ),
+            icon = MinIcons.Lock,
+            end = if (established) {
+                { MenuCheck() }
+            } else {
+                null
+            },
+            onClick = if (established || pending) null else onEstablish,
+            modifier = Modifier.chatTag(ChatElement.SECURE_SESSION),
+        )
+        SettingsRow(
+            title = stringResource(R.string.chat_ask_bug_report),
+            icon = MinIcons.Info,
+            onClick = {
+                scope.launch {
+                    val pair = onAskBugReport()
+                    if (pair != null) {
+                        bugReport = BugReportRequest(pair)
+                    } else {
+                        Toast.makeText(ctx, R.string.chat_ask_bug_report_failed, Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            modifier = Modifier.chatTag(ChatElement.ASK_BUG_REPORT),
+        )
     }
 }
 

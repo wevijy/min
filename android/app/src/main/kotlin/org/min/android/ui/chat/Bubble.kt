@@ -60,6 +60,8 @@ import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.rememberMinHaptics
 import org.min.android.ui.theme.minColors
+import org.min.android.ui.theme.MinColors
+import androidx.compose.material3.ColorScheme
 import uniffi.min_ffi.AttachmentBlob
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
@@ -143,11 +145,16 @@ fun Bubble(
     spotlight: MessageSpotlight? = null,
     // TASK-667: where the quote's thumbnail comes from; `null` = icons only.
     quoteThumbs: QuoteThumbs? = null,
+    // TASK-691: this is the last of one's own still on its way; its status
+    // says in words how long it waits ("Ждёт адресата · 2 ч").
+    waitShown: Boolean = false,
+    // TASK-691: the peer "Message details" speaks of; `null` offers no details.
+    detailsTo: String? = null,
 ) {
     val mine = msg.mine
     val canRetry = mine && msg.status == MsgStatus.FAILED && onRetry != null
     val hasMenu = canRetry || onReply != null || onReact != null
-        || onEdit != null || onDelete != null
+        || onEdit != null || onDelete != null || detailsTo != null
     var menuOpen by remember { mutableStateOf(false) }
     // TASK-658: a long press answers with a touch; a tap opens the same menu quietly.
     val haptics = rememberMinHaptics()
@@ -235,7 +242,7 @@ fun Bubble(
                         text = stringResource(R.string.chat_msg_edited),
                         color = meta,
                         style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(top = MinSpacing.s2),
+                        modifier = Modifier.padding(top = MinSpacing.s2).chatTag(ChatElement.EDITED),
                     )
                 }
                 // MSGR-ATTACH-progress: visible only while the progress is in (0..1).
@@ -253,7 +260,8 @@ fun Bubble(
                         modifier = Modifier
                             .padding(top = MinSpacing.s8)
                             .fillMaxWidth()
-                            .height(3.dp),
+                            .height(3.dp)
+                            .chatTag(ChatElement.PROGRESS),
                     )
                 }
             }
@@ -267,27 +275,29 @@ fun Bubble(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BubbleReactions(msg, Modifier.weight(1f))
-                BubbleStatus(msg, ephemeral, time, showRead)
+                BubbleStatus(msg, ephemeral, time, showRead, waitShown)
             }
-            // TASK-182 item 7: actions live in a bottom sheet (MessageActionSheet).
-            if (menuOpen) {
-                MessageActionSheet(
-                    msg = msg,
-                    canRetry = canRetry,
-                    onDismiss = {
-                        menuOpen = false
-                        spotlight?.drop()
-                    },
-                    onRetry = onRetry,
-                    onReply = onReply,
-                    onReact = onReact,
-                    onEdit = onEdit,
-                    onDelete = onDelete,
-                    onForward = onForward,
-                    onCopy = onCopy,
-                    chatDims = spotlight != null,
-                )
-            }
+            // TASK-182 item 7: actions live in a bottom sheet (MessageActionSheet);
+            // TASK-691: details open from it ([BubbleSheets]).
+            BubbleSheets(
+                msg = msg,
+                menuOpen = menuOpen,
+                onMenuClosed = {
+                    menuOpen = false
+                    spotlight?.drop()
+                },
+                canRetry = canRetry,
+                showRead = showRead,
+                detailsTo = detailsTo,
+                onRetry = onRetry,
+                onReply = onReply,
+                onReact = onReact,
+                onEdit = onEdit,
+                onDelete = onDelete,
+                onForward = onForward,
+                onCopy = onCopy,
+                chatDims = spotlight != null,
+            )
         }
     }
 }
@@ -470,6 +480,7 @@ private fun BubbleStatus(
     ephemeral: Boolean,
     time: String,
     showRead: Boolean,
+    waitShown: Boolean,
 ) {
     val mine = msg.mine
     val meta = if (mine) MaterialTheme.minColors.bubbleMeMeta else MaterialTheme.minColors.text2
@@ -486,7 +497,7 @@ private fun BubbleStatus(
                 MinIcons.Warning,
                 contentDescription = unverified,
                 tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier.size(14.dp).chatTag(ChatElement.UNVERIFIED_MARK),
             )
         }
         if (ephemeral) {
@@ -494,7 +505,7 @@ private fun BubbleStatus(
                 MinIcons.Clock,
                 contentDescription = stringResource(R.string.chat_ephemeral_badge),
                 tint = meta,
-                modifier = Modifier.size(11.dp),
+                modifier = Modifier.size(11.dp).chatTag(ChatElement.EPHEMERAL_BADGE),
             )
         }
         if (msg.viaRelay) {
@@ -502,7 +513,7 @@ private fun BubbleStatus(
                 MinIcons.ViaRelay,
                 contentDescription = stringResource(R.string.chat_via_relay),
                 tint = meta,
-                modifier = Modifier.size(11.dp),
+                modifier = Modifier.size(11.dp).chatTag(ChatElement.VIA_RELAY),
             )
         }
         Text(
@@ -512,87 +523,67 @@ private fun BubbleStatus(
         )
         // Unit 12: a note in "Favourites" has no delivery states —
         // the whole row of badges is turned off for it.
-        if (mine && msg.status != MsgStatus.LOCAL) {
-            // MSGR-DELIVERY: four distinguishable states instead of one
-            // tick that changed only the shade (grey / green / blue — the user read
-            // the "tick" as the same badge):
-            //   ⏳ in transit · ✓ delivered · ✓✓ read · ⚠ not delivered.
-            // "Delivered" arrives as a confirmation from the device
-            // of the addressee (min:ack); "in transit" holds while the message
-            // sits in the queue — including when the counterpart is offline.
-            // MSGR-READ + IFACE-BACKING: ✓✓ is shown only with
-            // showRead.
-            val read = showRead && msg.readAtMs != null
-            // TASK-515 (1): a read message was delivered, whatever receipt came last.
-            val status = msg.shownStatus()
-            val icon = when {
-                status == MsgStatus.FAILED -> MinIcons.Warning
-                status == MsgStatus.WAITING -> MinIcons.PeerAway
-                // SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: "waiting for network".
-                // The glyph is the same Wi-Fi as in the transport
-                // toggles: the bubble shows exactly the thing the user
-                // needs to turn on for the letter to go out.
-                status == MsgStatus.AWAITING_TRANSPORT -> MinIcons.Wifi
-                // UI-STORED-ON-NODE-GLYPH: an envelope on the node, the addressee
-                // has not picked it up. The relay glyph is what means "going through
-                // an intermediary", not "lying with me".
-                status == MsgStatus.STORED_ON_NODE -> MinIcons.ViaRelay
-                status == MsgStatus.SENDING -> MinIcons.Clock
-                read -> MinIcons.Check2
-                else -> MinIcons.Check1
-            }
-            val c = when {
-                status == MsgStatus.FAILED -> MaterialTheme.colorScheme.error
-                // `WAITING` is not an error: the letter is alive and will go by itself.
-                // The same neutral shade as "in transit"; the whole
-                // difference is carried by the glyph.
-                status == MsgStatus.WAITING -> meta
-                // Also not an error: the letter is intact and will go when the
-                // transport is turned on. Neutral shade, the difference is in the glyph.
-                status == MsgStatus.AWAITING_TRANSPORT ->
-                    meta
-                // Neither an error nor a delivery: the letter is halfway there.
-                status == MsgStatus.STORED_ON_NODE ->
-                    meta
-                status == MsgStatus.SENDING -> meta
-                read -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.minColors.okInk
-            }
-            val desc = when {
-                status == MsgStatus.FAILED ->
-                    stringResource(R.string.msg_status_failed)
-                status == MsgStatus.WAITING ->
-                    stringResource(R.string.msg_status_waiting)
-                status == MsgStatus.AWAITING_TRANSPORT ->
-                    stringResource(R.string.msg_status_awaiting_transport)
-                status == MsgStatus.STORED_ON_NODE ->
-                    stringResource(R.string.msg_status_stored_on_node)
-                status == MsgStatus.SENDING ->
-                    stringResource(R.string.msg_status_pending)
-                read -> stringResource(R.string.msg_status_read)
-                else -> stringResource(R.string.msg_status_delivered)
-            }
-            // "Not delivered" is labelled in words: one badge is not enough
-            // to understand that the message did not arrive and can be
-            // sent again from the menu. The other states stay as a badge (a caption on
-            // every message would be noise) — a screen reader reads them
-            // via contentDescription.
-            if (status == MsgStatus.FAILED) {
-                Text(
-                    desc,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.labelSmall,
-                )
-            }
-            Icon(
-                icon,
-                contentDescription = desc,
-                tint = c,
-                modifier = Modifier.size(13.dp),
-            )
-        }
+        if (mine && msg.status != MsgStatus.LOCAL) DeliveryMark(msg, showRead, waitShown, meta)
     }
 }
+
+/**
+ * The delivery mark of one's own message. TASK-691 (decision
+ * 2026-12-13): the bubble shows three marks, not seven — on its way (the
+ * clock, whatever it waits on), delivered (✓ in the accent the person
+ * picked) and not delivered (⚠, red, in words: a loss is never hidden).
+ * Read draws ✓✓ in the bubble's ink, so it is told from delivered by colour
+ * as well as by the second check. The seven states live in "Message
+ * details"; TalkBack still hears each one here ([statusWords]). The last of
+ * one's own still on its way says in words how long it waits ([waitShown]).
+ */
+@Composable
+private fun DeliveryMark(msg: ChatMsg, showRead: Boolean, waitShown: Boolean, meta: Color) {
+    val read = showRead && msg.readAtMs != null
+    // TASK-515 (1): a read message was delivered, whatever receipt came last.
+    val status = msg.shownStatus()
+    val failed = status == MsgStatus.FAILED
+    val waiting = status in IN_TRANSIT
+    val desc = stringResource(statusWords(status, read))
+    if (failed) {
+        Text(
+            desc,
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.chatTag(ChatElement.FAILED_WORDS),
+        )
+    } else if (waiting && waitShown) {
+        val age = ageText(ageOf(rememberMinuteClock() - msg.timeMs))
+        Text(
+            stringResource(R.string.msg_wait_line, stringResource(waitWords(status)), age),
+            color = meta,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.chatTag(ChatElement.WAIT_WORDS),
+        )
+    }
+    Icon(
+        when {
+            failed -> MinIcons.Warning
+            waiting -> MinIcons.Clock
+            read -> MinIcons.Check2
+            else -> MinIcons.Check1
+        },
+        contentDescription = desc,
+        tint = when {
+            failed -> MaterialTheme.colorScheme.error
+            waiting -> meta
+            read -> readInk(MaterialTheme.minColors)
+            else -> deliveredInk(MaterialTheme.colorScheme)
+        },
+        modifier = Modifier.size(13.dp).chatTag(ChatElement.DELIVERY_MARK),
+    )
+}
+
+/** TASK-691 (decision 2026-12-12): "delivered" in the accent the person picked. */
+internal fun deliveredInk(scheme: ColorScheme): Color = scheme.primary
+
+/** TASK-691: "read" in the bubble's own ink, so it is never the accent of "delivered". */
+internal fun readInk(colors: MinColors): Color = colors.bubbleMeInk
 
 /**
  * The text of a message; a channel invite (TASK-246) shows as a label and a
@@ -613,6 +604,7 @@ private fun BubbleQuote(
 ) {
     Row(
         modifier = Modifier
+            .chatTag(ChatElement.QUOTE)
             .padding(bottom = MinSpacing.s4)
             .height(IntrinsicSize.Min)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
@@ -714,7 +706,7 @@ private fun BubbleReactions(msg: ChatMsg, modifier: Modifier = Modifier) {
     val theirs = msg.reactionTheirsEmoji
     if (mine != null || theirs != null) {
         Row(
-            modifier = modifier,
+            modifier = modifier.chatTag(ChatElement.REACTION_CHIPS),
             horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -819,7 +811,7 @@ internal fun ChatMsg.shownStatus(): MsgStatus = when {
     else -> status
 }
 
-private val IN_TRANSIT = setOf(
+internal val IN_TRANSIT = setOf(
     MsgStatus.SENDING,
     MsgStatus.WAITING,
     MsgStatus.AWAITING_TRANSPORT,
