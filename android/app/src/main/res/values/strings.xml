@@ -1157,7 +1157,7 @@
     <string name="net_node_link_broken_title">The link did not open</string>
     <string name="net_node_link_known_title">Node already added</string>
     <string name="net_node_mail_here">mail here</string>
-    <string name="net_node_seen">on contact %1$s ago</string>
+    <string name="net_node_seen">online %1$s ago</string>
     <string name="net_node_connect">Connect</string>
     <string name="net_node_disconnect">Disconnect</string>
     <string name="card_scan_rejected">This code did not pass the check. Scan it again, or ask your friend to show it again.</string>

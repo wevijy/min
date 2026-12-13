@@ -1159,7 +1159,7 @@
     <string name="net_node_link_broken_title">Ссылка не открылась</string>
     <string name="net_node_link_known_title">Узел уже добавлен</string>
     <string name="net_node_mail_here">почта здесь</string>
-    <string name="net_node_seen">на связи %1$s назад</string>
+    <string name="net_node_seen">в сети %1$s назад</string>
     <string name="net_node_connect">Подключить</string>
     <string name="net_node_disconnect">Отключить</string>
     <string name="card_scan_rejected">Код не прошёл проверку. Отсканируйте его снова или попросите друга показать его заново.</string>

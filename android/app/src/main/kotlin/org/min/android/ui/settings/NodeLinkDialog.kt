@@ -104,7 +104,7 @@ internal fun NodeLinkDialog(
             }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.net_add_cancel)) }
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     )
 }

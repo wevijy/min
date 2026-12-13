@@ -156,13 +156,15 @@ fun FileRefChip(
                 // TASK-719 (design audit №36): the size and the length on their own
                 // line, so a long name no longer cuts them off.
                 Column(modifier = Modifier.padding(start = MinSpacing.s8)) {
-                    Text(
-                        text = meta?.name ?: fallbackName,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    (meta?.name ?: fallbackName)?.let { name ->
+                        Text(
+                            text = name,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     listOfNotNull(sizeText, durationLine).takeIf { it.isNotEmpty() }?.let { facts ->
                         Text(
                             text = facts.joinToString("  ·  "),

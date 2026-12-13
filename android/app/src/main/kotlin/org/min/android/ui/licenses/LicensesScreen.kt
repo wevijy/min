@@ -258,7 +258,7 @@ private val previewEntries = listOf(
 @MinPreviews
 @Composable
 private fun LicensesListPreview() {
-    MinPreviewSurface { LicensesList(previewEntries, onOpen = {}) }
+    MinPreviewSurface { LicensesList(previewEntries, rememberLazyListState(), onOpen = {}) }
 }
 
 @MinPreviews
