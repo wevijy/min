@@ -203,6 +203,28 @@ internal object TestContainer {
         return (tiff + u32(jpeg, second + 8)) to u32(jpeg, second + 4)
     }
 
+    /** TASK-715: a motion photo built from the JPEG [plain]: Exif GPS, the motion XMP, the clip with its location. */
+    fun motionPhoto(plain: ByteArray): ByteArray {
+        val clip = motionClip()
+        return TestExif.insert(TestExif.insert(plain, motionXmp(clip.size)), TestExif.app1()) + clip
+    }
+
+    /**
+     * TASK-715: an Ultra HDR JPEG built from the JPEGs [plain] (the primary)
+     * and [gainPlain] (the gain map), each with Exif GPS and an XMP location;
+     * the MPF segment of the primary starts at the returned offset.
+     */
+    fun ultraHdr(plain: ByteArray, gainPlain: ByteArray): Pair<ByteArray, Int> {
+        val gainXmp = xmp(XMP_LOCATION_ATTRIBUTES + "    hdrgm:Version=\"1.0\"\n")
+        val gain = TestExif.insert(TestExif.insert(gainPlain, gainXmp), TestExif.app1())
+        val xmp = xmp(XMP_LOCATION_ATTRIBUTES + "    hdrgm:Version=\"1.0\"\n", directory("image/jpeg", "GainMap", gain.size))
+        val exif = TestExif.app1()
+        val mpfAt = 2 + exif.size + xmp.size
+        fun primaryWith(mpf: ByteArray) = plain.copyOfRange(0, 2) + exif + xmp + mpf + plain.copyOfRange(2, plain.size)
+        val draft = primaryWith(mpf(0, 0, 0))
+        return primaryWith(mpf(draft.size, draft.size - (mpfAt + 8), gain.size)) + gain to mpfAt
+    }
+
     private fun u32(b: ByteArray, at: Int) =
         ((b[at].toInt() and 0xFF) shl 24) or ((b[at + 1].toInt() and 0xFF) shl 16) or
             ((b[at + 2].toInt() and 0xFF) shl 8) or (b[at + 3].toInt() and 0xFF)

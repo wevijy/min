@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -23,6 +24,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -57,6 +59,8 @@ import org.min.android.R
 import org.min.android.media.ImageAttachment
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.switchRow
+import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.MinSpacing
@@ -94,8 +98,11 @@ internal fun originalCostRatio(originalBytes: Int, shrunkBytes: Int): Int {
  * false — already smaller, or an animation kept as is) has one version and
  * no choice; it still shows, so the caption is still seen.
  *
- * [onSend] keeps the TASK-708 contract: `isOriginal` is true only for the
- * picked file's own bytes, the only ones that may take the file route.
+ * [onSend] keeps the TASK-708 contract: [PhotoChoice.isOriginal] is true
+ * only for the picked file's own bytes, the only ones that may take the file
+ * route. TASK-716: the original chosen here goes byte for byte, and the
+ * banner says it carries the place it was taken; TASK-715: a switch in the
+ * banner removes the place, keeping the video and the HDR layer.
  */
 @Composable
 internal fun PhotoSendPreview(
@@ -105,7 +112,7 @@ internal fun PhotoSendPreview(
     onCaption: (String) -> Unit,
     originalRefused: Boolean,
     limitText: String,
-    onSend: (type: String, bytes: ByteArray, isOriginal: Boolean) -> Unit,
+    onSend: (type: String, bytes: ByteArray, choice: PhotoChoice) -> Unit,
     onDismiss: () -> Unit,
 ) {
     Dialog(
@@ -148,12 +155,13 @@ private fun PhotoSendContent(
     onCaption: (String) -> Unit,
     originalRefused: Boolean,
     limitText: String,
-    onSend: (type: String, bytes: ByteArray, isOriginal: Boolean) -> Unit,
+    onSend: (type: String, bytes: ByteArray, choice: PhotoChoice) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val choice = encoded.recompressed
     var originalChosen by rememberSaveable { mutableStateOf(false) }
+    var cleanOriginal by rememberSaveable { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -164,7 +172,9 @@ private fun PhotoSendContent(
             Icon(MinIcons.X, stringResource(R.string.photo_preview_close), tint = MaterialTheme.colorScheme.onSurface)
         }
         PhotoPicture(encoded.bytes, Modifier.weight(1f))
-        PhotoCost(original.size, encoded.bytes.size, choice, originalChosen, onBack = { originalChosen = false })
+        PhotoCost(original.size, encoded.bytes.size, choice, originalChosen, onBack = { originalChosen = false }) {
+            OriginalLocation(cleanOriginal, onClean = { cleanOriginal = it })
+        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
             verticalAlignment = Alignment.CenterVertically,
@@ -179,9 +189,13 @@ private fun PhotoSendContent(
                 onChooseOriginal = { originalChosen = true },
                 onSend = {
                     when {
-                        !choice -> onSend(encoded.type, encoded.bytes, true)
-                        originalChosen -> onSend(ImageAttachment.typeOf(original), original, true)
-                        else -> onSend(encoded.type, encoded.bytes, false)
+                        !choice -> onSend(encoded.type, encoded.bytes, PhotoChoice.ONLY)
+                        originalChosen -> onSend(
+                            ImageAttachment.typeOf(original),
+                            original,
+                            if (cleanOriginal) PhotoChoice.ORIGINAL_CLEANED else PhotoChoice.ORIGINAL,
+                        )
+                        else -> onSend(encoded.type, encoded.bytes, PhotoChoice.SHRUNK)
                     }
                 },
             )
@@ -191,10 +205,18 @@ private fun PhotoSendContent(
 
 /**
  * The cost under the picture; once the original is chosen, the banner of
- * how many times more packets it takes, with the way back.
+ * how many times more packets it takes, what it carries ([original]), and
+ * the way back.
  */
 @Composable
-private fun PhotoCost(originalBytes: Int, shrunkBytes: Int, choice: Boolean, originalChosen: Boolean, onBack: () -> Unit) {
+private fun PhotoCost(
+    originalBytes: Int,
+    shrunkBytes: Int,
+    choice: Boolean,
+    originalChosen: Boolean,
+    onBack: () -> Unit,
+    original: @Composable () -> Unit,
+) {
     val ctx = LocalContext.current
     val cost = when {
         !choice -> stringResource(R.string.photo_cost_single, humanSize(ctx, shrunkBytes.toLong()))
@@ -226,6 +248,7 @@ private fun PhotoCost(originalBytes: Int, shrunkBytes: Int, choice: Boolean, ori
             style = MaterialTheme.typography.bodyMedium,
         )
         if (originalChosen) {
+            original()
             TextButton(onClick = onBack) {
                 Text(stringResource(R.string.photo_original_close), color = MaterialTheme.colorScheme.primary)
             }
@@ -300,6 +323,38 @@ private fun PhotoSendButton(
                 modifier = Modifier.chatTag(ChatElement.PHOTO_ORIGINAL),
             )
         }
+    }
+}
+
+/**
+ * TASK-716: what the original carries, one line — as is, with the place it
+ * was taken and the camera's data; TASK-715: the switch that removes the
+ * place, the video and the HDR layer kept. The whole row is the switch.
+ */
+@Composable
+private fun OriginalLocation(clean: Boolean, onClean: (Boolean) -> Unit) {
+    Text(
+        stringResource(if (clean) R.string.photo_original_location_cleaned else R.string.photo_original_as_is),
+        color = MaterialTheme.minColors.accentInk,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(top = MinSpacing.s4).chatTag(ChatElement.PHOTO_ORIGINAL_NOTE),
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = MinDimens.touchTarget)
+            .switchRow(on = clean, onChange = onClean)
+            .chatTag(ChatElement.PHOTO_CLEAN_LOCATION),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+    ) {
+        Text(
+            stringResource(R.string.photo_original_clean_location),
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(checked = clean, onCheckedChange = null)
     }
 }
 

@@ -839,6 +839,15 @@ class MinApp : Application() {
         get() = prefs.getBoolean(KEY_ASK_NO_FORWARD, false)
         set(value) = prefs.edit().putBoolean(KEY_ASK_NO_FORWARD, value).apply()
 
+    /**
+     * TASK-715 (decision 2026-12-13): remove the place a picture was
+     * taken from what the paperclip's "File" sends. Default **OFF**: "File"
+     * goes byte for byte, as the person picked it.
+     */
+    var removeFileLocation: Boolean
+        get() = prefs.getBoolean(KEY_REMOVE_FILE_LOCATION, false)
+        set(value) = prefs.edit().putBoolean(KEY_REMOVE_FILE_LOCATION, value).apply()
+
     // MSGR-PROFILE: sealed (SEC-1c) ProfileStore for the self status of the active
     // identity — the same "profile.*" namespace as IdentityScreen/NodeViewModel
     // (Keystore AES-256-GCM). Read on the status re-push after the node starts.
@@ -1007,6 +1016,7 @@ class MinApp : Application() {
         const val KEY_SEND_READ_RECEIPTS = "send_read_receipts" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_TYPING = "send_typing_markers" // MSGR-TYPING (default ON)
         const val KEY_ASK_NO_FORWARD = "ask_no_forward" // FWD-POLICY (default OFF)
+        const val KEY_REMOVE_FILE_LOCATION = "remove_file_location" // TASK-715 (default OFF)
         const val KEY_WIFI_ON = "wifi_on" // FT-net4 bug-3 (default ON, TASK-579)
         const val KEY_BT_ENABLE_DECLINED = "bt_enable_declined" // TASK-450 (default OFF)
         const val KEY_BATTERY_ASK_DECLINED = "battery_ask_declined" // TASK-451 (default OFF)

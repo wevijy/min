@@ -129,7 +129,11 @@ class SettingsPlacesTest {
      * screen shows what the card inside Backup showed, and "More" is the way
      * to the rarely changed limits of Data and storage (5.1 → 5.2).
      */
-    private val INSIDE = setOf("SHOW_PHRASE", "DATA_MORE_ENTRY")
+    private val INSIDE = setOf(
+        "SHOW_PHRASE",
+        "DATA_MORE_ENTRY",
+        "REMOVE_FILE_LOCATION", // TASK-715: new after the redesign, decision 2026-12-13
+    )
 
     /** The screens that draw each page; a setting of the page must be placed in one of them. */
     private val screens = mapOf(

@@ -23,10 +23,13 @@ internal sealed interface PickOpening<out H> {
     data class Opened<H>(val pick: OpenedPick<H>) : PickOpening<H>
     data object OverLimit : PickOpening<Nothing>
     data object Unreadable : PickOpening<Nothing>
+
+    /** TASK-715: the place it was taken was to be removed, and could not be. */
+    data object Unclean : PickOpening<Nothing>
 }
 
 /** Why a pick shows no bubble. */
-internal enum class PickRefusal { UNREADABLE, OVER_LIMIT, ALREADY_PREPARING }
+internal enum class PickRefusal { UNREADABLE, OVER_LIMIT, ALREADY_PREPARING, UNCLEAN }
 
 /**
  * TASK-518 (1): the notice for a seal ([PickedFileSends.Ui.dropped]) that
@@ -123,6 +126,7 @@ internal class PickedFileSends<H, T>(
         val pick = when (opening) {
             PickOpening.OverLimit -> return@launch ui.refused(PickRefusal.OVER_LIMIT)
             PickOpening.Unreadable -> return@launch ui.refused(PickRefusal.UNREADABLE)
+            PickOpening.Unclean -> return@launch ui.refused(PickRefusal.UNCLEAN)
             is PickOpening.Opened -> opening.pick
         }
         if (isPreparing(peerHashHex, pick)) {
