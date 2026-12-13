@@ -352,6 +352,16 @@ The crate is complete and tested. `min-node` lists it as a dependency but does
 not call it yet (see Known limitations). The product feature called
 "channels" (section 3.11) is a different thing and does not use this crate.
 
+As in Reticulum, an exhausted retry tears the Link down: `TeardownLink` is
+the core's default (TASK-722), and `FailMessageKeepLink` (fail only that
+envelope, keep the Link) is an opt-in that fits only a receiver able to skip
+a sequence, since failing one frame of an ordered Channel leaves the
+receiver waiting for it forever (TASK-682). Every frame in flight fails by
+its id, and a new Link starts over. A Channel proof means "the peer's
+Channel took the frame", not "the application has it"; delivery is
+confirmed end to end by the Channel's consumer (`min_node::link::channel`).
+A Channel opens only on a Link upgraded to the PQ hybrid.
+
 ### 3.7 LXMF and the 1:1 session
 
 **LXMF** (`min-lxmf`) is the message format:
@@ -941,15 +951,6 @@ decision.
   of that gate, `PacketFlags::unpack` reading bits 7–6 as a two-bit
   `header_type` never sees bit 7 set. The pre-Link handshake fragment marker
   (`PREAUTH_FRAG_MARKER` = `0x0A`) carries no bit 7 either.
-- **On a Link, an exhausted retry tears the Link down, as in Reticulum.**
-  The `min-channel` core defaults to `FailMessageKeepLink` (fail only that
-  envelope, keep the Link), but the Channel of a Link selects `TeardownLink`
-  (TASK-682): failing one frame of an ordered Channel leaves the receiver
-  waiting for it forever. Every frame in flight fails by its id, and a new
-  Link starts over. A Channel proof means "the peer's Channel took the
-  frame", not "the application has it"; delivery is confirmed end to end by
-  the Channel's consumer (`min_node::link::channel`). A Channel opens only on
-  a Link upgraded to the PQ hybrid.
 
 ## 9. Where to read next
 

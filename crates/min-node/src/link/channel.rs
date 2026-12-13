@@ -49,7 +49,7 @@
 //! of its own; it never reads a Channel proof as a read receipt.
 //!
 //! **Retry exhaustion tears the Link down** (TASK-682, `TeardownLink`, as
-//! `RNS/Channel.py:551-555`), not the core's default `FailMessageKeepLink`.
+//! `RNS/Channel.py:551-555`), not the core's opt-in `FailMessageKeepLink`.
 //! Failing one frame and keeping the Link breaks an ordered Channel: the
 //! peer waits for that sequence forever, and holds and proves every frame
 //! after it without delivering any. Torn down, every frame then in flight
@@ -201,6 +201,8 @@ impl LinkChannel {
             timed_out: false,
             given_up: Vec::new(),
         })
+        // The core's default since TASK-722, named here anyway: this is the
+        // only Link Channel, and its correctness must not hang on a default.
         .with_retry_policy(RetryExhaustedAction::TeardownLink);
         // Only a non-system type is ever refused (`SystemReserved`).
         let _ = channel.register_system_message_type::<StreamDataMessage>();
