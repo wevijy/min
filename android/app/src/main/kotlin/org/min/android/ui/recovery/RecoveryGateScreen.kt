@@ -11,14 +11,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,8 +34,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -55,6 +52,7 @@ import org.min.android.recovery.wipeAllData
 import org.min.android.ui.backup.BackupNote
 import org.min.android.ui.backup.BackupNoteText
 import org.min.android.ui.backup.rememberRestoreFlow
+import org.min.android.ui.components.SecretField
 import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
@@ -205,21 +203,16 @@ fun RecoveryGateScreen(
             style = MaterialTheme.typography.bodySmall,
         )
         Spacer(Modifier.height(MinSpacing.s24))
-        OutlinedTextField(
+        // TASK-719 (design audit №15): with an eye to check what was typed.
+        // [SecretField] keeps `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`.
+        SecretField(
             value = pw,
             onValueChange = {
                 pw = it
                 error = false
             },
-            label = { Text(stringResource(R.string.recovery_pw_label)) },
-            singleLine = true,
+            label = stringResource(R.string.recovery_pw_label),
             enabled = !locked && !busy,
-            visualTransformation = PasswordVisualTransformation(),
-            // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: without keyboardType a
-            // third-party keyboard receives the recovery password as plain text
-            // and may remember it — masking has no effect on that.
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(MinSpacing.s12))
         val status = when {
@@ -238,12 +231,19 @@ fun RecoveryGateScreen(
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
         Spacer(Modifier.height(MinSpacing.s16))
+        // TASK-719 (design audit №11): a restore from a file in progress turns
+        // the button off too, and the gate shows that it is working.
         Button(
             onClick = { submit() },
-            enabled = !locked && !busy && pw.isNotEmpty(),
+            enabled = !locked && !busy && !restore.busy && pw.isNotEmpty(),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(stringResource(R.string.applock_unlock))
+            // №39: this is a sign-in, not an unlock of the app lock.
+            Text(stringResource(if (busy) R.string.backup_checking else R.string.recovery_sign_in))
+        }
+        if (restore.busy) {
+            Spacer(Modifier.height(MinSpacing.s12))
+            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
         }
         // TASK-562: the gate covers the whole app; without this it was a dead end.
         TextButton(onClick = { forgot = ForgotStage.CHOICE }, enabled = !busy && !restore.busy) {

@@ -27,6 +27,7 @@ import org.junit.runner.RunWith
 import org.min.android.R
 import org.min.android.ui.applock.PinSetDialog
 import org.min.android.ui.backup.SecretDialog
+import org.min.android.ui.backup.WipeConfirmDialog
 import org.min.android.ui.chat.EditMessageDialog
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
@@ -255,6 +256,25 @@ class FormsTest {
         systemBack()
         assertEquals("the changed edit is not thrown away on Back", 0, dismissed)
         compose.onNodeWithText(s(R.string.form_discard_title)).assertExists()
+    }
+
+    /**
+     * TASK-719 (design audit №14): the word that confirms the wipe counts
+     * in any case; typed in lower case it left a grey button and no reason.
+     */
+    @Test
+    fun design_audit_wipe_word_counts_in_any_case() {
+        compose.setContent {
+            MinTheme(useDarkTheme = false) {
+                WipeConfirmDialog(onConfirm = {}, onDismiss = {})
+            }
+        }
+        compose.waitForIdle()
+        val confirm = compose.onNode(hasText(s(R.string.backup_wipe_confirm)) and hasClickAction())
+        confirm.assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextInput(s(R.string.backup_wipe_token).lowercase())
+        compose.waitForIdle()
+        confirm.assertIsEnabled()
     }
 
     /** Back in the topmost sheet window: the sheet has its own dispatcher. */

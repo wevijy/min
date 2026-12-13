@@ -14,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.components.SecretField
 import org.min.android.ui.components.Trailing
 import org.min.android.ui.components.SettingsRow
 import org.min.android.ui.components.SettingsGroup
@@ -52,7 +53,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import java.io.File
@@ -618,9 +618,12 @@ private fun RecoveryVerifyDialog(
     var error by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // TASK-719 (design audit №12): while the check runs the dialog does not
+    // close, says it is checking and takes no Cancel.
     MinDialog(
         onDismissRequest = onDismiss,
         secure = true, // TASK-194
+        dismissible = !busy,
         title = {
             Text(stringResource(if (pin) R.string.backup_pin_title else R.string.backup_recovery_title))
         },
@@ -631,6 +634,7 @@ private fun RecoveryVerifyDialog(
                     pw,
                     { pw = it; error = false },
                     stringResource(if (pin) R.string.applock_enter_pin else R.string.recovery_pw_label),
+                    digits = pin,
                 )
                 if (error) {
                     Text(
@@ -649,10 +653,13 @@ private fun RecoveryVerifyDialog(
                     busy = false
                     if (ok) onVerified(pw) else error = true
                 }
-            }) { Text(stringResource(R.string.applock_unlock)) }
+            }) {
+                // №39: it confirms an export, it unlocks nothing.
+                Text(stringResource(if (busy) R.string.backup_checking else R.string.action_confirm))
+            }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+            DialogGhostButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
         },
     )
 }
@@ -789,6 +796,7 @@ internal fun SecretDialog(
                     // We deliberately do not set masking — 24 words cannot be entered blind —
                     // but we disable IME learning.
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 error?.let {
                     Text(
@@ -871,11 +879,13 @@ internal fun WipeConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
                     onValueChange = { typed = it },
                     label = { Text(stringResource(R.string.backup_wipe_token_hint, token)) },
                     singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
         confirmButton = {
-            DialogPrimaryButton(stop = true, enabled = typed.trim() == token, onClick = onConfirm) {
+            // TASK-719 (design audit №14): «стереть» typed in lower case counts too.
+            DialogPrimaryButton(stop = true, enabled = typed.trim().equals(token, ignoreCase = true), onClick = onConfirm) {
                 Text(
                     stringResource(R.string.backup_wipe_confirm),
                 )
@@ -887,20 +897,15 @@ internal fun WipeConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
     )
 }
 
+/**
+ * A password field of the backup dialogs; [digits] — the app-lock PIN,
+ * on the digit keyboard (TASK-719, design audit №15). Both the backup
+ * password and the recovery password pass through it; [SecretField] keeps
+ * the keyboard's learning off.
+ */
 @Composable
-private fun PassField(value: String, onChange: (String) -> Unit, label: String) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = { onChange(it.takeWithoutSplitting(128)) },
-        label = { Text(label) },
-        singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
-        // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: masking is only
-        // rendering; disabling IME learning asks for TYPE_TEXT_VARIATION_PASSWORD,
-        // which is set by keyboardType. Both the backup password and
-        // the recovery password pass through this field.
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-    )
+private fun PassField(value: String, onChange: (String) -> Unit, label: String, digits: Boolean = false) {
+    SecretField(value, { onChange(it.takeWithoutSplitting(128)) }, label, digits = digits)
 }
 
 /** Outcome of the last backup action, shown under the rows. */

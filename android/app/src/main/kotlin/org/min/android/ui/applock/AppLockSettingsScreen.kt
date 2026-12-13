@@ -8,10 +8,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,8 +24,6 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import android.widget.Toast
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -37,6 +33,7 @@ import org.min.android.security.AppLockCrypto
 import org.min.android.security.AppLockVault
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.ui.components.SecretField
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
@@ -240,6 +237,8 @@ internal fun PinSetDialog(
     val match = pin == confirm
     MinDialog(
         onDismissRequest = onDismiss,
+        // TASK-719 (design audit №15): a new PIN is typed here; kept off screen recordings.
+        secure = true,
         dismissible = !saving,
         discardGuard = pin.isNotEmpty() || confirm.isNotEmpty(),
         title = { Text(title) },
@@ -314,8 +313,12 @@ private fun PinVerifyDialog(
     var failure by remember { mutableStateOf<Int?>(null) }
     var inFlight by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // TASK-719 (design audit №12, №15): kept off screen recordings, and
+    // while the check runs it neither closes nor takes Cancel.
     MinDialog(
         onDismissRequest = onDismiss,
+        secure = true,
+        dismissible = !inFlight,
         title = { Text(title) },
         text = {
             Column {
@@ -371,21 +374,15 @@ private fun PinVerifyDialog(
             }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onDismiss) {
+            DialogGhostButton(enabled = !inFlight, onClick = onDismiss) {
                 Text(stringResource(android.R.string.cancel))
             }
         },
     )
 }
 
+/** A PIN field: digits only, at most 12, on the digit keyboard ([SecretField], full width — audit №16). */
 @Composable
 private fun NumberField(value: String, onChange: (String) -> Unit, label: String) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = { s -> onChange(s.filter { it.isDigit() }.take(12)) },
-        label = { Text(label) },
-        singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-    )
+    SecretField(value, { s -> onChange(s.filter { it.isDigit() }.take(12)) }, label, digits = true)
 }

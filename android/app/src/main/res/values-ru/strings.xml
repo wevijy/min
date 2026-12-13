@@ -60,7 +60,7 @@
     <string name="id_gate_title">Подтвердите доступ</string>
     <string name="id_gate_sub">Введите PIN, чтобы показать фразу восстановления</string>
     <string name="id_gate_denied_title">Показ недоступен</string>
-    <string name="id_gate_denied_body">PIN был сброшен через «Забыли PIN?», то есть владение аккаунтом на этом устройстве не подтверждено. Фразу восстановления мы больше не показываем — она у вас записана при создании аккаунта.</string>
+    <string name="id_gate_denied_body">PIN сбросили через «Забыли PIN?», и мы не можем убедиться, что это вы. Фразу восстановления больше не показываем — вы записали её, когда создавали аккаунт.</string>
     <!-- MSGR-PROFILE: локальный профиль (статус/акцент/фото) -->
     <string name="profile_status">Статус</string>
     <string name="profile_status_hint">Чем заняты?</string>
@@ -493,9 +493,15 @@
     <string name="recovery_logout_title">Выйти из аккаунта?</string>
     <string name="recovery_logout_body">Приложение заблокируется. Войти обратно можно только этим паролем — восстановления пароля нет. Переписки сохранятся (зашифрованы отдельно).</string>
     <string name="recovery_logout_confirm">Выйти</string>
+    <string name="recovery_logout_busy">Выходим…</string>
+    <string name="recovery_logout_needs_password">Чтобы выйти, сначала задайте пароль аккаунта: по нему вы войдёте снова. Потом выход продолжится.</string>
     <string name="recovery_gate_title">Введите пароль аккаунта</string>
     <string name="recovery_gate_hint">Это пароль аккаунта — не PIN и не фраза восстановления. Без него вход невозможен.</string>
     <string name="recovery_wrong">Неверный пароль</string>
+    <string name="recovery_sign_in">Войти</string>
+    <string name="secret_show">Показать пароль</string>
+    <string name="secret_hide">Скрыть пароль</string>
+    <string name="action_confirm">Подтвердить</string>
     <string name="recovery_key_unavailable">Пароль не сохранён: не удалось прочитать ключ этого телефона.</string>
     <string name="recovery_wrap_failed">Пароль не сохранён: шифрование не удалось. Ничего не изменилось — попробуйте ещё раз.</string>
     <string name="recovery_save_failed">Пароль не сохранён: не удалось записать его на этом телефоне. Ничего не изменилось — попробуйте ещё раз.</string>
@@ -527,7 +533,7 @@
     <string name="backup_pin_title">Подтвердите PIN</string>
     <string name="backup_pin_hint">Экспорт защищён PIN замка приложения. Введите его.</string>
     <string name="backup_pw_title">Пароль аккаунта</string>
-    <string name="backup_pw_policy">Минимум 12 символов и 2+ типа символов — либо 20 символов любых</string>
+    <string name="backup_pw_policy">От 12 знаков, и среди них два вида из четырёх: строчные буквы, заглавные, цифры, другие знаки. Или любые 20 знаков</string>
     <string name="backup_pw_hint">Четыре несвязанных слова подряд надёжнее короткого «Пароль123!» и запоминаются легче. Пробелы можно.</string>
     <string name="backup_pw_intro">Им запрётся копия. Он же станет паролем аккаунта: с ним вы войдёте на этом телефоне после выхода.</string>
     <string name="backup_pw_stronger">Для копии нужен пароль надёжнее нынешнего. Новый станет паролем аккаунта: с ним вы войдёте на этом телефоне после выхода.</string>
@@ -539,7 +545,7 @@
     <string name="backup_export_fail">Не удалось создать копию. Проверьте, что на телефоне есть место, и попробуйте ещё раз.</string>
     <string name="backup_too_big">Файл слишком большой для копии Min. Выберите файл, который сохранил Min.</string>
     <string name="backup_secret_title">Пароль аккаунта и слова</string>
-    <string name="backup_secret_hint">Копия открывается только двумя факторами сразу.</string>
+    <string name="backup_secret_hint">Копию открывают только пароль аккаунта и 24 слова вместе.</string>
     <string name="backup_mnem_label">24 слова через пробел</string>
     <string name="backup_open">Открыть</string>
     <string name="backup_bad">Неверный пароль или слова, либо файл повреждён</string>
@@ -808,7 +814,7 @@
     <string name="verify_own_address">Ваш адрес</string>
     <string name="msg_status_stored_on_node">На узле, адресат ещё не забрал</string>
     <!-- ONBOARD-PQ-BOUND-NOT-IN-UI: состояние знакомства, а не связи. -->
-    <string name="pq_core_only">Ключ ещё подтягивается — напишет, когда сойдёмся</string>
+    <string name="pq_core_only">Ключ собеседника ещё в пути — придёт, когда вы оба будете на связи</string>
     <string name="pq_unknown">Пока не знаем этот адрес — ждём, когда он появится в сети</string>
     <string name="pq_card_taken">Нужна новая ссылка</string>
     <string name="chat_card_taken_note">Ссылкой, по которой вы добавили %1$s, уже воспользовался кто-то другой, и ваши сообщения не дойдут. Попросите новую ссылку и добавьте её — переписка продолжится здесь.</string>

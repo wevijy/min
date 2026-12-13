@@ -61,7 +61,7 @@
     <string name="id_gate_title">Confirm access</string>
     <string name="id_gate_sub">Enter your PIN to show the recovery phrase</string>
     <string name="id_gate_denied_title">Not available</string>
-    <string name="id_gate_denied_body">The PIN was cleared via “Forgot PIN?”, so ownership of this account was never proven on this device. The recovery phrase is no longer shown — you wrote it down when the account was created.</string>
+    <string name="id_gate_denied_body">The PIN was reset with “Forgot PIN?”, so we cannot be sure it is you. The recovery phrase is no longer shown — you wrote it down when you created the account.</string>
     <!-- MSGR-PROFILE: local profile (status / accent / photo) -->
     <string name="profile_status">Status</string>
     <string name="profile_status_hint">What are you up to?</string>
@@ -496,9 +496,15 @@
     <string name="recovery_logout_title">Log out?</string>
     <string name="recovery_logout_body">The app will lock. The only way back in is this password — there is no password recovery. Conversations stay (encrypted separately).</string>
     <string name="recovery_logout_confirm">Log out</string>
+    <string name="recovery_logout_busy">Signing out…</string>
+    <string name="recovery_logout_needs_password">To sign out, first set an account password: it is how you sign in again. Signing out goes on after that.</string>
     <string name="recovery_gate_title">Enter account password</string>
     <string name="recovery_gate_hint">This is the account password — not the PIN, not the recovery phrase. Without it you cannot get in.</string>
     <string name="recovery_wrong">Wrong password</string>
+    <string name="recovery_sign_in">Sign in</string>
+    <string name="secret_show">Show password</string>
+    <string name="secret_hide">Hide password</string>
+    <string name="action_confirm">Confirm</string>
     <string name="recovery_key_unavailable">Password not saved: this phone\'s key could not be read.</string>
     <string name="recovery_wrap_failed">Password not saved: encrypting with it failed. Nothing changed — try again.</string>
     <string name="recovery_save_failed">Password not saved: writing it on this phone failed. Nothing changed — try again.</string>
@@ -530,7 +536,7 @@
     <string name="backup_pin_title">Confirm with your PIN</string>
     <string name="backup_pin_hint">Export is protected by your app-lock PIN. Enter it.</string>
     <string name="backup_pw_title">Account password</string>
-    <string name="backup_pw_policy">At least 12 chars and 2+ character types — or 20 chars of any kind</string>
+    <string name="backup_pw_policy">At least 12 characters, with two kinds of four: lower case, upper case, digits, other symbols. Or any 20 characters</string>
     <string name="backup_pw_hint">Four unrelated words in a row beat a short «Passw0rd!» and are easier to remember. Spaces are fine.</string>
     <string name="backup_pw_intro">It locks the backup. It also becomes your account password: you sign back in on this phone with it after logging out.</string>
     <string name="backup_pw_stronger">The backup needs a stronger password than the current one. The new one becomes your account password: you sign back in on this phone with it after logging out.</string>
@@ -542,7 +548,7 @@
     <string name="backup_export_fail">Could not create the backup. Check that the phone has free space and try again.</string>
     <string name="backup_too_big">This file is too large to be a Min backup. Pick the file Min saved.</string>
     <string name="backup_secret_title">Account password and words</string>
-    <string name="backup_secret_hint">The backup opens only with both factors at once.</string>
+    <string name="backup_secret_hint">The backup opens only with the account password and the 24 words together.</string>
     <string name="backup_mnem_label">24 words separated by spaces</string>
     <string name="backup_open">Open</string>
     <string name="backup_bad">Wrong password or words, or the file is damaged</string>
@@ -802,7 +808,7 @@
     <string name="verify_peer_address">Contact\'s address</string>
     <string name="verify_own_address">Your address</string>
     <string name="msg_status_stored_on_node">On a node, not picked up yet</string>
-    <string name="pq_core_only">Key still arriving — will work once we meet</string>
+    <string name="pq_core_only">Your contact’s key is still on its way — it arrives when you are both online</string>
     <string name="pq_unknown">This address is unknown yet — waiting for it to show up on the network</string>
     <string name="pq_card_taken">Needs a new link</string>
     <string name="chat_card_taken_note">The link you used to add %1$s has already been used by someone else, so your messages will not arrive. Ask for a new link and add it — the chat continues here.</string>

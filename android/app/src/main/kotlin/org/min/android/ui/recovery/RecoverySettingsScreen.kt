@@ -7,10 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -21,8 +19,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +31,7 @@ import org.min.android.R
 import org.min.android.recovery.BackupPasswordPolicy
 import org.min.android.recovery.RecoverySession
 import org.min.android.service.newerAppNotice
+import org.min.android.ui.components.SecretField
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
@@ -71,7 +68,11 @@ fun RecoverySettingsScreen(
     val session = remember { app.recoverySession }
 
     var isSet by remember { mutableStateOf(session.isSet()) }
-    var showSet by remember { mutableStateOf(false) }
+    // TASK-719 (design audit №13): "Log out" without a password opened this
+    // screen and stopped there. Now it says why a password comes first, and
+    // once it is set the log-out goes on.
+    var logoutPending by remember { mutableStateOf(startLogout && !session.isSet()) }
+    var showSet by remember { mutableStateOf(logoutPending) }
     var showLogout by remember { mutableStateOf(startLogout && session.isSet()) }
     var wrongSecret by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -103,6 +104,10 @@ fun RecoverySettingsScreen(
                 RecoveryStep.Done -> {
                     isSet = true
                     showSet = false
+                    if (logoutPending) {
+                        logoutPending = false
+                        showLogout = true
+                    }
                 }
                 RecoveryStep.WrongSecret -> wrongSecret = true
                 is RecoveryStep.Failed -> failure = step.notice
@@ -129,21 +134,31 @@ fun RecoverySettingsScreen(
             ),
             proof = session.proof(),
             // TASK-569: a copy made before keeps the password it was locked with.
-            note = if (isSet) stringResource(R.string.recovery_change_note) else null,
+            note = when {
+                logoutPending -> stringResource(R.string.recovery_logout_needs_password)
+                isSet -> stringResource(R.string.recovery_change_note)
+                else -> null
+            },
             wrongSecret = wrongSecret,
             failure = failure,
             onEdit = { wrongSecret = false },
             onConfirm = ::persist,
-            onDismiss = { showSet = false },
+            onDismiss = {
+                showSet = false
+                logoutPending = false
+            },
             busy = busy,
         )
     }
 
     if (showLogout) {
         var pw by remember { mutableStateOf("") }
+        // TASK-719 (design audit №12): while the log-out runs the dialog does
+        // not close, says it is working and takes no Cancel.
         MinDialog(
             onDismissRequest = { showLogout = false },
             secure = true, // TASK-194
+            dismissible = !busy,
             title = { Text(stringResource(R.string.recovery_logout_title)) },
             text = {
                 Column {
@@ -190,12 +205,12 @@ fun RecoverySettingsScreen(
                     }
                 }) {
                     Text(
-                        stringResource(R.string.recovery_logout_confirm),
+                        stringResource(if (busy) R.string.recovery_logout_busy else R.string.recovery_logout_confirm),
                     )
                 }
             },
             dismissButton = {
-                DialogGhostButton(onClick = { showLogout = false }) {
+                DialogGhostButton(enabled = !busy, onClick = { showLogout = false }) {
                     Text(stringResource(android.R.string.cancel))
                 }
             },
@@ -405,6 +420,7 @@ internal fun PasswordSetDialog(
                         current,
                         { current = it; onEdit() },
                         stringResource(if (pin) R.string.applock_pin_current else R.string.recovery_pw_current),
+                        digits = pin,
                     )
                     WrongSecret(wrongSecret, if (pin) R.string.applock_wrong_pin else R.string.recovery_wrong)
                 }
@@ -445,17 +461,8 @@ internal fun PasswordSetDialog(
     )
 }
 
+/** A password field of this screen; [digits] — the app-lock PIN (TASK-719, design audit №15). */
 @Composable
-private fun PasswordField(value: String, onChange: (String) -> Unit, label: String) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = { onChange(it.takeWithoutSplitting(64)) },
-        label = { Text(label) },
-        singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
-        // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: masking changes only
-        // the rendering. To turn off learning and suggestions, a third-party keyboard asks
-        // for `TYPE_TEXT_VARIATION_PASSWORD`, and keyboardType sets it.
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-    )
+private fun PasswordField(value: String, onChange: (String) -> Unit, label: String, digits: Boolean = false) {
+    SecretField(value, { onChange(it.takeWithoutSplitting(64)) }, label, digits = digits)
 }

@@ -412,6 +412,8 @@ private fun BackupGateDialog(
 
     MinDialog(
         onDismissRequest = onDismiss,
+        // TASK-719 (design audit №15): a PIN is typed here; kept off screen recordings.
+        secure = true,
         title = { Text(stringResource(R.string.id_gate_title)) },
         text = {
             Column {
@@ -432,6 +434,7 @@ private fun BackupGateDialog(
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 // TASK-558: a PIN too short to be one is said, not ignored.
                 val notice = when {
@@ -479,7 +482,8 @@ private fun BackupGateDialog(
                 },
             ) {
                 // TASK-558: the check (and its throttle pause) shows as work.
-                Text(stringResource(if (inFlight) R.string.applock_checking else R.string.applock_unlock))
+                // TASK-719 (design audit №39): it confirms who you are, it unlocks nothing.
+                Text(stringResource(if (inFlight) R.string.applock_checking else R.string.action_confirm))
             }
         },
         dismissButton = {

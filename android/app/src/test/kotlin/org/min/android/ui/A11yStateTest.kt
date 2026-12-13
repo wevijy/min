@@ -112,7 +112,7 @@ class A11yStateTest {
             RecoveryGateScreen(session = RecoverySession(store, AppLockVault(store, NoPin), opens = { _, _ -> false }), onReauthed = {})
         }
         compose.onAllNodesWithText(s(R.string.recovery_gate_title)).fetchSemanticsNodes().let { assertTrue(it.isNotEmpty()) }
-        compose.onNodeWithText(s(R.string.applock_unlock)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(s(R.string.recovery_sign_in)).performScrollTo().assertIsDisplayed()
     }
 
     @Test
