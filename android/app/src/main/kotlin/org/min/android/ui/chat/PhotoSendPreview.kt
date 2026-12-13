@@ -28,6 +28,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -39,13 +40,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.min.android.R
@@ -107,9 +112,31 @@ internal fun PhotoSendPreview(
         // (`ImeInsetOwnerTest`, the own-window exception).
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        SystemBarIconsForTheme()
         PhotoSendContent(original, encoded, caption, onCaption, originalRefused, limitText, onSend, onDismiss)
     }
 }
+
+/**
+ * The dialog's own window does not inherit the activity's bar icons: on the
+ * light theme the clock and battery were drawn white on white (seen on the
+ * emulator). Dark icons over a light background, light ones over dark.
+ */
+@Composable
+private fun SystemBarIconsForTheme() {
+    val view = LocalView.current
+    val lightBackground = MaterialTheme.colorScheme.background.luminance() > HALF_LUMINANCE
+    DisposableEffect(view, lightBackground) {
+        val window = (view.parent as? DialogWindowProvider)?.window
+        window?.let { WindowCompat.getInsetsController(it, view) }?.run {
+            isAppearanceLightStatusBars = lightBackground
+            isAppearanceLightNavigationBars = lightBackground
+        }
+        onDispose {}
+    }
+}
+
+private const val HALF_LUMINANCE = 0.5f
 
 @Composable
 private fun PhotoSendContent(
