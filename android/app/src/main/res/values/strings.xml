@@ -226,9 +226,9 @@
     <string name="net_nodes_label">Internet nodes</string>
     <string name="net_node_add">Add node</string>
     <string name="net_node_connected">Connected</string>
-    <string name="net_node_local_saved">Local · saved</string>
+    <string name="net_node_local_saved">Local · not connected</string>
     <string name="net_node_no_link">No connection</string>
-    <string name="net_node_saved">Saved</string>
+    <string name="net_node_saved">Not connected</string>
     <string name="net_node_unverified">not verified</string>
     <string name="net_node_unverified_note">This node is not verified — there is no way to check it is really that server. Messages are encrypted either way. Filters recognise the connection to this node as an unknown protocol.</string>
     <string name="net_node_scan">Scan QR</string>
@@ -1148,6 +1148,18 @@
     <string name="net_node_required">Paste the node\'s link or address.</string>
     <string name="net_node_duplicate">This node is already in the list.</string>
     <string name="net_node_link_broken">This link is incomplete. Copy it again or scan its QR code.</string>
+    <!-- TASK-718: a min://node link opened from outside, and the server row. -->
+    <string name="net_node_link_title">Add this node?</string>
+    <string name="net_node_link_address">Address</string>
+    <string name="net_node_link_from">From</string>
+    <string name="net_node_link_mail">Keep my mail on this node</string>
+    <string name="net_node_link_mail_sub">It holds your messages while you are offline.</string>
+    <string name="net_node_link_broken_title">The link did not open</string>
+    <string name="net_node_link_known_title">Node already added</string>
+    <string name="net_node_mail_here">mail here</string>
+    <string name="net_node_seen">on contact %1$s ago</string>
+    <string name="net_node_connect">Connect</string>
+    <string name="net_node_disconnect">Disconnect</string>
     <string name="card_scan_rejected">This code did not pass the check. Scan it again, or ask your friend to show it again.</string>
     <string name="card_link_rejected">This link did not pass the check. Ask your friend to send it again.</string>
     <string name="onb_restore">I already have an account</string>

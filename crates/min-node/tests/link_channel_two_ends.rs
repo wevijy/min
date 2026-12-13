@@ -10,12 +10,14 @@
 
 use std::time::{Duration, Instant};
 
-use min_channel::{ChannelEvent, PacketId, MAX_TRIES, PACKET_TIMEOUT_MAX};
+use min_channel::{ChannelError, ChannelEvent, PacketId, MAX_TRIES, PACKET_TIMEOUT_MAX};
 use min_node::config::PropagationConfig;
 use min_node::events::LinkRole;
 use min_node::handlers::{handle_incoming_link_data, LinkDataOutcome};
 use min_node::link::channel::LinkChannelError;
-use min_node::link::state::{LinkRegistry, LinkSession, LinkState, LinkTargetKind};
+use min_node::link::state::{
+    LinkPq, LinkRegistry, LinkSecurity, LinkSession, LinkState, LinkTargetKind, UpgradeStage,
+};
 use min_node::nonce_cache::NonceTracker;
 use min_node::propagation::PropagationGate;
 use min_packet::{DataPacket, StreamDataMessage};
@@ -30,28 +32,52 @@ struct End {
     nonces: NonceTracker,
 }
 
+/// A live Link session in `security`, negotiated at `mtu`.
+fn session(role: LinkRole, now: Instant, security: LinkSecurity, mtu: u32) -> LinkSession {
+    LinkSession {
+        established_hops: None,
+        link_id: LINK_ID,
+        derived_key: Zeroizing::new(KEY),
+        role,
+        target_kind: LinkTargetKind::Delivery,
+        state: LinkState::Active,
+        activated_at: now,
+        last_inbound: now,
+        last_keepalive_sent: None,
+        awaiting_reply_since: None,
+        verified_identity: None,
+        rtt: Some(0.05),
+        responder_lp_wire: None,
+        source: None,
+        pq: LinkPq {
+            security,
+            ..Default::default()
+        },
+        mtu,
+    }
+}
+
+/// The state a finished PQ upgrade leaves: the peer proved by both
+/// signatures.
+fn upgraded() -> LinkSecurity {
+    LinkSecurity::Upgraded(Box::new(min_ratchet::link_upgrade::VerifiedPeer {
+        address: [0x5E; min_identity::ADDRESS_LEN],
+        identity: min_identity::PrivateIdentity::generate().public(),
+    }))
+}
+
 impl End {
     fn new(role: LinkRole, now: Instant) -> Self {
+        Self::at_mtu(role, now, min_packet::RNS_MTU)
+    }
+
+    /// An End on an upgraded Link negotiated at `mtu`, its Channel open.
+    fn at_mtu(role: LinkRole, now: Instant, mtu: u32) -> Self {
         let mut registry = LinkRegistry::new();
-        let _ = registry.insert(LinkSession {
-            established_hops: None,
-            link_id: LINK_ID,
-            derived_key: Zeroizing::new(KEY),
-            role,
-            target_kind: LinkTargetKind::Delivery,
-            state: LinkState::Active,
-            activated_at: now,
-            last_inbound: now,
-            last_keepalive_sent: None,
-            awaiting_reply_since: None,
-            verified_identity: None,
-            rtt: Some(0.05),
-            responder_lp_wire: None,
-            source: None,
-            pq: Default::default(),
-            mtu: min_packet::RNS_MTU,
-        });
-        assert!(registry.open_channel(&LINK_ID), "scene: the Link is live");
+        let _ = registry.insert(session(role, now, upgraded(), mtu));
+        registry
+            .open_channel(&LINK_ID)
+            .expect("scene: the Link is live and upgraded");
         Self {
             registry,
             nonces: NonceTracker::new(),
@@ -169,77 +195,176 @@ fn a_lost_proof_is_healed_by_the_resend() {
     assert_eq!(a.take(&b.proof_of(&again)).channel_proved, Some(id));
 }
 
-/// The mesh case: the path dies with two messages in the window, the first
-/// already delivered and proved. Nothing reaches the receiver any more; the
-/// Link's own watchdog has not noticed (it waits `STALE_TIME`). The Channel
-/// gives the unproved message up after `MAX_TRIES` sends, says so by its id,
-/// and frees the window. No message goes silently missing.
+/// TASK-682 AC#1. The mesh case: the path dies with frames in the window,
+/// the first already delivered and proved. Nothing reaches the receiver any
+/// more; the Link's own watchdog has not noticed (it waits `STALE_TIME`).
+///
+/// Failing only the exhausted frame and keeping the Link (the core's
+/// `FailMessageKeepLink`) breaks an ordered Channel: the receiver waits for
+/// that sequence forever, and holds and proves what follows without
+/// delivering it (measured on the old policy: `delivered=0 proof=Some(2)`).
+/// So, as `RNS/Channel.py`, the Channel tears its Link down: every unproved
+/// frame fails by its id, the Link and its Channel are gone at this end, and
+/// the `LINKCLOSE` takes the peer's half too.
 #[test]
-fn the_link_drops_mid_window_and_the_unproved_message_fails_by_name() {
+fn channel_retry_exhaustion_tears_the_link_down() {
     let start = Instant::now();
     let mut a = End::new(LinkRole::Initiator, start);
     let mut b = End::new(LinkRole::Responder, start);
 
     let (first, p1) = a.send(b"before the drop", start);
-    let (second, _lost) = a.send(b"lost with the path", start);
     let at_b = b.take(&single(p1));
     assert_eq!(a.take(&b.proof_of(&at_b)).channel_proved, Some(first));
+    // The proof widened the window to three: two more go out and are lost.
+    let (second, _lost) = a.send(b"lost with the path", start);
+    let (third, _lost_too) = a.send(b"lost behind it", start);
 
     // From here on nothing crosses. Each tick is past the retry ceiling, so
-    // every tick expires the deadline of the one frame left.
+    // every tick expires the deadline of every frame left.
     let mut retried = 0;
     let mut failed = Vec::new();
-    let mut resends = 0;
+    let mut timed_out = 0;
+    let mut teardown = None;
     for k in 1..=MAX_TRIES {
         let at = start + PACKET_TIMEOUT_MAX * k + Duration::from_secs(1);
         for tick in a.registry.channel_tick(at) {
-            resends += tick.packets.len();
             for event in tick.events {
                 match event {
-                    ChannelEvent::Retried(id) => {
-                        assert_eq!(id, second);
-                        retried += 1;
-                    }
+                    ChannelEvent::Retried(_) => retried += 1,
                     ChannelEvent::DeliveryFailed(id) => failed.push(id),
-                    ChannelEvent::LinkTimedOut => panic!("the policy keeps the Link"),
+                    ChannelEvent::LinkTimedOut => timed_out += 1,
                 }
+            }
+            if tick.teardown.is_some() {
+                teardown = tick.teardown;
             }
         }
     }
     println!(
-        "MEASURE drop mid-window: retried={retried} resends={resends} failed={failed:?} \
-         (second={second:?})"
+        "MEASURE retry exhaustion: retried={retried} timed_out={timed_out} failed={failed:?} \
+         teardown={} link_left={} channel_left={}",
+        teardown.is_some(),
+        a.registry.get(&LINK_ID).is_some(),
+        a.registry.has_channel(&LINK_ID),
     );
-    assert_eq!(
-        retried,
-        MAX_TRIES - 1,
-        "a resend for every try but the first"
-    );
-    assert_eq!(resends as u32, retried, "every retry went to the wire");
-    assert_eq!(failed, vec![second], "only the unproved message, by its id");
-    let channel = a.registry.channel(&LINK_ID).unwrap();
-    assert_eq!(channel.in_flight(), 0, "nothing left hanging");
-    assert!(channel.is_ready_to_send(), "the window is free again");
+    assert_eq!(timed_out, 1, "the Channel gave the Link up, once");
+    failed.sort();
+    assert_eq!(failed, vec![second, third], "every unproved frame, by id");
+    assert!(a.registry.get(&LINK_ID).is_none(), "the Link is torn down");
+    assert!(!a.registry.has_channel(&LINK_ID), "and its Channel with it");
+    assert!(matches!(
+        a.registry.channel_send(&LINK_ID, &message(b"late"), start),
+        Err(LinkChannelError::NoChannel)
+    ));
 
-    // The path comes back. The receiver never saw the failed message, and the
-    // Channel delivers only in order: what follows waits behind that gap.
-    // Measured here, not endorsed — see the task file (TASK-22).
-    let (_, p3) = a.send(b"after the heal", start);
-    let at_b = b.take(&single(p3));
+    // The peer's half goes too: it held nothing for a Link that is gone.
+    let closing = teardown.expect("the LINKCLOSE to send");
+    assert_eq!(b.take(&closing).closed_link_id, Some(LINK_ID));
+    assert!(
+        !b.registry.has_channel(&LINK_ID),
+        "the peer's Channel is gone"
+    );
+}
+
+/// TASK-682 AC#2. A Channel opens only on a Link upgraded to the PQ hybrid:
+/// a Link still on its classical X25519 handshake (`Classical`), or in the
+/// upgrade's quarantine (`Upgrading`), is refused by name. The `Upgraded`
+/// arm is the control: the refusal is the security's doing, not "no Link".
+#[test]
+fn a_channel_does_not_open_on_a_classic_link() {
+    let now = Instant::now();
+    for (security, opens) in [
+        (LinkSecurity::Classical, false),
+        (LinkSecurity::Upgrading(UpgradeStage::AwaitAck), false),
+        (upgraded(), true),
+    ] {
+        let name = format!("{security:?}");
+        let mut registry = LinkRegistry::new();
+        let _ = registry.insert(session(
+            LinkRole::Initiator,
+            now,
+            security,
+            min_packet::RNS_MTU,
+        ));
+        let outcome = registry.open_channel(&LINK_ID);
+        println!("MEASURE open_channel on {name:.24} ⇒ {outcome:?}");
+        if opens {
+            assert!(outcome.is_ok(), "{name}: {outcome:?}");
+            assert!(registry.has_channel(&LINK_ID));
+        } else {
+            assert!(
+                matches!(outcome, Err(LinkChannelError::NotUpgraded)),
+                "{name}: {outcome:?}"
+            );
+            assert!(!registry.has_channel(&LINK_ID), "{name}: nothing opened");
+        }
+    }
+}
+
+/// TASK-682 AC#3. After TASK-354 a Link carries the MTU it was negotiated
+/// at, and its Channel frames take that Link's MDU, not the Reticulum floor
+/// `LINK_MDU`. A message too big for the floor crosses a wide Link whole; the
+/// same message on a floor Link is refused by size, so the wide arm is the
+/// MDU's doing.
+#[test]
+fn channel_frames_use_the_link_mdu() {
+    const WIDE: u32 = 1024;
+    let now = Instant::now();
+    let wide_mdu = min_packet::link_mdu_for(WIDE as usize);
+    // The largest message the wide Link's Channel takes: its frame fills the
+    // Link MDU exactly.
+    let overhead = min_packet::Envelope {
+        msgtype: min_packet::SMT_STREAM_DATA,
+        sequence: 0,
+        data: message(b"").to_bytes().unwrap(),
+    }
+    .to_bytes()
+    .len();
+    let big = vec![0xB1; wide_mdu - overhead];
+    assert!(big.len() > min_packet::LINK_MDU, "scene: beyond the floor");
+
+    let mut narrow = End::new(LinkRole::Initiator, now);
+    let refused = narrow.registry.channel_send(&LINK_ID, &message(&big), now);
     println!(
-        "MEASURE after the heal: delivered={} proof={:?}",
-        at_b.channel_messages.len(),
-        at_b.channel_proof
+        "MEASURE {} B on a floor Link (LINK_MDU={}) ⇒ {:?}",
+        big.len(),
+        min_packet::LINK_MDU,
+        refused.as_ref().err()
     );
     assert!(
-        at_b.channel_messages.is_empty(),
-        "the stream waits behind the given-up message"
+        matches!(
+            refused,
+            Err(LinkChannelError::Channel(ChannelError::TooBig { .. }))
+        ),
+        "control: the floor Link refuses it by size"
     );
+
+    let mut a = End::at_mtu(LinkRole::Initiator, now, WIDE);
+    let mut b = End::at_mtu(LinkRole::Responder, now, WIDE);
+    let (id, pkts) = a.send(&big, now);
+    let pkt = single(pkts);
+    println!(
+        "MEASURE {} B on a {WIDE} B Link (MDU={wide_mdu}) ⇒ wire={} B",
+        big.len(),
+        pkt.to_bytes().len()
+    );
+    assert!(
+        pkt.to_bytes().len() <= WIDE as usize,
+        "within the Link's MTU"
+    );
+    let at_b = b.take(&pkt);
     assert_eq!(
-        at_b.channel_proof,
-        Some(2),
-        "and the held frame is proved: its sender reads it as delivered"
+        at_b.channel_messages,
+        vec![message(&big)],
+        "delivered whole"
     );
+    assert_eq!(a.take(&b.proof_of(&at_b)).channel_proved, Some(id));
+    // One byte more does not fit even the wide Link.
+    let over = vec![0xB1; big.len() + 1];
+    assert!(matches!(
+        a.registry.channel_send(&LINK_ID, &message(&over), now),
+        Err(LinkChannelError::Channel(ChannelError::TooBig { .. }))
+    ));
 }
 
 /// The context byte travels in clear and is not in the Link AAD, so an

@@ -18,6 +18,16 @@
 //! without one is dropped unproved. Proving it would tell the sender
 //! "delivered" while no reader exists.
 //!
+//! **PQ only** (TASK-682). A Channel opens only on a Link upgraded to the PQ
+//! hybrid (`LinkSecurity::Upgraded`). Every Link starts `Classical`, keyed by
+//! the X25519 handshake alone, and a Channel there would be the classical
+//! path the project's PQ axis calls a hole; `open_channel` refuses it with
+//! [`LinkChannelError::NotUpgraded`], in `Upgrading` too.
+//!
+//! **MDU per Link** (TASK-682). A frame fills at most the plaintext one packet
+//! of *this* Link carries, `min_packet::link_mdu_for` of the MTU it was
+//! negotiated at (TASK-354), not the Reticulum floor `LINK_MDU`.
+//!
 //! **The one message type** is `StreamDataMessage` (`SMT_STREAM_DATA`), the
 //! system type RNS `Buffer` streams ride on. A consumer with a type of its own
 //! registers it when it arrives; until then this is the transport and nothing
@@ -29,20 +39,42 @@
 //! upstream's signed `PROOF`). Which frames are proved is the core's call:
 //! [`min_channel::Channel::proves`].
 //!
+//! **What a proof means — the contract** (TASK-682). A Channel proof says
+//! *the peer's Channel took the frame*: it is held in the peer's receive ring
+//! or delivered from it. It does **not** say *delivered to the application*.
+//! A frame that arrives ahead of a gap is held and proved at once, and is
+//! released only when the gap closes; if the Link dies first, the frame dies
+//! with the peer's Channel, proved and never delivered. So a consumer of the
+//! Channel that needs delivery confirms it end to end itself, by a message
+//! of its own; it never reads a Channel proof as a read receipt.
+//!
+//! **Retry exhaustion tears the Link down** (TASK-682, `TeardownLink`, as
+//! `RNS/Channel.py:551-555`), not the core's opt-in `FailMessageKeepLink`.
+//! Failing one frame and keeping the Link breaks an ordered Channel: the
+//! peer waits for that sequence forever, and holds and proves every frame
+//! after it without delivering any. Torn down, every frame then in flight
+//! fails by its id (`ChannelEvent::DeliveryFailed`), the registry closes the
+//! Link and its Channel, and [`ChannelTick::teardown`] carries the
+//! `LINKCLOSE` that takes the peer's half too. A new Link starts both
+//! Channels from sequence 0.
+//!
 //! **Timing.** The core's retry deadlines are checked on the node's Link
 //! watchdog ([`LinkRegistry::channel_tick`]), every `WATCHDOG_MAX_SLEEP`.
 
 use std::collections::HashMap;
 use std::time::Instant;
 
-use min_channel::{Channel, ChannelError, ChannelEvent, ChannelOutlet, MessageState, PacketId};
+use min_channel::{
+    Channel, ChannelError, ChannelEvent, ChannelOutlet, MessageState, PacketId,
+    RetryExhaustedAction,
+};
 use min_packet::{
     decode_channel_proof, encode_channel_proof, ChannelCodecError, DataPacket, Envelope,
     StreamDataMessage, CHANNEL_CONTEXT, CHANNEL_PROOF_CONTEXT, LINK_ID_LEN,
 };
 use thiserror::Error;
 
-use super::state::LinkRegistry;
+use super::state::{build_linkclose_packet, LinkRegistry, LinkSecurity};
 
 /// Why a Channel send was refused.
 #[derive(Debug, Error)]
@@ -50,6 +82,10 @@ pub enum LinkChannelError {
     /// No live Link with this id, or its side never opened a Channel.
     #[error("no open channel on this link")]
     NoChannel,
+    /// The Link is not upgraded to the PQ hybrid (`LinkSecurity::Upgraded`):
+    /// a Channel opens on no other Link.
+    #[error("the link is not upgraded to the PQ hybrid")]
+    NotUpgraded,
     /// The message does not encode (a `stream_id` above `STREAM_ID_MAX`).
     #[error("channel message: {0}")]
     Codec(#[from] ChannelCodecError),
@@ -72,7 +108,12 @@ struct LinkOutlet {
     outbox: Vec<Vec<u8>>,
     in_flight: HashMap<PacketId, InFlight>,
     rtt: f64,
+    /// The plaintext one packet of this Link carries.
+    mdu: usize,
     timed_out: bool,
+    /// The frames in flight when the Channel gave the Link up, to fail by
+    /// id: the core clears its ring without naming them.
+    given_up: Vec<PacketId>,
 }
 
 impl ChannelOutlet for LinkOutlet {
@@ -98,10 +139,9 @@ impl ChannelOutlet for LinkOutlet {
         }
     }
 
-    /// One Link packet's plaintext. The Link MTU work may raise it per Link;
-    /// the Channel reads it on every send, so it follows.
+    /// One Link packet's plaintext; the Channel reads it on every send.
     fn mdu(&self) -> usize {
-        min_packet::LINK_MDU
+        self.mdu
     }
 
     fn rtt(&self) -> f64 {
@@ -124,7 +164,8 @@ impl ChannelOutlet for LinkOutlet {
 
     fn timed_out(&mut self) {
         self.timed_out = true;
-        self.in_flight.clear();
+        self.given_up = self.in_flight.drain().map(|(id, _)| id).collect();
+        self.given_up.sort();
         self.outbox.clear();
     }
 }
@@ -146,17 +187,23 @@ pub struct LinkChannel {
 }
 
 impl LinkChannel {
-    /// A Channel on a Link whose RTT is `rtt` seconds (`None`: not measured).
-    /// The default retry policy stays `FailMessageKeepLink` (decision
-    /// 2026-05-17).
-    pub fn new(rtt: Option<f64>) -> Self {
+    /// A Channel on a Link whose RTT is `rtt` seconds (`None`: not measured)
+    /// and whose packet carries `mdu` bytes of plaintext. Retry exhaustion
+    /// tears the Link down (`TeardownLink`, as `RNS/Channel.py`): see the
+    /// module doc for why not the core's `FailMessageKeepLink`.
+    pub fn new(rtt: Option<f64>, mdu: usize) -> Self {
         let mut channel = Channel::new(LinkOutlet {
             next_id: 0,
             outbox: Vec::new(),
             in_flight: HashMap::new(),
             rtt: rtt.unwrap_or(0.0),
+            mdu,
             timed_out: false,
-        });
+            given_up: Vec::new(),
+        })
+        // The core's default since TASK-722, named here anyway: this is the
+        // only Link Channel, and its correctness must not hang on a default.
+        .with_retry_policy(RetryExhaustedAction::TeardownLink);
         // Only a non-system type is ever refused (`SystemReserved`).
         let _ = channel.register_system_message_type::<StreamDataMessage>();
         Self { channel }
@@ -211,14 +258,18 @@ impl LinkChannel {
         Some(id)
     }
 
-    /// The core's watchdog: resends queue in [`Self::take_outgoing`].
+    /// The core's watchdog: resends queue in [`Self::take_outgoing`]. When
+    /// it gives the Link up (`LinkTimedOut`), every frame then in flight
+    /// follows as `DeliveryFailed(id)`.
     pub fn tick(&mut self, now: Instant) -> Vec<ChannelEvent> {
-        let events = self.channel.tick(now);
+        let mut events = self.channel.tick(now);
         for event in &events {
             if let ChannelEvent::DeliveryFailed(id) = event {
                 self.channel.outlet_mut().in_flight.remove(id);
             }
         }
+        let given_up = std::mem::take(&mut self.channel.outlet_mut().given_up);
+        events.extend(given_up.into_iter().map(ChannelEvent::DeliveryFailed));
         events
     }
 
@@ -247,19 +298,24 @@ pub struct ChannelTick {
     pub events: Vec<ChannelEvent>,
     /// The resends, sealed, to send.
     pub packets: Vec<DataPacket>,
+    /// The Channel gave up and the Link is torn down: its `LINKCLOSE`,
+    /// sealed, to send. The session and its Channel are gone already.
+    pub teardown: Option<DataPacket>,
 }
 
 impl LinkRegistry {
     /// Open the Channel of a live Link (`Link.get_channel`); an open one is
-    /// kept. `false`: no such Link.
-    pub fn open_channel(&mut self, link_id: &[u8; LINK_ID_LEN]) -> bool {
-        let Some(rtt) = self.get(link_id).map(|s| s.rtt) else {
-            return false;
-        };
+    /// kept. Refused on a Link not upgraded to the PQ hybrid.
+    pub fn open_channel(&mut self, link_id: &[u8; LINK_ID_LEN]) -> Result<(), LinkChannelError> {
+        let s = self.get(link_id).ok_or(LinkChannelError::NoChannel)?;
+        if !matches!(s.pq.security, LinkSecurity::Upgraded(_)) {
+            return Err(LinkChannelError::NotUpgraded);
+        }
+        let (rtt, mdu) = (s.rtt, min_packet::link_mdu_for(s.mtu as usize));
         self.channels
             .entry(*link_id)
-            .or_insert_with(|| LinkChannel::new(rtt));
-        true
+            .or_insert_with(|| LinkChannel::new(rtt, mdu));
+        Ok(())
     }
 
     /// Whether the Link has an open Channel.
@@ -338,7 +394,8 @@ impl LinkRegistry {
     }
 
     /// Run every open Channel's retry watchdog. Only Channels with something
-    /// to report are listed.
+    /// to report are listed. A Channel that gives its Link up closes it here,
+    /// and its tick carries the `LINKCLOSE`.
     pub fn channel_tick(&mut self, now: Instant) -> Vec<ChannelTick> {
         let ids: Vec<[u8; LINK_ID_LEN]> = self.channels.keys().copied().collect();
         let mut ticks = Vec::new();
@@ -353,10 +410,18 @@ impl LinkRegistry {
             if events.is_empty() && frames.is_empty() {
                 continue;
             }
+            let packets = self.seal_frames(&link_id, frames);
+            let teardown = if events.contains(&ChannelEvent::LinkTimedOut) {
+                self.close(&link_id)
+                    .map(|s| build_linkclose_packet(link_id, &s.derived_key, s.role.tx_dir()))
+            } else {
+                None
+            };
             ticks.push(ChannelTick {
                 link_id,
                 events,
-                packets: self.seal_frames(&link_id, frames),
+                packets,
+                teardown,
             });
         }
         ticks

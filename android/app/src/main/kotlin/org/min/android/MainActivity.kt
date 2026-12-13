@@ -226,11 +226,25 @@ class MainActivity : FragmentActivity() {
         pendingIntroLink.value = uri.toString()
     }
 
+    // TASK-718: deep link `min://node?…` → Network, the "Add node?" dialog.
+    // Consumed the way the intro link is; the full check is NodeUri.parse.
+    private val pendingNodeLink = mutableStateOf<String?>(null)
+
+    /** Read and STRIP the node link from intent.data. Idempotent, as above. */
+    private fun consumeNodeLink() {
+        val i = intent ?: return
+        val uri = i.data ?: return
+        if (uri.scheme != "min" || uri.host != "node") return
+        i.data = null
+        pendingNodeLink.value = uri.toString()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         consumeChatExtra()
         consumeIntroLink()
+        consumeNodeLink()
         consumeBleFix(ask = true)
     }
 
@@ -297,6 +311,7 @@ class MainActivity : FragmentActivity() {
         onboarded.value = MinApp.from(this).isOnboarded
         consumeChatExtra()
         consumeIntroLink()
+        consumeNodeLink()
         // A fresh start asks for the BLE grant anyway (above).
         consumeBleFix(ask = false)
         setContent {
@@ -414,6 +429,8 @@ class MainActivity : FragmentActivity() {
                             onDeepLinkGroupConsumed = { pendingGroup.value = null },
                             deepLinkIntro = pendingIntroLink.value,
                             onDeepLinkIntroConsumed = { pendingIntroLink.value = null },
+                            deepLinkNode = pendingNodeLink.value,
+                            onDeepLinkNodeConsumed = { pendingNodeLink.value = null },
                             navController = navController,
                         )
                         // TASK-451: over the app, not over a gate — a locked Min

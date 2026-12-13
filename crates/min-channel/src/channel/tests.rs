@@ -636,16 +636,24 @@ fn s2c_measure_rounds_and_peak_inflight_on_a_fast_link() {
     );
 }
 
+/// TASK-722: the core default is python parity (`Channel.py:551-555`).
+/// An ordered Channel has no "skip sequence N", so failing one envelope and
+/// keeping the Link stalls the peer's receiver at the hole
+/// (`s2b_failed_message_stalls_the_peer_receiver`); tearing the Link down is
+/// the only repair the protocol has.
 #[test]
-fn s2b_default_policy_is_fail_message_keep_link() {
-    // The decision 2026-05-17: the default new() = keep-link
-    // (a deviation from RNS TeardownLink). Locked so it does not "drift".
+fn channel_core_default_tears_the_link_down() {
     let mut c = Channel::new(SeqOutlet::new()); // WITHOUT with_retry_policy.
     let t0 = Instant::now();
-    let a = c.send(&msg(b"a"), t0).unwrap();
+    c.send(&msg(b"a"), t0).unwrap();
     let ev = drive_to_exhaustion(&mut c, t0);
-    assert_eq!(ev, vec![ChannelEvent::DeliveryFailed(a)]);
-    assert!(!c.outlet().timed_out, "default must NOT tear down the Link");
+    assert_eq!(
+        ev,
+        vec![ChannelEvent::LinkTimedOut],
+        "default = TeardownLink"
+    );
+    assert_eq!(c.tx_len(), 0, "_shutdown cleared the ring");
+    assert!(c.outlet().timed_out, "default must call outlet.timed_out");
 }
 
 // ────────────── CHAN-RX-RING-UNBOUNDED-FORWARD ──────────────────
@@ -883,10 +891,10 @@ fn s2c_nan_rtt_does_not_read_as_a_fast_link() {
 
 // ────────────── CHAN-FAILMESSAGE-STALLS-PEER-RX ─────────────────
 
-/// MEASUREMENT of the RECEIVING half of the `FailMessageKeepLink` deviation.
+/// MEASUREMENT of the RECEIVING half of the `FailMessageKeepLink` policy.
 ///
 /// The sending half was measured
-/// (`s2b_fail_message_policy_on_exhaustion`: tx_ring empty, Link alive),
+/// (`s2b_fail_message_keep_link_policy_on_exhaustion`: tx_ring empty, Link alive),
 /// the receiving half was not: the sender that refused never once met a
 /// live [`Channel::receive`]. The sequence number is already spent
 /// ([`Channel::send`] increments `next_sequence` before sending), and on the
@@ -906,8 +914,9 @@ fn s2b_failed_message_stalls_the_peer_receiver() {
     /// run also hits the ring's ceiling.
     const AFTER: u16 = 60;
 
-    // The policy default — FailMessageKeepLink (see `Channel::new`).
-    let mut tx = Channel::new(SeqOutlet::new());
+    // The opt-in policy under measurement (the default is TeardownLink).
+    let mut tx =
+        Channel::new(SeqOutlet::new()).with_retry_policy(RetryExhaustedAction::FailMessageKeepLink);
     let t0 = Instant::now();
 
     // (1) The first message is refused: the Link is alive, sequence 0 is burned.
@@ -917,11 +926,7 @@ fn s2b_failed_message_stalls_the_peer_receiver() {
         vec![ChannelEvent::DeliveryFailed(lost)],
         "scene: policy must be FailMessageKeepLink"
     );
-    assert_eq!(
-        tx.tx_len(),
-        0,
-        "sender is free — that is the deviation itself"
-    );
+    assert_eq!(tx.tx_len(), 0, "sender is free — that is the policy itself");
 
     // (2) After that the sender carries on as if nothing happened, and everything arrives.
     //     The frame with sequence 0 is not handed to the peer: it was not delivered, and
