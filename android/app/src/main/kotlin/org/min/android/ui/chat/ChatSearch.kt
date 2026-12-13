@@ -69,6 +69,7 @@ internal fun ChatSearchBar(
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     Row(
         modifier = Modifier
+            .chatTag(ChatElement.SEARCH_BAR)
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
             .padding(start = MinSpacing.s12, end = MinSpacing.s12, bottom = MinSpacing.s8)

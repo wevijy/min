@@ -16,6 +16,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
@@ -47,6 +51,8 @@ internal fun MessageActionSheet(
     onDelete: (() -> Unit)?,
     onForward: (() -> Unit)?,
     onCopy: (() -> Unit)? = null,
+    /** TASK-691: «Подробнее о сообщении»; `null` hides the item. */
+    onDetails: (() -> Unit)? = null,
     // TASK-658: the chat dims around the lifted bubble itself; the sheet adds no scrim.
     chatDims: Boolean = false,
 ) {
@@ -71,6 +77,7 @@ internal fun MessageActionSheet(
         if (onReact != null && msg.lxmfTimestampF64 != null) {
             Row(
                 modifier = Modifier
+                    .chatTag(ChatElement.REACTIONS)
                     .fillMaxWidth()
                     .padding(horizontal = MinSpacing.s4, vertical = MinSpacing.s4),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -90,29 +97,81 @@ internal fun MessageActionSheet(
             }
         }
         if (canRetry && onRetry != null) {
-            SheetAction(MinIcons.Retry, stringResource(R.string.chat_retry), onClick = act(onRetry))
+            SheetAction(MinIcons.Retry, stringResource(R.string.chat_retry), modifier = Modifier.chatTag(ChatElement.RETRY), onClick = act(onRetry))
         }
         if (onReply != null) {
-            SheetAction(MinIcons.Reply, stringResource(R.string.chat_reply), onClick = act(onReply))
-        }
-        if (onEdit != null) {
-            SheetAction(MinIcons.Edit, stringResource(R.string.chat_edit), onClick = act(onEdit))
+            SheetAction(MinIcons.Reply, stringResource(R.string.chat_reply), modifier = Modifier.chatTag(ChatElement.REPLY), onClick = act(onReply))
         }
         // TASK-564 (brief §3): the text of a message can be copied.
         if (onCopy != null && msg.text.isNotBlank()) {
-            SheetAction(MinIcons.Copy, stringResource(R.string.chat_copy), onClick = act(onCopy))
+            SheetAction(MinIcons.Copy, stringResource(R.string.chat_copy), modifier = Modifier.chatTag(ChatElement.COPY), onClick = act(onCopy))
         }
         if (onForward != null) {
-            SheetAction(MinIcons.Forward, stringResource(R.string.chat_forward), onClick = act(onForward))
+            SheetAction(MinIcons.Forward, stringResource(R.string.chat_forward), modifier = Modifier.chatTag(ChatElement.FORWARD), onClick = act(onForward))
+        }
+        // TASK-691 §5: "Edit" after "Forward", as in Telegram.
+        if (onEdit != null) {
+            SheetAction(MinIcons.Edit, stringResource(R.string.chat_edit), modifier = Modifier.chatTag(ChatElement.EDIT), onClick = act(onEdit))
+        }
+        // TASK-691: the states the bubble folds into one mark, in words.
+        if (onDetails != null) {
+            SheetAction(MinIcons.Info, stringResource(R.string.chat_msg_details), modifier = Modifier.chatTag(ChatElement.DETAILS), onClick = act(onDetails))
         }
         if (onDelete != null) {
             SheetAction(
                 MinIcons.Trash,
                 stringResource(R.string.chat_delete),
                 stop = true,
+                modifier = Modifier.chatTag(ChatElement.DELETE),
                 onClick = act(onDelete),
             )
         }
+    }
+}
+
+/**
+ * The sheets a bubble opens: its action sheet while [menuOpen], and from its
+ * "Message details" item the details sheet (TASK-691). Their state lives
+ * here, out of [Bubble], which sits near the register ceiling.
+ * [detailsTo] names the peer the details speak of; `null` offers no details
+ * (an incoming message, a note in Saved).
+ */
+@Composable
+internal fun BubbleSheets(
+    msg: ChatMsg,
+    menuOpen: Boolean,
+    onMenuClosed: () -> Unit,
+    canRetry: Boolean,
+    showRead: Boolean,
+    detailsTo: String?,
+    onRetry: (() -> Unit)?,
+    onReply: (() -> Unit)?,
+    onReact: ((String) -> Unit)?,
+    onEdit: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
+    onForward: (() -> Unit)?,
+    onCopy: (() -> Unit)?,
+    chatDims: Boolean,
+) {
+    var detailsOpen by remember(msg.id) { mutableStateOf(false) }
+    if (menuOpen) {
+        MessageActionSheet(
+            msg = msg,
+            canRetry = canRetry,
+            onDismiss = onMenuClosed,
+            onRetry = onRetry,
+            onReply = onReply,
+            onReact = onReact,
+            onEdit = onEdit,
+            onDelete = onDelete,
+            onForward = onForward,
+            onCopy = onCopy,
+            onDetails = detailsTo?.let { { detailsOpen = true } },
+            chatDims = chatDims,
+        )
+    }
+    if (detailsOpen && detailsTo != null) {
+        MessageDetailsSheet(msg, detailsTo, showRead, onDismiss = { detailsOpen = false })
     }
 }
 

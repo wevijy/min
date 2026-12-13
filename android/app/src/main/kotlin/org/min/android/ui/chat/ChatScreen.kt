@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -73,7 +74,6 @@ import org.min.android.service.MessageActions
 import org.min.android.service.MsgSearchResult
 import org.min.android.service.pictureExport
 import org.min.android.service.NodeViewModel
-import org.min.android.ui.about.PairCode
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.FollowNewest
 import org.min.android.ui.components.rememberFeedPlace
@@ -136,8 +136,12 @@ fun ChatScreen(
     val pqBound = peerHashHex in ui.pqBoundPeers
     // TASK-595: the peer said its card was used by somebody else — re-read.
     val cardTaken = peerHashHex in ui.cardTakenPeers
-    LaunchedEffect(peerHashHex, ui.nearby, isSaved, pqBound, cardTaken) {
+    // TASK-691: when the peer was last heard, for "online N ago"; re-read
+    // as the peer comes and goes, off the main thread (a store read).
+    var lastHeardMs by remember(peerHashHex) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(peerHashHex, ui.nearby, ui.farContacts, isSaved, pqBound, cardTaken) {
         pqBinding = if (isSaved) null else nodeVm.contacts.pqBinding(peerHashHex)
+        lastHeardMs = if (isSaved) null else nodeVm.contacts.peerLastHeardMs(peerHashHex)
     }
     // UI-REDESIGN M2: labels of the date-pill separators.
     val todayStr = stringResource(R.string.chat_date_today)
@@ -245,10 +249,10 @@ fun ChatScreen(
                     // Not an image — it is more honest to send nothing than garbage,
                     // and to say so (TASK-554: this used to end in silence).
                     encoded == null -> undecodableImageNotice(encoded)?.let(nodeVm::showError)
-                    // The original is already smaller than the compressed one: nothing to ask.
-                    // TASK-708: an animated original kept as is can be over the inline cap.
-                    // Its bytes are the picked file itself, so the file path sends the same content.
-                    !encoded.recompressed -> sendPicture(uri, encoded.type, encoded.bytes, isOriginal = true)
+                    // TASK-691: every picked picture shows before it leaves, so its
+                    // caption is seen. One the shrinking did not make smaller has no
+                    // choice there and still goes as the picked file's own bytes
+                    // (TASK-708: an animation kept as is can be over the inline cap).
                     else -> pendingImage = Triple(bytes, encoded, uri)
                 }
             }
@@ -414,8 +418,7 @@ fun ChatScreen(
         // header — extracted into ChatHeader (FT-QR-STARTCHAT-CRASH: the monolithic
         // ChatScreen exceeded 256 registers → ART VerifyError on class load;
         // splitting into sub-composables relieves register pressure).
-        val secureEstablished = ui.secureSessions.contains(peerHashHex)
-        val securePending = ui.securePending.contains(peerHashHex)
+        val presence = presenceOf(peerHashHex, ui.nearby, ui.farContacts, lastMs = 0L)
         ChatHeader(
             peerName = peerName,
             // Unit 16: the counterpart's photo, if they sent one.
@@ -424,7 +427,8 @@ fun ChatScreen(
             isSaved = isSaved,
             peerStatus = peerStatus,
             verified = verified,
-            presence = presenceOf(peerHashHex, ui.nearby, ui.farContacts, lastMs = 0L),
+            presence = presence,
+            lastHeardMs = lastHeardMs,
             // Unit 14: the "no-typing" toggle is mutual — when it is switched off,
             // the person does not see the other side's indicator either. It is read on every
             // recomposition: the setting lives on a neighbouring screen, and by the time
@@ -449,8 +453,6 @@ fun ChatScreen(
                 nodeVm.contacts.setContactMuted(peerHashHex, muted)
                 ttlMenuOpen = false
             },
-            secureEstablished = secureEstablished,
-            securePending = securePending,
             searchOpen = searchOpen,
             onSearchToggle = {
                 searchOpen = !searchOpen
@@ -458,14 +460,7 @@ fun ChatScreen(
             },
             onBack = onBack,
             onVerify = onVerify,
-            onEstablishSecure = {
-                if (!secureEstablished && !securePending) {
-                    nodeVm.signals.establishSecure(peerHashHex)
-                }
-            },
-            onAskBugReport = {
-                nodeVm.signals.askBugReport(peerHashHex)?.let { PairCode(it, peerHashHex) }
-            },
+            // TASK-691: "Secure connection" and "Ask for a bug report" moved there.
             // TASK-564: the contact's own screen (address, check) from its name.
             onOpenProfile = if (isSaved) null else onVerify,
         )
@@ -487,11 +482,20 @@ fun ChatScreen(
         // SEC-15 TOFU: trust banner for an unverified contact. On
         // a name collision (another contact has the same name) we escalate to
         // a substitution warning. Tapping the banner leads to the QR check.
+        // TASK-691 (decision 2026-12-13): the plain strip closes with ✕
+        // for good in this chat; a name shared with another contact brings it
+        // back, loud and without ✕.
         if (!verified && !isSaved) {
             val collision = remember(peerHashHex, verifyRev, ui.nearby, ui.chats) {
                 nodeVm.contacts.nameCollision(peerHashHex)
             }
-            ChatTrustBanner(collision = collision, onVerify = onVerify)
+            ChatTrustBanner(
+                collision = collision,
+                closedAtFirst = { nodeVm.contacts.isTrustBannerClosed(peerHashHex) },
+                onClose = { nodeVm.contacts.closeTrustBanner(peerHashHex) },
+                onVerify = onVerify,
+                key = peerHashHex,
+            )
         }
 
         if (pqBinding == uniffi.min_ffi.PqBinding.CARD_TAKEN) CardTakenNote(peerName)
@@ -509,6 +513,8 @@ fun ChatScreen(
         }
         // TASK-658: new messages arrive in motion, a sent one out of the input bar.
         val arrivals = rememberFeedArrivals(messages)
+        // TASK-691: the one bubble that says how long it waits.
+        val waitingId = remember(messages) { lastWaitingId(messages) }
         val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = HIGHLIGHT_ALPHA)
         AnimatedContent(mode, Modifier.fillMaxSize(), transitionSpec = { MinMotion.contentSwap() }, label = "chat-feed") { shown ->
             if (shown == FeedMode.RESULTS) {
@@ -519,7 +525,7 @@ fun ChatScreen(
                     search = search,
                     todayStr = todayStr,
                     yesterdayStr = yesterdayStr,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().chatTag(ChatElement.SEARCH_RESULTS),
                     query = searchQuery,
                     onHit = { hit ->
                         shownHit = hit
@@ -536,13 +542,7 @@ fun ChatScreen(
                     },
                 )
             } else if (shown == FeedMode.EMPTY) {
-                Box(modifier = Modifier.fillMaxSize().padding(bottom = barHeight), contentAlignment = Alignment.Center) {
-                    Text(
-                        stringResource(R.string.chat_empty),
-                        color = MaterialTheme.minColors.text2,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
+                EmptyChatHint(if (isSaved) null else presence, peerName, Modifier.padding(bottom = barHeight))
             } else {
                 LazyColumn(
                     state = listState,
@@ -563,6 +563,9 @@ fun ChatScreen(
                         }
                         Bubble(
                             msg,
+                            waitShown = msg.id == waitingId,
+                            // TASK-691: details of one's own message; a note in Saved went nowhere.
+                            detailsTo = peerName.takeIf { msg.mine && !isSaved },
                             modifier = Modifier
                                 .highlighted(highlight, msg.id, highlightColor)
                                 .arrival(arrivals, msg.id, if (msg.mine) barHeight else MinMotion.ArrivalRise),
@@ -698,7 +701,11 @@ fun ChatScreen(
                 }
             }
         }
-        NewMessagesPill(missed, listState, Modifier.align(Alignment.BottomCenter).padding(bottom = MinSpacing.s12 + barHeight))
+        NewMessagesPill(
+            missed,
+            listState,
+            Modifier.align(Alignment.BottomCenter).padding(bottom = MinSpacing.s12 + barHeight).chatTag(ChatElement.NEW_MESSAGES),
+        )
         SnackbarHost(chatSnackbar, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = barHeight))
         },
         ) { backdrop ->
@@ -824,19 +831,20 @@ fun ChatScreen(
             onSavePicture = { open -> nodeVm.files.save(pictureExport(open.bytes, open.origin.timeMs)) },
         )
 
-        // MEDIA-IMAGE-RECOMPRESS: choice "compressed or original". Both branches go
-        // through guardedSend — the TOFU confirmation is not bypassed by an attachment.
+        // MEDIA-IMAGE-RECOMPRESS, TASK-691: the photo preview — shrunk by default,
+        // the original behind a long press on Send, the draft as its caption in
+        // view. Both choices go through guardedSend — the TOFU confirmation is
+        // not bypassed by an attachment.
         pendingImage?.let { (original, encoded, uri) ->
-            ImageSendDialog(
-                original = original,
-                encoded = encoded,
-                onSend = { type, bytes, isOriginal ->
-                    pendingImage = null
-                    // TASK-708: a camera original is megabytes, over the inline cap.
-                    sendPicture(uri, type, bytes, isOriginal)
-                },
+            PhotoSendHost(
+                original, encoded, isSaved, draft,
+                onCaption = { draft = it },
                 onDismiss = { pendingImage = null },
-            )
+            ) { type, bytes, isOriginal ->
+                pendingImage = null
+                // TASK-708: a camera original is megabytes, over the inline cap.
+                sendPicture(uri, type, bytes, isOriginal)
+            }
         }
 
         // SEC-15 TOFU: confirmation dialog before the 1st send
@@ -949,16 +957,36 @@ private fun ForwardHost(
 }
 
 /**
+ * TASK-691 (decision 2026-12-13): whether the trust strip shows. A
+ * contact not verified shows it until it is closed; a name shared with
+ * another contact shows it whatever was closed — that is the one case the
+ * strip is there for.
+ */
+internal fun trustBannerShown(verified: Boolean, collision: Boolean, closed: Boolean): Boolean =
+    !verified && (collision || !closed)
+
+/**
  * SEC-15 TOFU: trust banner under the chat header for an unverified
  * contact. Base view — neutral "verify by QR"; on [collision]
  * (another contact has the same name, [ContactActions.nameCollision]) —
  * escalation to a red warning about possible substitution. S8c: a key change
  * yields a new dest-hash (= a new contact), so the only real
  * TOFU vector here is a name substitution. Tap leads to the QR check ([onVerify]).
+ * TASK-691: the neutral strip has ✕; closed, it stays closed for this
+ * contact ([closedAtFirst] reads the kept mark, [onClose] keeps it). The
+ * red one has no ✕.
  * Extracted into a separate composable for ChatScreen register pressure (ART 256).
  */
 @Composable
-private fun ChatTrustBanner(collision: Boolean, onVerify: () -> Unit) {
+internal fun ChatTrustBanner(
+    collision: Boolean,
+    closedAtFirst: () -> Boolean,
+    onClose: () -> Unit,
+    onVerify: () -> Unit,
+    key: String,
+) {
+    var closed by remember(key) { mutableStateOf(closedAtFirst()) }
+    if (!trustBannerShown(verified = false, collision = collision, closed = closed)) return
     val text = if (collision) {
         stringResource(R.string.sec_impersonation_banner)
     } else {
@@ -971,10 +999,11 @@ private fun ChatTrustBanner(collision: Boolean, onVerify: () -> Unit) {
     }
     Row(
         modifier = Modifier
+            .chatTag(ChatElement.TRUST_BANNER)
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onVerify)
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
+            .padding(start = MinSpacing.s16, end = if (collision) MinSpacing.s16 else MinSpacing.s4),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
     ) {
@@ -983,8 +1012,71 @@ private fun ChatTrustBanner(collision: Boolean, onVerify: () -> Unit) {
             text = text,
             color = tint,
             style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.weight(1f).padding(vertical = MinSpacing.s8),
+        )
+        if (!collision) {
+            IconButton(
+                onClick = {
+                    closed = true
+                    onClose()
+                },
+                modifier = Modifier.chatTag(ChatElement.TRUST_BANNER_CLOSE),
+            ) {
+                Icon(MinIcons.X, stringResource(R.string.sec_unverified_banner_close), tint = tint, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+/**
+ * TASK-691 §7: the empty chat says what happens next, by where the peer is
+ * ([presence]; `null` in Saved, which keeps its plain line).
+ */
+@Composable
+private fun EmptyChatHint(presence: org.min.android.ui.nearby.Presence?, peerName: String, modifier: Modifier) {
+    val text = when (presence) {
+        null -> stringResource(R.string.chat_empty)
+        is org.min.android.ui.nearby.Presence.Near -> stringResource(R.string.chat_empty_near, peerName)
+        org.min.android.ui.nearby.Presence.Far -> stringResource(R.string.chat_empty_online, peerName)
+        is org.min.android.ui.nearby.Presence.Away -> stringResource(R.string.chat_empty_away, peerName)
+    }
+    Box(modifier = modifier.fillMaxSize().padding(horizontal = MinSpacing.s32), contentAlignment = Alignment.Center) {
+        Text(
+            text,
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.chatTag(ChatElement.EMPTY_HINT),
         )
     }
+}
+
+/**
+ * TASK-691: the photo preview with what it needs from the app — the file
+ * send limit the original is held to.
+ */
+@Composable
+private fun PhotoSendHost(
+    original: ByteArray,
+    encoded: ImageAttachment.Encoded,
+    isSaved: Boolean,
+    caption: String,
+    onCaption: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSend: (type: String, bytes: ByteArray, isOriginal: Boolean) -> Unit,
+) {
+    val ctx = LocalContext.current
+    val limits = MinApp.from(ctx).fileLimitsStore
+    PhotoSendPreview(
+        original = original,
+        encoded = encoded,
+        caption = caption,
+        onCaption = onCaption,
+        originalRefused = imageRoute(original.size.toLong(), isSaved, true, limits::refusesSend) == ImageRoute.REFUSED,
+        limitText = humanSize(ctx, limits.limits.maxSendBytes.toLong()),
+        onSend = onSend,
+        onDismiss = onDismiss,
+    )
 }
 
 /**
@@ -1028,6 +1120,7 @@ private fun UnverifiedSendDialog(
 private fun SystemLine(text: String) {
     Box(
         modifier = Modifier
+            .chatTag(ChatElement.SYSTEM_LINE)
             .fillMaxWidth()
             .padding(vertical = MinSpacing.s8, horizontal = MinSpacing.s24),
         contentAlignment = Alignment.Center,
@@ -1047,7 +1140,7 @@ private fun SystemLine(text: String) {
 @Composable
 private fun DatePill(label: String) {
     Box(
-        modifier = Modifier.fillMaxWidth().padding(vertical = MinSpacing.s8),
+        modifier = Modifier.chatTag(ChatElement.DATE_PILL).fillMaxWidth().padding(vertical = MinSpacing.s8),
         contentAlignment = Alignment.Center,
     ) {
         Box(

@@ -49,6 +49,7 @@ class ContactStore(private val prefs: ContactPrefs) {
     private fun cachedStatusKey(hash: String) = "contact.$hash.cached_status"
     private fun unverifiedAckKey(hash: String) = "contact.$hash.unverified_ack"
     private fun profileAtKey(hash: String) = "contact.$hash.profile_at"
+    private fun trustBannerClosedKey(hash: String) = "contact.$hash.trust_banner_closed"
 
     /** The stored alias, or `null` if not set. */
     fun nameFor(hash: String): String? = prefs.getString(key(hash))
@@ -259,6 +260,19 @@ class ContactStore(private val prefs: ContactPrefs) {
      */
     fun isMuted(hash: String): Boolean = prefs.getString(mutedKey(hash)) == "1"
 
+    /**
+     * TASK-691 (decision 2026-12-13): the "not verified" strip of
+     * this contact's chat was closed with ✕, and stays hidden there. A name
+     * shared with another contact brings it back whatever this says
+     * (`trustBannerShown`).
+     */
+    fun isTrustBannerClosed(hash: String): Boolean = prefs.getString(trustBannerClosedKey(hash)) == "1"
+
+    /** Closes the "not verified" strip of [hash]'s chat for good. */
+    fun closeTrustBanner(hash: String) {
+        prefs.putString(trustBannerClosedKey(hash), "1")
+    }
+
     /** Mark/unmark mute for a dest-hash. Stored sealed (SEC-1c). */
     fun setMuted(hash: String, muted: Boolean) {
         if (muted) {
@@ -384,6 +398,7 @@ class ContactStore(private val prefs: ContactPrefs) {
         prefs.remove(cachedStatusKey(hash))
         prefs.remove(unverifiedAckKey(hash))
         prefs.remove(profileAtKey(hash))
+        prefs.remove(trustBannerClosedKey(hash))
         writeContacts(contacts() - hash)
     }
 

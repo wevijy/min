@@ -34,6 +34,7 @@ internal fun CardTakenNote(peerName: String) {
         color = MaterialTheme.minColors.text2,
         style = MaterialTheme.typography.bodyMedium,
         modifier = Modifier
+            .chatTag(ChatElement.CARD_TAKEN)
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
             .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8)

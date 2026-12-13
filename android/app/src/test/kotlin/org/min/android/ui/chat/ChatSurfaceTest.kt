@@ -173,9 +173,8 @@ class ChatSurfaceTest {
                     peerName = "Boris", peerPhoto = null, isSaved = false, peerStatus = null, verified = false,
                     presence = Presence.Away(0L), isPeerTyping = false,
                     pqBinding = null, ttlSel = null, ttlMenuOpen = false, onTtlMenuOpen = {}, onTtlSelect = {},
-                    muted = false, onMutedToggle = {}, secureEstablished = true, securePending = false,
-                    searchOpen = false, onSearchToggle = {}, onBack = {}, onVerify = {}, onEstablishSecure = {},
-                    onAskBugReport = { null },
+                    muted = false, onMutedToggle = {},
+                    searchOpen = false, onSearchToggle = {}, onBack = {}, onVerify = {},
                     onOpenProfile = { opened++ },
                 )
             }

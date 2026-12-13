@@ -270,7 +270,6 @@
 
     <!-- chat -->
     <string name="chat_input">Сообщение</string>
-    <string name="chat_conn_online">На связи</string>
     <!-- MSGR-TYPING: индикатор «X печатает…» (заменяет conn-статус когда peer активно набирает). -->
     <string name="chat_typing">печатает…</string>
     <!-- SCRSEC-2 M3: сервис-строка о скриншоте собеседника -->
@@ -334,7 +333,7 @@
     <string name="msg_status_read">Прочитано</string>
     <string name="msg_status_failed">Не доставлено</string>
     <string name="msg_status_waiting">Ждёт адресата</string>
-    <string name="msg_status_awaiting_transport">Ждёт сети</string>
+    <string name="msg_status_awaiting_transport">Ждёт связи</string>
     <string name="msg_retry_hint">Нажмите, чтобы отправить снова</string>
     <!-- Единица 11: закрепление чата вверху ленты (device-local). -->
     <string name="saved_title">Избранное</string>
@@ -346,7 +345,7 @@
     <string name="forward_file_not_here">Сначала скачайте файл, чтобы переслать его</string>
     <string name="forward_failed">Не удалось переслать сообщение</string>
     <string name="forward_done">Переслано</string>
-    <string name="chat_verify_cd">Проверка контакта</string>
+    <string name="chat_verify_cd">Проверить контакт</string>
     <!-- Единица 13: поиск внутри чата -->
     <string name="chat_search_cd">Поиск в чате</string>
     <string name="chat_menu_cd">Меню чата</string>
@@ -381,7 +380,7 @@
     <string name="chat_gif_attachment">GIF-анимация</string>
     <!-- A-S4d: Secure-session indicator. Tap by gray = init handshake. -->
     <string name="chat_secure_session">Защищённая связь</string>
-    <string name="attach_image">Изображение</string>
+    <string name="attach_image">Фото</string>
     <string name="attach_too_large">Файл больше %1$d МБ и не отправлен.</string>
     <string name="attach_file">Файл</string>
     <!-- MSGR-VOICE: voice-notes -->
@@ -770,10 +769,6 @@
     <!-- Визитка серией QR-кодов: третий носитель, без сети. -->
     <string name="intro_qr_progress">Собрано %1$d из %2$d</string>
     <string name="intro_qr_corrupt">Считалось с ошибкой — собираю заново</string>
-    <string name="image_send_title">Отправить фото</string>
-    <string name="image_send_body">Снимок ужат с %1$s до %2$s, чтобы уйти по сети за %3$d пакетов вместо %4$d. Оригинал уйдёт целиком и займёт эфир надолго.</string>
-    <string name="image_send_compressed">Отправить ужатое</string>
-    <string name="image_send_original">Отправить оригинал</string>
     <string name="image_send_undecodable">Это не изображение — отправить нечего.</string>
     <string name="image_send_original_over_limit">Оригинал больше лимита отправки файлов (Настройки → Данные и память). Ничего не отправлено: отправьте ужатое.</string>
     <!-- LICENSE-ATTRIBUTION-IN-APP: BSD-3 требует воспроизводить copyright в
@@ -1260,4 +1255,49 @@
     <string name="about_counters">Счётчики</string>
     <string name="about_report_label">Отчёт об ошибке</string>
     <string name="about_journal_info">Ошибки и счётчики, без имён, адресов и текстов сообщений. Остаётся на телефоне, пока вы им не поделитесь, и начинается заново, когда вы его очистите.</string>
+    <!-- TASK-691: редизайн экрана переписки -->
+    <string name="chat_peer_near">рядом</string>
+    <string name="chat_peer_near_via">рядом · %1$s</string>
+    <string name="chat_peer_online">на связи</string>
+    <string name="chat_peer_seen">на связи %1$s назад</string>
+    <string name="chat_peer_away">не на связи</string>
+    <string name="chat_age_min">%1$d мин</string>
+    <string name="chat_age_hour">%1$d ч</string>
+    <string name="chat_age_day">%1$d дн</string>
+    <string name="msg_wait_line">%1$s · %2$s</string>
+    <string name="msg_status_on_node_short">На узле</string>
+    <string name="chat_msg_details">Подробнее о сообщении</string>
+    <string name="msg_details_title">О сообщении</string>
+    <string name="msg_details_sent">Отправлено</string>
+    <string name="msg_details_to">Кому</string>
+    <string name="msg_details_next_sending">Уходит сейчас. Если %1$s не на связи, сообщение подождёт и уйдёт само.</string>
+    <string name="msg_details_next_waiting">Уйдёт само, когда %1$s появится на связи. Если за 7 дней не дойдёт, станет «Не доставлено» — тогда его можно отправить снова.</string>
+    <string name="msg_details_next_transport">Wi-Fi и Bluetooth в Min выключены — отправить нечем. Уйдёт само, как только что-то из них включится.</string>
+    <string name="msg_details_next_node">Сообщение лежит на узле. %1$s заберёт его, когда появится на связи; вашему телефону ждать не нужно.</string>
+    <string name="msg_details_next_delivered">Дошло до телефона собеседника.</string>
+    <string name="msg_details_next_read">Прочитано собеседником.</string>
+    <string name="msg_details_next_failed">Не дошло. Отправьте снова из меню сообщения.</string>
+    <string name="msg_details_no_history">Историю переходов телефон не хранит: видно только, где сообщение сейчас.</string>
+    <string name="chat_empty_near">%1$s рядом — напишите, сообщение дойдёт сразу.</string>
+    <string name="chat_empty_online">%1$s на связи — напишите, сообщение уйдёт сразу.</string>
+    <string name="chat_empty_away">Напишите — сообщение подождёт и уйдёт, когда %1$s появится на связи.</string>
+    <string name="photo_preview_close">Закрыть</string>
+    <string name="photo_caption_hint">Подпись…</string>
+    <string name="photo_cost_shrunk">Обычное качество — %1$s. Оригинал — удержите «Отправить».</string>
+    <string name="photo_cost_single">Фото — %1$s.</string>
+    <string name="photo_send_original">Отправить оригинал · %1$s</string>
+    <plurals name="photo_original_banner">
+        <item quantity="one">Оригинал — %1$s: в %2$d раз больше пакетов, и уйдёт во столько же раз дольше.</item>
+        <item quantity="few">Оригинал — %1$s: в %2$d раза больше пакетов, и уйдёт во столько же раз дольше.</item>
+        <item quantity="many">Оригинал — %1$s: в %2$d раз больше пакетов, и уйдёт во столько же раз дольше.</item>
+        <item quantity="other">Оригинал — %1$s: в %2$d раза больше пакетов, и уйдёт во столько же раз дольше.</item>
+    </plurals>
+    <string name="photo_original_close">Отправить обычное</string>
+    <string name="photo_original_over_limit">Оригинал больше %1$s — так не отправить.</string>
+    <string name="profile_link_label">Связь</string>
+    <string name="profile_link_footer">Для разбора поломок связи.</string>
+    <string name="profile_secure_on">Установлена</string>
+    <string name="profile_secure_pending">Устанавливается…</string>
+    <string name="profile_secure_off">Нажмите, чтобы установить</string>
+    <string name="sec_unverified_banner_close">Скрыть напоминание</string>
 </resources>

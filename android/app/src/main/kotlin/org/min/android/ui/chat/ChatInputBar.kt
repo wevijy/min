@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -34,8 +32,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import org.min.android.R
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import org.min.android.ui.components.MinSheet
+import org.min.android.ui.theme.minColors
 import com.kyant.backdrop.Backdrop
-import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.UnderGlassBar
 import org.min.android.ui.components.currentGlass
 import org.min.android.ui.components.glassInk
@@ -103,7 +105,7 @@ internal fun ChatInputBar(
                 haptics.play(MinHaptic.Send)
                 onSend()
             },
-            modifier = end,
+            modifier = end.chatTag(ChatElement.SEND),
         ) {
             Box(
                 modifier = Modifier
@@ -133,7 +135,7 @@ internal fun ChatInputBar(
             Modifier.align(Alignment.TopEnd).padding(end = MinSpacing.s8 + MinDimens.touchTarget / 2),
         )
         VoiceTipBubble(voice, glass, backdrop, Modifier.align(Alignment.TopEnd))
-        VoiceMicButton(voice, end)
+        VoiceMicButton(voice, end.chatTag(ChatElement.MIC))
     }
     }
 }
@@ -150,40 +152,18 @@ private fun RowScope.InputField(
     hint: String,
     glass: MinGlass,
 ) {
-        Box {
-            IconButton(onClick = { onAttachMenu(true) }) {
-                Icon(
-                    MinIcons.Paperclip,
-                    stringResource(R.string.chat_attach_cd),
-                    tint = glass.ink2,
-                )
-            }
-            DropdownMenu(
-                expanded = attachMenu,
-                onDismissRequest = { onAttachMenu(false) },
-            ) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.attach_image)) },
-                    leadingIcon = { MenuIcon(MinIcons.Image) },
-                    onClick = {
-                        onAttachMenu(false)
-                        onPickImage()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.attach_file)) },
-                    leadingIcon = { MenuIcon(MinIcons.File) },
-                    onClick = {
-                        onAttachMenu(false)
-                        onPickFile()
-                    },
-                )
-            }
+        IconButton(onClick = { onAttachMenu(true) }, modifier = Modifier.chatTag(ChatElement.ATTACH)) {
+            Icon(
+                MinIcons.Paperclip,
+                stringResource(R.string.chat_attach_cd),
+                tint = glass.ink2,
+            )
         }
+        if (attachMenu) AttachSheet(onAttachMenu, onPickImage, onPickFile)
         TextField(
             value = draft,
             onValueChange = onDraftChange,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).chatTag(ChatElement.FIELD),
             placeholder = { Text(hint) },
             maxLines = 4,
             shape = MinShapes.inputField,
@@ -198,6 +178,49 @@ private fun RowScope.InputField(
                 unfocusedPlaceholderColor = glass.ink2,
             ),
         )
+}
+
+/**
+ * TASK-691 §3 (3.1): the paperclip opens a sheet of large tiles, as in
+ * Telegram, instead of a small dropdown: easier for a finger, with room for
+ * what comes later (GIF, TASK-671). The mic stays the one way to a voice
+ * note (decision 2026-10-31), so it is not repeated here. "Photo"
+ * opens the system picker, which needs no access to the whole gallery.
+ */
+@Composable
+private fun AttachSheet(onAttachMenu: (Boolean) -> Unit, onPickImage: () -> Unit, onPickFile: () -> Unit) {
+    MinSheet(onDismiss = { onAttachMenu(false) }) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = MinSpacing.s8),
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+        ) {
+            AttachTile(MinIcons.Image, stringResource(R.string.attach_image), Modifier.weight(1f).chatTag(ChatElement.ATTACH_PHOTO)) {
+                onAttachMenu(false)
+                onPickImage()
+            }
+            AttachTile(MinIcons.File, stringResource(R.string.attach_file), Modifier.weight(1f).chatTag(ChatElement.ATTACH_FILE)) {
+                onAttachMenu(false)
+                onPickFile()
+            }
+        }
+    }
+}
+
+/** One tile of [AttachSheet]: a large icon over its name, one target for touch and TalkBack. */
+@Composable
+private fun AttachTile(icon: ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
+    Column(
+        modifier = modifier
+            .clip(MinShapes.card)
+            .background(MaterialTheme.minColors.surface2)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = MinSpacing.s16),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+        Text(label, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
+    }
 }
 
 /** TASK-644: a line of text and a white block (a photo at its worst) under the input pill. */
