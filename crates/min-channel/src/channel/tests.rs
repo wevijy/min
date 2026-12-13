@@ -894,7 +894,7 @@ fn s2c_nan_rtt_does_not_read_as_a_fast_link() {
 /// MEASUREMENT of the RECEIVING half of the `FailMessageKeepLink` policy.
 ///
 /// The sending half was measured
-/// (`s2b_fail_message_policy_on_exhaustion`: tx_ring empty, Link alive),
+/// (`s2b_fail_message_keep_link_policy_on_exhaustion`: tx_ring empty, Link alive),
 /// the receiving half was not: the sender that refused never once met a
 /// live [`Channel::receive`]. The sequence number is already spent
 /// ([`Channel::send`] increments `next_sequence` before sending), and on the

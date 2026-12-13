@@ -348,8 +348,10 @@ and posts.
 **Channel/Buffer** (`min-channel`, sans-io) is a port of Reticulum's
 `RNS.Channel` and `RNS.Buffer`: sequenced envelopes on Link context
 `CHANNEL_CONTEXT` (0x0E), with stream ids up to `STREAM_ID_MAX` (0x3FFF).
-The crate is complete and tested. `min-node` lists it as a dependency but does
-not call it yet (see Known limitations). The product feature called
+The crate is complete and tested. `min-node` carries it on a Link
+(`min_node::link::channel`, TASK-682): incoming Channel frames and proofs are
+handled and retries ride the Link watchdog (`channel_tick`), but no feature
+opens a Channel or sends on one yet (see Known limitations). The product feature called
 "channels" (section 3.11) is a different thing and does not use this crate.
 
 As in Reticulum, an exhausted retry tears the Link down: `TeardownLink` is
@@ -879,8 +881,8 @@ Measure on the side where the mechanism lives.
 - **LXMF is signed with Ed25519 only.** ML-DSA signatures cover PQ bundle
   part B, channel cards, posts and invites, and the LINK-PQ-UPGRADE
   transcript, but not individual LXMF messages.
-- **Channel/Buffer is unused.** `min-channel` is complete, but the node does
-  not use it yet.
+- **Channel/Buffer has no consumer.** The node carries a Channel on a Link
+  (`min_node::link::channel`), but no feature opens one or sends on it yet.
 - **Stored on a node is not delivered.** An offline message handed to a
   propagation node shows as stored. There is no return path that tells the
   sender when the recipient has collected it.
