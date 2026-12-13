@@ -18,6 +18,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
@@ -40,6 +41,7 @@ import timber.log.Timber
 @Composable
 fun ApkInstallDialog(install: ApkInstall) {
     val ctx = LocalContext.current
+    val resources = LocalResources.current
     val state by install.state.collectAsState()
     LifecycleResumeEffect(install) {
         install.onResumed()
@@ -99,7 +101,7 @@ fun ApkInstallDialog(install: ApkInstall) {
         }
         ApkInstallState.Installed -> LaunchedEffect(s) {
             // TASK-719 (design audit №7): a Min snackbar, not a system toast.
-            MinNotices.say(ctx.getString(R.string.apk_installed))
+            MinNotices.say(resources.getString(R.string.apk_installed))
             install.dismiss()
         }
         is ApkInstallState.Failed -> MinDialog(

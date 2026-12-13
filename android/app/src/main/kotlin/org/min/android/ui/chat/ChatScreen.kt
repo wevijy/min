@@ -51,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
@@ -181,6 +182,7 @@ fun ChatScreen(
     // FIELD_IMAGE (small: opportunistic; large: honest FAILED,
     // Resource-over-Link = R4b-integ carry).
     val ctx = LocalContext.current
+    val resources = LocalResources.current
     // IFACE-BACKING: persistent UI settings (background wallpaper + read/delivery-
     // detail of bubbles). Snapshot state → live recomposition on change.
     val iface = remember(ctx) { MinApp.from(ctx).interfaceStore }
@@ -543,7 +545,7 @@ fun ChatScreen(
                                     )
                                 },
                                 onMissed = { if (shownHit == hit) shownHit = null },
-                                say = { chatSnackbar.showSnackbar(ctx.getString(R.string.chat_search_hit_gone)) },
+                                say = { chatSnackbar.showSnackbar(resources.getString(R.string.chat_search_hit_gone)) },
                             )
                         }
                     },

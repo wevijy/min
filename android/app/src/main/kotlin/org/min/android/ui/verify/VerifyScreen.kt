@@ -5,7 +5,7 @@ import org.min.android.ui.components.MinNotices
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import kotlinx.coroutines.launch
 import org.min.android.ui.about.BugReportHost
 import org.min.android.ui.about.BugReportRequest
@@ -184,7 +184,7 @@ private fun PeerLinkGroup(
 ) {
     var bugReport by remember { mutableStateOf<BugReportRequest?>(null) }
     val scope = rememberCoroutineScope()
-    val ctx = LocalContext.current
+    val resources = LocalResources.current
     BugReportHost(bugReport, onDone = { bugReport = null })
     SettingsGroup(
         label = stringResource(R.string.profile_link_label),
@@ -218,7 +218,7 @@ private fun PeerLinkGroup(
                         bugReport = BugReportRequest(pair)
                     } else {
                         // TASK-719 (design audit №7): a Min snackbar, not a system toast.
-                        MinNotices.say(ctx.getString(R.string.chat_ask_bug_report_failed))
+                        MinNotices.say(resources.getString(R.string.chat_ask_bug_report_failed))
                     }
                 }
             },

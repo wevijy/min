@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.min.android.security.AppLockCrypto
@@ -52,6 +53,7 @@ import org.min.android.ui.theme.minColors
 @Composable
 fun AppLockSettingsScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val resources = LocalResources.current
     val vault = remember { AppLockVault.real(MinApp.from(ctx).prefs) }
 
     var enabled by remember { mutableStateOf(vault.isEnabled()) }
@@ -123,7 +125,7 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                             }
                             if (step is RecoveryStep.Failed) {
                                 // TASK-719 (design audit №7): a Min snackbar, not a system toast.
-                                MinNotices.say(ctx.getString(step.notice))
+                                MinNotices.say(resources.getString(step.notice))
                             } else {
                                 bio = vault.isBiometricEnabled()
                             }
