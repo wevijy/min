@@ -214,22 +214,24 @@ class FileActions internal constructor(
         val meta = info(fileIdHex) ?: return null
         val size = meta.size.toLong()
         if (!isPictureFile(meta.mime) || size <= 0 || size > ImageAttachment.MAX_SOURCE_BYTES) return null
-        val repo = app.nodeRepository
-        val out = ByteArray(size.toInt())
-        var at = 0
-        try {
-            while (at < out.size) {
-                val len = minOf(SAVE_BLOCK, (out.size - at).toLong())
-                val block = repo.fileRead(identity, fileIdHex, at.toULong(), len.toULong())
-                if (block.isEmpty()) return null
-                block.copyInto(out, at)
-                at += block.size
+        // Off the caller's thread, the node read inside the job (TASK-566).
+        return withContext(Dispatchers.IO) {
+            val out = ByteArray(size.toInt())
+            var at = 0
+            try {
+                while (at < out.size) {
+                    val len = minOf(SAVE_BLOCK, (out.size - at).toLong())
+                    val block = app.nodeRepository.fileRead(identity, fileIdHex, at.toULong(), len.toULong())
+                    if (block.isEmpty()) return@withContext null
+                    block.copyInto(out, at)
+                    at += block.size
+                }
+            } catch (e: FfiException) {
+                Timber.w(e, "picture file read failed")
+                return@withContext null
             }
-        } catch (e: FfiException) {
-            Timber.w(e, "picture file read failed")
-            return null
+            out
         }
-        return out
     }
 
     /** `ACTION_SEND` of the file as a virtual file; `null` when unknown. */
