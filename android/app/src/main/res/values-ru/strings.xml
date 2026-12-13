@@ -1324,6 +1324,12 @@
     <string name="photo_original_clean_location">Убрать место съёмки</string>
     <string name="photo_clean_refused">Не удалось убрать место съёмки из этого фото. Ничего не отправлено: отправьте как есть или в обычном качестве.</string>
     <string name="photo_clean_cut">Часть фото не удалось очистить, и её пришлось отрезать: видео «живого фото» или HDR не ушли.</string>
+    <!-- TASK-715: the setting that removes the place from pictures sent as "File". -->
+    <string name="privacy_sec_files">Отправляемые файлы</string>
+    <string name="s_remove_file_location">Убирать место съёмки</string>
+    <string name="s_remove_file_location_sub">Из фото JPEG, отправленных как «Файл». Видео «живого фото» и HDR остаются, другие форматы уходят как есть.</string>
+    <string name="err_file_location_unclean">Не удалось убрать место съёмки из этого фото. Ничего не отправлено: чтобы отправить как есть, выключите «Убирать место съёмки» в «Приватности».</string>
+    <string name="file_location_cut">Часть файла не удалось очистить, и её пришлось отрезать: видео «живого фото» или HDR не ушли.</string>
     <string name="profile_link_label">Связь</string>
     <string name="profile_link_footer">Для разбора поломок связи.</string>
     <string name="profile_secure_on">Установлена</string>

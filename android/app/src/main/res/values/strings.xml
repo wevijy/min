@@ -1318,6 +1318,12 @@
     <string name="photo_original_clean_location">Remove the place it was taken</string>
     <string name="photo_clean_refused">Could not remove the place from this photo. Nothing was sent: send it as is or in normal quality.</string>
     <string name="photo_clean_cut">Part of the photo could not be cleaned, so it was cut off: the live photo\'s video or HDR did not go.</string>
+    <!-- TASK-715: the setting that removes the place from pictures sent as "File". -->
+    <string name="privacy_sec_files">Files you send</string>
+    <string name="s_remove_file_location">Remove the place a photo was taken</string>
+    <string name="s_remove_file_location_sub">From JPEG photos sent as “File”. The live photo\'s video and HDR stay; other formats go as they are.</string>
+    <string name="err_file_location_unclean">Could not remove the place from this photo. Nothing was sent: turn off “Remove the place a photo was taken” in Privacy to send it as is.</string>
+    <string name="file_location_cut">Part of the file could not be cleaned, so it was cut off: the live photo\'s video or HDR did not go.</string>
     <string name="profile_link_label">Connection</string>
     <string name="profile_link_footer">For sorting out problems with the connection.</string>
     <string name="profile_secure_on">Established</string>

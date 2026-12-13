@@ -393,6 +393,9 @@ class MessageActions internal constructor(
      * out. They are sealed in place of the file's content through a copy in
      * the cache, deleted once the send is over; [uri] still names the file
      * and its type. Without them the file goes as it is.
+     *
+     * TASK-715: [removeLocation] — the setting for the paperclip's "File":
+     * a JPEG picked there is cleaned in the open step ([openCleaned]).
      */
     fun sendFile(
         peerHashHex: String,
@@ -400,6 +403,7 @@ class MessageActions internal constructor(
         content: String,
         reply: PendingReply? = null,
         stripped: ByteArray? = null,
+        removeLocation: Boolean = false,
     ) {
         val copy = stripped?.let { OutgoingCopy(java.io.File(app.cacheDir, OutgoingCopy.DIR), it) }
         val identity = app.activeIdentity
@@ -407,17 +411,20 @@ class MessageActions internal constructor(
             copy?.deleteWhenDone(null)
             return
         }
+        val cleaned = java.util.concurrent.atomic.AtomicReference<OutgoingCopy?>()
         val quote = reply?.quote?.takeCodePoints(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
         val target = reply?.target
         val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
         val job = pickedFiles.start(
             peerHashHex,
             PendingFileSend(identity, content, quote, target, ttlSecs),
-            open = { openPicked(uri, copy) },
+            open = { if (removeLocation && copy == null) openCleaned(uri, cleaned) else openPicked(uri, copy) },
             seal = { pick -> sealPicked(identity, uri, pick) },
             close = { it.close() },
         )
         copy?.deleteWhenDone(job)
+        // The cleaned copy is made in the open step, inside the job: gone when the job is.
+        job.invokeOnCompletion { cleaned.get()?.deleteWhenDone(null) }
     }
 
     /**
@@ -425,15 +432,18 @@ class MessageActions internal constructor(
      * the files store as a chat's file is, then a note names it. The bubble
      * shows "preparing" in the Saved chat [savedHashHex] meanwhile.
      */
-    fun saveNoteFile(savedHashHex: String, uri: android.net.Uri, content: String) {
+    fun saveNoteFile(savedHashHex: String, uri: android.net.Uri, content: String, removeLocation: Boolean = false) {
         val identity = app.activeIdentity ?: return
-        pickedFiles.start(
+        // TASK-715: a note can be forwarded later, so the setting holds here too.
+        val cleaned = java.util.concurrent.atomic.AtomicReference<OutgoingCopy?>()
+        val job = pickedFiles.start(
             savedHashHex,
             PendingFileSend(identity, content, null, null, null, note = true),
-            open = { openPicked(uri) },
+            open = { if (removeLocation) openCleaned(uri, cleaned) else openPicked(uri) },
             seal = { pick -> sealPicked(identity, uri, pick) },
             close = { it.close() },
         )
+        job.invokeOnCompletion { cleaned.get()?.deleteWhenDone(null) }
     }
 
     /** TASK-442: what [sendFile] sends besides the file, once it is sealed. */
@@ -489,11 +499,34 @@ class MessageActions internal constructor(
                         PickRefusal.UNREADABLE -> R.string.err_file_unreadable
                         PickRefusal.OVER_LIMIT -> R.string.err_file_over_send_limit
                         PickRefusal.ALREADY_PREPARING -> R.string.err_file_already_preparing
+                        PickRefusal.UNCLEAN -> R.string.err_file_location_unclean
                     },
                 )
             }
         },
     )
+
+    /**
+     * TASK-715: open [uri] with the place it was taken removed
+     * ([fileSendSource]): a JPEG is sealed through a cleaned copy, kept in
+     * [made] for the send to delete; anything else as it is. A JPEG that does
+     * not clean is not sent; one whose part was cut off is named.
+     */
+    private suspend fun openCleaned(
+        uri: android.net.Uri,
+        made: java.util.concurrent.atomic.AtomicReference<OutgoingCopy?>,
+    ): PickOpening<android.os.ParcelFileDescriptor> = withContext(Dispatchers.IO) {
+        when (val source = fileSendSource(true) { app.contentResolver.openInputStream(uri) }) {
+            FileSendSource.AsPicked -> openPicked(uri)
+            FileSendSource.Refused -> PickOpening.Unclean
+            is FileSendSource.Cleaned -> {
+                if (source.cut) app.notice(R.string.file_location_cut)
+                val copy = OutgoingCopy(java.io.File(app.cacheDir, OutgoingCopy.DIR), source.bytes)
+                made.set(copy)
+                openPicked(uri, copy)
+            }
+        }
+    }
 
     /**
      * Open [uri] read-only: its name, type and size, refused over the send

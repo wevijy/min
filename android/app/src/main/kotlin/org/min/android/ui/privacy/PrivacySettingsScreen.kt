@@ -52,6 +52,7 @@ fun PrivacySettingsScreen(
         // TASK-190: rows with subtitles outgrow a landscape phone.
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
             PeersGroup()
+            FilesGroup()
             SettingsGroup {
                 SettingsRow(
                     title = stringResource(R.string.s_blocked),
@@ -65,6 +66,30 @@ fun PrivacySettingsScreen(
             }
             Spacer(Modifier.height(MinSpacing.s24))
         }
+    }
+}
+
+/**
+ * TASK-715 (decision 2026-12-13): the place a picture was taken, out of
+ * what the paperclip's "File" sends. Off by default: "File" goes as picked.
+ */
+@Composable
+private fun FilesGroup() {
+    val ctx = LocalContext.current
+    val app = remember { MinApp.from(ctx) }
+    var removeLocation by remember { mutableStateOf(app.removeFileLocation) }
+    SettingsGroup(label = stringResource(R.string.privacy_sec_files)) {
+        SettingsRow(
+            title = stringResource(R.string.s_remove_file_location),
+            modifier = Modifier.settingTag(Setting.REMOVE_FILE_LOCATION),
+            subtitle = stringResource(R.string.s_remove_file_location_sub),
+            icon = MinIcons.Image,
+            trailing = Trailing.Switch(removeLocation),
+            onToggle = { on ->
+                app.removeFileLocation = on
+                removeLocation = on
+            },
+        )
     }
 }
 

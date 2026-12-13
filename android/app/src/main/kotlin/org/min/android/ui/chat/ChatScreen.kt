@@ -272,11 +272,13 @@ fun ChatScreen(
         ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri != null) guardedSend {
+            // TASK-715: byte for byte unless the setting removes the place it was taken.
+            val removeLocation = MinApp.from(ctx).removeFileLocation
             // TASK-457: in Saved the file is sealed the same way and a note names it.
             if (isSaved) {
-                nodeVm.messaging.saveNoteFile(peerHashHex, uri, draft.trim())
+                nodeVm.messaging.saveNoteFile(peerHashHex, uri, draft.trim(), removeLocation)
             } else {
-                nodeVm.messaging.sendFile(peerHashHex, uri, draft.trim(), pendingReply)
+                nodeVm.messaging.sendFile(peerHashHex, uri, draft.trim(), pendingReply, removeLocation = removeLocation)
             }
             draft = ""
             pendingReply = null

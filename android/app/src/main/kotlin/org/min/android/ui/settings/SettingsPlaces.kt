@@ -120,6 +120,7 @@ enum class Setting(val page: SettingsPage) {
     TYPING(SettingsPage.PRIVACY),
     ASK_NO_SCREENSHOTS(SettingsPage.PRIVACY),
     ASK_NO_FORWARD(SettingsPage.PRIVACY),
+    REMOVE_FILE_LOCATION(SettingsPage.PRIVACY),
     BLOCKED(SettingsPage.PRIVACY),
 
     // 4.1
