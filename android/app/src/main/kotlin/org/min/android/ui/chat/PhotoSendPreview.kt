@@ -57,9 +57,11 @@ import org.min.android.R
 import org.min.android.media.ImageAttachment
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
+import org.min.android.ui.theme.rememberMinHaptics
 import org.min.android.ui.theme.softFill
 import org.min.android.ui.takeWithoutSplitting
 
@@ -248,6 +250,7 @@ private fun PhotoSendButton(
 ) {
     var sendMenu by rememberSaveable { mutableStateOf(false) }
     val sendLabel = stringResource(R.string.chat_send_cd)
+    val haptics = rememberMinHaptics()
     Box {
         Box(
             modifier = Modifier
@@ -257,12 +260,20 @@ private fun PhotoSendButton(
                 .combinedClickable(
                     onClickLabel = sendLabel,
                     onLongClickLabel = if (choice) originalLabel else null,
+                    // The feel comes from the theme's vocabulary (`HapticsPolicyTest`).
+                    hapticFeedbackEnabled = false,
                     onLongClick = if (choice) {
-                        { sendMenu = true }
+                        {
+                            haptics.play(MinHaptic.SendOptions)
+                            sendMenu = true
+                        }
                     } else {
                         null
                     },
-                    onClick = onSend,
+                    onClick = {
+                        haptics.play(MinHaptic.Send)
+                        onSend()
+                    },
                 )
                 .chatTag(ChatElement.PHOTO_SEND),
             contentAlignment = Alignment.Center,

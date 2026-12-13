@@ -25,6 +25,9 @@ enum class MinHaptic {
     /** A long press opened a chat row's actions. */
     RowMenu,
 
+    /** A long press on Send opened its options: the photo's original (TASK-691). */
+    SendOptions,
+
     /** A swipe crossed the point where letting go acts: reply, row actions. */
     SwipeThreshold,
 
@@ -68,7 +71,7 @@ object MinHaptics {
     /** The [HapticFeedbackConstants] value [event] plays on Android [sdk]. */
     fun constantFor(event: MinHaptic, sdk: Int = Build.VERSION.SDK_INT): Int = when (event) {
         MinHaptic.Send -> HapticFeedbackConstants.KEYBOARD_TAP
-        MinHaptic.MessageMenu, MinHaptic.RowMenu -> HapticFeedbackConstants.LONG_PRESS
+        MinHaptic.MessageMenu, MinHaptic.RowMenu, MinHaptic.SendOptions -> HapticFeedbackConstants.LONG_PRESS
         MinHaptic.SwipeThreshold, MinHaptic.RecordLock ->
             if (sdk >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
