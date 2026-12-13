@@ -272,7 +272,8 @@ internal fun VerifiedChip(verified: Boolean, modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s4),
     ) {
-        Icon(if (verified) MinIcons.Check2 else MinIcons.Info, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
+        // TASK-719 (design audit №33, decided 2026-12-13): "verified" is the shield.
+        Icon(if (verified) MinIcons.Shield else MinIcons.Info, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
         Text(
             stringResource(if (verified) R.string.peer_verified else R.string.peer_unverified),
             color = ink,

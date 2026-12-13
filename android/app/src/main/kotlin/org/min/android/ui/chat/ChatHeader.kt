@@ -159,8 +159,10 @@ internal fun ChatHeader(
                     )
                 }
                 if (verified) {
+                    // TASK-719 (design audit №33, decided 2026-12-13): "verified" is the
+                    // shield; the double tick means "read" only.
                     Icon(
-                        MinIcons.Check2,
+                        MinIcons.Shield,
                         stringResource(R.string.chat_identity_verified),
                         tint = MaterialTheme.minColors.ok,
                         modifier = Modifier.padding(start = MinSpacing.s8).size(18.dp).chatTag(ChatElement.VERIFIED_MARK),
