@@ -167,7 +167,13 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// last rows of every chat and `search_messages_in_chat` reads one chat's:
 /// the node writes those rows, this site writes nothing, and no
 /// `NodeLoopState` field mirrors them.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 61;
+///
+/// 2026-12-13, TASK-691: +1, `peer_last_heard_ms`. It reads one
+/// `known_destinations` row, as `pq_binding` does: the node writes the row
+/// straight through (`known_dest_upsert` on an announce or a key binding),
+/// this site writes nothing, and the in-memory path table's own `last_seen`
+/// is a separate clock the read does not touch.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 62;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {
