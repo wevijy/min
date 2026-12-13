@@ -405,13 +405,17 @@ fun ChatListScreen(
                     }
                 }
             }
+            // TASK-719 (design audit №28): the Contacts FAB's colours and 16 dp
+            // margin, so the button does not move or change between the tabs.
             FloatingActionButton(
                 onClick = { showNewConv = true },
                 shape = MinShapes.fab,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(bottom = barHeight)
-                    .padding(MinSpacing.s20)
+                    .padding(MinSpacing.s16)
                     .placeTag(ChatsPlace.NEW_CONV_FAB),
             ) {
                 Icon(
