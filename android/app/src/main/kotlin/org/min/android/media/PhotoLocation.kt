@@ -3,6 +3,8 @@ package org.min.android.media
 
 import android.annotation.SuppressLint
 import android.media.ExifInterface
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 
@@ -213,6 +215,38 @@ object PhotoLocation {
         }
         if (jpegs.any { readsLocation(b, it) }) return Clean.Refused(Reason.STILL_LOCATED)
         return Clean.Cleaned(b)
+    }
+
+    /** TASK-715: what [cleanOrCut] made of a picture. */
+    sealed interface Scrubbed {
+        /** Cleaned whole ([clean]): nothing lost. */
+        class Whole(val bytes: ByteArray) : Scrubbed
+
+        /** A part would not clean, so it was cut off ([strip]): the video, the HDR layer, the XMP. */
+        class Cut(val bytes: ByteArray) : Scrubbed
+
+        /** Neither way leaves it without a location; it must not be sent. */
+        data class Refused(val reason: Reason) : Scrubbed
+    }
+
+    /**
+     * TASK-715 (decision 2026-12-13): [source] without its location, by
+     * request. The lossless [clean] first; what it refuses (fail closed) is
+     * [strip]ped instead, which cuts off what follows the image and every
+     * XMP, and the platform reader must then find no location in the result.
+     * Not a JPEG, or nothing left to cut, or a location still read: refused.
+     *
+     * Suspends: both passes copy the picture, up to `MAX_SOURCE_BYTES`, and
+     * run off the main thread whoever calls it (`BlockingKdfPolicyTest`).
+     */
+    suspend fun cleanOrCut(source: ByteArray): Scrubbed = withContext(Dispatchers.Default) {
+        val refused = when (val c = clean(source)) {
+            is Clean.Cleaned -> return@withContext Scrubbed.Whole(c.bytes)
+            is Clean.Refused -> c.reason
+        }
+        if (refused == Reason.NOT_JPEG) return@withContext Scrubbed.Refused(refused)
+        val cut = strip(source)
+        if (cut === source || readsLocation(cut, cut.indices)) Scrubbed.Refused(refused) else Scrubbed.Cut(cut)
     }
 
     /** Whether the platform reader finds a location in the JPEG at [range] of [b]; unreadable counts as found. */

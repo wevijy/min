@@ -1318,6 +1318,12 @@
     </plurals>
     <string name="photo_original_close">Отправить обычное</string>
     <string name="photo_original_over_limit">Оригинал больше %1$s — так не отправить.</string>
+    <!-- TASK-716 / TASK-715: what the original carries, and the switch that removes the place. -->
+    <string name="photo_original_as_is">Уходит как есть — с местом съёмки и данными камеры.</string>
+    <string name="photo_original_location_cleaned">Уходит без места съёмки. Видео «живого фото» и HDR остаются.</string>
+    <string name="photo_original_clean_location">Убрать место съёмки</string>
+    <string name="photo_clean_refused">Не удалось убрать место съёмки из этого фото. Ничего не отправлено: отправьте как есть или в обычном качестве.</string>
+    <string name="photo_clean_cut">Часть фото не удалось очистить, и её пришлось отрезать: видео «живого фото» или HDR не ушли.</string>
     <string name="profile_link_label">Связь</string>
     <string name="profile_link_footer">Для разбора поломок связи.</string>
     <string name="profile_secure_on">Установлена</string>

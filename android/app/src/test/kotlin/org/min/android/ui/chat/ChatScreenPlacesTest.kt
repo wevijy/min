@@ -39,6 +39,8 @@ class ChatScreenPlacesTest {
             "DETAILS_NEXT",
             "PHOTO", // §4: the preview shows the picture
             "TRUST_BANNER_CLOSE", // 2026-12-13 q.15: the strip closes
+            "PHOTO_ORIGINAL_NOTE", // TASK-716: the original goes as is, with the place it was taken
+            "PHOTO_CLEAN_LOCATION", // TASK-715: the switch that removes the place at the original
         )
     }
 

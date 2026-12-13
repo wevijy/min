@@ -118,6 +118,8 @@ enum class ChatElement(val place: ChatPlace) {
     PHOTO_CAPTION(ChatPlace.PHOTO_PREVIEW),
     PHOTO_SEND(ChatPlace.PHOTO_PREVIEW),
     PHOTO_ORIGINAL(ChatPlace.PHOTO_PREVIEW),
+    PHOTO_ORIGINAL_NOTE(ChatPlace.PHOTO_PREVIEW),
+    PHOTO_CLEAN_LOCATION(ChatPlace.PHOTO_PREVIEW),
 }
 
 /** Marks a composable as the place of [element] (a test tag, so a test finds it too). */
