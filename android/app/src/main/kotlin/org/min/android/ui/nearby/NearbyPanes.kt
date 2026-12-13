@@ -386,7 +386,7 @@ private fun linkLabel(links: List<PeerLink>): String? {
 
 /** TASK-454: why the BLE radio is down, as the tail of a sentence. */
 @StringRes
-private fun bleReason(blocker: BleBlocker): Int = when (blocker) {
+internal fun bleReason(blocker: BleBlocker): Int = when (blocker) {
     BleBlocker.NO_ADAPTER -> R.string.nearby_ble_reason_no_adapter
     BleBlocker.ADAPTER_OFF -> R.string.nearby_ble_reason_off
     BleBlocker.NO_PERMISSION -> R.string.nearby_ble_reason_no_permission

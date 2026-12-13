@@ -511,7 +511,10 @@ object MinIcons {
 
     val Bell: ImageVector = svg("bell", "M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0")
 
-    val Mesh: ImageVector = svg("mesh", "M8.3 7a2.3 2.3 0 1 1 -4.6 0a2.3 2.3 0 1 1 4.6 0zM20.3 7a2.3 2.3 0 1 1 -4.6 0a2.3 2.3 0 1 1 4.6 0zM14.3 18a2.3 2.3 0 1 1 -4.6 0a2.3 2.3 0 1 1 4.6 0zM8.3 7h7.4M7.2 9l3.6 7M16.8 9l-3.6 7")
+    /** TASK-690: two phones and the link between them — onboarding's "Min links phones directly". */
+    val Phones: ImageVector = svg("phones", "M4.1 5.5h3.8a1.6 1.6 0 0 1 1.6 1.6v9.8a1.6 1.6 0 0 1 -1.6 1.6h-3.8a1.6 1.6 0 0 1 -1.6 -1.6v-9.8a1.6 1.6 0 0 1 1.6 -1.6zM16.1 5.5h3.8a1.6 1.6 0 0 1 1.6 1.6v9.8a1.6 1.6 0 0 1 -1.6 1.6h-3.8a1.6 1.6 0 0 1 -1.6 -1.6v-9.8a1.6 1.6 0 0 1 1.6 -1.6zM11.3 10.2a2.4 2.4 0 0 1 0 3.6M12.7 10.2a2.4 2.4 0 0 0 0 3.6")
+
+    val Mesh: ImageVector = svg("mesh","M8.3 7a2.3 2.3 0 1 1 -4.6 0a2.3 2.3 0 1 1 4.6 0zM20.3 7a2.3 2.3 0 1 1 -4.6 0a2.3 2.3 0 1 1 4.6 0zM14.3 18a2.3 2.3 0 1 1 -4.6 0a2.3 2.3 0 1 1 4.6 0zM8.3 7h7.4M7.2 9l3.6 7M16.8 9l-3.6 7")
 
     val Folder: ImageVector = svg("folder", "M3 7.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z")
 

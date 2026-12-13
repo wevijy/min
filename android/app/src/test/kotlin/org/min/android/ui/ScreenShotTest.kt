@@ -25,6 +25,7 @@ import org.min.android.ui.about.AboutScreen
 import org.min.android.ui.backup.BackupSettingsScreen
 import org.min.android.ui.chat.ChatScreen
 import org.min.android.ui.chats.ChatListScreen
+import org.min.android.ui.onboarding.ConnectAsk
 import org.min.android.ui.onboarding.OnboardingContent
 import org.min.android.ui.onboarding.OnboardingState
 import org.min.android.ui.privacy.PrivacySettingsScreen
@@ -151,13 +152,20 @@ class ScreenShotTest(private val screen: Screen, private val variant: Variant) {
         ONBOARDING_NAME("onboarding_name", { it.getString(R.string.onb_start) }, content = {
             OnboardingContent(
                 step = 0, name = OWN_NAME, ui = OnboardingState(),
-                onName = {}, onStart = {}, onSaved = {}, onRelayAnswer = {},
+                onName = {}, onStart = {}, onSaved = {}, onConnect = {},
+            )
+        }),
+        ONBOARDING_CONNECT("onboarding_connect", { it.getString(R.string.onb_connect_title) }, content = {
+            OnboardingContent(
+                step = 2, name = OWN_NAME, ui = OnboardingState(done = true, mnemonic = PHRASE),
+                onName = {}, onStart = {}, onSaved = {}, onConnect = {},
+                asks = listOf(ConnectAsk.NOTIFICATIONS, ConnectAsk.NEARBY_DEVICES, ConnectAsk.BLUETOOTH),
             )
         }),
         ONBOARDING_PHRASE("onboarding_phrase", { it.getString(R.string.onb_backup_title) }, content = {
             OnboardingContent(
                 step = 1, name = OWN_NAME, ui = OnboardingState(done = true, mnemonic = PHRASE),
-                onName = {}, onStart = {}, onSaved = {}, onRelayAnswer = {},
+                onName = {}, onStart = {}, onSaved = {}, onConnect = {},
             )
         }),
         LOCK("lock", { it.getString(R.string.applock_enter_pin) }, dense = true, content = {

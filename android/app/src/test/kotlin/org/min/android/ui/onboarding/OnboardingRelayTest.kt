@@ -1,29 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.onboarding
 
+import android.os.Build
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.service.BleBlocker
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * TASK-435, decided 2026-12-07: the onboarding step "you help the network" — a
- * statement with one "Got it", no opt-out (relay has limits in Settings →
- * Network, not a full off). "Got it" ends onboarding and leaves relay on.
+ * TASK-690: screen 2 «Связь рядом» took TASK-435's "You help the network".
+ * The statement stays (decided 2026-12-07: relay has no opt-out, only limits
+ * in Settings → Network), one button goes on, and the system questions it
+ * announces follow `MainActivity`'s start chain in its order.
  *
- * Not covered here: reaching the step through a real identity creation (no
- * native library on the JVM) — the emulator smoke covers it.
+ * Not covered here: the system dialogs themselves (no activity chain on the
+ * JVM) — the emulator pass covers them.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -35,38 +39,56 @@ class OnboardingRelayTest {
     private val app get() = RuntimeEnvironment.getApplication() as MinApp
 
     @Test
-    fun got_it_ends_onboarding_with_relay_on() {
-        val vm = OnboardingViewModel(app)
-        assertFalse(vm.state.value.relayAnswered)
-        vm.acknowledgeRelay()
-        assertTrue(vm.state.value.relayAnswered)
-        assertTrue(app.relayForwarding)
-    }
-
-    @Test
-    fun the_step_has_one_button_and_no_opt_out() {
+    fun the_step_says_relay_and_has_one_button_and_no_opt_out() {
         var taps = 0
+        val asks = listOf(ConnectAsk.NOTIFICATIONS, ConnectAsk.NEARBY_DEVICES)
         compose.setContent {
             MinTheme {
                 androidx.compose.foundation.layout.Column {
-                    OnboardingRelayStep()
-                    OnboardingRelayButtons(onContinue = { taps++ })
+                    OnboardingConnectStep(asks)
+                    OnboardingConnectButtons(asks = asks, onContinue = { taps++ })
                 }
             }
         }
-        compose.onNodeWithText(app.getString(R.string.onb_relay_title)).assertExists()
-        compose.onNodeWithText(app.getString(R.string.onb_relay_hint)).assertExists()
+        compose.onNodeWithText(app.getString(R.string.onb_connect_title)).assertExists()
+        // "You help the network" and "it cannot read them" are said in the body.
+        compose.onNodeWithText(app.getString(R.string.onb_connect_body)).assertExists()
+        compose.onNodeWithText(app.getString(R.string.onb_connect_limits)).assertExists()
         // Control for the absence below: the old opt-out text, by its words.
-        compose.onNodeWithText("Not now").assertDoesNotExist()
-        compose.onNodeWithText(app.getString(R.string.onb_relay_ok)).performClick()
+        compose.onAllNodesWithText("Not now").assertCountEquals(0)
+        compose.onNodeWithText(app.getString(R.string.onb_connect_go)).performClick()
         assertEquals(1, taps)
+        assertTrue("relay stays on", app.relayForwarding)
     }
 
-    /** The screen names the default conditions the user agrees to. */
     @Test
-    fun the_question_states_the_conditions() {
-        compose.setContent { MinTheme { OnboardingRelayStep() } }
-        compose.onNodeWithText(app.getString(R.string.onb_relay_cost, 20)).assertExists()
-        compose.onNodeWithText(app.getString(R.string.onb_relay_private)).assertExists()
+    fun the_asks_follow_the_start_chain_order() {
+        assertEquals(
+            "Android 13+: notifications, the nearby-devices grant, then Bluetooth on",
+            listOf(ConnectAsk.NOTIFICATIONS, ConnectAsk.NEARBY_DEVICES, ConnectAsk.BLUETOOTH),
+            connectAsks(Build.VERSION_CODES.TIRAMISU, notificationsGranted = false, blePermissionMissing = true, blocker = BleBlocker.NO_PERMISSION, adapterOff = true),
+        )
+        assertEquals(
+            "Android 11: no notification grant; the BLE grant is the location",
+            listOf(ConnectAsk.LOCATION),
+            connectAsks(Build.VERSION_CODES.R, notificationsGranted = false, blePermissionMissing = true, blocker = BleBlocker.NO_PERMISSION, adapterOff = false),
+        )
+        assertEquals(
+            "with the grants in place only a switched-off Bluetooth is left",
+            listOf(ConnectAsk.BLUETOOTH),
+            connectAsks(Build.VERSION_CODES.TIRAMISU, notificationsGranted = true, blePermissionMissing = false, blocker = BleBlocker.ADAPTER_OFF, adapterOff = true),
+        )
+        assertEquals(
+            "control: nothing left to ask",
+            emptyList<ConnectAsk>(),
+            connectAsks(Build.VERSION_CODES.TIRAMISU, notificationsGranted = true, blePermissionMissing = false, blocker = null, adapterOff = false),
+        )
+    }
+
+    @Test
+    fun with_nothing_to_ask_the_button_only_goes_on() {
+        compose.setContent { MinTheme { OnboardingConnectButtons(asks = emptyList(), onContinue = {}) } }
+        compose.onNodeWithText(app.getString(R.string.onb_connect_next)).assertExists()
+        compose.onAllNodesWithText(app.getString(R.string.onb_connect_go)).assertCountEquals(0)
     }
 }

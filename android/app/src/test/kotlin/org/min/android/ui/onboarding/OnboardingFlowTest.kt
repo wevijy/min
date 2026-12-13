@@ -59,7 +59,7 @@ class OnboardingFlowTest {
             MinTheme {
                 OnboardingContent(
                     step = OnboardingStep.NAME, name = "", ui = OnboardingState(),
-                    onName = {}, onStart = { starts++ }, onSaved = {}, onRelayAnswer = {},
+                    onName = {}, onStart = { starts++ }, onSaved = {}, onConnect = {},
                     onRestore = { restores++ },
                 )
             }
@@ -80,7 +80,7 @@ class OnboardingFlowTest {
                 OnboardingContent(
                     step = OnboardingStep.CHECK, name = "Ann",
                     ui = OnboardingState(done = true, mnemonic = phrase),
-                    onName = {}, onStart = {}, onSaved = {}, onRelayAnswer = {},
+                    onName = {}, onStart = {}, onSaved = {}, onConnect = {},
                     check = check, onCheckPassed = { passed++ },
                 )
             }
@@ -116,11 +116,11 @@ class OnboardingFlowTest {
                     OnboardingContent(
                         step = OnboardingStep.CHECK, name = "Ann",
                         ui = OnboardingState(done = true, mnemonic = phrase),
-                        onName = {}, onStart = {}, onSaved = {}, onRelayAnswer = {},
+                        onName = {}, onStart = {}, onSaved = {}, onConnect = {},
                         check = PhraseCheckState.of(phrase),
                         onCheckLater = {
                             later++
-                            step.intValue = OnboardingStep.RELAY
+                            step.intValue = OnboardingStep.CONNECT
                         },
                     )
                 } else {
@@ -137,7 +137,7 @@ class OnboardingFlowTest {
         prefsFlag.pending = false
         step.intValue = OnboardingStep.CHECK
         compose.waitForIdle()
-        step.intValue = OnboardingStep.RELAY
+        step.intValue = OnboardingStep.CONNECT
         compose.waitForIdle()
         assertFalse(shown(s(R.string.phrase_check_reminder)))
     }
@@ -153,7 +153,7 @@ class OnboardingFlowTest {
                 OnboardingContent(
                     step = step, name = "Ann",
                     ui = OnboardingState(done = true, mnemonic = phrase),
-                    onName = {}, onStart = { starts++; step = OnboardingStep.PHRASE }, onSaved = {}, onRelayAnswer = {},
+                    onName = {}, onStart = { starts++; step = OnboardingStep.CONNECT }, onSaved = {}, onConnect = {},
                     onStep = { step = it },
                 )
             }
@@ -161,14 +161,18 @@ class OnboardingFlowTest {
         compose.waitForIdle()
         assertTrue("on the phrase step", shown(s(R.string.onb_backup_title)))
         assertTrue("Back is taken by onboarding, not swallowed by nothing", dispatcher.hasEnabledCallbacks())
+        // TASK-690: the phrase comes after screen 2, so Back leads there first.
+        compose.runOnUiThread { dispatcher.onBackPressed() }
+        compose.waitForIdle()
+        assertTrue("back on screen 2", shown(s(R.string.onb_connect_title)))
+        assertFalse("the phrase is gone from screen", shown(s(R.string.onb_backup_title)))
         compose.runOnUiThread { dispatcher.onBackPressed() }
         compose.waitForIdle()
         assertTrue("back on the name step", shown(s(R.string.onb_name_fixed)))
-        assertFalse("the phrase is gone from screen", shown(s(R.string.onb_backup_title)))
         // The account exists: the button goes forward and creates nothing new.
         compose.onNode(hasText(s(R.string.onb_next)) and hasClickAction()).performClick()
         compose.waitForIdle()
-        assertTrue(shown(s(R.string.onb_backup_title)))
+        assertTrue(shown(s(R.string.onb_connect_title)))
         assertEquals(1, starts)
     }
 }

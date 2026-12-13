@@ -91,7 +91,8 @@ fun MinSearchField(
 /**
  * An empty list: a glyph in a round field, one title, one line, and the one
  * action that fills the list ([action] on [onAction]) — not a sentence that
- * names a button somewhere else (П6).
+ * names a button somewhere else (П6). [extra] sits between the line and
+ * the action (TASK-690: the empty Chats' "someone nearby / nobody").
  */
 @Composable
 fun EmptyState(
@@ -101,6 +102,7 @@ fun EmptyState(
     action: String,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
+    extra: (@Composable () -> Unit)? = null,
 ) {
     Column(
         modifier = modifier.fillMaxWidth().padding(horizontal = MinSpacing.s32, vertical = MinSpacing.s24),
@@ -126,6 +128,7 @@ fun EmptyState(
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = MinSpacing.s8),
         )
+        extra?.invoke()
         TonalButton(action, onAction, icon = MinIcons.PersonAdd, modifier = Modifier.padding(top = MinSpacing.s16))
     }
 }

@@ -37,6 +37,8 @@ class PlaintextUiStatePolicyTest {
         "ui/onboarding/OnboardingScreen.kt::step" to "wizard step index",
         "ui/onboarding/OnboardingScreen.kt::name" to "profile name — the same one the announce carries",
         "ui/onboarding/OnboardingScreen.kt::tried" to "flag \"Get started was pressed\" (TASK-558), not the name",
+        "ui/onboarding/OnboardingScreen.kt::restored" to "flag \"the account came from a backup\" (TASK-690), not its content",
+        "ui/onboarding/OnboardingScreen.kt::advanced" to "flag \"creation moved the steps on once\" (TASK-690)",
         "ui/chats/ChatListScreen.kt::showNewChat" to "flag; must survive leaving for a third-party CaptureActivity",
         "ui/chats/ChatListScreen.kt::searchOpen" to "flag \"search expanded\", not the query",
         "ui/chats/ChatListScreen.kt::folderIdx" to "filter tab index",

@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.onboarding
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
-import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,107 +21,225 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import org.min.android.R
-import org.min.android.node.RelayConditions
+import org.min.android.service.BleBlocker
+import org.min.android.service.bleBlocker
+import org.min.android.service.missingBlePermissions
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.PillButton
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
+import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
+import org.min.android.ui.theme.softFill
+
+/*
+ * TASK-690, screen 2 «Связь рядом» (design page onboarding-v1, 2.1/2.2). It
+ * took the place of TASK-435's "You help the network": the statement stays
+ * (decided 2026-12-07: relay has no full off, so it is said, not asked), the
+ * relay's cost moved to Settings → Network, where it is changed, and the
+ * system questions that used to come bare after onboarding are announced
+ * here and asked by its button.
+ */
 
 /**
- * TASK-435: the onboarding step "you help the network". It says what relay
- * gives, what it costs and under which conditions, and that the phone cannot
- * read what it passes on. Decided 2026-12-07: relay has no full off, only
- * limits in Settings → Network, so this is a statement, not a question. The
- * default conditions are named because they are what the user agrees to.
+ * One system question screen 2 announces, in the order `MainActivity`'s
+ * start chain asks them: notifications, then the BLE grant, then turning
+ * Bluetooth on. The BLE grant is "nearby devices" from Android 12 and the
+ * location before it ([org.min.android.service.blePermissions]).
+ */
+internal enum class ConnectAsk(@StringRes val label: Int, @StringRes val why: Int, val icon: ImageVector) {
+    NOTIFICATIONS(R.string.onb_connect_notif, R.string.onb_connect_notif_why, MinIcons.Bell),
+    NEARBY_DEVICES(R.string.onb_connect_nearby, R.string.onb_connect_nearby_why, MinIcons.Nearby),
+    LOCATION(R.string.onb_connect_location, R.string.onb_connect_location_why, MinIcons.Nearby),
+    BLUETOOTH(R.string.onb_connect_bluetooth, R.string.onb_connect_bluetooth_why, MinIcons.Bluetooth),
+}
+
+/**
+ * The questions the chain will ask on [sdk], given what is in place:
+ * [notificationsGranted], [blePermissionMissing] and [blocker] (the
+ * Bluetooth switch is asked about only when it is the one thing left, as
+ * [org.min.android.service.shouldAskBluetoothEnableAtStart] does — with the
+ * grant missing it is announced too, since the chain reaches it once the
+ * grant is given).
+ */
+internal fun connectAsks(
+    sdk: Int,
+    notificationsGranted: Boolean,
+    blePermissionMissing: Boolean,
+    blocker: BleBlocker?,
+    adapterOff: Boolean,
+): List<ConnectAsk> = buildList {
+    if (sdk >= Build.VERSION_CODES.TIRAMISU && !notificationsGranted) add(ConnectAsk.NOTIFICATIONS)
+    if (blePermissionMissing) add(if (sdk >= Build.VERSION_CODES.S) ConnectAsk.NEARBY_DEVICES else ConnectAsk.LOCATION)
+    if (blocker == BleBlocker.ADAPTER_OFF || (blePermissionMissing && adapterOff)) add(ConnectAsk.BLUETOOTH)
+}
+
+private fun connectAsksNow(context: Context): List<ConnectAsk> {
+    val notifications = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager)?.adapter
+    return connectAsks(
+        sdk = Build.VERSION.SDK_INT,
+        notificationsGranted = notifications,
+        blePermissionMissing = missingBlePermissions(context).isNotEmpty(),
+        blocker = bleBlocker(context),
+        // isEnabled needs no permission on API 31+, BLUETOOTH (install-time) before.
+        adapterOff = adapter != null && !adapter.isEnabled,
+    )
+}
+
+/** What screen 2 announces, re-read on every resume — back from each system question. */
+@Composable
+internal fun rememberConnectAsks(): List<ConnectAsk> {
+    val context = LocalContext.current
+    var asks by remember { mutableStateOf(connectAsksNow(context)) }
+    LifecycleResumeEffect(Unit) {
+        asks = connectAsksNow(context)
+        onPauseOrDispose {}
+    }
+    return asks
+}
+
+/**
+ * Screen 2's body: how Min works in one paragraph, then the questions the
+ * phone is about to ask. [extra] sits under them: the place for a future
+ * choice row (TASK-659, internet at onboarding) without reworking the screen.
  */
 @Composable
-internal fun OnboardingRelayStep() {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
+internal fun OnboardingConnectStep(asks: List<ConnectAsk>, extra: @Composable () -> Unit = {}) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             modifier = Modifier
-                .size(72.dp)
+                .size(ArtSize)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+                .background(softFill(MaterialTheme.colorScheme.primary))
+                .onboardingTag(OnboardingElement.CONNECT_ART),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                MinIcons.ViaRelay,
+                MinIcons.Phones,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(ArtGlyph),
             )
         }
-        Spacer(Modifier.height(MinSpacing.s24))
+        Spacer(Modifier.height(MinSpacing.s20))
         Text(
-            text = stringResource(R.string.onb_relay_title),
+            text = stringResource(R.string.onb_connect_title),
             color = MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.headlineSmall,
             textAlign = TextAlign.Center,
+            modifier = Modifier.semantics { heading() }.onboardingTag(OnboardingElement.CONNECT_TITLE),
         )
         Spacer(Modifier.height(MinSpacing.s12))
         Text(
-            text = stringResource(R.string.onb_relay_body),
+            text = stringResource(R.string.onb_connect_body),
             color = MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
+            modifier = Modifier.onboardingTag(OnboardingElement.CONNECT_BODY),
         )
-        Spacer(Modifier.height(MinSpacing.s12))
+        if (asks.isNotEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = MinSpacing.s20).onboardingTag(OnboardingElement.CONNECT_PERMISSIONS),
+                verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+            ) {
+                Text(
+                    text = stringResource(R.string.onb_connect_ask),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                asks.forEach { ConnectAskRow(it) }
+            }
+        }
+        extra()
+    }
+}
+
+@Composable
+private fun ConnectAskRow(ask: ConnectAsk) {
+    val label = stringResource(ask.label)
+    val line = stringResource(R.string.onb_connect_row, label, stringResource(ask.why))
+    val start = line.indexOf(label)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MinShapes.card)
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+    ) {
+        Icon(ask.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(RowGlyph))
         Text(
-            text = stringResource(R.string.onb_relay_cost, RelayConditions.DEFAULT_THRESHOLD),
-            color = MaterialTheme.minColors.text2,
+            buildAnnotatedString {
+                append(line)
+                if (start >= 0) addStyle(SpanStyle(fontWeight = FontWeight.SemiBold), start, start + label.length)
+            },
+            color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(MinSpacing.s12))
-        Text(
-            text = stringResource(R.string.onb_relay_private),
-            color = MaterialTheme.minColors.text2,
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
+            modifier = Modifier.weight(1f),
         )
     }
 }
 
-/** The button under [OnboardingRelayStep]: "Got it" ends onboarding. */
+/**
+ * The buttons under [OnboardingConnectStep]: "Allow and continue" runs the
+ * system questions, then goes on; with nothing left to ask it only goes on.
+ * The line under it says where relay is limited.
+ */
 @Composable
-internal fun OnboardingRelayButtons(onContinue: () -> Unit) {
+internal fun OnboardingConnectButtons(asks: List<ConnectAsk>, onContinue: () -> Unit) {
     PillButton(
-        text = stringResource(R.string.onb_relay_ok),
+        text = stringResource(if (asks.isEmpty()) R.string.onb_connect_next else R.string.onb_connect_go),
         onClick = onContinue,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().onboardingTag(OnboardingElement.CONNECT_GO),
         primary = true,
     )
     Text(
-        text = stringResource(R.string.onb_relay_hint),
-        color = MaterialTheme.minColors.text3,
+        text = stringResource(R.string.onb_connect_limits),
+        color = MaterialTheme.minColors.text2,
         style = MaterialTheme.typography.bodySmall,
         textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().onboardingTag(OnboardingElement.CONNECT_LIMITS),
     )
 }
 
+private val ArtSize = 88.dp
+private val ArtGlyph = 44.dp
+private val RowGlyph = 20.dp
+
 @MinPreviews
 @Composable
-private fun OnboardingRelayPreview() {
+private fun OnboardingConnectPreview() {
     MinPreviewSurface {
         Column(
             modifier = Modifier.padding(horizontal = MinSpacing.s24, vertical = MinSpacing.s24),
             verticalArrangement = Arrangement.spacedBy(MinSpacing.s12),
         ) {
-            Box(modifier = Modifier.padding(horizontal = MinSpacing.s8)) { OnboardingRelayStep() }
+            OnboardingConnectStep(asks = listOf(ConnectAsk.NOTIFICATIONS, ConnectAsk.NEARBY_DEVICES))
             Spacer(Modifier.height(MinSpacing.s16))
-            OnboardingRelayButtons(onContinue = {})
+            OnboardingConnectButtons(asks = listOf(ConnectAsk.NOTIFICATIONS), onContinue = {})
         }
     }
 }

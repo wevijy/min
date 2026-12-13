@@ -5,22 +5,34 @@
 
     <!-- onboarding -->
     <string name="onb_tag">Связь, когда сеть не работает</string>
-    <string name="onb_pitch">Сообщения через Wi-Fi и Bluetooth — даже без интернета.\nБез номера телефона, без аккаунта, без серверов.</string>
+    <string name="onb_pitch">Сообщения через Wi-Fi и Bluetooth — работает даже без интернета.\nБез аккаунта и без номера телефона.</string>
     <string name="onb_start">Начать</string>
     <string name="onb_name_label">Ваше имя</string>
-    <string name="onb_name_hint">Как вас увидят рядом</string>
+    <string name="onb_name_hint">Так вас увидят люди рядом</string>
     <string name="onb_gen_keys">Создаём ваши ключи…</string>
     <string name="onb_err_create">Не удалось создать профиль. Попробуйте ещё раз.</string>
     <!-- IDEXPORT base-3 M4: обязательный показ backup-фразы при создании -->
     <string name="onb_backup_title">Ваша фраза восстановления</string>
     <string name="onb_backup_hint">Это единственный способ восстановить аккаунт. Запишите слова офлайн по порядку и храните в надёжном месте.</string>
-    <string name="onb_backup_saved">Я записал</string>
-    <string name="onb_relay_title">Вы помогаете сети</string>
-    <string name="onb_relay_body">Ваш телефон передаёт сообщения соседей дальше по сети — так они доходят туда, куда напрямую не достать.</string>
-    <string name="onb_relay_cost">Это тратит батарею и трафик: без зарядки — только пока заряд выше %1$d %%, на интернет-узел — только по безлимитной сети.</string>
-    <string name="onb_relay_private">Прочитать пересылаемые сообщения телефон не может.</string>
-    <string name="onb_relay_hint">Ограничить по заряду и мобильному трафику можно в Настройках → Сеть.</string>
-    <string name="onb_relay_ok">Понятно</string>
+    <string name="onb_backup_saved">Фраза записана</string>
+    <string name="onb_connect_title">Min связывает телефоны напрямую</string>
+    <string name="onb_connect_body">Сообщения идут по Bluetooth и Wi-Fi от телефона к телефону. Ваш телефон тоже передаёт чужие сообщения дальше — прочитать их он не может.</string>
+    <string name="onb_connect_ask">Сейчас телефон спросит разрешения:</string>
+    <string name="onb_connect_notif">уведомления</string>
+    <string name="onb_connect_notif_why">чтобы сообщения приходили, когда Min закрыт</string>
+    <string name="onb_connect_nearby">устройства рядом</string>
+    <string name="onb_connect_nearby_why">чтобы найти людей</string>
+    <string name="onb_connect_location">местоположение</string>
+    <string name="onb_connect_location_why">без него Android до 12-й версии не ищет телефоны рядом по Bluetooth</string>
+    <string name="onb_connect_bluetooth">включить Bluetooth</string>
+    <string name="onb_connect_bluetooth_why">без него Min не видит людей рядом</string>
+    <string name="onb_connect_row">%1$s — %2$s</string>
+    <string name="onb_connect_go">Разрешить и продолжить</string>
+    <string name="onb_connect_next">Продолжить</string>
+    <string name="onb_connect_limits">Ограничить расход: Настройки → Сеть</string>
+    <string name="onb_phrase_show">Показать</string>
+    <string name="onb_phrase_hide">Скрыть</string>
+    <string name="onb_phrase_hidden">Фраза скрыта. Нажмите «Показать», чтобы увидеть слова.</string>
     <!-- SEC-17 UI: opt-in 24-слов high-security identity -->
 
     <!-- identity -->
@@ -990,6 +1002,14 @@
     <string name="backup_restored_missing">Восстановлено. Файлов не было в копии: %1$d</string>
     <!-- TASK-676: чаты, контакты и карточка собеседника по новому дизайну (страница chats-v1). -->
     <string name="chats_empty_title_direct">Здесь будут ваши чаты</string>
+    <!-- TASK-690/570: на пустых «Чатах» — только «кто-то рядом / никого». -->
+    <plurals name="chats_empty_near">
+        <item quantity="one">Рядом %1$d устройство Min. Обменяйтесь визитками — кнопка ниже</item>
+        <item quantity="few">Рядом %1$d устройства Min. Обменяйтесь визитками — кнопка ниже</item>
+        <item quantity="many">Рядом %1$d устройств Min. Обменяйтесь визитками — кнопка ниже</item>
+        <item quantity="other">Рядом %1$d устройства Min. Обменяйтесь визитками — кнопка ниже</item>
+    </plurals>
+    <string name="chats_empty_nobody">Рядом пока никого с Min</string>
     <string name="chats_empty_title_all">Здесь будут ваши чаты, группы и каналы</string>
     <string name="chats_empty_body">Добавьте первый контакт: покажите свою визитку или отсканируйте чужую.</string>
     <string name="chats_search_close">Закрыть поиск</string>
@@ -1130,8 +1150,8 @@
     <string name="net_node_link_broken">Ссылка неполная. Скопируйте её снова или отсканируйте QR-код.</string>
     <string name="card_scan_rejected">Код не прошёл проверку. Отсканируйте его снова или попросите друга показать его заново.</string>
     <string name="card_link_rejected">Ссылка не прошла проверку. Попросите друга прислать её заново.</string>
-    <string name="onb_restore">Восстановить из резервной копии</string>
-    <string name="onb_step">Шаг %1$d из %2$d</string>
+    <string name="onb_restore">У меня уже есть аккаунт</string>
+    <string name="onb_step">%1$d из %2$d</string>
     <string name="onb_next">Далее</string>
     <string name="onb_name_fixed">Аккаунт уже создан. Имя можно сменить позже в настройках.</string>
     <string name="onb_check_title">Проверьте фразу</string>

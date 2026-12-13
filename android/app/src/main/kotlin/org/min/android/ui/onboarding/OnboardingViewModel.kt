@@ -29,8 +29,6 @@ data class OnboardingState(
     /** TASK-190: the phrase step came back without its phrase (the process
      * died on it) and the phrase could not be read again. */
     val phraseLost: Boolean = false,
-    /** TASK-435: the relay question is answered and the answer is on disk. */
-    val relayAnswered: Boolean = false,
 )
 
 /**
@@ -73,15 +71,6 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
             restoring = false
             _state.update { if (phrase != null) it.copy(mnemonic = phrase) else it.copy(phraseLost = true) }
         }
-    }
-
-    /**
-     * TASK-435, decided 2026-12-07: the onboarding step says that the phone helps
-     * the network and where to limit it; there is nothing to answer, relay is
-     * always on ([MinApp.relayForwarding]). "Got it" ends onboarding.
-     */
-    fun acknowledgeRelay() {
-        _state.update { it.copy(relayAnswered = true) }
     }
 
     fun complete(name: String) {
