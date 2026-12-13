@@ -388,6 +388,8 @@ pub(super) async fn apply_ratchet_actions<T: Transport>(
                 // PKT-F19: this peer's rows are sendable again: lift the backoff
                 // and push them through with the nearest flush tick.
                 redrive_after_session_up(&state.store, dest_hash, clock.unix_ms_i64());
+                // TASK-712: a new session, not the restore a relink waits for.
+                state.delivery.relinked_from.remove(&dest_hash);
                 state.delivery.delivery_kick = true;
                 emit(
                     events_tx,
@@ -803,6 +805,9 @@ async fn relink_through<T: Transport>(
                 restore-Link at once"
         );
         note_ratchet_link_closed(&mut state.ratchet_registry, link_id, events_tx);
+        // TASK-712: what went on it and is unacknowledged goes again once
+        // the restore-Link resumes the session.
+        state.delivery.relinked_from.insert(dest, *link_id);
         super::command::request_secure_session(dest, me, transport, events_tx, state).await;
     }
 }
