@@ -28,8 +28,9 @@ import org.min.android.ui.theme.rememberMinHaptics
  * TASK-391: the confirmation of a copy.
  *
  * TASK-719 (design audit №7, decision 2026-12-13): "Copied" is said
- * by one Min snackbar ([MinNotices]) on every Android version — not on the
- * button, not by a toast. The button keeps its label.
+ * by the Min snackbar — not on the button, not by a toast. The button keeps
+ * its label. TASK-724: only before Android 13; from 13 the system's
+ * clipboard preview confirms the copy ([MinNotices.copied]).
  *
  * TASK-416: a repeated tap is felt and seen too: every tap gives a
  * confirming haptic and a short pulse of the button ([pulse], none when the
@@ -54,8 +55,9 @@ class CopyFeedback internal constructor() {
 private const val PULSE_PEAK = 1.08f
 
 /**
- * A [CopyFeedback] that confirms each tap: a haptic, a pulse and the
- * snackbar [notice] ("Copied" unless given).
+ * A [CopyFeedback] that confirms each tap: a haptic, a pulse and, before
+ * Android 13, the snackbar [notice] ("Copied" unless given) — see
+ * [MinNotices.copied].
  */
 @Composable
 fun rememberCopyFeedback(notice: String = stringResource(R.string.copied)): CopyFeedback {
@@ -66,7 +68,7 @@ fun rememberCopyFeedback(notice: String = stringResource(R.string.copied)): Copy
     LaunchedEffect(feedback.taps) {
         if (feedback.taps == 0) return@LaunchedEffect
         haptics.play(MinHaptic.Copy)
-        MinNotices.say(said)
+        MinNotices.copied(said)
         if (!still) {
             animate(feedback.pulse, PULSE_PEAK, animationSpec = MinMotion.tap()) { v, _ -> feedback.pulse = v }
             animate(feedback.pulse, 1f, animationSpec = MinMotion.tap()) { v, _ -> feedback.pulse = v }

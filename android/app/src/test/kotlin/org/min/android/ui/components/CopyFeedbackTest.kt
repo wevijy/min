@@ -35,6 +35,7 @@ import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowToast
 import java.time.Duration
 
@@ -42,7 +43,9 @@ import java.time.Duration
  * TASK-391, TASK-719 (design audit №7, decision 2026-12-13): a copy
  * of the phrase or of the intro link is confirmed by the one Min snackbar
  * ([MinNotices]) — not on the button, not by a system toast. The button
- * keeps its label.
+ * keeps its label. TASK-724: the snackbar is said only before Android 13
+ * (the system's clipboard preview confirms from 13 on), so the tests that
+ * expect it run on API 30; `CopyConfirmedOnceTest` pins both sides.
  *
  * The 60 s clearing of the phrase is pinned by
  * `SensitiveClipboardTest.the_copied_secret_is_cleared_after_the_timeout`.
@@ -73,6 +76,7 @@ class CopyFeedbackTest {
     }
 
     @Test
+    @Config(sdk = [30])
     fun phrase_copy_is_confirmed_by_the_snackbar() {
         drainNotices()
         compose.setContent { MinTheme { SecretCopyButton(secret = "alpha beta") } }
@@ -83,6 +87,7 @@ class CopyFeedbackTest {
     }
 
     @Test
+    @Config(sdk = [30])
     fun link_copy_is_confirmed_by_the_snackbar() {
         drainNotices()
         // TASK-414: the one link button of "Show"; the VM answers a tap with the link.
@@ -156,6 +161,7 @@ class CopyFeedbackTest {
     }
 
     @Test
+    @Config(sdk = [30])
     fun every_tap_vibrates_and_is_said() {
         drainNotices()
         val haptics = CountingHaptics()

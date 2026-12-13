@@ -195,11 +195,12 @@ internal fun BubbleSheets(
  * system preview and clipboard sync keep it to themselves, and cleared after
  * the delay chosen in Privacy like a secret (decision 2026-11-15).
  * TASK-719 (design audit №7, decision 2026-12-13): "Copied" is said
- * by the Min snackbar on every Android version, not by a toast.
+ * by the Min snackbar, not by a toast; TASK-724: only before Android 13,
+ * where the system has no clipboard preview ([MinNotices.copied]).
  */
 internal fun copyMessageText(context: Context, text: String) {
     SensitiveClipboard.copy(context, text)
-    MinNotices.say(context.getString(R.string.chat_copied))
+    MinNotices.copied(context.getString(R.string.chat_copied))
 }
 
 internal val REACT_EMOJI_SET =
