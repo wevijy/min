@@ -231,7 +231,7 @@ fun Bubble(
                 }
                 // MSGR-EDITDEL (v12): edited → editContent + a label; otherwise
                 // the original. A deleted message has no bubble (TASK-417).
-                val displayed = msg.editContent ?: msg.text
+                val displayed = msg.shownText()
                 if (displayed.isNotBlank()) {
                     BubbleText(displayed, mine, channelJoins, onJoinChannel, onOpenChannel)
                 } else {

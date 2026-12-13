@@ -140,6 +140,18 @@ internal suspend fun jumpToHit(
 }
 
 /**
+ * TASK-719 (design audit №5): opens a search hit with [jump]. When the jump
+ * finds no message — deleted since, or the older history did not come — the
+ * screen goes back to the results ([onMissed]) and says so ([say]); before,
+ * it showed the feed where it was, as if the tap had done nothing.
+ */
+internal suspend fun openHit(jump: suspend () -> Boolean, onMissed: () -> Unit, say: suspend () -> Unit) {
+    if (jump()) return
+    onMissed()
+    say()
+}
+
+/**
  * TASK-668: waits until the keyboard is gone, at most [KEYBOARD_WAIT_MS]
  * (with slowed animations it may take longer; the jump then goes anyway).
  */

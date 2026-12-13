@@ -368,6 +368,7 @@
     <string name="chat_search_hint">Искать в этом чате</string>
     <!-- TASK-668: the action of a tap on a search result (TalkBack). -->
     <string name="chat_search_open_hit">Показать в чате</string>
+    <string name="chat_search_hit_gone">Этого сообщения больше нет в чате</string>
     <string name="saved_subtitle">Только на этом устройстве</string>
     <string name="saved_hint">Заметка себе…</string>
     <string name="chat_pin">Закрепить</string>
@@ -1086,6 +1087,7 @@
     <string name="request_accept">Принять</string>
     <string name="request_decline">Отклонить</string>
     <string name="request_block">Заблокировать</string>
+    <string name="request_declined">Запрос отклонён</string>
     <string name="request_no_text">Без текста</string>
     <plurals name="tab_requests_cd">
         <item quantity="one">%1$d запрос на переписку</item>

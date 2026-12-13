@@ -89,7 +89,6 @@ import uniffi.min_ffi.SearchCursor
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.chatWallpaperColor
 import org.min.android.ui.theme.minColors
-import org.min.android.ui.takeWithoutSplitting
 
 @Composable
 fun ChatScreen(
@@ -530,13 +529,19 @@ fun ChatScreen(
                     onHit = { hit ->
                         shownHit = hit
                         pickScope.launch {
-                            jumpToHit(
-                                hit,
-                                { latestMessages },
-                                { from -> nodeVm.messaging.loadChatBack(peerHashHex, from) },
-                                listState,
-                                highlight,
-                                keyboardGone,
+                            openHit(
+                                jump = {
+                                    jumpToHit(
+                                        hit,
+                                        { latestMessages },
+                                        { from -> nodeVm.messaging.loadChatBack(peerHashHex, from) },
+                                        listState,
+                                        highlight,
+                                        keyboardGone,
+                                    )
+                                },
+                                onMissed = { if (shownHit == hit) shownHit = null },
+                                say = { chatSnackbar.showSnackbar(ctx.getString(R.string.chat_search_hit_gone)) },
                             )
                         }
                     },
@@ -683,8 +688,8 @@ fun ChatScreen(
                             // and "Save to Downloads" are not covered (TASK-429).
                             // TASK-564: copy follows the forward policy — a text
                             // the peer asked not to pass on is not handed to the clipboard.
-                            onCopy = if (msg.text.isNotBlank() && forwardOffered(msg, peerHashHex in ui.noForwardPeers)) {
-                                { copyMessageText(ctx, msg.text) }
+                            onCopy = if (msg.shownText().isNotBlank() && forwardOffered(msg, peerHashHex in ui.noForwardPeers)) {
+                                { copyMessageText(ctx, msg.shownText()) }
                             } else null,
                             onForward = if (forwardOffered(msg, peerHashHex in ui.noForwardPeers)) {
                                 { forwarding = msg }
@@ -778,34 +783,16 @@ fun ChatScreen(
         // MSGR-EDITDEL B5: Edit dialog (opened from Bubble long-press →
         // "Edit"). Pre-filled with the current editContent ?: text; save → sendEdit.
         editingMsg?.takeIf { editing.open }?.let { m ->
-            if (editing.text == null) editing.text = m.editContent ?: m.text
-            var text by editing::textOrEmpty
-            MinDialog(
-                onDismissRequest = { editing.clear() },
-                title = { Text(stringResource(R.string.chat_edit_title)) },
-                text = {
-                    androidx.compose.material3.OutlinedTextField(
-                        value = text,
-                        onValueChange = { v: String -> text = v.takeWithoutSplitting(8192) },
-                        maxLines = 8,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+            if (editing.text == null) editing.text = m.shownText()
+            EditMessageDialog(
+                original = m.shownText(),
+                text = editing.textOrEmpty,
+                onText = { editing.text = it },
+                onSave = { edited ->
+                    nodeVm.messaging.sendEdit(peerHashHex, m.lxmfTimestampF64, edited)
+                    editing.clear()
                 },
-                confirmButton = {
-                    DialogPrimaryButton(
-                        onClick = {
-                            nodeVm.messaging.sendEdit(peerHashHex, m.lxmfTimestampF64, text.trim())
-                            editing.clear()
-                        },
-                        enabled = text.trim().isNotEmpty()
-                            && text.trim() != (m.editContent ?: m.text),
-                    ) { Text(stringResource(R.string.chat_edit_save)) }
-                },
-                dismissButton = {
-                    DialogGhostButton(onClick = { editing.clear() }) {
-                        Text(stringResource(R.string.rosters_cancel))
-                    }
-                },
+                onDismiss = { editing.clear() },
             )
         }
 

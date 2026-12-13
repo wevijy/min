@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,11 +37,13 @@ import org.min.android.service.RequestRow
 import org.min.android.ui.chats.ChatsPlace
 import org.min.android.ui.chats.placeTag
 import org.min.android.ui.components.Avatar
+import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.InfoButton
 import org.min.android.ui.components.InfoCard
 import org.min.android.ui.components.InfoCardDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.TonalButton
+import org.min.android.ui.components.rememberUndoableDelete
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
@@ -55,6 +58,10 @@ import org.min.android.ui.theme.minColors
  * TASK-676 (design page `chats-v1` §2.1, П11): one card; one line of
  * explanation with the full text behind (i); "Accept" is the main button,
  * "Decline" a text button and "Block" a quiet one at the end.
+ *
+ * TASK-719 (design audit №1): neither erases at one touch. "Decline" hides
+ * the request at once and offers Undo in [undoHost]; [onDecline] runs only
+ * when the offer goes unused. "Block" asks first, as the chat list does.
  */
 @Composable
 internal fun RequestsSection(
@@ -62,11 +69,32 @@ internal fun RequestsSection(
     onAccept: (String) -> Unit,
     onDecline: (String) -> Unit,
     onBlock: (String) -> Unit,
+    undoHost: SnackbarHostState,
     modifier: Modifier = Modifier,
 ) {
-    if (rows.isEmpty()) return
+    val declined = rememberUndoableDelete(
+        undoHost,
+        stringResource(R.string.request_declined),
+        stringResource(R.string.undo),
+        onDecline,
+    )
+    var blocking by remember { mutableStateOf<RequestRow?>(null) }
+    blocking?.let { row ->
+        ConfirmStopDialog(
+            title = stringResource(R.string.chat_block_dialog_title, row.name),
+            body = stringResource(R.string.chat_block_dialog_body),
+            confirmLabel = stringResource(R.string.chat_block_contact),
+            onConfirm = {
+                blocking = null
+                onBlock(row.hash)
+            },
+            onDismiss = { blocking = null },
+        )
+    }
+    val shown = rows.filterNot { it.hash in declined.hidden }
+    if (shown.isEmpty()) return
     var info by remember { mutableStateOf(false) }
-    val title = stringResource(R.string.requests_title, rows.size)
+    val title = stringResource(R.string.requests_title, shown.size)
     Column(
         modifier = modifier
             .padding(horizontal = MinSpacing.s12)
@@ -94,13 +122,13 @@ internal fun RequestsSection(
                 .padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s2)
                 .placeTag(ChatsPlace.REQUESTS_HINT),
         )
-        rows.forEach { row ->
+        shown.forEach { row ->
             key(row.hash) {
                 RequestItem(
                     row = row,
                     onAccept = { onAccept(row.hash) },
-                    onDecline = { onDecline(row.hash) },
-                    onBlock = { onBlock(row.hash) },
+                    onDecline = { declined.delete(row.hash) },
+                    onBlock = { blocking = row },
                 )
             }
         }
@@ -199,6 +227,7 @@ private fun RequestsSectionPreview() {
             onAccept = {},
             onDecline = {},
             onBlock = {},
+            undoHost = remember { SnackbarHostState() },
         )
     }
 }

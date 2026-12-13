@@ -750,8 +750,13 @@ internal fun <T> RestoreSecretHost(
     )
 }
 
+/**
+ * The account password and the 24 words that open a chosen backup file.
+ * TASK-719 (design audit №3): with either typed, a swipe, a tap outside or
+ * Back asks before throwing them away; the file would be chosen anew.
+ */
 @Composable
-private fun SecretDialog(
+internal fun SecretDialog(
     error: String?,
     checking: Boolean,
     onSubmit: (String, String) -> Unit,
@@ -762,6 +767,7 @@ private fun SecretDialog(
     MinDialog(
         onDismissRequest = onDismiss,
         secure = true, // TASK-194
+        discardGuard = pass.isNotEmpty() || words.isNotEmpty(),
         title = { Text(stringResource(R.string.backup_secret_title)) },
         text = {
             Column {

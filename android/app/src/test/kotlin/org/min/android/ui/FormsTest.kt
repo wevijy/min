@@ -26,6 +26,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.R
 import org.min.android.ui.applock.PinSetDialog
+import org.min.android.ui.backup.SecretDialog
+import org.min.android.ui.chat.EditMessageDialog
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
@@ -182,6 +184,77 @@ class FormsTest {
         compose.onNode(hasText(s(R.string.form_discard)) and hasClickAction()).performClick()
         compose.waitForIdle()
         assertEquals("Discard closes it", 1, dismissed)
+    }
+
+    /**
+     * TASK-719 (design audit №3, №4): two dialogs threw typed input away on
+     * a swipe, a tap outside or Back — the password and 24 words of a backup
+     * restore, and the edit of a message. Each now asks first; each closes
+     * at once while nothing is typed or changed (the live control).
+     */
+    @Test
+    fun design_audit_p1_inputs_survive_dismiss() {
+        var dismissed = 0
+        val which = mutableStateOf<String?>("secret")
+        compose.setContent {
+            MinTheme(useDarkTheme = false) {
+                when (which.value) {
+                    "secret" -> SecretDialog(
+                        error = null,
+                        checking = false,
+                        onSubmit = { _, _ -> },
+                        onDismiss = {
+                            dismissed++
+                            which.value = null
+                        },
+                    )
+                    "edit" -> {
+                        var text by remember { mutableStateOf("meet at noon") }
+                        EditMessageDialog(
+                            original = "meet at noon",
+                            text = text,
+                            onText = { text = it },
+                            onSave = {},
+                            onDismiss = {
+                                dismissed++
+                                which.value = null
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // №3, control: the restore dialog with nothing typed closes on Back.
+        systemBack()
+        assertEquals("an empty restore dialog closes on Back", 1, dismissed)
+        dismissed = 0
+        which.value = "secret"
+        compose.waitForIdle()
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("correct horse")
+        compose.waitForIdle()
+        systemBack()
+        assertEquals("the typed password is not thrown away on Back", 0, dismissed)
+        compose.onNodeWithText(s(R.string.form_discard_title)).assertExists()
+        compose.onNode(hasText(s(R.string.form_discard)) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        assertEquals("Discard closes it", 1, dismissed)
+
+        // №4, control: the edit dialog with the text unchanged closes on Back.
+        dismissed = 0
+        which.value = "edit"
+        compose.waitForIdle()
+        systemBack()
+        assertEquals("an unchanged edit closes on Back", 1, dismissed)
+        dismissed = 0
+        which.value = "edit"
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).performTextInput(" sharp")
+        compose.waitForIdle()
+        systemBack()
+        assertEquals("the changed edit is not thrown away on Back", 0, dismissed)
+        compose.onNodeWithText(s(R.string.form_discard_title)).assertExists()
     }
 
     /** Back in the topmost sheet window: the sheet has its own dispatcher. */

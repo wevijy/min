@@ -133,6 +133,32 @@ class ChatSurfaceTest {
         assertFalse("the message is still on the clipboard", cm.hasPrimaryClip())
     }
 
+    /**
+     * TASK-719 (design audit №2): an edited message's sheet shows and copies
+     * the text the bubble shows, not the original the edit replaced.
+     */
+    @Test
+    fun design_audit_p1_edited_message_sheet_shows_and_copies_the_edit() {
+        val msg = ChatMsg("1", mine = true, text = "meet at the south gate", timeMs = 0L, editContent = "meet at the north gate")
+        assertEquals("meet at the north gate", msg.shownText())
+        compose.setContent {
+            MinTheme {
+                MessageActionSheet(
+                    msg = msg, canRetry = false, onDismiss = {}, onRetry = null, onReply = null, onReact = null,
+                    onEdit = null, onDelete = null, onForward = null,
+                    onCopy = { copyMessageText(app, msg.shownText()) },
+                )
+            }
+        }
+        compose.waitForIdle()
+        assertTrue("the sheet shows the edit", shown("meet at the north gate"))
+        assertFalse("not the replaced original", shown("meet at the south gate"))
+        compose.onNode(hasText(s(R.string.chat_copy)) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        val clip = app.getSystemService(ClipboardManager::class.java).primaryClip
+        assertEquals("Copy takes the edit", "meet at the north gate", clip?.getItemAt(0)?.text?.toString())
+    }
+
     @Test
     fun newMessagesPillWhenScrolledUp() {
         val items = mutableStateListOf<String>().apply { repeat(40) { add("m$it") } }

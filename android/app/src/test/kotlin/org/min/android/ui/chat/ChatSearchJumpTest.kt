@@ -23,6 +23,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -118,6 +119,33 @@ class ChatSearchJumpTest {
         compose.mainClock.advanceTimeBy(SETTLE_MS)
         assertNull("the light went out", highlight.litId)
         assertEquals(0f, highlight.levelOf(target.id))
+    }
+
+    /**
+     * TASK-719 (design audit №5): a hit the chat no longer holds (deleted
+     * since; the older history brings nothing) took the screen back to the
+     * feed where it was, as if the tap had done nothing. Now the screen goes
+     * back to the results and says so.
+     */
+    @Test
+    fun design_audit_p1_a_missed_hit_goes_back_and_says_so() = runTest {
+        val gone = hitOf(all[OLD])
+        val feed = all.takeLast(LOADED)
+        val highlight = FeedHighlight(backgroundScope)
+        var missed = 0
+        var said = 0
+        openHit(
+            jump = { jumpToHit(gone, { feed }, { }, LazyListState(), highlight) },
+            onMissed = { missed++ },
+            say = { said++ },
+        )
+        assertEquals("back to the results", 1, missed)
+        assertEquals("and said", 1, said)
+
+        // Control: a jump that found its message leaves the feed and says nothing.
+        openHit(jump = { true }, onMissed = { missed++ }, say = { said++ })
+        assertEquals(1, missed)
+        assertEquals(1, said)
     }
 
     @Test

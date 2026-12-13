@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import android.app.AppOpsManager
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
@@ -12,6 +13,7 @@ import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Process
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.annotation.OptIn
@@ -113,8 +115,21 @@ class VideoPictureInPicture(private val activity: ComponentActivity) {
     /** The app lock's setting, read at every decision: it can change between two. */
     private val vault by lazy { AppLockVault.real(MinApp.from(activity).prefs) }
 
-    /** Whether the window may be offered now: the device has it and the app lock is off. */
-    val offered: Boolean get() = supported && PictureInPicturePolicy.offered(vault.isEnabled())
+    /**
+     * Whether the window may be offered now: the device has it, the person
+     * has not turned it off for Min in the system settings, and the app lock
+     * is off. TASK-719 (design audit №6): with the system's switch off the
+     * button did nothing — the refusal went only to the log — so it is not
+     * offered then.
+     */
+    val offered: Boolean get() = supported && allowedBySystem() && PictureInPicturePolicy.offered(vault.isEnabled())
+
+    /** The system's per-app switch for the window (Settings → Apps → Special access). */
+    private fun allowedBySystem(): Boolean {
+        val ops = activity.getSystemService(AppOpsManager::class.java) ?: return true
+        val mode = ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_PICTURE_IN_PICTURE, Process.myUid(), activity.packageName)
+        return mode == AppOpsManager.MODE_ALLOWED || mode == AppOpsManager.MODE_DEFAULT
+    }
 
     init {
         activity.addOnPictureInPictureModeChangedListener { info ->

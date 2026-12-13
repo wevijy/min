@@ -62,9 +62,9 @@ internal fun MessageActionSheet(
         action()
     }
     MinSheet(onDismiss = onDismiss, scrimColor = if (chatDims) Color.Transparent else BottomSheetDefaults.ScrimColor) {
-        if (msg.text.isNotBlank()) {
+        if (msg.shownText().isNotBlank()) {
             Text(
-                msg.text,
+                msg.shownText(),
                 color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 3,
@@ -103,7 +103,7 @@ internal fun MessageActionSheet(
             SheetAction(MinIcons.Reply, stringResource(R.string.chat_reply), modifier = Modifier.chatTag(ChatElement.REPLY), onClick = act(onReply))
         }
         // TASK-564 (brief §3): the text of a message can be copied.
-        if (onCopy != null && msg.text.isNotBlank()) {
+        if (onCopy != null && msg.shownText().isNotBlank()) {
             SheetAction(MinIcons.Copy, stringResource(R.string.chat_copy), modifier = Modifier.chatTag(ChatElement.COPY), onClick = act(onCopy))
         }
         if (onForward != null) {

@@ -367,6 +367,7 @@
     <string name="chat_search_hint">Search this chat</string>
     <!-- TASK-668: the action of a tap on a search result (TalkBack). -->
     <string name="chat_search_open_hit">Show in chat</string>
+    <string name="chat_search_hit_gone">This message is no longer in the chat</string>
     <string name="saved_subtitle">Only on this device</string>
     <string name="saved_hint">Note to self…</string>
     <string name="chat_pin">Pin to top</string>
@@ -1082,6 +1083,7 @@
     <string name="request_accept">Accept</string>
     <string name="request_decline">Decline</string>
     <string name="request_block">Block</string>
+    <string name="request_declined">Request declined</string>
     <string name="request_no_text">No text</string>
     <plurals name="tab_requests_cd">
         <item quantity="one">%1$d request to chat</item>
