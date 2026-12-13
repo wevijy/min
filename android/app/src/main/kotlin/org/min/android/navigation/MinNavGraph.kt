@@ -127,6 +127,8 @@ fun MinNavGraph(
     onDeepLinkGroupConsumed: () -> Unit = {},
     deepLinkIntro: String? = null,
     onDeepLinkIntroConsumed: () -> Unit = {},
+    deepLinkNode: String? = null,
+    onDeepLinkNodeConsumed: () -> Unit = {},
     navController: NavHostController = rememberNavController(),
 ) {
     // MSGR-NOTIFY N2: deep link from a single-sender notification → straight into the chat.
@@ -165,6 +167,18 @@ fun MinNavGraph(
             navController.popBackStack(Routes.MAIN, inclusive = false)
         }
         onDeepLinkIntroConsumed()
+    }
+    // TASK-718: deep link from `min://node` → Network, on the "Add node?"
+    // dialog. Consumed as `deepLinkIntro` above; the link waits in plain
+    // `remember` until the Network screen takes it.
+    var nodeLink by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(deepLinkNode) {
+        val raw = deepLinkNode ?: return@LaunchedEffect
+        if (isOnboarded) {
+            nodeLink = raw
+            navController.navigate(Routes.NET) { launchSingleTop = true }
+        }
+        onDeepLinkNodeConsumed()
     }
     // A-S1-S4b: an activity-scoped VM at the graph level — needed for the global
     // desync prompt over any screen (the NavHost below hosts it).
@@ -414,7 +428,12 @@ fun MinNavGraph(
         composable(Routes.NET) {
             val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
-            NetSettingsScreen(nodeVm = nodeVm, onBack = { navController.popBackStack() })
+            NetSettingsScreen(
+                nodeVm = nodeVm,
+                onBack = { navController.popBackStack() },
+                incomingLink = nodeLink,
+                onIncomingLinkTaken = { nodeLink = null },
+            )
         }
         composable("${Routes.CHAT}/{hash}/{name}") { entry ->
             val activity = LocalActivity.current as ComponentActivity

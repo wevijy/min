@@ -64,6 +64,7 @@ import org.min.android.store.PropagationNodeInfo
 import org.min.android.R
 import org.min.android.uri.nodeDisplayName
 import org.min.android.uri.nodeEndpointOf
+import org.min.android.uri.nodeExpectIdOf
 import org.min.android.uri.nodeIsVerified
 import org.min.android.uri.endpointHostPort
 import org.min.android.uri.tcpPeerIs
@@ -80,6 +81,12 @@ import org.min.android.node.RelayConditions
 import org.min.android.ui.components.InfoCard
 import org.min.android.ui.components.SettingsGroup
 import org.min.android.ui.components.SettingsRow
+import org.min.android.ui.components.SettingsTextInset
+import org.min.android.ui.components.TonalButton
+import org.min.android.ui.chat.Age
+import org.min.android.ui.chat.ageOf
+import org.min.android.ui.chat.ageText
+import org.min.android.ui.chat.rememberMinuteClock
 import org.min.android.ui.components.Trailing
 import org.min.android.ui.components.ShowsErrorsInline
 import org.min.android.ui.components.rememberBleBlocker
@@ -102,7 +109,14 @@ private val ROW_MIN_HEIGHT = 64.dp
  * selected one) + the list of relays by priority (priority-1 → config.toml).
  */
 @Composable
-fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
+fun NetSettingsScreen(
+    nodeVm: NodeViewModel,
+    onBack: () -> Unit,
+    /** TASK-718: a `min://node` link opened from outside, for the add dialog. */
+    incomingLink: String? = null,
+    /** Called once [incomingLink] is taken, so it does not open the dialog twice. */
+    onIncomingLinkTaken: () -> Unit = {},
+) {
     val ui by nodeVm.state.collectAsState()
     val ctx = LocalContext.current
     val app = remember { MinApp.from(ctx) }
@@ -110,6 +124,16 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     var nodes by remember { mutableStateOf(app.nodeAddresses) }
     // TASK-633 п.9: the dialog and its text outlive a rotation.
     val addNode = rememberKeptInput("add-node")
+    // TASK-718: the opened link the add dialog shows. Plain `remember`: the
+    // link names a server and its key, which stay off the saved-state Bundle
+    // (PlaintextUiStatePolicyTest); a rotation does not recreate MainActivity.
+    var offeredLink by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(incomingLink) {
+        incomingLink?.let {
+            offeredLink = it
+            onIncomingLinkTaken()
+        }
+    }
     // §3.8.2 item 4: removing a node is confirmed — the others keep the link.
     var nodeToDelete by remember { mutableStateOf<String?>(null) }
     // TASK-435: when relay may run; applied by a power push, no node restart.
@@ -124,6 +148,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
         propagationNode = withContext(Dispatchers.IO) { app.propagationNodeHex }
     }
     val scope = rememberCoroutineScope()
+    val now = rememberMinuteClock()
 
     // Several nodes can be active at once. An active node shows
     // "Connected" only while its TCP link is up; the node reports the peer as
@@ -194,6 +219,12 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             ) {
                 nodes.forEach { addr ->
                     val active = addr in ui.activeNodes
+                    // TASK-718: a node with an `id` is a mail node; its last
+                    // announce is its last contact we know of.
+                    val id = nodeExpectIdOf(addr)
+                    val heard = id?.let { i ->
+                        ui.propagationNodes.firstOrNull { it.destinationHashHex.equals(i, ignoreCase = true) }
+                    }
                     NodeRow(
                         // We do not show the raw link in the list — it
                         // is unreadable; the label "from whom" matters more (§3.8.4 item 7:
@@ -213,6 +244,8 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                             }
                         },
                         onDelete = { nodeToDelete = addr },
+                        mailHere = id != null && propagationNode?.equals(id, ignoreCase = true) == true,
+                        seen = heard?.let { ageOf(now - it.lastSeenMs) },
                     )
                 }
                 AddRow(stringResource(R.string.net_node_add)) { addNode.open = true }
@@ -278,6 +311,34 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             // before, and bringing the UI back will be a pure Kotlin change.
             Spacer(Modifier.height(MinSpacing.s20))
         }
+    }
+
+    // TASK-718: an opened link — its fields and the explicit mail choice,
+    // or why it adds nothing.
+    when (val offer = offeredLink?.let { nodeLinkOffer(it, nodes) }) {
+        is NodeLinkOffer.Add -> NodeLinkDialog(
+            offer = offer,
+            onDismiss = { offeredLink = null },
+            onConfirm = { mailHere ->
+                offeredLink = null
+                scope.launch {
+                    // The mail node is set before the connect restarts the
+                    // node, which reads it on start.
+                    mailNodeChoice(offer.link, mailHere)?.let { id ->
+                        propagationNode = id
+                        withContext(Dispatchers.IO) { app.propagationNodeHex = id }
+                    }
+                    nodes = addNode(
+                        nodes = nodes,
+                        entry = offer.link,
+                        save = { app.nodeAddresses = it },
+                        connect = nodeVm.transport::connect,
+                    )
+                }
+            },
+        )
+        NodeLinkOffer.Broken, NodeLinkOffer.Known -> NodeLinkRefusal(offer) { offeredLink = null }
+        null -> Unit
     }
 
     nodeToDelete?.let { addr ->
@@ -371,6 +432,13 @@ private fun StatusDot(active: Boolean) {
     )
 }
 
+/**
+ * One saved server (TASK-718, design review 21–22): built on [SettingsRow],
+ * its state said in words — connected or not, "mail here" when it is the
+ * chosen mail node, and when it was last [seen] on contact. Connecting and
+ * disconnecting is the button's job, not a tap anywhere on the row. The
+ * name and state read as one focus stop; the two buttons are their own.
+ */
 @Composable
 internal fun NodeRow(
     addr: String,
@@ -379,6 +447,8 @@ internal fun NodeRow(
     linked: Boolean,
     onConnect: () -> Unit,
     onDelete: () -> Unit,
+    mailHere: Boolean = false,
+    seen: Age? = null,
 ) {
     val isLocal = addr.substringBefore(':').let {
         it == "localhost" || it == "::1" || it.startsWith("127.")
@@ -390,32 +460,28 @@ internal fun NodeRow(
         isLocal -> stringResource(R.string.net_node_local_saved)
         else -> stringResource(R.string.net_node_saved)
     }
-    val sub = if (verified) state else "$state · ${stringResource(R.string.net_node_unverified)}"
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = ROW_MIN_HEIGHT)
-            .clickable(onClick = onConnect)
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
-    ) {
-        StatusDot(active = connected)
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                addr,
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                sub,
-                color = if (connected) MaterialTheme.minColors.okInk else MaterialTheme.minColors.text3,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        DeleteButton(onDelete)
+    val parts = buildList {
+        add(state)
+        if (mailHere) add(stringResource(R.string.net_node_mail_here))
+        if (!connected && seen != null) add(stringResource(R.string.net_node_seen, ageText(seen)))
+        if (!verified) add(stringResource(R.string.net_node_unverified))
+    }
+    Column {
+        SettingsRow(
+            title = addr,
+            modifier = Modifier.semantics(mergeDescendants = true) {},
+            subtitle = parts.joinToString(" · "),
+            icon = MinIcons.Globe,
+            subtitleColor = if (connected) MaterialTheme.minColors.okInk else MaterialTheme.minColors.text2,
+            end = { DeleteButton(onDelete) },
+        )
+        // Under the text, not beside it: beside it the button took the width
+        // the server's name needs (render 2026-12-13, one character a line).
+        TonalButton(
+            text = stringResource(if (active) R.string.net_node_disconnect else R.string.net_node_connect),
+            onClick = onConnect,
+            modifier = Modifier.padding(start = SettingsTextInset, bottom = MinSpacing.s12),
+        )
     }
 }
 
@@ -635,6 +701,37 @@ private fun ConnectionPreview() {
                 RelayRow(RelayConditions())
                 RelayConditionsRows(RelayConditions(), meteredToday = 0L) {}
             }
+        }
+    }
+}
+
+/** TASK-718: the server rows in their states — connected with mail, waiting, off. */
+@MinPreviews
+@Preview(name = "ru-light", widthDp = 360, locale = "ru", uiMode = Configuration.UI_MODE_NIGHT_NO)
+@Preview(name = "ru-dark", widthDp = 360, locale = "ru", uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun ServerRowsPreview() {
+    MinPreviewSurface {
+        SettingsGroup(label = stringResource(R.string.net_nodes_label), count = 3, dividerInset = MinSpacing.s16) {
+            NodeRow(
+                addr = "Kolya · 203.0.113.7:4242",
+                verified = true,
+                active = true,
+                linked = true,
+                mailHere = true,
+                onConnect = {},
+                onDelete = {},
+            )
+            NodeRow(addr = "relay.example.org:4242", verified = false, active = true, linked = false, onConnect = {}, onDelete = {})
+            NodeRow(
+                addr = "198.51.100.9:443",
+                verified = true,
+                active = false,
+                linked = false,
+                seen = Age(3, org.min.android.ui.chat.AgeUnit.HOUR),
+                onConnect = {},
+                onDelete = {},
+            )
         }
     }
 }
