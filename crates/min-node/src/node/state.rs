@@ -192,6 +192,12 @@ pub(super) struct DeliveryState {
     /// [`OWED_RECEIPT_REACH_WINDOW`] of it says the peer was in reach for
     /// that packet, and what is owed is not sent again.
     pub(super) receipt_sent_live_at: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
+    /// TASK-712: peers whose secure session this node took off a Link it
+    /// gave up for dead (`ratchet_link::relink_through`), with that Link,
+    /// until the restore-Link resumes the session
+    /// ([`super::delivery::redrive_sent_on_replaced_link`]) or a new one is
+    /// established.
+    pub(super) relinked_from: HashMap<[u8; ADDRESS_LEN], [u8; min_packet::LINK_ID_LEN]>,
 }
 
 /// TASK-592: how soon after a live receipt a rendezvous answer of its peer

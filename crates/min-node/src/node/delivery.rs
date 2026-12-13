@@ -1071,22 +1071,26 @@ pub(super) fn redrive_after_session_up(
     }
 }
 
-/// TASK-712: the peer's restore-Link replaced `old`, the Link a live session
-/// with it ran on here. The peer raises a restore only after giving up the
-/// old Link: its relay connection came back on a new port and the relay's
-/// transit is dead (TASK-709), its Link went stale, it narrowed (TASK-692),
-/// it restarted. What this node sent on the old Link and the peer has not
-/// acknowledged may have gone nowhere; after a relay reconnect it did (the
-/// relay logs `Data link-path send failed`). Its rows go out on the new Link
-/// now instead of at their unacked deadline plus the outbox tick (37-39 s
-/// measured in `hub_reconnect_e2e`, for a message sent in the 0.6-1.3 s the
-/// restore took under load).
+/// TASK-712: a restore-Link resumed the session with `peer_dest` in place of
+/// `old`, a Link given up for dead: on the responder, the peer's restore
+/// replaced the Link a live session ran on here (the peer raises a restore
+/// only after giving the old Link up: its relay connection came back on a
+/// new port and the relay's transit is dead (TASK-709), its Link went
+/// stale, it narrowed (TASK-692), it restarted); on the initiator, this
+/// node's own relink gave it up (`ratchet_link::relink_through`). What went
+/// on the old Link and is unacknowledged may have gone nowhere; after a
+/// relay reconnect it did (the relay logs `Data link-path send failed`, the
+/// cut connection loses what was written into it). Its rows go out on the
+/// new Link now instead of at their unacked deadline plus the outbox tick
+/// (37-39 s measured in `hub_reconnect_e2e` on either side).
 ///
 /// Unlike [`redrive_after_session_up`] this lifts the ACK window, the cost
 /// PKT-F19 measured for doing so on every resume (27 sends for 20
-/// deliveries). Narrower than that: only a resume that replaces a Link still
-/// bound here, not a session coming up where none was. A row that did
-/// arrive is a duplicate the peer drops by `msg_hash` and acknowledges again.
+/// deliveries). Narrower than that: only a resume that replaces a Link given
+/// up, not a session coming up where none was. A row that did arrive is a
+/// copy the peer drops by `msg_hash` and acknowledges again
+/// (`hub_reconnect_e2e`: one copy dropped, shown and stored once, as with the
+/// deadline retry).
 pub(super) fn redrive_sent_on_replaced_link(
     store: &min_store::Store,
     peer_dest: [u8; ADDRESS_LEN],
