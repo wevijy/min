@@ -193,7 +193,7 @@
     <string name="s_bg_delivery_sub">Не терять сообщения, пришедшие пока приложение свёрнуто — они зашифрованно копятся и доезжают при возврате</string>
     <!-- MSGR-DELIVERY: исходящая половина фоновой работы + отметки о прочтении. -->
     <string name="s_bg_resend">Досылать в фоне</string>
-    <string name="s_bg_resend_sub">Дописывать неотправленное, пока приложение свёрнуто — сообщение уедет само, как только собеседник появится в сети</string>
+    <string name="s_bg_resend_sub">Дописывать неотправленное, пока приложение свёрнуто — сообщение уедет само, как только получатель появится в сети</string>
     <string name="s_read_receipts">Отметки о прочтении</string>
     <string name="s_read_receipts_sub">Работают в обе стороны</string>
     <string name="s_typing">Индикатор «печатает»</string>
@@ -237,7 +237,7 @@
     <string name="net_node_delete_body">Вы перестанете через него связываться. У других людей ссылка на этот узел продолжит работать — отозвать её нельзя.</string>
     <string name="net_node_delete_confirm">Удалить</string>
     <string name="net_node_delete_cd">Удалить узел</string>
-    <string name="net_prop_body">Хранит сообщения, пока получатель офлайн, и доставляет позже. Вставьте адрес узла (32 знака: 0–9, a–f) или оставьте пустым.</string>
+    <string name="net_prop_body">Хранит сообщения, пока получатель не в сети, и доставляет позже. Вставьте адрес узла (32 знака: 0–9, a–f) или оставьте пустым.</string>
     <string name="net_prop_save">Сохранить</string>
     <string name="net_prop_invalid">Нужно 32 знака: цифры 0–9 и буквы a–f</string>
     <string name="net_prop_saved">Сохранено</string>
@@ -314,7 +314,7 @@
     <!-- MSGR-EPHEMERAL E1b-UI: исчезающие сообщения (honest copy — не
          end-to-end enforced: получатель может не удалить) -->
     <string name="chat_ephemeral">Исчезающие сообщения</string>
-    <string name="chat_ephemeral_hint">Удаляются на вашем устройстве по таймеру. Получатель может не удалить свою копию.</string>
+    <string name="chat_ephemeral_hint">Удаляются на вашем телефоне по таймеру. Собеседник может не удалить свою копию.</string>
     <string name="chat_ephemeral_off">Выкл</string>
     <string name="chat_ephemeral_1h">Через 1 час</string>
     <string name="chat_ephemeral_1d">Через 1 день</string>
@@ -369,7 +369,7 @@
     <!-- TASK-668: the action of a tap on a search result (TalkBack). -->
     <string name="chat_search_open_hit">Показать в чате</string>
     <string name="chat_search_hit_gone">Этого сообщения больше нет в чате</string>
-    <string name="saved_subtitle">Только на этом устройстве</string>
+    <string name="saved_subtitle">Только на этом телефоне</string>
     <string name="saved_hint">Заметка себе…</string>
     <string name="chat_pin">Закрепить</string>
     <string name="chat_unpin">Открепить</string>
@@ -443,7 +443,7 @@
     <string name="applock_delete">Удалить</string>
     <string name="applock_digits_entered">Введено цифр: %1$d</string>
     <string name="applock_forgot">Забыли PIN?</string>
-    <string name="applock_forgot_body">PIN восстановить нельзя — это лишь защита от чужого доступа к разблокированному устройству. Сброс снимет блокировку. Ваши сообщения сохранятся (они зашифрованы отдельно).\n\nПосле сброса фраза восстановления на этом устройстве больше не показывается: доказать владение будет нечем.</string>
+    <string name="applock_forgot_body">PIN восстановить нельзя — это лишь защита от чужого доступа к разблокированному телефону. Сброс снимет блокировку. Ваши сообщения сохранятся (они зашифрованы отдельно).\n\nПосле сброса фраза восстановления на этом телефоне больше не показывается: доказать владение будет нечем.</string>
     <string name="applock_forgot_confirm">Сбросить PIN</string>
     <!-- MSGR-APPLOCK A4: настройки + биометрия -->
     <string name="s_applock">Блокировка приложения</string>
@@ -453,12 +453,12 @@
     <string name="applock_change">Сменить PIN</string>
     <string name="applock_biometric">Биометрия</string>
     <string name="applock_biometric_sub">Разблокировка отпечатком/лицом</string>
-    <string name="applock_biometric_unavailable">Недоступно на этом устройстве</string>
+    <string name="applock_biometric_unavailable">Недоступно на этом телефоне</string>
     <string name="applock_biometric_needs_pin">Сначала задайте PIN</string>
     <string name="applock_biometric_title">Разблокировать Min</string>
     <string name="applock_biometric_cancel">Ввести PIN</string>
     <string name="applock_biometric_use">Войти по биометрии</string>
-    <string name="applock_footer">PIN — защита от чужого доступа к разблокированному устройству. Восстановления нет. Сообщения на телефоне зашифрованы отдельно и от PIN не зависят.</string>
+    <string name="applock_footer">PIN — защита от чужого доступа к разблокированному телефону. Восстановления нет. Сообщения на телефоне зашифрованы отдельно и от PIN не зависят.</string>
     <string name="applock_set_title">Задайте PIN</string>
     <string name="applock_change_verify">Текущий PIN</string>
     <string name="applock_change_new">Новый PIN</string>
@@ -523,8 +523,8 @@
     <string name="backup_import_sub">Выбрать файл копии</string>
     <string name="backup_footer">Новый телефон = файл копии + фраза восстановления + пароль аккаунта. Храните файл так же бережно, как пароль.</string>
     <string name="backup_warn_title">Берегите этот файл</string>
-    <string name="backup_warn_body">Резервная копия содержит ключи ко всем вашим перепискам. Открыть её можно только паролем И вашими словами вместе — одного файла мало.</string>
-    <string name="backup_warn_lost">Пароль аккаунта восстановить нельзя. Забудете — копия не откроется, даже если слова целы. Запасного входа нет по замыслу.</string>
+    <string name="backup_warn_body">Резервная копия содержит ключи ко всем вашим перепискам. Открыть её можно только паролем и фразой восстановления вместе — одного файла мало.</string>
+    <string name="backup_warn_lost">Пароль аккаунта восстановить нельзя. Забудете — копия не откроется, даже если фраза восстановления цела. Запасного входа нет по замыслу.</string>
     <string name="backup_warn_ack">Понимаю: без пароля копию не открыть никому, включая меня</string>
     <string name="backup_continue">Продолжить</string>
     <string name="backup_recovery_title">Подтвердите паролем аккаунта</string>
@@ -543,7 +543,7 @@
     <string name="backup_not_saved_locked">Копия не сохранена: Min заблокировался, пока было открыто окно выбора файла. Сохраните ещё раз.</string>
     <string name="backup_export_fail">Не удалось создать копию. Проверьте, что на телефоне есть место, и попробуйте ещё раз.</string>
     <string name="backup_too_big">Файл слишком большой для копии Min. Выберите файл, который сохранил Min.</string>
-    <string name="backup_secret_title">Пароль аккаунта и слова</string>
+    <string name="backup_secret_title">Пароль аккаунта и 24 слова</string>
     <string name="backup_secret_hint">Копию открывают только пароль аккаунта и 24 слова вместе.</string>
     <string name="backup_mnem_label">24 слова через пробел</string>
     <string name="backup_open">Открыть</string>
@@ -553,10 +553,10 @@
     <string name="backup_confirm_title">Это ваш аккаунт?</string>
     <string name="backup_confirm_body">Это ваш аккаунт «%1$s», код %2$s?</string>
     <string name="backup_confirm_ok">Восстановить</string>
-    <string name="backup_exists_body">На устройстве уже есть аккаунт. Восстановление поверх — только через «Стереть и восстановить»: текущий аккаунт и все сообщения будут стёрты безвозвратно.</string>
+    <string name="backup_exists_body">На телефоне уже есть аккаунт. Восстановление поверх — только через «Стереть и восстановить»: текущий аккаунт и все сообщения будут стёрты безвозвратно.</string>
     <string name="backup_wipe">Стереть и восстановить</string>
     <string name="backup_wipe_title">Стереть текущий аккаунт?</string>
-    <string name="backup_wipe_body">Это сотрёт текущий аккаунт и все сообщения на этом устройстве. Действие необратимо.</string>
+    <string name="backup_wipe_body">Это сотрёт текущий аккаунт и все сообщения на этом телефоне. Действие необратимо.</string>
     <string name="backup_wipe_token">СТЕРЕТЬ</string>
     <string name="backup_wipe_token_hint">Введите «%1$s» для подтверждения</string>
     <string name="backup_wipe_confirm">Стереть и восстановить</string>
@@ -590,7 +590,7 @@
     <string name="rosters_delete">Удалить</string>
     <string name="rosters_leave">Покинуть канал</string>
     <string name="rosters_leave_title">Покинуть канал?</string>
-    <string name="rosters_leave_body">Вы покинете «%1$s». Посты этого канала будут удалены с этого устройства.</string>
+    <string name="rosters_leave_body">Вы покинете «%1$s». Посты этого канала будут удалены с этого телефона.</string>
     <string name="rosters_member_remove">Удалить</string>
     <string name="rosters_member_remove_title">Удалить подписчика?</string>
     <string name="rosters_member_block">Заблокировать</string>
@@ -769,7 +769,7 @@
     <string name="nfc_result_ours_title">Ваш контакт ушёл</string>
     <string name="nfc_result_ours_retry">Контакт собеседника не успел прийти. Приложите телефоны ещё раз.</string>
     <string name="nfc_result_ours_old">На том телефоне старая версия Min: она только считывает. Пусть там нажмут «Показать», и приложите телефоны ещё раз.</string>
-    <string name="nfc_no_hardware">На этом устройстве нет NFC. Вернитесь назад и знакомьтесь через QR-код или ссылку-визитку.</string>
+    <string name="nfc_no_hardware">На этом телефоне нет NFC. Вернитесь назад и знакомьтесь через QR-код или ссылку-визитку.</string>
     <string name="nfc_disabled">NFC выключен. Включите его в настройках системы.</string>
     <string name="nfc_open_settings">Настройки NFC</string>
     <string name="nfc_err_not_armed">Второй телефон не на экране обмена. Пусть там откроют «Обмен по касанию».</string>
@@ -810,7 +810,7 @@
     <string name="verify_own_address">Ваш адрес</string>
     <string name="msg_status_stored_on_node">На узле, получатель ещё не забрал</string>
     <!-- ONBOARD-PQ-BOUND-NOT-IN-UI: состояние знакомства, а не связи. -->
-    <string name="pq_core_only">Ключ собеседника ещё в пути — придёт, когда вы оба будете на связи</string>
+    <string name="pq_core_only">Ключ собеседника ещё в пути — придёт, когда вы оба будете в сети</string>
     <string name="pq_unknown">Пока не знаем этот адрес — ждём, когда он появится в сети</string>
     <string name="pq_card_taken">Нужна новая ссылка</string>
     <string name="chat_card_taken_note">Ссылкой, по которой вы добавили %1$s, уже воспользовался кто-то другой, и ваши сообщения не дойдут. Попросите новую ссылку и добавьте её — переписка продолжится здесь.</string>
@@ -925,7 +925,7 @@
     <string name="apk_failed_conflict">Это приложение уже установлено, но подписано другим автором. Android не даст его заменить.</string>
     <string name="apk_failed_invalid">Этот файл не приложение или он повреждён.</string>
     <string name="apk_failed_storage">Не хватает места для установки.</string>
-    <string name="apk_failed_incompatible">Это приложение не подходит для этого устройства.</string>
+    <string name="apk_failed_incompatible">Это приложение не подходит для этого телефона.</string>
     <string name="apk_failed_installer">Android отказал в установке.</string>
     <string name="apk_ok">Понятно</string>
     <string name="video_play">Воспроизвести</string>
@@ -958,17 +958,17 @@
     <string name="data_hours">%1$d ч</string>
     <!-- TASK-338: память, срок хранения, состояния файла, бэкап с файлами -->
     <string name="file_download_again">Скачать снова · %1$s</string>
-    <string name="file_dropped_needs_sender">Удалён с устройства; нужен отправитель в сети</string>
+    <string name="file_dropped_needs_sender">Удалён с телефона; нужен отправитель в сети</string>
     <string name="file_peer_has_it">Скачано получателем</string>
     <string name="file_upload_to_node">Выгрузить на узел</string>
     <string name="file_uploading">Выгрузка на узел · %1$d%%</string>
     <string name="file_uploading_no_percent">Выгрузка на узел</string>
     <string name="file_upload_cancel">Остановить выгрузку</string>
     <string name="file_on_node">На узле: получатель скачает без вас</string>
-    <string name="file_node_refused">Узел не принял: скачается, когда вы оба будете на связи</string>
+    <string name="file_node_refused">Узел не принял: скачается, когда вы оба будете в сети</string>
     <string name="file_upload_needs_network">Для выгрузки включите сеть</string>
-    <string name="file_gone">Удалён с устройства</string>
-    <string name="data_nothing">Файлов на устройстве нет</string>
+    <string name="file_gone">Удалён с телефона</string>
+    <string name="data_nothing">Файлов на телефоне нет</string>
     <string name="data_usage_failed">Не удалось посчитать, сколько места занимают файлы</string>
     <string name="data_clear_failed">Место не освобождено: файлы не удалось удалить.</string>
     <string name="data_used">%1$s · файлов: %2$d</string>
@@ -981,7 +981,7 @@
     <string name="data_free_anyway">Освободить всё равно</string>
     <string name="data_free_anyway_sub">Освобождает и файлы, которые ждут получателей</string>
     <string name="data_free_anyway_title">Освободить файлы, которые ждут получателей?</string>
-    <string name="data_free_anyway_warn">Получатели, которые ещё не скачали их, уже не получат: копия есть только на этом устройстве.</string>
+    <string name="data_free_anyway_warn">Получатели, которые ещё не скачали их, уже не получат: копия есть только на этом телефоне.</string>
     <string name="data_freed">Освобождено %1$s</string>
     <string name="data_chats">По чатам</string>
     <string name="data_chat_pinned">%1$s · ждут: %2$s</string>
@@ -1000,7 +1000,7 @@
     <string name="data_days">%1$d дн.</string>
     <string name="backup_with_files">Добавить файлы</string>
     <string name="backup_with_files_sub">Ещё %1$s к копии</string>
-    <string name="backup_with_files_sub_unknown">Без них после восстановления файлы будут удалены с устройства</string>
+    <string name="backup_with_files_sub_unknown">Без них после восстановления файлы будут удалены с телефона</string>
     <string name="backup_restored_missing">Восстановлено. Файлов не было в копии: %1$d</string>
     <!-- TASK-676: чаты, контакты и карточка собеседника по новому дизайну (страница chats-v1). -->
     <string name="chats_empty_title_direct">Здесь будут ваши чаты</string>
@@ -1285,9 +1285,9 @@
     <!-- TASK-691: редизайн экрана переписки -->
     <string name="chat_peer_near">рядом</string>
     <string name="chat_peer_near_via">рядом · %1$s</string>
-    <string name="chat_peer_online">на связи</string>
-    <string name="chat_peer_seen">на связи %1$s назад</string>
-    <string name="chat_peer_away">не на связи</string>
+    <string name="chat_peer_online">в сети</string>
+    <string name="chat_peer_seen">в сети %1$s назад</string>
+    <string name="chat_peer_away">не в сети</string>
     <string name="chat_age_min">%1$d мин</string>
     <string name="chat_age_hour">%1$d ч</string>
     <string name="chat_age_day">%1$d дн</string>
@@ -1297,17 +1297,17 @@
     <string name="msg_details_title">О сообщении</string>
     <string name="msg_details_sent">Отправлено</string>
     <string name="msg_details_to">Кому</string>
-    <string name="msg_details_next_sending">Уходит сейчас. Если %1$s не на связи, сообщение подождёт и уйдёт само.</string>
-    <string name="msg_details_next_waiting">Уйдёт само, когда %1$s появится на связи. Если за 7 дней не дойдёт, станет «Не доставлено» — тогда его можно отправить снова.</string>
+    <string name="msg_details_next_sending">Уходит сейчас. Если %1$s не в сети, сообщение подождёт и уйдёт само.</string>
+    <string name="msg_details_next_waiting">Уйдёт само, когда %1$s появится в сети. Если за 7 дней не дойдёт, станет «Не доставлено» — тогда его можно отправить снова.</string>
     <string name="msg_details_next_transport">Wi-Fi и Bluetooth в Min выключены — отправить нечем. Уйдёт само, как только что-то из них включится.</string>
-    <string name="msg_details_next_node">Сообщение лежит на узле. %1$s заберёт его, когда появится на связи; вашему телефону ждать не нужно.</string>
-    <string name="msg_details_next_delivered">Дошло до телефона собеседника.</string>
+    <string name="msg_details_next_node">Сообщение лежит на узле. %1$s заберёт его, когда появится в сети; вашему телефону ждать не нужно.</string>
+    <string name="msg_details_next_delivered">Дошло до телефона получателя.</string>
     <string name="msg_details_next_read">Прочитано собеседником.</string>
     <string name="msg_details_next_failed">Не дошло. Отправьте снова из меню сообщения.</string>
     <string name="msg_details_no_history">Историю переходов телефон не хранит: видно только, где сообщение сейчас.</string>
     <string name="chat_empty_near">%1$s рядом — напишите, сообщение дойдёт сразу.</string>
-    <string name="chat_empty_online">%1$s на связи — напишите, сообщение уйдёт сразу.</string>
-    <string name="chat_empty_away">Напишите — сообщение подождёт и уйдёт, когда %1$s появится на связи.</string>
+    <string name="chat_empty_online">%1$s в сети — напишите, сообщение уйдёт сразу.</string>
+    <string name="chat_empty_away">Напишите — сообщение подождёт и уйдёт, когда %1$s появится в сети.</string>
     <string name="photo_preview_close">Закрыть</string>
     <string name="photo_caption_hint">Подпись…</string>
     <string name="photo_cost_shrunk">Обычное качество — %1$s. Оригинал — удержите «Отправить».</string>
