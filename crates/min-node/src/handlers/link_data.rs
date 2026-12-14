@@ -250,6 +250,7 @@ fn store_verified_carried(
                         msg_hash: Some(&msg_hash),
                         file_id: None,
                         voice: lxmf.voice,
+                        attachments_dropped: lxmf.attachments_dropped,
                     },
                 );
                 file_id = recorded;

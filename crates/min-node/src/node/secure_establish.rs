@@ -517,6 +517,7 @@ pub(super) fn drain_inbound_spool_sync(
                 msg_hash: rec.msg_hash.as_ref(),
                 file_id: None,
                 voice: rec.voice,
+                attachments_dropped: rec.attachments_dropped,
             },
         );
         match inserted {
@@ -574,8 +575,8 @@ pub(super) fn drain_inbound_spool_sync(
                     via_relay: false,
                     // TASK-511: the time the row above is stored under.
                     received_at_ms: rec.received_at,
-                    // TASK-700: the spool record does not keep it.
-                    attachments_dropped: 0,
+                    // TASK-751: the spool record keeps it (v6).
+                    attachments_dropped: rec.attachments_dropped,
                 });
                 // TASK-436: an edit that came before the message, as live.
                 events.extend(super::app_recv::applied_edit_event(

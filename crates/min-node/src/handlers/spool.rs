@@ -46,11 +46,12 @@ pub(super) const MAX_SPOOL_BYTES: usize = 32 * 1024 * 1024;
 /// under the classical seal; the seal at epoch 0 (TASK-170 step 6) is longer by the
 /// ML-KEM ciphertext and the offline-envelope header; spool v4 (TASK-332)
 /// adds 2 B: the voice flag and the empty file-reference blob; spool v5 (TASK-433)
-/// adds 1 B: the reply-target tag of a row that replies to nothing. The pin —
+/// adds 1 B: the reply-target tag of a row that replies to nothing; spool v6
+/// (TASK-751) adds 4 B: the count of dropped attachments. The pin —
 /// `spool_seal_overhead_tests`.
 /// The budget is computed by the load, so the actual volume on disk is higher
 /// by no more than `rows × SPOOL_SEAL_OVERHEAD`.
-pub(super) const SPOOL_SEAL_OVERHEAD: usize = 1766;
+pub(super) const SPOOL_SEAL_OVERHEAD: usize = 1770;
 
 /// How many spool rows are allowed if the next one weighs `record_bytes`.
 ///
@@ -163,6 +164,7 @@ pub(super) fn spool_record(
         voice: lxmf.voice,
         file_ref: lxmf.file_ref.clone().map(Box::new),
         reply_to: lxmf.reply_to,
+        attachments_dropped: lxmf.attachments_dropped,
     }
 }
 

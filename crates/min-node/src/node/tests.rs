@@ -1370,6 +1370,7 @@ mod node_helper_tests {
             msg_hash: Some([0xD1; 16]),
             file_ref: None,
             voice: false,
+            attachments_dropped: 0,
         };
         let sealed = crate::spool::seal_to_self(&me, &rec).unwrap();
         store.spool_append(&sealed, rec.received_at).unwrap();
@@ -1409,6 +1410,7 @@ mod node_helper_tests {
             msg_hash: Some([0xD2; 16]),
             file_ref: None,
             voice: false,
+            attachments_dropped: 0,
         };
         let sealed = crate::spool::seal_to_self(&me, &rec).unwrap();
         store.spool_append(&sealed, rec.received_at).unwrap();
@@ -1452,6 +1454,7 @@ mod node_helper_tests {
                 msg_hash: Some([i as u8; 16]),
                 file_ref: None,
                 voice: false,
+                attachments_dropped: 0,
             };
             let sealed = crate::spool::seal_to_self(&me, &rec).unwrap();
             store.spool_append(&sealed, rec.received_at).unwrap();
@@ -4743,6 +4746,7 @@ mod node_helper_tests {
             msg_hash: None,
             file_id: None,
             voice: false,
+            attachments_dropped: 0,
         };
         state.store.inbox_insert_full(row(5.0, NOW - 1)).unwrap();
         state
@@ -4834,6 +4838,7 @@ mod delete_request_recv_tests {
                         msg_hash: None,
                         file_id: None,
                         voice: false,
+                        attachments_dropped: 0,
                     })
                     .unwrap()
                     .unwrap();
@@ -4981,6 +4986,7 @@ mod delete_request_recv_tests {
                 msg_hash: None,
                 file_id: None,
                 voice: false,
+                attachments_dropped: 0,
             })
             .unwrap();
         assert_eq!(late, None);
@@ -15080,6 +15086,7 @@ mod edit_order_recv_tests {
                     msg_hash: None,
                     file_id: None,
                     voice: false,
+                    attachments_dropped: 0,
                 })
                 .unwrap()
                 .expect("stored");
@@ -15261,6 +15268,7 @@ mod received_at_event_tests {
             msg_hash: Some([0x44; 16]),
             file_ref: None,
             voice: false,
+            attachments_dropped: 0,
         };
         let sealed = crate::spool::seal_to_self(&bob, &rec).unwrap();
         store.spool_append(&sealed, rec.received_at).unwrap();

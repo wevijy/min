@@ -27,6 +27,7 @@ fn the_seal_overhead_is_what_a_sealed_row_costs() {
         msg_hash: Some([0x77; min_identity::TRUNCATED_HASH_LEN]),
         file_ref: None,
         voice: false,
+        attachments_dropped: 0,
     };
     let sealed = crate::spool::seal_to_self(&me, &rec).unwrap();
     // The frame of the doc comment: the sealed row less the attachment

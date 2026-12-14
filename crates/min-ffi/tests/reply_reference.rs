@@ -64,6 +64,7 @@ fn receive(dir: &Path, text: &str, ts: f64, reply_to: Option<min_store::reply::R
             msg_hash: None,
             file_id: None,
             voice: false,
+            attachments_dropped: 0,
         })
         .unwrap()
         .unwrap();

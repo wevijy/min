@@ -305,6 +305,7 @@ mod tests {
             msg_hash: None,
             file_id: None,
             voice: false,
+            attachments_dropped: 0,
         })
         .unwrap()
     }

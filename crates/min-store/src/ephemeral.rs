@@ -198,6 +198,7 @@ mod tests {
             msg_hash: Some(&HASH),
             file_id: None,
             voice: false,
+            attachments_dropped: 0,
         };
         assert!(s.inbox_insert_full(copy(1_000)).unwrap().is_some());
         assert_eq!(

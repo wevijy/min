@@ -27,12 +27,16 @@
 //!   | voice: flag(1)
 //!   | file_ref: opt_blob   (the `min:file` value)
 //!   | reply_to: tag(1) [+ f64 BE]   (v5; 0 none, 1 sent, 2 received)
+//!   | attachments_dropped: u32 BE   (v6)
 //!   | content: u32 BE len + bytes   (always last)
 //! ```
 //! `opt_blob` = flag(1) [+ u32 BE len + bytes]; `opt_attach` = flag(1)
 //! [+ u32 BE name_len + name + u32 BE bytes_len + bytes].
 //!
-//! **Version:** v5 is written; it adds the target of a reply (TASK-433), so
+//! **Version:** v6 is written; it adds how many attachments the parse
+//! dropped (TASK-751), so a message drained after the unlock says its
+//! attachment did not come, as a live one does. v5, without it, is still
+//! read, with none dropped. v5 adds the target of a reply (TASK-433), so
 //! a reply that arrives while the DEK is locked keeps its reference and is
 //! quoted from this device's copy on drain. v4, without it, is still read,
 //! as a message that names no target: a row spooled before the upgrade
@@ -103,7 +107,9 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 /// The record version written.
-const SPOOL_VER: u8 = 5;
+const SPOOL_VER: u8 = 6;
+/// TASK-751: the version before the dropped attachment count; still read.
+const SPOOL_VER_NO_DROPPED: u8 = 5;
 /// TASK-433: the version before the reply target; still read.
 const SPOOL_VER_NO_REPLY_TO: u8 = 4;
 /// TASK-433: the tags of the reply target field.
@@ -172,10 +178,13 @@ pub struct SpoolRecord {
     pub file_ref: Option<Box<min_lxmf::FileRef>>,
     /// TASK-433: the message this one replies to (`lxmf.reply_to`).
     pub reply_to: Option<min_lxmf::ReplyTarget>,
+    /// TASK-751: how many attachments the parse dropped
+    /// (`lxmf.attachments_dropped`); `0` from a v4 or v5 record.
+    pub attachments_dropped: u32,
 }
 
 impl SpoolRecord {
-    /// Serialize to length-prefixed bytes v5 (see the module format).
+    /// Serialize to length-prefixed bytes v6 (see the module format).
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(34 + self.content.len());
         out.push(SPOOL_VER);
@@ -210,6 +219,7 @@ impl SpoolRecord {
                 out.extend_from_slice(&ts.to_be_bytes());
             }
         }
+        out.extend_from_slice(&self.attachments_dropped.to_be_bytes());
         // content — always, last.
         out.extend_from_slice(&(self.content.len() as u32).to_be_bytes());
         out.extend_from_slice(&self.content);
@@ -220,7 +230,7 @@ impl SpoolRecord {
     pub fn decode(buf: &[u8]) -> Result<Self, SpoolError> {
         let mut c = Cursor { buf, pos: 0 };
         let ver = c.u8()?;
-        if ver != SPOOL_VER && ver != SPOOL_VER_NO_REPLY_TO {
+        if ver != SPOOL_VER && ver != SPOOL_VER_NO_DROPPED && ver != SPOOL_VER_NO_REPLY_TO {
             return Err(SpoolError::BadVersion(ver));
         }
         let source_hash = c.address()?;
@@ -262,6 +272,11 @@ impl SpoolRecord {
                 _ => return Err(SpoolError::BadRecord("reply target tag")),
             }
         };
+        let attachments_dropped = if ver == SPOOL_VER {
+            u32::from_be_bytes(c.take(4)?.try_into().unwrap())
+        } else {
+            0
+        };
         let clen = u32::from_be_bytes(c.take(4)?.try_into().unwrap()) as usize;
         let content = c.take(clen)?.to_vec();
         Ok(SpoolRecord {
@@ -278,6 +293,7 @@ impl SpoolRecord {
             voice,
             file_ref,
             reply_to,
+            attachments_dropped,
         })
     }
 }
@@ -857,7 +873,43 @@ mod tests {
             file_ref: None,
             voice: false,
             reply_to: None,
+            attachments_dropped: 0,
         }
+    }
+
+    /// `rec` as a v5 record wrote it: no dropped attachment count.
+    fn as_v5(rec: &SpoolRecord) -> Vec<u8> {
+        let mut bytes = rec.encode();
+        bytes[0] = SPOOL_VER_NO_DROPPED;
+        let count_at = bytes.len() - 4 - rec.content.len() - 4;
+        let count: Vec<u8> = bytes.drain(count_at..count_at + 4).collect();
+        assert_eq!(
+            count,
+            rec.attachments_dropped.to_be_bytes(),
+            "the count sits where the doc says"
+        );
+        bytes
+    }
+
+    /// TASK-751: a message spooled while locked keeps how many attachments
+    /// the parse dropped, and a v5 row, spooled before the field, still
+    /// reads with none dropped.
+    #[test]
+    fn a_spooled_message_keeps_its_dropped_count_and_v5_still_reads() {
+        let mut rec = sample(b"", None, None, None);
+        rec.attachments_dropped = 3;
+        assert_eq!(SpoolRecord::decode(&rec.encode()).unwrap(), rec);
+        let old = sample(b"before the upgrade", None, None, None);
+        assert_eq!(SpoolRecord::decode(&as_v5(&old)).unwrap(), old);
+        let mut dropped_then = old.clone();
+        dropped_then.attachments_dropped = 2;
+        assert_eq!(
+            SpoolRecord::decode(&as_v5(&dropped_then))
+                .unwrap()
+                .attachments_dropped,
+            0,
+            "a v5 row carries no count"
+        );
     }
 
     /// TASK-433: a reply spooled while locked keeps its target, and a v4
@@ -873,7 +925,7 @@ mod tests {
             assert_eq!(SpoolRecord::decode(&rec.encode()).unwrap(), rec);
         }
         let rec = sample(b"before the upgrade", None, None, None);
-        let mut v4 = rec.encode();
+        let mut v4 = as_v5(&rec);
         v4[0] = SPOOL_VER_NO_REPLY_TO;
         let tag_at = v4.len() - 4 - rec.content.len() - 1;
         assert_eq!(v4.remove(tag_at), REPLY_TO_NONE);

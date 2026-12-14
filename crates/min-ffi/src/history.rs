@@ -200,6 +200,12 @@ pub struct HistoryItem {
     /// row, and for one buried before reasons were stored.
     #[uniffi(default = None)]
     pub failure: Option<crate::SendFailReason>,
+    /// TASK-751: how many attachments of an incoming message the parse
+    /// dropped (`inbox.attachments_dropped`), as `LxmfReceived` tells it
+    /// live; the bubble with no text says the attachment did not come.
+    /// Always `0` for outgoing rows.
+    #[uniffi(default = 0)]
+    pub attachments_dropped: u32,
 }
 
 /// MSGR-SEARCH: one match of the global search over message bodies. Android

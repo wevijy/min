@@ -2,10 +2,12 @@
 package org.min.android.service
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.PreviewLabels
+import org.min.android.ui.chat.needsNewerApp
 import uniffi.min_ffi.HistoryItem
 import uniffi.min_ffi.MsgStatus as FfiMsgStatus
 
@@ -27,6 +29,7 @@ class HistoryMergeTest {
         lxmfTs: Double? = null,
         voice: Boolean = false,
         fileIdHex: String? = null,
+        attachmentsDropped: UInt = 0u,
     ) =
         HistoryItem(
             peerHashHex = peer,
@@ -54,6 +57,7 @@ class HistoryMergeTest {
             fileSize = null,
             fileIdHex = fileIdHex,
             voice = voice,
+            attachmentsDropped = attachmentsDropped,
         )
 
     // Alice: one unread incoming + one of mine; Bob: two unread incoming.
@@ -170,6 +174,31 @@ class HistoryMergeTest {
         )
         val shown = msgMap.getValue(alice).map { it.voice to it.fileIdHex }
         assertEquals(listOf(true to null, false to id), shown)
+    }
+
+    /**
+     * TASK-751: a message with no text whose attachment the core dropped
+     * reads back from the history as such: the bubble says the attachment
+     * did not come, not "needs a newer version of Min", and so does the
+     * chat list. The control is a row with nothing dropped, the stub.
+     */
+    @Test
+    fun a_dropped_attachment_from_history_is_not_the_newer_version_stub() {
+        mergeHistory(
+            listOf(
+                row(alice, 1, attachmentsDropped = 1u).copy(text = ""),
+                row(bob, 2).copy(text = ""),
+            ),
+            msgMap, chatMap, emptySet(), { it.take(4) }, labels,
+        )
+        val alices = msgMap.getValue(alice).single()
+        val bobs = msgMap.getValue(bob).single()
+        assertEquals(
+            listOf(1 to false, 0 to true),
+            listOf(alices, bobs).map { it.attachmentsDropped to it.needsNewerApp() },
+        )
+        assertEquals("Needs a newer Min", chatMap.getValue(bob).lastText)
+        assertNotEquals("Needs a newer Min", chatMap.getValue(alice).lastText)
     }
 
     /**

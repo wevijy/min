@@ -335,6 +335,7 @@ fn the_spool_drain_records_the_reference_and_keeps_the_voice_mark() {
         msg_hash: None,
         voice: false,
         file_ref: None,
+        attachments_dropped: 0,
     };
     let mut by_ref = row(b"see file");
     by_ref.file_ref = Some(Box::new(file.clone()));
@@ -390,6 +391,7 @@ fn the_spool_drain_records_no_file_for_an_erased_message() {
         msg_hash: Some([1; min_identity::TRUNCATED_HASH_LEN]),
         voice: false,
         file_ref: Some(Box::new(reference(9_000))),
+        attachments_dropped: 0,
     };
     let sealed = crate::spool::seal_to_self(&me, &rec).unwrap();
     disk.store.spool_append(&sealed, NOW_MS).unwrap();

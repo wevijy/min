@@ -44,6 +44,7 @@ fn receive_voice(api: &NodeApi) {
             msg_hash: None,
             file_id: None,
             voice: true,
+            attachments_dropped: 0,
         })
         .expect("inbox")
         .expect("not a duplicate");

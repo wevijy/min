@@ -89,6 +89,7 @@ fn inbox_row<'a>(id: &'a [u8; 32], ts: f64) -> InboxInsertFull<'a> {
         msg_hash: None,
         file_id: Some(id),
         voice: false,
+        attachments_dropped: 0,
     }
 }
 

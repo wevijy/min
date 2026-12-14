@@ -125,6 +125,9 @@ pub struct InboxEntry {
     /// TASK-426 (v60): when the user first started this voice note here.
     /// `None` on a voice ⇒ not heard yet (TASK-446: the "not heard" dot).
     pub heard_at_ms: Option<i64>,
+    /// TASK-751 (v77): how many attachments the parse dropped
+    /// (`LxmfMessage::attachments_dropped`); `0` on rows before v77.
+    pub attachments_dropped: u32,
 }
 
 /// PROD-ANDROID-ATTACH-RAM: decrypted attachment bytes of one row,
@@ -209,6 +212,7 @@ struct RawInbox {
     file_id: Option<[u8; min_crypto::file_seal::FILE_ID_LEN]>,
     voice: bool,
     heard_at_ms: Option<i64>,
+    attachments_dropped: u32,
 }
 
 /// PROD-STORE-TX: arguments of [`Store::inbox_insert_full`] (RORO — mirrors
@@ -258,6 +262,10 @@ pub struct InboxInsertFull<'a> {
     pub file_id: Option<&'a [u8; min_crypto::file_seal::FILE_ID_LEN]>,
     /// TASK-332: the one file attachment is a voice note (`min:voice`).
     pub voice: bool,
+    /// TASK-751: how many attachments the parse dropped
+    /// (`LxmfMessage::attachments_dropped`), so a reread history tells the
+    /// attachment did not come as the live bubble did.
+    pub attachments_dropped: u32,
 }
 
 impl Store {
@@ -406,9 +414,10 @@ impl Store {
             "INSERT INTO inbox (from_hash, title, content, received_at_ms, read, \
              expires_at_ms, reply_quote, lxmf_timestamp_f64, \
              image_bytes, image_type, file_name, file_bytes, msg_hash, file_id, voice, \
-             reply_to_ts, reply_to_mine, edit_content, edit_at_ms, edit_ts) \
+             reply_to_ts, reply_to_mine, edit_content, edit_at_ms, edit_ts, \
+             attachments_dropped) \
              VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-             ?17, ?18, ?19) \
+             ?17, ?18, ?19, ?20) \
              ON CONFLICT (msg_hash) WHERE msg_hash IS NOT NULL DO NOTHING",
             params![
                 &a.from_hash[..],
@@ -431,6 +440,7 @@ impl Store {
                 // Applied now, with the message.
                 held.as_ref().map(|_| a.received_at_ms),
                 held.as_ref().map(|h| h.1),
+                a.attachments_dropped,
             ],
         )?;
         // `last_insert_rowid()` on an ignored INSERT would return the id of the PREVIOUS
@@ -544,7 +554,8 @@ impl Store {
                     CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, \
                     edit_content, edit_at_ms, deleted_at_ms, \
                     CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), \
-                    file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms{blobs} \
+                    file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms, \
+                    attachments_dropped{blobs} \
              FROM inbox WHERE ({filter}) AND {INBOX_NOT_ERASED} \
              ORDER BY received_at_ms DESC, id DESC LIMIT ?1"
         );
@@ -586,8 +597,9 @@ impl Store {
                         voice: row.get(20)?,
                         reply_to: ReplyTo::from_columns(row.get(21)?, row.get(22)?),
                         heard_at_ms: row.get(23)?,
-                        image_bytes: if load_bytes { row.get(24)? } else { None },
-                        file_bytes: if load_bytes { row.get(25)? } else { None },
+                        attachments_dropped: row.get(24)?,
+                        image_bytes: if load_bytes { row.get(25)? } else { None },
+                        file_bytes: if load_bytes { row.get(26)? } else { None },
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -651,6 +663,7 @@ impl Store {
                 file_id: r.file_id,
                 voice: r.voice,
                 heard_at_ms: r.heard_at_ms,
+                attachments_dropped: r.attachments_dropped,
             })
         })
     }

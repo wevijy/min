@@ -45,6 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 msg_hash: Some(&msg_hash),
                 file_id: None,
                 voice: false,
+                attachments_dropped: 0,
             })?;
             took.push(t.elapsed());
         }

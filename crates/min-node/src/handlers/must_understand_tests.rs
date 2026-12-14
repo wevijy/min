@@ -61,13 +61,21 @@ impl Scene {
 
     /// One delivery of `wire` as a single packet under the pair.
     pub(crate) fn take_single(&mut self, wire: &[u8]) -> LxmfOutcome {
+        let out = self.offer_single(wire);
+        assert!(!out.proofs.is_empty(), "delivered and proved");
+        out.lxmf.expect("verified and delivered")
+    }
+
+    /// [`Self::take_single`] with the outcome as the handler gave it: a
+    /// locked store spools the message and tells no `lxmf` now (TASK-751).
+    pub(crate) fn offer_single(&mut self, wire: &[u8]) -> crate::events::DataOutcome {
         let token = min_crypto::pair_envelope::seal(
             &self.bob.public(),
             &SEED,
             min_lxmf::opportunistic_body(wire),
         );
         let data = DataPacket::new(self.bob_lxmf.hash, token, min_packet::CONTEXT_NONE);
-        let out = handle_incoming_data_paired(
+        handle_incoming_data_paired(
             Clock::virtual_paused(NOW_S * 1000),
             &data,
             &self.bob,
@@ -79,9 +87,7 @@ impl Scene {
             &no_stamp_gate(),
             &mut self.nonces,
             Some(&mut self.registry),
-        );
-        assert!(!out.proofs.is_empty(), "delivered and proved");
-        out.lxmf.expect("verified and delivered")
+        )
     }
 
     /// One delivery of `wire` over a Link (a Resource or the secure app path).

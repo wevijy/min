@@ -73,6 +73,7 @@ fn incoming_reference_names_its_file() {
             msg_hash: None,
             file_id: Some(&id),
             voice: false,
+            attachments_dropped: 0,
         })
         .unwrap();
     let hist = api.history("alice".into(), 50).unwrap();
@@ -147,6 +148,7 @@ fn reference_without_its_file_row_keeps_no_name() {
             msg_hash: None,
             file_id: Some(&[0xEE; 32]),
             voice: false,
+            attachments_dropped: 0,
         })
         .unwrap();
     let hist = api.history("alice".into(), 50).unwrap();

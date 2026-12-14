@@ -41,6 +41,7 @@ fn receive(api: &NodeApi, from: [u8; min_identity::ADDRESS_LEN], n: usize, ts0: 
                 msg_hash: None,
                 file_id: None,
                 voice: false,
+                attachments_dropped: 0,
             })
             .expect("inbox")
             .expect("not a duplicate");

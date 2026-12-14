@@ -68,6 +68,7 @@ fn receive(dir: &Path, text: &[u8]) -> Option<i64> {
             msg_hash: None,
             file_id: None,
             voice: false,
+            attachments_dropped: 0,
         })
         .unwrap()
 }

@@ -583,6 +583,7 @@ fn storage_counts_a_chats_files_and_clears_them() {
             msg_hash: None,
             file_id: Some(&sealed.file_id),
             voice: false,
+            attachments_dropped: 0,
         })
         .expect("inbox");
     drop(store);

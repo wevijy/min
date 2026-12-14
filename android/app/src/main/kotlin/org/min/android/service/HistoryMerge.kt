@@ -183,4 +183,6 @@ private fun HistoryItem.toChatMsg(id: String): ChatMsg = ChatMsg(
     fileSize = fileSize?.toInt(),
     voice = voice,
     fileIdHex = fileIdHex,
+    // TASK-751: "the attachment did not come" survives a restart.
+    attachmentsDropped = attachmentsDropped.toInt(),
 )

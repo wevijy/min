@@ -180,6 +180,7 @@ fn a_duplicate_on_a_locked_store_is_refused_not_spooled() {
         msg_hash: hash,
         file_id: None,
         voice: false,
+        attachments_dropped: 0,
     };
     assert!(store
         .inbox_insert_full(copy(Some(&HASH)))

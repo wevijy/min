@@ -61,6 +61,7 @@ fn received_args<'a>(
         msg_hash: None,
         file_id,
         voice: false,
+        attachments_dropped: 0,
     }
 }
 

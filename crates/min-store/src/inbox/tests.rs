@@ -84,6 +84,7 @@ fn insert_full_roundtrips_all_fields() {
             msg_hash: None,
             file_id: None,
             voice: false,
+            attachments_dropped: 0,
         })
         .unwrap()
         .expect("a fresh row is not a duplicate");
@@ -223,6 +224,7 @@ fn dedup_row(content: &'static [u8], hash: Option<&'static [u8; 16]>) -> InboxIn
         msg_hash: hash,
         file_id: None,
         voice: false,
+        attachments_dropped: 0,
     }
 }
 
@@ -351,6 +353,7 @@ fn insert_full_locked_writes_nothing() {
             msg_hash: None,
             file_id: None,
             voice: false,
+            attachments_dropped: 0,
         });
         assert!(matches!(r, Err(StoreError::Locked)));
         let n: i64 = store
@@ -655,6 +658,7 @@ fn inbox_list_lite_omits_bytes_keeps_size() {
             msg_hash: None,
             file_id: None,
             voice: false,
+            attachments_dropped: 0,
         })
         .unwrap();
 
@@ -699,6 +703,7 @@ fn inbox_get_attachment_roundtrip_and_missing() {
             msg_hash: None,
             file_id: None,
             voice: false,
+            attachments_dropped: 0,
         })
         .unwrap();
 
@@ -1187,5 +1192,93 @@ fn insert_full_with_oversized_attachment_is_an_error() {
             .as_deref()
             .map(<[u8]>::len),
         Some(MAX_ATTACH_BYTES)
+    );
+}
+
+// ── TASK-751: the count of attachments the parse dropped ──────────────
+
+/// A message whose attachment did not come keeps how many with its row, in
+/// both lists, so a reread history tells it the same way the live bubble
+/// did. The control is a row with none dropped.
+#[test]
+fn the_dropped_attachment_count_is_kept_with_the_row() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .inbox_insert_full(InboxInsertFull {
+            attachments_dropped: 2,
+            ..dedup_row(b"", Some(&[0x75; 16]))
+        })
+        .unwrap()
+        .expect("stored");
+    store
+        .inbox_insert_full(InboxInsertFull {
+            lxmf_timestamp_f64: Some(2.0),
+            received_at_ms: 2000,
+            ..dedup_row(b"control", Some(&[0x76; 16]))
+        })
+        .unwrap()
+        .expect("stored");
+    for list in [
+        store.inbox_list(10).unwrap(),
+        store.inbox_list_lite(10).unwrap(),
+    ] {
+        let counts: Vec<_> = list
+            .iter()
+            .map(|r| (r.content.clone(), r.attachments_dropped))
+            .collect();
+        assert_eq!(counts, vec![(b"control".to_vec(), 0), (Vec::new(), 2)]);
+    }
+}
+
+/// TASK-751 AC2: migration 0077 on a database at schema 76. The rows there
+/// are kept and read with nothing dropped; a row written after it keeps
+/// its count.
+#[test]
+fn migration_0077_reads_old_rows_with_no_dropped_attachment() {
+    let path = tmpdb();
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        Store::configure(&conn).unwrap();
+        conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+            .unwrap();
+        let mut applied = 0;
+        for &(version, sql) in crate::MIGRATIONS.iter().filter(|(v, _)| *v <= 76) {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [version],
+            )
+            .unwrap();
+            applied += 1;
+        }
+        assert_eq!(applied, 76, "the scene: the database is at schema 76");
+        conn.execute(
+            "INSERT INTO inbox (from_hash, content, received_at_ms, read, lxmf_timestamp_f64) \
+             VALUES (?1, ?2, 1000, 0, 1.0)",
+            params![&[3u8; ADDRESS_LEN][..], b"old row".as_ref()],
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path, None).unwrap();
+    store
+        .inbox_insert_full(InboxInsertFull {
+            lxmf_timestamp_f64: Some(2.0),
+            received_at_ms: 2000,
+            attachments_dropped: 1,
+            ..dedup_row(b"", Some(&[0x77; 16]))
+        })
+        .unwrap()
+        .expect("stored");
+    let rows: Vec<_> = store
+        .inbox_list(10)
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.content, r.attachments_dropped))
+        .collect();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(
+        rows,
+        vec![(Vec::new(), 1), (b"old row".to_vec(), 0)],
+        "the old row is kept with nothing dropped, the new one keeps its count"
     );
 }

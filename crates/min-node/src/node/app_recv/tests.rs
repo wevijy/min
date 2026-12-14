@@ -60,6 +60,7 @@ fn target_row(store: &min_store::Store, peer: [u8; ADDRESS_LEN], mine: bool) {
                 msg_hash: None,
                 file_id: None,
                 voice: false,
+                attachments_dropped: 0,
             })
             .unwrap()
             .expect("inserted");
@@ -470,6 +471,124 @@ async fn a_dropped_attachment_is_told_with_the_message() {
         told,
         [(1, 0), (0, 1)],
         "(files, attachments dropped) told: at the cap, one byte past it"
+    );
+}
+
+/// TASK-751: both receive paths write how many attachments the parse
+/// dropped into the inbox row, so a reread history tells the attachment did
+/// not come as the live bubble did. The control is the same attachment at
+/// the cap: kept, nothing dropped. Each arm on a fresh store.
+#[tokio::test(start_paused = true)]
+async fn both_receive_paths_keep_the_dropped_attachment_count_in_the_row() {
+    use crate::handlers::must_understand_tests::{Scene, MSG_TS};
+    type Take = fn(&mut Scene, &[u8]) -> crate::events::LxmfOutcome;
+    let paths: [(&str, Take); 2] = [
+        ("single packet", Scene::take_single),
+        ("over a Link", Scene::take_carried),
+    ];
+    let cap = min_lxmf::MAX_INLINE_ATTACHMENT_BYTES;
+    let mut kept = Vec::new();
+    for (path, take) in paths {
+        for size in [cap, cap + 1] {
+            let mut scene = Scene::new();
+            let file = ("a.bin".to_string(), vec![0u8; size]);
+            let wire = min_lxmf::build_with_attach(
+                &scene.alice,
+                scene.bob_lxmf.hash,
+                MSG_TS,
+                b"",
+                None,
+                None,
+                None,
+                min_lxmf::Attach::Inline {
+                    image: None,
+                    files: std::slice::from_ref(&file),
+                },
+            );
+            take(&mut scene, &wire);
+            let rows = scene.store.inbox_list(10).unwrap();
+            assert_eq!(rows.len(), 1, "{path}, {size} bytes: the row is written");
+            kept.push((
+                path,
+                rows[0].file_bytes.is_some(),
+                rows[0].attachments_dropped,
+            ));
+        }
+    }
+    assert_eq!(
+        kept,
+        [
+            ("single packet", true, 0),
+            ("single packet", false, 1),
+            ("over a Link", true, 0),
+            ("over a Link", false, 1),
+        ],
+        "(path, file kept, attachments dropped) in the row: at the cap, one byte past it"
+    );
+}
+
+/// TASK-751 AC3: a message with a dropped attachment that arrives while
+/// the store is locked goes to the spool with its count, and the drain
+/// after the unlock writes the count into the row and tells it in the
+/// event. The control is a message with nothing dropped through the same
+/// spool.
+#[tokio::test(start_paused = true)]
+async fn a_message_drained_from_the_spool_keeps_its_dropped_attachment_count() {
+    use crate::handlers::must_understand_tests::{Scene, MSG_TS};
+    let cap = min_lxmf::MAX_INLINE_ATTACHMENT_BYTES;
+    let mut drained = Vec::new();
+    for size in [cap, cap + 1] {
+        let mut scene = Scene::new();
+        let file = ("a.bin".to_string(), vec![0u8; size]);
+        let wire = min_lxmf::build_with_attach(
+            &scene.alice,
+            scene.bob_lxmf.hash,
+            MSG_TS,
+            b"",
+            None,
+            None,
+            None,
+            min_lxmf::Attach::Inline {
+                image: None,
+                files: std::slice::from_ref(&file),
+            },
+        );
+        scene.store.lock();
+        let out = scene.offer_single(&wire);
+        assert!(
+            out.lxmf.is_none(),
+            "{size} bytes: spooled, nothing told now"
+        );
+        assert_eq!(
+            scene.store.spool_count().unwrap(),
+            1,
+            "{size} bytes: spooled"
+        );
+        scene.store.unlock([0x51; 32]);
+        let events = drain_inbound_spool_sync(&scene.store, &scene.bob);
+        let told: Vec<u32> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                NodeEvent::LxmfReceived {
+                    attachments_dropped,
+                    ..
+                } => Some(*attachments_dropped),
+                _ => None,
+            })
+            .collect();
+        let rows: Vec<u32> = scene
+            .store
+            .inbox_list(10)
+            .unwrap()
+            .iter()
+            .map(|r| r.attachments_dropped)
+            .collect();
+        drained.push((told, rows));
+    }
+    assert_eq!(
+        drained,
+        [(vec![0], vec![0]), (vec![1], vec![1])],
+        "(told, in the row) after the drain: at the cap, one byte past it"
     );
 }
 
