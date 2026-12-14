@@ -12,6 +12,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.unit.Dp
+import kotlinx.coroutines.flow.drop
 import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinTab
 import org.min.android.ui.components.UnderGlassBar
@@ -43,7 +44,10 @@ internal fun MainTabs(
     val pager = rememberPagerState(initialPage = index) { tabs.size }
     val setTab by rememberUpdatedState(onTab)
     LaunchedEffect(pager) {
-        snapshotFlow { pager.settledPage }.collect { setTab(tabs[it].route) }
+        // TASK-734: only a page the pager settles on later is news. Its first
+        // value is the page restored with the pager, and coming back to the
+        // tabs it would undo a tab set while they were away (a deep link).
+        snapshotFlow { pager.settledPage }.drop(1).collect { setTab(tabs[it].route) }
     }
     LaunchedEffect(index) {
         if (pager.settledPage != index) pager.animateScrollToPage(index, animationSpec = MinMotion.enterSpec())
