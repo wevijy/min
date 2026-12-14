@@ -546,7 +546,9 @@ impl NodeApi {
         let same_key = stray_id.exists()
             && self
                 .read_identity(&stray_id)
-                .is_ok_and(|k| k.private_bytes()[..] == mine.private_bytes()[..]);
+                // Same key ⇔ same public key: the pair derives from the
+                // private bytes, and no secret is read for the comparison.
+                .is_ok_and(|k| k.public_bytes() == mine.public_bytes());
         if !same_key {
             if stray_seed.exists() {
                 rename_durably(&stray_seed, &to_seed, seam)?;
