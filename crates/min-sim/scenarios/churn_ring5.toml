@@ -21,6 +21,15 @@
 #   after: delivery 1.000 on 10 seeds of 10, p95 520 ms
 # A break heard at once (a TCP FIN in the field) still loses the route for
 # good on those seeds; the mechanism is not read (TASK-745 notes).
+#
+# --- MEASUREMENT 2026-12-14 (TASK-753) ---
+# The mechanism: at node 1's return both 0 and 2 raised a restore-Link to
+# each other (TASK-709, the same address back on both ends in the sim), and
+# the ends stayed on different Links (`ratchet_link::crossed_restore_winner`).
+# Arm "break heard at once", 10 seeds: both ends raised in 4 of 4 runs that
+# delivered 0.500, one end in 6 of 6 at 1.000. After the cure: 20 runs of 20
+# at 1.000. On BLE (`restore_crossing_sim`) the same crossing came at the
+# relay's loss.
 schema_version = 1
 name = "churn_ring5"
 seed = 1

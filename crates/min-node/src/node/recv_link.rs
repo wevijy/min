@@ -510,6 +510,19 @@ pub(super) fn resume_restored_session(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    // TASK-753: of two crossing restore-Links, the session lives on the
+    // lower one; ours is that one, so the peer's is left unbound.
+    if let Some(ours) =
+        super::ratchet_link::crossed_restore_winner(state, &peer_dest, link_id, false, clock.now())
+    {
+        info!(
+            peer = %hex::encode(peer_dest),
+            link_id = %hex::encode(link_id),
+            kept = %hex::encode(ours),
+            "TASK-753: restore-Links crossed — the session stays on the lower one (ours)"
+        );
+        return;
+    }
     // TASK-712: the Link the session ran on here, if the peer's restore
     // replaces a live one.
     let replaced = state

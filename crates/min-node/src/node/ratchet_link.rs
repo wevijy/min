@@ -831,3 +831,58 @@ const DIRECT_NEIGHBOUR_HOPS: u8 = 0;
 /// TASK-709: the `hops` a Link's establishing packet arrives with from a
 /// peer that is the neighbour itself, with no relay between.
 const DIRECT_LINK_HOPS: u8 = 0;
+
+/// TASK-753: how long after a restore-Link comes up the other end's
+/// restore-Link to the same peer counts as crossing it.
+pub(super) const RESTORE_CROSSING_WINDOW: Duration = Duration::from_secs(30);
+
+/// TASK-753: the restore-Link that wins a crossing with `offered`, when it is
+/// not `offered`.
+///
+/// Both ends of a Link lose the relay it ran through at once (a BLE phone
+/// leaves both of them, TASK-654; a TCP neighbour comes back to both,
+/// TASK-709), and each raises its own restore-Link. Each end resumes the
+/// session on its own Link as initiator and on the peer's as responder,
+/// whichever upgrade lands last wins, and the ends could stay on different
+/// Links: every frame was refused as "not bound" for good
+/// (`churn_ring5`, BLE: 9 seeds of 10 delivered nothing after the relay
+/// left). Both ends keep the lower `link_id` — one choice, whichever lands
+/// first.
+///
+/// The other Link is ours when `offered` is the peer's (a restore in
+/// flight — before its LinkProof or waiting for its upgrade — or one we
+/// resumed on within [`RESTORE_CROSSING_WINDOW`]), and
+/// the peer's when `offered` is ours (a session resumed on it within the
+/// window). A later restore by the peer replaces a live Link as before.
+pub(super) fn crossed_restore_winner(
+    state: &NodeLoopState,
+    peer: &[u8; ADDRESS_LEN],
+    offered: [u8; min_packet::LINK_ID_LEN],
+    offered_is_ours: bool,
+    now: std::time::Instant,
+) -> Option<[u8; min_packet::LINK_ID_LEN]> {
+    use crate::link::state::LinkRole;
+    let recent = |link_id: &[u8; min_packet::LINK_ID_LEN], role: LinkRole| {
+        state.link_registry.get(link_id).is_some_and(|s| {
+            s.role == role
+                && now.saturating_duration_since(s.activated_at) <= RESTORE_CROSSING_WINDOW
+        })
+    };
+    let bound = state
+        .ratchet_registry
+        .established_link_id(peer)
+        .filter(|cur| *cur != offered);
+    let other = if offered_is_ours {
+        bound.filter(|cur| recent(cur, LinkRole::Responder))
+    } else {
+        state
+            .pending_ratchet_links
+            .iter()
+            .find(|(_, p)| p.peer_dest_hash == *peer && p.restore.is_some())
+            .map(|(id, _)| *id)
+            .or_else(|| state.client_legs.restore_in_flight(peer))
+            .filter(|id| *id != offered)
+            .or_else(|| bound.filter(|cur| recent(cur, LinkRole::Initiator)))
+    };
+    other.filter(|other| *other < offered)
+}

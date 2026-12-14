@@ -282,6 +282,17 @@ impl ClientLegs {
             .any(|l| matches!(l, ClientLeg::Ratchet { peer_dest, .. } if peer_dest == peer))
     }
 
+    /// TASK-753: the restore-Link to `peer` waiting for its upgrade, if any.
+    pub fn restore_in_flight(&self, peer: &[u8; ADDRESS_LEN]) -> Option<[u8; LINK_ID_LEN]> {
+        self.legs.iter().find_map(|(link_id, l)| match l {
+            ClientLeg::Ratchet {
+                peer_dest,
+                restore: Some(_),
+            } if peer_dest == peer => Some(*link_id),
+            _ => None,
+        })
+    }
+
     /// TASK-170 §3.0: a bundle pull to `member` waits for its upgrade. One
     /// Link per member at a time; peers that would pick it wait for the
     /// next tick or pick another member.

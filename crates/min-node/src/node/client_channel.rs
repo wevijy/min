@@ -481,6 +481,27 @@ async fn start_chat<T: Transport>(
         return;
     };
     if let Some(rp) = restore {
+        // TASK-753: of two crossing restore-Links, the session lives on the
+        // lower one; the peer's is that one and already carries it.
+        if let Some(theirs) = super::ratchet_link::crossed_restore_winner(
+            state,
+            &peer_dest,
+            link_id,
+            true,
+            clock.now(),
+        ) {
+            if let Some(old) = state.delivery.relinked_from.remove(&peer_dest) {
+                redrive_sent_on_replaced_link(&state.store, peer_dest, &old, clock.unix_ms_i64());
+            }
+            state.delivery.delivery_kick = true;
+            info!(
+                dest = %hex::encode(peer_dest),
+                link_id = %hex::encode(link_id),
+                kept = %hex::encode(theirs),
+                "TASK-753: restore-Links crossed — the session stays on the lower one (theirs)"
+            );
+            return;
+        }
         // A-S1 S3c: the persisted session is bound to this fresh Link and no
         // BUNDLE is exchanged; R resumes on its own `Upgraded`, which comes
         // first — M4 is its answer to M3.
