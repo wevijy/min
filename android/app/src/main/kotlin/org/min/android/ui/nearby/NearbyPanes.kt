@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +62,7 @@ import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.minItemMotion
+import org.min.android.ui.theme.rememberRowMoves
 import uniffi.min_ffi.PeerLink
 
 /** Room at the end of a list so the last row clears the FAB. */
@@ -95,6 +96,8 @@ internal fun ContactsList(
     val near = split.contacts.filter { !searching || it.name.contains(needle, ignoreCase = true) }
     val others = contacts.filter { it.presence !is Presence.Near && (!searching || it.name.contains(needle, ignoreCase = true)) }
     val none = contacts.isEmpty() && split.contacts.isEmpty()
+    val nearMoves = rememberRowMoves(near.map { it.hashHex })
+    val otherMoves = rememberRowMoves(others.map { it.hash })
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = FAB_CLEARANCE)) {
         if (!none) {
             item(key = "search") {
@@ -157,8 +160,8 @@ internal fun ContactsList(
                 )
             }
         }
-        itemsIndexed(near, key = { _, it -> "n" + it.hashHex }) { index, p ->
-            Box(minItemMotion(index)) {
+        items(near, key = { "n" + it.hashHex }) { p ->
+            Box(minItemMotion(nearMoves[p.hashHex] ?: 0)) {
                 PeerRow(
                     name = p.name,
                     subtitle = presenceLabel(Presence.Near(p.links)),
@@ -199,8 +202,8 @@ internal fun ContactsList(
                 )
             }
         }
-        itemsIndexed(others, key = { _, it -> it.hash }) { index, row ->
-            Box(minItemMotion(index)) {
+        items(others, key = { it.hash }) { row ->
+            Box(minItemMotion(otherMoves[row.hash] ?: 0)) {
                 ContactListRow(
                     row = row,
                     onClick = { onOpenChat(row.hash, row.name) },

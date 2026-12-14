@@ -130,25 +130,36 @@ object MinMotion {
 /**
  * A lazy-list row arriving, leaving or moving (a chat lifted to the top by a
  * new message): fade on [MinMotion.enterSpec] / [MinMotion.exitSpec], slide
- * on [MinMotion.state]. Needs a stable `key` on the item and the item's
- * [index] in the list.
+ * on [MinMotion.state]. Needs a stable `key` on the item; [moved] is how
+ * many places the row moved in the list's last change ([rememberRowMoves]).
  *
  * TASK-735: a lazy list draws its rows in their new order, so a row lifted
  * to the top was drawn first and slid under every row it passed. The row
- * that jumped the farthest in its last move is drawn over the rest: the one
- * lifted (or dropped) across its neighbours, not the neighbours shifted by
- * one place to make room for it.
+ * that moved the farthest is drawn over the rest: the one lifted (or
+ * dropped) across its neighbours, not the neighbours shifted by one place to
+ * make room for it.
+ */
+fun LazyItemScope.minItemMotion(moved: Int): Modifier = Modifier
+    .zIndex(moved.toFloat())
+    .animateItem(
+        fadeInSpec = MinMotion.enterSpec(),
+        placementSpec = MinMotion.state(),
+        fadeOutSpec = MinMotion.exitSpec(),
+    )
+
+/**
+ * TASK-735: for each key of a lazy list, how many places it moved in the
+ * last change of [keys] — 0 for a new key and while the order holds. Kept by
+ * the list, not by its rows: a row lifted from below the screen is composed
+ * anew as it moves in and could not remember where it was.
  */
 @Composable
-fun LazyItemScope.minItemMotion(index: Int): Modifier {
-    val last = remember { intArrayOf(index) }
-    val jump = remember(index) { abs(index - last[0]) }
-    SideEffect { last[0] = index }
-    return Modifier
-        .zIndex(jump.toFloat())
-        .animateItem(
-            fadeInSpec = MinMotion.enterSpec(),
-            placementSpec = MinMotion.state(),
-            fadeOutSpec = MinMotion.exitSpec(),
-        )
+fun <K> rememberRowMoves(keys: List<K>): Map<K, Int> {
+    val last = remember { arrayOf<List<K>>(keys) }
+    val moves = remember(keys) {
+        val before = last[0].withIndex().associate { (i, k) -> k to i }
+        keys.withIndex().associate { (i, k) -> k to abs(i - (before[k] ?: i)) }
+    }
+    SideEffect { last[0] = keys }
+    return moves
 }

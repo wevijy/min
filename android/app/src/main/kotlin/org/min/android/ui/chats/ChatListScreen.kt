@@ -106,6 +106,7 @@ import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.minItemMotion
+import org.min.android.ui.theme.rememberRowMoves
 import org.min.android.ui.theme.softFill
 import org.min.android.ui.theme.rememberMinHaptics
 import org.min.android.uri.InviteUri
@@ -341,6 +342,7 @@ fun ChatListScreen(
                         modifier = Modifier.padding(top = MinSpacing.s32).placeTag(ChatsPlace.EMPTY_STATE),
                     )
                 } else {
+                    val moves = rememberRowMoves(filteredFeed.map { it.stableKey })
                     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = fabClearance(barHeight)) {
                         // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: invitations
                         // nobody pinned are questions, not chats — the node has
@@ -355,7 +357,7 @@ fun ChatListScreen(
                         )
                         itemsIndexed(filteredFeed, key = { _, it -> it.stableKey }) { index, item ->
                             val divider = index > 0
-                            Box(minItemMotion(index)) {
+                            Box(minItemMotion(moves[item.stableKey] ?: 0)) {
                                 when (item) {
                                     is FeedItem.Direct -> DirectRow(
                                         item = item,

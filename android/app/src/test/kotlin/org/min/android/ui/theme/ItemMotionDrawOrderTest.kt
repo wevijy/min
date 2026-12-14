@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -45,11 +45,12 @@ class ItemMotionDrawOrderTest {
 
     private val rows = mutableStateOf(emptyList<Color>())
 
-    private fun show() {
+    private fun show(viewDp: Int) {
         compose.setContent {
-            LazyColumn {
-                itemsIndexed(rows.value, key = { _, it -> it.value.toLong() }) { index, color ->
-                    Box(minItemMotion(index)) {
+            val moves = rememberRowMoves(rows.value)
+            LazyColumn(Modifier.height(viewDp.dp)) {
+                items(rows.value, key = { it.value.toLong() }) { color ->
+                    Box(minItemMotion(moves[color] ?: 0)) {
                         Box(Modifier.fillMaxWidth().height(ROW_DP.dp).background(color))
                     }
                 }
@@ -65,16 +66,17 @@ class ItemMotionDrawOrderTest {
     }
 
     /**
-     * Shows [before], switches to [after] and watches the [MOVING] row frame
-     * by frame through the whole move; fails unless the whole row shows in
-     * every frame.
+     * Shows [before] in a list [viewDp] high, switches to [after] and
+     * watches the [MOVING] row frame by frame through the whole move. From
+     * the frame it first shows in, every frame must show all of it that is
+     * inside the list: nothing of it under a neighbour.
      */
-    private fun assertMovesInSight(before: List<Color>, after: List<Color>) {
+    private fun assertMovesInSight(before: List<Color>, after: List<Color>, viewDp: Int = 4 * ROW_DP) {
         rows.value = before
-        show()
+        show(viewDp)
         val from = before.indexOf(MOVING) * ROW_DP
         val to = after.indexOf(MOVING) * ROW_DP
-        assertEquals("premise: the moving row starts in its place", from, movingRows().first())
+        assertEquals("premise: the moving row starts in its place", from.takeIf { it < viewDp }, movingRows().firstOrNull())
 
         compose.mainClock.autoAdvance = false
         compose.runOnUiThread { rows.value = after }
@@ -88,11 +90,12 @@ class ItemMotionDrawOrderTest {
         val trace = frames.joinToString(" ") { (top, size) -> "$top/$size" }
 
         assertEquals("premise: the moving row ends in its new place", to, movingRows().first())
-        val midway = frames.count { (top, _) -> top != null && top in minOf(from, to) + 1 until maxOf(from, to) }
+        val midway = frames.count { (top, _) -> top != null && top in minOf(from, to) + 1 until minOf(maxOf(from, to), viewDp) }
         assertTrue("execution proof: frames caught the row mid-way: $trace", midway >= MIN_MIDWAY_FRAMES)
+        val shown = frames.dropWhile { (top, _) -> top == null }
         assertTrue(
-            "every frame shows the whole moving row, over its neighbours: $trace",
-            frames.all { (_, size) -> size == ROW_DP },
+            "every frame shows the whole moving row inside the list, over its neighbours: $trace",
+            shown.all { (top, size) -> top != null && size == minOf(ROW_DP, viewDp - top) },
         )
     }
 
@@ -103,6 +106,20 @@ class ItemMotionDrawOrderTest {
             before = listOf(Color.Red, Color.Green, Color.Blue, MOVING),
             after = listOf(MOVING, Color.Red, Color.Green, Color.Blue),
         )
+    }
+
+    /**
+     * A longer list under a pinned chat: the chat lifted under the pin comes
+     * from below the screen, so the list composes it anew as it moves in,
+     * with no move of its own remembered there. (Without the pin the list
+     * keeps its first row in place and the lifted one lands above the
+     * screen, out of sight.)
+     */
+    @Test
+    fun a_row_lifted_from_below_the_screen_is_drawn_over_the_rows_it_passes() {
+        val pinned = Color.DarkGray
+        val others = listOf(Color.Red, Color.Green, Color.Blue, Color.Yellow, Color.Cyan, Color.Black)
+        assertMovesInSight(before = listOf(pinned) + others + MOVING, after = listOf(pinned, MOVING) + others)
     }
 
     /** The cure's other side: a row dropped down the list (a chat unpinned) stays over the rows it passes too. */
