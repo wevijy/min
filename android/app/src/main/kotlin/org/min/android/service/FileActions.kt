@@ -169,9 +169,7 @@ class FileActions internal constructor(
             app.apkInstall.start(ApkFile(identity, fileIdHex, item.name, item.size))
             return null
         }
-        return Intent(Intent.ACTION_VIEW)
-            .setDataAndType(handOut.uriFor(item), item.mime)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return fileViewIntent(handOut.uriFor(item), item.mime)
     }
 
     /**
@@ -404,3 +402,9 @@ internal fun clearedState(s: NodeUiState, freed: FilesTally?): NodeUiState =
 internal fun MinApp.notice(@androidx.annotation.StringRes text: Int) {
     org.min.android.ui.components.MinNotices.say(getString(text))
 }
+
+/** `ACTION_VIEW` of the file at [uri]: the chosen app may read it, nothing more. */
+internal fun fileViewIntent(uri: Uri, mime: String): Intent =
+    Intent(Intent.ACTION_VIEW)
+        .setDataAndType(uri, mime)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

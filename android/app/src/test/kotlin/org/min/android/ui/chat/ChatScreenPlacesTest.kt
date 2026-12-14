@@ -30,6 +30,7 @@ class ChatScreenPlacesTest {
         const val INPUT = "input bar"
         const val ATTACH = "paperclip dropdown"
         const val DIALOG = "«Send photo» dialog"
+        const val TILE = "file tile name menu"
 
         /** Elements the redesign added; each is named by the decision that asks for it. */
         val NEW = setOf(
@@ -107,6 +108,8 @@ class ChatScreenPlacesTest {
         Old(DIALOG, "«Отправить ужатое»", "PHOTO_SEND", ChatPlace.PHOTO_PREVIEW),
         Old(DIALOG, "«Отправить оригинал»", "PHOTO_ORIGINAL", ChatPlace.PHOTO_PREVIEW),
         Old(DIALOG, "the draft as caption, unseen", "PHOTO_CAPTION", ChatPlace.PHOTO_PREVIEW),
+        // TASK-729: a picture file is a picture since TASK-710; its tile's «Открыть» lives in the viewer.
+        Old(TILE, "«Открыть» of a picture file", "VIEWER_OPEN_OUTSIDE", ChatPlace.VIEWER),
     )
 
     /** The files that draw each place; an element of the place must be marked in one of them. */
@@ -122,12 +125,13 @@ class ChatScreenPlacesTest {
         ChatPlace.INPUT_BAR to listOf("ui/chat/ChatInputBar.kt", "ui/chat/QuoteStrip.kt"),
         ChatPlace.ATTACH_SHEET to listOf("ui/chat/ChatInputBar.kt"),
         ChatPlace.PHOTO_PREVIEW to listOf("ui/chat/PhotoSendPreview.kt"),
+        ChatPlace.VIEWER to listOf("ui/chat/ImageViewerDialog.kt"),
     )
 
     @Test
     fun every_chat_screen_element_has_a_place() {
         // Execution proof: the whole table is read, as many rows as it holds.
-        assertEquals("rows of the table «old element → new place»", 59, BEFORE.size)
+        assertEquals("rows of the table «old element → new place»", 60, BEFORE.size)
 
         val lost = BEFORE.filter { old -> ChatElement.entries.none { it.name == old.element } }
             .map { "${it.where} · ${it.what} → ${it.element}" }

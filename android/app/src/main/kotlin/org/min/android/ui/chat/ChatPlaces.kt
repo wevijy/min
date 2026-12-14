@@ -41,6 +41,9 @@ enum class ChatPlace {
 
     /** §4 — the photo preview before sending. */
     PHOTO_PREVIEW,
+
+    /** TASK-729: the full-screen picture viewer's top panel. */
+    VIEWER,
 }
 
 /**
@@ -123,6 +126,8 @@ enum class ChatElement(val place: ChatPlace) {
     PHOTO_ORIGINAL(ChatPlace.PHOTO_PREVIEW),
     PHOTO_ORIGINAL_NOTE(ChatPlace.PHOTO_PREVIEW),
     PHOTO_CLEAN_LOCATION(ChatPlace.PHOTO_PREVIEW),
+
+    VIEWER_OPEN_OUTSIDE(ChatPlace.VIEWER),
 }
 
 /** Marks a composable as the place of [element] (a test tag, so a test finds it too). */

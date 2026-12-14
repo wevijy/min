@@ -54,7 +54,8 @@ import java.util.Date
  * TASK-415: the open picture and the open video of [viewer], over the
  * chat. A video Media3 cannot play is closed and handed to another app.
  * TASK-445: the picture is shared and saved by [onSharePicture] and
- * [onSavePicture], the file's own ways out.
+ * [onSavePicture], the file's own ways out. TASK-729: a picture file also
+ * opens in another app, as its file tile did ([FileRefActions.open]).
  * TASK-664: while the activity is in the picture-in-picture window the
  * player dialog steps aside; the root shows the video ([PictureInPictureVideo]).
  */
@@ -75,6 +76,7 @@ internal fun MediaViewerHost(
             onClose = viewer::closeImage,
             onShare = { onSharePicture(open) },
             onSave = { onSavePicture(open) },
+            onOpenOutside = open.fileIdHex?.let { id -> { files.open(id) } },
         )
     }
     video?.takeUnless { pip?.inWindow == true }?.let { open ->

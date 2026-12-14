@@ -485,6 +485,12 @@ object MinIcons {
         moveTo(5f, 20f); horizontalLineToRelative(14f)
     }
 
+    /** TASK-729: open in another app, an arrow out of a box. */
+    val OpenOutside: ImageVector = svg(
+        "open_outside",
+        "M14 4h6v6M20 4l-8.5 8.5M18 13.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4.5",
+    )
+
     /** TASK-415: the viewer's zoom hint, two corners drawn apart. */
     val Expand: ImageVector = stroke("expand") {
         moveTo(4f, 4f); lineToRelative(5f, 5f)

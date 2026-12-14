@@ -86,14 +86,22 @@ import kotlin.math.abs
  * shows or hides the panels: the sender and the time above, the caption
  * and the picture's own size below. TASK-445: "Share" and "Save" sit in
  * the top panel, as in the video player, and take the picture out the way
- * a file goes ([onShare], [onSave]).
+ * a file goes ([onShare], [onSave]). TASK-729: a picture that came as a
+ * file also opens in another app ([onOpenOutside]); an inline one has no
+ * file to hand over, and no such action.
  *
  * The picture is decoded at its own size up to the viewer's pixel ceiling
  * (`ImageAttachment.decodeForViewer`), from the bytes the bubble already
  * holds; nothing new is fetched or stored.
  */
 @Composable
-fun ImageViewerDialog(image: ViewerImage, onClose: () -> Unit, onShare: () -> Unit, onSave: () -> Unit) {
+fun ImageViewerDialog(
+    image: ViewerImage,
+    onClose: () -> Unit,
+    onShare: () -> Unit,
+    onSave: () -> Unit,
+    onOpenOutside: (() -> Unit)? = null,
+) {
     Dialog(
         onDismissRequest = onClose,
         // Edge to edge under hidden bars (`ImmersiveSystemBars`); the panels
@@ -101,13 +109,19 @@ fun ImageViewerDialog(image: ViewerImage, onClose: () -> Unit, onShare: () -> Un
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         ImmersiveSystemBars()
-        ImageViewerContent(image, onClose, onShare, onSave)
+        ImageViewerContent(image, onClose, onShare, onSave, onOpenOutside)
     }
 }
 
 /** The viewer inside its dialog window. */
 @Composable
-internal fun ImageViewerContent(image: ViewerImage, onClose: () -> Unit, onShare: () -> Unit, onSave: () -> Unit) {
+internal fun ImageViewerContent(
+    image: ViewerImage,
+    onClose: () -> Unit,
+    onShare: () -> Unit,
+    onSave: () -> Unit,
+    onOpenOutside: (() -> Unit)? = null,
+) {
     var chrome by rememberSaveable { mutableStateOf(true) }
     val zoom = remember(image) { ZoomState() }
     val dismissPx = with(LocalDensity.current) { DISMISS_DISTANCE.toPx() }
@@ -137,6 +151,7 @@ internal fun ImageViewerContent(image: ViewerImage, onClose: () -> Unit, onShare
             onClose = onClose,
             onShare = onShare,
             onSave = onSave,
+            onOpenOutside = onOpenOutside,
         )
     }
 }
@@ -149,11 +164,17 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerPanels(
     onClose: () -> Unit,
     onShare: () -> Unit,
     onSave: () -> Unit,
+    onOpenOutside: (() -> Unit)?,
 ) {
     val enter = fadeIn(MinMotion.state())
     val exit = fadeOut(MinMotion.state())
     AnimatedVisibility(visible, enter = enter, exit = exit, modifier = Modifier.align(Alignment.TopCenter)) {
         ViewerTopBar(image.origin, stringResource(R.string.viewer_close), onClose) {
+            if (onOpenOutside != null) {
+                Box(Modifier.chatTag(ChatElement.VIEWER_OPEN_OUTSIDE)) {
+                    ViewerIconButton(MinIcons.OpenOutside, stringResource(R.string.viewer_open_outside), onOpenOutside)
+                }
+            }
             ViewerIconButton(MinIcons.Share, stringResource(R.string.file_share), onShare)
             ViewerIconButton(MinIcons.Download, stringResource(R.string.file_save), onSave)
         }
@@ -356,6 +377,8 @@ private fun ImageViewerPreview() {
                 onClose = {},
                 onShare = {},
                 onSave = {},
+                // TASK-729: a picture that came as a file.
+                onOpenOutside = {},
             )
         }
     }

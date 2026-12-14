@@ -55,13 +55,15 @@ class AnimatedPicture(
 /**
  * The open image: [picture] is `null` while decoding and when [failed].
  * [bytes] are the bubble's own, held while open for "Share" and "Save"
- * (TASK-445).
+ * (TASK-445). [fileIdHex] names the file a picture file came from
+ * (TASK-729: "Open in another app"); `null` for an inline picture.
  */
 class ViewerImage(
     val origin: MediaOrigin,
     val bytes: ByteArray,
     val picture: ViewerPicture?,
     val failed: Boolean,
+    val fileIdHex: String? = null,
 ) {
     val byteSize: Int get() = bytes.size
 }
@@ -128,17 +130,17 @@ class MediaViewer(
     /** Bumped by every open and close: a decode of an older one is stale. */
     private var imageGeneration = 0
 
-    fun openImage(bytes: ByteArray, origin: MediaOrigin) {
+    fun openImage(bytes: ByteArray, origin: MediaOrigin, fileIdHex: String? = null) {
         closeImage()
         val generation = imageGeneration
-        _image.value = ViewerImage(origin, bytes, picture = null, failed = false)
+        _image.value = ViewerImage(origin, bytes, picture = null, failed = false, fileIdHex = fileIdHex)
         scope.launch {
             val picture = decode(bytes)
             if (generation != imageGeneration) {
                 picture?.erase()
                 return@launch
             }
-            _image.value = ViewerImage(origin, bytes, picture, failed = picture == null)
+            _image.value = ViewerImage(origin, bytes, picture, failed = picture == null, fileIdHex = fileIdHex)
         }
     }
 

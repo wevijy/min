@@ -324,7 +324,7 @@ fun ChatScreen(
                     val bytes = files.pictureBytes(id)
                     if (bytes != null) {
                         val msg = latestMessages.lastOrNull { it.fileIdHex == id }
-                        viewer.openImage(bytes, mediaOrigin(msg, peerName, youLabel))
+                        viewer.openImage(bytes, mediaOrigin(msg, peerName, youLabel), fileIdHex = id)
                     } else {
                         launch(files.openIntent(id), chooser = false)
                     }
