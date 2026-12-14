@@ -40,7 +40,8 @@ class FileDoneNoticeTest {
         lockOn: Boolean = false,
         silenced: (String) -> Boolean = { false },
         offers: ContactPrefs = MemoryPrefs(),
-    ) = FileDoneNotice(app, ID, { level }, { lockOn }, silenced, offers) { if (it == SRC) "Anna" else it.take(8) }
+        toldAsMessage: (String) -> Boolean = { false },
+    ) = FileDoneNotice(app, ID, { level }, { lockOn }, silenced, offers, toldAsMessage) { if (it == SRC) "Anna" else it.take(8) }
 
     /** The sealed prefs the service hands in; outlive a [FileDoneNotice] as the file outlives the process. */
     private class MemoryPrefs : ContactPrefs {
@@ -178,6 +179,38 @@ class FileDoneNoticeTest {
         list.onEvent(offer(), backgrounded = false, openChat = null)
         list.onEvent(done(), backgrounded = false, openChat = null)
         assertTrue("the chat list on screen: the file is told", shown() != null)
+    }
+
+    /**
+     * TASK-749 AC#2 (emulator 2026-12-14: "New message" and "File downloaded"
+     * side by side for one message): a file whose chat the message
+     * notification still names is not told again, open or in the
+     * background; once that chat was opened, a later file is told.
+     */
+    @Test
+    fun a_file_is_not_told_twice_with_its_message() {
+        val missed = MissedTracker()
+        val told = { sender: String -> missed.snapshot().any { MissedSource.isChat(it.key, sender) } }
+        for (backgrounded in listOf(false, true)) {
+            missed.record(SRC)
+            val files = notice(toldAsMessage = told)
+            files.onEvent(offer(), backgrounded = backgrounded, openChat = null)
+            files.onEvent(done(), backgrounded = backgrounded, openChat = null)
+            assertEquals("backgrounded=$backgrounded: the message notification names the chat", null, shown())
+
+            missed.forgetChats { MissedSource.isChat(it, SRC) }
+            files.onEvent(offer(OTHER), backgrounded = backgrounded, openChat = null)
+            files.onEvent(done(OTHER), backgrounded = backgrounded, openChat = null)
+            assertTrue("backgrounded=$backgrounded: after the chat was seen the file is told", shown() != null)
+            files.clear()
+        }
+
+        // The service asks its own missed-message tracker.
+        val service = MainSourceTree.file("service/MinService.kt").readText()
+        assertTrue(
+            "the service hands the tracker in",
+            "toldAsMessage = { sender -> missed.snapshot().any { MissedSource.isChat(it.key, sender) } }" in service,
+        )
     }
 
     @Test

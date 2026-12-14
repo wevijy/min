@@ -113,6 +113,7 @@ class MinService : Service() {
             lockOn = { appLock.isEnabled() },
             silenced = { contacts.isMuted(it) || isSilenced(it) },
             offers = sealedPrefs,
+            toldAsMessage = { sender -> missed.snapshot().any { MissedSource.isChat(it.key, sender) } },
             nameOf = ::missedName,
         )
     }

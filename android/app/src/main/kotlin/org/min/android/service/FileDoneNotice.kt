@@ -40,6 +40,13 @@ import uniffi.min_ffi.NodeEvent
  * screen, is told. A sender this process does not know is told too: whether
  * its chat is on screen cannot be said.
  *
+ * TASK-749 AC#2 (emulator, 2026-12-14): a file pulled right after its
+ * message raised a second notification next to "New message" from the same
+ * chat. A chat the message notification still names ([toldAsMessage]) is
+ * not told again: opening it shows the file. A file finished after that
+ * notification served (the chat was opened, the person tapped download and
+ * left) is told as before.
+ *
  * `@Synchronized`: events come from the event loop, [clear] from the
  * binder collector.
  */
@@ -50,6 +57,7 @@ internal class FileDoneNotice(
     private val lockOn: () -> Boolean,
     private val silenced: (String) -> Boolean,
     private val offers: ContactPrefs,
+    private val toldAsMessage: (String) -> Boolean = { false },
     private val nameOf: (String) -> String,
 ) {
     // The sender of each file an offer named, until its pull ends; the
@@ -102,6 +110,8 @@ internal class FileDoneNotice(
         // TASK-749: in front, the chat on screen shows the file in its bubble.
         if (!backgrounded && sender != null && openChat != null && MissedSource.isChat(sender, openChat)) return
         if (sender != null && silenced(sender)) return
+        // TASK-749 AC#2: one notification per message — its chat is already told.
+        if (sender != null && toldAsMessage(sender)) return
         // TASK-540, decided 2026-11-01: "Nothing" means no file notice at all.
         if (level() == NotificationContent.NOTHING) return
         done[sender] = (done[sender] ?: 0) + 1
