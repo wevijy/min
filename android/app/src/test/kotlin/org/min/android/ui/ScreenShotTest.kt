@@ -259,5 +259,6 @@ class ScreenShotTest(private val screen: Screen, private val variant: Variant) {
         resourceRhashHex = null,
         viaRelay = false,
         receivedAtMs = (ts * 1000).toLong(),
+        attachmentsDropped = 0u,
     )
 }

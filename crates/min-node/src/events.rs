@@ -167,6 +167,13 @@ pub enum NodeEvent {
         /// TASK-511: Unix ms the inbox row is stored under (`received_at_ms`),
         /// so a UI handed the event late still shows when it came.
         received_at_ms: i64,
+        /// TASK-700: how many attachments the sender attached and the parse
+        /// did not return (`LxmfMessage::attachments_dropped`: past the
+        /// receive cap, or malformed). The bubble of a message with no text
+        /// says the attachment did not come, not "needs a newer version".
+        /// Live only: the inbox row does not keep it, and a message that
+        /// waited in the spool comes with `0`.
+        attachments_dropped: u32,
     },
     /// MSGR-CHANNEL C-S2: a channel post was accepted (`fields[0xFD]["min:channel"]`
     /// was present AND passed sender verification: `source_hash ==

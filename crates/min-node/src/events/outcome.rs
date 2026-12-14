@@ -376,6 +376,8 @@ pub struct LxmfOutcome {
     /// TASK-511: Unix ms the inbox row of this message is stored under;
     /// `None` when no row was written. `LxmfReceived` carries it.
     pub received_at_ms: Option<i64>,
+    /// TASK-700: `lxmf.attachments_dropped`; `0` when unverified.
+    pub attachments_dropped: u32,
     /// TASK-700: `lxmf.not_understood_meta`, a marked message with no body:
     /// a meta message with no row and no event. `false` when unverified,
     /// as every field the body decides.
@@ -447,6 +449,7 @@ impl LxmfOutcome {
                 duplicate: false,
                 deferred: false,
                 received_at_ms: None,
+                attachments_dropped: lxmf.attachments_dropped,
                 not_understood_meta: lxmf.not_understood_meta,
             }
         } else {
@@ -506,6 +509,7 @@ impl LxmfOutcome {
                 duplicate: false,
                 deferred: false,
                 received_at_ms: None,
+                attachments_dropped: 0,
                 not_understood_meta: false,
             }
         }

@@ -9,9 +9,11 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.R
+import org.min.android.service.NodeStateReducer
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import uniffi.min_ffi.NodeEvent
 
 /**
  * TASK-686: a received message with nothing to show — the row the core keeps
@@ -58,4 +60,49 @@ class NeedsNewerAppBubbleTest {
         val wrong = cases.filter { (_, c) -> c.first.needsNewerApp() != c.second }.map { it.first }
         assertEquals("cases ${cases.size}", emptyList<String>(), wrong)
     }
+
+    /**
+     * TASK-700 (4): a message whose only attachment the core dropped (past
+     * the receive cap, or malformed) has nothing to show either, but it is
+     * no message from a newer version: its bubble says the attachment did
+     * not come. Built the way a live one is, from the event.
+     */
+    @Test
+    fun a_dropped_attachment_is_not_shown_as_the_stub() {
+        val dropped = RuntimeEnvironment.getApplication().getString(R.string.chat_msg_attachment_dropped)
+        val msg = NodeStateReducer.receivedMessage(received(attachmentsDropped = 1u), nowMs = 0L, index = 0)
+        compose.setContent { MinTheme { Bubble(msg) } }
+        assertEquals(
+            "(stub, dropped-attachment note) shown",
+            0 to 1,
+            compose.onAllNodesWithText(stub, useUnmergedTree = true).fetchSemanticsNodes().size to
+                compose.onAllNodesWithText(dropped, useUnmergedTree = true).fetchSemanticsNodes().size,
+        )
+    }
+
+    @Test
+    fun control_an_empty_message_with_nothing_dropped_keeps_the_stub() {
+        val msg = NodeStateReducer.receivedMessage(received(attachmentsDropped = 0u), nowMs = 0L, index = 0)
+        compose.setContent { MinTheme { Bubble(msg) } }
+        compose.onAllNodesWithText(stub, useUnmergedTree = true).assertCountEquals(1)
+    }
+
+    private fun received(attachmentsDropped: UInt) = NodeEvent.LxmfReceived(
+        sourceHashHex = "ab".repeat(16),
+        timestampUnix = 1.0,
+        title = "",
+        content = "",
+        verified = true,
+        replyQuote = null,
+        replyTo = null,
+        image = null,
+        files = emptyList(),
+        fileIdHex = null,
+        fileName = null,
+        voice = false,
+        resourceRhashHex = null,
+        viaRelay = false,
+        receivedAtMs = 1_000L,
+        attachmentsDropped = attachmentsDropped,
+    )
 }

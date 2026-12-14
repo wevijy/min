@@ -625,6 +625,8 @@
     <string name="chat_msg_edited">(edited)</string>
     <!-- TASK-686: a received message this version cannot show -->
     <string name="chat_msg_needs_newer_app">This message needs a newer version of Min</string>
+    <!-- TASK-700: a received attachment the app could not take (too large or damaged) -->
+    <string name="chat_msg_attachment_dropped">The attachment could not be received</string>
     <!-- TASK-417: delete a message, for me or for everyone -->
     <string name="chat_msg_delete_title">Delete message?</string>
     <string name="chat_msg_delete_warning">“Delete for everyone” also asks your contact’s app to erase it. This is not guaranteed: your contact may still have a copy in their backup, and restoring that backup brings the message back.</string>

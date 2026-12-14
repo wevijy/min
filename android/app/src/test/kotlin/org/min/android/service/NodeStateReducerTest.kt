@@ -155,6 +155,7 @@ class NodeStateReducerTest {
         resourceRhashHex = null,
         viaRelay = false,
         receivedAtMs = receivedAtMs,
+        attachmentsDropped = 0u,
     )
 
     @Test

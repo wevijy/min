@@ -317,6 +317,8 @@ object NodeStateReducer {
             // "↔↔" icon. Source = `DataPacket.hops > 0` on the
             // receive-side (opportunistic path).
             viaRelay = ev.viaRelay,
+            // TASK-700 (4): the attachment the core dropped, for the bubble.
+            attachmentsDropped = ev.attachmentsDropped.toInt(),
         )
 
     /**

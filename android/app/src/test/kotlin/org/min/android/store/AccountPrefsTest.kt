@@ -137,5 +137,6 @@ class AccountPrefsTest {
         fileName = "a.txt",
         voice = false,
         receivedAtMs = 0L,
+        attachmentsDropped = 0u,
     )
 }

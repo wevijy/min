@@ -161,6 +161,7 @@ fn message(
         resource_rhash_hex: None,
         via_relay: false,
         received_at_ms: 0,
+        attachments_dropped: 0,
     }
 }
 

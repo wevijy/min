@@ -97,6 +97,7 @@ class NeedsNewerAppPreviewTest {
         resourceRhashHex = null,
         viaRelay = false,
         receivedAtMs = (ts * 1000).toLong(),
+        attachmentsDropped = 0u,
     )
 
     @Before

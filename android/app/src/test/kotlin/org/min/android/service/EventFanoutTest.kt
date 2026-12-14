@@ -212,6 +212,7 @@ class EventFanoutTest {
                 fileName = null,
                 voice = false,
                 receivedAtMs = 1L,
+                attachmentsDropped = 0u,
             ),
             NodeEvent.EditApplied(peer, 1.0, "edited", 2L, 1uL),
             NodeEvent.ReadReceiptApplied(peer, 1.0, 1uL),

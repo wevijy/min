@@ -49,6 +49,7 @@ class ContentLossTest {
         resourceRhashHex = null,
         viaRelay = false,
         receivedAtMs = ts.toLong(),
+        attachmentsDropped = 0u,
     )
 
     private fun announce(i: Int) = NodeEvent.AnnounceReceived(

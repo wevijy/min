@@ -110,6 +110,7 @@ class MissedSourceTest {
         fileName = null,
         voice = false,
         receivedAtMs = 0L,
+        attachmentsDropped = 0u,
     )
 
     private companion object {

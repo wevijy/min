@@ -646,14 +646,20 @@ private fun BubbleQuote(
 
 /**
  * TASK-686: the stub of a message this version cannot show
- * ([needsNewerApp]); nothing for any other message. Its own composable, so
- * the check and the text cost [Bubble] one call.
+ * ([needsNewerApp]); TASK-700: a message with no text whose attachment the
+ * core dropped says the attachment did not come. Nothing for any other
+ * message. Its own composable, so the checks and the text cost [Bubble] one
+ * call.
  */
 @Composable
 private fun BubbleNeedsNewerApp(msg: ChatMsg, color: Color) {
-    if (!msg.needsNewerApp()) return
+    val note = when {
+        msg.needsNewerApp() -> R.string.chat_msg_needs_newer_app
+        !msg.mine && msg.attachmentsDropped > 0 -> R.string.chat_msg_attachment_dropped
+        else -> return
+    }
     Text(
-        text = stringResource(R.string.chat_msg_needs_newer_app),
+        text = stringResource(note),
         color = color,
         style = MaterialTheme.typography.bodyMedium,
     )

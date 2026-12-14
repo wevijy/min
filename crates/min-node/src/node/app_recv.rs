@@ -376,6 +376,7 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             via_relay: lxmf.via_relay,
             // TASK-511: the row's time; a path that wrote none takes now.
             received_at_ms: lxmf.received_at_ms.unwrap_or_else(|| clock.unix_ms_i64()),
+            attachments_dropped: lxmf.attachments_dropped,
         },
     );
     if let Some(ev) = held_edit {

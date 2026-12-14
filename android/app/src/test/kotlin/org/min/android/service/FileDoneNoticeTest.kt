@@ -70,6 +70,7 @@ class FileDoneNoticeTest {
         fileName = FILE_NAME,
         voice = false,
         receivedAtMs = 0L,
+        attachmentsDropped = 0u,
     )
 
     private fun done(fileId: String = FILE) = NodeEvent.FileTransfer(fileId, FileTransferStatus.Done)

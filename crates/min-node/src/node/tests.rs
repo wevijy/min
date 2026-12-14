@@ -1302,6 +1302,7 @@ mod node_helper_tests {
             file_name: None,
             voice: false,
             received_at_ms: 1_000,
+            attachments_dropped: 0,
         };
 
         // tx + spooled go into the reliable lane (unbounded) — they are not dropped.
@@ -1570,6 +1571,7 @@ mod node_helper_tests {
             duplicate: false,
             deferred: false,
             received_at_ms: None,
+            attachments_dropped: 0,
             not_understood_meta: false,
             file_id: None,
             voice: false,
@@ -1992,6 +1994,7 @@ mod node_helper_tests {
             duplicate: false,
             deferred: false,
             received_at_ms: None,
+            attachments_dropped: 0,
             not_understood_meta: false,
             file_id: None,
             voice: false,
@@ -2061,6 +2064,7 @@ mod node_helper_tests {
             duplicate: false,
             deferred: false,
             received_at_ms: None,
+            attachments_dropped: 0,
             not_understood_meta: false,
             file_id: None,
             voice: false,

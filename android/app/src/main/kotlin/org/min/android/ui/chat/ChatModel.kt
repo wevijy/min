@@ -133,6 +133,10 @@ data class ChatMsg(
     // Rendered as a centred grey row; `mine` / `status` do not apply.
     // Transient (in-memory, like the rest of the chat state before persist-carry).
     val system: Boolean = false,
+    // TASK-700 (4): attachments the sender attached and the core dropped
+    // (past the receive cap, or malformed). NodeEvent::LxmfReceived only:
+    // the history does not keep it, so a reread row comes with 0.
+    val attachmentsDropped: Int = 0,
 )
 
 /**
@@ -164,13 +168,15 @@ fun ChatMsg.shownText(): String = editContent ?: text
  * only fields this version does not know arrives the same way. The bubble
  * says "needs a newer version of Min" instead of staying empty. An
  * unverified message is empty for another reason (its body is withheld) and
- * keeps its own mark.
+ * keeps its own mark. TASK-700: so is one whose attachment the core dropped
+ * ([ChatMsg.attachmentsDropped]); its bubble says the attachment did not come.
  */
 fun ChatMsg.needsNewerApp(): Boolean =
     !mine && !system && verified && !preparing &&
         (editContent ?: text).isBlank() &&
         imageBytes == null && imageType == null &&
-        fileName == null && fileIdHex == null
+        fileName == null && fileIdHex == null &&
+        attachmentsDropped == 0
 
 /** Chat preview for the list. */
 @Immutable

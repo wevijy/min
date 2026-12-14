@@ -423,3 +423,52 @@ async fn an_edit_needing_an_unknown_feature_is_not_applied() {
     }
     assert_eq!(probed, 2, "execution note: both arms ran");
 }
+
+/// TASK-700 (4): a message whose attachment the parse dropped (one byte
+/// past the receive cap) tells how many with the message, so the bubble
+/// with no text says the attachment did not come instead of "needs a newer
+/// version of Min". The control is the same attachment at the cap: kept,
+/// nothing dropped.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_attachment_is_told_with_the_message() {
+    let me = PrivateIdentity::generate();
+    let alice = PrivateIdentity::generate();
+    let cap = min_lxmf::MAX_INLINE_ATTACHMENT_BYTES;
+    let mut told = Vec::new();
+    for size in [cap, cap + 1] {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let file = ("a.bin".to_string(), vec![0u8; size]);
+        let wire = min_lxmf::build_with_attach(
+            &alice,
+            [0x09; ADDRESS_LEN],
+            MSG_TS,
+            b"",
+            None,
+            None,
+            None,
+            min_lxmf::Attach::Inline {
+                image: None,
+                files: std::slice::from_ref(&file),
+            },
+        );
+        let parsed = min_lxmf::parse(&wire).expect("parse");
+        let events = told_for(
+            &store,
+            &me,
+            crate::events::LxmfOutcome::from_parsed(parsed, true),
+        );
+        told.extend(events.iter().filter_map(|ev| match ev {
+            NodeEvent::LxmfReceived {
+                files,
+                attachments_dropped,
+                ..
+            } => Some((files.len(), *attachments_dropped)),
+            _ => None,
+        }));
+    }
+    assert_eq!(
+        told,
+        [(1, 0), (0, 1)],
+        "(files, attachments dropped) told: at the cap, one byte past it"
+    );
+}

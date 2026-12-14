@@ -321,6 +321,7 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             resource_rhash_hex,
             via_relay,
             received_at_ms,
+            attachments_dropped,
         } => NodeEvent::LxmfReceived {
             source_hash_hex: hex::encode(source_hash),
             timestamp_unix: timestamp,
@@ -340,6 +341,7 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             resource_rhash_hex,
             via_relay,
             received_at_ms,
+            attachments_dropped,
         },
         CoreEvent::PeerConnected { addr } => NodeEvent::PeerConnected {
             addr: fmt_transport_addr(&addr),

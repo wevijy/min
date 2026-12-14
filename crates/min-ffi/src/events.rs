@@ -728,6 +728,11 @@ pub enum NodeEvent {
         via_relay: bool,
         /// TASK-511: when the inbox row was stored, Unix ms.
         received_at_ms: i64,
+        /// TASK-700: attachments lost on receipt; live only.
+        // Too large or malformed; the history does not keep it. Kept out of
+        // the doc line: docs go into the UniFFI metadata of `NodeEvent`,
+        // which is near its size limit (`uniffi_core` `BUF_SIZE`).
+        attachments_dropped: u32,
     },
     /// A transport-level peer connected.
     PeerConnected {
