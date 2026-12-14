@@ -30,7 +30,7 @@ members = [
 # when the wire format or the DB schema breaks, i.e. when two devices on
 # different minors may fail to agree. The crates' Rust API is internal and promises no
 # stability — its changes go into PATCH.
-version = "0.0.19"
+version = "0.0.20"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
