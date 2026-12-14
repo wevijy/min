@@ -99,6 +99,16 @@ impl LinkModel {
         ((bits * 1000) / self.bandwidth_bps as u128) as u64
     }
 
+    /// TASK-738: the time `len` bytes occupy the edge at `bandwidth_bps`,
+    /// in µs (a short packet takes well under a millisecond).
+    pub(crate) fn serialization_us(&self, len: usize) -> u64 {
+        if self.bandwidth_bps == 0 {
+            return 0;
+        }
+        let bits = (len as u128) * 8;
+        ((bits * 1_000_000) / self.bandwidth_bps as u128) as u64
+    }
+
     /// Total delivery delay (latency + serialization) for a packet of length `len`.
     pub(crate) fn base_delay_ms(&self, len: usize) -> u64 {
         self.latency_ms.saturating_add(self.serialization_ms(len))

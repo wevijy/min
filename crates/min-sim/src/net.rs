@@ -198,6 +198,9 @@ struct Arrival {
 struct EdgeQueue {
     /// When the last in-order packet arrives; the next one waits for it.
     tail: Option<Instant>,
+    /// TASK-738: when the edge is done putting out what it was given; the
+    /// next packet starts then. A lost packet took its time too.
+    tx_free: Option<Instant>,
     pending: VecDeque<Arrival>,
     draining: bool,
 }
@@ -1382,9 +1385,10 @@ impl SimNet {
     /// accumulated `latency_ms` in the report match the model.
     ///
     /// TASK-705: a packet arrives `latency + len·8/bw` after it is sent, but
-    /// not before the packet sent ahead of it on the same edge. Capacity is
-    /// still each packet's own (the medium model shares the air); only the
-    /// order is the link's. A packet `reorder_p` picks is the exception the
+    /// not before the packet sent ahead of it on the same edge. TASK-738:
+    /// and the edge puts out one packet at a time, so `len·8/bw` runs from
+    /// when the packets ahead are out (the medium model shares the air of a
+    /// radio; this is a wire). A packet `reorder_p` picks is the exception the
     /// knob asks for: it arrives its jitter after the queue's tail and does
     /// not hold the queue, so a later packet may overtake it.
     fn schedule_delivery(&self, from: NodeId, hop: Hop, bytes: Vec<u8>, meta: PktMeta) {
@@ -1412,6 +1416,17 @@ impl SimNet {
             });
             return;
         }
+        // TASK-738: the edge carries one packet at a time, so a packet
+        // starts when the one ahead of it is out, and is out `len·8/bw`
+        // later. Before, each packet had the whole band to itself.
+        let now = Instant::now();
+        let sent = {
+            let edge = inner.edge_queues.entry((from, hop)).or_default();
+            let start = edge.tx_free.map_or(now, |free| free.max(now));
+            let done = start + Duration::from_micros(link.serialization_us(bytes.len()));
+            edge.tx_free = Some(done);
+            done
+        };
         // `SYNC-IDENTIFY-RETRY`: targeted drop, not tied to `LinkModel.loss`.
         let injected_drop =
             inner.take_injected_drop(meta.ctx, target) || inner.filtered_out(from, hop, &bytes);
@@ -1445,9 +1460,8 @@ impl SimNet {
             1
         };
 
-        let now = Instant::now();
         let edge = inner.edge_queues.entry((from, hop)).or_default();
-        let own = now + Duration::from_millis(base_delay);
+        let own = sent + Duration::from_millis(link.latency_ms);
         let in_order = edge.tail.map_or(own, |tail| own.max(tail));
         if reordered {
             let at = in_order + Duration::from_millis(jitter);
@@ -1590,3 +1604,6 @@ mod medium_tests;
 
 #[cfg(test)]
 mod detection_tests;
+
+#[cfg(test)]
+mod serialise_tests;

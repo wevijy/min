@@ -474,8 +474,10 @@ async fn a_pull_resumes_after_a_restart_onto_a_narrower_link() {
 /// restarts and the rest comes over a wire (Link MTU 4096).
 #[tokio::test(start_paused = true)]
 async fn a_pull_resumes_after_a_restart_onto_a_wider_link() {
+    // TASK-738: the narrow edge carries one part at a time, so a segment
+    // lands every 11.8 s; the third by 36.3 s after the send (measured).
     let restart = Restart {
-        at_ms: SEND_AT_MS + 12_000,
+        at_ms: SEND_AT_MS + 40_000,
         onto: wired_link(),
     };
     let m = run_scene(narrow_link(), Some(restart)).await;
