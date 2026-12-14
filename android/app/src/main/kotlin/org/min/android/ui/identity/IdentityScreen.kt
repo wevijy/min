@@ -51,13 +51,13 @@ import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.recovery.wipeAllData
+import org.min.android.ui.recovery.WipeAllDialog
 import org.min.android.media.AvatarEncoding
 import org.min.android.media.encodeAvatar
 import org.min.android.security.sealedContactPrefs
 import org.min.android.store.ProfileStore
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.AvatarColor
-import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.CopyLabel
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
@@ -538,11 +538,11 @@ private fun rememberProfileStore(): ProfileStore {
 /**
  * TASK-563 / TASK-720: "Delete all data", red, in the group of "Log out"
  * (decided 2026-12-13: by logging out, not on the first screen of Settings).
- * It erases only after [ConfirmStopDialog]; a refusal from the system is
+ * It erases only after [WipeAllDialog]; a refusal from the system is
  * said in place. A test hands in a counter as [wipeAll].
  */
 @Composable
-internal fun DeleteAllDataRow(modifier: Modifier = Modifier, wipeAll: (Context) -> Boolean = ::wipeAllData) {
+internal fun DeleteAllDataRow(modifier: Modifier = Modifier, wipeAll: (Context, Boolean) -> Boolean = ::wipeAllData) {
     val ctx = LocalContext.current
     var asking by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
@@ -564,13 +564,10 @@ internal fun DeleteAllDataRow(modifier: Modifier = Modifier, wipeAll: (Context) 
         }
     }
     if (asking) {
-        ConfirmStopDialog(
-            title = stringResource(R.string.wipe_all_title),
-            body = stringResource(R.string.wipe_all_body),
-            confirmLabel = stringResource(R.string.wipe_all_confirm),
-            onConfirm = {
+        WipeAllDialog(
+            onConfirm = { eraseDownloads ->
                 asking = false
-                failed = !wipeAll(ctx)
+                failed = !wipeAll(ctx, eraseDownloads)
             },
             onDismiss = { asking = false },
         )

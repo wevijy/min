@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * the owed lock, because locking then would break the foreground.
  *
  * TASK-443 takes the same lease while another app reads a sealed file
- * handed to it, plus a short one until it starts
+ * handed to it by "Open", plus a short one until it starts
  * ([org.min.android.service.SealedFileHandOut]), and for a sealed file's
  * copy into Downloads ([org.min.android.service.DownloadsSaver]).
  */

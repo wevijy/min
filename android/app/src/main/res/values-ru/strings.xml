@@ -898,6 +898,8 @@
     <string name="file_needs_network">Для скачивания включите сеть</string>
     <string name="file_saved">Сохранено в «Загрузки/Min»</string>
     <string name="file_not_saved">Не удалось сохранить файл</string>
+    <string name="file_share_preparing">Готовим файл, чтобы поделиться…</string>
+    <string name="file_share_failed">Не удалось подготовить файл. Попробуйте поделиться ещё раз.</string>
     <string name="file_no_app">Нет приложения, которое откроет этот файл</string>
     <!-- TASK-420 (b): a received APK is installed by Min. -->
     <string name="apk_permission_title">Установка приложений из Min</string>
@@ -1175,6 +1177,8 @@
     <string name="wipe_all_title">Стереть все данные Min на этом телефоне?</string>
     <string name="wipe_all_body">Аккаунт, сообщения и контакты на этом телефоне будут удалены. Отменить нельзя. Без файла резервной копии аккаунт не вернуть. Min закроется — откройте его снова, чтобы начать заново.</string>
     <string name="wipe_all_confirm">Стереть всё</string>
+    <string name="wipe_all_downloads">Удалить и папку «Загрузки/Min»</string>
+    <string name="wipe_all_downloads_sub">Копии файлов, которыми вы делились или которые сохранили из Min</string>
     <string name="wipe_all_failed">Не удалось стереть данные. Очистите хранилище Min в настройках системы.</string>
     <string name="s_delete_all">Удалить все данные</string>
     <string name="privacy_sec_lock">Этот телефон</string>

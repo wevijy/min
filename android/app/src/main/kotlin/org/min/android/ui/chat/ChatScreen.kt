@@ -290,8 +290,9 @@ fun ChatScreen(
     val viewer = remember(ctx) { MinApp.from(ctx).mediaViewer }
     val youLabel = stringResource(R.string.voice_author_you)
     val latestMessages by rememberUpdatedState(messages)
-    // TASK-334: a file bubble's taps. Open and share hand the chosen app a
-    // virtual file; with no app for the type the user is told so.
+    // TASK-334: a file bubble's taps. Open hands the chosen app a virtual
+    // file, share a plain copy in Download/Min (TASK-443); with no app for
+    // the type the user is told so.
     val fileActions = remember(nodeVm, ctx) {
         val files = nodeVm.files
         fun launch(intent: android.content.Intent?, chooser: Boolean) = startOutside(ctx, intent, chooser)

@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.service
 
-import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
-import android.os.Environment
 import android.os.SystemClock
-import android.provider.MediaStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,8 +38,9 @@ import uniffi.min_ffi.NodeEvent
 
 /**
  * TASK-334: files sent by reference, the bubble's side. Download, pause
- * and continue go to the node; open and share hand another app a virtual
- * file ([FileProxyProvider]); save writes a copy into `Download/Min/`.
+ * and continue go to the node; open hands another app a virtual file
+ * ([FileProxyProvider]); save, and since TASK-443 share, write a copy into
+ * `Download/Min/`.
  * Every one of them is an explicit tap. Live progress lands in
  * [NodeUiState.fileTransfers] and [NodeUiState.filePeerProgress].
  */
@@ -232,11 +230,28 @@ class FileActions internal constructor(
         }
     }
 
-    /** `ACTION_SEND` of the file as a virtual file; `null` when unknown. */
-    suspend fun shareIntent(fileIdHex: String): Intent? =
-        fileItem(fileIdHex)?.let { shareIntent(handOut.uriFor(it), it.mime) }
+    /**
+     * TASK-443 (decided 2026-11-03): `ACTION_SEND` of a plain copy of the file
+     * written into `Download/Min/` ([plainShareIntent]); the key is not held
+     * for it. `null` when the file is unknown, or when the copy failed —
+     * which is said. A copy that takes a while says so first.
+     */
+    suspend fun shareIntent(fileIdHex: String): Intent? {
+        val item = fileItem(fileIdHex) ?: return null
+        val slow = app.exportScope.launch {
+            delay(SHARE_PREPARING_NOTICE_MS)
+            app.notice(R.string.file_share_preparing)
+        }
+        val intent = try {
+            plainShareIntent(item) { MinDownloads.copy(app.contentResolver, it) }
+        } finally {
+            slow.cancel()
+        }
+        if (intent == null) app.notice(R.string.file_share_failed)
+        return intent
+    }
 
-    /** TASK-443: the key is held while the app a sealed file is handed to reads it. */
+    /** TASK-443: "Open in another app" hands out the sealed file, the key held while it is read. */
     private val handOut = SealedFileHandOut(app.dekHold, SystemClock::elapsedRealtime) { item, grant ->
         FileProxyProvider.uriFor(app, item, grant)
     }
@@ -252,13 +267,8 @@ class FileActions internal constructor(
             delay(PICTURE_URI_LIFETIME_MS)
             FileProxyProvider.forget(uri)
         }
-        return shareIntent(uri, picture.mime)
+        return fileSendIntent(uri, picture.mime)
     }
-
-    private fun shareIntent(uri: Uri, mime: String): Intent = Intent(Intent.ACTION_SEND)
-        .setType(mime)
-        .putExtra(Intent.EXTRA_STREAM, uri)
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
     /**
      * Save a copy into `Download/Min/` through MediaStore (no permission on
@@ -285,32 +295,8 @@ class FileActions internal constructor(
         }
     }
 
-    private suspend fun copyToDownloads(item: ExportItem): Unit = withContext(Dispatchers.IO) {
-        val cr = app.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, item.name)
-            put(MediaStore.Downloads.MIME_TYPE, item.mime)
-            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$DOWNLOADS_SUBDIR")
-            put(MediaStore.Downloads.IS_PENDING, 1)
-        }
-        val target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: error("MediaStore refused the row")
-        try {
-            val out = cr.openOutputStream(target) ?: error("no output stream")
-            out.use {
-                var at = 0L
-                while (at < item.size) {
-                    val len = minOf(SAVE_BLOCK, item.size - at).toInt()
-                    it.write(item.read(at, len))
-                    at += len
-                }
-            }
-            cr.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-            Unit
-        } catch (e: Exception) {
-            cr.delete(target, null, null)
-            throw e
-        }
+    private suspend fun copyToDownloads(item: ExportItem) {
+        MinDownloads.copy(app.contentResolver, item)
     }
 
     /** Live file events; `true` when the event was one. */
@@ -344,8 +330,6 @@ class FileActions internal constructor(
     }
 
     private companion object {
-        const val DOWNLOADS_SUBDIR = "Min"
-
         /**
          * TASK-445: how long a shared picture's URI serves its bytes. The
          * receiving app reads after the user picks where to send it — 32 s
@@ -355,8 +339,16 @@ class FileActions internal constructor(
          */
         const val PICTURE_URI_LIFETIME_MS = 5L * 60 * 1000
 
-        /** One core read per block while saving: 1 MiB. */
-        const val SAVE_BLOCK: Long = 1L shl 20
+        /**
+         * TASK-443: a share copy still running after this says "Preparing";
+         * a quicker one goes straight to the chooser without a flash. One
+         * second, the bound past which an action wants feedback (`ux-ui`
+         * states-and-feedback).
+         */
+        const val SHARE_PREPARING_NOTICE_MS = 1_000L
+
+        /** One core read per block while reading a picture whole. */
+        const val SAVE_BLOCK: Long = MinDownloads.COPY_BLOCK
     }
 }
 
@@ -402,6 +394,12 @@ internal fun clearedState(s: NodeUiState, freed: FilesTally?): NodeUiState =
 internal fun MinApp.notice(@androidx.annotation.StringRes text: Int) {
     org.min.android.ui.components.MinNotices.say(getString(text))
 }
+
+/** `ACTION_SEND` of the file at [uri]: the chosen app may read it, nothing more. */
+internal fun fileSendIntent(uri: Uri, mime: String): Intent = Intent(Intent.ACTION_SEND)
+    .setType(mime)
+    .putExtra(Intent.EXTRA_STREAM, uri)
+    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
 /** `ACTION_VIEW` of the file at [uri]: the chosen app may read it, nothing more. */
 internal fun fileViewIntent(uri: Uri, mime: String): Intent =

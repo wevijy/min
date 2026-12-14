@@ -49,7 +49,7 @@ class RecoveryForgotTest {
                 RecoveryGateScreen(
                     session = RecoverySession(store, AppLockVault(store, NoPin), opens = { _, _ -> false }),
                     onReauthed = {},
-                    wipeAll = { wipes++; true },
+                    wipeAll = { _, _ -> wipes++; true },
                 )
             }
         }
@@ -79,6 +79,7 @@ class RecoveryForgotTest {
         click(R.string.recovery_forgot_wipe)
         assertEquals("choosing the path erases nothing yet", 0, wipes)
         assertTrue("the confirmation says what goes", shown(R.string.wipe_all_body))
+        assertTrue("TASK-443: it offers to erase Download/Min too", shown(R.string.wipe_all_downloads))
 
         // Control arm: Cancel erases nothing.
         click(R.string.cancel)

@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.service
+
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import timber.log.Timber
+
+/**
+ * Min's folder in Downloads, `Download/Min/`, written through MediaStore (no
+ * permission on API 29+): "Save to Downloads" puts copies there, and so does
+ * "Share" (TASK-443).
+ */
+internal object MinDownloads {
+    /** The folder under Downloads. */
+    const val SUBDIR = "Min"
+
+    /** One core read per block while copying: 1 MiB. */
+    const val COPY_BLOCK: Long = 1L shl 20
+
+    /**
+     * Copy [item] into `Download/Min/` under its own name and return the
+     * row's URI. Streamed a block at a time, never whole in memory; a failed
+     * or cancelled copy is removed. A name already taken there is not
+     * overwritten: every copy is a new row, and MediaStore picks the next
+     * free name for it.
+     */
+    suspend fun copy(cr: ContentResolver, item: ExportItem): Uri = withContext(Dispatchers.IO) {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, item.name)
+            put(MediaStore.Downloads.MIME_TYPE, item.mime)
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$SUBDIR")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("MediaStore refused the row")
+        try {
+            val out = cr.openOutputStream(target) ?: error("no output stream")
+            out.use {
+                var at = 0L
+                while (at < item.size) {
+                    val len = minOf(COPY_BLOCK, item.size - at).toInt()
+                    it.write(item.read(at, len))
+                    at += len
+                }
+            }
+            cr.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            target
+        } catch (e: Exception) {
+            cr.delete(target, null, null)
+            throw e
+        }
+    }
+
+    /**
+     * TASK-443 (decided 2026-11-03): "Delete all data" with the box ticked
+     * erases the copies [ownerPackage] (Min) wrote in `Download/Min/` and
+     * returns how many went. A file another app put there is not Min's to
+     * erase and stays; so do other folders of Downloads, and a copy whose
+     * owner MediaStore has dropped — it does so when Min is uninstalled or
+     * its data is cleared (emulator API 35, 2026-12-14: an unticked "Delete
+     * all data" left the copies with no owner).
+     */
+    fun eraseOwn(cr: ContentResolver, ownerPackage: String): Int {
+        val ids = cr.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?",
+            // MediaStore keeps the folder with a trailing slash.
+            arrayOf("${Environment.DIRECTORY_DOWNLOADS}/$SUBDIR/", ownerPackage),
+            null,
+        )?.use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }.orEmpty()
+        return ids.sumOf { id ->
+            cr.delete(ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id), null, null)
+        }
+    }
+}
+
+/**
+ * TASK-443 (decided 2026-11-03): "Share" of a stored file. The receiver used
+ * to get the sealed file through `FileProxyProvider`, read with the key —
+ * and it reads after Min has gone to the background, so the key had to stay
+ * open there for up to 90 s. Now [write] decrypts a plain copy
+ * ([MinDownloads.copy]) while Min is in front, and the receiver gets that
+ * copy; nothing holds the key for it. Going to the background mid-copy
+ * locks the key as usual, the read fails, the half copy is removed and
+ * `null` comes back: nothing is shared.
+ */
+internal suspend fun plainShareIntent(item: ExportItem, write: suspend (ExportItem) -> Uri): Intent? {
+    val copy = try {
+        write(item)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Timber.w(e, "share: plain copy failed")
+        return null
+    }
+    return fileSendIntent(copy, item.mime)
+}

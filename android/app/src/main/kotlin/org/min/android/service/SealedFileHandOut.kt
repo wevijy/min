@@ -5,7 +5,9 @@ import android.net.Uri
 import org.min.android.security.DekHold
 
 /**
- * TASK-443: a sealed file handed to another app by "Share" or "Open". The
+ * TASK-443: a sealed file handed to another app by "Open". ("Share" hands
+ * out a plain copy in `Download/Min` instead since the decision of
+ * 2026-11-03: [plainShareIntent].) The
  * app reads it through `FileProxyProvider` when it gets to it — after the
  * user picks where to send it, by which time Min is in the background and
  * SEC-9 has locked the key. Every read then failed `DekLocked` and the

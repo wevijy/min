@@ -53,7 +53,6 @@ import org.min.android.ui.backup.BackupNote
 import org.min.android.ui.backup.BackupNoteText
 import org.min.android.ui.backup.rememberRestoreFlow
 import org.min.android.ui.components.SecretField
-import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
@@ -87,7 +86,7 @@ import org.min.android.ui.theme.minColors
 fun RecoveryGateScreen(
     session: RecoverySession,
     onReauthed: () -> Unit,
-    wipeAll: ((Context) -> Boolean)? = null,
+    wipeAll: ((Context, Boolean) -> Boolean)? = null,
 ) {
     SecretOnScreen() // TASK-194: the recovery password is typed here
     val ctx = LocalContext.current
@@ -272,13 +271,10 @@ fun RecoveryGateScreen(
             },
         )
         // The confirmation repeats the action and what it costs (`ux-ui` copy.md).
-        ForgotStage.WIPE -> ConfirmStopDialog(
-            title = stringResource(R.string.wipe_all_title),
-            body = stringResource(R.string.wipe_all_body),
-            confirmLabel = stringResource(R.string.wipe_all_confirm),
-            onConfirm = {
+        ForgotStage.WIPE -> WipeAllDialog(
+            onConfirm = { eraseDownloads ->
                 forgot = ForgotStage.NONE
-                if (!(wipeAll ?: ::wipeAllData)(ctx)) {
+                if (!(wipeAll ?: ::wipeAllData)(ctx, eraseDownloads)) {
                     restoreNote = BackupNote(resources.getString(R.string.wipe_all_failed), failed = true)
                 }
             },

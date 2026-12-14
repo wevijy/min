@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.settings
 
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -44,7 +46,7 @@ class SettingsDeleteAllTest {
         compose.setContent {
             MinTheme {
                 DeleteAllDataRow(
-                    wipeAll = {
+                    wipeAll = { _, _ ->
                         wipes++
                         true
                     },
@@ -67,5 +69,46 @@ class SettingsDeleteAllTest {
         compose.onNode(hasText(s(R.string.wipe_all_confirm)) and hasClickAction()).performClick()
         compose.waitForIdle()
         assertEquals("the confirmation erases", 1, wipes)
+    }
+
+    /**
+     * TASK-443 (decided 2026-11-03): the confirmation offers to erase
+     * `Download/Min` too, where "Share" leaves plain copies. Off by default
+     * (a deliberate "Save to Downloads" lives there too); the tick is what
+     * the wipe is told.
+     */
+    @Test
+    fun wipeDialogErasesDownloadsMinOnlyWhenTicked() {
+        val asked = mutableListOf<Boolean>()
+        compose.setContent {
+            MinTheme {
+                DeleteAllDataRow(
+                    wipeAll = { _, eraseDownloads ->
+                        asked += eraseDownloads
+                        true
+                    },
+                )
+            }
+        }
+        val row = compose.onNode(hasText(s(R.string.s_delete_all)) and hasClickAction())
+        val box = compose.onNode(hasText(s(R.string.wipe_all_downloads)) and hasClickAction())
+        val confirm = compose.onNode(hasText(s(R.string.wipe_all_confirm)) and hasClickAction())
+
+        row.performClick()
+        compose.waitForIdle()
+        box.assertIsOff()
+        confirm.performClick()
+        compose.waitForIdle()
+        assertEquals("unticked: Download/Min stays", listOf(false), asked)
+
+        row.performClick()
+        compose.waitForIdle()
+        box.assertIsOff()
+        box.performClick()
+        compose.waitForIdle()
+        box.assertIsOn()
+        confirm.performClick()
+        compose.waitForIdle()
+        assertEquals("ticked: Download/Min goes too", listOf(false, true), asked)
     }
 }
