@@ -534,3 +534,25 @@ async fn without_medium_there_is_no_report_and_no_queue() {
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert!(net.medium_report().is_none());
 }
+
+/// TASK-652 p.5: with `broadcast_per_peer` one broadcast to three
+/// neighbours takes the air three times, as BLE and AutoInterface send it;
+/// without it once. Red without the per-peer split: `tx_frames` 1 in both.
+#[tokio::test(start_paused = true)]
+async fn a_broadcast_per_peer_takes_the_air_once_per_neighbour() {
+    let mut frames = Vec::new();
+    for per_peer in [false, true] {
+        let model = MediumModel {
+            broadcast_per_peer: per_peer,
+            ..MediumModel::preset_ble()
+        };
+        let (net, hub, _leaves, _ifaces) = star_net(model, 3);
+        let started = net.broadcast(hub, None, frame(200)).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let report = net.medium_report().expect("medium enabled");
+        assert_eq!(started, 3, "every neighbour is addressed");
+        frames.push((report.tx_frames, report.airtime_ms));
+    }
+    let (one, per_peer) = (frames[0], frames[1]);
+    assert_eq!((one.0, per_peer.0), (1, 3), "frames on the air: {frames:?}");
+}

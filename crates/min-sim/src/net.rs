@@ -783,7 +783,23 @@ impl SimNet {
         // P1: with a medium a broadcast is ONE transmission, however many neighbours
         // listen. Without it (pre-P1 model) it is k independent deliveries, each with
         // its own bandwidth; that is where the falsely optimistic capacity figures came from.
-        if self.medium_enabled() {
+        if let Some(model) = self.medium() {
+            // TASK-652 p.5: a frame per neighbour, each with its own airtime.
+            if model.broadcast_per_peer {
+                return targets
+                    .iter()
+                    .map(|&target| {
+                        self.enqueue_frame(
+                            from,
+                            Frame {
+                                bytes: bytes.clone(),
+                                meta,
+                                targets: vec![target],
+                            },
+                        )
+                    })
+                    .sum();
+            }
             return self.enqueue_frame(
                 from,
                 Frame {
@@ -885,11 +901,11 @@ impl SimNet {
     }
 
     fn medium_enabled(&self) -> bool {
-        self.inner
-            .lock()
-            .expect("SimNet mutex poisoned")
-            .medium
-            .is_some()
+        self.medium().is_some()
+    }
+
+    fn medium(&self) -> Option<MediumModel> {
+        self.inner.lock().expect("SimNet mutex poisoned").medium
     }
 
     /// Put a frame into the transmitter queue. Returns the number of destinations

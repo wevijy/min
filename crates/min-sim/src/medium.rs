@@ -100,6 +100,11 @@ pub struct MediumModel {
     pub max_backoff: u32,
     /// Depth of the transmitter queue, frames. Overflow = drop-tail.
     pub queue_depth: usize,
+    /// TASK-652 p.5: a broadcast goes out as one frame per neighbour, as
+    /// the field's BLE (a GATT write per peer) and AutoInterface (a UDP
+    /// unicast per peer) send it; `false` is one frame every neighbour
+    /// hears, as a LoRa radio sends it.
+    pub broadcast_per_peer: bool,
 }
 
 impl MediumModel {
@@ -198,6 +203,7 @@ impl MediumModel {
             cw_max: 64,
             max_backoff: 6,
             queue_depth: 32,
+            broadcast_per_peer: false,
         }
     }
 
@@ -218,6 +224,7 @@ impl MediumModel {
             cw_max: 1_024,
             max_backoff: 7,
             queue_depth: 64,
+            broadcast_per_peer: false,
         }
     }
 
@@ -238,6 +245,7 @@ impl MediumModel {
             cw_max: 16,
             max_backoff: 5,
             queue_depth: 8,
+            broadcast_per_peer: false,
         }
     }
 

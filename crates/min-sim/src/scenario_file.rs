@@ -400,6 +400,7 @@ struct MediumRepr {
     cw_max: Option<u32>,
     max_backoff: Option<u32>,
     queue_depth: Option<usize>,
+    broadcast_per_peer: Option<bool>,
 }
 
 impl MediumRepr {
@@ -435,6 +436,9 @@ impl MediumRepr {
         }
         if let Some(v) = self.queue_depth {
             medium.queue_depth = v;
+        }
+        if let Some(v) = self.broadcast_per_peer {
+            medium.broadcast_per_peer = v;
         }
         if medium.queue_depth == 0 {
             return Err(ScenarioFileError::Invalid(
