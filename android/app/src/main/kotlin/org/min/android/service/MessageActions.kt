@@ -394,8 +394,10 @@ class MessageActions internal constructor(
      * the cache, deleted once the send is over; [uri] still names the file
      * and its type. Without them the file goes as it is.
      *
-     * TASK-715: [removeLocation] — the setting for the paperclip's "File":
-     * a JPEG picked there is cleaned in the open step ([openCleaned]).
+     * TASK-715: [removeLocation] — the setting for the paperclip's "File"
+     * (since 2026-12-14 it removes all metadata, not only the place): a
+     * JPEG, PNG, WebP or HEIC photo picked there is cleaned in the open step
+     * ([openCleaned]).
      */
     fun sendFile(
         peerHashHex: String,
@@ -507,10 +509,11 @@ class MessageActions internal constructor(
     )
 
     /**
-     * TASK-715: open [uri] with the place it was taken removed
-     * ([fileSendSource]): a JPEG is sealed through a cleaned copy, kept in
-     * [made] for the send to delete; anything else as it is. A JPEG that does
-     * not clean is not sent; one whose part was cut off is named.
+     * TASK-715: open [uri] with its metadata removed ([fileSendSource]): a
+     * photo is sealed through a cleaned copy, kept in [made] for the send to
+     * delete; anything else as it is. A photo that does not clean is not
+     * sent; a part cut off is not named after the send (decision
+     * 2026-12-14: say it before or not at all — the setting's text says it).
      */
     private suspend fun openCleaned(
         uri: android.net.Uri,
@@ -520,7 +523,6 @@ class MessageActions internal constructor(
             FileSendSource.AsPicked -> openPicked(uri)
             FileSendSource.Refused -> PickOpening.Unclean
             is FileSendSource.Cleaned -> {
-                if (source.cut) app.notice(R.string.file_location_cut)
                 val copy = OutgoingCopy(java.io.File(app.cacheDir, OutgoingCopy.DIR), source.bytes)
                 made.set(copy)
                 openPicked(uri, copy)

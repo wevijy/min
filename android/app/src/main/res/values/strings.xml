@@ -1339,18 +1339,20 @@
     </plurals>
     <string name="photo_original_close">Send normal quality instead</string>
     <string name="photo_original_over_limit">The original is larger than %1$s — it cannot be sent this way.</string>
-    <!-- TASK-716 / TASK-715: what the original carries, and the switch that removes the place. -->
+    <!-- TASK-716 / TASK-715: what the original carries, and the switch that removes its metadata (said before the send). -->
     <string name="photo_original_as_is">Goes as is: with the place it was taken and the camera\'s data.</string>
-    <string name="photo_original_location_cleaned">Goes without the place it was taken. The live photo\'s video and HDR stay.</string>
-    <string name="photo_original_clean_location">Remove the place it was taken</string>
-    <string name="photo_clean_refused">Could not remove the place from this photo. Nothing was sent: send it as is or in normal quality.</string>
-    <string name="photo_clean_cut">Part of the photo could not be cleaned, so it was cut off: the live photo\'s video or HDR did not go.</string>
-    <!-- TASK-715: the setting that removes the place from pictures sent as "File". -->
+    <string name="photo_original_camera_data">Android already removed the place it was taken. The camera\'s data goes: its model and the time of the shot.</string>
+    <string name="photo_original_cleaning">Removing the metadata…</string>
+    <string name="photo_original_cleaned">Goes without metadata: no place, camera or time. The live photo\'s video and HDR stay.</string>
+    <string name="photo_original_cut">Part of this photo cannot be cleaned, so it will be cut off: the live photo\'s video or HDR will not go.</string>
+    <string name="photo_original_unclean">The metadata cannot be removed from this photo, so it cannot go this way. Send it as is or in normal quality.</string>
+    <string name="photo_original_clean_location">Remove metadata</string>
+    <string name="photo_clean_refused">Could not remove the metadata from this photo. Nothing was sent: send it as is or in normal quality.</string>
+    <!-- TASK-715: the setting that removes the metadata from photos sent as "File". -->
     <string name="privacy_sec_files">Files you send</string>
-    <string name="s_remove_file_location">Remove the place a photo was taken</string>
-    <string name="s_remove_file_location_sub">From JPEG photos sent as “File”. The live photo\'s video and HDR stay; other formats go as they are.</string>
-    <string name="err_file_location_unclean">Could not remove the place from this photo. Nothing was sent: turn off “Remove the place a photo was taken” in Privacy to send it as is.</string>
-    <string name="file_location_cut">Part of the file could not be cleaned, so it was cut off: the live photo\'s video or HDR did not go.</string>
+    <string name="s_remove_file_location">Remove metadata from photos</string>
+    <string name="s_remove_file_location_sub">From photos sent as “File”: the place, the camera and the time. The picture, a live photo\'s video and HDR stay. What cannot be cleaned does not go.</string>
+    <string name="err_file_location_unclean">Could not remove the metadata from this photo. Nothing was sent: turn off “Remove metadata from photos” in Privacy to send it as is.</string>
     <string name="profile_link_label">Connection</string>
     <string name="profile_link_footer">For sorting out problems with the connection.</string>
     <string name="profile_secure_on">Established</string>

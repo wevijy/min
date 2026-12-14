@@ -63,6 +63,7 @@ import kotlinx.coroutines.withContext
 import org.min.android.media.BYTES_PER_MIB
 import org.min.android.media.ImageAttachment
 import org.min.android.media.PhotoLocation
+import org.min.android.media.PhotoMetadata
 import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.media.MediaOrigin
@@ -201,9 +202,9 @@ fun ChatScreen(
     // camera wrote it. We shrink it before sending (two orders of magnitude in packet count),
     // but the choice stays with the person — the decision of 2026-08-22: silent
     // quality degradation is dishonest. The dialog shows the cost of both options.
-    var pendingImage by remember {
-        mutableStateOf<Triple<ByteArray, ImageAttachment.Encoded, android.net.Uri>?>(null)
-    }
+    // TASK-727: the picked photo and the choices in its preview outlive a
+    // recreated activity (rotation, theme): a view model of the screen.
+    val pendingPhoto = rememberPendingPhoto(peerHashHex)
 
     // TASK-190: reading the picked file and re-encoding the image run off the
     // main thread — a camera photo is megabytes and a decode+encode pass.
@@ -212,7 +213,9 @@ fun ChatScreen(
     // TASK-708: a picture inline under the cap; an original over it by reference.
     // TASK-713/716: without the place it was taken unless the original was chosen
     // by hand; TASK-715: then on request (`pictureSend`, which works off the main
-    // thread; the chat state is touched back on it).
+    // thread; the chat state is touched back on it). A part cut off was said in
+    // the preview before the send, and nothing is said after it (decision
+    // 2026-12-14).
     fun sendPicture(uri: android.net.Uri, type: String, bytes: ByteArray, choice: PhotoChoice) {
         val limits = MinApp.from(ctx).fileLimitsStore
         pickScope.launch {
@@ -221,7 +224,6 @@ fun ChatScreen(
                 PictureSend.Unclean -> nodeVm.showError(R.string.photo_clean_refused)
                 is PictureSend.File -> guardedSend {
                     nodeVm.messaging.sendFile(peerHashHex, uri, draft.trim(), pendingReply, stripped = send.bytes)
-                    if (send.cut) MinNotices.say(resources.getString(R.string.photo_clean_cut))
                     draft = ""
                     pendingReply = null
                 }
@@ -229,7 +231,6 @@ fun ChatScreen(
                     nodeVm.messaging.attach(
                         peerHashHex, isSaved, draft.trim(), pendingReply, image = send.type to send.bytes,
                     )
-                    if (send.cut) MinNotices.say(resources.getString(R.string.photo_clean_cut))
                     draft = ""
                     pendingReply = null
                 }
@@ -260,7 +261,7 @@ fun ChatScreen(
                     // caption is seen. One the shrinking did not make smaller has no
                     // choice there and still goes as the picked file's own bytes
                     // (TASK-708: an animation kept as is can be over the inline cap).
-                    else -> pendingImage = Triple(bytes, encoded, uri)
+                    else -> pendingPhoto.show(PendingPhoto.Picked(bytes, encoded, uri))
                 }
             }
         }
@@ -272,7 +273,7 @@ fun ChatScreen(
         ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri != null) guardedSend {
-            // TASK-715: byte for byte unless the setting removes the place it was taken.
+            // TASK-715: byte for byte unless the setting removes a photo's metadata.
             val removeLocation = MinApp.from(ctx).removeFileLocation
             // TASK-457: in Saved the file is sealed the same way and a note names it.
             if (isSaved) {
@@ -845,15 +846,15 @@ fun ChatScreen(
         // the original behind a long press on Send, the draft as its caption in
         // view. Both choices go through guardedSend — the TOFU confirmation is
         // not bypassed by an attachment.
-        pendingImage?.let { (original, encoded, uri) ->
+        pendingPhoto.picked?.let { picked ->
             PhotoSendHost(
-                original, encoded, isSaved, draft,
+                pendingPhoto, isSaved, draft,
                 onCaption = { draft = it },
-                onDismiss = { pendingImage = null },
+                onDismiss = { pendingPhoto.clear() },
             ) { type, bytes, choice ->
-                pendingImage = null
+                pendingPhoto.clear()
                 // TASK-708: a camera original is megabytes, over the inline cap.
-                sendPicture(uri, type, bytes, choice)
+                sendPicture(picked.uri, type, bytes, choice)
             }
         }
 
@@ -1067,8 +1068,7 @@ private fun EmptyChatHint(presence: org.min.android.ui.nearby.Presence?, peerNam
  */
 @Composable
 private fun PhotoSendHost(
-    original: ByteArray,
-    encoded: ImageAttachment.Encoded,
+    state: PendingPhoto,
     isSaved: Boolean,
     caption: String,
     onCaption: (String) -> Unit,
@@ -1077,9 +1077,9 @@ private fun PhotoSendHost(
 ) {
     val ctx = LocalContext.current
     val limits = MinApp.from(ctx).fileLimitsStore
+    val original = state.picked?.original ?: return
     PhotoSendPreview(
-        original = original,
-        encoded = encoded,
+        state = state,
         caption = caption,
         onCaption = onCaption,
         originalRefused = imageRoute(original.size.toLong(), isSaved, true, limits::refusesSend) == ImageRoute.REFUSED,
@@ -1239,29 +1239,26 @@ internal enum class PhotoChoice(val isOriginal: Boolean) {
     /** The original, chosen by hand (long press on Send): byte for byte. */
     ORIGINAL(true),
 
-    /** TASK-715: the original, its location removed on request ([PhotoLocation.clean]). */
+    /** TASK-715: the original, its metadata removed on request ([PhotoMetadata.cleanOrCut]). */
     ORIGINAL_CLEANED(true),
 }
 
 /** TASK-713: what leaves for a picked picture, and how ([imageRoute]). */
 internal sealed interface PictureSend {
-    /**
-     * Inside the message, as a picture. [cut]: TASK-715, a part of the
-     * original could not be cleaned and was cut off (the video, the HDR layer).
-     */
-    class Inline(val type: String, val bytes: ByteArray, val cut: Boolean = false) : PictureSend
+    /** Inside the message, as a picture. */
+    class Inline(val type: String, val bytes: ByteArray) : PictureSend
 
     /**
      * By reference: [bytes] are sealed through the file path in place of the
      * picked file; `null` seals the picked file itself (TASK-716: the
-     * original chosen by hand). [cut] as for [Inline].
+     * original chosen by hand).
      */
-    class File(val bytes: ByteArray?, val cut: Boolean = false) : PictureSend
+    class File(val bytes: ByteArray?) : PictureSend
 
     /** Over this device's file send limit: not sent, and the chat says why. */
     data object Refused : PictureSend
 
-    /** TASK-715: the location was asked off and could not be removed: not sent, and the chat says why. */
+    /** TASK-715: the metadata was asked off and could not be removed: not sent, and the chat says why. */
     data object Unclean : PictureSend
 }
 
@@ -1276,10 +1273,10 @@ internal sealed interface PictureSend {
  * - TASK-716 (decision 2026-12-13): the original chosen by hand goes
  *   byte for byte, like "File" — the strip loses a motion photo's video and
  *   the HDR layer. On the file route the picked file itself is sealed.
- * - TASK-715: the original with its location removed on request
- *   ([PhotoLocation.cleanOrCut]): the video and the HDR layer stay; a part
- *   that does not clean is cut and named ([PictureSend.Inline.cut]); a
- *   picture that does not clean at all is not sent.
+ * - TASK-715: the original with its metadata removed on request
+ *   ([PhotoMetadata.cleanOrCut]): the video and the HDR layer stay; a part
+ *   that does not clean is cut — the preview said so before the send
+ *   ([originalNote]); a picture that does not clean at all is not sent.
  *
  * Suspends: the cut copies the picture, up to `MAX_SOURCE_BYTES`, and runs
  * off the main thread whoever calls it (`BlockingKdfPolicyTest`).
@@ -1291,20 +1288,19 @@ internal suspend fun pictureSend(
     choice: PhotoChoice,
     refusesFile: (Long) -> Boolean,
 ): PictureSend {
-    var cut = false
     val out = when (choice) {
         PhotoChoice.ORIGINAL -> bytes
         PhotoChoice.ORIGINAL_CLEANED ->
-            when (val scrubbed = PhotoLocation.cleanOrCut(bytes)) {
+            when (val scrubbed = PhotoMetadata.cleanOrCut(bytes)) {
                 is PhotoLocation.Scrubbed.Whole -> scrubbed.bytes
-                is PhotoLocation.Scrubbed.Cut -> scrubbed.bytes.also { cut = true }
+                is PhotoLocation.Scrubbed.Cut -> scrubbed.bytes
                 is PhotoLocation.Scrubbed.Refused -> return PictureSend.Unclean
             }
         PhotoChoice.SHRUNK, PhotoChoice.ONLY -> withContext(Dispatchers.Default) { PhotoLocation.strip(bytes) }
     }
     return when (imageRoute(out.size.toLong(), isSaved, choice.isOriginal, refusesFile)) {
-        ImageRoute.INLINE -> PictureSend.Inline(type, out, cut)
-        ImageRoute.FILE -> PictureSend.File(if (choice == PhotoChoice.ORIGINAL) null else out, cut)
+        ImageRoute.INLINE -> PictureSend.Inline(type, out)
+        ImageRoute.FILE -> PictureSend.File(if (choice == PhotoChoice.ORIGINAL) null else out)
         ImageRoute.REFUSED -> PictureSend.Refused
     }
 }

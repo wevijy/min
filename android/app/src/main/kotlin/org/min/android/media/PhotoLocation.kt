@@ -3,8 +3,6 @@ package org.min.android.media
 
 import android.annotation.SuppressLint
 import android.media.ExifInterface
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 
@@ -38,8 +36,12 @@ object PhotoLocation {
     private const val MARKER = 0xFF
     private const val STUFFED = 0x00
     private const val SOI = 0xD8
+    private const val APP0 = 0xE0
     private const val APP1 = 0xE1
     private const val APP2 = 0xE2
+    private const val APP14 = 0xEE
+    private const val APP15 = 0xEF
+    private const val COM = 0xFE
     private const val SOS = 0xDA
     private const val EOI = 0xD9
     private const val TEM = 0x01
@@ -56,6 +58,13 @@ object PhotoLocation {
     /** Both the standard (`xap/1.0/`) and the extended (`xmp/extension/`) XMP. */
     private val XMP_HEADER = "http://ns.adobe.com/".toByteArray(Charsets.US_ASCII)
     private val MPF_HEADER = "MPF\u0000".toByteArray(Charsets.US_ASCII)
+
+    /** TASK-715: APPn segments the picture needs, kept by the clean of all metadata. */
+    private val ICC_HEADER = "ICC_PROFILE\u0000".toByteArray(Charsets.US_ASCII)
+    private val ISO_GAIN_MAP_HEADER = "urn:iso:std:iso:ts:21496:-1\u0000".toByteArray(Charsets.US_ASCII)
+    private val JFIF_HEADER = "JFIF\u0000".toByteArray(Charsets.US_ASCII)
+    private val ADOBE_HEADER = "Adobe".toByteArray(Charsets.US_ASCII)
+    private const val JFIF_THUMB_WIDTH = 12
 
     /** Bytes of one value of each TIFF field type 1..12. */
     private val TYPE_SIZE = intArrayOf(0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8)
@@ -142,6 +151,9 @@ object PhotoLocation {
 
         /** After the clean the platform's ExifInterface still reads a location. */
         STILL_LOCATED,
+
+        /** TASK-715: after the clean of all metadata the platform's ExifInterface still reads a camera, a time or an author. */
+        STILL_TAGGED,
     }
 
     private class Unclean(val reason: Reason) : Exception()
@@ -172,27 +184,39 @@ object PhotoLocation {
      * platform's ExifInterface still finds a latitude, is [Clean.Refused]; the
      * original is never handed back as is. Not covered, as in [strip]:
      * MakerNote, IPTC in APP13.
+     *
+     * [allMetadata] (TASK-715, decision 2026-12-14; [PhotoMetadata]):
+     * the same walk takes out all metadata, still in place. Every Exif
+     * becomes a one-entry Exif holding the orientation, or is zeroed whole
+     * when there is none ([MinimalExif]); the standard XMP keeps only what
+     * holds the clip and the gain map ([XmpLocation.keepStructure]);
+     * Extended XMP, IPTC, comments and every other APPn segment are zeroed,
+     * marker and length left. Kept: JFIF (its thumbnail zeroed), ICC, MPF,
+     * the ISO 21496-1 gain map segment, Adobe APP14 (the colour transform).
+     * The clip loses its `udta`, `meta` and times as well
+     * ([Mp4Location.scrub]). Then the platform reader must find no camera,
+     * time or author either ([Reason.STILL_TAGGED]).
      */
-    fun clean(source: ByteArray): Clean {
+    fun clean(source: ByteArray, allMetadata: Boolean = false): Clean {
         if (source.size < 4 || u8(source, 0) != MARKER || u8(source, 1) != SOI) return Clean.Refused(Reason.NOT_JPEG)
         val b = source.copyOf()
         val jpegs = mutableListOf<IntRange>()
         try {
-            val primary = cleanJpeg(b, 0, b.size)
+            val primary = cleanJpeg(b, 0, b.size, allMetadata)
             jpegs += 0 until primary.end
             var cursor = primary.end
             val images = primary.mpf?.let { mpfImages(b, it) }.orEmpty().sortedBy { it.first }
             for (image in images) {
                 if (image.first < cursor) throw Unclean(Reason.TRAILER)
                 requireZeros(b, cursor, image.first)
-                val part = cleanJpeg(b, image.first, image.last + 1)
+                val part = cleanJpeg(b, image.first, image.last + 1, allMetadata)
                 requireZeros(b, part.end, image.last + 1)
                 jpegs += image
                 cursor = image.last + 1
             }
             val clip = if (cursor < b.size && !isZeros(b, cursor, b.size)) {
                 try {
-                    Mp4Location.scrub(b, cursor, b.size)
+                    Mp4Location.scrub(b, cursor, b.size, allMetadata)
                 } catch (_: Mp4Location.Malformed) {
                     throw Unclean(Reason.TRAILER)
                 }
@@ -214,10 +238,13 @@ object PhotoLocation {
             return Clean.Refused(Reason.UNREADABLE)
         }
         if (jpegs.any { readsLocation(b, it) }) return Clean.Refused(Reason.STILL_LOCATED)
+        if (allMetadata && jpegs.any { PhotoMetadata.readsMetadata(b, it.first, it.last + 1) }) {
+            return Clean.Refused(Reason.STILL_TAGGED)
+        }
         return Clean.Cleaned(b)
     }
 
-    /** TASK-715: what [cleanOrCut] made of a picture. */
+    /** TASK-715: what [PhotoMetadata.cleanOrCut] made of a picture. */
     sealed interface Scrubbed {
         /** Cleaned whole ([clean]): nothing lost. */
         class Whole(val bytes: ByteArray) : Scrubbed
@@ -230,27 +257,44 @@ object PhotoLocation {
     }
 
     /**
-     * TASK-715 (decision 2026-12-13): [source] without its location, by
-     * request. The lossless [clean] first; what it refuses (fail closed) is
-     * [strip]ped instead, which cuts off what follows the image and every
-     * XMP, and the result must then pass [clean] itself (review of
-     * `683cf157`: the strip copies a part it does not parse as it is).
-     * Not a JPEG, nothing left to cut, or a cut [clean] refuses: refused.
-     *
-     * Suspends: both passes copy the picture, up to `MAX_SOURCE_BYTES`, and
-     * run off the main thread whoever calls it (`BlockingKdfPolicyTest`).
+     * TASK-716 (maintainer's device measure, 2026-12-14): whether [source] still
+     * names the place it was taken — the photo picker hands an app without
+     * `ACCESS_MEDIA_LOCATION` the file with its Exif GPS blanked in place,
+     * so the preview says what is true of these bytes, not of the camera.
+     * Read: a non-zero latitude/longitude by the platform's ExifInterface
+     * (any format it reads); for a JPEG, an XMP location property and a
+     * location box in a motion clip right after the image. What does not
+     * read counts as located.
      */
-    suspend fun cleanOrCut(source: ByteArray): Scrubbed = withContext(Dispatchers.Default) {
-        val refused = when (val c = clean(source)) {
-            is Clean.Cleaned -> return@withContext Scrubbed.Whole(c.bytes)
-            is Clean.Refused -> c.reason
+    @SuppressLint("ExifInterface")
+    fun located(source: ByteArray): Boolean {
+        val latLong = FloatArray(2)
+        try {
+            val exif = ExifInterface(ByteArrayInputStream(source))
+            if (exif.getLatLong(latLong) && (latLong[0] != 0f || latLong[1] != 0f)) return true
+        } catch (_: Exception) {
+            return true
         }
-        if (refused == Reason.NOT_JPEG) return@withContext Scrubbed.Refused(refused)
-        val cut = strip(source)
-        // The cut is accepted only as the strict clean accepts it: the strip copies
-        // what it does not parse as it is, and one platform read is not the whole file.
-        val checked = if (cut === source) null else clean(cut) as? Clean.Cleaned
-        if (checked == null) Scrubbed.Refused(refused) else Scrubbed.Cut(checked.bytes)
+        if (source.size < 4 || u8(source, 0) != MARKER || u8(source, 1) != SOI) return false
+        val b = source.copyOf()
+        return try {
+            // The location-only clean, in place; then where it changed something other than Exif.
+            val primary = cleanJpeg(b, 0, b.size, all = false)
+            val xmpChanged = primary.xmp.any { (from, to) -> (from until to).any { b[it] != source[it] } }
+            val clipChanged = primary.end < b.size && try {
+                Mp4Location.scrub(b, primary.end, b.size)
+                (primary.end until b.size).any { b[it] != source[it] }
+            } catch (_: Mp4Location.Malformed) {
+                false
+            }
+            xmpChanged || clipChanged
+        } catch (_: Unclean) {
+            true
+        } catch (_: XmpLocation.Malformed) {
+            true
+        } catch (_: RuntimeException) {
+            true
+        }
     }
 
     /** Whether the platform reader finds a location in the JPEG at [range] of [b]; unreadable counts as found. */
@@ -269,8 +313,8 @@ object PhotoLocation {
     /** A JPEG cleaned in place: where it ends (past EOI), its MPF TIFF header, its standard XMP texts. */
     private class Jpeg(val end: Int, val mpf: Int?, val xmp: List<Pair<Int, Int>>)
 
-    /** Clean the JPEG at [start] of [b], which must end (EOI) by [limit], in place. */
-    private fun cleanJpeg(b: ByteArray, start: Int, limit: Int): Jpeg {
+    /** Clean the JPEG at [start] of [b], which must end (EOI) by [limit], in place; [all]: all metadata. */
+    private fun cleanJpeg(b: ByteArray, start: Int, limit: Int, all: Boolean): Jpeg {
         if (limit - start < 4 || u8(b, start) != MARKER || u8(b, start + 1) != SOI) throw Unclean(Reason.UNREADABLE)
         var mpf: Int? = null
         val xmp = mutableListOf<Pair<Int, Int>>()
@@ -296,6 +340,7 @@ object PhotoLocation {
             if (end <= pos + 3 || end > limit) throw Unclean(Reason.UNREADABLE)
             val payload = pos + 4
             when {
+                all && (marker in APP0..APP15 || marker == COM) -> mpf = keepOrBlank(b, marker, payload, end, xmp) ?: mpf
                 marker == APP1 && startsWith(b, payload, EXIF_HEADER) -> {
                     val segment = b.copyOfRange(pos, end)
                     when (scrubExif(segment, 4 + EXIF_HEADER.size)) {
@@ -316,6 +361,44 @@ object PhotoLocation {
             pos = end
             if (marker == SOS) pos = scanEnd(b, pos, limit)
         }
+    }
+
+    /**
+     * TASK-715: one APPn or COM segment under the clean of all metadata, its
+     * payload [payload] to [end] of [b]: kept, reduced or zeroed in place (see
+     * [clean]). Returns the MPF TIFF header when the segment is the MPF index.
+     */
+    private fun keepOrBlank(b: ByteArray, marker: Int, payload: Int, end: Int, xmp: MutableList<Pair<Int, Int>>): Int? {
+        when {
+            marker == APP1 && startsWith(b, payload, EXIF_HEADER) -> {
+                val tiff = payload + EXIF_HEADER.size
+                val orientation = MinimalExif.orientation(b, tiff, end)
+                b.fill(0, payload, end)
+                if (orientation != null && end - tiff >= MinimalExif.SIZE) {
+                    System.arraycopy(EXIF_HEADER, 0, b, payload, EXIF_HEADER.size)
+                    val minimal = MinimalExif.tiff(orientation, bigEndian = true)
+                    System.arraycopy(minimal, 0, b, tiff, minimal.size)
+                }
+            }
+            marker == APP1 && startsWith(b, payload, XMP_STANDARD) -> {
+                val text = payload + XMP_STANDARD.size
+                XmpLocation.scrub(b, text, end)
+                // An XMP left with no structure is an empty frame: it goes whole.
+                if (XmpLocation.keepStructure(b, text, end)) xmp += text to end else b.fill(0, payload, end)
+            }
+            marker == APP2 && startsWith(b, payload, MPF_HEADER) -> return payload + MPF_HEADER.size
+            marker == APP2 && (startsWith(b, payload, ICC_HEADER) || startsWith(b, payload, ISO_GAIN_MAP_HEADER)) -> Unit
+            marker == APP14 && startsWith(b, payload, ADOBE_HEADER) -> Unit
+            marker == APP0 && startsWith(b, payload, JFIF_HEADER) -> {
+                // A JFIF thumbnail is a small copy of the picture as shot, before any crop.
+                val thumb = payload + JFIF_THUMB_WIDTH
+                if (thumb + 2 <= end) {
+                    b.fill(0, thumb, end)
+                }
+            }
+            else -> b.fill(0, payload, end)
+        }
+        return null
     }
 
     /** One Extended XMP chunk (GUID, full length, offset, data) put into its packet in [packets]. */

@@ -47,8 +47,14 @@ internal object Mp4Location {
     /** Brands of HEIF/AVIF: an image container whose location (an Exif item) this does not read. */
     private val IMAGE_BRANDS = setOf("mif1", "mif2", "msf1", "heic", "heix", "heim", "heis", "hevc", "hevx", "avif", "avis")
 
-    /** Cut the location out of the MP4 clip in [b] from [from] to [to], in place. */
-    fun scrub(b: ByteArray, from: Int, to: Int) {
+    /**
+     * Cut the location out of the MP4 clip in [b] from [from] to [to], in place.
+     * [allMetadata] (TASK-715, decision 2026-12-14): every `udta`, `meta`
+     * and XMP box goes the same way, whole, and the creation and modification
+     * times of `mvhd`, `tkhd` and `mdhd` are zeroed; the samples and their
+     * tables stay.
+     */
+    fun scrub(b: ByteArray, from: Int, to: Int, allMetadata: Boolean = false) {
         val first = header(b, from, to, top = true)
         if (first.type != "ftyp") throw Malformed()
         val brands = (first.body until first.end step 4)
@@ -56,7 +62,7 @@ internal object Mp4Location {
             .map { String(b, it, 4, Charsets.ISO_8859_1) }
             .filterIndexed { i, _ -> i != 1 } // the minor version is not a brand
         if (brands.any { it in IMAGE_BRANDS } || brands.none { it in VIDEO_BRANDS }) throw Malformed()
-        walk(b, from, to, top = true)
+        walk(b, from, to, top = true, all = allMetadata)
     }
 
     private class Box(val type: String, val start: Int, val body: Int, val end: Int)
@@ -77,7 +83,12 @@ internal object Mp4Location {
         return Box(String(b, pos + 4, 4, Charsets.ISO_8859_1), pos, pos + headerSize, pos + size.toInt())
     }
 
-    private fun walk(b: ByteArray, from: Int, to: Int, top: Boolean = false) {
+    /** Boxes with a creation and a modification time right after the full-box header. */
+    private val TIMED = setOf("mvhd", "tkhd", "mdhd")
+    private const val TIMES_V0 = 8
+    private const val TIMES_V1 = 16
+
+    private fun walk(b: ByteArray, from: Int, to: Int, top: Boolean = false, all: Boolean = false) {
         var pos = from
         while (pos < to) {
             // QuickTime may end a `udta` list with a 32-bit zero.
@@ -85,7 +96,9 @@ internal object Mp4Location {
             val box = header(b, pos, to, top)
             when {
                 box.type == XYZ || box.type == LOCI -> free(b, box)
-                box.type in CONTAINERS -> walk(b, box.body, box.end)
+                all && (box.type == "udta" || box.type == "meta" || box.type == "XMP_" || box.type == "uuid") -> free(b, box)
+                all && box.type in TIMED -> times(b, box)
+                box.type in CONTAINERS -> walk(b, box.body, box.end, all = all)
                 box.type == "meta" -> meta(b, box)
                 box.type == "XMP_" -> xmp(b, box.body, box.end)
                 box.type == "uuid" && box.end - box.body >= XMP_UUID.size &&
@@ -93,6 +106,14 @@ internal object Mp4Location {
             }
             pos = box.end
         }
+    }
+
+    /** The creation and modification times of [box] zeroed: version 0 has 32-bit ones, version 1 64-bit. */
+    private fun times(b: ByteArray, box: Box) {
+        if (box.end - box.body < FULL_BOX) throw Malformed()
+        val length = if (b[box.body].toInt() == 1) TIMES_V1 else TIMES_V0
+        if (box.end - box.body < FULL_BOX + length) throw Malformed()
+        b.fill(0, box.body + FULL_BOX, box.body + FULL_BOX + length)
     }
 
     private fun xmp(b: ByteArray, from: Int, to: Int) {

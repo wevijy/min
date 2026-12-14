@@ -16,6 +16,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.min.android.media.ImageAttachment
 import org.min.android.media.PhotoLocation
+import org.min.android.media.PhotoMetadata
 import org.min.android.media.TestContainer
 import org.min.android.media.TestExif
 import org.min.android.service.OutgoingCopy
@@ -35,7 +36,8 @@ import java.io.ByteArrayOutputStream
  *   with it. A picture the person did not choose as the original still
  *   leaves without its location.
  * - TASK-715: the clean at the original is on request; it keeps the video
- *   and the gain map ([PhotoLocation.clean]).
+ *   and the gain map ([PhotoLocation.clean]). Since 2026-12-14 it takes all
+ *   metadata out, not only the place ([PhotoMetadata]).
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -138,8 +140,8 @@ class OriginalPhotoLocationTest {
     }
 
     /**
-     * TASK-713, after TASK-715: an original sent with its location removed on
-     * request leaves without it on either route, its pixels the same.
+     * TASK-713, after TASK-715: an original sent with its metadata removed on
+     * request leaves without its location on either route, its pixels the same.
      */
     @Test
     fun an_original_photo_leaves_without_its_location() {
@@ -147,7 +149,7 @@ class OriginalPhotoLocationTest {
         eachRoute(sources) { route, source ->
             TestExif.assertHasLocation(source)
             val out = sent(route, picture("jpg", source, isSaved = false, PhotoChoice.ORIGINAL_CLEANED), source)
-            TestExif.assertNoLocationSamePixels(source, out, TestExif.app1().size)
+            TestExif.assertNoMetadataSamePixels(source, out, TestExif.app1().size)
         }
     }
 
@@ -170,18 +172,21 @@ class OriginalPhotoLocationTest {
                 assertArrayEquals("not asked: byte for byte", source, kept.bytes)
                 val send = picture("jpg", source, false, PhotoChoice.ORIGINAL_CLEANED) as PictureSend.Inline
                 val out = send.bytes
-                assertFalse("asked: nothing was cut", send.cut)
+                assertTrue("asked: nothing is cut", runBlocking { PhotoMetadata.cleanOrCut(source) } is PhotoLocation.Scrubbed.Whole)
                 assertEquals("asked: every length kept", source.size, out.size)
                 assertFalse("asked: a latitude/longitude is still readable", TestExif.hasLatLong(TestExif.exif(out)))
                 for (raw in listOf(TestExif.rationals(TestExif.LATITUDE, false), TestContainer.bytes(TestContainer.XMP_LATITUDE))) {
                     assertFalse("asked: the coordinates are still in the bytes", TestExif.indexOf(out, raw) >= 0)
                 }
                 if (source === motion) {
+                    // Since 2026-12-14 the clip loses all its metadata boxes, not only the location ones.
+                    val samples = 64 + 8
                     assertArrayEquals(
-                        "the clip is in place, but for its location boxes",
-                        TestContainer.motionClip(scrubbed = true),
-                        out.copyOfRange(out.size - clip.size, out.size),
+                        "the clip is in place: its samples where they were",
+                        clip.copyOfRange(clip.size - samples, clip.size),
+                        out.copyOfRange(out.size - samples, out.size),
                     )
+                    assertFalse("the clip's location is gone", TestExif.indexOf(out, TestContainer.bytes(TestContainer.ISO6709)) >= 0)
                 } else {
                     val (at, size) = TestContainer.mpfSecondImage(out, mpfAt)
                     val outGain = out.copyOfRange(at, at + size)
@@ -199,20 +204,22 @@ class OriginalPhotoLocationTest {
 
     /**
      * TASK-715, fail closed as TASK-714: a part the clean cannot read is cut
-     * (and the send says so); a picture it cannot clean at all is not sent.
+     * (the preview says so before the send, `PhotoCutNoticeTest`); a picture
+     * it cannot clean at all is not sent.
      */
     @Test
     fun an_original_that_does_not_clean_is_cut_or_not_sent() {
         val photo = TestExif.photo(plain(320, 240))
         val odd = photo + TestExif.app1()
-        assertTrue("premise: the clean refuses it", PhotoLocation.clean(odd) is PhotoLocation.Clean.Refused)
+        assertTrue("premise: the clean refuses it", PhotoMetadata.clean(odd) is PhotoLocation.Clean.Refused)
+        assertTrue("the cut is known before the send", runBlocking { PhotoMetadata.cleanOrCut(odd) } is PhotoLocation.Scrubbed.Cut)
         val send = picture("jpg", odd, false, PhotoChoice.ORIGINAL_CLEANED) as PictureSend.Inline
-        assertTrue("the cut is named", send.cut)
-        TestExif.assertNoLocationSamePixels(photo, send.bytes, TestExif.app1().size)
+        TestExif.assertNoMetadataSamePixels(photo, send.bytes, TestExif.app1().size)
 
-        val png = ByteArrayOutputStream().also { plain(32, 24).compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-        assertEquals("not a JPEG: not sent", PictureSend.Unclean, picture("png", png, false, PhotoChoice.ORIGINAL_CLEANED))
-        assertTrue("live control: the same PNG as is", picture("png", png, false, PhotoChoice.ORIGINAL) is PictureSend.Inline)
+        // A GIF: not a format the clean reads (JPEG, PNG, WebP, HEIC).
+        val gif = TestContainer.bytes("GIF89a") + ByteArray(32)
+        assertEquals("not a format it reads: not sent", PictureSend.Unclean, picture("gif", gif, false, PhotoChoice.ORIGINAL_CLEANED))
+        assertTrue("live control: the same GIF as is", picture("gif", gif, false, PhotoChoice.ORIGINAL) is PictureSend.Inline)
     }
 
     /**
@@ -238,11 +245,11 @@ class OriginalPhotoLocationTest {
             Triple("a segment that does not parse, a clip behind it", broken, listOf(TestContainer.bytes(TestContainer.ISO6709))),
         ).map { (name, source, planted) ->
             try {
-                assertTrue("$name: premise, the clean refuses it", PhotoLocation.clean(source) is PhotoLocation.Clean.Refused)
+                assertTrue("$name: premise, the clean refuses it", PhotoMetadata.clean(source) is PhotoLocation.Clean.Refused)
                 for (needle in planted) assertTrue("$name: premise, planted", TestExif.indexOf(source, needle) >= 0)
                 val send = picture("jpg", source, false, PhotoChoice.ORIGINAL_CLEANED)
                 // Execution proof: which way each shape went, in the report's stdout.
-                println("$name: ${if (send is PictureSend.Inline) "sent, cut=${send.cut}" else send.toString()}")
+                println("$name: ${if (send is PictureSend.Inline) "sent" else send.toString()}")
                 when (send) {
                     PictureSend.Unclean -> Unit
                     is PictureSend.Inline -> for (needle in planted) {

@@ -143,6 +143,35 @@ internal object TestExif {
         assertArrayEquals("the same pixels", pixels(before!!), pixels(after!!))
     }
 
+    /**
+     * TASK-715: [sent] has no metadata the platform reader finds — no
+     * location, no camera — but keeps the orientation; its image data after
+     * the metadata segment ([segmentSize] bytes after the SOI) is [source]'s
+     * byte for byte, and so are the decoded pixels.
+     */
+    fun assertNoMetadataSamePixels(source: ByteArray, sent: ByteArray, segmentSize: Int) {
+        val exif = exif(sent)
+        assertFalse("a latitude/longitude is still readable", hasLatLong(exif))
+        for (tag in listOf(ExifInterface.TAG_GPS_LATITUDE, ExifInterface.TAG_MAKE)) {
+            assertNull("$tag is still there", exif.getAttribute(tag))
+        }
+        for (raw in listOf(rationals(LATITUDE, false), rationals(LONGITUDE, false))) {
+            assertFalse("the coordinates are still in the bytes", indexOf(sent, raw) >= 0)
+        }
+        assertEquals("the orientation stays", ORIENTATION, exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 0))
+        val tail = source.copyOfRange(2 + segmentSize, source.size)
+        assertArrayEquals(
+            "the image data after the metadata is the same bytes",
+            tail,
+            sent.copyOfRange(sent.size - tail.size, sent.size),
+        )
+        val before = BitmapFactory.decodeByteArray(source, 0, source.size)
+        val after = BitmapFactory.decodeByteArray(sent, 0, sent.size)
+        assertNotNull(before)
+        assertNotNull("the sent bytes decode", after)
+        assertArrayEquals("the same pixels", pixels(before!!), pixels(after!!))
+    }
+
     private fun pixels(b: Bitmap) = IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height) }
 
     fun indexOf(haystack: ByteArray, needle: ByteArray): Int {

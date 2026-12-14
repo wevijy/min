@@ -70,8 +70,10 @@ fun PrivacySettingsScreen(
 }
 
 /**
- * TASK-715 (decision 2026-12-13): the place a picture was taken, out of
- * what the paperclip's "File" sends. Off by default: "File" goes as picked.
+ * TASK-715 (decisions 2026-12-13, 2026-12-14): a photo's metadata
+ * (place, camera, time) out of what the paperclip's "File" sends; the text
+ * says what goes and what stays, since nothing is said at the send. Off by
+ * default: "File" goes as picked.
  */
 @Composable
 private fun FilesGroup() {

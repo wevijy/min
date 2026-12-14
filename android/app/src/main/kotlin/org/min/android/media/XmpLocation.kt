@@ -75,6 +75,130 @@ internal object XmpLocation {
         return false
     }
 
+    /**
+     * TASK-715 (decision 2026-12-14): blank, in place, every top-level
+     * property of the XMP text in [b] from [from] to [to] but the ones a
+     * motion photo and an Ultra HDR picture are held together by
+     * ([isStructural]); a property's subtree goes with it. What stays is the
+     * RDF frame (`x:xmpmeta`, `rdf:RDF`, `rdf:Description` with its
+     * `rdf:*` and `xmlns*` attributes). A prefix is read through its
+     * `xmlns:` binding, so a writer's choice of prefix does not matter; a
+     * prefix bound to two namespaces, or a structure this does not know,
+     * throws [Malformed]. A second pass checks that nothing else is left.
+     * Returns whether a structural property is left: without one the packet
+     * is an empty frame, and the caller zeroes it whole.
+     */
+    fun keepStructure(b: ByteArray, from: Int, to: Int): Boolean {
+        val namespaces = namespaces(b, from, to)
+        properties(b, from, to, namespaces, blank = true)
+        val (unwanted, kept) = properties(b, from, to, namespaces, blank = false)
+        if (unwanted != 0) throw Malformed()
+        return kept != 0
+    }
+
+    /** `GCamera` properties a motion photo needs; the rest of the namespace is camera data (`HdrPlusMakernote`). */
+    private val MOTION_PHOTO = setOf(
+        "MotionPhoto", "MotionPhotoVersion", "MotionPhotoPresentationTimestampUs",
+        "MicroVideo", "MicroVideoVersion", "MicroVideoOffset", "MicroVideoPresentationTimestampUs",
+    )
+    private const val GCAMERA = "http://ns.google.com/photos/1.0/camera/"
+    private val WHOLE_NAMESPACES = setOf(
+        "http://ns.google.com/photos/1.0/container/",
+        "http://ns.google.com/photos/1.0/container/item/",
+        "http://ns.adobe.com/hdr-gain-map/1.0/",
+    )
+    private const val RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+    private const val X = "adobe:ns:meta/"
+
+    /** Whether the property [local] of the namespace [uri] holds a motion photo or an Ultra HDR picture together. */
+    fun isStructural(uri: String?, local: String): Boolean =
+        uri in WHOLE_NAMESPACES || (uri == GCAMERA && local in MOTION_PHOTO)
+
+    /** Every `xmlns:prefix` binding of the text; a prefix bound twice to different namespaces is [Malformed]. */
+    private fun namespaces(b: ByteArray, from: Int, to: Int): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        val x = Tokens(b, from, to)
+        var tag = x.next(from)
+        while (tag != null) {
+            for (a in tag.attributes) {
+                val prefix = when {
+                    a.name == "xmlns" -> ""
+                    a.name.startsWith("xmlns:") -> a.name.substringAfter(':')
+                    else -> continue
+                }
+                if (out.put(prefix, a.value)?.let { it != a.value } == true) throw Malformed()
+            }
+            tag = x.next(tag.end)
+        }
+        return out
+    }
+
+    /**
+     * Walk the RDF frame; each top-level property that is not structural is
+     * blanked when [blank], and counted either way (so the second pass
+     * counts what is left); the structural ones are counted as kept.
+     */
+    private fun properties(b: ByteArray, from: Int, to: Int, ns: Map<String, String>, blank: Boolean): Pair<Int, Int> {
+        fun uri(name: String) = ns[if (':' in name) name.substringBefore(':') else ""]
+        fun local(name: String) = name.substringAfterLast(':')
+        fun isFrame(name: String, uri: String, local: String) = uri(name) == uri && local(name) == local
+        fun keep(name: String) = isStructural(uri(name), local(name))
+        var unwanted = 0
+        var kept = 0
+        val x = Tokens(b, from, to)
+        // The open elements of the frame: x:xmpmeta, rdf:RDF, then a node element.
+        val stack = ArrayDeque<String>()
+        var tag = x.next(from)
+        while (tag != null) {
+            var resume = tag.end
+            when (tag.kind) {
+                Kind.OTHER -> Unit
+                Kind.CLOSE -> if (stack.removeLastOrNull() != tag.name) throw Malformed()
+                Kind.OPEN, Kind.EMPTY -> {
+                    val parent = stack.lastOrNull()
+                    val node = parent != null && isFrame(parent, RDF, "RDF")
+                    when {
+                        // A property of a node: kept with its subtree, or blanked with it.
+                        parent != null && !node && !isFrame(parent, X, "xmpmeta") -> {
+                            val end = if (tag.kind == Kind.EMPTY) tag.end else x.close(tag)
+                            if (keep(tag.name)) {
+                                kept++
+                            } else {
+                                unwanted++
+                                if (blank) b.fill(SPACE, tag.start, end)
+                            }
+                            resume = end
+                        }
+                        node && !isFrame(tag.name, RDF, "Description") -> {
+                            // A typed node: its properties are not read one by one.
+                            val end = if (tag.kind == Kind.EMPTY) tag.end else x.close(tag)
+                            unwanted++
+                            if (blank) b.fill(SPACE, tag.start, end)
+                            resume = end
+                        }
+                        node || isFrame(tag.name, RDF, "RDF") || isFrame(tag.name, X, "xmpmeta") -> {
+                            for (a in tag.attributes) {
+                                val frame = a.name == "xmlns" || a.name.startsWith("xmlns:") || uri(a.name) == RDF
+                                if (frame) continue
+                                if (node && keep(a.name)) {
+                                    kept++
+                                    continue
+                                }
+                                unwanted++
+                                if (blank) b.fill(SPACE, a.start, a.end)
+                            }
+                            if (tag.kind == Kind.OPEN) stack.addLast(tag.name)
+                        }
+                        else -> throw Malformed()
+                    }
+                }
+            }
+            tag = x.next(resume)
+        }
+        if (stack.isNotEmpty()) throw Malformed()
+        return unwanted to kept
+    }
+
     /** The values of every attribute whose local name is [local], on tags that pass [where]. */
     fun attributes(b: ByteArray, from: Int, to: Int, local: String, where: (Map<String, String>) -> Boolean = { true }): List<String> {
         val out = mutableListOf<String>()

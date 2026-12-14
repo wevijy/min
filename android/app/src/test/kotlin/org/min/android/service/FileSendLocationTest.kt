@@ -15,6 +15,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.min.android.media.TestContainer
 import org.min.android.media.TestExif
+import org.min.android.media.TestMetadata
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayInputStream
@@ -23,7 +24,7 @@ import java.io.InputStream
 
 /**
  * TASK-715 (decision 2026-12-13): the paperclip's "File" goes byte for
- * byte; the setting "remove the place from sent files", off by default,
+ * byte; the setting "remove metadata from photos", off by default,
  * cleans a picture told by its content. What the seal reads is judged the way
  * `MessageActions.sendFile` wires it: the copy when there is one, else the
  * picked file.
@@ -58,6 +59,7 @@ class FileSendLocationTest {
         return source to bytes
     }
 
+    /** TASK-715 (rework 2026-12-14): all metadata, and PNG/WebP/HEIC as well as JPEG. */
     @Test
     fun a_file_send_strips_metadata_only_when_the_flag_is_on() {
         val photo = TestExif.photo(bitmap())
@@ -68,10 +70,10 @@ class FileSendLocationTest {
         assertEquals(FileSendSource.AsPicked, off)
         assertArrayEquals("off: byte for byte", photo, sent(photo, on = false).second)
 
-        // On: the same picture without its location, the pixels the same.
+        // On: the same picture without its metadata, the pixels the same.
         val (on, out) = sent(photo, on = true)
         assertTrue("on: cleaned, $on", on is FileSendSource.Cleaned)
-        TestExif.assertNoLocationSamePixels(photo, out, TestExif.app1().size)
+        TestExif.assertNoMetadataSamePixels(photo, out, TestExif.app1().size)
 
         // On, told by content: a JPEG under another name is cleaned too.
         val (renamed, _) = sent(photo, on = true, name = "notes.bin")
@@ -84,21 +86,32 @@ class FileSendLocationTest {
         assertEquals("the clip stays", motion.size, motionOut.size)
         assertFalse("no location in the motion photo", TestExif.hasLatLong(TestExif.exif(motionOut)))
 
-        // On, not a JPEG: read no further than its first bytes, sent as it is.
+        // On, a PNG with Exif and text chunks: cleaned too, told by content.
         val png = ByteArrayOutputStream().also { bitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-        val counted = Counted(png)
+        val tagged = TestMetadata.png(png, TestMetadata.xmpText())
+        val (pngSource, pngOut) = sent(tagged, on = true, name = "IMG_0002.jpg")
+        assertTrue("a PNG is cleaned, $pngSource", pngSource is FileSendSource.Cleaned)
+        assertEquals("no metadata in the PNG", emptyList<String>(), TestMetadata.found(pngOut))
+
+        // On, not a photo: read no further than its first bytes, sent as it is.
+        val pdf = TestContainer.bytes("%PDF-1.7\n") + ByteArray(4096) { it.toByte() }
+        val counted = Counted(pdf)
         assertEquals(FileSendSource.AsPicked, runBlocking { fileSendSource(true) { counted } })
-        assertTrue("a PNG is not read into memory (${counted.read} B read)", counted.read <= 3)
-        assertArrayEquals("a PNG named .jpg goes as is", png, sent(png, on = true, name = "IMG_0002.jpg").second)
+        assertTrue("a PDF is not read into memory (${counted.read} B read)", counted.read <= 12)
+        assertArrayEquals("a PDF named .jpg goes as is", pdf, sent(pdf, on = true, name = "IMG_0003.jpg").second)
     }
 
-    /** Fail closed: a JPEG whose location the clean cannot remove is not sent; one it cuts is named. */
+    /**
+     * Fail closed: a photo whose metadata the clean cannot remove is not
+     * sent; a part it cannot clean is cut, unsaid after the send (the
+     * setting's text says it, decision 2026-12-14).
+     */
     @Test
     fun a_file_that_does_not_clean_is_not_sent_as_is() {
         val photo = TestExif.photo(bitmap())
         val (cut, out) = sent(photo + TestExif.app1(), on = true)
-        assertTrue("a trailer that does not clean is cut, $cut", cut is FileSendSource.Cleaned && cut.cut)
-        TestExif.assertNoLocationSamePixels(photo, out, TestExif.app1().size)
+        assertTrue("a trailer that does not clean is cut, $cut", cut is FileSendSource.Cleaned)
+        TestExif.assertNoMetadataSamePixels(photo, out, TestExif.app1().size)
         val big = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()) + ByteArray(33 * 1024 * 1024)
         assertEquals("over the ceiling: not sent", FileSendSource.Refused, runBlocking { fileSendSource(true) { big.inputStream() } })
     }

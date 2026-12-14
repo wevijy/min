@@ -88,9 +88,11 @@ internal object TestContainer {
      * A motion clip: `ftyp`, `moov` (a track whose `stco` points into `mdat`,
      * the track's `udta/loci`, the movie's `udta/©xyz` and a QuickTime `meta`
      * with a location key), `mdat`. [scrubbed]: what the clean must make of
-     * it, every location box a `free` box of the same size.
+     * it, every location box a `free` box of the same size. [camera]
+     * (TASK-715): the movie's `udta` also names the camera (`©mak`, a box the
+     * location-only clean keeps), and `mvhd` carries a creation time.
      */
-    fun motionClip(scrubbed: Boolean = false): ByteArray {
+    fun motionClip(scrubbed: Boolean = false, camera: Boolean = false): ByteArray {
         val ftyp = box("ftyp", bytes("mp42\u0000\u0000\u0000\u0000isommp42"))
         val loci = location(
             bytes("loci"),
@@ -121,7 +123,10 @@ internal object TestContainer {
                     box("mdia", box("mdhd", ByteArray(24)) + box("minf", box("stbl", stco))) +
                     box("udta", loci),
             )
-            val moov = box("moov", box("mvhd", ByteArray(100)) + trak + box("udta", xyz) + meta)
+            val mak = if (camera) box(byteArrayOf(0xA9.toByte()) + bytes("mak"), bytes(TestMetadata.MAKE)) else ByteArray(0)
+            // mvhd version 0: creation and modification times right after the full-box header.
+            val mvhd = ByteArray(100).also { if (camera) int32(0x7FFF_0000).copyInto(it, 4) }
+            val moov = box("moov", box("mvhd", mvhd) + trak + box("udta", xyz + mak) + meta)
             return ftyp + moov + box("mdat", SAMPLES)
         }
         val draft = layout(0)

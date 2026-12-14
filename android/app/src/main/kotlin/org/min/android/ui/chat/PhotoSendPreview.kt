@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import android.graphics.BitmapFactory
+import androidx.annotation.StringRes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -57,6 +58,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.min.android.R
 import org.min.android.media.ImageAttachment
+import org.min.android.media.PhotoLocation
+import org.min.android.media.PhotoMetadata
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.switchRow
@@ -101,13 +104,16 @@ internal fun originalCostRatio(originalBytes: Int, shrunkBytes: Int): Int {
  * [onSend] keeps the TASK-708 contract: [PhotoChoice.isOriginal] is true
  * only for the picked file's own bytes, the only ones that may take the file
  * route. TASK-716: the original chosen here goes byte for byte, and the
- * banner says it carries the place it was taken; TASK-715: a switch in the
- * banner removes the place, keeping the video and the HDR layer.
+ * banner says what it carries; TASK-715: a switch in the banner removes its
+ * metadata, keeping the video and the HDR layer, and what the clean makes of
+ * it is said there, before the send ([originalNote]).
+ *
+ * TASK-727: the picture and the choices live in [state], a view model of the
+ * chat screen, so a recreated activity shows the same preview.
  */
 @Composable
 internal fun PhotoSendPreview(
-    original: ByteArray,
-    encoded: ImageAttachment.Encoded,
+    state: PendingPhoto,
     caption: String,
     onCaption: (String) -> Unit,
     originalRefused: Boolean,
@@ -122,7 +128,7 @@ internal fun PhotoSendPreview(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         SystemBarIconsForTheme()
-        PhotoSendContent(original, encoded, caption, onCaption, originalRefused, limitText, onSend, onDismiss)
+        PhotoSendContent(state, caption, onCaption, originalRefused, limitText, onSend, onDismiss)
     }
 }
 
@@ -149,8 +155,7 @@ private const val HALF_LUMINANCE = 0.5f
 
 @Composable
 private fun PhotoSendContent(
-    original: ByteArray,
-    encoded: ImageAttachment.Encoded,
+    state: PendingPhoto,
     caption: String,
     onCaption: (String) -> Unit,
     originalRefused: Boolean,
@@ -159,9 +164,12 @@ private fun PhotoSendContent(
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val picked = state.picked ?: return
+    val original = picked.original
+    val encoded = picked.encoded
     val choice = encoded.recompressed
-    var originalChosen by rememberSaveable { mutableStateOf(false) }
-    var cleanOriginal by rememberSaveable { mutableStateOf(false) }
+    val originalChosen = state.originalChosen
+    val cleanOriginal = state.cleanOriginal
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -172,8 +180,8 @@ private fun PhotoSendContent(
             Icon(MinIcons.X, stringResource(R.string.photo_preview_close), tint = MaterialTheme.colorScheme.onSurface)
         }
         PhotoPicture(encoded.bytes, Modifier.weight(1f))
-        PhotoCost(original.size, encoded.bytes.size, choice, originalChosen, onBack = { originalChosen = false }) {
-            OriginalLocation(cleanOriginal, onClean = { cleanOriginal = it })
+        PhotoCost(original.size, encoded.bytes.size, choice, originalChosen, onBack = { state.originalChosen = false }) {
+            OriginalMetadata(original, cleanOriginal, onClean = { state.cleanOriginal = it })
         }
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
@@ -186,7 +194,7 @@ private fun PhotoSendContent(
                 choice = choice,
                 originalRefused = originalRefused,
                 limitText = limitText,
-                onChooseOriginal = { originalChosen = true },
+                onChooseOriginal = { state.originalChosen = true },
                 onSend = {
                     when {
                         !choice -> onSend(encoded.type, encoded.bytes, PhotoChoice.ONLY)
@@ -326,19 +334,55 @@ private fun PhotoSendButton(
     }
 }
 
+/** TASK-715: what [PhotoMetadata.cleanOrCut] makes of the original, while it is worked out: `null`. */
+internal typealias OriginalClean = PhotoLocation.Scrubbed?
+
 /**
- * TASK-716: what the original carries, one line — as is, with the place it
- * was taken and the camera's data; TASK-715: the switch that removes the
- * place, the video and the HDR layer kept. The whole row is the switch.
+ * The line under the original in its banner, said before anything leaves
+ * (TASK-715, decision 2026-12-14: "say it before, or not at all").
+ *
+ * - Not cleaned (TASK-716, decision 2026-12-14): a photo from the
+ *   picker already lost its place to Android (an app without
+ *   `ACCESS_MEDIA_LOCATION` gets it blanked), and the camera's data goes;
+ *   one that still reads a place ([located], measured on the bytes) says
+ *   so. `null` while it is measured: no line rather than a wrong one.
+ * - Cleaned: what the clean made of it — whole, a part cut off (the video
+ *   or the HDR layer), or not at all (it is not sent).
+ */
+@StringRes
+internal fun originalNote(clean: Boolean, located: Boolean?, cleaned: OriginalClean): Int? = when {
+    !clean -> when (located) {
+        null -> null
+        true -> R.string.photo_original_as_is
+        false -> R.string.photo_original_camera_data
+    }
+    cleaned == null -> R.string.photo_original_cleaning
+    cleaned is PhotoLocation.Scrubbed.Whole -> R.string.photo_original_cleaned
+    cleaned is PhotoLocation.Scrubbed.Cut -> R.string.photo_original_cut
+    else -> R.string.photo_original_unclean
+}
+
+/**
+ * TASK-716: what the original carries, one line ([originalNote]); TASK-715:
+ * the switch that removes its metadata, the video and the HDR layer kept.
+ * The whole row is the switch. Both measures run off the main thread.
  */
 @Composable
-private fun OriginalLocation(clean: Boolean, onClean: (Boolean) -> Unit) {
-    Text(
-        stringResource(if (clean) R.string.photo_original_location_cleaned else R.string.photo_original_as_is),
-        color = MaterialTheme.minColors.accentInk,
-        style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(top = MinSpacing.s4).chatTag(ChatElement.PHOTO_ORIGINAL_NOTE),
-    )
+private fun OriginalMetadata(original: ByteArray, clean: Boolean, onClean: (Boolean) -> Unit) {
+    val located by produceState<Boolean?>(initialValue = null, key1 = original) {
+        value = withContext(Dispatchers.Default) { PhotoLocation.located(original) }
+    }
+    val cleaned by produceState<OriginalClean>(initialValue = null, key1 = original, key2 = clean) {
+        value = if (clean) PhotoMetadata.cleanOrCut(original) else null
+    }
+    originalNote(clean, located, cleaned)?.let { note ->
+        Text(
+            stringResource(note),
+            color = MaterialTheme.minColors.accentInk,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = MinSpacing.s4).chatTag(ChatElement.PHOTO_ORIGINAL_NOTE),
+        )
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()

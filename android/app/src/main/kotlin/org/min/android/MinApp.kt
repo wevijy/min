@@ -840,9 +840,11 @@ class MinApp : Application() {
         set(value) = prefs.edit().putBoolean(KEY_ASK_NO_FORWARD, value).apply()
 
     /**
-     * TASK-715 (decision 2026-12-13): remove the place a picture was
-     * taken from what the paperclip's "File" sends. Default **OFF**: "File"
-     * goes byte for byte, as the person picked it.
+     * TASK-715 (decisions 2026-12-13, 2026-12-14): remove a photo's
+     * metadata (place, camera, time; `PhotoMetadata`) from what the
+     * paperclip's "File" sends. Default **OFF**: "File" goes byte for byte,
+     * as the person picked it. The name and the key stay from when it
+     * removed only the place.
      */
     var removeFileLocation: Boolean
         get() = prefs.getBoolean(KEY_REMOVE_FILE_LOCATION, false)
