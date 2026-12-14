@@ -34,6 +34,12 @@ import uniffi.min_ffi.NodeEvent
  * file whose offer was not kept (evicted past [MAX_OFFERS], or offered
  * before this was kept) is still told without a name.
  *
+ * TASK-749 (decided 2026-12-14): with Min open a finished file follows the
+ * message rule (TASK-736): a file in the chat on screen says nothing, the
+ * bubble shows it; a file in any other chat, or with the chat list on
+ * screen, is told. A sender this process does not know is told too: whether
+ * its chat is on screen cannot be said.
+ *
  * `@Synchronized`: events come from the event loop, [clear] from the
  * binder collector.
  */
@@ -71,25 +77,30 @@ internal class FileDoneNotice(
     // Files told since Min was last in front, by sender; `null` = not known here.
     private val done = LinkedHashMap<String?, Int>()
 
-    /** Every event the node gives; [backgrounded] — Min is not on screen. */
+    /**
+     * Every event the node gives; [backgrounded] — Min is not on screen;
+     * [openChat] — the chat on screen while it is
+     * ([org.min.android.di.AppContainer.openChat]), `null` for none.
+     */
     @Synchronized
-    fun onEvent(ev: NodeEvent, backgrounded: Boolean) {
+    fun onEvent(ev: NodeEvent, backgrounded: Boolean, openChat: String? = null) {
         when (ev) {
             is NodeEvent.LxmfReceived -> ev.fileIdHex?.let {
                 senders[it.lowercase()] = ev.sourceHashHex
                 keep()
             }
-            is NodeEvent.FileTransfer -> onTransfer(ev.fileIdHex.lowercase(), ev.status, backgrounded)
+            is NodeEvent.FileTransfer -> onTransfer(ev.fileIdHex.lowercase(), ev.status, backgrounded, openChat)
             else -> Unit
         }
     }
 
-    private fun onTransfer(fileId: String, status: FileTransferStatus, backgrounded: Boolean) {
+    private fun onTransfer(fileId: String, status: FileTransferStatus, backgrounded: Boolean, openChat: String?) {
         val ended = status == FileTransferStatus.Done || status is FileTransferStatus.Refused
         if (!ended) return
         val sender = senders.remove(fileId)?.also { keep() }
-        // In front, the chat's bubble shows the file.
-        if (status != FileTransferStatus.Done || !backgrounded) return
+        if (status != FileTransferStatus.Done) return
+        // TASK-749: in front, the chat on screen shows the file in its bubble.
+        if (!backgrounded && sender != null && openChat != null && MissedSource.isChat(sender, openChat)) return
         if (sender != null && silenced(sender)) return
         // TASK-540, decided 2026-11-01: "Nothing" means no file notice at all.
         if (level() == NotificationContent.NOTHING) return
@@ -97,11 +108,23 @@ internal class FileDoneNotice(
         post()
     }
 
-    /** Min came to the front: the chats show the files now. */
+    /**
+     * Min is on screen: on its return ([returned]) the chats show every file
+     * told; while it stays open, the chat that opens ([openChat]) shows its
+     * own, and the others stay told (TASK-749).
+     */
     @Synchronized
-    fun clear() {
-        done.clear()
-        context.getSystemService(NotificationManager::class.java).cancel(notificationId)
+    fun clear(returned: Boolean = true, openChat: String? = null) {
+        val before = done.size
+        if (returned) {
+            done.clear()
+        } else if (openChat != null) {
+            done.keys.removeAll { it != null && MissedSource.isChat(it, openChat) }
+        }
+        when {
+            done.isEmpty() -> context.getSystemService(NotificationManager::class.java).cancel(notificationId)
+            done.size != before -> post()
+        }
     }
 
     private fun post() {

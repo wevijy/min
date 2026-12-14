@@ -100,8 +100,8 @@ class FileDoneNoticeTest {
         // background, and takes it down when Min comes to the front.
         val service = MainSourceTree.file("service/MinService.kt").readText()
         val sites = mapOf(
-            "feed" to Regex("""fileDone\.onEvent\(ev, AppContainer\.binder\.value == null\)"""),
-            "clear" to Regex("""fileDone\.clear\(\)"""),
+            "feed" to Regex("""fileDone\.onEvent\(ev, AppContainer\.binder\.value == null, AppContainer\.openChat\.value\)"""),
+            "clear" to Regex("""fileDone\.clear\(returned, chat\)"""),
         )
         assertEquals(mapOf("feed" to 1, "clear" to 1), sites.mapValues { (_, re) -> re.findAll(service).count() })
     }
@@ -144,9 +144,40 @@ class FileDoneNoticeTest {
         assertEquals("muted", null, shown())
 
         val open = notice()
-        open.onEvent(offer(OTHER), backgrounded = false)
-        open.onEvent(done(OTHER), backgrounded = false)
-        assertEquals("Min is open: the bubble shows it", null, shown())
+        open.onEvent(offer(OTHER), backgrounded = false, openChat = SRC)
+        open.onEvent(done(OTHER), backgrounded = false, openChat = SRC)
+        assertEquals("Min is open on the chat: the bubble shows it", null, shown())
+    }
+
+    /**
+     * TASK-749 (decided 2026-12-14): with Min open a finished file follows the
+     * message rule. A file in a chat that is not on screen, or with the list
+     * on screen, is told; one in the chat on screen is not. Opening that
+     * chat takes its file down, opening another leaves it.
+     */
+    @Test
+    fun a_finished_file_notifies_while_the_app_is_open() {
+        val files = notice()
+        files.onEvent(offer(), backgrounded = false, openChat = SRC)
+        files.onEvent(done(), backgrounded = false, openChat = SRC)
+        assertEquals("the chat on screen: its bubble shows the file", null, shown())
+
+        files.onEvent(offer(OTHER), backgrounded = false, openChat = ANOTHER_CHAT)
+        files.onEvent(done(OTHER), backgrounded = false, openChat = ANOTHER_CHAT)
+        assertEquals(
+            "another chat on screen: the file is told",
+            listOf("Anna", app.getString(R.string.notif_file_done)),
+            shown()?.texts(),
+        )
+        files.clear(returned = false, openChat = ANOTHER_CHAT)
+        assertTrue("opening another chat leaves it", shown() != null)
+        files.clear(returned = false, openChat = SRC)
+        assertEquals("opening the file's chat takes it down", null, shown())
+
+        val list = notice()
+        list.onEvent(offer(), backgrounded = false, openChat = null)
+        list.onEvent(done(), backgrounded = false, openChat = null)
+        assertTrue("the chat list on screen: the file is told", shown() != null)
     }
 
     @Test
@@ -200,6 +231,7 @@ class FileDoneNoticeTest {
         const val SRC = "00112233445566778899aabbccddeeff"
         const val FILE = "0f0e0d0c0b0a09080706050403020100"
         const val OTHER = "ffeeddccbbaa99887766554433221100"
+        const val ANOTHER_CHAT = "99887766554433221100ffeeddccbbaa"
         const val FILE_NAME = "passport-scan.pdf"
     }
 }

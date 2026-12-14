@@ -767,7 +767,7 @@ class MinService : Service() {
                 if (!shown) return@collect
                 val gone = missed.forgetChats { MissedSource.clearsNow(it, returned, chat) }
                 if (gone) postMissed(quiet = true)
-                fileDone.clear()
+                fileDone.clear(returned, chat)
             }
     }
 
@@ -855,8 +855,9 @@ class MinService : Service() {
             // TASK-505: a message erased "for everyone" leaves the notification too;
             // TASK-520: so does one its disappearing timer erased.
             MissedSource.deletedOf(ev)?.let { (key, ts) -> if (missed.forget(key, ts)) postMissed(quiet = true) }
-            // TASK-527: a file pulled whole while Min is in the background is told.
-            fileDone.onEvent(ev, AppContainer.binder.value == null)
+            // TASK-527: a file pulled whole while Min is in the background is told;
+            // TASK-749: with Min open too, unless its chat is on screen.
+            fileDone.onEvent(ev, AppContainer.binder.value == null, AppContainer.openChat.value)
             updateNotification()
             eventFanout.emit(ev)
         }
