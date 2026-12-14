@@ -5,7 +5,6 @@ import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.PreviewLabels
 import org.min.android.ui.chat.ReplyTarget
-import org.min.android.ui.chat.chatPreviewText
 import org.min.android.ui.chat.previewText
 import org.min.android.ui.chat.sendFailureOf
 import uniffi.min_ffi.HistoryItem
@@ -16,7 +15,7 @@ import uniffi.min_ffi.HistoryItem
  * Rows append without clearing, so a second full pass doubles every chat.
  * With [only] set, that peer is rebuilt from scratch and every other chat
  * is left untouched (UNBLOCK-DUPLICATES-HISTORY). [labels] name a voice
- * note and a photo in the chat list (`chatPreviewText`).
+ * note and a photo in the chat list (`previewText`).
  */
 internal fun mergeHistory(
     items: List<HistoryItem>,
@@ -57,19 +56,15 @@ internal fun mergeHistory(
         val id =
             if (h.mine) h.sendId ?: "snd-hist-${h.timestampMs}-${list.size}"
             else "rx-${h.timestampMs}-${h.peerHashHex.take(8)}-${list.size}"
-        list.add(shownLive ?: h.toChatMsg(id))
+        val msg = shownLive ?: h.toChatMsg(id)
+        list.add(msg)
         val prev = chatMap[h.peerHashHex]
         chatMap[h.peerHashHex] = ChatPreview(
             peerHashHex = h.peerHashHex,
             name = nameFor(h.peerHashHex),
-            lastText = chatPreviewText(
-                // TASK-515 (2): the line shows the edit, as the bubble does.
-                h.editContent ?: h.text,
-                image = h.imageType != null,
-                fileName = h.fileName,
-                voice = h.voice,
-                labels = labels,
-            ),
+            // TASK-515 (2): the line shows the edit, as the bubble does.
+            // TASK-700: and the stub of a message this version cannot show.
+            lastText = msg.previewText(labels),
             lastMs = h.timestampMs,
             unread = (prev?.unread ?: 0) + if (!h.mine && !h.read && shownLive == null) 1 else 0,
         )

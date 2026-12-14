@@ -19,7 +19,7 @@ import uniffi.min_ffi.MsgStatus as FfiMsgStatus
 class ChatDisplayTest {
 
     private val peer = "a".repeat(48)
-    private val labels = PreviewLabels("Voice message", "Photo")
+    private val labels = PreviewLabels("Voice message", "Photo", "Needs a newer Min")
 
     private fun incoming(id: String, timeMs: Long = 1L) =
         ChatMsg(id = id, mine = false, text = id, timeMs = timeMs)

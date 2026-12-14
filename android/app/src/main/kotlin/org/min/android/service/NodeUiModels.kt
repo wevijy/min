@@ -120,6 +120,17 @@ data class ChannelPost(
     val sendFailed: Boolean = false,
 )
 
+/**
+ * TASK-700 (2): a received post with nothing to show — the core keeps the
+ * channel of a post this version does not understand and empties the rest
+ * (TASK-686). Our own post is never blank: the composer sends none.
+ */
+fun ChannelPost.needsNewerApp(): Boolean = content.isBlank()
+
+/** TASK-700 (2): the channel's chat-list line for its last [post]; [stub] for one [needsNewerApp]. */
+internal fun channelPostLine(post: ChannelPost, stub: String): String =
+    if (post.needsNewerApp()) stub else post.content
+
 data class NodeUiState(
     /**
      * `FFI-CONFIG-ERRORS-SWALLOWED`: the node IS RUNNING, but not with the settings

@@ -182,8 +182,12 @@ data class ChatPreview(
     val unread: Int,
 )
 
-/** The chat list's words for a message without text, in the user's language. */
-internal data class PreviewLabels(val voice: String, val photo: String)
+/**
+ * The chat list's words for a message without text, in the user's language.
+ * [needsNewerApp] is the stub of a message this version cannot show
+ * (TASK-700), the words its bubble says.
+ */
+internal data class PreviewLabels(val voice: String, val photo: String, val needsNewerApp: String)
 
 /**
  * TASK-415: the chat list's line for a message — its text, else what it
@@ -207,9 +211,15 @@ internal fun chatPreviewText(
 }
 
 /**
- * The chat list's line when this message becomes the last one again (the one
- * after it was deleted): the edit wins over the original text, and a message
- * without text goes by what it carries, as on arrival.
+ * The chat list's line for this message, on arrival, from the history, and
+ * when it becomes the last one again (the one after it was deleted): the
+ * edit wins over the original text, and a message without text goes by what
+ * it carries. TASK-700: one this version cannot show ([needsNewerApp]) says
+ * what its bubble says.
  */
 internal fun ChatMsg.previewText(labels: PreviewLabels): String =
-    chatPreviewText(editContent ?: text, imageType != null, fileName, voice, labels)
+    if (needsNewerApp()) {
+        labels.needsNewerApp
+    } else {
+        chatPreviewText(editContent ?: text, imageType != null, fileName, voice, labels)
+    }

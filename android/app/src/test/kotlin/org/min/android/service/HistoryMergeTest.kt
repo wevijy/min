@@ -17,7 +17,7 @@ class HistoryMergeTest {
 
     private val alice = "a".repeat(48)
     private val bob = "b".repeat(48)
-    private val labels = PreviewLabels("Voice message", "Photo")
+    private val labels = PreviewLabels("Voice message", "Photo", "Needs a newer Min")
 
     private fun row(
         peer: String,

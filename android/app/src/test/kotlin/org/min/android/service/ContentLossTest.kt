@@ -31,7 +31,7 @@ class ContentLossTest {
 
     private val alice = "a".repeat(32)
     private val bob = "b".repeat(32)
-    private val labels = PreviewLabels("Voice message", "Photo")
+    private val labels = PreviewLabels("Voice message", "Photo", "Needs a newer Min")
 
     private fun received(ts: Double) = NodeEvent.LxmfReceived(
         sourceHashHex = alice,

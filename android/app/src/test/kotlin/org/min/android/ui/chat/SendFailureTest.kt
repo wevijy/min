@@ -159,7 +159,7 @@ class SendFailureTest {
             mutableMapOf(),
             emptySet(),
             { it },
-            PreviewLabels("Voice message", "Photo"),
+            PreviewLabels("Voice message", "Photo", "Needs a newer Min"),
         )
         val chat = msgMap.getValue(PEER)
         assertEquals(

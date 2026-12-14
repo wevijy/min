@@ -53,6 +53,7 @@ import org.min.android.R
 import org.min.android.di.AppContainer
 import org.min.android.service.ChannelPost
 import org.min.android.service.NodeViewModel
+import org.min.android.service.needsNewerApp
 import org.min.android.ui.chats.FeedItem
 import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.DialogGhostButton
@@ -454,7 +455,7 @@ private fun LeaveConfirmDialog(
 // full-width card (surface background, rule border) WITHOUT the two-tone
 // mine/them alignment: authorship is carried only by the attribution row below.
 @Composable
-private fun PostBubble(post: ChannelPost, mine: Boolean, authorLabel: String?) {
+internal fun PostBubble(post: ChannelPost, mine: Boolean, authorLabel: String?) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -478,11 +479,21 @@ private fun PostBubble(post: ChannelPost, mine: Boolean, authorLabel: String?) {
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
-            Text(
-                text = post.content,
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            // TASK-700 (2): a post this version cannot show says so, in
+            // the words and the quiet colour of the chat bubble's stub.
+            if (post.needsNewerApp()) {
+                Text(
+                    text = stringResource(R.string.chat_msg_needs_newer_app),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            } else {
+                Text(
+                    text = post.content,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
             // HUNT-C5-residual: a total failure of the fan-out is about our own node
             // (overloaded, a retry makes sense), unlike a point-wise
             // unreachable recipient in a channel (CHANNEL-POST-UNDELIVERED-

@@ -45,7 +45,7 @@ import org.min.android.R
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
-import org.min.android.ui.chat.chatPreviewText
+import org.min.android.ui.chat.previewText
 import org.min.android.ui.chats.FeedItem
 import org.min.android.ui.chats.lastOwnDelivery
 import org.min.android.ui.draft.DirectDrafts
@@ -483,7 +483,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             FeedItem.Channel(
                 rosterIdHex = r.rosterIdHex,
                 title = r.name,
-                subtitle = last?.content.orEmpty(),
+                subtitle = last?.let {
+                    channelPostLine(it, getApplication<Application>().getString(R.string.chat_msg_needs_newer_app))
+                }.orEmpty(),
                 lastActivityMs = last?.timeMs ?: r.joinedAtMs,
                 unread = 0,
                 pinned = FeedItem.channelKey(r.rosterIdHex) in st.pinnedChats,
@@ -914,13 +916,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     msg = msg,
                     peerHashHex = ev.sourceHashHex,
                     name = nameFor(ev.sourceHashHex),
-                    lastText = chatPreviewText(
-                        ev.content,
-                        image = ev.image != null,
-                        fileName = ev.files.firstOrNull()?.name ?: ev.fileName,
-                        voice = ev.voice,
-                        labels = getApplication<Application>().previewLabels(),
-                    ),
+                    // TASK-700: the line of the bubble just built, so a
+                    // message this version cannot show says so here too.
+                    lastText = msg.previewText(getApplication<Application>().previewLabels()),
                     // FT-net4 bug-4: a message into the OPEN chat is already read —
                     // do not accumulate unread (markRead only ran on entering the
                     // chat, and the counter in Chats hung until the chat was reopened).

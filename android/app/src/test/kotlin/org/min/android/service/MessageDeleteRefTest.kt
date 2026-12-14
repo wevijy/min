@@ -63,7 +63,7 @@ class MessageDeleteRefTest {
 
     private fun loaded(vararg rows: HistoryItem): List<ChatMsg> {
         val msgMap = linkedMapOf<String, MutableList<ChatMsg>>()
-        mergeHistory(rows.toList(), msgMap, linkedMapOf<String, ChatPreview>(), emptySet(), { it }, PreviewLabels("Voice message", "Photo"))
+        mergeHistory(rows.toList(), msgMap, linkedMapOf<String, ChatPreview>(), emptySet(), { it }, PreviewLabels("Voice message", "Photo", "Needs a newer Min"))
         return msgMap.getValue(peer)
     }
 

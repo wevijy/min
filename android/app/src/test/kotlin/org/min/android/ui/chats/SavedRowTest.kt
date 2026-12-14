@@ -84,7 +84,7 @@ class SavedRowTest {
 
     @Test
     fun a_message_without_text_goes_by_a_glyph() {
-        val labels = PreviewLabels(voice = "Voice message", photo = "Photo")
+        val labels = PreviewLabels(voice = "Voice message", photo = "Photo", needsNewerApp = "Needs a newer Min")
         val file = chatPreviewText("", image = false, fileName = "scan.pdf", voice = false, labels = labels)
         val photo = chatPreviewText("", image = true, fileName = "img.jpg", voice = false, labels = labels)
         val voice = chatPreviewText("", image = false, fileName = "voice_1.ogg", voice = true, labels = labels)

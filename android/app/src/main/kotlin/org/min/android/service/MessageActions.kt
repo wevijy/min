@@ -1214,4 +1214,8 @@ private fun String.takeCodePoints(n: Int): String {
 
 /** The chat list's words for a message without text, from the app's strings. */
 internal fun Context.previewLabels(): PreviewLabels =
-    PreviewLabels(getString(R.string.notif_preview_voice), getString(R.string.notif_preview_photo))
+    PreviewLabels(
+        getString(R.string.notif_preview_voice),
+        getString(R.string.notif_preview_photo),
+        getString(R.string.chat_msg_needs_newer_app),
+    )

@@ -11,7 +11,7 @@ import org.junit.Test
  */
 class ChatPreviewTextTest {
 
-    private val labels = PreviewLabels("Голосовое сообщение", "Фото")
+    private val labels = PreviewLabels("Голосовое сообщение", "Фото", "Нужна новая версия Min")
 
     @Test
     fun a_voice_note_reads_as_a_voice_message_not_its_file_name() {
