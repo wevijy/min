@@ -82,6 +82,17 @@ pub(super) fn identity_file_path(
     account_paths(config_dir, name).map(|p| p.identity)
 }
 
+/// TASK-699: path of the store of account `name`, its directory created:
+/// [`NodeApi::store_path`] without `&self`.
+pub(super) fn store_file_path(
+    config_dir: &std::path::Path,
+    name: &str,
+) -> Result<PathBuf, FfiError> {
+    let dir = account_paths(config_dir, name)?.dir;
+    std::fs::create_dir_all(&dir).map_err(|e| FfiError::Io(e.to_string()))?;
+    Ok(dir.join(STORE_DB_FILE))
+}
+
 /// TASK-699: path of the sealed-entropy file, in the account directory.
 pub(super) fn seed_file_path(
     config_dir: &std::path::Path,
@@ -516,9 +527,26 @@ impl NodeApi {
     /// TASK-699: the account is settled first ([`account_paths`]), so a
     /// restore cut mid-swap is rolled back before a store is created here.
     pub(super) fn store_path(&self, name: &str) -> Result<PathBuf, FfiError> {
-        let dir = account_paths(&self.config_dir, name)?.dir;
-        std::fs::create_dir_all(&dir).map_err(|e| FfiError::Io(e.to_string()))?;
-        Ok(dir.join(STORE_DB_FILE))
+        store_file_path(&self.config_dir, name)
+    }
+
+    /// TASK-699 review: [`Self::store_path`] for an async fn. Settling the
+    /// name may wait for a restore and fsync, rename or remove, so it runs
+    /// on the blocking pool, never on the async worker.
+    pub(super) async fn store_path_off_worker(&self, name: &str) -> Result<PathBuf, FfiError> {
+        let (config_dir, name) = (self.config_dir.clone(), name.to_string());
+        tokio::task::spawn_blocking(move || store_file_path(&config_dir, &name))
+            .await
+            .map_err(|e| FfiError::Io(format!("store path: {e}")))?
+    }
+
+    /// TASK-699 review: [`Self::identity_path`] for an async fn, on the
+    /// blocking pool as [`Self::store_path_off_worker`].
+    pub(super) async fn identity_path_off_worker(&self, name: &str) -> Result<PathBuf, FfiError> {
+        let (config_dir, name) = (self.config_dir.clone(), name.to_string());
+        tokio::task::spawn_blocking(move || identity_file_path(&config_dir, &name))
+            .await
+            .map_err(|e| FfiError::Io(format!("identity path: {e}")))?
     }
 
     /// TASK-502: run `op` on `identity`'s store on the blocking pool — the
@@ -531,7 +559,7 @@ impl NodeApi {
         label: &'static str,
         op: impl FnOnce(&min_store::Store) -> min_store::Result<T> + Send + 'static,
     ) -> Result<T, FfiError> {
-        let store_path = self.store_path(identity)?;
+        let store_path = self.store_path_off_worker(identity).await?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)

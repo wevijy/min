@@ -361,7 +361,7 @@ impl NodeApi {
         // before anything can fail, so no early return leaks it.
         #[allow(unsafe_code)]
         let source = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             let dir = min_store::files::files_dir_for(&store_path);
@@ -539,7 +539,7 @@ impl NodeApi {
         len: u64,
     ) -> Result<Vec<u8>, FfiError> {
         let file_id = parse_file_id(&file_id_hex)?;
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)
@@ -560,7 +560,7 @@ impl NodeApi {
         file_id_hex: String,
     ) -> Result<Option<FileMeta>, FfiError> {
         let file_id = parse_file_id(&file_id_hex)?;
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             let store = min_store::Store::open(&store_path, dek).map_err(file_error)?;
@@ -596,7 +596,7 @@ impl NodeApi {
         identity: String,
         limits: FileLimits,
     ) -> Result<FilesUsage, FfiError> {
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         let limits = min_node::file_policy::FileLimits::from(limits);
         tokio::task::spawn_blocking(move || {
@@ -633,7 +633,7 @@ impl NodeApi {
         limits: FileLimits,
     ) -> Result<FilesTally, FfiError> {
         let peer = peer_hash_hex.map(|h| parse_dest_hash(&h)).transpose()?;
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         let limits = min_node::file_policy::FileLimits::from(limits);
         let scope = match scope {
@@ -662,7 +662,7 @@ impl NodeApi {
         file_id_hex: String,
     ) -> Result<bool, FfiError> {
         let file_id = parse_file_id(&file_id_hex)?;
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)

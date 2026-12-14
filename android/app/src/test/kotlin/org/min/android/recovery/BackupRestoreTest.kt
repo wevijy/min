@@ -350,5 +350,97 @@ class BackupRestoreTest {
         val found = marker.find(rust)
         assertTrue("ACCOUNT_IDENTITY_FILE not found in identity_files.rs", found != null)
         assertEquals(found!!.groupValues[1], BackupRestore.ACCOUNT_IDENTITY_FILE)
+        val seed = Regex("""const ACCOUNT_SEED_FILE: &str = "([^"]+)";""").find(rust)
+        assertTrue("ACCOUNT_SEED_FILE not found in identity_files.rs", seed != null)
+        assertEquals(seed!!.groupValues[1], BackupRestore.ACCOUNT_SEED_FILE)
     }
+
+    /**
+     * TASK-699 review: every state the Rust side can leave an account in after
+     * a cut (the layout move from `<stem>.identity` in `filesDir` into
+     * `<name>/`, a restore swap) and after an earlier build, put through the
+     * restore as `RestoreFlow` runs it: stage, then what the Rust restore
+     * leaves (`<name>/` replaced by the new account), then a rollback. Staging
+     * leaves no key, seed or database of the old account behind, and the
+     * rollback brings back exactly what was there, with nothing of the new
+     * account shadowing it. Empty directories and the `*.restoring` files of
+     * earlier builds (key material of no account, which the Rust restore
+     * removes) are not compared.
+     */
+    @Test
+    fun every_state_a_cut_leaves_is_staged_and_rolled_back_whole() {
+        val stem = "9a4568c0ad2af957"
+        val id = BackupRestore.ACCOUNT_IDENTITY_FILE
+        val oldAccount = mapOf("$id" to "id-old", "${BackupRestore.ACCOUNT_SEED_FILE}" to "seed-old", "messages.db" to "db-old")
+        val states: List<Pair<String, Map<String, String?>>> = listOf(
+            "old layout, store" to mapOf(
+                "$stem.identity" to "id-old", "$stem.seed" to "seed-old", "alice/messages.db" to "db-old",
+            ),
+            "old layout, no store" to mapOf("$stem.identity" to "id-old", "$stem.seed" to "seed-old"),
+            "move cut after the directory" to mapOf(
+                "$stem.identity" to "id-old", "$stem.seed" to "seed-old", "alice" to null,
+            ),
+            "move cut after the seed, store" to mapOf(
+                "$stem.identity" to "id-old", "alice/account.seed" to "seed-old", "alice/messages.db" to "db-old",
+            ),
+            "move cut after the seed, no store" to mapOf(
+                "$stem.identity" to "id-old", "alice/account.seed" to "seed-old",
+            ),
+            "current layout, no store" to mapOf("alice/$id" to "id-old", "alice/account.seed" to "seed-old"),
+            "current layout, store" to mapOf(
+                "alice/$id" to "id-old", "alice/account.seed" to "seed-old", "alice/messages.db" to "db-old",
+                "alice/messages.db-offline-prekeys" to "prekeys-old",
+            ),
+            "swap cut, old account aside" to
+                oldAccount.mapKeys { "$stem.replaced/${it.key}" } + mapOf("$stem.restoring/messages.db" to "db-half"),
+            "swap cut, then a start made a store" to
+                oldAccount.mapKeys { "$stem.replaced/${it.key}" } + mapOf("alice/messages.db" to "db-fresh"),
+            "staged files of an earlier build" to mapOf(
+                "$stem.identity" to "id-old", "$stem.seed" to "seed-old", "alice/messages.db" to "db-old",
+                "$stem.identity.restoring" to "id-staged", "$stem.seed.restoring" to "seed-staged",
+            ),
+        )
+        val wrong = mutableListOf<String>()
+        for ((tag, files) in states) {
+            val (dir, store) = sceneWithAccount()
+            File(dir, "alice.identity").delete()
+            File(dir, "alice.seed").delete()
+            File(dir, "alice").deleteRecursively()
+            File(dir, ".identity_salt").writeText("salt")
+            File(dir, "logs").apply { mkdirs() }.let { File(it, "crash.txt").writeText("log") }
+            for ((path, text) in files) {
+                val f = File(dir, path)
+                if (text == null) f.mkdirs() else f.apply { parentFile.mkdirs() }.writeText(text)
+            }
+            val before = accountTree(dir)
+
+            val point = BackupRestore.stageForRestore(dir, store)
+            val behind = dir.walkTopDown()
+                .filter { it.isFile && !it.path.contains(BackupRestore.STAGING_DIR_NAME) }
+                .filter { it.readText().endsWith("-old") }
+                .map { it.relativeTo(dir).path }
+                .toList()
+            if (behind.isNotEmpty()) wrong += "$tag: left behind by staging: $behind"
+
+            // The Rust restore: the account directory becomes the new account.
+            File(dir, "alice").deleteRecursively()
+            File(dir, "alice").mkdirs()
+            File(dir, "alice/$id").writeText("id-new")
+            File(dir, "alice/account.seed").writeText("seed-new")
+            File(dir, "alice/messages.db").writeText("db-new")
+
+            val whole = BackupRestore.rollbackRestore(dir, store, point)
+            val after = accountTree(dir)
+            if (!whole) wrong += "$tag: rollback reported incomplete"
+            if (after != before) wrong += "$tag: before $before, after $after"
+            dir.deleteRecursively()
+        }
+        assertEquals("of ${states.size} states:\n" + wrong.joinToString("\n"), emptyList<String>(), wrong)
+    }
+
+    /** Files under [dir] with their text; the `*.restoring` files at its top are skipped. */
+    private fun accountTree(dir: File): Map<String, String> =
+        dir.walkTopDown()
+            .filter { it.isFile && !(it.parentFile == dir && it.name.endsWith(".restoring")) }
+            .associate { it.relativeTo(dir).path to it.readText() }
 }

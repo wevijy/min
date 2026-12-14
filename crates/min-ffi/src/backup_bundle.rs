@@ -793,7 +793,14 @@ pub(super) fn apply_restore_with(
                 .map(|h| (h.file_id, h.sealed_len))
                 .collect();
             // TASK-338: the files go with the database they belong to.
-            restore_files(&min_store::files::files_dir_for(&db_path), &held)?;
+            let files_dir = min_store::files::files_dir_for(&db_path);
+            restore_files(&files_dir, &held)?;
+            // TASK-699 review: their names in the directory are durable
+            // before the swap; the seed and identity writes below fsync
+            // the staging directory, which names this one.
+            if files_dir.is_dir() {
+                sync_dir(&files_dir, seam)?;
+            }
             missing = store
                 .files_mark_missing(min_store::now_ms())
                 .map_err(FfiError::from)?;

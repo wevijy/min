@@ -93,7 +93,7 @@ impl NodeApi {
         is_private: bool,
         as_owner: bool,
     ) -> Result<String, FfiError> {
-        let id_path = self.identity_path(&identity)?;
+        let id_path = self.identity_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         let stamp_cost = self.load_config().channels.card_stamp_cost;
         let (key, card) = tokio::task::spawn_blocking(move || {
@@ -353,7 +353,7 @@ impl NodeApi {
         identity: &str,
         channel: [u8; ADDRESS_LEN],
     ) -> Result<HostedRow, FfiError> {
-        let store_path = self.store_path(identity)?;
+        let store_path = self.store_path_off_worker(identity).await?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)
@@ -376,7 +376,7 @@ impl NodeApi {
         identity: &str,
         channel: [u8; ADDRESS_LEN],
     ) -> Result<Vec<u8>, FfiError> {
-        let store_path = self.store_path(identity)?;
+        let store_path = self.store_path_off_worker(identity).await?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             let store = min_store::Store::open(&store_path, dek).map_err(FfiError::from)?;

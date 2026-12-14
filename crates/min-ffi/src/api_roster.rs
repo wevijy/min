@@ -55,7 +55,7 @@ impl NodeApi {
     ) -> Result<RosterInfo, FfiError> {
         let invite = roster_invite::parse_invite(&invite_bytes)
             .map_err(|e| FfiError::InvalidArgument(format!("invite parse: {e}")))?;
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         let now_ms = current_time_ms();
         let invite_sig = invite.invite_sig;
@@ -192,8 +192,8 @@ impl NodeApi {
         // call. We move it to the blocking pool with the same pattern as `prepare_node`:
         // owned id_path/store_path/dek → a 'static closure, returning the ready
         // (PrivateIdentity, Store, RosterRow), then `.await`.
-        let id_path = self.identity_path(&identity)?;
-        let store_path = self.store_path(&identity)?;
+        let id_path = self.identity_path_off_worker(&identity).await?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         let roster_id_hex_err = roster_id_hex.clone();
         let (priv_id, store, row) = tokio::task::spawn_blocking(move || {
@@ -333,7 +333,7 @@ impl NodeApi {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
         // TASK-305: the open and the write run off the async worker.
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)

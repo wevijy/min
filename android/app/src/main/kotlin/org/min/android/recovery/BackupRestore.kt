@@ -99,18 +99,19 @@ object BackupRestore {
     }
 
     /**
-     * What the restore takes away: an account directory (`<name>/` with
-     * `messages.db` or, TASK-699, with [ACCOUNT_IDENTITY_FILE]), and the
-     * `*.identity` / `*.seed` an account on the layout before TASK-699 kept
-     * in [filesDir].
+     * What the restore takes away: an account directory (`<name>/`, or a
+     * restore's `<stem>.restoring` / `.replaced` / `.discarded`) holding any
+     * of [ACCOUNT_FILES], and the `*.identity` / `*.seed` an account on the
+     * layout before TASK-699 kept in [filesDir]. TASK-699 review: any of
+     * them, because a move into the account directory cut after the seed
+     * leaves the seed alone there, its key still in [filesDir].
      */
     private fun identityEntries(filesDir: File): List<File> =
         filesDir.listFiles().orEmpty().filter { f ->
             when {
                 f.name == STAGING_DIR_NAME -> false
                 f.isFile -> f.name.endsWith(IDENTITY_EXT) || f.name.endsWith(".seed")
-                f.isDirectory ->
-                    File(f, "messages.db").exists() || File(f, ACCOUNT_IDENTITY_FILE).exists()
+                f.isDirectory -> ACCOUNT_FILES.any { File(f, it).exists() }
                 else -> false
             }
         }
@@ -120,6 +121,12 @@ object BackupRestore {
      * account directory `<name>/`. A JVM test compares the two.
      */
     const val ACCOUNT_IDENTITY_FILE = "account.identity"
+
+    /** TASK-699: Rust's `ACCOUNT_SEED_FILE`, the sealed seed beside the key. */
+    const val ACCOUNT_SEED_FILE = "account.seed"
+
+    /** Any of these in a directory makes it an account's. */
+    private val ACCOUNT_FILES = listOf("messages.db", ACCOUNT_IDENTITY_FILE, ACCOUNT_SEED_FILE)
     private const val IDENTITY_EXT = ".identity"
 
     /**
@@ -210,6 +217,14 @@ object BackupRestore {
      * rollback is already another state, and it cannot be called a success.
      */
     fun rollbackRestore(filesDir: File, store: LockStore, point: RestorePoint): Boolean {
+        // TASK-699 review: what the failed restore made goes first, under any
+        // name. The new account lives in `<name>/`, and an old one on the
+        // earlier layout (its key in [filesDir], no `<name>/` staged) would
+        // come back shadowed by it. What failed to stage is the old account's
+        // and stays.
+        identityEntries(filesDir).filter { it.name !in point.failed }.forEach { f ->
+            if (f.isDirectory) f.deleteRecursively() else f.delete()
+        }
         var restored = 0
         var total = 0
         for (entry in point.staging.listFiles().orEmpty()) {

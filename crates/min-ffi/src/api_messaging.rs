@@ -364,8 +364,8 @@ impl NodeApi {
             })?;
             return Ok(send_id);
         }
-        let identity_path = self.identity_path(&identity)?;
-        let store_path = self.store_path(&identity)?;
+        let identity_path = self.identity_path_off_worker(&identity).await?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             let me = Self::read_identity_with_dek(&identity_path, dek)?;
@@ -448,7 +448,7 @@ impl NodeApi {
                 for_everyone,
             });
         }
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)
@@ -512,7 +512,7 @@ impl NodeApi {
         if let Some(running) = guard.as_ref() {
             return running.send_command(CoreCommand::AcceptContactRequest { peer_hash });
         }
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)
@@ -541,7 +541,7 @@ impl NodeApi {
         if let Some(running) = guard.as_ref() {
             return running.send_command(CoreCommand::BlockContact { peer_hash });
         }
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)
@@ -579,7 +579,7 @@ impl NodeApi {
         if let Some(running) = guard.as_ref() {
             return running.send_command(CoreCommand::ForgetContact { peer_hash });
         }
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)
@@ -633,7 +633,7 @@ impl NodeApi {
         if guard.is_some() {
             return Err(FfiError::AlreadyRunning);
         }
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         let found = tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)
@@ -664,7 +664,7 @@ impl NodeApi {
         send_receipt: bool,
     ) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         // TASK-305: the open, the write and the read run off the async worker.
         let cursor = tokio::task::spawn_blocking(move || {
@@ -725,7 +725,7 @@ impl NodeApi {
         send_receipt: bool,
     ) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
-        let store_path = self.store_path(&identity)?;
+        let store_path = self.store_path_off_worker(&identity).await?;
         let dek = self.dek_unlocked()?;
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

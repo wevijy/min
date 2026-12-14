@@ -534,3 +534,255 @@ fn a_migration_cut_at_any_step_still_starts() {
         wrong.join("\n")
     );
 }
+
+/// TASK-699 review: settling a name may wait for a restore, which holds
+/// [`ACCOUNT_LAYOUT`] throughout, and may fsync, rename and remove. An
+/// async call does it on the blocking pool, never on the async worker:
+/// with the turn held elsewhere, a timer on the same single-thread runtime
+/// still fires on time. Three shapes of async call: the node start, a
+/// store-direct action, and a call that opens the store itself.
+#[test]
+fn an_async_call_settles_its_name_off_the_worker() {
+    const HOLD: std::time::Duration = std::time::Duration::from_millis(1_500);
+    const TIMER: std::time::Duration = std::time::Duration::from_millis(200);
+    let dir = scene_dir("off-worker");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(DEK.to_vec())).expect("api");
+    api.identity_create(NAME.into(), false).expect("identity");
+    let file_id = hex::encode([0u8; min_crypto::file_seal::FILE_ID_LEN]);
+    let mut late = Vec::new();
+    for call in ["prepare_node", "account_state_get", "file_info"] {
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (never_tx, never_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _turn = account_layout_turn();
+            held_tx.send(()).expect("held");
+            // Held for HOLD: nothing is ever sent on this channel.
+            let _ = never_rx.recv_timeout(HOLD);
+        });
+        held_rx.recv().expect("the turn is held");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let started = std::time::Instant::now();
+        rt.block_on(async {
+            let _ = match call {
+                "prepare_node" => {
+                    tokio::time::timeout(TIMER, async { api.prepare_node(NAME).await.map(drop) })
+                        .await
+                }
+                "account_state_get" => {
+                    tokio::time::timeout(TIMER, async {
+                        api.account_state_get(NAME.into(), "k".into())
+                            .await
+                            .map(drop)
+                    })
+                    .await
+                }
+                _ => {
+                    tokio::time::timeout(TIMER, async {
+                        api.file_info(NAME.into(), file_id.clone()).await.map(drop)
+                    })
+                    .await
+                }
+            };
+        });
+        let took = started.elapsed();
+        holder.join().expect("holder");
+        drop(never_tx);
+        drop(rt);
+        if took >= HOLD - TIMER {
+            late.push(format!("{call}: the timer fired after {took:?}"));
+        }
+    }
+    drop(api);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        late.is_empty(),
+        "the worker was blocked:\n{}",
+        late.join("\n")
+    );
+}
+
+/// TASK-699 review: no async fn of this crate resolves a name on the
+/// worker, directly or through a sync helper that does. Every call of a
+/// resolver in an async fn must sit inside a `spawn_blocking(…)`. Counted
+/// over the crate's own sources; the count of async fns read is the proof
+/// the scan ran.
+#[test]
+fn no_async_fn_settles_a_name_on_the_worker() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    let mut stack = vec![src];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("src") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path.to_string_lossy().ends_with("_tests.rs")
+            {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    // (file, line, enclosing fn, async, called names outside spawn_blocking)
+    let mut calls: Vec<(String, usize, String, bool, Vec<String>)> = Vec::new();
+    let mut async_fns = std::collections::BTreeSet::new();
+    let fn_re = |line: &str| -> Option<(bool, String)> {
+        let t = line.trim_start();
+        let t = t
+            .strip_prefix("pub(super) ")
+            .or_else(|| t.strip_prefix("pub(crate) "))
+            .or_else(|| t.strip_prefix("pub "))
+            .unwrap_or(t);
+        let (is_async, t) = match t.strip_prefix("async ") {
+            Some(rest) => (true, rest),
+            None => (false, t),
+        };
+        let name: String = t
+            .strip_prefix("fn ")?
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        Some((is_async, name))
+    };
+    for file in &files {
+        let text = std::fs::read_to_string(file).expect("source");
+        let mut current = (false, String::new());
+        let mut blocking_depth: i64 = 0;
+        for (i, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            if let Some(found) = fn_re(line) {
+                current = found;
+                if current.0 {
+                    async_fns.insert(format!("{}::{}", file.display(), current.1));
+                }
+                continue;
+            }
+            let mut outside = String::new();
+            let mut rest = line;
+            if blocking_depth == 0 {
+                if let Some(at) = rest.find("spawn_blocking(") {
+                    outside.push_str(&rest[..at]);
+                    rest = &rest[at + "spawn_blocking(".len()..];
+                    blocking_depth = 1;
+                } else {
+                    outside.push_str(rest);
+                    rest = "";
+                }
+            }
+            for c in rest.chars() {
+                if blocking_depth > 0 {
+                    blocking_depth += match c {
+                        '(' => 1,
+                        ')' => -1,
+                        _ => 0,
+                    };
+                } else {
+                    outside.push(c);
+                }
+            }
+            let names: Vec<String> = outside
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '('))
+                .filter_map(|w| w.split_once('(').map(|(n, _)| n.to_string()))
+                .filter(|n| !n.is_empty())
+                .collect();
+            if !names.is_empty() {
+                calls.push((
+                    file.display().to_string(),
+                    i + 1,
+                    current.1.clone(),
+                    current.0,
+                    names,
+                ));
+            }
+        }
+    }
+    let mut resolvers: std::collections::BTreeSet<String> = [
+        "account_paths",
+        "settle_account",
+        "identity_file_path",
+        "seed_file_path",
+        "store_path",
+        "identity_path",
+        "seed_path",
+        "open_store",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    loop {
+        let more: Vec<String> = calls
+            .iter()
+            .filter(|(_, _, f, is_async, names)| {
+                !is_async && !resolvers.contains(f) && names.iter().any(|n| resolvers.contains(n))
+            })
+            .map(|(_, _, f, _, _)| f.clone())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        resolvers.extend(more);
+    }
+    let wrong: Vec<String> = calls
+        .iter()
+        .filter(|(_, _, _, is_async, _)| *is_async)
+        .flat_map(|(file, line, f, _, names)| {
+            names
+                .iter()
+                .filter(|n| resolvers.contains(*n))
+                .map(move |n| format!("{file}:{line} async {f} -> {n}"))
+        })
+        .collect();
+    assert!(async_fns.len() >= 50, "async fns read: {}", async_fns.len());
+    assert!(
+        wrong.is_empty(),
+        "{} calls on the worker in {} async fns read:\n{}",
+        wrong.len(),
+        async_fns.len(),
+        wrong.join("\n")
+    );
+}
+
+/// TASK-699 review: the backup's files written into the staging files
+/// directory are made durable before the swap begins: an fsync of that
+/// directory comes before the account is staged.
+#[test]
+fn the_restored_files_are_fsynced_before_the_swap() {
+    let dir = scene_dir("files-fsync");
+    let (config, scratch) = (dir.join("config"), dir.join("scratch"));
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    let new = content(&NEW_ENTROPY, db_of_side(&scratch, "new"));
+    let mut files_dir = None;
+    let mut steps = Vec::new();
+    let outcome = apply_restore_with(
+        &config.to_string_lossy(),
+        &new,
+        false,
+        |files, _| {
+            std::fs::create_dir_all(files).map_err(|e| FfiError::Io(e.to_string()))?;
+            std::fs::write(files.join("0011.sealed"), b"a restored file")
+                .map_err(|e| FfiError::Io(e.to_string()))?;
+            files_dir = Some(files.to_path_buf());
+            Ok(())
+        },
+        &mut |step| steps.push(step.clone()),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome.expect("the restore");
+    let files_dir = files_dir.expect("the files were restored");
+    let staged = steps
+        .iter()
+        .position(|s| matches!(s, LayoutStep::Staged(_)))
+        .expect("staged");
+    assert!(
+        steps[..staged].contains(&LayoutStep::Synced(files_dir.clone())),
+        "{} not synced before {:?}; steps: {steps:?}",
+        files_dir.display(),
+        steps[staged]
+    );
+}

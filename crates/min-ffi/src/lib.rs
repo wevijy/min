@@ -1113,19 +1113,24 @@ impl NodeApi {
     /// = starvation of the executor; `spawn_blocking` frees the worker for the time
     /// of the blocking FS/SQLite work (the calling `start_*` holds `self.state`,
     /// but the worker yields at `.await` ⇒ the guard's TOCTOU invariant is intact, and
-    /// the starvation is removed). Path derivation (a small stat/mkdir) stays on the worker.
+    /// the starvation is removed). TASK-699 review: the paths are resolved in the same
+    /// job, not on the worker: settling a name may wait for a restore holding the
+    /// layout lock, and may fsync, rename or remove.
     async fn prepare_node(
         &self,
         identity: &str,
     ) -> Result<(PrivateIdentity, min_store::Store, min_node::config::Config), FfiError> {
-        let id_path = self.identity_path(identity)?;
-        if !id_path.exists() {
-            return Err(FfiError::NotFound(identity.to_string()));
-        }
-        let store_path = self.store_path(identity)?;
+        let config_dir = self.config_dir.clone();
+        let identity = identity.to_string();
         let config_path = self.config_dir.join("config.toml");
-        let dek = self.dek_unlocked()?;
+        let dek = self.dek_unlocked();
         let (me, store, config, fallback) = tokio::task::spawn_blocking(move || {
+            let id_path = identity_file_path(&config_dir, &identity)?;
+            if !id_path.exists() {
+                return Err(FfiError::NotFound(identity));
+            }
+            let store_path = store_file_path(&config_dir, &identity)?;
+            let dek = dek?;
             let me = Self::read_identity_with_dek(&id_path, dek)?;
             let store = min_store::Store::open(&store_path, dek).map_err(FfiError::from)?;
             let (config, fallback) = Self::load_config_reporting(&config_path);
