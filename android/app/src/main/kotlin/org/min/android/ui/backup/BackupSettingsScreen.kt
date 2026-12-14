@@ -80,7 +80,9 @@ import org.min.android.security.AppLockVault
 import org.min.android.security.IdentityDek
 import org.min.android.security.sealedContactPrefs
 import org.min.android.service.newerAppNotice
+import org.min.android.store.AccountSettings
 import org.min.android.store.CONTACTS_SNAPSHOT_KEY
+import org.min.android.store.SETTINGS_SNAPSHOT_KEY
 import org.min.android.store.ContactStore
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
@@ -196,6 +198,12 @@ fun BackupSettingsScreen(
                 CONTACTS_SNAPSHOT_KEY,
                 ContactStore(sealedContactPrefs(app.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)))
                     .snapshot(),
+            )
+            // TASK-746: so do the account's settings, the same way.
+            app.nodeRepository.accountStateSet(
+                identity,
+                SETTINGS_SNAPSHOT_KEY,
+                AccountSettings.snapshot(app.prefs, sealedContactPrefs(app.prefs)),
             )
             app.nodeRepository.backupExportFd(
                 app.filesDir.absolutePath,

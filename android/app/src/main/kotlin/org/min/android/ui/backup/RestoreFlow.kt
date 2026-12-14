@@ -29,8 +29,10 @@ import org.min.android.security.IdentityDek
 import org.min.android.security.sealedContactPrefs
 import org.min.android.service.newerAppNotice
 import org.min.android.store.AccountPrefs
+import org.min.android.store.AccountSettings
 import org.min.android.store.CONTACTS_SNAPSHOT_KEY
 import org.min.android.store.ContactStore
+import org.min.android.store.SETTINGS_SNAPSHOT_KEY
 import timber.log.Timber
 import uniffi.min_ffi.BackupContent
 
@@ -143,6 +145,7 @@ internal fun rememberRestoreFlow(
                 }
                 val restoredAddress = content.identity.destinationHashHex
                 var contactsRestored = false
+                var settingsRestored = false
                 // B′+B: clear the pointers (atomic) and MOVE the identity files into
                 // staging, rather than delete — `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK`.
                 // TASK-546: pointers the disk refused to clear stop the restore
@@ -185,6 +188,16 @@ internal fun rememberRestoreFlow(
                                 CONTACTS_SNAPSHOT_KEY,
                             )
                         }.onFailure { Timber.w(it, "restore: the contacts snapshot unreadable") }.getOrNull()
+                        // TASK-746: the account's settings, the same way; a backup
+                        // made before carries none, and the phone keeps its own.
+                        val settings = runCatching {
+                            app.nodeRepository.accountStateRead(
+                                app.filesDir.absolutePath,
+                                content.name,
+                                content.dek,
+                                SETTINGS_SNAPSHOT_KEY,
+                            )
+                        }.onFailure { Timber.w(it, "restore: the settings snapshot unreadable") }.getOrNull()
                         // TASK-569: the backup's password becomes the account password
                         // (sealed while the backup's key is at hand). Not fatal: without
                         // it the account simply has none yet, as before.
@@ -201,12 +214,17 @@ internal fun rememberRestoreFlow(
                             contactsRestored = ContactStore(sealedContactPrefs(app.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)))
                                 .restoreSnapshot(it) != null
                         }
+                        // TASK-746: only settings that applied count as put in place.
+                        settings?.let {
+                            settingsRestored = AccountSettings.restoreSnapshot(it, app.prefs, sealedContactPrefs(app.prefs)) != null
+                        }
                     }.onSuccess {
                         BackupRestore.discardRestorePoint(point)
                         // TASK-732: the settings of another account do not carry
                         // over; here, past every step a rollback would undo.
                         val dropped = AccountPrefs.afterRestore(
                             app.prefs.all.keys.toSet(), store, former, restoredAddress, contactsRestored,
+                            settingsRestored,
                         )
                         if (!dropped) Timber.w("restore: the former account's settings not dropped")
                     }.onFailure {
