@@ -275,7 +275,7 @@ fun ChatScreen(
     ) { uri ->
         if (uri != null) guardedSend {
             // TASK-715: byte for byte unless the setting removes a photo's metadata.
-            val removeLocation = MinApp.from(ctx).removeFileLocation
+            val removeLocation = MinApp.from(ctx).stripPhotoMetadata
             // TASK-457: in Saved the file is sealed the same way and a note names it.
             if (isSaved) {
                 nodeVm.messaging.saveNoteFile(peerHashHex, uri, draft.trim(), removeLocation)

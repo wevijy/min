@@ -61,7 +61,7 @@ class AccountSettingsTest {
             .putBoolean(MinApp.KEY_SEND_TYPING, false)
             .putBoolean(MinApp.KEY_ASK_NOSS, false)
             .putBoolean(MinApp.KEY_ASK_NO_FORWARD, true)
-            .putBoolean(MinApp.KEY_REMOVE_FILE_LOCATION, true)
+            .putBoolean(MinApp.KEY_STRIP_PHOTO_METADATA, true)
             .commit()
         sealed().putString(MinApp.KEY_NODE_ADDRS, "node.example:4242\n10.0.0.2:4242")
         sealed().putString(MinApp.KEY_PROP_NODE, deliveryNode)
@@ -88,7 +88,7 @@ class AccountSettingsTest {
         prefs.getBoolean(MinApp.KEY_SEND_TYPING, true),
         prefs.getBoolean(MinApp.KEY_ASK_NOSS, true),
         prefs.getBoolean(MinApp.KEY_ASK_NO_FORWARD, false),
-        prefs.getBoolean(MinApp.KEY_REMOVE_FILE_LOCATION, false),
+        prefs.getBoolean(MinApp.KEY_STRIP_PHOTO_METADATA, false),
         sealed().getString(MinApp.KEY_NODE_ADDRS),
         sealed().getString(MinApp.KEY_PROP_NODE),
         ChatPinStore(sealed()).pinned(),

@@ -13,7 +13,8 @@ package org.min.android.media
  * - `Exif`: its TIFF becomes a one-entry Exif with the orientation, or an
  *   empty one ([MinimalExif]); the rest of the item is zeroed;
  * - `mime` `application/rdf+xml` (XMP): only what holds a motion photo
- *   together stays ([XmpLocation.keepStructure]);
+ *   together stays ([XmpLocation.keepStructure]); with nothing of it, the
+ *   item is zeroed whole (TASK-750);
  * - any other `mime` item and `uri ` item: zeroed;
  * - the `udes` property (title, description, tags): turned into `free`.
  * The `mpvd` clip loses its location, `udta`, `meta` and times
@@ -108,10 +109,15 @@ internal object HeifMetadata {
                 item.type == "Exif" -> exif(data)
                 item.type == "mime" && item.contentType == XMP_TYPE -> {
                     if (item.encoding.isNotEmpty()) throw Malformed()
-                    XmpLocation.scrub(data, 0, data.size)
-                    // Left as an empty frame when nothing structural stays: an item of
-                    // zeros would read as broken XML, and the item cannot be dropped in place.
-                    XmpLocation.keepStructure(data, 0, data.size)
+                    // TASK-750 (decided 2026-12-14): with nothing structural left, the
+                    // item is zeros of its own length, as a JPEG's XMP goes whole: an
+                    // empty frame still named the namespaces the photo carried. The
+                    // item cannot be dropped in place; a pass over a zeroed one finds
+                    // nothing to do.
+                    if (data.any { it != 0.toByte() }) {
+                        XmpLocation.scrub(data, 0, data.size)
+                        if (!XmpLocation.keepStructure(data, 0, data.size)) data.fill(0)
+                    }
                 }
                 else -> data.fill(0)
             }

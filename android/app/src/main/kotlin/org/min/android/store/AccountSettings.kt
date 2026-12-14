@@ -35,7 +35,7 @@ object AccountSettings {
         MinApp.KEY_SEND_TYPING,
         MinApp.KEY_ASK_NOSS,
         MinApp.KEY_ASK_NO_FORWARD,
-        MinApp.KEY_REMOVE_FILE_LOCATION,
+        MinApp.KEY_STRIP_PHOTO_METADATA,
     )
 
     /** The nodes (`MinApp`), sealed strings. */

@@ -79,7 +79,7 @@ fun PrivacySettingsScreen(
 private fun FilesGroup() {
     val ctx = LocalContext.current
     val app = remember { MinApp.from(ctx) }
-    var removeLocation by remember { mutableStateOf(app.removeFileLocation) }
+    var removeLocation by remember { mutableStateOf(app.stripPhotoMetadata) }
     SettingsGroup(label = stringResource(R.string.privacy_sec_files)) {
         SettingsRow(
             title = stringResource(R.string.s_remove_file_location),
@@ -88,7 +88,7 @@ private fun FilesGroup() {
             icon = MinIcons.Image,
             trailing = Trailing.Switch(removeLocation),
             onToggle = { on ->
-                app.removeFileLocation = on
+                app.stripPhotoMetadata = on
                 removeLocation = on
             },
         )

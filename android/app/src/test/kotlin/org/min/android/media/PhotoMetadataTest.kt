@@ -218,6 +218,38 @@ class PhotoMetadataTest {
         assertEquals("and nothing else: one entry", 1, ((out[tiff + 8].toInt() and 0xFF) shl 8) or (out[tiff + 9].toInt() and 0xFF))
     }
 
+    /**
+     * TASK-750 AC#2 (decided 2026-12-14): on the real encoder's HEIC with GPS
+     * and camera metadata, the XMP item is left as a block of zeros of its
+     * own length, at its own place: no byte of it remains, and no item moves
+     * (HEIC is blanked in place, `iloc` untouched). The file reads again:
+     * a second pass finds nothing left to do. The XMP item is the third
+     * `iloc` entry (item 3, `mime` `application/rdf+xml` in `iinf`).
+     */
+    @Test
+    fun a_located_heic_keeps_only_a_zeroed_xmp_block_of_its_length() {
+        val source = TestMetadata.heic
+        val out = cleaned(source)
+        val iloc = TestExif.indexOf(source, TestContainer.bytes("iloc")) + 4
+        fun u16(at: Int) = ((source[at].toInt() and 0xFF) shl 8) or (source[at + 1].toInt() and 0xFF)
+        fun u32(at: Int) = (0..3).fold(0) { v, i -> (v shl 8) or (source[at + i].toInt() and 0xFF) }
+        assertEquals("premise: iloc v0 with 4-byte fields", 0x4440, u16(iloc + 4))
+        assertEquals("premise: three items", 3, u16(iloc + 6))
+        val xmpEntry = iloc + 8 + 2 * 18
+        assertEquals("premise: the third entry is item 3, the XMP", 3, u16(xmpEntry))
+        val start = u32(xmpEntry + 4) + u32(xmpEntry + 10)
+        val length = u32(xmpEntry + 14)
+        val xmp = source.copyOfRange(start, start + length).toString(Charsets.ISO_8859_1)
+        assertTrue("premise: the item is the XMP with the location: $xmp", "x:xmpmeta" in xmp && "GPSLatitude" in xmp)
+
+        assertEquals("the file keeps its length", source.size, out.size)
+        assertArrayEquals("the iloc is untouched", source.copyOfRange(iloc, iloc + 8 + 3 * 18), out.copyOfRange(iloc, iloc + 8 + 3 * 18))
+        val block = out.copyOfRange(start, start + length)
+        assertEquals("the XMP block is zeros of its length", List(length) { 0.toByte() }, block.toList())
+        assertEquals("no metadata signature left", emptyList<String>(), TestMetadata.found(out))
+        assertTrue("it reads again, nothing left to do", PhotoMetadata.clean(out).let { it is PhotoLocation.Clean.Cleaned && it.bytes.contentEquals(out) })
+    }
+
     /** Fail closed for HEIC: a box or an item it does not read is refused, not handed back. */
     @Test
     fun a_heic_that_does_not_read_is_refused() {

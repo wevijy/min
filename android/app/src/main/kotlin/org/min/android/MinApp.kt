@@ -564,7 +564,8 @@ class MinApp : Application() {
         get() = prefs.getBoolean(RecoverySession.KEY_REQUIRES_PASSPHRASE, false)
 
     val prefs: SharedPreferences by lazy {
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // TASK-750: a key renamed since an earlier version keeps its value.
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).also(::migrateRenamedKeys)
     }
 
     var isOnboarded: Boolean
@@ -863,12 +864,13 @@ class MinApp : Application() {
      * TASK-715 (decisions 2026-12-13, 2026-12-14): remove a photo's
      * metadata (place, camera, time; `PhotoMetadata`) from what the
      * paperclip's "File" sends. Default **OFF**: "File" goes byte for byte,
-     * as the person picked it. The name and the key stay from when it
-     * removed only the place.
+     * as the person picked it. TASK-750: named for what it does since; it
+     * was `removeFileLocation` (key `remove_file_location`) when it removed
+     * only the place ([migrateRenamedKeys]).
      */
-    var removeFileLocation: Boolean
-        get() = prefs.getBoolean(KEY_REMOVE_FILE_LOCATION, false)
-        set(value) = prefs.edit().putBoolean(KEY_REMOVE_FILE_LOCATION, value).apply()
+    var stripPhotoMetadata: Boolean
+        get() = prefs.getBoolean(KEY_STRIP_PHOTO_METADATA, false)
+        set(value) = prefs.edit().putBoolean(KEY_STRIP_PHOTO_METADATA, value).apply()
 
     // MSGR-PROFILE: sealed (SEC-1c) ProfileStore for the self status of the active
     // identity — the same "profile.*" namespace as IdentityScreen/NodeViewModel
@@ -1038,7 +1040,24 @@ class MinApp : Application() {
         const val KEY_SEND_READ_RECEIPTS = "send_read_receipts" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_TYPING = "send_typing_markers" // MSGR-TYPING (default ON)
         const val KEY_ASK_NO_FORWARD = "ask_no_forward" // FWD-POLICY (default OFF)
-        const val KEY_REMOVE_FILE_LOCATION = "remove_file_location" // TASK-715 (default OFF)
+        const val KEY_STRIP_PHOTO_METADATA = "strip_photo_metadata" // TASK-715, TASK-750 (default OFF)
+
+        /** TASK-750: [KEY_STRIP_PHOTO_METADATA]'s key before the rename; read once, then removed. */
+        const val KEY_REMOVE_FILE_LOCATION_OLD = "remove_file_location"
+
+        /**
+         * TASK-750: the value of a key renamed since an earlier version
+         * moves to its new name, once; the old key goes. A value already
+         * under the new name wins. One commit, before anything reads it.
+         */
+        fun migrateRenamedKeys(prefs: SharedPreferences) {
+            if (!prefs.contains(KEY_REMOVE_FILE_LOCATION_OLD)) return
+            val edit = prefs.edit()
+            if (!prefs.contains(KEY_STRIP_PHOTO_METADATA)) {
+                edit.putBoolean(KEY_STRIP_PHOTO_METADATA, prefs.getBoolean(KEY_REMOVE_FILE_LOCATION_OLD, false))
+            }
+            edit.remove(KEY_REMOVE_FILE_LOCATION_OLD).commit()
+        }
         const val KEY_WIFI_ON = "wifi_on" // FT-net4 bug-3 (default ON, TASK-579)
         const val KEY_BT_ENABLE_DECLINED = "bt_enable_declined" // TASK-450 (default OFF)
         const val KEY_BATTERY_ASK_DECLINED = "battery_ask_declined" // TASK-451 (default OFF)
