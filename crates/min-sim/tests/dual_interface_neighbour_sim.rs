@@ -478,3 +478,90 @@ fn a_path_request_is_not_answered_with_the_askers_own_path() {
     assert!(to_e > 0, "live control: N answers E");
     assert_eq!(to_a, 0, "N handed A its own path to D");
 }
+
+/// TASK-743 security review: a node X that replays other neighbours' own
+/// announces to N as its own (`hops` 0). A — N — B over TCP, X — N over
+/// TCP; X runs no node, it hands N back every announce N relays to it,
+/// `hops` set to 0. Returns how many announces N relayed to B and to A
+/// (each one is the other's: nobody else relays) after the first 30 s.
+async fn relayed_between_a_and_b(replayer: bool) -> (usize, usize) {
+    use min_sim::{PktClass, PktOutcome, TraceEvent};
+    use min_transport::{IncomingPacket, Transport, TransportEvent};
+    const NB: NodeId = NodeId(2);
+    const X: NodeId = NodeId(3);
+    let net = SimNet::new(7431);
+    let mut ifaces: Vec<_> = (0..4).map(|_| Some(net.add_node().1)).collect();
+    net.connect_via(A, R, link(), InterfaceKind::Tcp);
+    net.connect_via(NB, R, link(), InterfaceKind::Tcp);
+    net.connect_via(X, R, link(), InterfaceKind::Tcp);
+    let mut x_iface = ifaces[X.0 as usize].take().expect("x iface");
+    let x_task = tokio::spawn(async move {
+        while let Some(ev) = x_iface.recv().await {
+            if let TransportEvent::Packet { from, packet } = ev {
+                if let IncomingPacket::Announce(mut a) = *packet {
+                    if replayer && a.hops > 0 {
+                        a.hops = 0;
+                        a.relayed = false;
+                        let _ = x_iface.send_to(from, a.to_bytes()).await;
+                    }
+                }
+            }
+        }
+    });
+    let nodes: Vec<Node> = (0..3)
+        .map(|id| {
+            let iface = ifaces[id].take().expect("iface");
+            spawn_node(&format!("n{id}"), iface, NodeId(id as u32) == R)
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    net.set_trace(tx);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    for node in nodes {
+        node.cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(5), node.join).await;
+    }
+    x_task.abort();
+    let (mut to_b, mut to_a) = (0, 0);
+    while let Ok(rec) = rx.try_recv() {
+        if let TraceEvent::Pkt {
+            from,
+            to,
+            class: PktClass::Announce,
+            hops: Some(h),
+            outcome: PktOutcome::Ok,
+            ..
+        } = rec.event
+        {
+            if from == R.0 && h > 0 {
+                if to == NB.0 {
+                    to_b += 1;
+                }
+                if to == A.0 {
+                    to_a += 1;
+                }
+            }
+        }
+    }
+    println!("TASK-743 replayer={replayer}: N relayed to B {to_b}, to A {to_a}");
+    (to_b, to_a)
+}
+
+/// TASK-743 security review: a node that replays A's and B's own
+/// announces as its own does not stop N relaying A's announces to B and
+/// B's to A. The control arm has a silent X.
+#[test]
+fn a_replayed_own_announce_does_not_cut_two_neighbours_apart() {
+    let (ctl_b, ctl_a) = paused().block_on(relayed_between_a_and_b(false));
+    let (to_b, to_a) = paused().block_on(relayed_between_a_and_b(true));
+    assert!(
+        ctl_b > 0 && ctl_a > 0,
+        "live control: N relays between A and B"
+    );
+    assert!(
+        to_b * 2 >= ctl_b && to_a * 2 >= ctl_a,
+        "with the replayer N relayed {to_b} to B and {to_a} to A, \
+         against {ctl_b} and {ctl_a} without it"
+    );
+}

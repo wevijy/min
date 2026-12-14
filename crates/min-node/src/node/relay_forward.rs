@@ -272,9 +272,6 @@ pub(super) async fn relay_packet<T: Transport>(
     now: std::time::Instant,
     state: &mut NodeLoopState,
 ) {
-    // TASK-743: the fan-out below leaves out the neighbour's other
-    // interfaces (tied in `recv::on_packet`).
-    let also = state.relay.aliases.others(&from);
     let relay = &mut state.relay;
     let path_table = &state.paths.path_table;
     match packet {
@@ -301,6 +298,15 @@ pub(super) async fn relay_packet<T: Transport>(
                 now,
             ) {
                 AnnounceRelay::Send { wire, hops } => {
+                    // TASK-743: not back to any address the announce's own
+                    // identity came by — the neighbour on its other
+                    // interfaces ([`crate::relay::NeighbourAliases`]).
+                    let also: Vec<TransportAddr> = relay
+                        .aliases
+                        .addresses_of(&a.public_key)
+                        .into_iter()
+                        .filter(|addr| *addr != from)
+                        .collect();
                     let n = fan_out(
                         transport,
                         from,
@@ -439,7 +445,7 @@ pub(super) async fn relay_packet<T: Transport>(
                             let n = fan_out(
                                 transport,
                                 from,
-                                &also,
+                                &[],
                                 wire,
                                 egress,
                                 &mut state.device.power_state,
@@ -503,7 +509,7 @@ pub(super) async fn relay_packet<T: Transport>(
                     let n = fan_out(
                         transport,
                         from,
-                        &also,
+                        &[],
                         wire,
                         egress,
                         &mut state.device.power_state,
@@ -539,7 +545,7 @@ pub(super) async fn relay_packet<T: Transport>(
                 let n = fan_out(
                     transport,
                     from,
-                    &also,
+                    &[],
                     r.to_bytes(),
                     egress,
                     &mut state.device.power_state,

@@ -2366,53 +2366,65 @@ async fn a_rendezvous_path_lives_one_period() {
     );
 }
 
-/// TASK-743: a frame a neighbour sent itself, heard over two addresses
-/// within the window, ties them; heard later, or once, it ties nothing.
+/// TASK-743: an address that carried an identity's own announce is left
+/// out of that identity's announces; a claim ties two addresses only when
+/// they share it, and goes with its address.
 #[test]
-fn a_neighbours_own_frame_over_two_addresses_ties_them() {
+fn an_own_announce_claims_its_address_for_its_identity() {
     let mut aliases: NeighbourAliases<u8> = NeighbourAliases::default();
     let t0 = Instant::now();
-    let (ble, tcp, late, other) = (1u8, 2u8, 3u8, 4u8);
-    aliases.note_own_frame([0xA1; TRUNCATED_HASH_LEN], ble, t0);
-    assert!(aliases.others(&ble).is_empty(), "one copy ties nothing");
-    aliases.note_own_frame([0xA1; TRUNCATED_HASH_LEN], ble, t0);
-    assert!(
-        aliases.others(&ble).is_empty(),
-        "a repeat by the same address"
-    );
-    aliases.note_own_frame([0xA1; TRUNCATED_HASH_LEN], tcp, t0 + NEIGHBOUR_ALIAS_WINDOW);
+    let (ble, tcp, other) = (1u8, 2u8, 3u8);
+    let (a, b) = ([0xA1; 64], [0xB2; 64]);
+    aliases.note_own_announce(a, ble, t0);
+    assert!(aliases.others(&ble).is_empty(), "one address ties nothing");
+    aliases.note_own_announce(a, tcp, t0);
+    aliases.note_own_announce(b, other, t0);
+    let mut of_a = aliases.addresses_of(&a);
+    of_a.sort_unstable();
+    assert_eq!(of_a, vec![ble, tcp]);
     assert_eq!(aliases.others(&ble), vec![tcp]);
-    assert_eq!(aliases.others(&tcp), vec![ble]);
     assert!(aliases.same(&ble, &tcp));
-    assert!(!aliases.same(&ble, &other), "control: another neighbour");
-
-    let past = t0 + NEIGHBOUR_ALIAS_WINDOW * 3;
-    aliases.note_own_frame([0xB2; TRUNCATED_HASH_LEN], other, past);
-    aliases.note_own_frame(
-        [0xB2; TRUNCATED_HASH_LEN],
-        late,
-        past + NEIGHBOUR_ALIAS_WINDOW + Duration::from_millis(1),
-    );
-    assert!(aliases.others(&late).is_empty(), "outside the window");
-
+    assert!(!aliases.same(&ble, &other), "control: another identity");
     aliases.forget(&tcp);
     assert!(aliases.others(&ble).is_empty(), "a gone address is untied");
 }
 
-/// TASK-743: two pairs tied through a shared address are one neighbour.
+/// TASK-743 security review: a replayer that claims two identities is tied
+/// to each, and the two honest addresses stay apart.
 #[test]
-fn ties_through_a_shared_address_join() {
+fn a_claim_never_ties_through_a_third_address() {
     let mut aliases: NeighbourAliases<u8> = NeighbourAliases::default();
     let t0 = Instant::now();
-    aliases.note_own_frame([1; TRUNCATED_HASH_LEN], 1, t0);
-    aliases.note_own_frame([1; TRUNCATED_HASH_LEN], 2, t0);
-    aliases.note_own_frame([2; TRUNCATED_HASH_LEN], 3, t0);
-    aliases.note_own_frame([2; TRUNCATED_HASH_LEN], 4, t0);
-    aliases.note_own_frame([3; TRUNCATED_HASH_LEN], 2, t0);
-    aliases.note_own_frame([3; TRUNCATED_HASH_LEN], 3, t0);
-    let mut all = aliases.others(&1);
-    all.sort_unstable();
-    assert_eq!(all, vec![2, 3, 4]);
+    let (honest_a, honest_b, replayer) = (1u8, 2u8, 3u8);
+    let (a, b) = ([0xA1; 64], [0xB2; 64]);
+    aliases.note_own_announce(a, honest_a, t0);
+    aliases.note_own_announce(b, honest_b, t0);
+    aliases.note_own_announce(a, replayer, t0);
+    aliases.note_own_announce(b, replayer, t0);
+    assert!(aliases.same(&honest_a, &replayer));
+    assert!(!aliases.same(&honest_a, &honest_b));
+    assert!(!aliases.addresses_of(&a).contains(&honest_b));
+}
+
+/// TASK-743: a claim expires, and an address holds a bounded number.
+#[test]
+fn claims_expire_and_are_bounded() {
+    let mut aliases: NeighbourAliases<u8> = NeighbourAliases::default();
+    let t0 = Instant::now();
+    aliases.note_own_announce([1; 64], 1, t0);
+    aliases.note_own_announce([2; 64], 2, t0 + NEIGHBOUR_CLAIM_TTL * 2);
+    assert!(aliases.addresses_of(&[1; 64]).is_empty(), "expired");
+    for i in 0..=NEIGHBOUR_CLAIMS_PER_ADDR as u8 {
+        aliases.note_own_announce([10 + i; 64], 9, t0 + NEIGHBOUR_CLAIM_TTL * 2);
+    }
+    assert!(
+        aliases.addresses_of(&[10; 64]).is_empty(),
+        "the oldest claim went"
+    );
+    assert_eq!(
+        aliases.addresses_of(&[10 + NEIGHBOUR_CLAIMS_PER_ADDR as u8; 64]),
+        vec![9]
+    );
 }
 
 /// TASK-743 AC#2: a path request from our next hop's other interface is
@@ -2426,21 +2438,8 @@ fn a_path_request_from_our_next_hops_other_interface_is_not_answered() {
     let t0 = Instant::now();
     relay.note_next_hop(dest, ble, t0);
     assert!(!relay.next_hop_is(&dest, &tcp), "untied: another neighbour");
-    relay
-        .aliases
-        .note_own_frame([5; TRUNCATED_HASH_LEN], ble, t0);
-    relay
-        .aliases
-        .note_own_frame([5; TRUNCATED_HASH_LEN], tcp, t0);
+    relay.aliases.note_own_announce([5; 64], ble, t0);
+    relay.aliases.note_own_announce([5; 64], tcp, t0);
     assert!(relay.next_hop_is(&dest, &tcp));
     assert!(!relay.next_hop_is(&dest, &other), "control");
-}
-
-/// TASK-743: only a frame its sender sent itself has a key; a relayed copy
-/// may come from two neighbours and ties nothing.
-#[test]
-fn only_a_frame_with_no_hops_has_an_own_key() {
-    use min_transport::IncomingPacket;
-    assert!(own_frame_key(&IncomingPacket::Announce(fake_announce(0))).is_some());
-    assert!(own_frame_key(&IncomingPacket::Announce(fake_announce(1))).is_none());
 }

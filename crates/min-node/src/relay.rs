@@ -1714,138 +1714,114 @@ impl PathRequestSource {
     }
 }
 
-/// TASK-743: how long a frame a neighbour sent itself is remembered, so
-/// that its copy over another interface of the same neighbour ties the two
-/// addresses. One broadcast leaves on all of a node's interfaces at once;
-/// the window covers a slow BLE queue beside a fast TCP one.
-pub const NEIGHBOUR_ALIAS_WINDOW: Duration = Duration::from_secs(5);
+/// TASK-743: how long an address keeps a claim of an identity after that
+/// identity's last own announce came by it. A few announce periods
+/// (240 s): a neighbour that stops announcing on an address is not left
+/// out there for long.
+pub const NEIGHBOUR_CLAIM_TTL: Duration = Duration::from_secs(15 * 60);
 
-/// TASK-743: frames held for [`NEIGHBOUR_ALIAS_WINDOW`]; past it the oldest
-/// goes. A neighbour's own frames are a few a second at most.
-pub const NEIGHBOUR_ALIAS_FRAMES_MAX: usize = 256;
+/// TASK-743: identities one address may claim; past it the oldest claim
+/// goes. A neighbour is one identity.
+pub const NEIGHBOUR_CLAIMS_PER_ADDR: usize = 4;
 
-/// TASK-743: addresses tied to a neighbour; past it the least recently
-/// tied goes.
-pub const NEIGHBOUR_ALIAS_ADDRS_MAX: usize = 256;
+/// TASK-743: addresses holding claims; past it the least recently heard
+/// goes.
+pub const NEIGHBOUR_CLAIM_ADDRS_MAX: usize = 256;
 
-/// TASK-743: which addresses are one neighbour, for split-horizon.
+/// TASK-743: one identity's key, the public key its announces carry.
+pub type ClaimedIdentity = [u8; min_packet::announce::PUBLIC_KEY_LEN];
+
+/// TASK-743: which addresses each identity's own announces (`hops` 0) came
+/// by, for split-horizon by neighbour.
 ///
 /// A relay left out only the address a frame came by, so a neighbour on
-/// BLE and TCP got its own frames back over the other interface
-/// (`dual_interface_neighbour_sim`: 11 of its announces in 30 s). No frame
-/// names its sender (TASK-625), so the tie is learnt from a frame only its
-/// sender can be first to send: one with `hops` 0, heard over two addresses
-/// within [`NEIGHBOUR_ALIAS_WINDOW`].
+/// BLE and TCP got its own announces back over the other interface
+/// (`dual_interface_neighbour_sim`: 12 in 30 s). No frame names its sender
+/// (TASK-625); an own announce names its identity.
 ///
-/// The tie only leaves addresses out of a fan-out and out of a path
-/// answer; it never routes to an address. A peer that replays a
-/// neighbour's frame ties itself to it and so is sent less, and the frames
-/// it is first to bring are not sent to that neighbour: suppression, not
-/// takeover (TASK-195 closed routing by a guessed tie).
+/// `hops` is not signed, so any peer may hand us another node's announce
+/// as its own: a claim proves nothing about the claimant. It is therefore
+/// used only where a false one hurts the claimant alone:
+/// - an announce of identity I is not relayed back to any address that
+///   claimed I ([`Self::addresses_of`]): the claimant goes without I's
+///   announces;
+/// - two addresses are one neighbour only when they share a claim
+///   ([`Self::same`]), never through a third address. A tie by a shared
+///   frame, merged transitively, let one replaying node cut two honest
+///   neighbours apart (security review 2026-12-14; the scene
+///   `a_replayed_own_announce_does_not_cut_two_neighbours_apart`: 3 → 0).
+///
+/// No claim routes anything to an address (TASK-195).
 pub struct NeighbourAliases<A> {
-    /// A neighbour's own frames by key: the address first heard, and when.
-    frames: HashMap<[u8; TRUNCATED_HASH_LEN], (A, Instant)>,
-    /// Address → its neighbour's tag, and when the tie was last seen.
-    /// Addresses with one tag are one neighbour.
-    tags: HashMap<A, (u64, Instant)>,
-    next_tag: u64,
+    /// Address → the identities whose own announce came by it, and when last.
+    claims: HashMap<A, Vec<(ClaimedIdentity, Instant)>>,
 }
 
 impl<A: Copy + Eq + std::hash::Hash> Default for NeighbourAliases<A> {
     fn default() -> Self {
         Self {
-            frames: HashMap::new(),
-            tags: HashMap::new(),
-            next_tag: 0,
+            claims: HashMap::new(),
         }
     }
 }
 
 impl<A: Copy + Eq + std::hash::Hash> NeighbourAliases<A> {
-    /// A frame with `hops` 0, `key` its packet hash, came from `from`.
-    pub fn note_own_frame(&mut self, key: [u8; TRUNCATED_HASH_LEN], from: A, now: Instant) {
-        match self.frames.get(&key) {
-            Some((first, at)) if now.duration_since(*at) <= NEIGHBOUR_ALIAS_WINDOW => {
-                if *first != from {
-                    let first = *first;
-                    self.tie(first, from, now);
-                }
-            }
-            _ => {
-                if !self.frames.contains_key(&key)
-                    && self.frames.len() >= NEIGHBOUR_ALIAS_FRAMES_MAX
-                {
-                    evict_oldest(&mut self.frames, |(_, at)| *at);
-                }
-                self.frames.insert(key, (from, now));
-            }
+    /// An own announce (`hops` 0) of `identity` came by `from`.
+    pub fn note_own_announce(&mut self, identity: ClaimedIdentity, from: A, now: Instant) {
+        self.claims.retain(|_, ids| {
+            ids.retain(|(_, at)| now.saturating_duration_since(*at) <= NEIGHBOUR_CLAIM_TTL);
+            !ids.is_empty()
+        });
+        if !self.claims.contains_key(&from) && self.claims.len() >= NEIGHBOUR_CLAIM_ADDRS_MAX {
+            evict_oldest(&mut self.claims, |ids| {
+                ids.iter().map(|(_, at)| *at).max().unwrap_or(now)
+            });
         }
+        let ids = self.claims.entry(from).or_default();
+        ids.retain(|(id, _)| *id != identity);
+        if ids.len() >= NEIGHBOUR_CLAIMS_PER_ADDR {
+            ids.remove(0);
+        }
+        ids.push((identity, now));
     }
 
-    fn tie(&mut self, a: A, b: A, now: Instant) {
-        let tag = match self.tags.get(&a) {
-            Some((tag, _)) => *tag,
-            None => {
-                self.next_tag += 1;
-                self.next_tag
-            }
-        };
-        let old = self.tags.get(&b).map(|(t, _)| *t);
-        for entry in self.tags.values_mut() {
-            if old.is_some_and(|old| old == entry.0) {
-                entry.0 = tag;
-            }
-        }
-        for addr in [a, b] {
-            if !self.tags.contains_key(&addr) && self.tags.len() >= NEIGHBOUR_ALIAS_ADDRS_MAX {
-                evict_oldest(&mut self.tags, |(_, at)| *at);
-            }
-            self.tags.insert(addr, (tag, now));
-        }
+    /// The addresses that claimed `identity`.
+    pub fn addresses_of(&self, identity: &ClaimedIdentity) -> Vec<A> {
+        self.claims
+            .iter()
+            .filter(|(_, ids)| ids.iter().any(|(id, _)| id == identity))
+            .map(|(addr, _)| *addr)
+            .collect()
     }
 
-    /// The neighbour's other addresses; empty when none is known.
+    /// The other addresses sharing a claim with `addr`.
     pub fn others(&self, addr: &A) -> Vec<A> {
-        let Some((tag, _)) = self.tags.get(addr) else {
+        let Some(mine) = self.claims.get(addr) else {
             return Vec::new();
         };
-        self.tags
+        self.claims
             .iter()
-            .filter(|(other, (t, _))| *other != addr && t == tag)
+            .filter(|(other, ids)| {
+                *other != addr && ids.iter().any(|(id, _)| mine.iter().any(|(m, _)| m == id))
+            })
             .map(|(other, _)| *other)
             .collect()
     }
 
-    /// Whether `a` and `b` are one neighbour.
+    /// Whether `a` and `b` are one neighbour: the same address, or two
+    /// sharing a claim.
     pub fn same(&self, a: &A, b: &A) -> bool {
         a == b
             || self
-                .tags
+                .claims
                 .get(a)
-                .zip(self.tags.get(b))
-                .is_some_and(|((x, _), (y, _))| x == y)
+                .zip(self.claims.get(b))
+                .is_some_and(|(x, y)| x.iter().any(|(i, _)| y.iter().any(|(j, _)| i == j)))
     }
 
-    /// `addr` is gone; a neighbour that comes back ties itself again.
+    /// `addr` is gone; its claims go with it.
     pub fn forget(&mut self, addr: &A) {
-        self.tags.remove(addr);
-        self.frames.retain(|_, (from, _)| from != addr);
-    }
-}
-
-/// TASK-743: the key of a frame its sender sent itself (`hops` 0) that
-/// several interfaces of one neighbour carry at once — an announce or a
-/// path request; `None` for any other.
-pub fn own_frame_key(packet: &min_transport::IncomingPacket) -> Option<[u8; TRUNCATED_HASH_LEN]> {
-    use min_transport::IncomingPacket;
-    match packet {
-        IncomingPacket::Announce(a) if a.hops == 0 => {
-            min_packet::compute_packet_hash(&a.to_bytes())
-        }
-        IncomingPacket::PathRequest(pr) if pr.hops == 0 => {
-            min_packet::compute_packet_hash(&pr.to_bytes())
-        }
-        _ => None,
+        self.claims.remove(addr);
     }
 }
 
