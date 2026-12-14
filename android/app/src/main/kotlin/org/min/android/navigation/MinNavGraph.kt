@@ -525,7 +525,7 @@ fun MinNavGraph(
  * until that address is read nothing is taken from the list.
  */
 @Composable
-private fun shownName(nodeVm: NodeViewModel, hash: String, routeName: String): String {
+internal fun shownName(nodeVm: NodeViewModel, hash: String, routeName: String): String {
     val live by remember(nodeVm, hash) {
         nodeVm.state
             .map { st ->
