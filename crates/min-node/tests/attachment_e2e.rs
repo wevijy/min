@@ -259,7 +259,7 @@ async fn large_1to1_attachment_rides_secure_resource() {
                     Some(NodeEvent::SendReceipt {
                         send_id: ref s,
                         status: SendStatus::Failed { ref reason },
-                    }) if s == huge_id => break reason.clone(),
+                    }) if s == huge_id => break *reason,
                     Some(NodeEvent::SendReceipt {
                         send_id: ref s,
                         status: SendStatus::Delivered { .. },
