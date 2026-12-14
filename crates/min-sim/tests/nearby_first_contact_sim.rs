@@ -37,6 +37,13 @@ const DISCOVERY_BOUND_MS: u64 = 5_000;
 enum Medium {
     TcpLan,
     Ble,
+    /// TASK-741: the BLE link and medium with no fragment lost. The
+    /// assertions are about how soon a card goes, not whether the air
+    /// keeps it: a card is two fragments and ~4 % of cards are lost
+    /// (40 seeds, field reassembler on: 4 of 80 lost; off: 3 of 80), and a
+    /// lost one waits for the next periodic announce. Seeds 1–3 kept every
+    /// card by luck until the reassembler drew the loss its own way.
+    BleLossless,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -53,9 +60,14 @@ enum Arm {
 }
 
 fn scene(medium: Medium, arm: Arm, seed: u64) -> String {
-    let (link, medium_block) = match medium {
-        Medium::TcpLan => ("tcp_lan", ""),
-        Medium::Ble => ("ble", "[medium]\npreset = \"ble\"\n"),
+    let (link, link_extra, medium_block) = match medium {
+        Medium::TcpLan => ("tcp_lan", "", ""),
+        Medium::Ble => ("ble", "", "[medium]\npreset = \"ble\"\n"),
+        Medium::BleLossless => (
+            "ble",
+            "frag_payload = 180\np_frag = 0.0\n",
+            "[medium]\npreset = \"ble\"\n",
+        ),
     };
     let topology = match arm {
         Arm::MetAtStart | Arm::Restart => "kind = \"line\"".to_string(),
@@ -93,7 +105,7 @@ duration_ms = {SCENE_MS}
 
 [link]
 preset = "{link}"
-
+{link_extra}
 {medium_block}
 [workload]
 kind = "none"
@@ -240,7 +252,7 @@ fn peers_that_meet_after_start_hear_each_other_at_once_over_wifi() {
 
 #[test]
 fn peers_that_meet_after_start_hear_each_other_at_once_over_ble() {
-    assert_both_hear_within_bound(Medium::Ble, Arm::MetAfterStart);
+    assert_both_hear_within_bound(Medium::BleLossless, Arm::MetAfterStart);
 }
 
 /// The restarted side must hear its neighbour again although the neighbour's
@@ -254,7 +266,7 @@ fn a_restarted_node_hears_its_neighbour_at_once() {
 /// there — no answer to an answer within the scene.
 #[test]
 fn a_meeting_costs_one_card_each_way() {
-    for medium in [Medium::TcpLan, Medium::Ble] {
+    for medium in [Medium::TcpLan, Medium::BleLossless] {
         for seed in 1..=3 {
             let out = run_arm(medium, Arm::MetAfterStart, seed);
             assert_eq!(

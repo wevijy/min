@@ -286,7 +286,7 @@ impl BleReassembler {
         if fragment.len() < HEADER_SIZE {
             return Err(FragError::HeaderTooShort(fragment.len()));
         }
-        let _frag_type = fragment[0];
+        let frag_type = fragment[0];
         let seq = u16::from_be_bytes([fragment[1], fragment[2]]);
         let total = u16::from_be_bytes([fragment[3], fragment[4]]);
         let data = &fragment[HEADER_SIZE..];
@@ -344,6 +344,29 @@ impl BleReassembler {
                 total,
                 "ble: gap between fragments — previous buffer reset"
             );
+            *buf = Buffer {
+                // `started` survives the reset — see the field's doc block.
+                started: buf.started,
+                last_seen: now,
+                fragments: BTreeMap::new(),
+                bytes: 0,
+            };
+        }
+
+        // TASK-741: the first fragment starts a new packet. The sender puts a
+        // packet's fragments on the air back to back (`send_packet_to` is
+        // all or nothing) and the converter task takes them in order, so
+        // what the buffer holds when a first fragment comes is the remnant
+        // of a packet that lost a fragment. Kept, it was completed by the
+        // next packet into a splice, and that packet's tail waited for the
+        // one after: one lost first fragment spliced the whole stream of
+        // same-length packets until a pause. A repeat of the held first
+        // fragment is a duplicate (below), not a new packet.
+        if frag_type == TYPE_START
+            && !buf.fragments.is_empty()
+            && buf.fragments.get(&seq).map(Vec::as_slice) != Some(data)
+        {
+            tracing::debug!(total, "ble: first fragment — stale buffer reset");
             *buf = Buffer {
                 // `started` survives the reset — see the field's doc block.
                 started: buf.started,

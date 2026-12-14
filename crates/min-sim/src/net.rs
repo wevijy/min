@@ -257,6 +257,9 @@ struct SimNetInner {
     /// TASK-652 p.7: the reassembler's clock is `std`; virtual time is
     /// added to this origin.
     reassembly_origin: std::time::Instant,
+    /// TASK-741: frames the field reassembler handed a receiver that are
+    /// not the frame sent (splices of two packets).
+    reassembly_splices: u64,
 }
 
 impl SimNetInner {
@@ -304,6 +307,9 @@ impl SimNetInner {
             if let Ok(Some(packet)) = reasm.receive_fragment_at(&fragment, sender, at) {
                 out = Some(packet);
             }
+        }
+        if out.as_deref().is_some_and(|p| p != bytes) {
+            self.reassembly_splices += 1;
         }
         out
     }
@@ -433,6 +439,7 @@ impl SimNet {
                 edge_kind: InterfaceKind::Tcp,
                 reassemblers: HashMap::new(),
                 reassembly_origin: std::time::Instant::now(),
+                reassembly_splices: 0,
             })),
         }
     }
@@ -884,6 +891,16 @@ impl SimNet {
             self.schedule_delivery(from, target, bytes.clone(), meta);
         }
         targets.len()
+    }
+
+    /// TASK-741: splices the field reassembler handed receivers so far
+    /// ([`crate::MediumModel::field_reassembly`]); what the node then does
+    /// with them is the node's own count.
+    pub fn reassembly_splices(&self) -> u64 {
+        self.inner
+            .lock()
+            .expect("SimNet mutex poisoned")
+            .reassembly_splices
     }
 
     /// TASK-652 p.4: addressed frames the transmitter queue refused so far.

@@ -153,6 +153,55 @@ fn back_to_back_packets_within_the_window_still_merge_known_residue() {
     );
 }
 
+/// TASK-741: a first fragment starts a new packet. P1 lost its first
+/// fragment, so its second and third wait in the buffer of three-fragment
+/// packets; P2's first fragment, right behind, used to complete that buffer
+/// into a splice of P1 and P2, and P2's tail then waited for P3's first
+/// fragment — one lost fragment spliced the whole stream until a pause.
+/// The same with P1's last fragment lost: P2's first conflicted with P1's
+/// and was dropped with the buffer. Now the first fragment drops what the
+/// buffer holds, and P2 crosses whole in both scenes.
+#[test]
+fn a_start_fragment_drops_the_stale_buffer() {
+    let peer: SenderId = [0x74; ADDRESS_LEN];
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + Duration::from_millis(n);
+    let p2 = [
+        build_fragment(TYPE_START, 0, 3, &[0xB0]),
+        build_fragment(TYPE_CONTINUE, 1, 3, &[0xB1]),
+        build_fragment(TYPE_END, 2, 3, &[0xB2]),
+    ];
+    let p1_lost_first = [
+        build_fragment(TYPE_CONTINUE, 1, 3, &[0xA1]),
+        build_fragment(TYPE_END, 2, 3, &[0xA2]),
+    ];
+    let p1_lost_last = [
+        build_fragment(TYPE_START, 0, 3, &[0xA0]),
+        build_fragment(TYPE_CONTINUE, 1, 3, &[0xA1]),
+    ];
+    let mut out_by_scene = Vec::new();
+    for (scene, p1) in [("first lost", &p1_lost_first), ("last lost", &p1_lost_last)] {
+        let mut reasm = BleReassembler::new();
+        let mut at = 0;
+        let mut out = Vec::new();
+        for f in p1.iter().chain(p2.iter()) {
+            at += 10;
+            if let Ok(Some(packet)) = reasm.receive_fragment_at(f, peer, ms(at)) {
+                out.push(packet);
+            }
+        }
+        out_by_scene.push((scene, out));
+    }
+    assert_eq!(
+        out_by_scene,
+        vec![
+            ("first lost", vec![vec![0xB0, 0xB1, 0xB2]]),
+            ("last lost", vec![vec![0xB0, 0xB1, 0xB2]]),
+        ],
+        "(scene, packets out): P2 alone and whole"
+    );
+}
+
 /// `clear_peer` on an empty/unknown peer — no-op.
 #[test]
 fn clear_peer_unknown_is_noop() {

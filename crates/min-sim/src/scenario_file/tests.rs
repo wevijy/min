@@ -878,10 +878,12 @@ async fn medium_edge_kind_gives_the_edges_their_interface() {
 }
 
 /// TASK-652 pp. 5, 7: the `[medium]` keys reach the model the scene runs.
+/// Each is set against its preset's default (TASK-741: the BLE preset runs
+/// the field's reassembler).
 #[test]
 fn medium_keys_reach_the_model() {
     let text = format!(
-        "{LINE3}\n[medium]\npreset = \"ble\"\nbroadcast_per_peer = true\nfield_reassembly = true\n"
+        "{LINE3}\n[medium]\npreset = \"ble\"\nbroadcast_per_peer = true\nfield_reassembly = false\n"
     );
     let medium = load_scenario_str(&text)
         .unwrap()
@@ -890,7 +892,31 @@ fn medium_keys_reach_the_model() {
         .expect("[medium]");
     assert_eq!(
         (medium.broadcast_per_peer, medium.field_reassembly),
-        (true, true),
+        (true, false),
         "(broadcast_per_peer, field_reassembly)"
+    );
+}
+
+/// TASK-741 (decision): a scene on the BLE medium runs the field's
+/// reassembler unless it says otherwise; the other media lose a frame as a
+/// whole.
+#[test]
+fn the_ble_medium_runs_the_field_reassembler_by_default() {
+    let by_preset: Vec<(&str, bool)> = ["ble", "wifi_adhoc", "lora"]
+        .into_iter()
+        .map(|preset| {
+            let text = format!("{LINE3}\n[medium]\npreset = \"{preset}\"\n");
+            let medium = load_scenario_str(&text)
+                .unwrap()
+                .scenario
+                .medium
+                .expect("[medium]");
+            (preset, medium.field_reassembly)
+        })
+        .collect();
+    assert_eq!(
+        by_preset,
+        vec![("ble", true), ("wifi_adhoc", false), ("lora", false)],
+        "(preset, field_reassembly)"
     );
 }

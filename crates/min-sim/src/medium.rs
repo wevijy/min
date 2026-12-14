@@ -114,8 +114,9 @@ pub struct MediumModel {
     /// put what is left through the field's reassembler
     /// (`min_transport::ble::fragment::BleReassembler`), one per direction
     /// of the edge. A lost fragment then costs what it costs in the field:
-    /// the next frames of the same fragment count may be lost or spliced.
-    /// `false` loses a frame as a whole, `1 − (1 − p)^n`.
+    /// a lost tail and the next frame's lost start may splice two frames.
+    /// `false` loses a frame as a whole, `1 − (1 − p)^n`. On by default in
+    /// [`Self::preset_ble`] (TASK-741).
     pub field_reassembly: bool,
 }
 
@@ -250,7 +251,11 @@ impl MediumModel {
             queue_depth: 32,
             broadcast_per_peer: false,
             edge_kind: EdgeKind::Tcp,
-            field_reassembly: false,
+            // TASK-741 (decision 2026-12-14): the field's reassembler,
+            // once its first fragment drops a stale buffer, loses about what
+            // the per-packet model does (499 B: 0.0536 against 0.0588 on
+            // 10 000 packets), so the BLE medium runs it by default.
+            field_reassembly: true,
         }
     }
 

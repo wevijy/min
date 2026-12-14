@@ -89,7 +89,12 @@ fn ble_fragment_golden_byte_exact() {
 }
 
 /// A multi-fragment packet: we check the START/CONTINUE/END types and
-/// out-of-order assembly (source: a temp buffer if frag 0 did not arrive).
+/// out-of-order assembly of the fragments after the first. TASK-741: the
+/// first fragment starts a new packet and drops what the buffer holds, so
+/// it must come first; the source kept a temp buffer for fragments before
+/// it, and a lost first fragment then spliced the stream. Both ends of a
+/// BLE link are Min, the sender puts a packet's fragments on the air back
+/// to back, and one connection delivers them in order.
 #[test]
 fn reassemble_out_of_order_and_types() {
     let payload: Vec<u8> = (0..400u32).map(|i| (i & 0xFF) as u8).collect();
@@ -103,8 +108,8 @@ fn reassemble_out_of_order_and_types() {
 
     let mut re = BleReassembler::new();
     let mut out = None;
-    // reverse order — frag 0 arrives last.
-    for f in frags.iter().rev() {
+    // the first fragment first, the rest in reverse order.
+    for f in frags[..1].iter().chain(frags[1..].iter().rev()) {
         if let Some(p) = re.receive_fragment(f, [7u8; ADDRESS_LEN]).expect("ooo") {
             out = Some(p);
         }
@@ -113,6 +118,9 @@ fn reassemble_out_of_order_and_types() {
 }
 
 /// A duplicate with the same data is ignored; with other data — reset+error.
+/// TASK-741: a first fragment with other data is no conflict but the start
+/// of a new packet (`a_start_fragment_drops_the_stale_buffer`), so the
+/// conflict is shown on the second fragment.
 #[test]
 fn reassemble_duplicate_semantics() {
     let payload: Vec<u8> = (0..50u32).map(|i| (i & 0xFF) as u8).collect();
@@ -123,13 +131,15 @@ fn reassemble_duplicate_semantics() {
     assert_eq!(re.receive_fragment(&frags[0], sender), Ok(None));
     // the same fragment again — Ok(None), without a reset.
     assert_eq!(re.receive_fragment(&frags[0], sender), Ok(None));
+    assert_eq!(re.receive_fragment(&frags[1], sender), Ok(None));
+    assert_eq!(re.receive_fragment(&frags[1], sender), Ok(None));
 
     // the same seq, but different data → DuplicateConflict + the buffer is reset.
-    let mut tampered = frags[0].clone();
+    let mut tampered = frags[1].clone();
     *tampered.last_mut().unwrap() ^= 0xFF;
     assert_eq!(
         re.receive_fragment(&tampered, sender),
-        Err(FragError::DuplicateConflict(0))
+        Err(FragError::DuplicateConflict(1))
     );
     // the buffer is reset ⇒ one can start over and assemble in full.
     let mut out = None;

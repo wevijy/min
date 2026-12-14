@@ -35,7 +35,8 @@ struct Outcome {
 }
 
 /// `start_resets`: the arm of the proposed transport fix, emulated here —
-/// a first fragment drops what the sender's buffers hold.
+/// a first fragment drops what the sender's buffers hold. TASK-741 put the
+/// fix in the reassembler, so both arms now print the same.
 fn stream(len: usize, seed: u64, start_resets: bool) -> Outcome {
     let frag = BleFragmenter::new(GATT_MTU);
     let mut reasm = BleReassembler::new();

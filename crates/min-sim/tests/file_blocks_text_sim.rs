@@ -209,6 +209,11 @@ struct Outcome {
     metrics: Vec<min_node::MetricsSnapshot>,
     /// TASK-437: the packet trace, when asked for.
     trace: Vec<TraceRecord>,
+    /// TASK-741: splices the field reassembler handed the nodes.
+    splices: u64,
+    /// TASK-741: `LxmfReceived` that carry no harness marker — what of a
+    /// splice got past the receiver's checks to the chat.
+    foreign: u64,
 }
 
 /// The harness names a scheduled text `s-<who>-<to>-<at_ms>-<seq>`.
@@ -276,6 +281,7 @@ async fn measure_traced(
     let mut placeholders = Vec::new();
     let mut connecting_ms = None;
     let mut loss_armed = false;
+    let mut foreign = 0;
     let drive = async {
         loop {
             let Some((node, at_ms, ev)) = run.next_event().await else {
@@ -288,8 +294,12 @@ async fn measure_traced(
                         .position(|b| *b == 0)
                         .unwrap_or(content.len());
                     let Ok(marker) = std::str::from_utf8(&content[..end]) else {
+                        foreign += 1;
                         continue;
                     };
+                    if !marker.starts_with("s-") {
+                        foreign += 1;
+                    }
                     if let Some(i) = text_index(marker) {
                         assert_eq!(node, text_ends(i).1, "text {i} at its addressee");
                         text_ms.entry(i).or_insert(at_ms - text_at_ms(i));
@@ -348,6 +358,7 @@ async fn measure_traced(
     let _ = tokio::time::timeout(deadline, drive).await;
     let queue_drops = run.net.medium_report().map_or(0, |m| m.queue_drops);
     let unicast_refused = run.net.unicast_refusals();
+    let splices = run.net.reassembly_splices();
     let metrics = run.nodes.iter().map(|n| n.metrics.snapshot()).collect();
     run.shutdown().await;
     let mut trace = Vec::new();
@@ -369,6 +380,8 @@ async fn measure_traced(
         connecting_ms,
         metrics,
         trace,
+        splices,
+        foreign,
     }
 }
 
@@ -382,7 +395,7 @@ fn joined(ms: &[Option<u64>]) -> String {
 fn show(wire: Wire, label: &str, o: &Outcome) {
     println!(
         "{} {label}: texts ms [{}], acked ms [{}], file done at {:?} ms (took {:?} ms), \
-         queue drops {} (addressed: {:?})",
+         queue drops {} (addressed: {:?}), splices {} handed, {} reached the chat",
         wire.name,
         joined(&o.text_ms),
         joined(&o.acked_ms),
@@ -390,6 +403,8 @@ fn show(wire: Wire, label: &str, o: &Outcome) {
         o.file_done_ms.map(|d| d - FILE_AT_MS),
         o.queue_drops,
         o.unicast_refused,
+        o.splices,
+        o.foreign,
     );
 }
 
@@ -605,9 +620,11 @@ fn wire_from_env() -> Wire {
     if env_u64("NO_TEXTS") == Some(1) {
         wire.texts = false;
     }
-    if env_u64("FIELD_REASM") == Some(1) {
+    // TASK-741: the BLE preset runs the field's reassembler; `0` is the
+    // per-packet model.
+    if let Some(v) = env_u64("FIELD_REASM") {
         if let Some(m) = wire.medium.as_mut() {
-            m.field_reassembly = true;
+            m.field_reassembly = v == 1;
         }
     }
     wire

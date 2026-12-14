@@ -9,33 +9,57 @@ fn packet(tag: u8) -> Vec<u8> {
     (0..499).map(|i| (i as u8).wrapping_mul(7) ^ tag).collect()
 }
 
-/// P1 loses its first fragment; P2 and P3 cross whole. The field's
-/// reassembler keeps P1's last two in the buffer of three-fragment packets,
-/// so P2's first fragment completes it: the receiver gets a splice, not P2,
-/// and P3 fares the same. A per-packet loss model would lose P1 and hand
-/// over P2 and P3 whole. Red with the model in its place: `[None, Some(P2),
-/// Some(P3)]`.
+/// The splice the field's reassembler still makes (TASK-741 left it, the
+/// wire carries no packet id): P1 keeps only its first fragment, P2 loses
+/// its first, and P2's other two complete P1's buffer. A per-packet loss
+/// model loses both. Red with the model in its place: `[None, None]`.
 #[test]
-fn a_lost_first_fragment_splices_the_next_packets() {
+fn a_lost_tail_and_a_lost_start_splice_two_packets() {
+    let net = SimNet::new(652);
+    let mut inner = net.inner.lock().expect("SimNet mutex poisoned");
+    let edge = (NodeId(0), (NodeId(1), InterfaceKind::Ble));
+    let sent: Vec<Vec<u8>> = (1..=2).map(packet).collect();
+    let mut script = vec![false, true, true, true, false, false].into_iter();
+    let mut got = Vec::new();
+    for (i, p) in sent.iter().enumerate() {
+        got.push(
+            inner.reassemble_with(edge, p, FRAG_PAYLOAD, 1_000 * i as u64, || {
+                script.next().unwrap_or(false)
+            }),
+        );
+    }
+    assert_eq!(got[0], None, "P1 lost its tail");
+    let splice = got[1].as_ref().expect("P2's tail completes P1's buffer");
+    assert_ne!(splice, &sent[1], "P2 arrived whole");
+    assert_eq!(inner.reassembly_splices, 1, "the splice is counted");
+}
+
+/// TASK-741 on the edge: P1 loses its first fragment, and P2 and P3 cross
+/// whole, as the per-packet model says. Before, P1's last two waited in
+/// the buffer and P2's first fragment completed it into a splice, and P3
+/// fared the same (`[None, splice, splice]`).
+#[test]
+fn a_lost_first_fragment_costs_only_its_packet() {
     let net = SimNet::new(652);
     let mut inner = net.inner.lock().expect("SimNet mutex poisoned");
     let edge = (NodeId(0), (NodeId(1), InterfaceKind::Ble));
     let sent: Vec<Vec<u8>> = (1..=3).map(packet).collect();
     let mut script = vec![true, false, false].into_iter();
-    let mut got = Vec::new();
-    for (i, p) in sent.iter().enumerate() {
-        let lost = |s: &mut std::vec::IntoIter<bool>| s.next().unwrap_or(false);
-        got.push(
+    let got: Vec<Option<Vec<u8>>> = sent
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
             inner.reassemble_with(edge, p, FRAG_PAYLOAD, 1_000 * i as u64, || {
-                lost(&mut script)
-            }),
-        );
-    }
-    assert_eq!(got[0], None, "P1 lost a fragment");
-    for (i, out) in got.iter().enumerate().skip(1) {
-        let out = out.as_ref().expect("something completes");
-        assert_ne!(out, &sent[i], "P{} arrived whole", i + 1);
-    }
+                script.next().unwrap_or(false)
+            })
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![None, Some(sent[1].clone()), Some(sent[2].clone())],
+        "P1 lost, P2 and P3 whole"
+    );
+    assert_eq!(inner.reassembly_splices, 0, "no splice");
 }
 
 /// Control: with no fragment lost every packet comes out as sent.
@@ -50,6 +74,11 @@ fn whole_packets_cross_whole() {
         assert_eq!(out.as_ref(), Some(&p));
     }
 }
+
+/// Fragment loss at which the splices TASK-741 left show in a few hundred
+/// packets: a pair (P1 keeps only its first fragment, P2 loses only its
+/// first, or the like) is ~2 % of packets at 0.3, ~0.01 % at 0.05.
+const RESIDUE_P_FRAG: f64 = 0.3;
 
 /// What `b` got of `count` distinct data packets `a` sent it one by one over
 /// a BLE edge with fragment loss: `(whole, other)` — packets equal to one
@@ -67,7 +96,7 @@ async fn deliveries(field_reassembly: bool, count: usize) -> (usize, usize) {
     let link = LinkModel {
         loss: LossModel::PerFragment {
             frag_payload: FRAG_PAYLOAD,
-            p_frag: 0.05,
+            p_frag: RESIDUE_P_FRAG,
         },
         ..LinkModel::ideal()
     };
@@ -98,9 +127,11 @@ async fn deliveries(field_reassembly: bool, count: usize) -> (usize, usize) {
 }
 
 /// TASK-652 p.7 through the delivery path: with `field_reassembly` a
-/// medium hands the receiver splices after a lost first fragment; without
-/// it every packet that arrives is one that was sent. Red with the
-/// reassembler bypassed in `start_reception`: `other` 0.
+/// medium hands the receiver the splices the field's reassembler still
+/// makes (a lost tail, then a lost start: TASK-741 left them); without it
+/// every packet that arrives is one that was sent. Red with the
+/// reassembler bypassed in `start_reception`: `other` 0. The loss is high
+/// so that the residue shows in 300 packets.
 #[tokio::test(start_paused = true)]
 async fn a_medium_with_field_reassembly_delivers_splices() {
     let (whole, other) = deliveries(true, 300).await;
