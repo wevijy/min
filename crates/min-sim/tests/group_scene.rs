@@ -70,6 +70,8 @@ fn lan_variant() -> String {
     SCENARIO
         .replace("[link]\npreset = \"ble\"", "[link]\npreset = \"tcp_lan\"")
         .replace("[medium]\npreset = \"ble\"", "")
+        // TASK-742: and the BLE addresses that came with the medium.
+        .replace("edge_kind = \"ble\"", "")
 }
 
 fn run_scene_on(seed: u64, scenario_toml: &str) -> GroupOutcome {

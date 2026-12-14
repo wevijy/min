@@ -148,6 +148,13 @@
 # to 'waiting for the bundle pull' — of the same length. The general lesson: the
 # counterfactual tests exactly the lever it replaces, and does not answer
 # for a mechanism that appeared together with the edit (`SIM-FIND-13`).
+#
+# --- MEASUREMENT 2026-12-14 (TASK-742) ---
+# The edges are BLE addresses now (`edge_kind = "ble"`, decision) and
+# the BLE medium runs the field reassembler (TASK-741). Bench
+# `scenarios_gate::measure_scene_delivery` (SCENE=ble_crowd SEEDS=10), the
+# default arm, debug, tree c77dcc95 plus TASK-742; no before on this bench:
+#   10 seeds, delivery median 0.993 [q1 0.990 .. q3 0.997], min 0.987, max 1.000
 schema_version = 1
 name = "ble_crowd"
 seed = 1
@@ -162,6 +169,8 @@ preset = "ble"
 
 [medium]
 preset = "ble"
+# TASK-742 (decision): nodes hear each other on BLE addresses.
+edge_kind = "ble"
 
 [workload]
 kind = "uniform"

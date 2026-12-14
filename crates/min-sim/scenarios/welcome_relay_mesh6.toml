@@ -35,6 +35,8 @@ preset = "ble"
 
 [medium]
 preset = "ble"
+# TASK-742 (decision): nodes hear each other on BLE addresses.
+edge_kind = "ble"
 
 [workload]
 kind = "none"

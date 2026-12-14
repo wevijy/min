@@ -34,6 +34,13 @@
 # The counterfactual "outgrown single packet" requires raising `SECURE_BODY_LXMF_MAX`,
 # that is, a separate build — it does not live in `tests/long_body_sim.rs`; its arm is
 # run by hand (see the analysis in `docs/sim-coverage-matrix.md`).
+#
+# --- MEASUREMENT 2026-12-14 (TASK-742) ---
+# The edges are BLE addresses now (`edge_kind = "ble"`, decision) and
+# the BLE medium runs the field reassembler (TASK-741). Bench
+# `scenarios_gate::measure_scene_delivery` (SCENE=long_body SEEDS=10), the
+# default arm, debug, tree c77dcc95 plus TASK-742; no before on this bench:
+#   10 seeds, delivery median 1.000 [q1 1.000 .. q3 1.000], min 1.000, max 1.000
 schema_version = 1
 name = "long_body"
 seed = 9
@@ -48,6 +55,8 @@ preset = "ble"
 
 [medium]
 preset = "ble"
+# TASK-742 (decision): nodes hear each other on BLE addresses.
+edge_kind = "ble"
 
 [workload]
 kind = "uniform"

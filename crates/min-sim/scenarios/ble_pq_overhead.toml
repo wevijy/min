@@ -28,6 +28,8 @@ preset = "ble"
 # Numbers before 2026-08-02 are NOT comparable with current ones.
 [medium]
 preset = "ble"
+# TASK-742 (decision): nodes hear each other on BLE addresses.
+edge_kind = "ble"
 
 [node_config]
 self_announce_interval_secs = 5

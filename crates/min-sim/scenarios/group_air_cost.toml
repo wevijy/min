@@ -37,6 +37,8 @@ preset = "ble"
 
 [medium]
 preset = "ble"
+# TASK-742 (decision): nodes hear each other on BLE addresses.
+edge_kind = "ble"
 
 # Group traffic here is the only traffic: `workload` is off on purpose, otherwise 1-1
 # correspondence and group fan-out would share the air, and the cost of the group would have to be

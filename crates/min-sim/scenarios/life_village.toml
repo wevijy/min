@@ -57,6 +57,15 @@
 # 1: 32005, 34005, ... 46005 ms). Phones do not start in one millisecond;
 # the scene now does not either. A single lost packet still costs ~36 s:
 # `[outbox] unacked_deadline_secs` (30 s) plus the 10 s tick, by design.
+#
+# --- MEASUREMENT 2026-12-14, debug, seeds 1-30 (TASK-742) ---
+# The scene delivered 0 (TASK-652 p.2): since TASK-592 a node sends no
+# personal announce and answers on no permanent address unless the scene says
+# so, and the numbers above were taken before. Now `personal_announce`/
+# `answers_permanent` are on (Wi-Fi: the edges stay on the default address).
+# Bench `scenarios_gate::measure_scene_delivery` (SCENE=life_village
+# SEEDS=30), the default arm, tree c77dcc95 plus TASK-742:
+#   delivery 1.000 [q1 1.000 .. q3 1.000], min 0.975, max 1.000
 schema_version = 1
 name = "life_village"
 seed = 1
@@ -87,5 +96,9 @@ pairs = "fixed"
 fixed = [[0, 5], [6, 1], [2, 7], [8, 3]]
 
 [node_config]
+# TASK-742: the world before cards (TASK-592), as the scene was written:
+# without it the nodes never meet and nothing is delivered.
+personal_announce = true
+answers_permanent = true
 relay = [4]
 self_announce_interval_secs = 240

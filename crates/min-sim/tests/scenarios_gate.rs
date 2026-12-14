@@ -169,3 +169,129 @@ preset = "tcp_lan"
     let wired = load_scenario_str(WIRED).expect("scene parses");
     assert!(!wired.is_radio_scene(), "tcp_lan cannot be radio");
 }
+
+/// TASK-742: every scene whose workload sends delivers something on its
+/// default arm. Since TASK-592 a node sends no personal announce and answers
+/// on no permanent address unless the scene says so, so a scene that names
+/// neither the keys nor `known_peers` measured strangers who never meet:
+/// `life_*` and `ble_sparse` delivered 0 on 30 seeds of 30 while their
+/// comments quoted numbers from other code. Seeds [`FIRST_SEEDS`] until one
+/// delivers, the whole scene; scenes that declare
+/// `delivery_is_metric = false` are out.
+/// Execution note: the count of scenes run is asserted.
+///
+/// [`KNOWN_ZERO`] names the scenes that deliver 0 for another reason, each
+/// with its reason; the guard fails as well when a named scene delivers
+/// again, so the list cannot go stale.
+#[tokio::test(start_paused = true)]
+async fn every_campaign_scene_delivers() {
+    use min_sim::{run_once, RunOnceArgs, TraceLevel, Workload};
+    let mut zero = Vec::new();
+    let mut known_and_delivers = Vec::new();
+    let mut ran = 0;
+    for (name, text) in all_scenarios() {
+        let mut loaded = load_scenario_str(&text).expect("scene parses");
+        let Workload::Uniform { .. } = loaded.scenario.workload else {
+            continue;
+        };
+        if !loaded.scenario.delivery_is_metric {
+            continue;
+        }
+        // Runs are not deterministic from run to run (`life_train` seed 1
+        // gave 0 and 12 of 48), so a scene has up to three seeds to deliver.
+        let (mut sent, mut delivered) = (0, 0);
+        for seed in FIRST_SEEDS {
+            loaded.scenario.seed = seed;
+            let out = run_once(RunOnceArgs {
+                loaded: &loaded,
+                trace: TraceLevel::Off,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("scene {name} does not run: {e}"));
+            let e2e = out.summary.e2e.expect("workload set");
+            sent += e2e.sent;
+            delivered += e2e.delivered;
+            if delivered > 0 {
+                break;
+            }
+        }
+        let known = KNOWN_ZERO.iter().any(|(n, _)| *n == name);
+        if delivered == 0 && !known {
+            zero.push(format!("{name} (sent {sent})"));
+        }
+        if delivered > 0 && known {
+            known_and_delivers.push(name);
+        }
+        ran += 1;
+    }
+    assert!(ran >= 20, "execution note: {ran} scenes ran");
+    assert!(
+        zero.is_empty(),
+        "scenes that deliver nothing on their default arm: {zero:?}. Give the \
+         nodes a way to meet: `personal_announce = true` and \
+         `answers_permanent = true` in [node_config], or `known_peers`"
+    );
+    assert!(
+        known_and_delivers.is_empty(),
+        "named in KNOWN_ZERO but delivering: {known_and_delivers:?}; take them off the list"
+    );
+}
+
+/// The seeds [`every_campaign_scene_delivers`] tries, in order.
+const FIRST_SEEDS: std::ops::RangeInclusive<u64> = 1..=3;
+
+/// Scenes that deliver 0 on their default arm for a reason of their own,
+/// not for strangers that never meet.
+const KNOWN_ZERO: &[(&str, &str)] = &[(
+    "prop_peer_sync_transit",
+    "TASK-742 finding: the envelope reaches both peer nodes (stored at 1 \
+     and 3) and never R(4), 5 seeds of 5; delivered 1 in 30 of 30 on \
+     2026-09-21 (TASK-110). No test pinned the positive arm.",
+)];
+
+/// TASK-742 measurement bench, run by hand: `SCENE=<file stem>` and
+/// `SEEDS=<n>` (default 10), seeds `1..=n` on the scene's default arm; prints
+/// each seed's delivery and the median with its quartiles.
+/// `cargo nextest run --workspace --no-capture --run-ignored only -E 'package(min-sim) & test(measure_scene_delivery)'`
+#[tokio::test(start_paused = true)]
+#[ignore = "measurement bench, prints"]
+async fn measure_scene_delivery() {
+    use min_sim::{run_once, RunOnceArgs, TraceLevel};
+    let name = std::env::var("SCENE").expect("SCENE=<file stem>");
+    let seeds: u64 = std::env::var("SEEDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10);
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("scenarios")
+        .join(format!("{name}.toml"));
+    let text = fs::read_to_string(&path).expect("scene file");
+    let mut ratios = Vec::new();
+    for seed in 1..=seeds {
+        let mut loaded = load_scenario_str(&text).expect("scene parses");
+        loaded.scenario.seed = seed;
+        let out = run_once(RunOnceArgs {
+            loaded: &loaded,
+            trace: TraceLevel::Off,
+        })
+        .await
+        .expect("scene runs");
+        let e2e = out.summary.e2e.expect("workload set");
+        let lat = e2e.latency.map(|l| (l.p50_ms, l.p95_ms));
+        println!(
+            "{name} seed {seed}: delivery {:.3} ({} of {}), failed {}, p50/p95 ms {lat:?}",
+            e2e.delivery_ratio, e2e.delivered, e2e.sent, e2e.failed
+        );
+        ratios.push(e2e.delivery_ratio);
+    }
+    ratios.sort_by(f64::total_cmp);
+    let q = |f: f64| ratios[((ratios.len() - 1) as f64 * f).round() as usize];
+    println!(
+        "{name}: {seeds} seeds, delivery median {:.3} [q1 {:.3} .. q3 {:.3}], min {:.3}, max {:.3}",
+        q(0.5),
+        q(0.25),
+        q(0.75),
+        ratios[0],
+        ratios[ratios.len() - 1]
+    );
+}

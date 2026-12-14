@@ -1,4 +1,13 @@
 # SIM-CAMPAIGN-1 Q3: cold-start convergence, line-8 (7 hops). See line_conv_L3.
+#
+# --- MEASUREMENT 2026-12-14 (TASK-742) ---
+# The scene delivered 0 (seed 1, `scenarios_gate::every_campaign_scene_delivers`
+# on tree c77dcc95): since TASK-592 a node sends no personal announce and
+# answers on no permanent address unless the scene says so, and any numbers
+# above were taken before. Now `personal_announce`/`answers_permanent` are
+# on. Bench `scenarios_gate::measure_scene_delivery`
+# (SCENE=line_conv_L8 SEEDS=10), the default arm, debug:
+#   10 seeds, delivery median 1.000 [q1 1.000 .. q3 1.000], min 1.000, max 1.000
 schema_version = 1
 name = "line_conv_L8"
 seed = 7
@@ -21,5 +30,9 @@ pairs = "fixed"
 fixed = [[0, 7]]
 
 [node_config]
+# TASK-742: the world before cards (TASK-592), as the scene was written:
+# without it the nodes never meet and nothing is delivered.
+personal_announce = true
+answers_permanent = true
 relay = [1, 2, 3, 4, 5, 6]
 self_announce_interval_secs = 10
