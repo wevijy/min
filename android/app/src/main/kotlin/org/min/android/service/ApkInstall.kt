@@ -29,11 +29,12 @@ const val APK_MIME = "application/vnd.android.package-archive"
 fun isApk(name: String): Boolean = name.endsWith(".apk", ignoreCase = true)
 
 /**
- * TASK-641: the type a received file is handed to another app with. A file
- * whose name is not `.apk` ([isApk]) but whose stated type is the APK one
- * goes out as plain bytes, or the system installer would take it.
+ * TASK-641: the type a file leaves Min with, on every way out: "Open" (the
+ * intent and `FileProxyProvider.getType`), "Share" and "Save to Downloads".
+ * A file whose name is not `.apk` ([isApk]) but whose stated type is the
+ * APK one goes out as plain bytes, or the system installer would take it.
  */
-fun viewMime(name: String, mime: String): String =
+fun handOutMime(name: String, mime: String): String =
     if (!isApk(name) && Intent.normalizeMimeType(mime) == APK_MIME) OCTET_STREAM else mime
 
 private const val OCTET_STREAM = "application/octet-stream"

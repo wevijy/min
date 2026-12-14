@@ -234,14 +234,14 @@ class ApkInstallTest {
     @Test
     fun an_apk_type_under_another_name_is_not_installed() {
         assertTrue("photo.jpg of the APK type is not installed", !isApk("photo.jpg"))
-        assertEquals("nor handed out as an APK", "application/octet-stream", viewMime("photo.jpg", APK_MIME))
+        assertEquals("nor handed out as an APK", "application/octet-stream", handOutMime("photo.jpg", APK_MIME))
         assertEquals(
             "in any spelling of the type",
             "application/octet-stream",
-            viewMime("photo.jpg", "Application/Vnd.Android.Package-Archive; x=1"),
+            handOutMime("photo.jpg", "Application/Vnd.Android.Package-Archive; x=1"),
         )
         assertEquals("control: a named .apk is installed", true, isApk("Yasno-1.12.apk"))
-        assertEquals("control: other types keep theirs", "image/jpeg", viewMime("photo.jpg", "image/jpeg"))
+        assertEquals("control: other types keep theirs", "image/jpeg", handOutMime("photo.jpg", "image/jpeg"))
     }
 
     @Test

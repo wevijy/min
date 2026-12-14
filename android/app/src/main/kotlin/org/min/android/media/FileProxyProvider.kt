@@ -22,6 +22,7 @@ import kotlinx.coroutines.runBlocking
 import org.min.android.security.DekHold
 import org.min.android.service.ExportItem
 import org.min.android.service.SealedFileHandOut
+import org.min.android.service.handOutMime
 import timber.log.Timber
 
 /**
@@ -43,7 +44,8 @@ class FileProxyProvider : ContentProvider() {
 
     override fun onCreate(): Boolean = true
 
-    override fun getType(uri: Uri): String? = served(uri)?.item?.mime
+    // TASK-641: the type every way out publishes, not the sender's as stated.
+    override fun getType(uri: Uri): String? = served(uri)?.item?.let { handOutMime(it.name, it.mime) }
 
     override fun query(
         uri: Uri,

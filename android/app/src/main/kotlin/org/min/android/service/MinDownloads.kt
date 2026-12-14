@@ -35,7 +35,7 @@ internal object MinDownloads {
     suspend fun copy(cr: ContentResolver, item: ExportItem): Uri = withContext(Dispatchers.IO) {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, item.name)
-            put(MediaStore.Downloads.MIME_TYPE, item.mime)
+            put(MediaStore.Downloads.MIME_TYPE, handOutMime(item.name, item.mime))
             put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$SUBDIR")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
@@ -102,5 +102,5 @@ internal suspend fun plainShareIntent(item: ExportItem, write: suspend (ExportIt
         Timber.w(e, "share: plain copy failed")
         return null
     }
-    return fileSendIntent(copy, item.mime)
+    return fileSendIntent(copy, handOutMime(item.name, item.mime))
 }

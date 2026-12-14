@@ -167,7 +167,7 @@ class FileActions internal constructor(
             app.apkInstall.start(ApkFile(identity, fileIdHex, item.name, item.size))
             return null
         }
-        return fileViewIntent(handOut.uriFor(item), viewMime(item.name, item.mime))
+        return fileViewIntent(handOut.uriFor(item), handOutMime(item.name, item.mime))
     }
 
     /**
@@ -267,7 +267,7 @@ class FileActions internal constructor(
             delay(PICTURE_URI_LIFETIME_MS)
             FileProxyProvider.forget(uri)
         }
-        return fileSendIntent(uri, picture.mime)
+        return fileSendIntent(uri, handOutMime(picture.name, picture.mime))
     }
 
     /**
