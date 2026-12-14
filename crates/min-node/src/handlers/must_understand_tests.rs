@@ -11,20 +11,22 @@ use min_ratchet::pair_registry::{InboundPair, SenderTrust};
 
 const NOW_S: u64 = 1_800_000_000;
 const SEED: [u8; 32] = [0x6C; 32];
-const MSG_TS: f64 = NOW_S as f64;
+pub(crate) const MSG_TS: f64 = NOW_S as f64;
 
-struct Scene {
-    alice: PrivateIdentity,
-    bob: PrivateIdentity,
-    bob_lxmf: Destination,
+/// Bob's receive side, both paths; the node's dispatcher tests drive it too
+/// (`node::app_recv::tests`).
+pub(crate) struct Scene {
+    pub(crate) alice: PrivateIdentity,
+    pub(crate) bob: PrivateIdentity,
+    pub(crate) bob_lxmf: Destination,
     table: PathTable,
-    store: min_store::Store,
+    pub(crate) store: min_store::Store,
     registry: PairRegistry,
     nonces: NonceTracker,
 }
 
 impl Scene {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let alice = PrivateIdentity::generate();
         let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
         let bob = PrivateIdentity::generate();
@@ -58,7 +60,7 @@ impl Scene {
     }
 
     /// One delivery of `wire` as a single packet under the pair.
-    fn take_single(&mut self, wire: &[u8]) -> LxmfOutcome {
+    pub(crate) fn take_single(&mut self, wire: &[u8]) -> LxmfOutcome {
         let token = min_crypto::pair_envelope::seal(
             &self.bob.public(),
             &SEED,
@@ -83,7 +85,7 @@ impl Scene {
     }
 
     /// One delivery of `wire` over a Link (a Resource or the secure app path).
-    fn take_carried(&mut self, wire: &[u8]) -> LxmfOutcome {
+    pub(crate) fn take_carried(&mut self, wire: &[u8]) -> LxmfOutcome {
         ingest_link_lxmf(
             Clock::virtual_paused(NOW_S * 1000),
             wire,
@@ -96,7 +98,7 @@ impl Scene {
         .expect("verified and delivered")
     }
 
-    fn edit(&self, need: &[&str]) -> Vec<u8> {
+    pub(crate) fn edit(&self, need: &[&str]) -> Vec<u8> {
         min_lxmf::build_edit_message_needing(
             &self.alice,
             self.bob_lxmf.hash,
@@ -108,7 +110,7 @@ impl Scene {
     }
 
     /// The inbox as `(content, edit)` per row.
-    fn rows(&self) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
+    pub(crate) fn rows(&self) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
         self.store
             .inbox_list(10)
             .unwrap()

@@ -219,4 +219,4 @@ mod erased_redelivery_tests;
 mod locked_duplicate_tests;
 /// TASK-686: a message needing an unknown feature is kept as an empty row.
 #[cfg(test)]
-mod must_understand_tests;
+pub(crate) mod must_understand_tests;

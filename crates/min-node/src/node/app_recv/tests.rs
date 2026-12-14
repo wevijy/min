@@ -472,3 +472,65 @@ async fn a_dropped_attachment_is_told_with_the_message() {
         "(files, attachments dropped) told: at the cap, one byte past it"
     );
 }
+
+/// TASK-700 (3), the dispatcher's half: a marked message emptied to meta
+/// (a group message, an edit) tells the UI no `LxmfReceived`, so no stub
+/// shows live in the 1-1 chat although no row was written. Without the
+/// `not_understood_meta` guard both fall through every meta branch to the
+/// `LxmfReceived` at the end of `emit_lxmf_or_apply_receipt`. The live
+/// control is a marked message with text: its row is the stub's place, and
+/// it is told once. Both receive paths, each arm on a fresh store after one
+/// message from Alice.
+#[tokio::test(start_paused = true)]
+async fn a_not_understood_meta_message_tells_no_lxmf_received() {
+    use crate::handlers::must_understand_tests::{Scene, MSG_TS};
+    type Take = fn(&mut Scene, &[u8]) -> crate::events::LxmfOutcome;
+    let paths: [(&str, Take); 2] = [
+        ("single packet", Scene::take_single),
+        ("over a Link", Scene::take_carried),
+    ];
+    let mut told_by_arm = Vec::new();
+    for (path, take) in paths {
+        for arm in ["group message", "edit", "text"] {
+            let mut scene = Scene::new();
+            let message = min_lxmf::build(&scene.alice, scene.bob_lxmf.hash, MSG_TS, b"original");
+            take(&mut scene, &message);
+            let marked = match arm {
+                "group message" => min_lxmf::build_mls_app_msg_needing(
+                    &scene.alice,
+                    scene.bob_lxmf.hash,
+                    MSG_TS + 10.0,
+                    &[0x47; 16],
+                    b"ciphertext",
+                    &["x"],
+                ),
+                "edit" => scene.edit(&["x"]),
+                _ => min_lxmf::build_message_needing(
+                    &scene.alice,
+                    scene.bob_lxmf.hash,
+                    MSG_TS + 10.0,
+                    "text",
+                    &["x"],
+                ),
+            };
+            let outcome = take(&mut scene, &marked);
+            let told = told_for(&scene.store, &scene.bob, outcome)
+                .iter()
+                .filter(|ev| matches!(ev, NodeEvent::LxmfReceived { .. }))
+                .count();
+            told_by_arm.push((path, arm, told));
+        }
+    }
+    assert_eq!(
+        told_by_arm,
+        vec![
+            ("single packet", "group message", 0),
+            ("single packet", "edit", 0),
+            ("single packet", "text", 1),
+            ("over a Link", "group message", 0),
+            ("over a Link", "edit", 0),
+            ("over a Link", "text", 1),
+        ],
+        "(path, arm, LxmfReceived events): a marked meta message tells nothing"
+    );
+}
