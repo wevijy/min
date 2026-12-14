@@ -109,6 +109,14 @@ pub struct MediumModel {
     /// hears its neighbours under that address variant (`Ble`, `Udp` for
     /// AutoInterface). `Tcp` keeps every scene as it was.
     pub edge_kind: EdgeKind,
+    /// TASK-652 p.7: on an edge with [`crate::LossModel::PerFragment`]
+    /// loss, cut each frame into BLE fragments, lose each on its own, and
+    /// put what is left through the field's reassembler
+    /// (`min_transport::ble::fragment::BleReassembler`), one per direction
+    /// of the edge. A lost fragment then costs what it costs in the field:
+    /// the next frames of the same fragment count may be lost or spliced.
+    /// `false` loses a frame as a whole, `1 − (1 − p)^n`.
+    pub field_reassembly: bool,
 }
 
 /// TASK-652 p.2: the interface kind of a scene's edges, as the TOML names it.
@@ -242,6 +250,7 @@ impl MediumModel {
             queue_depth: 32,
             broadcast_per_peer: false,
             edge_kind: EdgeKind::Tcp,
+            field_reassembly: false,
         }
     }
 
@@ -264,6 +273,7 @@ impl MediumModel {
             queue_depth: 64,
             broadcast_per_peer: false,
             edge_kind: EdgeKind::Tcp,
+            field_reassembly: false,
         }
     }
 
@@ -286,6 +296,7 @@ impl MediumModel {
             queue_depth: 8,
             broadcast_per_peer: false,
             edge_kind: EdgeKind::Tcp,
+            field_reassembly: false,
         }
     }
 

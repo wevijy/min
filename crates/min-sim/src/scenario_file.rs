@@ -402,6 +402,7 @@ struct MediumRepr {
     queue_depth: Option<usize>,
     broadcast_per_peer: Option<bool>,
     edge_kind: Option<String>,
+    field_reassembly: Option<bool>,
 }
 
 impl MediumRepr {
@@ -440,6 +441,9 @@ impl MediumRepr {
         }
         if let Some(v) = self.broadcast_per_peer {
             medium.broadcast_per_peer = v;
+        }
+        if let Some(v) = self.field_reassembly {
+            medium.field_reassembly = v;
         }
         if let Some(name) = &self.edge_kind {
             medium.edge_kind = crate::medium::EdgeKind::by_name(name).ok_or_else(|| {

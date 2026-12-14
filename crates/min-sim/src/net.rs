@@ -16,7 +16,7 @@ use tokio::time::Instant;
 
 use crate::clock::VirtualClock;
 use crate::interface::SimInterface;
-use crate::link::{LinkModel, MtuPolicy};
+use crate::link::{LinkModel, LossModel, MtuPolicy};
 use crate::medium::{Frame, MediumModel, MediumReport, RadioState};
 use crate::report::{LatencyStats, SimReport};
 use crate::trace::{PktClass, PktCtx, PktOutcome, TraceEvent, TraceRecord, TraceSink};
@@ -251,6 +251,62 @@ struct SimNetInner {
     unicast_refused: UnicastRefusals,
     /// TASK-652 p.2: the interface `connect` gives an edge.
     edge_kind: InterfaceKind,
+    /// TASK-652 p.7: the field's BLE reassembler per directed edge, used
+    /// when [`MediumModel::field_reassembly`] is on.
+    reassemblers: HashMap<DirectedEdge, min_transport::ble::fragment::BleReassembler>,
+    /// TASK-652 p.7: the reassembler's clock is `std`; virtual time is
+    /// added to this origin.
+    reassembly_origin: std::time::Instant,
+}
+
+impl SimNetInner {
+    /// TASK-652 p.7: `bytes` cut into fragments of `frag_payload`, each lost
+    /// with `p_frag`, the rest put through the edge's reassembler at
+    /// `now_us`. What comes out — the frame, a splice of frames, or
+    /// nothing — is what the receiver gets.
+    fn reassemble(
+        &mut self,
+        edge: DirectedEdge,
+        bytes: &[u8],
+        frag_payload: usize,
+        p_frag: f64,
+        now_us: u64,
+    ) -> Option<Vec<u8>> {
+        let mut rng = std::mem::replace(&mut self.rng, StdRng::seed_from_u64(0));
+        let out = self.reassemble_with(edge, bytes, frag_payload, now_us, || {
+            rng.random_bool(p_frag.clamp(0.0, 1.0))
+        });
+        self.rng = rng;
+        out
+    }
+
+    /// [`Self::reassemble`] with the loss of each fragment told by `lost`.
+    fn reassemble_with(
+        &mut self,
+        edge: DirectedEdge,
+        bytes: &[u8],
+        frag_payload: usize,
+        now_us: u64,
+        mut lost: impl FnMut() -> bool,
+    ) -> Option<Vec<u8>> {
+        use min_transport::ble::fragment::{BleFragmenter, HEADER_SIZE};
+        let mtu = u16::try_from(frag_payload.max(1) + HEADER_SIZE).unwrap_or(u16::MAX);
+        let at = self.reassembly_origin + Duration::from_micros(now_us);
+        // A sender id per directed edge; the reassembler keys by it.
+        let mut sender = [0u8; min_identity::ADDRESS_LEN];
+        sender[..4].copy_from_slice(&edge.0 .0.to_be_bytes());
+        let mut out = None;
+        for fragment in BleFragmenter::new(mtu).fragment_packet(bytes) {
+            if lost() {
+                continue;
+            }
+            let reasm = self.reassemblers.entry(edge).or_default();
+            if let Ok(Some(packet)) = reasm.receive_fragment_at(&fragment, sender, at) {
+                out = Some(packet);
+            }
+        }
+        out
+    }
 }
 
 /// TASK-652 p.4: how a node asked to send one addressed frame. In the
@@ -375,6 +431,8 @@ impl SimNet {
                 dead_links: HashSet::new(),
                 unicast_refused: UnicastRefusals::default(),
                 edge_kind: InterfaceKind::Tcp,
+                reassemblers: HashMap::new(),
+                reassembly_origin: std::time::Instant::now(),
             })),
         }
     }
@@ -1162,11 +1220,35 @@ impl SimNet {
             drop_with(inner, PktOutcome::Loss);
             return;
         }
-        let loss_p = link.loss.packet_loss_p(len);
-        if inner.rng.random_bool(loss_p.clamp(0.0, 1.0)) {
-            drop_with(inner, PktOutcome::Loss);
-            return;
-        }
+        let field_reassembly = inner.medium.is_some_and(|m| m.field_reassembly);
+        let payload = match link.loss {
+            LossModel::PerFragment {
+                frag_payload,
+                p_frag,
+            } if field_reassembly => {
+                match inner.reassemble(
+                    (from, (target, kind)),
+                    &frame.bytes,
+                    frag_payload,
+                    p_frag,
+                    now_us,
+                ) {
+                    Some(packet) => packet,
+                    None => {
+                        drop_with(inner, PktOutcome::Loss);
+                        return;
+                    }
+                }
+            }
+            _ => {
+                let loss_p = link.loss.packet_loss_p(len);
+                if inner.rng.random_bool(loss_p.clamp(0.0, 1.0)) {
+                    drop_with(inner, PktOutcome::Loss);
+                    return;
+                }
+                frame.bytes.clone()
+            }
+        };
 
         let jitter_ms = if inner.rng.random_bool(link.reorder_p.clamp(0.0, 1.0)) {
             inner.rng.random_range(0..=link.latency_ms.max(1))
@@ -1189,7 +1271,7 @@ impl SimNet {
 
         for copy_idx in 0..if dup { 2 } else { 1 } {
             let net = self.clone();
-            let payload = frame.bytes.clone();
+            let payload = payload.clone();
             let flag = Arc::clone(&collided);
             let is_dup = copy_idx > 0;
             tokio::spawn(async move {
@@ -1436,6 +1518,9 @@ mod fifo_tests;
 
 #[cfg(test)]
 mod unicast_tests;
+
+#[cfg(test)]
+mod reassembly_tests;
 
 #[cfg(test)]
 mod medium_tests;

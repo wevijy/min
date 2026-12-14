@@ -572,7 +572,7 @@ fn seeds_from_env() -> u64 {
 }
 
 /// The benches' wire: `ARM` (ble | wifi | tcp), then `BPS`, `LOSSLESS=1`,
-/// `QDEPTH`, `TEXT_BYTES`, `FILE_KIB`, `NO_TEXTS=1` over it.
+/// `QDEPTH`, `TEXT_BYTES`, `FILE_KIB`, `NO_TEXTS=1`, `FIELD_REASM=1` over it.
 fn wire_from_env() -> Wire {
     let arm = std::env::var("ARM").unwrap_or_else(|_| "ble".into());
     let mut wire = match arm.as_str() {
@@ -604,6 +604,11 @@ fn wire_from_env() -> Wire {
     }
     if env_u64("NO_TEXTS") == Some(1) {
         wire.texts = false;
+    }
+    if env_u64("FIELD_REASM") == Some(1) {
+        if let Some(m) = wire.medium.as_mut() {
+            m.field_reassembly = true;
+        }
     }
     wire
 }
