@@ -32,15 +32,31 @@ fun videoPreview(ctx: Context, uri: Uri, capBytes: Int): FilePreview? =
 
 /** The preview from [mmr], its source already set: the length, and a frame a second in. */
 internal fun previewFrom(mmr: MediaMetadataRetriever, capBytes: Int): FilePreview? {
-    val durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-    val atUs = minOf(FRAME_AT_MS, durationMs / 2) * 1000
+    val durationMs = durationOf(mmr)
     val frame = mmr.getScaledFrameAtTime(
-        atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, FRAME_DECODE_EDGE, FRAME_DECODE_EDGE,
+        frameAtUs(durationMs), MediaMetadataRetriever.OPTION_CLOSEST_SYNC, FRAME_DECODE_EDGE, FRAME_DECODE_EDGE,
     )
     val image = frame?.let { encodePreview(it, capBytes) } ?: ByteArray(0)
     if (durationMs <= 0 && image.isEmpty()) return null
     return FilePreview(durationMs.coerceIn(0, UInt.MAX_VALUE.toLong()).toUInt(), image)
 }
+
+/**
+ * TASK-759: the frame a downloaded video's bubble draws, from [mmr], its
+ * source already set: the same moment as the wire preview's, fitted into
+ * [edgePx] wide and the tallest tile the bubble draws, and not squeezed
+ * under any cap — it never leaves this device.
+ */
+internal fun frameFrom(mmr: MediaMetadataRetriever, edgePx: Int): Bitmap? =
+    mmr.getScaledFrameAtTime(
+        frameAtUs(durationOf(mmr)), MediaMetadataRetriever.OPTION_CLOSEST_SYNC, edgePx, edgePx * FRAME_MAX_HEIGHT_PER_WIDTH,
+    )
+
+private fun durationOf(mmr: MediaMetadataRetriever): Long =
+    mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+
+/** A second in, or halfway through a shorter clip. */
+private fun frameAtUs(durationMs: Long): Long = minOf(FRAME_AT_MS, durationMs / 2) * 1000
 
 /**
  * TASK-708: what a picture sent as a file shows before the download — the
@@ -124,6 +140,13 @@ private const val PREVIEW_TARGET_BYTES = 1024
 
 /** The frame is taken a second in, or halfway through a shorter clip. */
 private const val FRAME_AT_MS = 1000L
+
+/**
+ * TASK-759: a bubble's video tile is at most twice as tall as it is wide
+ * (`FileRefChip` `PREVIEW_ASPECT_MIN`), so a frame fitted into that box
+ * covers the tile of a portrait video too.
+ */
+private const val FRAME_MAX_HEIGHT_PER_WIDTH = 2
 
 /** The retriever decodes the frame at most this large; the ladder shrinks it further. */
 private const val FRAME_DECODE_EDGE = 160

@@ -300,6 +300,7 @@ fun ChatScreen(
         FileRefActions(
             info = files::info,
             localPreview = files::localPreview,
+            localFrame = files::localFrame,
             download = files::download,
             pause = files::pause,
             open = { id -> pickScope.launch { launch(files.openIntent(id), chooser = false) } },

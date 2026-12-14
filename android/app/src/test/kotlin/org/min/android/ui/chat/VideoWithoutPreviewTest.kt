@@ -75,6 +75,7 @@ class VideoWithoutPreviewTest {
         val actions = FileRefActions(
             info = { meta(FilePullState.ASK_TO_DOWNLOAD) },
             localPreview = { built += it; FilePreview(40_000u, frame) },
+            localFrame = { _, _ -> null },
             download = { _, _ -> },
             pause = {},
             open = {},

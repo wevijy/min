@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import android.graphics.Bitmap
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.Image
 import org.min.android.ui.theme.MinSpacing
@@ -45,6 +46,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,6 +79,8 @@ class FileRefActions(
     val info: suspend (fileIdHex: String) -> FileMeta?,
     /** TASK-634: the preview of a downloaded video whose reference brought none. */
     val localPreview: suspend (fileIdHex: String) -> FilePreview?,
+    /** TASK-759: a frame of a downloaded video, from the file, `edgePx` wide; `null` keeps the wire preview. */
+    val localFrame: suspend (fileIdHex: String, edgePx: Int) -> Bitmap?,
     val download: (fileIdHex: String, acceptSlow: Boolean) -> Unit,
     val pause: (fileIdHex: String) -> Unit,
     val open: (fileIdHex: String) -> Unit,
@@ -146,9 +150,12 @@ fun FileRefChip(
         value = if (buildHere) actions.localPreview(fileIdHex) else null
     }
     val preview = meta?.preview ?: built
-    val previewImage = remember(preview?.image) {
+    val wireImage = remember(preview?.image) {
         preview?.image?.let { ImageAttachment.decodeInbound(it)?.asImageBitmap() }
     }
+    // TASK-759: the preview is a few dozen pixels for the wire; once the video
+    // is here, its tile draws a frame from the file at the tile's own size.
+    val previewImage = rememberLocalFrame(fileIdHex, whole && isVideo, actions) ?: wireImage
     // A video's tile carries its length; anything else without a frame puts it on the name line.
     val durationLine = preview?.durationMs?.takeIf { !isVideo && previewImage == null && it > 0u }
         ?.let { durationText(it.toLong()) }
@@ -325,6 +332,7 @@ private fun VideoWithoutPreviewPreview() {
 private fun previewFileActions(meta: FileMeta, built: FilePreview) = FileRefActions(
     info = { meta },
     localPreview = { built },
+    localFrame = { _, _ -> null },
     download = { _, _ -> },
     pause = {},
     open = {},
@@ -453,6 +461,20 @@ private fun FilePreviewTile(image: ImageBitmap?, durationMs: Long, video: Boolea
             )
         }
     }
+}
+
+/**
+ * TASK-759: the frame of a downloaded video ([here]) from the file, as wide
+ * in pixels as its tile ([PREVIEW_WIDTH]); `null` before it is built, when
+ * the video is not here, or when the file gave none.
+ */
+@Composable
+private fun rememberLocalFrame(fileIdHex: String, here: Boolean, actions: FileRefActions): ImageBitmap? {
+    val edgePx = with(LocalDensity.current) { PREVIEW_WIDTH.roundToPx() }
+    val frame by produceState<ImageBitmap?>(initialValue = null, fileIdHex, here, edgePx) {
+        value = if (here) actions.localFrame(fileIdHex, edgePx)?.asImageBitmap() else null
+    }
+    return frame
 }
 
 /** TASK-634: the tile of a video in its bubble, with or without a frame. */

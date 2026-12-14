@@ -2,6 +2,7 @@
 package org.min.android.service
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
@@ -17,13 +18,17 @@ import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.coroutine.launchFfi
 import org.min.android.media.FileProxyProvider
+import org.min.android.media.FrameBuild
 import org.min.android.media.ImageAttachment
+import org.min.android.media.LocalVideoFrames
 import org.min.android.media.LocalVideoPreviews
 import org.min.android.media.PlayableVideo
 import org.min.android.media.isPictureFile
 import org.min.android.media.isVideoFile
 import org.min.android.media.LocalPreviewParses
+import org.min.android.media.localVideoFrame
 import org.min.android.media.localVideoPreview
+import java.util.concurrent.atomic.AtomicBoolean
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.FileMeta
@@ -196,6 +201,31 @@ class FileActions internal constructor(
         return LocalVideoPreviews.getOrBuild(fileIdHex) {
             val video = playable(fileIdHex) ?: return@getOrBuild null
             LocalPreviewParses.run { localVideoPreview(video, app.nodeRepository.filePreviewMaxBytes().toInt()) }
+        }
+    }
+
+    /**
+     * TASK-759: the frame a downloaded video's bubble draws, [edgePx] wide,
+     * from the file itself ([localVideoFrame]) under the same bounds as
+     * [localPreview]; kept by [LocalVideoFrames]. `null` keeps the preview
+     * that came on the wire. A request that got no turn to parse is not
+     * remembered as failed: the bubble asks again when it is drawn again.
+     */
+    suspend fun localFrame(fileIdHex: String, edgePx: Int): Bitmap? {
+        // No account open: nothing is parsed, and nothing is remembered as failed.
+        app.activeIdentity ?: return null
+        return LocalVideoFrames.getOrBuild(fileIdHex, edgePx) {
+            val video = playable(fileIdHex) ?: return@getOrBuild FrameBuild.Failed
+            val parsed = AtomicBoolean(false)
+            val frame = LocalPreviewParses.run {
+                parsed.set(true)
+                localVideoFrame(video, edgePx)
+            }
+            when {
+                frame != null -> FrameBuild.Built(frame)
+                parsed.get() -> FrameBuild.Failed
+                else -> FrameBuild.NotNow
+            }
         }
     }
 
