@@ -978,6 +978,38 @@
     <string name="data_free_anyway_warn">Получатели, которые ещё не скачали их, уже не получат: копия есть только на этом телефоне.</string>
     <string name="data_freed">Освобождено %1$s</string>
     <string name="data_chats">По чатам</string>
+    <!-- TASK-748: копии «Поделиться» и «Сохранить в Загрузки» в Download/Min. -->
+    <string name="download_copies_title">Копии в «Загрузках»</string>
+    <string name="download_copies_none">В Загрузках/Min копий нет</string>
+    <plurals name="download_copies_count">
+        <item quantity="one">%1$d копия · %2$s</item>
+        <item quantity="few">%1$d копии · %2$s</item>
+        <item quantity="many">%1$d копий · %2$s</item>
+        <item quantity="other">%1$d копии · %2$s</item>
+    </plurals>
+    <string name="download_copies_stay">Файлы, которыми вы делитесь или которые сохраняете, копируются в Загрузки/Min. Копии остаются на телефоне и после удаления Min.</string>
+    <plurals name="download_copies_delete_all_title">
+        <item quantity="one">Удалить %1$d копию из «Загрузок»?</item>
+        <item quantity="few">Удалить все %1$d копии из «Загрузок»?</item>
+        <item quantity="many">Удалить все %1$d копий из «Загрузок»?</item>
+        <item quantity="other">Удалить все %1$d копии из «Загрузок»?</item>
+    </plurals>
+    <string name="download_copies_delete_all_body">Они занимают %1$s. Нужную копию сначала перенесите в другое место.</string>
+    <plurals name="download_copies_old_title">
+        <item quantity="one">Удалить %1$d старую копию из «Загрузок»?</item>
+        <item quantity="few">Удалить %1$d старые копии из «Загрузок»?</item>
+        <item quantity="many">Удалить %1$d старых копий из «Загрузок»?</item>
+        <item quantity="other">Удалить %1$d старой копии из «Загрузок»?</item>
+    </plurals>
+    <string name="download_copies_old_body">Min оставил их в Загрузках/Min больше месяца назад, когда вы делились файлами или сохраняли их. Они занимают %1$s и остаются на телефоне даже после удаления Min.</string>
+    <string name="download_copies_delete">Удалить</string>
+    <string name="download_copies_keep">Оставить</string>
+    <plurals name="download_copies_deleted">
+        <item quantity="one">Удалена %1$d копия</item>
+        <item quantity="few">Удалены %1$d копии</item>
+        <item quantity="many">Удалено %1$d копий</item>
+        <item quantity="other">Удалено %1$d копии</item>
+    </plurals>
     <string name="data_chat_pinned">%1$s · ждут: %2$s</string>
     <string name="data_keep">Хранение</string>
     <string name="data_keep_files">Хранить файлы</string>

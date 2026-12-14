@@ -975,6 +975,30 @@
     <string name="data_free_anyway_warn">Recipients who have not downloaded them yet will not get them: this device holds the only copy.</string>
     <string name="data_freed">Freed %1$s</string>
     <string name="data_chats">By chat</string>
+    <!-- TASK-748: the copies "Share" and "Save to Downloads" leave in Download/Min. -->
+    <string name="download_copies_title">Copies in Downloads</string>
+    <string name="download_copies_none">No copies in Downloads/Min</string>
+    <plurals name="download_copies_count">
+        <item quantity="one">%1$d copy · %2$s</item>
+        <item quantity="other">%1$d copies · %2$s</item>
+    </plurals>
+    <string name="download_copies_stay">Files you share or save are copied to Downloads/Min. The copies stay on the phone after Min is removed.</string>
+    <plurals name="download_copies_delete_all_title">
+        <item quantity="one">Delete %1$d copy from Downloads?</item>
+        <item quantity="other">Delete all %1$d copies from Downloads?</item>
+    </plurals>
+    <string name="download_copies_delete_all_body">They take %1$s. Move any copy you still need elsewhere first.</string>
+    <plurals name="download_copies_old_title">
+        <item quantity="one">Delete %1$d old copy from Downloads?</item>
+        <item quantity="other">Delete %1$d old copies from Downloads?</item>
+    </plurals>
+    <string name="download_copies_old_body">Min left them in Downloads/Min over a month ago, when you shared or saved files. They take %1$s and stay on the phone even after Min is removed.</string>
+    <string name="download_copies_delete">Delete</string>
+    <string name="download_copies_keep">Keep</string>
+    <plurals name="download_copies_deleted">
+        <item quantity="one">Deleted %1$d copy</item>
+        <item quantity="other">Deleted %1$d copies</item>
+    </plurals>
     <string name="data_chat_pinned">%1$s · waiting: %2$s</string>
     <string name="data_keep">Keeping</string>
     <string name="data_keep_files">Keep files</string>

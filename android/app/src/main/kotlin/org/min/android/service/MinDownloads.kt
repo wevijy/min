@@ -68,19 +68,30 @@ internal object MinDownloads {
      * its data is cleared (emulator API 35, 2026-12-14: an unticked "Delete
      * all data" left the copies with no owner).
      */
-    fun eraseOwn(cr: ContentResolver, ownerPackage: String): Int {
-        val ids = cr.query(
+    fun eraseOwn(cr: ContentResolver, ownerPackage: String): Int =
+        own(cr, ownerPackage).sumOf { erase(cr, it.id) }
+
+    /**
+     * TASK-748: the copies [ownerPackage] (Min) wrote in `Download/Min/`, as
+     * [eraseOwn] finds them, with their size and when they were added.
+     */
+    fun own(cr: ContentResolver, ownerPackage: String): List<DownloadCopies.Copy> =
+        cr.query(
             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-            arrayOf(MediaStore.MediaColumns._ID),
+            arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_ADDED),
             "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?",
             // MediaStore keeps the folder with a trailing slash.
             arrayOf("${Environment.DIRECTORY_DOWNLOADS}/$SUBDIR/", ownerPackage),
             null,
-        )?.use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }.orEmpty()
-        return ids.sumOf { id ->
-            cr.delete(ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id), null, null)
-        }
-    }
+        )?.use { c ->
+            buildList { while (c.moveToNext()) add(DownloadCopies.Copy(c.getLong(0), c.getLong(1), c.getLong(2) * 1000)) }
+        }.orEmpty()
+
+    /** TASK-748: erase the copies of [ids] Min wrote there; how many went. */
+    fun eraseCopies(cr: ContentResolver, ids: Collection<Long>): Int = ids.sumOf { erase(cr, it) }
+
+    private fun erase(cr: ContentResolver, id: Long): Int =
+        cr.delete(ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id), null, null)
 }
 
 /**

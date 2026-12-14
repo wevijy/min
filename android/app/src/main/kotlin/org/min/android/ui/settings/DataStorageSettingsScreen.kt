@@ -140,6 +140,8 @@ fun DataStorageSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit, onOpenM
                         onClick = onOpenMore,
                     )
                 }
+                // TASK-748: what Min left in Download/Min, and that it stays.
+                DownloadCopiesGroup()
             }
             Spacer(modifier = Modifier.height(MinSpacing.s24))
         }

@@ -41,7 +41,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.min.android.di.AppContainer
 import org.min.android.navigation.MinNavGraph
 import org.min.android.navigation.GatedApp
@@ -50,7 +52,9 @@ import org.min.android.security.IdentityDek
 import org.min.android.security.ScreenSecurityPolicy
 import org.min.android.security.sealedContactPrefs
 import org.min.android.service.BlePermissionAnswer
+import org.min.android.service.DownloadCopies
 import org.min.android.service.MinBinder
+import org.min.android.service.MinDownloads
 import org.min.android.service.MinService
 import org.min.android.service.NodeViewModel
 import org.min.android.service.bleBlocker
@@ -66,9 +70,11 @@ import org.min.android.ui.applock.LockGateScreen
 import org.min.android.ui.backup.BackupSaveWatch
 import org.min.android.ui.backup.discardDocument
 import org.min.android.ui.components.BatteryExemptionSheet
+import org.min.android.ui.components.MinNotices
 import org.min.android.ui.gate.BluetoothGateScreen
 import org.min.android.ui.gate.rememberBluetoothGateBlocker
 import org.min.android.ui.recovery.RecoveryGateScreen
+import org.min.android.ui.settings.OldCopiesDialog
 import org.min.android.ui.theme.BUTTON_NAV_DARK_SCRIM
 import org.min.android.ui.theme.BUTTON_NAV_LIGHT_SCRIM
 import org.min.android.ui.theme.MinTheme
@@ -143,6 +149,9 @@ class MainActivity : FragmentActivity() {
 
     @VisibleForTesting
     internal val batterySheetShown: Boolean get() = batterySheet.value
+
+    // TASK-748: the old copies in Download/Min offered for removal, once a period.
+    private val oldCopies = mutableStateOf<DownloadCopies.Found?>(null)
 
     /**
      * TASK-450: the questions after the permission chain run on a fresh
@@ -441,6 +450,14 @@ class MainActivity : FragmentActivity() {
                                 onLater = { answerBatterySheet(allow = false) },
                             )
                         }
+                        // TASK-748: after the start questions, over the app.
+                        oldCopies.value?.takeIf { !batterySheet.value }?.let { found ->
+                            OldCopiesDialog(
+                                found = found,
+                                onDelete = { answerOldCopies(found, delete = true) },
+                                onKeep = { answerOldCopies(found, delete = false) },
+                            )
+                        }
                     }
                     // TASK-664: over everything, the video alone while Min is
                     // in the picture-in-picture window; blank behind a gate.
@@ -470,6 +487,7 @@ class MainActivity : FragmentActivity() {
         // The relock is done by ProcessLifecycleOwner ON_STOP (AppContainer.lock()).
         lockEnabled.value = appLockVault.isEnabled()
         onboarded.value = MinApp.from(this).isOnboarded
+        maybeOfferOldCopies()
         // SEC-9 bug-A fix: ON_STOP ALWAYS zeroes the DEK (protection against a memory
         // dump). Restoration (`unlockDek`) was tied ONLY to
         // LockGate.onUnlocked — i.e. it fired only when a PIN was set. Without a
@@ -871,6 +889,43 @@ class MainActivity : FragmentActivity() {
         val app = MinApp.from(this)
         if (!freshStart || !app.isOnboarded) return
         if (shouldOfferBatteryExemption(isBatteryExempt(this), app.batteryAskDeclined)) batterySheet.value = true
+    }
+
+    /**
+     * TASK-748: once a period ([DownloadCopies.PERIOD_MS]),
+     * the old copies Min left in Download/Min are offered for removal. Read
+     * off the main thread; only an onboarded Min asks.
+     */
+    private fun maybeOfferOldCopies() {
+        val app = MinApp.from(this)
+        if (!app.isOnboarded || oldCopies.value != null) return
+        lifecycleScope.launch {
+            val found = withContext(Dispatchers.IO) {
+                runCatching {
+                    DownloadCopies.offer(
+                        MinDownloads.own(contentResolver, packageName),
+                        System.currentTimeMillis(),
+                        app.prefs.getLong(DownloadCopies.KEY_LAST_OFFERED, 0L),
+                    )
+                }.onFailure { Timber.w(it, "old copies not read") }.getOrNull()
+            }
+            oldCopies.value = found
+        }
+    }
+
+    /** Either answer counts as the offer of this period; "Delete" erases the copies it named. */
+    private fun answerOldCopies(found: DownloadCopies.Found, delete: Boolean) {
+        val app = MinApp.from(this)
+        app.prefs.edit().putLong(DownloadCopies.KEY_LAST_OFFERED, System.currentTimeMillis()).apply()
+        oldCopies.value = null
+        if (!delete) return
+        app.exportScope.launch(Dispatchers.IO) {
+            val gone = runCatching { MinDownloads.eraseCopies(contentResolver, found.ids) }
+                .onFailure { Timber.w(it, "old copies not erased") }.getOrDefault(0)
+            MinNotices.say(
+                resources.getQuantityString(R.plurals.download_copies_deleted, gone, gone),
+            )
+        }
     }
 
     /** Either answer closes the start sheet for good; "Allow" goes on to the system question. */
