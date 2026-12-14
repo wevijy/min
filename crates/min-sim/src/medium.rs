@@ -105,6 +105,43 @@ pub struct MediumModel {
     /// unicast per peer) send it; `false` is one frame every neighbour
     /// hears, as a LoRa radio sends it.
     pub broadcast_per_peer: bool,
+    /// TASK-652 p.2: the interface the scene's edges stand for, so a node
+    /// hears its neighbours under that address variant (`Ble`, `Udp` for
+    /// AutoInterface). `Tcp` keeps every scene as it was.
+    pub edge_kind: EdgeKind,
+}
+
+/// TASK-652 p.2: the interface kind of a scene's edges, as the TOML names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeKind {
+    /// `TransportAddr::Tcp`, the simulator's old and default address.
+    Tcp,
+    /// `TransportAddr::Ble`: a label per connection.
+    Ble,
+    /// `TransportAddr::Udp`: AutoInterface.
+    Auto,
+}
+
+impl EdgeKind {
+    /// The interface kind a node sees.
+    pub fn interface(self) -> min_transport::InterfaceKind {
+        match self {
+            Self::Tcp => min_transport::InterfaceKind::Tcp,
+            Self::Ble => min_transport::InterfaceKind::Ble,
+            Self::Auto => min_transport::InterfaceKind::Auto,
+        }
+    }
+
+    /// The TOML word: `tcp`, `ble` or `auto`.
+    pub fn by_name(name: &str) -> Option<Self> {
+        match name {
+            "tcp" => Some(Self::Tcp),
+            "ble" => Some(Self::Ble),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
 }
 
 impl MediumModel {
@@ -204,6 +241,7 @@ impl MediumModel {
             max_backoff: 6,
             queue_depth: 32,
             broadcast_per_peer: false,
+            edge_kind: EdgeKind::Tcp,
         }
     }
 
@@ -225,6 +263,7 @@ impl MediumModel {
             max_backoff: 7,
             queue_depth: 64,
             broadcast_per_peer: false,
+            edge_kind: EdgeKind::Tcp,
         }
     }
 
@@ -246,6 +285,7 @@ impl MediumModel {
             max_backoff: 5,
             queue_depth: 8,
             broadcast_per_peer: false,
+            edge_kind: EdgeKind::Tcp,
         }
     }
 

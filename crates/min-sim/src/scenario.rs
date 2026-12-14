@@ -1023,6 +1023,7 @@ impl Scenario {
         let net = SimNet::new(self.seed);
         if let Some(medium) = self.medium {
             net.set_medium(medium);
+            net.set_edge_kind(medium.edge_kind.interface());
         }
         let ifaces: Vec<SimInterface> = (0..self.nodes).map(|_| net.add_node().1).collect();
         for (a, b, link) in edges {

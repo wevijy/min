@@ -249,6 +249,8 @@ struct SimNetInner {
     dead_links: HashSet<LinkKey>,
     /// TASK-652 p.4: addressed frames the transmitter queue refused.
     unicast_refused: UnicastRefusals,
+    /// TASK-652 p.2: the interface `connect` gives an edge.
+    edge_kind: InterfaceKind,
 }
 
 /// TASK-652 p.4: how a node asked to send one addressed frame. In the
@@ -372,6 +374,7 @@ impl SimNet {
                 edge_queues: HashMap::new(),
                 dead_links: HashSet::new(),
                 unicast_refused: UnicastRefusals::default(),
+                edge_kind: InterfaceKind::Tcp,
             })),
         }
     }
@@ -602,8 +605,18 @@ impl SimNet {
     /// as peers for `broadcast`/`broadcast_except`. Emits
     /// `TransportEvent::PeerConnected` to both sides (mirrors the behaviour of
     /// real transports when a connection is established).
+    /// TASK-652 p.2: over the interface [`Self::set_edge_kind`] names, `Tcp`
+    /// until set.
     pub fn connect(&self, a: NodeId, b: NodeId, link: LinkModel) {
-        self.connect_via(a, b, link, InterfaceKind::Tcp);
+        let kind = self.inner.lock().expect("SimNet mutex poisoned").edge_kind;
+        self.connect_via(a, b, link, kind);
+    }
+
+    /// TASK-652 p.2: the interface [`Self::connect`] gives an edge from now
+    /// on, so a scene's nodes hear their neighbours under that address
+    /// variant (`Ble`, `Udp` for AutoInterface) and run its branches.
+    pub fn set_edge_kind(&self, kind: InterfaceKind) {
+        self.inner.lock().expect("SimNet mutex poisoned").edge_kind = kind;
     }
 
     /// TASK-435: [`Self::connect`] over an interface of `kind`. Each end hears

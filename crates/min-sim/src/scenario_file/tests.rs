@@ -823,3 +823,35 @@ fn set_toml_path_overrides_scalar() {
         LossModel::Uniform { p } if (p - 0.25).abs() < 1e-9
     ));
 }
+
+/// TASK-652 p.2: `[medium] edge_kind` names the interface of the scene's
+/// edges; the scene built from it gives a node its neighbours under that
+/// address variant. Red without the key: the neighbours are `Tcp`.
+#[tokio::test(start_paused = true)]
+async fn medium_edge_kind_gives_the_edges_their_interface() {
+    use min_transport::{InterfaceKind, Transport, TransportEvent};
+    let text = format!("{LINE3}\n[medium]\npreset = \"ble\"\nedge_kind = \"ble\"\n");
+    let loaded = load_scenario_str(&text).unwrap();
+    assert_eq!(
+        loaded.scenario.medium.map(|m| m.edge_kind),
+        Some(crate::medium::EdgeKind::Ble)
+    );
+    let (_net, mut ifaces) = loaded.scenario.build().unwrap();
+    let mut heard = Vec::new();
+    while let Ok(Some(TransportEvent::PeerConnected(addr))) =
+        tokio::time::timeout(std::time::Duration::from_millis(10), ifaces[1].recv()).await
+    {
+        heard.push(InterfaceKind::of(&addr));
+    }
+    assert_eq!(
+        heard,
+        vec![InterfaceKind::Ble, InterfaceKind::Ble],
+        "node 1's neighbours"
+    );
+
+    let bad = format!("{LINE3}\n[medium]\npreset = \"ble\"\nedge_kind = \"radio\"\n");
+    assert!(
+        load_scenario_str(&bad).is_err(),
+        "an unknown kind is refused"
+    );
+}

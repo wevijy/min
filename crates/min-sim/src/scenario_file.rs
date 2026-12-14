@@ -401,6 +401,7 @@ struct MediumRepr {
     max_backoff: Option<u32>,
     queue_depth: Option<usize>,
     broadcast_per_peer: Option<bool>,
+    edge_kind: Option<String>,
 }
 
 impl MediumRepr {
@@ -439,6 +440,13 @@ impl MediumRepr {
         }
         if let Some(v) = self.broadcast_per_peer {
             medium.broadcast_per_peer = v;
+        }
+        if let Some(name) = &self.edge_kind {
+            medium.edge_kind = crate::medium::EdgeKind::by_name(name).ok_or_else(|| {
+                ScenarioFileError::Invalid(format!(
+                    "[medium] edge_kind = {name:?}: expected tcp, ble or auto"
+                ))
+            })?;
         }
         if medium.queue_depth == 0 {
             return Err(ScenarioFileError::Invalid(
