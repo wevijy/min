@@ -200,35 +200,8 @@ object PhotoLocation {
     fun clean(source: ByteArray, allMetadata: Boolean = false): Clean {
         if (source.size < 4 || u8(source, 0) != MARKER || u8(source, 1) != SOI) return Clean.Refused(Reason.NOT_JPEG)
         val b = source.copyOf()
-        val jpegs = mutableListOf<IntRange>()
-        try {
-            val primary = cleanJpeg(b, 0, b.size, allMetadata)
-            jpegs += 0 until primary.end
-            var cursor = primary.end
-            val images = primary.mpf?.let { mpfImages(b, it) }.orEmpty().sortedBy { it.first }
-            for (image in images) {
-                if (image.first < cursor) throw Unclean(Reason.TRAILER)
-                requireZeros(b, cursor, image.first)
-                val part = cleanJpeg(b, image.first, image.last + 1, allMetadata)
-                requireZeros(b, part.end, image.last + 1)
-                jpegs += image
-                cursor = image.last + 1
-            }
-            val clip = if (cursor < b.size && !isZeros(b, cursor, b.size)) {
-                try {
-                    Mp4Location.scrub(b, cursor, b.size, allMetadata)
-                } catch (_: Mp4Location.Malformed) {
-                    throw Unclean(Reason.TRAILER)
-                }
-                b.size - cursor
-            } else {
-                0
-            }
-            val declared = primary.xmp.flatMap { (from, to) ->
-                XmpLocation.attributes(b, from, to, "MicroVideoOffset") +
-                    XmpLocation.attributes(b, from, to, "Length") { it["Semantic"] == "MotionPhoto" }
-            }
-            if (declared.any { it.trim().toLongOrNull() != clip.toLong() }) throw Unclean(Reason.TRAILER)
+        val jpegs = try {
+            walk(b, allMetadata).jpegs
         } catch (e: Unclean) {
             return Clean.Refused(e.reason)
         } catch (_: XmpLocation.Malformed) {
@@ -261,10 +234,15 @@ object PhotoLocation {
      * names the place it was taken — the photo picker hands an app without
      * `ACCESS_MEDIA_LOCATION` the file with its Exif GPS blanked in place,
      * so the preview says what is true of these bytes, not of the camera.
-     * Read: a non-zero latitude/longitude by the platform's ExifInterface
-     * (any format it reads); for a JPEG, an XMP location property and a
-     * location box in a motion clip right after the image. What does not
-     * read counts as located.
+     *
+     * Fail closed (review of `1883bbff`): "no place" only when every part
+     * was read. Located: a non-zero latitude/longitude by the platform's
+     * ExifInterface; any format but JPEG (its XMP and other parts are not
+     * read here); in a JPEG, a GPS value that names a place in the Exif of
+     * the primary or of any MPF image ([gpsNamesPlace]), an XMP location
+     * property in any of them, a location box in the motion clip; and
+     * anything that does not read, a trailer that is neither MPF nor a clip
+     * included.
      */
     @SuppressLint("ExifInterface")
     fun located(source: ByteArray): Boolean {
@@ -275,26 +253,70 @@ object PhotoLocation {
         } catch (_: Exception) {
             return true
         }
-        if (source.size < 4 || u8(source, 0) != MARKER || u8(source, 1) != SOI) return false
+        if (source.size < 4 || u8(source, 0) != MARKER || u8(source, 1) != SOI) return true
         val b = source.copyOf()
-        return try {
-            // The location-only clean, in place; then where it changed something other than Exif.
-            val primary = cleanJpeg(b, 0, b.size, all = false)
-            val xmpChanged = primary.xmp.any { (from, to) -> (from until to).any { b[it] != source[it] } }
-            val clipChanged = primary.end < b.size && try {
-                Mp4Location.scrub(b, primary.end, b.size)
-                (primary.end until b.size).any { b[it] != source[it] }
-            } catch (_: Mp4Location.Malformed) {
-                false
-            }
-            xmpChanged || clipChanged
+        val walked = try {
+            walk(b, allMetadata = false)
         } catch (_: Unclean) {
-            true
+            return true
         } catch (_: XmpLocation.Malformed) {
-            true
+            return true
         } catch (_: RuntimeException) {
-            true
+            return true
         }
+        fun changed(from: Int, to: Int) = (from until to).any { b[it] != source[it] }
+        return walked.exif.any { gpsNamesPlace(source, it.first, it.last + 1) } ||
+            walked.xmp.any { (from, to) -> changed(from, to) } ||
+            walked.clip?.let { changed(it.first, it.last + 1) } == true
+    }
+
+    /** GPS tags that name a place: latitude, longitude, altitude, the destination, the area's name. */
+    private val PLACE_GPS_TAGS = (0x0001..0x0006).toSet() + (0x0013..0x001A).toSet() + 0x001C
+    private const val IFD_CHAIN = 4
+
+    /**
+     * Whether a GPS IFD of the TIFF in [b] from [from] to [to] (pointed at
+     * from IFD0 or a later IFD of the chain) holds a non-zero value under a
+     * tag that names a place. Zeroed values — the picker's blanking — do
+     * not; what does not read does.
+     */
+    private fun gpsNamesPlace(b: ByteArray, from: Int, to: Int): Boolean {
+        val size = to - from
+        fun fits(offset: Long, length: Long) = offset >= 0 && length >= 0 && offset + length <= size
+        if (size < 8) return true
+        val be = when {
+            u8(b, from) == 0x4D && u8(b, from + 1) == 0x4D -> true
+            u8(b, from) == 0x49 && u8(b, from + 1) == 0x49 -> false
+            else -> return true
+        }
+        if (u16(b, from + 2, be) != TIFF_MAGIC) return true
+        var ifd = u32(b, from + 4, be)
+        repeat(IFD_CHAIN) {
+            if (ifd == 0L) return false
+            if (!fits(ifd, 2)) return true
+            val n = u16(b, from + ifd.toInt(), be)
+            if (!fits(ifd + 2, IFD_ENTRY.toLong() * n + NEXT_IFD)) return true
+            val entries = from + ifd.toInt() + 2
+            for (i in 0 until n) {
+                val e = entries + i * IFD_ENTRY
+                if (u16(b, e, be) != GPS_IFD_POINTER) continue
+                val gps = u32(b, e + 8, be)
+                if (!fits(gps, 2)) return true
+                val m = u16(b, from + gps.toInt(), be)
+                if (!fits(gps + 2, IFD_ENTRY.toLong() * m)) return true
+                for (k in 0 until m) {
+                    val g = from + gps.toInt() + 2 + k * IFD_ENTRY
+                    if (u16(b, g, be) !in PLACE_GPS_TAGS) continue
+                    val type = u16(b, g + 2, be)
+                    if (type !in 1 until TYPE_SIZE.size) return true
+                    val length = TYPE_SIZE[type].toLong() * u32(b, g + 4, be)
+                    val at = if (length > 4) u32(b, g + 8, be).also { if (!fits(it, length)) return true } + from else (g + 8).toLong()
+                    if ((at until at + length).any { b[it.toInt()].toInt() != 0 }) return true
+                }
+            }
+            ifd = u32(b, entries + n * IFD_ENTRY, be)
+        }
+        return true
     }
 
     /** Whether the platform reader finds a location in the JPEG at [range] of [b]; unreadable counts as found. */
@@ -310,14 +332,58 @@ object PhotoLocation {
         true
     }
 
-    /** A JPEG cleaned in place: where it ends (past EOI), its MPF TIFF header, its standard XMP texts. */
-    private class Jpeg(val end: Int, val mpf: Int?, val xmp: List<Pair<Int, Int>>)
+    /** What [walk] cleaned in place: each JPEG (the primary, the MPF images), their standard XMP texts and Exif TIFFs, the clip. */
+    private class Walk(val jpegs: List<IntRange>, val xmp: List<Pair<Int, Int>>, val exif: List<IntRange>, val clip: IntRange?)
+
+    /**
+     * Clean [b] in place, part by part: the primary JPEG, every image its MPF
+     * index lists, the motion clip after them, whose length the XMP must
+     * declare. Throws [Unclean], [XmpLocation.Malformed] or a runtime bound.
+     */
+    private fun walk(b: ByteArray, allMetadata: Boolean): Walk {
+        val jpegs = mutableListOf<IntRange>()
+        val primary = cleanJpeg(b, 0, b.size, allMetadata)
+        val parts = mutableListOf(primary)
+        jpegs += 0 until primary.end
+        var cursor = primary.end
+        val images = primary.mpf?.let { mpfImages(b, it) }.orEmpty().sortedBy { it.first }
+        for (image in images) {
+            if (image.first < cursor) throw Unclean(Reason.TRAILER)
+            requireZeros(b, cursor, image.first)
+            val part = cleanJpeg(b, image.first, image.last + 1, allMetadata)
+            requireZeros(b, part.end, image.last + 1)
+            parts += part
+            jpegs += image
+            cursor = image.last + 1
+        }
+        val clip = if (cursor < b.size && !isZeros(b, cursor, b.size)) {
+            try {
+                Mp4Location.scrub(b, cursor, b.size, allMetadata)
+            } catch (_: Mp4Location.Malformed) {
+                throw Unclean(Reason.TRAILER)
+            }
+            cursor until b.size
+        } else {
+            null
+        }
+        val clipLength = clip?.let { it.last + 1 - it.first } ?: 0
+        val declared = primary.xmp.flatMap { (from, to) ->
+            XmpLocation.attributes(b, from, to, "MicroVideoOffset") +
+                XmpLocation.attributes(b, from, to, "Length") { it["Semantic"] == "MotionPhoto" }
+        }
+        if (declared.any { it.trim().toLongOrNull() != clipLength.toLong() }) throw Unclean(Reason.TRAILER)
+        return Walk(jpegs, parts.flatMap { it.xmp }, parts.flatMap { it.exif }, clip)
+    }
+
+    /** A JPEG cleaned in place: where it ends (past EOI), its MPF TIFF header, its standard XMP texts, its Exif TIFFs as they were. */
+    private class Jpeg(val end: Int, val mpf: Int?, val xmp: List<Pair<Int, Int>>, val exif: List<IntRange>)
 
     /** Clean the JPEG at [start] of [b], which must end (EOI) by [limit], in place; [all]: all metadata. */
     private fun cleanJpeg(b: ByteArray, start: Int, limit: Int, all: Boolean): Jpeg {
         if (limit - start < 4 || u8(b, start) != MARKER || u8(b, start + 1) != SOI) throw Unclean(Reason.UNREADABLE)
         var mpf: Int? = null
         val xmp = mutableListOf<Pair<Int, Int>>()
+        val exif = mutableListOf<IntRange>()
         val extended = mutableMapOf<String, ByteArray>()
         var pos = start + 2
         while (true) {
@@ -329,7 +395,7 @@ object PhotoLocation {
             }
             if (marker == EOI) {
                 checkExtended(extended)
-                return Jpeg(pos + 2, mpf, xmp)
+                return Jpeg(pos + 2, mpf, xmp, exif)
             }
             if (marker == TEM || marker in RST0..RST7) {
                 pos += 2
@@ -342,6 +408,7 @@ object PhotoLocation {
             when {
                 all && (marker in APP0..APP15 || marker == COM) -> mpf = keepOrBlank(b, marker, payload, end, xmp) ?: mpf
                 marker == APP1 && startsWith(b, payload, EXIF_HEADER) -> {
+                    exif += payload + EXIF_HEADER.size until end
                     val segment = b.copyOfRange(pos, end)
                     when (scrubExif(segment, 4 + EXIF_HEADER.size)) {
                         Scrub.DROP -> throw Unclean(Reason.UNREADABLE)

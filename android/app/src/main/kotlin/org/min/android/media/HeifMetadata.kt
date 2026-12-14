@@ -66,7 +66,7 @@ internal object HeifMetadata {
         var first = true
         while (pos < b.size) {
             val box = header(b, pos, b.size, top = true)
-            if (first && (box.type != "ftyp" || !brands(b, box).any { it in PhotoMetadata.HEIF_BRANDS })) throw Malformed()
+            if (first && (box.type != "ftyp" || !PhotoMetadata.isHeif(b, box.body, box.end))) throw Malformed()
             first = false
             when (box.type) {
                 in TOP_LEVEL_PASSIVE -> Unit
@@ -81,11 +81,6 @@ internal object HeifMetadata {
         }
         if (metas != 1) throw Malformed()
     }
-
-    private fun brands(b: ByteArray, ftyp: Box): List<String> =
-        (ftyp.body until ftyp.end step 4).filter { it + 4 <= ftyp.end }
-            .map { type(b, it) }
-            .filterIndexed { i, _ -> i != 1 } // the minor version is not a brand
 
     private fun meta(b: ByteArray, meta: Box) {
         val items = mutableListOf<Item>()

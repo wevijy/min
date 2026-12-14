@@ -36,25 +36,49 @@ object PhotoMetadata {
     /** The formats this cleans, told by their first bytes ([HEAD] of them). */
     enum class Format { JPEG, PNG, WEBP, HEIF }
 
-    /** How many first bytes [formatOf] needs. */
-    const val HEAD = 12
+    /** How many first bytes [formatOf] reads: room for a HEIF `ftyp` with its compatible brands. */
+    const val HEAD = 64
 
     private val PNG_SIGNATURE = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 0x0D, 0x0A, 0x1A, 0x0A)
 
     /** Brands of the HEIF family this reads (ISO/IEC 23008-12, MIAF, AVIF). */
     internal val HEIF_BRANDS = setOf("mif1", "mif2", "heic", "heix", "heim", "heis", "avif", "miaf")
 
-    /** The format of a file whose first bytes are [head]; `null` when it is none of these. */
+    private const val RIFF_HEAD = 12
+    private const val FTYP_MIN = 16
+
+    /**
+     * The format of a file whose first bytes are [head]; `null` when it is
+     * none of these. A HEIF is told by any of its brands, major or
+     * compatible ([isHeif], as [HeifMetadata] reads it — review of
+     * `1883bbff`); an `ftyp` that does not fit in [head] or does not read is
+     * taken for a HEIF, so the strict reader decides and refuses what it is
+     * not (fail closed: never sent as picked unread).
+     */
     fun formatOf(head: ByteArray): Format? = when {
         head.size >= 3 && u8(head, 0) == 0xFF && u8(head, 1) == 0xD8 && u8(head, 2) == 0xFF -> Format.JPEG
         head.size >= PNG_SIGNATURE.size && PNG_SIGNATURE.indices.all { head[it] == PNG_SIGNATURE[it] } -> Format.PNG
-        head.size >= HEAD && ascii(head, 0, 4) == "RIFF" && ascii(head, 8, 4) == "WEBP" -> Format.WEBP
-        head.size >= HEAD && ascii(head, 4, 4) == "ftyp" && ascii(head, 8, 4) in HEIF_BRANDS -> Format.HEIF
+        head.size >= RIFF_HEAD && ascii(head, 0, 4) == "RIFF" && ascii(head, 8, 4) == "WEBP" -> Format.WEBP
+        head.size >= RIFF_HEAD && ascii(head, 4, 4) == "ftyp" -> {
+            val size = u32be(head, 0)
+            when {
+                size < FTYP_MIN || size > head.size -> Format.HEIF
+                isHeif(head, 8, size.toInt()) -> Format.HEIF
+                else -> null
+            }
+        }
         else -> null
     }
 
+    /** Whether the `ftyp` body in [b] from [body] to [end] names a HEIF brand, major or compatible. */
+    internal fun isHeif(b: ByteArray, body: Int, end: Int): Boolean =
+        (body until end step 4).filter { it + 4 <= end }
+            .map { ascii(b, it, 4) }
+            .filterIndexed { i, _ -> i != 1 } // the minor version is not a brand
+            .any { it in HEIF_BRANDS }
+
     /** [source] without its metadata, or why not. */
-    fun clean(source: ByteArray): PhotoLocation.Clean = when (formatOf(source.copyOf(minOf(source.size, HEAD)))) {
+    fun clean(source: ByteArray): PhotoLocation.Clean = when (formatOf(source)) {
         Format.JPEG -> PhotoLocation.clean(source, allMetadata = true)
         Format.PNG -> checked(cleanPng(source))
         Format.WEBP -> checked(cleanWebp(source))
@@ -77,7 +101,7 @@ object PhotoMetadata {
             is PhotoLocation.Clean.Cleaned -> return@withContext PhotoLocation.Scrubbed.Whole(c.bytes)
             is PhotoLocation.Clean.Refused -> c.reason
         }
-        if (formatOf(source.copyOf(minOf(source.size, HEAD))) != Format.JPEG) {
+        if (formatOf(source) != Format.JPEG) {
             return@withContext PhotoLocation.Scrubbed.Refused(refused)
         }
         val cut = PhotoLocation.strip(source)

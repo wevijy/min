@@ -13,6 +13,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.min.android.media.PhotoMetadata
 import org.min.android.media.TestContainer
 import org.min.android.media.TestExif
 import org.min.android.media.TestMetadata
@@ -97,7 +98,7 @@ class FileSendLocationTest {
         val pdf = TestContainer.bytes("%PDF-1.7\n") + ByteArray(4096) { it.toByte() }
         val counted = Counted(pdf)
         assertEquals(FileSendSource.AsPicked, runBlocking { fileSendSource(true) { counted } })
-        assertTrue("a PDF is not read into memory (${counted.read} B read)", counted.read <= 12)
+        assertTrue("a PDF is not read into memory (${counted.read} B read)", counted.read <= PhotoMetadata.HEAD)
         assertArrayEquals("a PDF named .jpg goes as is", pdf, sent(pdf, on = true, name = "IMG_0003.jpg").second)
     }
 
