@@ -774,8 +774,9 @@ async fn refresh_rendezvous_seeks<T: Transport>(transport: &T, state: &mut NodeL
 /// is that news, and sends what is owed (`recv_announce::on_announce`).
 ///
 /// Each owed contact is asked once per [`super::RENDEZVOUS_SEEK_REFRESH`],
-/// and at once after a new direct neighbour connected — it may be the
-/// contact or the way to it. At most
+/// and on the first outbox tick after a new direct neighbour connected (not
+/// in the instant of the connect: up to one tick later, TASK-740) — it may be
+/// the contact or the way to it. At most
 /// [`super::RENDEZVOUS_SEEK_REFRESH_PEERS`] a pass. A pair with no secret is
 /// left to its contact's announce, as before.
 pub(super) async fn seek_owed_receipts<T: Transport>(transport: &T, state: &mut NodeLoopState) {
