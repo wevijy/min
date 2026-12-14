@@ -686,21 +686,33 @@ pub(super) fn note_prekey_intent(
 /// session now, as a Link teardown does (the app is told), and raises the
 /// restore-Link at once; the peer resumes on the new Link.
 ///
-/// Left alone: a TCP or UDP neighbour (a TCP one is handled when it is
-/// back, [`relink_returned_sessions`]); a peer heard directly, whose frames
-/// reach it over any other radio the two share; a peer of unknown distance.
+/// TASK-739: a TCP or UDP address of a neighbour that `stays` connected
+/// over another interface ([`crate::relay::NeighbourAliases`]) is handled
+/// the same way. The relay's transit stays under the gone address, and the
+/// TASK-371 window cost the first writer 30.5–33.5 s
+/// (`dual_interface_neighbour_sim`, 5 seeds of 5); the other interface
+/// carries the restore-Link now. A false tie costs one restore handshake
+/// and moves no traffic.
+///
+/// Left alone: a TCP or UDP neighbour gone from every interface (a TCP one
+/// is handled when it is back, [`relink_returned_sessions`]); a peer heard
+/// directly, whose frames reach it over any other radio the two share; a
+/// peer of unknown distance.
 pub(super) async fn relink_stranded_sessions<T: Transport>(
     gone: &TransportAddr,
+    stays: bool,
     links: &[[u8; min_packet::LINK_ID_LEN]],
     me: &PrivateIdentity,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    if !matches!(gone, TransportAddr::Ble(_)) {
-        return;
-    }
-    relink_through(links, Through::BleGone, me, transport, events_tx, state).await;
+    let why = match gone {
+        TransportAddr::Ble(_) => Through::BleGone,
+        _ if stays => Through::OtherInterfaceStays,
+        _ => return,
+    };
+    relink_through(links, why, me, transport, events_tx, state).await;
 }
 
 /// TASK-709: the TCP neighbour `back` that `links` went through when it
@@ -746,6 +758,10 @@ enum Through {
     /// A TCP connection this node dialled is back; a Link that did not
     /// run through a relay is left alone.
     TcpBack,
+    /// TASK-739: a TCP or UDP address went while the neighbour stays on
+    /// another interface; a Link that did not run through a relay is left
+    /// alone, as for [`Self::TcpBack`].
+    OtherInterfaceStays,
 }
 
 /// TASK-654 / TASK-709: unbinds each secure session whose Link is in `links`
@@ -783,7 +799,9 @@ async fn relink_through<T: Transport>(
             .and_then(|session| session.established_hops);
         let beyond = match why {
             Through::BleGone => hops.is_some_and(|h| h > DIRECT_NEIGHBOUR_HOPS),
-            Through::TcpBack => established.is_some_and(|h| h > DIRECT_LINK_HOPS),
+            Through::TcpBack | Through::OtherInterfaceStays => {
+                established.is_some_and(|h| h > DIRECT_LINK_HOPS)
+            }
         };
         debug!(link_id = %hex::encode(link_id), ?why, ?hops, ?established, beyond, "relink: a secure session's Link");
         if !beyond {

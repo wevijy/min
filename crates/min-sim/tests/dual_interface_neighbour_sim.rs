@@ -231,13 +231,19 @@ fn a_link_survives_losing_the_ble_of_a_dual_neighbour() {
     );
 }
 
-/// TASK-652 p.1: the A–R TCP edge drops, BLE stays.
+/// TASK-652 p.1: the A–R TCP edge drops, BLE stays. TASK-739: the Link
+/// rides the TCP edge, and A raises the restore-Link over BLE at the drop;
+/// before, the first writer waited for the TASK-371 window, 30.5–33.5 s
+/// (5 seeds of 5).
 #[test]
 fn a_link_survives_losing_the_tcp_of_a_dual_neighbour() {
-    let took = paused().block_on(after_losing(InterfaceKind::Tcp, false));
+    let (back, forth) = paused().block_on(after_losing(InterfaceKind::Tcp, false));
     assert!(
-        heals(took),
-        "{took:?}, expected both within {HEAL_WINDOW:?}"
+        [back, forth]
+            .iter()
+            .all(|t| t.is_some_and(|t| t <= RELINK_WINDOW)),
+        "{:?}, expected both within {RELINK_WINDOW:?}",
+        (back, forth)
     );
 }
 

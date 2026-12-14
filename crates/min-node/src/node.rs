@@ -1598,12 +1598,16 @@ pub async fn node_loop<T: Transport>(
                     if matches!(addr, TransportAddr::Ble(_)) {
                         state.relay.forget_neighbour(&addr);
                     }
+                    // TASK-739: whether the neighbour is still connected
+                    // over another interface, read before the tie goes.
+                    let stays = !state.relay.aliases.others(&addr).is_empty();
                     // TASK-743: a returning address ties itself again.
                     state.relay.aliases.forget(&addr);
                     state.file_uploads.note_peer(addr, false);
                     nearby::on_disconnected(&addr, &mut state);
                     ratchet_link::relink_stranded_sessions(
                         &addr,
+                        stays,
                         &stranded,
                         env.me,
                         &transport,
