@@ -51,11 +51,11 @@ async fn long_then_short(medium: Option<MediumModel>, second_to_c: bool) -> Vec<
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     net.set_trace(tx);
     let tcp = InterfaceKind::Tcp;
-    net.send_to(a, (b, tcp), vec![0xA5; 2_000])
+    net.send_to(a, (b, tcp), vec![0xA5; 2_000], Unicast::Wait)
         .await
         .expect("edge a-b");
     let second = if second_to_c { c } else { b };
-    net.send_to(a, (second, tcp), vec![0xA5; 10])
+    net.send_to(a, (second, tcp), vec![0xA5; 10], Unicast::Wait)
         .await
         .expect("edge a-second");
     tokio::time::sleep(Duration::from_secs(5)).await;

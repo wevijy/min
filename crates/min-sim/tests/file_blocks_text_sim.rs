@@ -189,6 +189,8 @@ struct Outcome {
     /// The scene's ms the file was done, if there was one.
     file_done_ms: Option<u64>,
     queue_drops: u64,
+    /// TASK-652 p.4: of them, addressed frames, by how they were sent.
+    unicast_refused: min_sim::UnicastRefusals,
     /// TASK-437: the scene's ms the recipient tapped download.
     download_ms: Option<u64>,
     /// TASK-437: each `Progress` told by the recipient, `(ms, received)`
@@ -345,6 +347,7 @@ async fn measure_traced(
     };
     let _ = tokio::time::timeout(deadline, drive).await;
     let queue_drops = run.net.medium_report().map_or(0, |m| m.queue_drops);
+    let unicast_refused = run.net.unicast_refusals();
     let metrics = run.nodes.iter().map(|n| n.metrics.snapshot()).collect();
     run.shutdown().await;
     let mut trace = Vec::new();
@@ -358,6 +361,7 @@ async fn measure_traced(
         acked_ms: (0..TEXTS).map(|i| acked_ms.get(&i).copied()).collect(),
         file_done_ms,
         queue_drops,
+        unicast_refused,
         download_ms,
         progress,
         waiting,
@@ -377,13 +381,15 @@ fn joined(ms: &[Option<u64>]) -> String {
 
 fn show(wire: Wire, label: &str, o: &Outcome) {
     println!(
-        "{} {label}: texts ms [{}], acked ms [{}], file done at {:?} ms (took {:?} ms), queue drops {}",
+        "{} {label}: texts ms [{}], acked ms [{}], file done at {:?} ms (took {:?} ms), \
+         queue drops {} (addressed: {:?})",
         wire.name,
         joined(&o.text_ms),
         joined(&o.acked_ms),
         o.file_done_ms,
         o.file_done_ms.map(|d| d - FILE_AT_MS),
         o.queue_drops,
+        o.unicast_refused,
     );
 }
 

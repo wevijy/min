@@ -6,7 +6,7 @@ use std::io;
 use min_transport::{InterfaceSet, Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
 
-use crate::net::{NodeId, SimNet};
+use crate::net::{NodeId, SimNet, Unicast};
 
 /// `Transport` wrapper over a single node of [`SimNet`].
 ///
@@ -27,6 +27,18 @@ impl SimInterface {
         inbox: mpsc::UnboundedReceiver<TransportEvent>,
     ) -> Self {
         Self { id, net, inbox }
+    }
+}
+
+impl SimInterface {
+    async fn unicast(&self, addr: TransportAddr, bytes: Vec<u8>, mode: Unicast) -> io::Result<()> {
+        let target = self.net.resolve_addr(addr).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "min-sim: TransportAddr does not belong to this SimNet",
+            )
+        })?;
+        self.net.send_to(self.id, target, bytes, mode).await
     }
 }
 
@@ -55,19 +67,14 @@ impl Transport for SimInterface {
     }
 
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
-        let target = self.net.resolve_addr(addr).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "min-sim: TransportAddr does not belong to this SimNet",
-            )
-        })?;
-        self.net.send_to(self.id, target, bytes).await
+        self.unicast(addr, bytes, Unicast::Wait).await
     }
 
-    /// TASK-345: the simulated wire schedules a delivery and never waits for
-    /// room, so this is [`Self::send_to`].
+    /// TASK-345: [`Self::send_to`] that never waits; TASK-652 p.4: a frame
+    /// a full transmitter queue refuses answers `WouldBlock`, as a BLE or
+    /// TCP handle does.
     async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
-        self.send_to(addr, bytes).await
+        self.unicast(addr, bytes, Unicast::Try).await
     }
 
     async fn recv(&mut self) -> Option<TransportEvent> {

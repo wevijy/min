@@ -247,6 +247,29 @@ struct SimNetInner {
     /// TASK-652 p.3: edges that stopped carrying and whose ends have not
     /// heard it yet ([`SimNet::disconnect_via_detected_after`]).
     dead_links: HashSet<LinkKey>,
+    /// TASK-652 p.4: addressed frames the transmitter queue refused.
+    unicast_refused: UnicastRefusals,
+}
+
+/// TASK-652 p.4: how a node asked to send one addressed frame. In the
+/// field `send_to` waits for room in the queue (BLE: up to 5 s) and
+/// `try_send_to` answers `WouldBlock` at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unicast {
+    /// `Transport::send_to`.
+    Wait,
+    /// `Transport::try_send_to`.
+    Try,
+}
+
+/// TASK-652 p.4: addressed frames a full transmitter queue refused, by how
+/// they were sent. Only a medium has a queue; without one both stay 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnicastRefusals {
+    /// Refused `try_send_to` frames (the field answers `WouldBlock`).
+    pub tried: u64,
+    /// Refused `send_to` frames (the field would wait for room).
+    pub waited: u64,
 }
 
 /// TASK-384: a standing loss of one sender's frames picked by their bytes.
@@ -348,6 +371,7 @@ impl SimNet {
                 wire_tap: None,
                 edge_queues: HashMap::new(),
                 dead_links: HashSet::new(),
+                unicast_refused: UnicastRefusals::default(),
             })),
         }
     }
@@ -775,11 +799,20 @@ impl SimNet {
         targets.len()
     }
 
+    /// TASK-652 p.4: addressed frames the transmitter queue refused so far.
+    pub fn unicast_refusals(&self) -> UnicastRefusals {
+        self.inner
+            .lock()
+            .expect("SimNet mutex poisoned")
+            .unicast_refused
+    }
+
     pub(crate) async fn send_to(
         &self,
         from: NodeId,
         target: Hop,
         bytes: Vec<u8>,
+        mode: Unicast,
     ) -> io::Result<()> {
         let connected = {
             let inner = self.inner.lock().expect("SimNet mutex poisoned");
@@ -800,7 +833,7 @@ impl SimNet {
         if self.medium_enabled() {
             // Addressed sending on radio occupies the air just like a broadcast:
             // neighbours hear it anyway, the addressee is simply one.
-            self.enqueue_frame(
+            let accepted = self.enqueue_frame(
                 from,
                 Frame {
                     bytes,
@@ -808,6 +841,23 @@ impl SimNet {
                     targets: vec![target],
                 },
             );
+            if accepted == 0 {
+                let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+                match mode {
+                    // As a BLE or TCP handle answers a full queue: the frame
+                    // is dropped, and the caller knows.
+                    Unicast::Try => {
+                        inner.unicast_refused.tried += 1;
+                        return Err(io::Error::new(
+                            io::ErrorKind::WouldBlock,
+                            "min-sim: transmitter queue full, frame dropped",
+                        ));
+                    }
+                    // The field waits for room here; the scenes measured
+                    // never got here (TASK-652 p.4), so it is counted only.
+                    Unicast::Wait => inner.unicast_refused.waited += 1,
+                }
+            }
             return Ok(());
         }
         self.schedule_delivery(from, target, bytes, meta);
@@ -1354,6 +1404,9 @@ mod direction_tests;
 
 #[cfg(test)]
 mod fifo_tests;
+
+#[cfg(test)]
+mod unicast_tests;
 
 #[cfg(test)]
 mod medium_tests;
