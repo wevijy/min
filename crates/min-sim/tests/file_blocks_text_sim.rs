@@ -49,6 +49,9 @@ struct Wire {
     file_bytes: u64,
     /// Plaintext of each text.
     text_bytes: usize,
+    /// TASK-705: whether the scene sends its texts at all; without them it
+    /// measures the file alone.
+    texts: bool,
 }
 
 fn ble() -> Wire {
@@ -58,6 +61,7 @@ fn ble() -> Wire {
         medium: Some(MediumModel::preset_ble()),
         file_bytes: 4 * MIB + 12_345,
         text_bytes: SHORT_TEXT,
+        texts: true,
     }
 }
 
@@ -76,6 +80,7 @@ fn wifi() -> Wire {
         }),
         file_bytes: 24 * MIB + 12_345,
         text_bytes: SHORT_TEXT,
+        texts: true,
     }
 }
 
@@ -94,6 +99,7 @@ fn tcp() -> Wire {
         medium: None,
         file_bytes: 24 * MIB + 12_345,
         text_bytes: SHORT_TEXT,
+        texts: true,
     }
 }
 
@@ -136,7 +142,7 @@ fn scenario(wire: Wire, with_file: bool, seed: u64) -> Scenario {
             },
         });
     }
-    for i in 0..TEXTS {
+    for i in (0..TEXTS).filter(|_| wire.texts) {
         let (who, to) = text_ends(i);
         schedule.push(ScheduledEvent {
             at_ms: text_at_ms(i),
@@ -330,7 +336,8 @@ async fn measure_traced(
                 },
                 _ => {}
             }
-            let texts_done = text_ms.len() as u64 == TEXTS && acked_ms.len() as u64 == TEXTS;
+            let texts_done =
+                !wire.texts || (text_ms.len() as u64 == TEXTS && acked_ms.len() as u64 == TEXTS);
             if texts_done && (!with_file || file_done_ms.is_some()) {
                 break;
             }
@@ -559,7 +566,7 @@ fn seeds_from_env() -> u64 {
 }
 
 /// The benches' wire: `ARM` (ble | wifi | tcp), then `BPS`, `LOSSLESS=1`,
-/// `QDEPTH`, `TEXT_BYTES`, `FILE_KIB` over it.
+/// `QDEPTH`, `TEXT_BYTES`, `FILE_KIB`, `NO_TEXTS=1` over it.
 fn wire_from_env() -> Wire {
     let arm = std::env::var("ARM").unwrap_or_else(|_| "ble".into());
     let mut wire = match arm.as_str() {
@@ -588,6 +595,9 @@ fn wire_from_env() -> Wire {
     }
     if let Some(kib) = env_u64("FILE_KIB") {
         wire.file_bytes = kib * 1024 + 345;
+    }
+    if env_u64("NO_TEXTS") == Some(1) {
+        wire.texts = false;
     }
     wire
 }

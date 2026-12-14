@@ -29,10 +29,11 @@
 //! the gap is parts sent twice. The receiver counts each second copy of a
 //! part it asked again (`resource_rx_premature_after_*`), and the parts of
 //! the file on the wire are exactly the parts the segments need plus those.
-//! Why they are asked twice is told in the task file: in this simulator a
-//! packet's delay depends only on its own length, so the sender's hashmap
-//! update (shorter than a part) overtakes the parts sent before it, and the
-//! receiver asks again for the parts still in flight.
+//! Why they were asked twice is told in the task file: in this simulator a
+//! packet's delay depended only on its own length, so the sender's hashmap
+//! update (shorter than a part) overtook the parts sent before it, and the
+//! receiver asked again for the parts still in flight. TASK-705 made an
+//! edge deliver in the order sent; on this lossless edge there are none.
 
 #![allow(clippy::print_stdout)]
 
@@ -406,6 +407,16 @@ async fn a_ble_part_spends_its_bytes_on_the_file() {
     let tcp = pull_over(wired_link(), TCP_LINK_MTU).await;
     let ble_sent = report(&ble);
     let tcp_sent = report(&tcp);
+    // TASK-705: an edge without loss delivers in the order sent, so the
+    // hashmap update comes after the parts of its round and nothing is
+    // asked twice.
+    for p in [&ble, &tcp] {
+        assert_eq!(
+            p.second_copies, 0,
+            "MTU {}: second copies on a lossless edge",
+            p.mtu
+        );
+    }
     println!(
         "file per part sent: {ble_sent:.1} B at {BLE_LINK_MTU}, {tcp_sent:.1} B at {TCP_LINK_MTU}"
     );

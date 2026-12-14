@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `SimNet` — simulator node graph + packet delivery over [`crate::LinkModel`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::Ordering;
@@ -12,6 +12,7 @@ use min_transport::{InterfaceKind, InterfaceSet, TransportAddr, TransportEvent};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use crate::clock::VirtualClock;
 use crate::interface::SimInterface;
@@ -175,6 +176,32 @@ fn link_key(a: NodeId, b: NodeId, kind: InterfaceKind) -> LinkKey {
 /// A neighbour as a node hears it: the node, and the interface of the edge.
 pub(crate) type Hop = (NodeId, InterfaceKind);
 
+/// TASK-705: one direction of one edge, sender first.
+type DirectedEdge = (NodeId, Hop);
+
+/// TASK-705: one packet waiting for its turn on a directed edge.
+struct Arrival {
+    at: Instant,
+    bytes: Vec<u8>,
+    delay_ms: u64,
+    is_dup: bool,
+    meta: PktMeta,
+}
+
+/// TASK-705: the deliveries of one directed edge, in the order sent.
+///
+/// A real BLE or TCP link delivers in order, so a packet does not arrive
+/// before the one sent ahead of it on the same edge, however much shorter
+/// it is. One task drains the queue: a timer per packet would not do, since
+/// tokio does not promise an order among timers on the same tick.
+#[derive(Default)]
+struct EdgeQueue {
+    /// When the last in-order packet arrives; the next one waits for it.
+    tail: Option<Instant>,
+    pending: VecDeque<Arrival>,
+    draining: bool,
+}
+
 struct SimNetInner {
     inboxes: HashMap<NodeId, mpsc::UnboundedSender<TransportEvent>>,
     /// Adjacency: who is connected to whom and over which interface (filled
@@ -215,6 +242,8 @@ struct SimNetInner {
     /// TASK-599: every transmission's bytes, kept once [`SimNet::tap_wire`]
     /// asked for them.
     wire_tap: Option<Vec<(PktCtx, Vec<u8>)>>,
+    /// TASK-705: per directed edge, the packets in flight without a medium.
+    edge_queues: HashMap<DirectedEdge, EdgeQueue>,
 }
 
 /// TASK-384: a standing loss of one sender's frames picked by their bytes.
@@ -312,6 +341,7 @@ impl SimNet {
                 drop_filter: None,
                 blocked_directions: HashSet::new(),
                 wire_tap: None,
+                edge_queues: HashMap::new(),
             })),
         }
     }
@@ -1081,82 +1111,138 @@ impl SimNet {
     }
 
     /// Roll the RNG for loss/dup/reorder, compute the delay from the `LinkModel` of the
-    /// edge `from-target`, spawn the delivering tokio task. Under
-    /// `#[tokio::test(start_paused = true)]` `tokio::time::sleep` inside it is
+    /// edge `from-target`, queue the delivery on the directed edge. Under
+    /// `#[tokio::test(start_paused = true)]` `tokio::time::sleep` is
     /// virtualised: there is no real waiting, but the relative delivery order and the
     /// accumulated `latency_ms` in the report match the model.
+    ///
+    /// TASK-705: a packet arrives `latency + len·8/bw` after it is sent, but
+    /// not before the packet sent ahead of it on the same edge. Capacity is
+    /// still each packet's own (the medium model shares the air); only the
+    /// order is the link's. A packet `reorder_p` picks is the exception the
+    /// knob asks for: it arrives its jitter after the queue's tail and does
+    /// not hold the queue, so a later packet may overtake it.
     fn schedule_delivery(&self, from: NodeId, hop: Hop, bytes: Vec<u8>, meta: PktMeta) {
         let (target, kind) = hop;
-        let (drop_pkt, delay_ms, copies) = {
-            let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
-            let link = inner
-                .links
-                .get(&link_key(from, target, kind))
-                .copied()
-                .unwrap_or_else(LinkModel::ideal);
-            if bytes.len() > link.mtu && link.mtu_policy == MtuPolicy::Drop {
-                // Datagram channel: a packet larger than the MTU is lost. With
-                // `MtuPolicy::Fragment` the packet gets through: the cost is paid by
-                // `LossModel::PerFragment` + serialization over the full volume.
-                inner.report.lost += 1;
-                inner.emit_trace(TraceEvent::Pkt {
-                    from: from.0,
-                    to: target.0,
-                    bytes: bytes.len() as u64,
-                    outcome: PktOutcome::MtuDrop,
-                    delay_ms: 0,
-                    class: meta.class,
-                    hops: meta.hops,
-                    ctx: meta.ctx,
-                });
-                return;
-            }
-            // `SYNC-IDENTIFY-RETRY`: targeted drop, not tied to `LinkModel.loss`.
-            let injected_drop = inner.take_injected_drop(meta.ctx, target)
-                || inner.filtered_out(from, target, &bytes);
-            let loss_p = link.loss.packet_loss_p(bytes.len());
-            let drop_pkt = injected_drop || inner.rng.random_bool(loss_p.clamp(0.0, 1.0));
-            if drop_pkt {
-                inner.report.lost += 1;
-                inner.emit_trace(TraceEvent::Pkt {
-                    from: from.0,
-                    to: target.0,
-                    bytes: bytes.len() as u64,
-                    outcome: PktOutcome::Loss,
-                    delay_ms: 0,
-                    class: meta.class,
-                    hops: meta.hops,
-                    ctx: meta.ctx,
-                });
-                (true, 0, 0)
-            } else {
-                let base_delay = link.base_delay_ms(bytes.len());
-                let jitter = if inner.rng.random_bool(link.reorder_p.clamp(0.0, 1.0)) {
-                    inner.rng.random_range(0..=base_delay.max(1))
-                } else {
-                    0
-                };
-                let dup = inner.rng.random_bool(link.dup_p.clamp(0.0, 1.0));
-                (
-                    false,
-                    base_delay.saturating_add(jitter),
-                    if dup { 2 } else { 1 },
-                )
-            }
-        };
-        if drop_pkt {
+        let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+        let link = inner
+            .links
+            .get(&link_key(from, target, kind))
+            .copied()
+            .unwrap_or_else(LinkModel::ideal);
+        if bytes.len() > link.mtu && link.mtu_policy == MtuPolicy::Drop {
+            // Datagram channel: a packet larger than the MTU is lost. With
+            // `MtuPolicy::Fragment` the packet gets through: the cost is paid by
+            // `LossModel::PerFragment` + serialization over the full volume.
+            inner.report.lost += 1;
+            inner.emit_trace(TraceEvent::Pkt {
+                from: from.0,
+                to: target.0,
+                bytes: bytes.len() as u64,
+                outcome: PktOutcome::MtuDrop,
+                delay_ms: 0,
+                class: meta.class,
+                hops: meta.hops,
+                ctx: meta.ctx,
+            });
             return;
         }
-        for copy_idx in 0..copies {
-            let net = self.clone();
-            let payload = bytes.clone();
-            let is_dup = copy_idx > 0;
-            tokio::spawn(async move {
-                if delay_ms > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-                }
-                net.deliver(from, hop, payload, delay_ms, is_dup, meta);
+        // `SYNC-IDENTIFY-RETRY`: targeted drop, not tied to `LinkModel.loss`.
+        let injected_drop =
+            inner.take_injected_drop(meta.ctx, target) || inner.filtered_out(from, target, &bytes);
+        let loss_p = link.loss.packet_loss_p(bytes.len());
+        if injected_drop || inner.rng.random_bool(loss_p.clamp(0.0, 1.0)) {
+            inner.report.lost += 1;
+            inner.emit_trace(TraceEvent::Pkt {
+                from: from.0,
+                to: target.0,
+                bytes: bytes.len() as u64,
+                outcome: PktOutcome::Loss,
+                delay_ms: 0,
+                class: meta.class,
+                hops: meta.hops,
+                ctx: meta.ctx,
             });
+            return;
+        }
+        let base_delay = link.base_delay_ms(bytes.len());
+        // The draws keep their order (loss, reorder, dup), so a seed's loss
+        // stream does not shift with this change.
+        let reordered = inner.rng.random_bool(link.reorder_p.clamp(0.0, 1.0));
+        let jitter = if reordered {
+            inner.rng.random_range(0..=base_delay.max(1))
+        } else {
+            0
+        };
+        let copies = if inner.rng.random_bool(link.dup_p.clamp(0.0, 1.0)) {
+            2
+        } else {
+            1
+        };
+
+        let now = Instant::now();
+        let edge = inner.edge_queues.entry((from, hop)).or_default();
+        let own = now + Duration::from_millis(base_delay);
+        let in_order = edge.tail.map_or(own, |tail| own.max(tail));
+        if reordered {
+            let at = in_order + Duration::from_millis(jitter);
+            let delay_ms = at.duration_since(now).as_millis() as u64;
+            drop(inner);
+            for copy_idx in 0..copies {
+                let net = self.clone();
+                let payload = bytes.clone();
+                tokio::spawn(async move {
+                    if delay_ms > 0 {
+                        tokio::time::sleep_until(at).await;
+                    }
+                    net.deliver(from, hop, payload, delay_ms, copy_idx > 0, meta);
+                });
+            }
+            return;
+        }
+        let delay_ms = in_order.duration_since(now).as_millis() as u64;
+        edge.tail = Some(in_order);
+        for copy_idx in 0..copies {
+            edge.pending.push_back(Arrival {
+                at: in_order,
+                bytes: bytes.clone(),
+                delay_ms,
+                is_dup: copy_idx > 0,
+                meta,
+            });
+        }
+        let start = !edge.draining;
+        edge.draining = true;
+        drop(inner);
+        if start {
+            let net = self.clone();
+            tokio::spawn(async move { net.drain_edge(from, hop).await });
+        }
+    }
+
+    /// TASK-705: deliver one directed edge's packets in the order queued,
+    /// each at its time; stop when the queue runs dry.
+    async fn drain_edge(self, from: NodeId, hop: Hop) {
+        loop {
+            let next = {
+                let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+                let Some(edge) = inner.edge_queues.get_mut(&(from, hop)) else {
+                    return;
+                };
+                match edge.pending.pop_front() {
+                    Some(next) => next,
+                    None => {
+                        edge.draining = false;
+                        return;
+                    }
+                }
+            };
+            // A zero delay does not sleep, as before the queue: a sleep on
+            // the deadline already reached still yields to the timer.
+            if next.at > Instant::now() {
+                tokio::time::sleep_until(next.at).await;
+            }
+            self.deliver(from, hop, next.bytes, next.delay_ms, next.is_dup, next.meta);
         }
     }
 
@@ -1224,6 +1310,9 @@ mod addr_tests;
 
 #[cfg(test)]
 mod direction_tests;
+
+#[cfg(test)]
+mod fifo_tests;
 
 #[cfg(test)]
 mod medium_tests;
