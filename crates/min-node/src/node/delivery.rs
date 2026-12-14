@@ -83,7 +83,7 @@ pub(super) async fn delivery_tick<T: Transport>(
         // and used below along the same path would, under NLL, count as live across this
         // call. Each field is read where it is needed.
         if delivery.queue_expired(row.created_at_ms, now_ms) {
-            if let Err(e) = store.outbox_mark_dead(row.id, DELIVERY_EXPIRED_REASON) {
+            if let Err(e) = store.outbox_mark_dead(row.id, SendFailReason::Expired.code()) {
                 warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: mark_dead failed");
                 continue;
             }
@@ -99,7 +99,7 @@ pub(super) async fn delivery_tick<T: Transport>(
                     NodeEvent::SendReceipt {
                         send_id,
                         status: SendStatus::Failed {
-                            reason: DELIVERY_EXPIRED_REASON.into(),
+                            reason: SendFailReason::Expired,
                         },
                     },
                 );
@@ -613,7 +613,7 @@ pub(super) fn load_queued_message(
     let attach = match queued_attach(store, &row) {
         Ok(attach) => attach,
         Err(reason) => {
-            warn!(outbox_id, reason, "queued file reference unavailable");
+            warn!(outbox_id, %reason, "queued file reference unavailable");
             return None;
         }
     };
@@ -645,7 +645,7 @@ pub(super) fn load_queued_message(
 pub(super) fn queued_attach(
     store: &min_store::Store,
     row: &min_store::outbox::OutboxEntry,
-) -> Result<OutAttach, &'static str> {
+) -> Result<OutAttach, SendFailReason> {
     let file = match (row.file_name.clone(), row.file_bytes.clone()) {
         (Some(n), Some(b)) => Some((String::from_utf8_lossy(&n).into_owned(), b)),
         _ => None,
@@ -654,7 +654,7 @@ pub(super) fn queued_attach(
         // TASK-336: the holder the reference named when it was sent.
         let holder = store
             .file_upload_holder(file_id, &row.dest_hash)
-            .map_err(|_| FILE_UNREADABLE)?;
+            .map_err(|_| SendFailReason::FileUnreadable)?;
         return file_ref_of(store, file_id)
             .map(|file| OutAttach::Reference(file.with_holder(holder)));
     }
@@ -675,19 +675,19 @@ pub(super) fn queued_attach(
 pub(super) fn file_ref_of(
     store: &min_store::Store,
     file_id: &[u8; min_lxmf::FILE_REF_ID_LEN],
-) -> Result<min_lxmf::FileRef, &'static str> {
+) -> Result<min_lxmf::FileRef, SendFailReason> {
     let key = match store.file_key(file_id) {
         Ok(Some(key)) => key,
-        Ok(None) => return Err(FILE_NOT_IMPORTED),
-        Err(_) => return Err(FILE_UNREADABLE),
+        Ok(None) => return Err(SendFailReason::FileMissing),
+        Err(_) => return Err(SendFailReason::FileUnreadable),
     };
     let info = match store.file_info(file_id) {
         Ok(Some(info)) => info,
-        Ok(None) => return Err(FILE_NOT_IMPORTED),
-        Err(_) => return Err(FILE_UNREADABLE),
+        Ok(None) => return Err(SendFailReason::FileMissing),
+        Err(_) => return Err(SendFailReason::FileUnreadable),
     };
     if info.chunk_len != min_lxmf::FILE_REF_CHUNK_LEN {
-        return Err(FILE_UNREADABLE);
+        return Err(SendFailReason::FileUnreadable);
     }
     min_lxmf::FileRef::new(
         *file_id,
@@ -704,12 +704,8 @@ pub(super) fn file_ref_of(
                 .and_then(|p| min_lxmf::FilePreview::new(p.duration_ms, p.image)),
         )
     })
-    .map_err(|_| FILE_NAME_OR_TYPE_REFUSED)
+    .map_err(|_| SendFailReason::FileNameRefused)
 }
-
-/// MSGR-DELIVERY: the reason goes into `last_error` and into the `Failed` event on TTL expiry.
-/// A user-facing wording, not a technical one: the row travels to the UI.
-pub(super) const DELIVERY_EXPIRED_REASON: &str = "not delivered: wait period expired";
 
 /// MSGR-DELIVERY: the pause until the next attempt. Reuses the existing curve of
 /// `min_store::retry::next_backoff` (30 s → 1 h + jitter). There is one difference from its
@@ -740,22 +736,19 @@ pub(super) fn fail_upload_attempt(
     events_tx: &Option<EventSink>,
     outbox_id: i64,
     send_id: String,
-    store_reason: &str,
-    ui_reason: &str,
+    reason: SendFailReason,
 ) {
-    match store.outbox_mark_dead_unless_queued(outbox_id, store_reason) {
+    match store.outbox_mark_dead_unless_queued(outbox_id, reason.code()) {
         Ok(true) => emit(
             events_tx,
             NodeEvent::SendReceipt {
                 send_id,
-                status: SendStatus::Failed {
-                    reason: ui_reason.to_string(),
-                },
+                status: SendStatus::Failed { reason },
             },
         ),
         Ok(false) => debug!(
             outbox_id,
-            reason = store_reason,
+            %reason,
             "PKT-F9: transfer attempt failed — row stays queued",
         ),
         // The fate of the row is unknown ⇒ stay silent: a `Failed` on a live queue row would
@@ -917,7 +910,7 @@ pub(super) fn apply_upload_verdict(
         }
         crate::propagation::UploadVerdict::Rejected(r) => r,
     };
-    match store.outbox_mark_dead_unless_queued(outbox_id, reject.reason()) {
+    match store.outbox_mark_dead_unless_queued(outbox_id, reject.failure().code()) {
         Ok(dead) => debug!(
             outbox_id,
             dead, "PKT-F10b: upload rejected by the node — fate of the queue row"
@@ -930,7 +923,7 @@ pub(super) fn apply_upload_verdict(
         NodeEvent::SendReceipt {
             send_id,
             status: SendStatus::Failed {
-                reason: reject.reason().to_string(),
+                reason: reject.failure(),
             },
         },
     );

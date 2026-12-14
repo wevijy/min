@@ -45,7 +45,7 @@ pub(super) async fn send_channel_post<T: Transport>(
             NodeEvent::SendReceipt {
                 send_id,
                 status: SendStatus::Failed {
-                    reason: "not-a-channel-post".into(),
+                    reason: SendFailReason::NotAChannelPost,
                 },
             },
         );
@@ -99,7 +99,7 @@ pub(super) async fn send_channel_post<T: Transport>(
                     NodeEvent::SendReceipt {
                         send_id,
                         status: SendStatus::Failed {
-                            reason: format!("store: {e}"),
+                            reason: SendFailReason::DeviceError,
                         },
                     },
                 );
@@ -182,7 +182,7 @@ pub(super) async fn send_channel_post<T: Transport>(
                 NodeEvent::SendReceipt {
                     send_id,
                     status: SendStatus::Failed {
-                        reason: format!("store: {e}"),
+                        reason: SendFailReason::DeviceError,
                     },
                 },
             );

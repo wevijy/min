@@ -9,7 +9,10 @@ use super::*;
 /// written: what [`dispatch_outbox_row`] does.
 pub(super) enum OutboxRowStep {
     /// The row was marked dead; the app hears `Failed`.
-    Failed { send_id: String, reason: String },
+    Failed {
+        send_id: String,
+        reason: SendFailReason,
+    },
     /// A signed LXMF the funnel seals: sent on the outbox tick, which holds
     /// the node's pairs ([`send_sealed_row`]). The row stays `pending` until
     /// then.
@@ -44,7 +47,7 @@ pub(super) fn prepare_outbox_row(
     // twice (`7c652fc`, `f6e318a`) — both times after a form it did not know had gone out as a
     // garbage packet in the broadcast. The match is exhaustive on purpose: a new kind will not
     // compile until it is separated here.
-    let (last_error, reason) = match entry.payload_kind {
+    let reason = match entry.payload_kind {
         PayloadKind::SignedLxmf => {
             return OutboxRowStep::Seal(SealRow {
                 send_id,
@@ -55,17 +58,16 @@ pub(super) fn prepare_outbox_row(
         }
         // TASK-170 §8: the one writer of this kind stored a classic
         // envelope, and no receiver opens one any more.
-        PayloadKind::DataPacket => ("classic envelope retired", "classic-envelope-retired"),
-        PayloadKind::Empty => ("payload lost after restart", "lost-during-resolution"),
+        PayloadKind::DataPacket => SendFailReason::OldFormat,
+        PayloadKind::Empty => SendFailReason::InterruptedByRestart,
         // A raw LXMF wire and a propagation envelope live in_flight during a Resource transfer.
         // A replay by broadcast would send a garbage "packet" with a fictitious packet_hash, and
         // the
         // row would hang in_flight forever. Fail-closed: mark_dead + an honest Failed (a mirror of
         // the Empty rows).
-        PayloadKind::RawLxmf | PayloadKind::PropagationEnvelope => (
-            "resource transfer interrupted by restart",
-            "resource-transfer-interrupted",
-        ),
+        PayloadKind::RawLxmf | PayloadKind::PropagationEnvelope => {
+            SendFailReason::InterruptedByRestart
+        }
     };
     warn!(
         outbox_id = entry.id,
@@ -75,13 +77,10 @@ pub(super) fn prepare_outbox_row(
         kind = ?entry.payload_kind,
         "outbox replay: row has no replayable wire — marking dead"
     );
-    if let Err(e) = store.outbox_mark_dead(entry.id, last_error) {
+    if let Err(e) = store.outbox_mark_dead(entry.id, reason.code()) {
         warn!(error = %e, outbox_id = entry.id, "mark_dead failed during replay");
     }
-    OutboxRowStep::Failed {
-        send_id,
-        reason: reason.to_string(),
-    }
+    OutboxRowStep::Failed { send_id, reason }
 }
 
 /// The async half of a replayed outbox row: no Store access.
@@ -260,9 +259,7 @@ pub(super) async fn drain_awaiting_transport_at_startup<T: Transport>(
                         events_tx,
                         NodeEvent::SendReceipt {
                             send_id,
-                            status: SendStatus::Failed {
-                                reason: reason.into(),
-                            },
+                            status: SendStatus::Failed { reason },
                         },
                     );
                     total += 1;

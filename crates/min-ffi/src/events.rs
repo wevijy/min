@@ -67,6 +67,109 @@ impl From<CoreProofKind> for FfiProofKind {
     }
 }
 
+/// TASK-728: FFI mirror of `min_node::SendFailReason`, why a send ended
+/// `Failed`. The node owns the list; the app turns a reason into words and
+/// never reads text for it. The variants' meaning is documented on the core
+/// enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SendFailReason {
+    /// No path to the recipient was found.
+    NoPath,
+    /// The queue's term ran out before delivery.
+    Expired,
+    /// No secure session to the recipient.
+    NoSecureSession,
+    /// The message is too large to send.
+    TooLarge,
+    /// An inline attachment over the cap: send it as a file.
+    AttachmentTooLarge,
+    /// A file over this device's send limit.
+    FileOverLimit,
+    /// The queue carries one file per message.
+    OneFilePerMessage,
+    /// The file is not imported (any more).
+    FileMissing,
+    /// The file record does not open.
+    FileUnreadable,
+    /// The file's name or type cannot be sent.
+    FileNameRefused,
+    /// A restart cut the send.
+    InterruptedByRestart,
+    /// A queued message in a format no receiver opens any more.
+    OldFormat,
+    /// Too many messages wait for the peer's keys.
+    TooManyWaiting,
+    /// The connection carrying the send went away.
+    ConnectionLost,
+    /// The peer did not answer the transfer.
+    PeerSilent,
+    /// The peer gave up on the transfer.
+    PeerGaveUp,
+    /// The transfer did not start.
+    TransferNotStarted,
+    /// The propagation node could not be reached.
+    NodeUnreachable,
+    /// The propagation node refused the envelope as malformed.
+    NodeMalformed,
+    /// The propagation node refused the envelope: stamp not paid.
+    NodeNoStamp,
+    /// The propagation node's queue is full.
+    NodeFull,
+    /// The propagation node does not admit this sender.
+    NodeNotAdmitted,
+    /// The propagation node throttled the upload.
+    NodeThrottled,
+    /// A step on this device failed (store, encryption, signature).
+    DeviceError,
+    /// Not a channel post (classic path).
+    NotAChannelPost,
+    /// The group is not held on this device.
+    GroupUnknown,
+    /// The group has no known members yet.
+    NoGroupMembers,
+    /// The roster is not held on this device.
+    RosterUnknown,
+    /// Only the roster owner invites members.
+    NotRosterOwner,
+}
+
+impl From<CoreSendFailReason> for SendFailReason {
+    fn from(r: CoreSendFailReason) -> Self {
+        use CoreSendFailReason as C;
+        match r {
+            C::NoPath => Self::NoPath,
+            C::Expired => Self::Expired,
+            C::NoSecureSession => Self::NoSecureSession,
+            C::TooLarge => Self::TooLarge,
+            C::AttachmentTooLarge => Self::AttachmentTooLarge,
+            C::FileOverLimit => Self::FileOverLimit,
+            C::OneFilePerMessage => Self::OneFilePerMessage,
+            C::FileMissing => Self::FileMissing,
+            C::FileUnreadable => Self::FileUnreadable,
+            C::FileNameRefused => Self::FileNameRefused,
+            C::InterruptedByRestart => Self::InterruptedByRestart,
+            C::OldFormat => Self::OldFormat,
+            C::TooManyWaiting => Self::TooManyWaiting,
+            C::ConnectionLost => Self::ConnectionLost,
+            C::PeerSilent => Self::PeerSilent,
+            C::PeerGaveUp => Self::PeerGaveUp,
+            C::TransferNotStarted => Self::TransferNotStarted,
+            C::NodeUnreachable => Self::NodeUnreachable,
+            C::NodeMalformed => Self::NodeMalformed,
+            C::NodeNoStamp => Self::NodeNoStamp,
+            C::NodeFull => Self::NodeFull,
+            C::NodeNotAdmitted => Self::NodeNotAdmitted,
+            C::NodeThrottled => Self::NodeThrottled,
+            C::DeviceError => Self::DeviceError,
+            C::NotAChannelPost => Self::NotAChannelPost,
+            C::GroupUnknown => Self::GroupUnknown,
+            C::NoGroupMembers => Self::NoGroupMembers,
+            C::RosterUnknown => Self::RosterUnknown,
+            C::NotRosterOwner => Self::NotRosterOwner,
+        }
+    }
+}
+
 /// FFI mirror of `min_node::SendStatus`. `Delivered` arrives twice —
 /// separately for the Packet and Lxmf PROOF. The caller may ignore the Packet variant
 /// if it is interested only in the final application ack.
@@ -98,8 +201,8 @@ pub enum SendStatus {
     },
     /// Terminal: the message will not be delivered (no path, retries exhausted, and the like).
     Failed {
-        /// Human-readable cause, for display and logs.
-        reason: String,
+        /// Why, named (TASK-728); the app gives the words.
+        reason: SendFailReason,
     },
 }
 
@@ -112,7 +215,9 @@ impl From<CoreSendStatus> for SendStatus {
             CoreSendStatus::StoredOnNode => SendStatus::StoredOnNode,
             CoreSendStatus::WaitingForPeer => SendStatus::WaitingForPeer,
             CoreSendStatus::Delivered { kind } => SendStatus::Delivered { kind: kind.into() },
-            CoreSendStatus::Failed { reason } => SendStatus::Failed { reason },
+            CoreSendStatus::Failed { reason } => SendStatus::Failed {
+                reason: reason.into(),
+            },
         }
     }
 }

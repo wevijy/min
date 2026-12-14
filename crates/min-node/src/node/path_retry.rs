@@ -615,7 +615,9 @@ async fn drive_pending_path<T: Transport>(
             // path `try_pq_offline_propagation` can seal. There is no path to offline from
             // here any more, and there was none before either; only it did not say so.
             for waiter in resolve.waiters {
-                if let Err(e) = store.outbox_mark_dead(waiter.outbox_id, "NoPath exhausted") {
+                if let Err(e) =
+                    store.outbox_mark_dead(waiter.outbox_id, SendFailReason::NoPath.code())
+                {
                     warn!(error = %e, outbox_id = waiter.outbox_id,
                         "outbox_mark_dead failed on pathfinder exhaustion");
                 }
@@ -630,7 +632,7 @@ async fn drive_pending_path<T: Transport>(
                     NodeEvent::SendReceipt {
                         send_id: waiter.send_id,
                         status: SendStatus::Failed {
-                            reason: "NoPath".to_string(),
+                            reason: SendFailReason::NoPath,
                         },
                     },
                 );

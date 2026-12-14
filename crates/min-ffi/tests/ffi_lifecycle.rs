@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use min_ffi::{FfiError, HistoryItem, MsgStatus, NodeApi, NodeEvent, SendStatus};
+use min_ffi::{FfiError, HistoryItem, MsgStatus, NodeApi, NodeEvent, SendFailReason, SendStatus};
 use min_identity::{Destination, PrivateIdentity};
 use min_packet::AnnouncePacket;
 use min_store::Store;
@@ -966,9 +966,10 @@ tick_interval_secs = 1
                 SendStatus::Sending | SendStatus::Delivered { .. } => panic!(
                     "fail-closed broken: opportunistic 1-1 send while the peer is being resolved ({status:?})"
                 ),
-                SendStatus::Failed { reason } => assert!(
-                    !reason.contains("lost-during-resolution"),
-                    "BUG-1: empty-payload in_flight row killed by outbox_tick ({reason})"
+                SendStatus::Failed { reason } => assert_ne!(
+                    *reason,
+                    SendFailReason::InterruptedByRestart,
+                    "BUG-1: empty-payload in_flight row killed by outbox_tick"
                 ),
                 _ => {}
             }
@@ -1163,8 +1164,12 @@ fn outbox_replay_after_restart_retires_a_classic_row() {
         assert!(
             matches!(
                 statuses.as_slice(),
-                [SendStatus::Queued, SendStatus::Failed { reason }]
-                    if reason == "classic-envelope-retired"
+                [
+                    SendStatus::Queued,
+                    SendStatus::Failed {
+                        reason: SendFailReason::OldFormat
+                    }
+                ]
             ),
             "the classic row is retired, not sent: {statuses:?}"
         );
@@ -1173,6 +1178,73 @@ fn outbox_replay_after_restart_retires_a_classic_row() {
     });
 
     std::fs::remove_dir_all(&dir_b).ok();
+}
+
+/// TASK-728 AC#2: the reason a send was refused outlives the app. The node
+/// buries a row on the real path (the startup replay retires a classic
+/// envelope), the app restarts — a fresh `NodeApi` over the same directory,
+/// no node running — and the history row names the reason, not only
+/// "failed". Before TASK-728 the reason lived in the receipt alone.
+#[test]
+fn a_refused_send_keeps_its_reason_after_restart() {
+    let dir = temp_dir("reason-restart");
+    write_fast_announce_config(&dir);
+    let alice_dest = [0x3D; ADDRESS_LEN];
+    let wire = min_packet::DataPacket::new(alice_dest, vec![0x5A; 64], min_packet::CONTEXT_NONE)
+        .to_bytes();
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    {
+        let bob = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
+        bob.identity_create("bob".to_string(), false).unwrap();
+        inject_in_flight_outbox_row(&dir, "bob", alice_dest, &wire, "reason-sid");
+        test_rt.block_on(async {
+            bob.start_listen(
+                "bob".to_string(),
+                "127.0.0.1:0".to_string(),
+                "delivery".to_string(),
+            )
+            .await
+            .expect("bob start_listen");
+            let mut failed = None;
+            for _ in 0..10 {
+                let Some(ev) = recv_with_timeout(&bob, Duration::from_secs(2)).await else {
+                    continue;
+                };
+                if let NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::Failed { reason },
+                } = ev
+                {
+                    if send_id == "reason-sid" {
+                        failed = Some(reason);
+                        break;
+                    }
+                }
+            }
+            assert_eq!(failed, Some(SendFailReason::OldFormat), "the live receipt");
+            bob.stop().await.unwrap();
+        });
+    }
+
+    // The restart: a new API object, the node not started.
+    let after = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
+    let history = after.history("bob".to_string(), 50).expect("history");
+    let row = history
+        .iter()
+        .find(|h| h.send_id.as_deref() == Some("reason-sid"))
+        .unwrap_or_else(|| panic!("the row is in the history: {} rows", history.len()));
+    assert_eq!(
+        (row.status, row.failure),
+        (MsgStatus::Failed, Some(SendFailReason::OldFormat)),
+        "the reason survives the restart"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A Schema v1 row (legacy, without `send_id`) on replay gets an auto-generated

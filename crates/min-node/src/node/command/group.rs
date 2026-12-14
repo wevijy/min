@@ -139,7 +139,7 @@ pub(super) async fn send_message<T: Transport>(
             NodeEvent::SendReceipt {
                 send_id,
                 status: SendStatus::Failed {
-                    reason: format!("group {} unknown", hex::encode(&group_id)),
+                    reason: SendFailReason::GroupUnknown,
                 },
             },
         );
@@ -157,12 +157,13 @@ pub(super) async fn send_message<T: Transport>(
     let ciphertext = match encrypted {
         Ok(ct) => ct,
         Err(e) => {
+            warn!(group = %hex::encode(&group_id), error = %e, "group send: MLS encrypt failed");
             emit(
                 events_tx,
                 NodeEvent::SendReceipt {
                     send_id,
                     status: SendStatus::Failed {
-                        reason: format!("MLS encrypt: {e}"),
+                        reason: SendFailReason::DeviceError,
                     },
                 },
             );
@@ -188,11 +189,7 @@ pub(super) async fn send_message<T: Transport>(
             NodeEvent::SendReceipt {
                 send_id,
                 status: SendStatus::Failed {
-                    reason: format!(
-                        "group message too large: {} B ciphertext > {} B cap",
-                        ciphertext.len(),
-                        min_lxmf::MAX_GROUP_MSG_BYTES
-                    ),
+                    reason: SendFailReason::TooLarge,
                 },
             },
         );
@@ -207,7 +204,7 @@ pub(super) async fn send_message<T: Transport>(
             NodeEvent::SendReceipt {
                 send_id,
                 status: SendStatus::Failed {
-                    reason: "no known members yet (pending invites)".into(),
+                    reason: SendFailReason::NoGroupMembers,
                 },
             },
         );
@@ -230,7 +227,7 @@ pub(super) async fn send_message<T: Transport>(
             NodeEvent::SendReceipt {
                 send_id,
                 status: SendStatus::Failed {
-                    reason: format!("group state not saved: {e}"),
+                    reason: SendFailReason::DeviceError,
                 },
             },
         );
@@ -414,15 +411,14 @@ pub(super) async fn send_message<T: Transport>(
     } else if dropped > 0 {
         // Not a single held copy — everyone to whom it did not go was thrown away
         // by overflow. Previously this gave `Queued`.
+        // The `warn!` below names how many: the held-send queue was full
+        // for every reachable member, and group fan-out has no retry.
         SendStatus::Failed {
-            reason: format!(
-                "held-send queue full for all {dropped} reachable member(s) \
-                 — message dropped, no retry exists for group fan-out"
-            ),
+            reason: SendFailReason::TooManyWaiting,
         }
     } else {
         SendStatus::Failed {
-            reason: "all members unreachable (no paths)".into(),
+            reason: SendFailReason::NoPath,
         }
     };
     if dropped > 0 {

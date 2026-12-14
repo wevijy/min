@@ -47,7 +47,7 @@ use min_identity::storage::{save_identity, StorageError};
 use min_identity::{mnemonic, Destination, PrivateIdentity, PublicIdentity};
 use min_node::events::{
     LinkRole as CoreLinkRole, NodeCommand as CoreCommand, NodeEvent as CoreEvent,
-    SendStatus as CoreSendStatus,
+    SendFailReason as CoreSendFailReason, SendStatus as CoreSendStatus,
 };
 use min_node::pathfinder::resolve_via_path_request_with_retries;
 use min_node::propagation::peer::{DELIVERY_ASPECT, LXMF_APP_NAME as LXMF_APP, PROPAGATION_ASPECT};
@@ -118,7 +118,7 @@ pub use events::{
     Attachment, BleOutboundChunk, ChannelPostInfo, DiscoveredChannelInfo, FfiProofKind,
     FfiRosterPolicy, FfiRosterRole, FileRefusal, FileTransferStatus, FileUploadStatus,
     GroupMemberRole, LinkRole, NodeEvent, PeerLink, ReactionSide, ReplyRef, RosterCreatedInfo,
-    RosterInfo, RosterMemberInfo, RosterPostOutcome, SendStatus,
+    RosterInfo, RosterMemberInfo, RosterPostOutcome, SendFailReason, SendStatus,
 };
 use history::*;
 pub use history::{
@@ -212,9 +212,8 @@ pub enum FfiError {
     AlreadyRunning,
     /// The pathfinder exhausted its attempts — no path to the destination was resolved.
     /// This error is **not returned** from `send_lxmf` (it returns a queued result),
-    /// but is used as the reason marker in `SendStatus::Failed`.
-    /// Documented for the Kotlin side: matching `reason == "NoPath"`
-    /// or `status_kind == Failed && reason.startsWith("NoPath")`.
+    /// The send receipt names it `SendStatus::Failed { reason: NoPath }`
+    /// (`SendFailReason`, TASK-728).
     #[error("no path to destination")]
     NoPath,
     /// SEC-9 `FFI-DEK-NONE-CONFLATES-LOCKED-AND-ABSENT`: `lock_dek()`

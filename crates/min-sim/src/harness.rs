@@ -1476,7 +1476,7 @@ impl SimRun {
                             event: TraceEvent::LxmfFailed {
                                 node: node.0,
                                 send_id,
-                                reason,
+                                reason: reason.to_string(),
                             },
                         });
                     }

@@ -24,6 +24,8 @@ mod outcome;
 pub use outcome::*;
 mod command;
 pub use command::*;
+mod send_fail;
+pub use send_fail::SendFailReason;
 
 /// TASK-245: the status of one member's copy of a group message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1387,7 +1389,7 @@ pub enum SendStatus {
     },
     /// Terminal error (NoPath, exhausted retries, etc.).
     Failed {
-        /// Why the send failed.
-        reason: String,
+        /// Why the send failed (TASK-728: named, never free text).
+        reason: SendFailReason,
     },
 }

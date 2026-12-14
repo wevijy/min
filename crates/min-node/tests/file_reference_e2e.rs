@@ -179,7 +179,7 @@ async fn a_file_goes_by_reference_and_a_voice_note_goes_marked() {
     let reason = tokio::time::timeout(Duration::from_secs(10), refused)
         .await
         .expect("the refusal arrives");
-    assert!(reason.contains("not found"), "{reason}");
+    assert_eq!(reason, min_node::SendFailReason::FileMissing);
 
     // 2. The file, by reference.
     cmd_tx

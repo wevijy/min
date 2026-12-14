@@ -90,7 +90,7 @@ fn config() -> Config {
 enum AEvt {
     Progress(String),
     Delivered(String),
-    Failed(String, String),
+    Failed(String, min_node::SendFailReason),
 }
 
 /// What the node-B collector lifts up.

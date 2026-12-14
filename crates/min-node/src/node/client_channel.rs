@@ -296,8 +296,7 @@ pub(super) fn note_failure(
                 events_tx,
                 outbox_id,
                 send_id,
-                "pq upgrade failed",
-                "PQ channel to the node did not come up",
+                SendFailReason::NodeUnreachable,
             );
         }
         ClientLeg::Deliver {
@@ -801,8 +800,7 @@ async fn send_upload<T: Transport>(
             events_tx,
             outbox_id,
             send_id,
-            "link gone after upgrade",
-            "Link vanished right after upgrade",
+            SendFailReason::ConnectionLost,
         );
         return;
     };
@@ -866,8 +864,7 @@ async fn send_upload<T: Transport>(
             events_tx,
             outbox_id,
             send_id,
-            "resource start_send failed",
-            "resource init failed",
+            SendFailReason::TransferNotStarted,
         ),
     }
 }

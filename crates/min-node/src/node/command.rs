@@ -308,7 +308,7 @@ pub(super) async fn on_command<T: Transport>(
                         NodeEvent::SendReceipt {
                             send_id,
                             status: SendStatus::Failed {
-                                reason: e.to_string(),
+                                reason: SendFailReason::DeviceError,
                             },
                         },
                     );
@@ -499,14 +499,12 @@ pub(super) async fn on_command<T: Transport>(
                     file.with_holder(holder)
                 }
                 Err(reason) => {
-                    warn!(send_id = %send_id, reason, "TASK-332: file send refused");
+                    warn!(send_id = %send_id, %reason, "TASK-332: file send refused");
                     emit(
                         events_tx,
                         NodeEvent::SendReceipt {
                             send_id,
-                            status: SendStatus::Failed {
-                                reason: reason.into(),
-                            },
+                            status: SendStatus::Failed { reason },
                         },
                     );
                     return;

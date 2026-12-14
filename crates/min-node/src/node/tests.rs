@@ -4278,16 +4278,14 @@ mod node_helper_tests {
             &events,
             queued,
             "s-queued".to_string(),
-            "Resource-Link handshake timeout",
-            "Resource-Link handshake timeout (no LinkProof)",
+            crate::events::SendFailReason::ConnectionLost,
         );
         fail_upload_attempt(
             &store,
             &events,
             one_shot,
             "s-oneshot".to_string(),
-            "Resource-Link handshake timeout",
-            "Resource-Link handshake timeout (no LinkProof)",
+            crate::events::SendFailReason::ConnectionLost,
         );
 
         // The queue row is intact and still belongs to the delivery tick.
@@ -5183,7 +5181,9 @@ mod outbox_replay_resource_tests {
     }
 
     /// Run startup replay over `store`; return the `Failed` reasons emitted.
-    async fn replay(store: min_store::Store) -> (min_store::Store, Vec<String>) {
+    async fn replay(
+        store: min_store::Store,
+    ) -> (min_store::Store, Vec<crate::events::SendFailReason>) {
         let (etx, mut erx) = mpsc::channel::<NodeEvent>(16);
         let sink = Some(EventSink::test(etx));
         let store = replay_outbox_at_startup(Clock::real(), store, &sink).await;
@@ -5235,7 +5235,10 @@ mod outbox_replay_resource_tests {
 
         let (store, failed) = replay(store).await;
 
-        assert_eq!(failed, vec!["resource-transfer-interrupted".to_string()]);
+        assert_eq!(
+            failed,
+            vec![crate::events::SendFailReason::InterruptedByRestart]
+        );
         // The row is dead — a repeated replay will not pick it up.
         assert!(
             store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
@@ -5274,7 +5277,10 @@ mod outbox_replay_resource_tests {
 
         let (store, failed) = replay(store).await;
 
-        assert_eq!(failed, vec!["resource-transfer-interrupted".to_string()]);
+        assert_eq!(
+            failed,
+            vec![crate::events::SendFailReason::InterruptedByRestart]
+        );
         assert!(
             store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
             "the envelope row must be mark_dead, not pending"
@@ -5295,7 +5301,7 @@ mod outbox_replay_resource_tests {
 
         let (store, failed) = replay(store).await;
 
-        assert_eq!(failed, vec!["classic-envelope-retired".to_string()]);
+        assert_eq!(failed, vec![crate::events::SendFailReason::OldFormat]);
         assert!(
             store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
             "the row is dead, not pending"
@@ -5336,7 +5342,10 @@ mod outbox_replay_resource_tests {
 
         let (store, failed) = replay(store).await;
 
-        assert_eq!(failed, vec!["resource-transfer-interrupted".to_string()]);
+        assert_eq!(
+            failed,
+            vec![crate::events::SendFailReason::InterruptedByRestart]
+        );
         assert!(
             store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
             "the envelope row must be mark_dead, not pending"
@@ -6550,7 +6559,8 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
         );
         match status {
             Some(SendStatus::Failed { reason }) => assert_eq!(
-                reason, SECURE_MULTI_FILE_UNSUPPORTED,
+                reason,
+                SendFailReason::OneFilePerMessage,
                 "the refusal came for another reason — the user will not learn what to fix"
             ),
             other => panic!("expected an honest refusal, got {other:?}"),
@@ -7775,13 +7785,8 @@ mod roster_invite_send_gates {
         }
     }
 
-    fn failed(reason: &str) -> Vec<(String, SendStatus)> {
-        vec![(
-            "inv-1".to_string(),
-            SendStatus::Failed {
-                reason: reason.to_string(),
-            },
-        )]
+    fn failed(reason: SendFailReason) -> Vec<(String, SendStatus)> {
+        vec![("inv-1".to_string(), SendStatus::Failed { reason })]
     }
 
     /// Gate (1): a member (not the owner) is refused visibly and nothing,
@@ -7789,7 +7794,7 @@ mod roster_invite_send_gates {
     #[tokio::test]
     async fn non_owner_invite_is_refused_visibly_and_puts_nothing_on_the_wire() {
         let out = run_invite(Role::Member, true).await;
-        assert_eq!(out.receipts, failed(ROSTER_INVITE_NOT_OWNER));
+        assert_eq!(out.receipts, failed(SendFailReason::NotRosterOwner));
         assert_eq!(
             out.frames.len(),
             0,
@@ -7804,7 +7809,7 @@ mod roster_invite_send_gates {
     #[tokio::test]
     async fn owner_invite_without_secure_session_never_goes_opportunistic() {
         let out = run_invite(Role::Owner, true).await;
-        assert_eq!(out.receipts, failed(ROSTER_INVITE_NO_SECURE_SESSION));
+        assert_eq!(out.receipts, failed(SendFailReason::NoSecureSession));
         assert_eq!(
             out.opportunistic_frames_to_target(),
             0,
@@ -7822,7 +7827,7 @@ mod roster_invite_send_gates {
     #[tokio::test]
     async fn owner_invite_without_path_fails_visibly_and_requests_path() {
         let out = run_invite(Role::Owner, false).await;
-        assert_eq!(out.receipts, failed(ROSTER_INVITE_NO_SECURE_SESSION));
+        assert_eq!(out.receipts, failed(SendFailReason::NoSecureSession));
         assert!(
             out.state
                 .delivery

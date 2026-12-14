@@ -182,19 +182,23 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
         assert!(
             !matches!(
                 receipt_status,
-                min_ffi::SendStatus::Failed { ref reason } if reason.contains("unknown")
+                min_ffi::SendStatus::Failed {
+                    reason: min_ffi::SendFailReason::GroupUnknown
+                }
             ),
             "node did not recognise the group after restart: {receipt_status:?}"
         );
         // MEASUREMENT 2026-09-03: for a "group of one" the node replies
-        // `Failed { "no known members yet (pending invites)" }` and does NOT
+        // `Failed { NoGroupMembers }` and does NOT
         // write its own history row. This is the argument against deleting the waiting row:
         // deleting it would lose the message entirely in the very slice for which
         // the backlog row was created.
         assert!(
             matches!(
                 receipt_status,
-                min_ffi::SendStatus::Failed { ref reason } if reason.contains("no known members")
+                min_ffi::SendStatus::Failed {
+                    reason: min_ffi::SendFailReason::NoGroupMembers
+                }
             ),
             "scene 'group of one' changed: {receipt_status:?} — reread whether the node now writes its own history row"
         );
@@ -655,8 +659,10 @@ fn drained_group_post_with_an_accepted_member_is_one_history_row() {
         assert!(
             !matches!(
                 drained_status,
-                min_ffi::SendStatus::Failed { ref reason }
-                    if reason.contains("no known members") || reason.contains("unknown")
+                min_ffi::SendStatus::Failed {
+                    reason: min_ffi::SendFailReason::NoGroupMembers
+                        | min_ffi::SendFailReason::GroupUnknown
+                }
             ),
             "the drained post hit an early exit, the scene measured nothing: \
              {drained_status:?}"

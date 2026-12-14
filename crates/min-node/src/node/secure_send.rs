@@ -57,14 +57,12 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
     // Every refusal comes BEFORE the queue row: a row laid down for a message
     // that cannot go would wait out its TTL, and nobody would learn why.
     if let Some(reason) = attach_refusal(&attach, &state.device.file_limits) {
-        warn!(send_id = %send_id, reason, "attachment refused before the queue");
+        warn!(send_id = %send_id, %reason, "attachment refused before the queue");
         emit(
             events_tx,
             NodeEvent::SendReceipt {
                 send_id,
-                status: SendStatus::Failed {
-                    reason: reason.into(),
-                },
+                status: SendStatus::Failed { reason },
             },
         );
         return (store, registry);
@@ -104,7 +102,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
                 NodeEvent::SendReceipt {
                     send_id,
                     status: SendStatus::Failed {
-                        reason: SECURE_BODY_OVER_RESOURCE_CAP.into(),
+                        reason: SendFailReason::TooLarge,
                     },
                 },
             );
@@ -148,7 +146,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
                 NodeEvent::SendReceipt {
                     send_id,
                     status: SendStatus::Failed {
-                        reason: format!("store: {e}"),
+                        reason: SendFailReason::DeviceError,
                     },
                 },
             );
@@ -343,26 +341,26 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
 
 /// TASK-332: why `attach` cannot go, checked before anything is queued;
 /// `None` lets it through. In order: the queue keeps one inline file
-/// (`SECURE_MULTI_FILE_UNSUPPORTED`); an inline attachment over the
+/// (`SendFailReason::OneFilePerMessage`); an inline attachment over the
 /// receiver's parse cap would arrive dropped (`file_policy::transport_for`);
 /// a referenced file over this device's own send limit (`file_policy`).
 pub(super) fn attach_refusal(
     attach: &OutAttach,
     limits: &crate::file_policy::FileLimits,
-) -> Option<&'static str> {
+) -> Option<SendFailReason> {
     use crate::file_policy::{file_policy, FileDecision, FileQuery, INLINE_MAX_BYTES};
     if attach.inline_file_count() > 1 {
-        return Some(SECURE_MULTI_FILE_UNSUPPORTED);
+        return Some(SendFailReason::OneFilePerMessage);
     }
     if attach.largest_inline() > INLINE_MAX_BYTES {
-        return Some(INLINE_ATTACHMENT_OVER_CAP);
+        return Some(SendFailReason::AttachmentTooLarge);
     }
     match attach {
         OutAttach::Reference(file)
             if file_policy(FileQuery::Send { size: file.size() }, limits)
                 == FileDecision::Refuse =>
         {
-            Some(FILE_OVER_SEND_LIMIT)
+            Some(SendFailReason::FileOverLimit)
         }
         _ => None,
     }
@@ -423,9 +421,7 @@ pub(super) async fn handle_send_secure<T: Transport>(
             NodeEvent::SendReceipt {
                 send_id,
                 status: SendStatus::Failed {
-                    reason: "no secure session to recipient \
-                             (call EstablishSecureSession)"
-                        .into(),
+                    reason: SendFailReason::NoSecureSession,
                 },
             },
         );
@@ -511,7 +507,7 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
             NodeEvent::SendReceipt {
                 send_id,
                 status: SendStatus::Failed {
-                    reason: SECURE_BODY_OVER_RESOURCE_CAP.into(),
+                    reason: SendFailReason::TooLarge,
                 },
             },
         );
@@ -569,12 +565,13 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
     let action = match res {
         Ok(a) => a,
         Err(e) => {
+            warn!(error = %e, send_id = %send_id, "ratchet encrypt failed");
             emit(
                 events_tx,
                 NodeEvent::SendReceipt {
                     send_id,
                     status: SendStatus::Failed {
-                        reason: format!("ratchet encrypt: {e}"),
+                        reason: SendFailReason::DeviceError,
                     },
                 },
             );
@@ -592,7 +589,7 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
             NodeEvent::SendReceipt {
                 send_id,
                 status: SendStatus::Failed {
-                    reason: "ratchet encrypt: unexpected action".into(),
+                    reason: SendFailReason::DeviceError,
                 },
             },
         );
@@ -652,10 +649,7 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
             SendStatus::Sending
         } else {
             SendStatus::Failed {
-                reason: format!(
-                    "link {} session is not active (teardown?)",
-                    hex::encode(link_id)
-                ),
+                reason: SendFailReason::ConnectionLost,
             }
         };
         emit(events_tx, NodeEvent::SendReceipt { send_id, status });
@@ -734,8 +728,7 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
                     events_tx,
                     id,
                     send_id,
-                    "secure resource start_send failed",
-                    "resource init failed",
+                    SendFailReason::TransferNotStarted,
                 );
             } else {
                 emit(
@@ -743,7 +736,7 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
                     NodeEvent::SendReceipt {
                         send_id,
                         status: SendStatus::Failed {
-                            reason: "secure resource start_send failed".into(),
+                            reason: SendFailReason::TransferNotStarted,
                         },
                     },
                 );

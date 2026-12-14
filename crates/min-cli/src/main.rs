@@ -1764,7 +1764,7 @@ async fn send_via_node(
                 last = Some(status);
             }
             SendStatus::StoredOnNode => break SendOutcome::StoredOnNode,
-            SendStatus::Failed { reason } => break SendOutcome::Failed(reason),
+            SendStatus::Failed { reason } => break SendOutcome::Failed(reason.to_string()),
             status => last = Some(status),
         }
     };

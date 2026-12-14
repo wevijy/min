@@ -7,6 +7,7 @@ import org.min.android.ui.chat.PreviewLabels
 import org.min.android.ui.chat.ReplyTarget
 import org.min.android.ui.chat.chatPreviewText
 import org.min.android.ui.chat.previewText
+import org.min.android.ui.chat.sendFailureOf
 import uniffi.min_ffi.HistoryItem
 
 /**
@@ -158,6 +159,8 @@ private fun HistoryItem.toChatMsg(id: String): ChatMsg = ChatMsg(
     timeMs = timestampMs,
     sendId = if (mine) sendId else null,
     status = mapStatus(status),
+    // TASK-728: why our send failed survives a restart.
+    failure = failure?.takeIf { mine }?.let(::sendFailureOf),
     verified = verified,
     // MSGR-REPLY-persist (v7): the quote survives a UI restart.
     replyQuote = replyQuote,

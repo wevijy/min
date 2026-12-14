@@ -25,7 +25,7 @@ fn attach_refusal_table() {
     };
     let at_cap = || ("a".to_string(), bytes(INLINE_MAX_BYTES));
     let past_cap = || ("a".to_string(), bytes(INLINE_MAX_BYTES + 1));
-    let table: [(&str, OutAttach, Option<&str>); 11] = [
+    let table: [(&str, OutAttach, Option<SendFailReason>); 11] = [
         ("text", OutAttach::none(), None),
         (
             "image at cap",
@@ -41,7 +41,7 @@ fn attach_refusal_table() {
                 image: Some(past_cap()),
                 files: vec![],
             },
-            Some(INLINE_ATTACHMENT_OVER_CAP),
+            Some(SendFailReason::AttachmentTooLarge),
         ),
         (
             "inline file past cap",
@@ -49,7 +49,7 @@ fn attach_refusal_table() {
                 image: None,
                 files: vec![past_cap()],
             },
-            Some(INLINE_ATTACHMENT_OVER_CAP),
+            Some(SendFailReason::AttachmentTooLarge),
         ),
         (
             "two inline files",
@@ -57,13 +57,13 @@ fn attach_refusal_table() {
                 image: None,
                 files: vec![at_cap(), at_cap()],
             },
-            Some(SECURE_MULTI_FILE_UNSUPPORTED),
+            Some(SendFailReason::OneFilePerMessage),
         ),
         ("voice at cap", OutAttach::Voice(at_cap()), None),
         (
             "voice past cap",
             OutAttach::Voice(past_cap()),
-            Some(INLINE_ATTACHMENT_OVER_CAP),
+            Some(SendFailReason::AttachmentTooLarge),
         ),
         (
             "reference at the send limit",
@@ -73,13 +73,13 @@ fn attach_refusal_table() {
         (
             "reference past the send limit",
             OutAttach::Reference(reference(1001)),
-            Some(FILE_OVER_SEND_LIMIT),
+            Some(SendFailReason::FileOverLimit),
         ),
         // A reference is never judged by the inline cap.
         (
             "reference past the inline cap",
             OutAttach::Reference(reference(INLINE_MAX_BYTES + 1)),
-            Some(FILE_OVER_SEND_LIMIT),
+            Some(SendFailReason::FileOverLimit),
         ),
         (
             "large reference under a large limit",
@@ -276,13 +276,16 @@ fn a_missing_file_is_refused_by_name() {
     let disk = DiskStore::new("missing");
     assert_eq!(
         file_ref_of(&disk.store, &[0x77; 32]),
-        Err(FILE_NOT_IMPORTED)
+        Err(SendFailReason::FileMissing)
     );
     // A row naming a file this store does not hold, as after a delete.
     let id = disk.queue("s", &OutAttach::Reference(reference(10)));
     let row = disk.store.outbox_get(id).unwrap().unwrap();
     assert_eq!(row.file_id, Some([1; 32]), "the row names the file");
-    assert_eq!(queued_attach(&disk.store, &row), Err(FILE_NOT_IMPORTED));
+    assert_eq!(
+        queued_attach(&disk.store, &row),
+        Err(SendFailReason::FileMissing)
+    );
     assert!(load_queued_message(&disk.store, id).is_none());
 }
 

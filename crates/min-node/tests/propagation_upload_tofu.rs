@@ -87,7 +87,7 @@ enum Seen {
     /// upload's.
     SyncOutcome,
     StoredOnNode,
-    Failed(String),
+    Failed(min_node::SendFailReason),
     Delivered,
 }
 

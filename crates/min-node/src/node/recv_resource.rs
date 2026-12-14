@@ -272,8 +272,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             events_tx,
             oid,
             sid,
-            "Resource rejected by receiver (RCL)",
-            "Receiver gave up on the transfer",
+            SendFailReason::PeerGaveUp,
         );
     }
     // TASK-420: whether the part this packet carried is of the pull's own

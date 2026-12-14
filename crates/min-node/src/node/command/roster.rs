@@ -175,7 +175,7 @@ pub(super) async fn send_invite<T: Transport>(
     // Every refusal is reported as a `Failed` receipt under `send_id`:
     // the FFI call returns before this arm runs, so a log line alone
     // would be a silent drop for the user.
-    let fail = |reason: String| {
+    let fail = |reason: SendFailReason| {
         emit(
             events_tx,
             NodeEvent::SendReceipt {
@@ -186,19 +186,19 @@ pub(super) async fn send_invite<T: Transport>(
     };
     let Some(roster_id) = parse_roster_id_hex_node(&roster_id_hex) else {
         warn!(roster = %roster_id_hex, "SendRosterInvite: invalid roster_id");
-        fail(format!("invalid roster id: {roster_id_hex}"));
+        fail(SendFailReason::RosterUnknown);
         return;
     };
     let row = match state.store.roster_get(&roster_id) {
         Ok(Some(row)) => row,
         Ok(None) => {
             warn!(roster = %roster_id_hex, "SendRosterInvite: roster not found locally");
-            fail(format!("roster not found: {roster_id_hex}"));
+            fail(SendFailReason::RosterUnknown);
             return;
         }
         Err(e) => {
             warn!(error = %e, "SendRosterInvite: roster_get failed");
-            fail(format!("store: {e}"));
+            fail(SendFailReason::DeviceError);
             return;
         }
     };
@@ -207,7 +207,7 @@ pub(super) async fn send_invite<T: Transport>(
     // only in the UI, because this command is the whole FFI surface.
     if row.my_role != min_store::roster::RosterRole::Owner {
         warn!(roster = %roster_id_hex, "SendRosterInvite: caller is not the roster owner");
-        fail(ROSTER_INVITE_NOT_OWNER.into());
+        fail(SendFailReason::NotRosterOwner);
         return;
     }
     // PQ-BODY-1: the invite rides only inside an established secure-MLS
@@ -217,7 +217,7 @@ pub(super) async fn send_invite<T: Transport>(
     // arm keeps no queue of its own.
     if !state.ratchet_registry.is_established(&target_dest_hash) {
         request_secure_session(target_dest_hash, me, transport, events_tx, state).await;
-        fail(ROSTER_INVITE_NO_SECURE_SESSION.into());
+        fail(SendFailReason::NoSecureSession);
         return;
     }
     // SIM-FIND-8: a dead Link must be detected before `encrypt_app`,
@@ -228,7 +228,8 @@ pub(super) async fn send_invite<T: Transport>(
         .established_link_id(&target_dest_hash)
         .is_some_and(|lid| state.link_registry.derived_key(&lid).is_some());
     if !link_alive {
-        fail(ROSTER_INVITE_LINK_DOWN.into());
+        warn!(roster = %roster_id_hex, "SendRosterInvite: secure link to the target is down");
+        fail(SendFailReason::ConnectionLost);
         return;
     }
     let invite_blob =
@@ -236,7 +237,7 @@ pub(super) async fn send_invite<T: Transport>(
             Ok(b) => b,
             Err(e) => {
                 warn!(error = ?e, "SendRosterInvite: sign_invite failed");
-                fail(format!("sign invite: {e:?}"));
+                fail(SendFailReason::DeviceError);
                 return;
             }
         };

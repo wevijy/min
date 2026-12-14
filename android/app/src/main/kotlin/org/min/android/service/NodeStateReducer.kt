@@ -146,7 +146,7 @@ object NodeStateReducer {
     fun applyRosterInviteReceipt(state: NodeUiState, event: NodeEvent.SendReceipt): NodeUiState {
         val rosterIdHex = state.rosterInviteSends[event.sendId] ?: return state
         val failedReason = when (val status = event.status) {
-            is SendStatus.Failed -> status.reason
+            is SendStatus.Failed -> status.reason.name
             is SendStatus.Sending, is SendStatus.Delivered -> null
             else -> return state
         }

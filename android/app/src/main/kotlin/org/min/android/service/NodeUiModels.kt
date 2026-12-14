@@ -497,7 +497,8 @@ data class PendingRosterInvite(
 /**
  * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: how our invite into [rosterIdHex]
  * ended. `failedReason == null` means it left on the secure link; otherwise
- * the core's refusal text (not the owner, no secure session yet, link down).
+ * the core's named refusal (not the owner, no secure session yet, link down)
+ * or the call's error.
  */
 data class RosterInviteNotice(
     val rosterIdHex: String,

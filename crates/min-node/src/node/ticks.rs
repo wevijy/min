@@ -400,8 +400,7 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
                 events_tx,
                 oid,
                 sid,
-                "Resource retry timeout (peer silent)",
-                "Resource transfer timed out (no proof)",
+                SendFailReason::PeerSilent,
             );
         }
     }

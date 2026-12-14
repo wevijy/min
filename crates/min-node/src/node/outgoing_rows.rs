@@ -298,12 +298,12 @@ pub(super) async fn send_signed_row<T: Transport>(
         OpportunisticSend::Dropped => {
             if let Err(e) = state
                 .store
-                .outbox_mark_dead(outbox_id, "the bundle wait is full")
+                .outbox_mark_dead(outbox_id, SendFailReason::TooManyWaiting.code())
             {
                 warn!(error = %e, outbox_id, "signed row: mark_dead failed");
             }
             SendStatus::Failed {
-                reason: "bundle-wait-full".into(),
+                reason: SendFailReason::TooManyWaiting,
             }
         }
     };
@@ -399,7 +399,7 @@ pub(super) async fn handle_send_edit<T: Transport>(
                     NodeEvent::SendReceipt {
                         send_id,
                         status: SendStatus::Failed {
-                            reason: format!("store: {e}"),
+                            reason: SendFailReason::DeviceError,
                         },
                     },
                 );

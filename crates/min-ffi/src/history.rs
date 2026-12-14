@@ -195,6 +195,11 @@ pub struct HistoryItem {
     /// TASK-332: the one inline file is a voice note, stated by the
     /// sender's `min:voice` mark, not guessed from its name.
     pub voice: bool,
+    /// TASK-728: why our send failed, when `status` is `Failed` and the row
+    /// keeps a named reason (`outbox.last_error`). `None` for every other
+    /// row, and for one buried before reasons were stored.
+    #[uniffi(default = None)]
+    pub failure: Option<crate::SendFailReason>,
 }
 
 /// MSGR-SEARCH: one match of the global search over message bodies. Android
@@ -317,6 +322,21 @@ pub struct AttachmentBlob {
     pub file_name: Option<String>,
     /// Raw file bytes, if the row has a file.
     pub file_bytes: Option<Vec<u8>>,
+}
+
+/// TASK-728: the named reason a dead `outbox` row keeps in `last_error`.
+/// Only a dead row has one: a row waiting for its next try keeps the last
+/// attempt's error there, which is no reason to show.
+pub(super) fn map_failure(
+    s: min_store::outbox::Status,
+    last_error: Option<&str>,
+) -> Option<crate::SendFailReason> {
+    if s != min_store::outbox::Status::Dead {
+        return None;
+    }
+    last_error
+        .and_then(min_node::SendFailReason::from_code)
+        .map(Into::into)
 }
 
 /// `min_store::outbox::Status` → FFI `MsgStatus`. delivered_packet and

@@ -311,10 +311,11 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
     .await
     .expect("alice SendReceipt size-2");
     match status {
-        min_node::SendStatus::Failed { ref reason } => {
-            assert!(
-                reason.contains("too large"),
-                "reason must name the cause: {reason}"
+        min_node::SendStatus::Failed { reason } => {
+            assert_eq!(
+                reason,
+                min_node::SendFailReason::TooLarge,
+                "reason must name the cause"
             );
         }
         other => panic!(

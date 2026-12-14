@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 use crate::announce_rate::{AnnounceRateLimiter, AnnounceVerifyBudget, IncomingPerSourceLimiter};
 use crate::clock::Clock;
 use crate::config::{Config, PathfinderConfig, TransportMode, PATH_GC_INTERVAL_SECS};
-use crate::events::{NodeCommand, NodeEvent, RefusedCommand, SendStatus};
+use crate::events::{NodeCommand, NodeEvent, RefusedCommand, SendFailReason, SendStatus};
 use crate::handlers::{
     build_path_response_announce, build_self_announce, handle_incoming_announce,
     handle_incoming_link_data, handle_incoming_proof, warm_up_path_table,
@@ -436,69 +436,6 @@ const SECURE_FLUSH_TICK_MS: u64 = 250;
 /// size (bundle split into verify/prekey parts,
 /// `SIM-FIND-13-S4`), not in this threshold.
 const SECURE_SEND_ESTABLISH_TTL: Duration = Duration::from_secs(30);
-
-/// `PKT-F12-mtu-policy`: the only wording of the refusal "the body does not fit even into a
-/// Resource". One constant for two sites (the early gate of `SendLxmf` routing and the
-/// backstop in `handle_send_secure`) — otherwise the same refusal would reach the
-/// user in two different texts depending on which path caught it
-/// first.
-const SECURE_BODY_OVER_RESOURCE_CAP: &str = "body exceeds Resource MAX_EFFICIENT_SIZE (1 MiB-1)";
-
-/// `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: the long-term queue carries
-/// ONE pair of columns for a file attachment (`outbox.file_name`/`file_bytes`),
-/// so rebuilding a message with ≥2 files gives a different wire and a different
-/// `msg_hash` — the ACK of the first attempt no longer finds the row
-/// (`outbox_by_msg_hash`), the retry runs until the queue TTL, and on the recipient's side it
-/// lands as a second bubble with silently truncated attachments. Measurement of the hash divergence
-/// `crates/min-node/tests/queue_rebuild_wire_depends_on_all_files.rs`.
-///
-/// A refusal **at the entry**, not a silent truncation: today a list longer than one
-/// comes only through the API (`min-ffi::send_lxmf` accepts `Vec<Attachment>`),
-/// the standard Android UI puts at most one file — that is, the price of an honest refusal
-/// is zero, and the price of silence is "not delivered" for a delivered letter.
-const SECURE_MULTI_FILE_UNSUPPORTED: &str =
-    "long-term queue stores one file attachment: send them one per message";
-
-/// TASK-332: refusal text for an image, voice note or inline file larger
-/// than a receiver returns from a parse (`file_policy::INLINE_MAX_BYTES`).
-/// Sent, it would arrive as a dropped attachment; a large file goes by
-/// reference instead (`NodeCommand::SendFile`).
-const INLINE_ATTACHMENT_OVER_CAP: &str = "attachment over the inline cap: send it as a file";
-
-/// TASK-332: refusal text for a `file_id` with no `files` row: never
-/// imported, or deleted since.
-const FILE_NOT_IMPORTED: &str = "file not found: import it again";
-
-/// TASK-332: refusal text for a `files` row that does not open (locked
-/// store, corrupt row).
-const FILE_UNREADABLE: &str = "file record unreadable";
-
-/// TASK-332: refusal text for a file whose name or MIME type `min:file`
-/// cannot carry (`min_lxmf::FileRefError`).
-const FILE_NAME_OR_TYPE_REFUSED: &str = "file name or type cannot be sent: rename it";
-
-/// TASK-332: refusal text for a file over this device's send limit
-/// (`FileLimits::max_send_bytes`).
-const FILE_OVER_SEND_LIMIT: &str = "file over this device's send limit";
-
-/// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: refusal text of
-/// `SendRosterInvite` when the caller is not the roster owner. The UI only
-/// offers the action to the owner; this is the node-side gate behind it.
-const ROSTER_INVITE_NOT_OWNER: &str = "only the roster owner can invite members";
-
-/// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: refusal text of
-/// `SendRosterInvite` when no live secure-MLS session to the target exists.
-/// The invite carries the roster name and policy, so it is never sent over the
-/// opportunistic envelope (`PQ-BODY-1`); the handler starts establishment
-/// instead, and the same action succeeds once the session is up.
-const ROSTER_INVITE_NO_SECURE_SESSION: &str =
-    "no secure session with this contact yet: establishing it, retry shortly";
-
-/// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: refusal text of
-/// `SendRosterInvite` when the session is Established but its Link is gone.
-/// Nothing is encrypted in that state, so no ratchet generation is burnt.
-const ROSTER_INVITE_LINK_DOWN: &str =
-    "secure link to this contact is down: retry when they are back online";
 
 /// The period of the wakeup tick for checking the `pending_path` deadlines. The exact
 /// deadlines are stored in `PathPhase` — the tick only periodically wakes up

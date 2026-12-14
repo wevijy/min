@@ -12,6 +12,7 @@ import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.ReactionSide
+import uniffi.min_ffi.SendFailReason
 import uniffi.min_ffi.SendStatus
 
 /**
@@ -345,9 +346,9 @@ class NodeStateReducerTest {
     @Test
     fun roster_invite_failed_receipt_raises_notice_with_reason() {
         val start = NodeUiState(rosterInviteSends = mapOf("inv-1" to rosterId))
-        val ev = NodeEvent.SendReceipt("inv-1", SendStatus.Failed("no secure session"))
+        val ev = NodeEvent.SendReceipt("inv-1", SendStatus.Failed(SendFailReason.NO_SECURE_SESSION))
         val next = NodeStateReducer.applyRosterInviteReceipt(start, ev)
-        assertEquals(RosterInviteNotice(rosterId, "no secure session"), next.rosterInviteNotice)
+        assertEquals(RosterInviteNotice(rosterId, "NO_SECURE_SESSION"), next.rosterInviteNotice)
         assertTrue("a settled invite send is forgotten", next.rosterInviteSends.isEmpty())
     }
 
@@ -363,7 +364,7 @@ class NodeStateReducerTest {
     @Test
     fun receipt_of_an_unrelated_send_leaves_invite_state_untouched() {
         val start = NodeUiState(rosterInviteSends = mapOf("inv-1" to rosterId))
-        val ev = NodeEvent.SendReceipt("snd-9", SendStatus.Failed("x"))
+        val ev = NodeEvent.SendReceipt("snd-9", SendStatus.Failed(SendFailReason.NO_PATH))
         assertSame(start, NodeStateReducer.applyRosterInviteReceipt(start, ev))
     }
 
@@ -427,7 +428,7 @@ class NodeStateReducerTest {
         val start = NodeUiState(groupMessages = mapOf(GID to listOf(groupMsg("a"), sent)))
         val next = NodeStateReducer.applyGroupSendReceipt(
             start,
-            NodeEvent.SendReceipt("gsnd-1", SendStatus.Failed("no members reachable")),
+            NodeEvent.SendReceipt("gsnd-1", SendStatus.Failed(SendFailReason.NO_PATH)),
         )
         val msgs = next.groupMessages.getValue(GID)
         assertFalse(msgs[0].failed)
@@ -439,7 +440,7 @@ class NodeStateReducerTest {
     fun other_receipts_leave_group_bubbles_alone() {
         val start = NodeUiState(groupMessages = mapOf(GID to listOf(groupMsg("a").copy(sendId = "gsnd-1"))))
         assertSame(start, NodeStateReducer.applyGroupSendReceipt(start, NodeEvent.SendReceipt("gsnd-1", SendStatus.Sending)))
-        assertSame(start, NodeStateReducer.applyGroupSendReceipt(start, NodeEvent.SendReceipt("snd-9", SendStatus.Failed("x"))))
+        assertSame(start, NodeStateReducer.applyGroupSendReceipt(start, NodeEvent.SendReceipt("snd-9", SendStatus.Failed(SendFailReason.NO_PATH))))
     }
 
     /** TASK-286: each attempt carries its own send id, recorded on the bubble. */

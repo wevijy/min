@@ -422,7 +422,7 @@ pub enum NodeCommand {
     },
     /// A-S4c2 strict-explicit: send an LXMF over an Established secure
     /// session (MLS app message). If there is no Established session to
-    /// `recipient_hash` ⇒ `SendStatus::Failed{reason="no secure session"}`
+    /// `recipient_hash` ⇒ `SendStatus::Failed { reason: NoSecureSession }`
     /// (NOT a silent fallback to a clear SendLxmf — fail-closed). Auto-routing
     /// lives not here but in `SendLxmf`: PQ-BODY-1 P1b intercepts the 1-1 body
     /// in `node_loop` and brings up the session itself; this command is the path on top of an

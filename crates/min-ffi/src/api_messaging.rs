@@ -17,7 +17,7 @@ impl NodeApi {
     /// `Queued → Sending → Delivered{Packet} → Delivered{Lxmf}` or `Failed`.
     ///
     /// An unknown `recipient_hash` does not fail at once: the node sends a path
-    /// request and waits. A channel post ends `Failed { reason: "NoPath" }` when
+    /// request and waits. A channel post ends `Failed { reason: NoPath }` when
     /// the pathfinder's retries run out; a 1-1 body waits for its secure
     /// session, and a path that does not resolve within the node's
     /// `RATCHET_ESTABLISH_PATH_TTL` arrives as `SecureSessionFailed`.

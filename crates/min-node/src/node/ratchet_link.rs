@@ -196,14 +196,7 @@ pub(super) fn forget_link_satellites(
         for (sid, oid) in rctx.drain_outgoing() {
             // PKT-F9: the queue row survives a Link drop, but it must not stay silent,
             // otherwise the send hangs in the UI as "in transit" forever.
-            fail_upload_attempt(
-                store,
-                events_tx,
-                oid,
-                sid,
-                &format!("Resource-Link torn down ({reason})"),
-                "Resource-Link torn down before delivery",
-            );
+            fail_upload_attempt(store, events_tx, oid, sid, SendFailReason::ConnectionLost);
         }
     }
     note_ratchet_link_closed(ratchet_registry, link_id, events_tx);

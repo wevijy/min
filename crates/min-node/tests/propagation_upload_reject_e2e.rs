@@ -71,7 +71,7 @@ const SETTLE_WAIT: Duration = Duration::from_secs(6);
 /// passed off as delivery to the recipient.
 #[derive(Debug, PartialEq, Eq)]
 enum Terminal {
-    Failed(String),
+    Failed(min_node::SendFailReason),
     StoredOnNode,
     Delivered,
 }
@@ -344,9 +344,7 @@ async fn an_unpaid_upload_is_refused_with_a_named_reason_the_uploader_receives()
     assert_eq!(
         verdict.terminal,
         Some(Terminal::Failed(
-            min_node::propagation::UploadReject::InvalidStamp
-                .reason()
-                .to_string()
+            min_node::propagation::UploadReject::InvalidStamp.failure()
         )),
         "the client must HEAR the refusal and name its cause, not wait silently"
     );

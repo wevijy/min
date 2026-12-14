@@ -276,15 +276,15 @@ async fn large_1to1_attachment_rides_secure_resource() {
             .expect("node-A must see an honest Failed for a body above the cap");
         refusals.push(reason);
     }
-    assert!(
-        refusals[0].contains("inline cap"),
-        "expected a refusal at the inline cap, got: {}",
-        refusals[0]
+    assert_eq!(
+        refusals[0],
+        min_node::SendFailReason::AttachmentTooLarge,
+        "expected a refusal at the inline cap"
     );
-    assert!(
-        refusals[1].contains("MAX_EFFICIENT_SIZE"),
-        "expected a refusal at the Resource ceiling, got: {}",
-        refusals[1]
+    assert_eq!(
+        refusals[1],
+        min_node::SendFailReason::TooLarge,
+        "expected a refusal at the Resource ceiling"
     );
 
     cancel_a.cancel();

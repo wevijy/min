@@ -155,24 +155,18 @@ impl UploadReject {
         }
     }
 
-    /// The reason in the form in which the user will see it
-    /// (`SendStatus::Failed { reason }` → FFI → UI). The strings are a contract with
-    /// Kotlin to the same extent as with `PropagationSyncStatus`: they must not be changed
-    /// without fixing the UI. This distinction is what the task exists for:
-    /// "not paid" must read differently from "did not arrive".
-    pub fn reason(self) -> &'static str {
+    /// The reason the uploader is told (`SendStatus::Failed { reason }` → FFI →
+    /// UI, TASK-728: named, the app gives the words). This distinction is
+    /// what the task exists for: "not paid" must read differently from "did
+    /// not arrive".
+    pub fn failure(self) -> crate::events::SendFailReason {
+        use crate::events::SendFailReason as R;
         match self {
-            UploadReject::InvalidData => "propagation node rejected the upload: malformed envelope",
-            UploadReject::InvalidStamp => {
-                "propagation node rejected the upload: envelope stamp not paid"
-            }
-            UploadReject::QueueFull => "propagation node dropped the upload: its queue is full",
-            UploadReject::NotAdmitted => {
-                "propagation node rejected the upload: this node does not admit you"
-            }
-            UploadReject::Throttled => {
-                "propagation node throttled the upload: too many rejects, try later"
-            }
+            UploadReject::InvalidData => R::NodeMalformed,
+            UploadReject::InvalidStamp => R::NodeNoStamp,
+            UploadReject::QueueFull => R::NodeFull,
+            UploadReject::NotAdmitted => R::NodeNotAdmitted,
+            UploadReject::Throttled => R::NodeThrottled,
         }
     }
 }

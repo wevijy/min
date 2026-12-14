@@ -93,7 +93,7 @@ struct Window {
 
 struct Reading {
     /// A's refusals of a post, by send time.
-    refused_at_a: BTreeMap<u64, String>,
+    refused_at_a: BTreeMap<u64, min_node::SendFailReason>,
     /// A's last copy status for B, by send time.
     copy_status: BTreeMap<u64, String>,
     /// When B first held the group.
@@ -147,8 +147,7 @@ fn run(seed: u64, link: &str) -> Reading {
                                 status: min_node::SendStatus::Failed { reason },
                             } => {
                                 if let Some(t) = send_id.strip_prefix("g-0-") {
-                                    refused_at_a
-                                        .insert(t.parse::<u64>().expect("t"), reason.clone());
+                                    refused_at_a.insert(t.parse::<u64>().expect("t"), *reason);
                                 }
                             }
                             NodeEvent::GroupCopyStatus {
