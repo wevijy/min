@@ -318,6 +318,45 @@ pub fn build_edit_message_needing(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// TASK-700: a text message marked with `min:need`; see
+/// [`build_edit_message_needing`].
+#[cfg(any(test, feature = "test-utils"))]
+pub fn build_message_needing(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    content: &str,
+    need: &[&str],
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        content: content.as_bytes(),
+        need,
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// TASK-700: a group application message ([`build_mls_app_msg`]) marked
+/// with `min:need`; see [`build_edit_message_needing`].
+#[cfg(any(test, feature = "test-utils"))]
+pub fn build_mls_app_msg_needing(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    group_id: &[u8],
+    ciphertext: &[u8],
+    need: &[&str],
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        group_msg: Some((group_id, ciphertext)),
+        need,
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
 /// MSGR-EDITDEL B2: an empty meta message to delete a message with `target_ts`.
 /// `min:del_t` single (no content — target_ts is enough for delete).
 /// The recipient erases its copy of the source's message (TASK-417,

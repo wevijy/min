@@ -127,6 +127,8 @@ pub(crate) struct DecodedPayload {
     pub(crate) title: Vec<u8>,
     pub(crate) content: Vec<u8>,
     pub(crate) fields: MinFields,
+    /// TASK-700: see [`crate::LxmfMessage::not_understood_meta`].
+    pub(crate) not_understood_meta: bool,
 }
 
 /// Decoding of the msgpack payload `[timestamp, title, content, fields, …]`.
@@ -155,6 +157,15 @@ pub(crate) fn decode_payload(
     let fields = decode_min_fields(&mut cursor, caps);
     // TASK-686: a message this build does not understand gives up its body
     // too — the stub stands in for it.
+    // TASK-700: a marked message with no body is meta; it has no place to
+    // show the stub, so the receiver writes no row for it.
+    let not_understood_meta = fields.not_understood
+        && title.is_empty()
+        && content.is_empty()
+        && fields.image.is_none()
+        && fields.files.is_empty()
+        && fields.file_ref.is_none()
+        && fields.attachments_dropped == 0;
     let (title, content, fields) = if fields.not_understood {
         (Vec::new(), Vec::new(), fields.withheld())
     } else {
@@ -165,6 +176,7 @@ pub(crate) fn decode_payload(
         title,
         content,
         fields,
+        not_understood_meta,
     })
 }
 

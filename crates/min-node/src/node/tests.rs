@@ -1570,6 +1570,7 @@ mod node_helper_tests {
             duplicate: false,
             deferred: false,
             received_at_ms: None,
+            not_understood_meta: false,
             file_id: None,
             voice: false,
         }
@@ -1991,6 +1992,7 @@ mod node_helper_tests {
             duplicate: false,
             deferred: false,
             received_at_ms: None,
+            not_understood_meta: false,
             file_id: None,
             voice: false,
         }
@@ -2059,6 +2061,7 @@ mod node_helper_tests {
             duplicate: false,
             deferred: false,
             received_at_ms: None,
+            not_understood_meta: false,
             file_id: None,
             voice: false,
         }

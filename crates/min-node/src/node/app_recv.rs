@@ -18,6 +18,14 @@ pub(super) fn emit_lxmf_or_apply_receipt(
     }
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
     if is_meta {
+        // TASK-700: a marked message with no body was emptied to nothing that
+        // has a place to be shown (a group message, an edit, a receipt): no
+        // row was written, and the user is told nothing. Before the channel
+        // branch, as the channel tag survives the emptying.
+        if lxmf.not_understood_meta {
+            debug!("a meta message this build does not understand — dropped");
+            return;
+        }
         // MSGR-DELIVERY (SIM-FIND-8): confirmation of delivery of our message.
         // It comes FIRST among the meta branches and always `return`s — the ACK must neither
         // land in the history nor (above all) generate a reply ACK: a loop of two

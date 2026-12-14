@@ -317,6 +317,15 @@ pub struct LxmfMessage {
     /// message with nothing to show, which the interface draws as "needs a
     /// newer version of Min".
     pub not_understood: bool,
+    /// TASK-700: `true` ⇒ [`Self::not_understood`], and the message had no
+    /// body before it was emptied: no title, no content, no attachment
+    /// (kept or dropped). Every meta message is such (an edit, a receipt, a
+    /// group message, whose text travels inside the MLS ciphertext), and
+    /// none has a place where its stub could be shown: the receiver applies
+    /// nothing, writes no row and shows nothing. A marked message with a
+    /// body keeps its row, the place of the stub. A sender that wants the
+    /// stub shown gives its message a body.
+    pub not_understood_meta: bool,
 }
 
 /// `GROUP-CONTROL-NO-APPLY-ACK`: the pair `(group_id, epoch)` from

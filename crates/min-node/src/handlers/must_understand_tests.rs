@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! TASK-686: a message whose `min:need` names a feature this build does not
-//! know is kept as a row with nothing to show (the interface draws it as
-//! "needs a newer version of Min"), not taken as the meta message it would
-//! otherwise be. The edit it carried is gone by then (`min_lxmf::parse`), so
-//! the node has nothing to apply: `an_edit_needing_an_unknown_feature_is_not_applied`.
+//! know, and that has a body, is kept as a row with nothing to show (the
+//! interface draws it as "needs a newer version of Min"); one with no body
+//! is meta and writes no row (TASK-700). The edit it carried is gone by
+//! then (`min_lxmf::parse`), so the node has nothing to apply:
+//! `an_edit_needing_an_unknown_feature_is_not_applied`.
 use super::*;
 use min_identity::{Destination, PrivateIdentity};
 use min_ratchet::pair_registry::{InboundPair, SenderTrust};
@@ -118,11 +119,13 @@ impl Scene {
 }
 
 /// Both receive paths, each on its own store: Alice's message, then her edit
-/// of it. Needing an unknown feature, the edit is a row of its own with
-/// nothing in it, and it carries no edit up; without the mark (control) it
-/// is a meta message and writes no row.
+/// of it. Needing an unknown feature, the edit carries no edit up and
+/// leaves the message as it was; without the mark (control) it is applied.
+/// Neither writes a row of its own: TASK-686 kept the marked one as an
+/// empty row, which TASK-700 (3) took out
+/// (`a_not_understood_meta_message_writes_no_chat_row`).
 #[tokio::test(start_paused = true)]
-async fn an_edit_needing_an_unknown_feature_is_kept_as_an_empty_row() {
+async fn an_edit_needing_an_unknown_feature_leaves_the_message_as_it_was() {
     type Take = fn(&mut Scene, &[u8]) -> LxmfOutcome;
     let paths: [(&str, Take); 2] = [
         ("single packet", Scene::take_single),
@@ -130,7 +133,7 @@ async fn an_edit_needing_an_unknown_feature_is_kept_as_an_empty_row() {
     ];
     let mut probed = 0;
     for (path, take) in paths {
-        for (need, rows_after) in [(&["x"][..], 2usize), (&[][..], 1usize)] {
+        for (need, rows_after) in [(&["x"][..], 1usize), (&[][..], 1usize)] {
             let mut scene = Scene::new();
             let message = min_lxmf::build(&scene.alice, scene.bob_lxmf.hash, MSG_TS, b"original");
             take(&mut scene, &message);
@@ -150,13 +153,61 @@ async fn an_edit_needing_an_unknown_feature_is_kept_as_an_empty_row() {
                     outcome.edit_ref.is_none() && outcome.content.is_empty(),
                     "{path}: nothing of it goes up"
                 );
-                assert!(
-                    rows.iter().any(|(c, e)| c.is_empty() && e.is_none()),
-                    "{path}: its row has nothing to show"
-                );
             }
             probed += 1;
         }
     }
     assert_eq!(probed, 4, "execution note: both paths, both arms");
+}
+
+/// TASK-700 (3): a marked message with no body — no title, text or
+/// attachment, as every meta message of this build is — writes no row in
+/// the chat with its sender, and the dispatcher takes it as meta (it tells
+/// nothing up: `an_edit_needing_an_unknown_feature_is_not_applied`). The mark empties a group
+/// message, an edit or a receipt to nothing that has a place to be shown,
+/// and its stub in the 1-1 chat named a sender the user may not even know.
+/// The control is a marked message with text: its row stays, the stub's
+/// place. Both receive paths, each arm on a fresh store after one message
+/// from Alice.
+#[tokio::test(start_paused = true)]
+async fn a_not_understood_meta_message_writes_no_chat_row() {
+    type Take = fn(&mut Scene, &[u8]) -> LxmfOutcome;
+    let paths: [(&str, Take); 2] = [
+        ("single packet", Scene::take_single),
+        ("over a Link", Scene::take_carried),
+    ];
+    let mut probed = 0;
+    for (path, take) in paths {
+        for (arm, rows_after) in [("group message", 1usize), ("edit", 1), ("text", 2)] {
+            let mut scene = Scene::new();
+            let message = min_lxmf::build(&scene.alice, scene.bob_lxmf.hash, MSG_TS, b"original");
+            take(&mut scene, &message);
+            let marked = match arm {
+                "group message" => min_lxmf::build_mls_app_msg_needing(
+                    &scene.alice,
+                    scene.bob_lxmf.hash,
+                    MSG_TS + 10.0,
+                    &[0x47; 16],
+                    b"ciphertext",
+                    &["x"],
+                ),
+                "edit" => scene.edit(&["x"]),
+                _ => min_lxmf::build_message_needing(
+                    &scene.alice,
+                    scene.bob_lxmf.hash,
+                    MSG_TS + 10.0,
+                    "text",
+                    &["x"],
+                ),
+            };
+            let outcome = take(&mut scene, &marked);
+            assert_eq!(
+                (scene.rows().len(), outcome.not_understood_meta),
+                (rows_after, rows_after == 1),
+                "{path} {arm}: (rows in the chat, taken as a meta message)"
+            );
+            probed += 1;
+        }
+    }
+    assert_eq!(probed, 6, "execution note: both paths, three arms");
 }

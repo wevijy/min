@@ -369,8 +369,10 @@ async fn a_heard_receipt_or_delete_for_nothing_emits_nothing() {
 
 /// TASK-686 AC#2: the peer's edit of its message that needs a feature this
 /// build does not know is not applied — the text stays, no `EditApplied` is
-/// told. What goes up instead is a message with nothing to show, the one the
-/// interface draws as "needs a newer version of Min". Measured before the
+/// told. Nothing else goes up either: TASK-686 told a message with nothing
+/// to show (drawn as "needs a newer version of Min" in the chat with the
+/// sender), and TASK-700 (3) takes a marked message with no body for meta,
+/// which has no place for the stub. Measured before the
 /// change, on the same scene: the edit applied (`edit_content = "new"`,
 /// `EditApplied { count: 1 }`). The control is the same edit without the
 /// mark, applied.
@@ -381,7 +383,7 @@ async fn an_edit_needing_an_unknown_feature_is_not_applied() {
     let peer = delivery_hash(&alice);
     let mut probed = 0;
     for (need, shown, edits_told, empty_told) in [
-        (&["x"][..], "theirs", 0usize, 1usize),
+        (&["x"][..], "theirs", 0usize, 0usize),
         (&[][..], "new", 1, 0),
     ] {
         let store = min_store::Store::open_in_memory().unwrap();

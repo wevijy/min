@@ -199,8 +199,10 @@ fn store_verified_carried(
         // handle_incoming_data, the same skip criterion).
         // MSGR-CHANNEL C-S2: channel-post is NOT in the inbox either (roster history,
         // not a DM thread). Persist channel-post = carry.
-        let is_meta_msg =
-            lxmf.content.is_empty() && lxmf.title.is_empty() && carries_meta_payload(lxmf);
+        let is_meta_msg = lxmf.content.is_empty()
+            && lxmf.title.is_empty()
+            // TASK-700: a marked message with no body is meta too.
+            && (carries_meta_payload(lxmf) || lxmf.not_understood_meta);
         let is_channel_post = lxmf.channel_id.is_some();
         if is_meta_msg || is_channel_post {
             if let Some(spooled) =

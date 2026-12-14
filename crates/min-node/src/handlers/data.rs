@@ -884,8 +884,10 @@ fn store_verified_single(
     // would get BOTH ChannelPostReceived AND LxmfReceived with the same
     // with the content — duplicate display. Persist channel-post = carry
     // (separate roster_posts table; the UI is still live-only).
-    let is_meta_msg =
-        lxmf.content.is_empty() && lxmf.title.is_empty() && carries_meta_payload(lxmf);
+    let is_meta_msg = lxmf.content.is_empty()
+            && lxmf.title.is_empty()
+            // TASK-700: a marked message with no body is meta too.
+            && (carries_meta_payload(lxmf) || lxmf.not_understood_meta);
     let is_channel_post = lxmf.channel_id.is_some();
     let mut deferred = false;
     if is_meta_msg || is_channel_post {
