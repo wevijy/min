@@ -117,6 +117,29 @@ impl Transport for Iface {
         }
     }
 
+    async fn broadcast_except_neighbour_over(
+        &self,
+        from: TransportAddr,
+        also: &[TransportAddr],
+        bytes: Vec<u8>,
+        egress: InterfaceSet,
+    ) -> usize {
+        match self {
+            Iface::Server(h) => {
+                Transport::broadcast_except_neighbour_over(h, from, also, bytes, egress).await
+            }
+            Iface::Client(h) => {
+                Transport::broadcast_except_neighbour_over(h, from, also, bytes, egress).await
+            }
+            Iface::Auto(h) => {
+                Transport::broadcast_except_neighbour_over(h, from, also, bytes, egress).await
+            }
+            Iface::Ble(h) => {
+                Transport::broadcast_except_neighbour_over(h, from, also, bytes, egress).await
+            }
+        }
+    }
+
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
         match self {
             Iface::Server(h) => Transport::send_to(h, addr, bytes).await,

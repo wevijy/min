@@ -134,6 +134,30 @@ pub trait Transport: Send {
         }
     }
 
+    /// TASK-743: [`Self::broadcast_except_over`] that leaves out a whole
+    /// neighbour: `from` and the neighbour's addresses on other interfaces,
+    /// `also`. Split-horizon by address alone sent a neighbour on BLE and
+    /// TCP its own frames back over the second one.
+    ///
+    /// The default leaves out the first of the addresses this transport
+    /// owns, else `from`: right for a handle with one address per peer.
+    /// A transport that holds several interfaces (a wrapper, the simulator)
+    /// implements the method EXPLICITLY, or it leaves out one address only.
+    async fn broadcast_except_neighbour_over(
+        &self,
+        from: TransportAddr,
+        also: &[TransportAddr],
+        bytes: Vec<u8>,
+        egress: InterfaceSet,
+    ) -> usize {
+        let except = std::iter::once(&from)
+            .chain(also)
+            .find(|addr| self.owns(addr))
+            .copied()
+            .unwrap_or(from);
+        self.broadcast_except_over(except, bytes, egress).await
+    }
+
     /// Send to one peer. `Err` if the peer is not found / disconnected.
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()>;
 

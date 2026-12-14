@@ -352,6 +352,26 @@ impl Transport for MultiTransport {
         }
     }
 
+    /// TASK-743: each interface leaves out the neighbour's address it owns.
+    async fn broadcast_except_neighbour_over(
+        &self,
+        from: TransportAddr,
+        also: &[TransportAddr],
+        bytes: Vec<u8>,
+        egress: InterfaceSet,
+    ) -> usize {
+        if egress.is_empty() {
+            return 0;
+        }
+        join_sum(
+            self.ifaces
+                .iter()
+                .map(|i| i.broadcast_except_neighbour_over(from, also, bytes.clone(), egress))
+                .collect(),
+        )
+        .await
+    }
+
     fn owns(&self, addr: &TransportAddr) -> bool {
         self.ifaces.iter().any(|i| i.owns(addr))
     }

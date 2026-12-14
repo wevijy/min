@@ -312,6 +312,12 @@ pub(super) async fn on_packet<T: Transport>(
     } = *env;
     let lxmf = my_lxmf_dest.hash;
     let propagation = my_propagation_dest.as_ref().map(|d| d.hash);
+    // TASK-743: a frame the neighbour sent itself, heard over two of its
+    // interfaces, ties them, before any gate below can drop the copy: the
+    // relay fan-out and the path answer go by neighbour, not by address.
+    if let Some(key) = crate::relay::own_frame_key(&packet) {
+        state.relay.aliases.note_own_frame(key, from, clock.now());
+    }
     // SEC-10: pre-verify rate limit on announces per transport source. It stops the
     // CPU vector (Ed25519 verify) and the IO vector (relay broadcast) before
     // dispatch.

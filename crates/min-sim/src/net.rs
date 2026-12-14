@@ -869,16 +869,17 @@ impl SimNet {
         except: Option<Hop>,
         bytes: Vec<u8>,
     ) -> usize {
-        self.broadcast_over(from, except, bytes, InterfaceSet::ALL)
+        self.broadcast_over(from, except.as_slice(), bytes, InterfaceSet::ALL)
             .await
     }
 
     /// TASK-435: [`Self::broadcast`] only over the edges whose interface
-    /// `egress` admits.
+    /// `egress` admits. TASK-743: `except` may name several edges, one
+    /// neighbour's interfaces.
     pub(crate) async fn broadcast_over(
         &self,
         from: NodeId,
-        except: Option<Hop>,
+        except: &[Hop],
         bytes: Vec<u8>,
         egress: InterfaceSet,
     ) -> usize {
@@ -890,7 +891,7 @@ impl SimNet {
                 .cloned()
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|p| Some(*p) != except && egress.admits(p.1))
+                .filter(|p| !except.contains(p) && egress.admits(p.1))
                 .collect()
         };
         // P0: classify once per broadcast, not per destination.

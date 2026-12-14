@@ -143,9 +143,13 @@ pub(super) fn note_relay_hop_limit(
 ///
 /// TASK-666: over a metered network the TCP share goes out on its own, so
 /// its bytes, one copy per TCP neighbour, count against the day's budget.
+///
+/// TASK-743: `also` — the other addresses of the neighbour `from`
+/// ([`crate::relay::NeighbourAliases`]); none of them gets the frame back.
 async fn fan_out<T: Transport>(
     transport: &T,
     from: TransportAddr,
+    also: &[TransportAddr],
     wire: Vec<u8>,
     egress: InterfaceSet,
     power: &mut crate::power::PowerState,
@@ -157,21 +161,37 @@ async fn fan_out<T: Transport>(
             .filter(|kind| **kind != InterfaceKind::Tcp && egress.admits(**kind))
             .fold(InterfaceSet::NONE, |set, kind| set.with(*kind));
         let len = wire.len();
-        let over_tcp = transport
-            .broadcast_except_over(from, wire.clone(), tcp)
-            .await;
+        let over_tcp = except_neighbour(transport, from, also, wire.clone(), tcp).await;
         power.note_relayed(InterfaceKind::Tcp, len * over_tcp);
         let elsewhere = if rest.is_empty() {
             0
         } else {
-            transport.broadcast_except_over(from, wire, rest).await
+            except_neighbour(transport, from, also, wire, rest).await
         };
         return over_tcp + elsewhere;
     }
-    if egress == InterfaceSet::ALL {
+    if egress == InterfaceSet::ALL && also.is_empty() {
         transport.broadcast_except(from, wire).await
     } else {
+        except_neighbour(transport, from, also, wire, egress).await
+    }
+}
+
+/// TASK-743: the fan-out leaving out `from`, and `also` when the neighbour
+/// is known on other interfaces.
+async fn except_neighbour<T: Transport>(
+    transport: &T,
+    from: TransportAddr,
+    also: &[TransportAddr],
+    wire: Vec<u8>,
+    egress: InterfaceSet,
+) -> usize {
+    if also.is_empty() {
         transport.broadcast_except_over(from, wire, egress).await
+    } else {
+        transport
+            .broadcast_except_neighbour_over(from, also, wire, egress)
+            .await
     }
 }
 
@@ -252,6 +272,9 @@ pub(super) async fn relay_packet<T: Transport>(
     now: std::time::Instant,
     state: &mut NodeLoopState,
 ) {
+    // TASK-743: the fan-out below leaves out the neighbour's other
+    // interfaces (tied in `recv::on_packet`).
+    let also = state.relay.aliases.others(&from);
     let relay = &mut state.relay;
     let path_table = &state.paths.path_table;
     match packet {
@@ -278,8 +301,15 @@ pub(super) async fn relay_packet<T: Transport>(
                 now,
             ) {
                 AnnounceRelay::Send { wire, hops } => {
-                    let n =
-                        fan_out(transport, from, wire, egress, &mut state.device.power_state).await;
+                    let n = fan_out(
+                        transport,
+                        from,
+                        &also,
+                        wire,
+                        egress,
+                        &mut state.device.power_state,
+                    )
+                    .await;
                     tracing::debug!(?from, hops, recipients = n, "relayed Announce");
                     // P0: the cost of a flood is 1 relay × n recipients.
                     if let Some(sink) = &events_tx {
@@ -409,6 +439,7 @@ pub(super) async fn relay_packet<T: Transport>(
                             let n = fan_out(
                                 transport,
                                 from,
+                                &also,
                                 wire,
                                 egress,
                                 &mut state.device.power_state,
@@ -469,8 +500,15 @@ pub(super) async fn relay_packet<T: Transport>(
                     relay
                         .discovery
                         .record(pr.target_hash, from, wire.clone(), now);
-                    let n =
-                        fan_out(transport, from, wire, egress, &mut state.device.power_state).await;
+                    let n = fan_out(
+                        transport,
+                        from,
+                        &also,
+                        wire,
+                        egress,
+                        &mut state.device.power_state,
+                    )
+                    .await;
                     tracing::debug!(
                         ?from, target = %hex::encode(pr.target_hash),
                         hops = r.hops, recipients = n,
@@ -501,6 +539,7 @@ pub(super) async fn relay_packet<T: Transport>(
                 let n = fan_out(
                     transport,
                     from,
+                    &also,
                     r.to_bytes(),
                     egress,
                     &mut state.device.power_state,

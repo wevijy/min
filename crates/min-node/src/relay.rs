@@ -1714,6 +1714,141 @@ impl PathRequestSource {
     }
 }
 
+/// TASK-743: how long a frame a neighbour sent itself is remembered, so
+/// that its copy over another interface of the same neighbour ties the two
+/// addresses. One broadcast leaves on all of a node's interfaces at once;
+/// the window covers a slow BLE queue beside a fast TCP one.
+pub const NEIGHBOUR_ALIAS_WINDOW: Duration = Duration::from_secs(5);
+
+/// TASK-743: frames held for [`NEIGHBOUR_ALIAS_WINDOW`]; past it the oldest
+/// goes. A neighbour's own frames are a few a second at most.
+pub const NEIGHBOUR_ALIAS_FRAMES_MAX: usize = 256;
+
+/// TASK-743: addresses tied to a neighbour; past it the least recently
+/// tied goes.
+pub const NEIGHBOUR_ALIAS_ADDRS_MAX: usize = 256;
+
+/// TASK-743: which addresses are one neighbour, for split-horizon.
+///
+/// A relay left out only the address a frame came by, so a neighbour on
+/// BLE and TCP got its own frames back over the other interface
+/// (`dual_interface_neighbour_sim`: 11 of its announces in 30 s). No frame
+/// names its sender (TASK-625), so the tie is learnt from a frame only its
+/// sender can be first to send: one with `hops` 0, heard over two addresses
+/// within [`NEIGHBOUR_ALIAS_WINDOW`].
+///
+/// The tie only leaves addresses out of a fan-out and out of a path
+/// answer; it never routes to an address. A peer that replays a
+/// neighbour's frame ties itself to it and so is sent less, and the frames
+/// it is first to bring are not sent to that neighbour: suppression, not
+/// takeover (TASK-195 closed routing by a guessed tie).
+pub struct NeighbourAliases<A> {
+    /// A neighbour's own frames by key: the address first heard, and when.
+    frames: HashMap<[u8; TRUNCATED_HASH_LEN], (A, Instant)>,
+    /// Address → its neighbour's tag, and when the tie was last seen.
+    /// Addresses with one tag are one neighbour.
+    tags: HashMap<A, (u64, Instant)>,
+    next_tag: u64,
+}
+
+impl<A: Copy + Eq + std::hash::Hash> Default for NeighbourAliases<A> {
+    fn default() -> Self {
+        Self {
+            frames: HashMap::new(),
+            tags: HashMap::new(),
+            next_tag: 0,
+        }
+    }
+}
+
+impl<A: Copy + Eq + std::hash::Hash> NeighbourAliases<A> {
+    /// A frame with `hops` 0, `key` its packet hash, came from `from`.
+    pub fn note_own_frame(&mut self, key: [u8; TRUNCATED_HASH_LEN], from: A, now: Instant) {
+        match self.frames.get(&key) {
+            Some((first, at)) if now.duration_since(*at) <= NEIGHBOUR_ALIAS_WINDOW => {
+                if *first != from {
+                    let first = *first;
+                    self.tie(first, from, now);
+                }
+            }
+            _ => {
+                if !self.frames.contains_key(&key)
+                    && self.frames.len() >= NEIGHBOUR_ALIAS_FRAMES_MAX
+                {
+                    evict_oldest(&mut self.frames, |(_, at)| *at);
+                }
+                self.frames.insert(key, (from, now));
+            }
+        }
+    }
+
+    fn tie(&mut self, a: A, b: A, now: Instant) {
+        let tag = match self.tags.get(&a) {
+            Some((tag, _)) => *tag,
+            None => {
+                self.next_tag += 1;
+                self.next_tag
+            }
+        };
+        let old = self.tags.get(&b).map(|(t, _)| *t);
+        for entry in self.tags.values_mut() {
+            if old.is_some_and(|old| old == entry.0) {
+                entry.0 = tag;
+            }
+        }
+        for addr in [a, b] {
+            if !self.tags.contains_key(&addr) && self.tags.len() >= NEIGHBOUR_ALIAS_ADDRS_MAX {
+                evict_oldest(&mut self.tags, |(_, at)| *at);
+            }
+            self.tags.insert(addr, (tag, now));
+        }
+    }
+
+    /// The neighbour's other addresses; empty when none is known.
+    pub fn others(&self, addr: &A) -> Vec<A> {
+        let Some((tag, _)) = self.tags.get(addr) else {
+            return Vec::new();
+        };
+        self.tags
+            .iter()
+            .filter(|(other, (t, _))| *other != addr && t == tag)
+            .map(|(other, _)| *other)
+            .collect()
+    }
+
+    /// Whether `a` and `b` are one neighbour.
+    pub fn same(&self, a: &A, b: &A) -> bool {
+        a == b
+            || self
+                .tags
+                .get(a)
+                .zip(self.tags.get(b))
+                .is_some_and(|((x, _), (y, _))| x == y)
+    }
+
+    /// `addr` is gone; a neighbour that comes back ties itself again.
+    pub fn forget(&mut self, addr: &A) {
+        self.tags.remove(addr);
+        self.frames.retain(|_, (from, _)| from != addr);
+    }
+}
+
+/// TASK-743: the key of a frame its sender sent itself (`hops` 0) that
+/// several interfaces of one neighbour carry at once — an announce or a
+/// path request; `None` for any other.
+pub fn own_frame_key(packet: &min_transport::IncomingPacket) -> Option<[u8; TRUNCATED_HASH_LEN]> {
+    use min_transport::IncomingPacket;
+    match packet {
+        IncomingPacket::Announce(a) if a.hops == 0 => {
+            min_packet::compute_packet_hash(&a.to_bytes())
+        }
+        IncomingPacket::PathRequest(pr) if pr.hops == 0 => {
+            min_packet::compute_packet_hash(&pr.to_bytes())
+        }
+        _ => None,
+    }
+}
+
 /// State needed ONLY by the relay: three dedup windows, the tag cache, reverse
 /// paths, and its own transport_id.
 ///
@@ -1749,6 +1884,8 @@ pub struct RelayState<A> {
     /// TASK-625: the neighbour each accepted announce came from — our next
     /// hop to its address, known locally now that no frame names it.
     next_hops: HashMap<[u8; ADDRESS_LEN], (A, Instant)>,
+    /// TASK-743: which addresses are one neighbour.
+    pub aliases: NeighbourAliases<A>,
 }
 
 /// TASK-625: how many next hops [`RelayState`] remembers — one per address
@@ -1776,6 +1913,7 @@ impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
             discovery: DiscoveryPathRequests::new(),
             retell: std::collections::VecDeque::new(),
             next_hops: HashMap::new(),
+            aliases: NeighbourAliases::default(),
         }
     }
 
@@ -1790,10 +1928,11 @@ impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
 
     /// TASK-625: whether `asker` is the neighbour our path to `dest` came
     /// from, so answering it from our table would hand it its own path.
+    /// TASK-743: over any of its interfaces.
     pub fn next_hop_is(&self, dest: &[u8; ADDRESS_LEN], asker: &A) -> bool {
         self.next_hops
             .get(dest)
-            .is_some_and(|(hop, _)| hop == asker)
+            .is_some_and(|(hop, _)| self.aliases.same(hop, asker))
     }
 
     /// One `LinkRequest` from neighbour `from`: the dedup decision and, when

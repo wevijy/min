@@ -107,3 +107,47 @@ async fn g9_does_not_touch_broadcast_path() {
     assert_eq!(mt.broadcast(b"announce".to_vec()).await, 2);
     assert_eq!(mt.broadcast(b"announce".to_vec()).await, 2);
 }
+
+/// TASK-743: a relayed frame from a neighbour on TCP and BLE goes back to
+/// neither of its addresses; by address alone the TCP copy went back. The
+/// control: a frame from another neighbour reaches both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_neighbour_on_two_interfaces_is_left_out_on_both() {
+    let ble_peer = [0x11; ADDRESS_LEN];
+    let ble = handle_with_peer(ble_peer).await;
+    let server = min_transport::serve("127.0.0.1:0", None)
+        .await
+        .expect("serve");
+    let client = tokio::net::TcpStream::connect(server.local_addr)
+        .await
+        .expect("connect");
+    let tcp = TransportAddr::Tcp(client.local_addr().expect("client addr"));
+    let mt = MultiTransport::new(vec![Iface::Server(server), Iface::Ble(ble)]);
+    // Wait for the server to register the TCP peer.
+    for _ in 0..200 {
+        if mt.broadcast(b"probe".to_vec()).await == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let all = InterfaceSet::ALL;
+    assert_eq!(
+        mt.broadcast_except_over(other_addr(), b"x".to_vec(), all)
+            .await,
+        2,
+        "control: a frame from another neighbour reaches both addresses"
+    );
+    let from = TransportAddr::Ble(ble_peer);
+    assert_eq!(
+        mt.broadcast_except_over(from, b"x".to_vec(), all).await,
+        1,
+        "by address: the TCP copy goes back"
+    );
+    assert_eq!(
+        mt.broadcast_except_neighbour_over(from, &[tcp], b"x".to_vec(), all)
+            .await,
+        0,
+        "by neighbour: no copy goes back"
+    );
+    drop(client);
+}

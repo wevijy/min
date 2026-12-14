@@ -138,6 +138,24 @@ impl<T: Transport> Transport for LinkRouted<T> {
         copies
     }
 
+    /// TASK-743: delegates as above; the default would leave out one
+    /// address of the neighbour.
+    async fn broadcast_except_neighbour_over(
+        &self,
+        from: TransportAddr,
+        also: &[TransportAddr],
+        bytes: Vec<u8>,
+        egress: min_transport::InterfaceSet,
+    ) -> usize {
+        let tag = self.tag(&bytes);
+        let copies = self
+            .inner
+            .broadcast_except_neighbour_over(from, also, bytes, egress)
+            .await;
+        self.note_tx(tag, copies);
+        copies
+    }
+
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
         let tag = self.tag(&bytes);
         let sent = self.inner.send_to(addr, bytes).await;

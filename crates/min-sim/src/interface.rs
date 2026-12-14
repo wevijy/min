@@ -62,7 +62,25 @@ impl Transport for SimInterface {
     ) -> usize {
         let except_hop = self.net.resolve_addr(except);
         self.net
-            .broadcast_over(self.id, except_hop, bytes, egress)
+            .broadcast_over(self.id, except_hop.as_slice(), bytes, egress)
+            .await
+    }
+
+    /// TASK-743: every edge of the neighbour is left out, whichever
+    /// interface it stands for.
+    async fn broadcast_except_neighbour_over(
+        &self,
+        from: TransportAddr,
+        also: &[TransportAddr],
+        bytes: Vec<u8>,
+        egress: InterfaceSet,
+    ) -> usize {
+        let except: Vec<_> = std::iter::once(&from)
+            .chain(also)
+            .filter_map(|addr| self.net.resolve_addr(*addr))
+            .collect();
+        self.net
+            .broadcast_over(self.id, &except, bytes, egress)
             .await
     }
 

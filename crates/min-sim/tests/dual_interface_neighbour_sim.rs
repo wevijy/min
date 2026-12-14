@@ -362,6 +362,27 @@ async fn echoes_to_a(dual: bool) -> (usize, usize) {
     (relayed, own)
 }
 
+/// TASK-743 AC#1: a relay leaves out the neighbour a frame came from, not
+/// only its address: A shares BLE and TCP with N, and N stops sending A's
+/// announces back to A over the other interface. Before: 12 in 30 s.
+///
+/// One echo stays: the two addresses are tied by the first frame A sends
+/// itself, heard over both, and the copy heard first is relayed before
+/// the second arrives ([`FIRST_SIGHT_ECHOES`]).
+#[test]
+fn no_announce_echoes_to_its_neighbour_on_another_interface() {
+    let (relayed, own) = paused().block_on(echoes_to_a(true));
+    assert!(own > 0, "live control: N's own announces reach A");
+    assert!(
+        relayed <= FIRST_SIGHT_ECHOES,
+        "N sent {relayed} of A's own announces back to A"
+    );
+}
+
+/// TASK-743: echoes before a dual neighbour's two addresses are tied — the
+/// relay of the frame that ties them.
+const FIRST_SIGHT_ECHOES: usize = 1;
+
 /// TASK-652 p.1 (rest) arm, run by hand: prints the echo count.
 #[test]
 #[ignore = "measurement arm, TASK-652 p.1; prints"]
@@ -370,4 +391,90 @@ fn measure_echo_over_the_second_interface() {
         let (relayed, own) = paused().block_on(echoes_to_a(dual));
         println!("TASK-652 echo dual={dual}: N to A relayed announces {relayed}, N's own {own}");
     }
+}
+
+/// TASK-743 AC#2: path answers N sends to each asker. D — A over TCP,
+/// A — N over BLE and TCP; A and N relay. N learns D's path from A. Then D
+/// drops off and A restarts knowing nothing; E connects to N. Both write D,
+/// so both ask for its path. N's path goes through A: answering A would
+/// hand A its own path back, a loop; answering E is right.
+async fn path_answers_from_n() -> (usize, usize) {
+    use min_sim::{PktCtx, PktOutcome, TraceEvent};
+    const D: NodeId = NodeId(3);
+    const E: NodeId = NodeId(4);
+    let net = SimNet::new(743);
+    let mut ifaces: Vec<_> = (0..5).map(|_| Some(net.add_node().1)).collect();
+    net.connect_via(A, R, link(), InterfaceKind::Ble);
+    net.connect_via(A, R, link(), InterfaceKind::Tcp);
+    net.connect_via(D, A, link(), InterfaceKind::Tcp);
+    let mut nodes: Vec<Node> = (0..5)
+        .map(|id| {
+            let iface = ifaces[id].take().expect("iface");
+            let relay = NodeId(id as u32) == A || NodeId(id as u32) == R;
+            spawn_node(&format!("n{id}"), iface, relay)
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    net.disconnect_via(D, A, InterfaceKind::Tcp);
+    // D's last card, held by a rate gate and let go later
+    // (`ANNOUNCE-HOLD`), must be gone before A restarts and E comes:
+    // otherwise they learn D's path from it and never ask.
+    tokio::time::sleep(D_CARD_GONE_AFTER).await;
+    let old_a = std::mem::replace(
+        &mut nodes[A.0 as usize],
+        spawn_node("a-again", net.reattach(A), true),
+    );
+    old_a.cancel.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), old_a.join).await;
+    net.connect_via(E, R, link(), InterfaceKind::Tcp);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    net.set_trace(tx);
+    let to_d = nodes[D.0 as usize].dest_hash;
+    for asker in [A, E] {
+        nodes[asker.0 as usize]
+            .cmd_tx
+            .send(plain_send_lxmf("to-d", to_d, b"there?".to_vec()))
+            .await
+            .expect("send");
+    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    for node in nodes {
+        node.cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(5), node.join).await;
+    }
+    let (mut asks, mut to_a, mut to_e) = (0, 0, 0);
+    while let Ok(rec) = rx.try_recv() {
+        let TraceEvent::Pkt {
+            from,
+            to,
+            ctx,
+            outcome: PktOutcome::Ok,
+            ..
+        } = rec.event
+        else {
+            continue;
+        };
+        match ctx {
+            Some(PktCtx::PathRequest) if to == R.0 && (from == A.0 || from == E.0) => asks += 1,
+            Some(PktCtx::PathResponse) if from == R.0 && to == A.0 => to_a += 1,
+            Some(PktCtx::PathResponse) if from == R.0 && to == E.0 => to_e += 1,
+            _ => {}
+        }
+    }
+    println!("TASK-743 path requests to N {asks}; answers from N: to A {to_a}, to E {to_e}");
+    (to_a, to_e)
+}
+
+/// TASK-743 AC#2: how long after D drops off A restarts and E connects.
+const D_CARD_GONE_AFTER: Duration = Duration::from_secs(60);
+
+/// TASK-743 AC#2: N does not answer A's path request with the path that
+/// goes through A, whichever of A's interfaces the request came by.
+#[test]
+fn a_path_request_is_not_answered_with_the_askers_own_path() {
+    let (to_a, to_e) = paused().block_on(path_answers_from_n());
+    assert!(to_e > 0, "live control: N answers E");
+    assert_eq!(to_a, 0, "N handed A its own path to D");
 }
