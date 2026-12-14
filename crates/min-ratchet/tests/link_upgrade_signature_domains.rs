@@ -398,7 +398,7 @@ const SITES: &[Site] = &[
     site(
         "min-ffi/src/backup_bundle.rs",
         PrivateBytes,
-        "apply_restore",
+        "apply_restore_with",
         None,
         "not a format: `at_rest::seal` of the restored identity file",
     ),
