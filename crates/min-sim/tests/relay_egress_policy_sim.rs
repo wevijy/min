@@ -102,7 +102,15 @@ fn spawn_node(name: &str, iface: min_sim::SimInterface, relay_phone: bool) -> No
 struct Reading {
     metered: bool,
     tcp_over_metered: bool,
+    /// TASK-652 p.6: R's battery, off the charger.
+    battery_percent: u8,
+    /// TASK-652 p.6: R's threshold.
+    min_battery_percent: u8,
 }
+
+/// TASK-652 p.6: the threshold the app sets until the user picks one
+/// (`RelayConditions.DEFAULT_THRESHOLD`).
+const ANDROID_DEFAULT_THRESHOLD: u8 = 20;
 
 /// Runs one arm; `true` iff C received A's message within the window.
 async fn delivered(r_to_c: InterfaceKind, reading: Reading) -> bool {
@@ -120,14 +128,14 @@ async fn delivered(r_to_c: InterfaceKind, reading: Reading) -> bool {
         .send(NodeCommand::SetPowerState {
             reading: BatteryReading {
                 charging: false,
-                battery_percent: 80,
+                battery_percent: reading.battery_percent,
                 metered: reading.metered,
                 local_day: 0,
                 relayed_metered_today: 0,
             },
             prefs: RelayPrefs {
                 only_when_charging: false,
-                min_battery_percent: 50,
+                min_battery_percent: reading.min_battery_percent,
                 // TASK-666: the setting is now a daily budget; this scene
                 // relays one message, far under it.
                 metered_budget_bytes: if reading.tcp_over_metered {
@@ -179,6 +187,8 @@ fn paused() -> tokio::runtime::Runtime {
 const OFF_WIFI: Reading = Reading {
     metered: true,
     tcp_over_metered: false,
+    battery_percent: 80,
+    min_battery_percent: 50,
 };
 
 #[test]
@@ -194,7 +204,7 @@ fn ble_ble_off_wifi_relays_on_battery_alone() {
 fn ble_ble_on_wifi_relays() {
     let on_wifi = Reading {
         metered: false,
-        tcp_over_metered: false,
+        ..OFF_WIFI
     };
     let got = paused().block_on(delivered(InterfaceKind::Ble, on_wifi));
     assert!(got, "the scene does not deliver even with the gate open");
@@ -214,12 +224,28 @@ fn ble_tcp_on_metered_data_does_not_relay_without_the_setting() {
 #[test]
 fn ble_tcp_on_metered_data_relays_with_the_setting() {
     let allowed = Reading {
-        metered: true,
         tcp_over_metered: true,
+        ..OFF_WIFI
     };
     let got = paused().block_on(delivered(InterfaceKind::Tcp, allowed));
     assert!(
         got,
         "the TCP-over-metered setting did not open the TCP egress"
     );
+}
+
+/// TASK-652 p.6: at the app's default threshold a phone off the charger
+/// relays BLE → BLE above it and not below it. Campaigns run every node as
+/// `NoBattery`, the first case; how many phones are in the second is a
+/// fact of the field, not of the model.
+#[test]
+fn the_default_threshold_splits_relaying_phones() {
+    let at = |battery_percent| Reading {
+        battery_percent,
+        min_battery_percent: ANDROID_DEFAULT_THRESHOLD,
+        ..OFF_WIFI
+    };
+    let above = paused().block_on(delivered(InterfaceKind::Ble, at(25)));
+    let below = paused().block_on(delivered(InterfaceKind::Ble, at(10)));
+    assert_eq!((above, below), (true, false), "(25 %, 10 %) relayed");
 }
