@@ -315,3 +315,59 @@ fn measure_a_silent_drop_against_a_loud_one() {
 
 /// The detection delay of the hand-run arm, seconds.
 const DETECT_ENV: &str = "DETECT_S";
+
+/// TASK-652 p.1 (rest): relayed announces N sends back to A, when A and N
+/// share BLE and TCP (`dual`) or TCP alone. The relay leaves out the
+/// address a frame came by, not the neighbour, so a dual neighbour may get
+/// its own announce back over the other interface.
+async fn echoes_to_a(dual: bool) -> (usize, usize) {
+    use min_sim::{PktClass, PktOutcome, TraceEvent};
+    let net = SimNet::new(652);
+    let ifaces: Vec<_> = (0..2).map(|_| net.add_node().1).collect();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    net.set_trace(tx);
+    if dual {
+        net.connect_via(A, R, link(), InterfaceKind::Ble);
+    }
+    net.connect_via(A, R, link(), InterfaceKind::Tcp);
+    let nodes: Vec<Node> = ifaces
+        .into_iter()
+        .zip([("a", false), ("n", true)])
+        .map(|(iface, (name, relay))| spawn_node(name, iface, relay))
+        .collect();
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    for node in nodes {
+        node.cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(5), node.join).await;
+    }
+    let (mut relayed, mut own) = (0, 0);
+    while let Ok(rec) = rx.try_recv() {
+        if let TraceEvent::Pkt {
+            from,
+            to,
+            class: PktClass::Announce,
+            hops,
+            outcome: PktOutcome::Ok,
+            ..
+        } = rec.event
+        {
+            if from == R.0 && to == A.0 {
+                match hops {
+                    Some(h) if h > 0 => relayed += 1,
+                    _ => own += 1,
+                }
+            }
+        }
+    }
+    (relayed, own)
+}
+
+/// TASK-652 p.1 (rest) arm, run by hand: prints the echo count.
+#[test]
+#[ignore = "measurement arm, TASK-652 p.1; prints"]
+fn measure_echo_over_the_second_interface() {
+    for dual in [false, true] {
+        let (relayed, own) = paused().block_on(echoes_to_a(dual));
+        println!("TASK-652 echo dual={dual}: N to A relayed announces {relayed}, N's own {own}");
+    }
+}
