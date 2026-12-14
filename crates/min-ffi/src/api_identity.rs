@@ -73,28 +73,7 @@ impl NodeApi {
         old_name: String,
         new_name: String,
     ) -> Result<IdentityInfo, FfiError> {
-        validate_identity_name(&old_name)?;
-        if old_name == new_name {
-            return self.identity_load(new_name);
-        }
-        // TASK-699: the new name is one an account is created under.
-        validate_backup_name(&new_name)?;
-        let turn = account_layout_turn();
-        let old = settle_account(&self.config_dir, &old_name, &mut |_| {})?;
-        if !old.identity.exists() {
-            return Err(FfiError::NotFound(old_name));
-        }
-        let new = settle_account(&self.config_dir, &new_name, &mut |_| {})?;
-        if new.identity.exists() {
-            return Err(FfiError::AlreadyExists(new_name));
-        }
-        if std::fs::symlink_metadata(&new.dir).is_ok() {
-            return Err(FfiError::AlreadyExists(new.dir.display().to_string()));
-        }
-        rename_durably(&old.dir, &new.dir, &mut |_| {})?;
-        drop(turn);
-        let id = self.read_identity(&new.identity)?;
-        build_identity_info(&new_name, &id, None)
+        self.identity_rename_with(old_name, new_name, &mut |_| {})
     }
 
     /// Show the backup mnemonic again (the identity was created with model A and

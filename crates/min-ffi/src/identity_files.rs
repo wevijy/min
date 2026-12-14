@@ -471,6 +471,117 @@ impl NodeApi {
         Ok(PrivateIdentity::from_private_bytes(&arr))
     }
 
+    /// [`NodeApi::identity_rename`] with the seam each change on disk is
+    /// reported to ([`LayoutStep`]); production passes a no-op.
+    pub(super) fn identity_rename_with(
+        &self,
+        old_name: String,
+        new_name: String,
+        seam: LayoutSeam<'_>,
+    ) -> Result<IdentityInfo, FfiError> {
+        validate_identity_name(&old_name)?;
+        if old_name == new_name {
+            return self.identity_load(new_name);
+        }
+        // TASK-699: the new name is one an account is created under.
+        validate_backup_name(&new_name)?;
+        let turn = account_layout_turn();
+        let old = settle_account(&self.config_dir, &old_name, seam)?;
+        if !old.identity.exists() {
+            return Err(FfiError::NotFound(old_name));
+        }
+        let new = settle_account(&self.config_dir, &new_name, seam)?;
+        if new.identity.exists() {
+            return Err(FfiError::AlreadyExists(new_name));
+        }
+        if std::fs::symlink_metadata(&new.dir).is_ok() {
+            return Err(FfiError::AlreadyExists(new.dir.display().to_string()));
+        }
+        // TASK-747: key files under the old name's stem go first.
+        self.settle_strays_before_rename(&old_name, &new_name, &old, seam)?;
+        rename_durably(&old.dir, &new.dir, seam)?;
+        drop(turn);
+        let id = self.read_identity(&new.identity)?;
+        build_identity_info(&new_name, &id, None)
+    }
+
+    /// TASK-747: the key files an earlier layout left under `old_name`'s
+    /// hashed stem beside its account, settled before the rename: the stem
+    /// is the name's ([`hashed_stem`]), so after the rename nothing would
+    /// find them. [`settle_account`] moves such files into the account only
+    /// when the account has no key of its own; a build before TASK-699 run
+    /// over the account (a downgrade) leaves them beside it.
+    ///
+    /// The account's key is read back first. A stray key that is the same
+    /// key is removed; its seed goes into the account when the account has
+    /// none, and is removed when it is the account's. A key or a seed that is
+    /// not the account's, or does not read, is moved to `new_name`'s stem,
+    /// seed first and key last, each move durable before the next: nothing
+    /// is removed that the account does not hold. Under the turn of
+    /// [`ACCOUNT_LAYOUT`], before the account's own rename, so a crash
+    /// between them leaves every key on disk.
+    pub(super) fn settle_strays_before_rename(
+        &self,
+        old_name: &str,
+        new_name: &str,
+        account: &AccountPaths,
+        seam: LayoutSeam<'_>,
+    ) -> Result<(), FfiError> {
+        let salt = name_salt(&self.config_dir)?;
+        let at = |name: &str, ext: &str| {
+            self.config_dir
+                .join(format!("{}.{ext}", hashed_stem(&salt, name)))
+        };
+        let (stray_id, stray_seed) = (at(old_name, IDENTITY_EXT), at(old_name, SEED_EXT));
+        if !stray_id.exists() && !stray_seed.exists() {
+            return Ok(());
+        }
+        let (to_id, to_seed) = (at(new_name, IDENTITY_EXT), at(new_name, SEED_EXT));
+        for to in [&to_id, &to_seed] {
+            if std::fs::symlink_metadata(to).is_ok() {
+                return Err(FfiError::AlreadyExists(to.display().to_string()));
+            }
+        }
+        let mine = self.read_identity(&account.identity)?;
+        let same_key = stray_id.exists()
+            && self
+                .read_identity(&stray_id)
+                .is_ok_and(|k| k.private_bytes()[..] == mine.private_bytes()[..]);
+        if !same_key {
+            if stray_seed.exists() {
+                rename_durably(&stray_seed, &to_seed, seam)?;
+            }
+            if stray_id.exists() {
+                rename_durably(&stray_id, &to_id, seam)?;
+            }
+            return Ok(());
+        }
+        if stray_seed.exists() {
+            if !account.seed.exists() {
+                rename_durably(&stray_seed, &account.seed, seam)?;
+            } else if self.same_seed(&stray_seed, &account.seed) {
+                remove_durably(&stray_seed, seam)?;
+            } else {
+                rename_durably(&stray_seed, &to_seed, seam)?;
+            }
+        }
+        remove_durably(&stray_id, seam)
+    }
+
+    /// Whether the sealed seeds at `a` and `b` open, under this device's
+    /// key, to the same entropy. Unreadable is not the same.
+    fn same_seed(&self, a: &std::path::Path, b: &std::path::Path) -> bool {
+        let Ok(Some(dek)) = self.dek_unlocked() else {
+            return false;
+        };
+        let open = |p: &std::path::Path| {
+            std::fs::read(p).ok().and_then(|buf| {
+                at_rest::unseal(&buf, &dek, MNEMONIC_AT_REST_DOMAIN, MNEMONIC_AT_REST_PLACE).ok()
+            })
+        };
+        matches!((open(a), open(b)), (Some(x), Some(y)) if x[..] == y[..])
+    }
+
     /// TASK-699: path of the sealed-entropy file, in the account directory.
     pub(super) fn seed_path(&self, name: &str) -> Result<PathBuf, FfiError> {
         seed_file_path(&self.config_dir, name)

@@ -786,3 +786,221 @@ fn the_restored_files_are_fsynced_before_the_swap() {
         steps[staged]
     );
 }
+
+// ── TASK-747: a rename leaves no key files under the old name ──────────
+
+/// Where the earlier layout kept the identity files of `name`.
+fn stem_paths(config: &Path, name: &str) -> (PathBuf, PathBuf) {
+    let stem = hashed_stem(&name_salt(config).expect("salt"), name);
+    (
+        config.join(format!("{stem}.{IDENTITY_EXT}")),
+        config.join(format!("{stem}.{SEED_EXT}")),
+    )
+}
+
+/// What a stray left beside the account under [`NAME`]'s stem is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stray {
+    /// A copy of the account's own key and seed (a build before TASK-699
+    /// that ran over the account).
+    SameKey,
+    /// Another key and its seed.
+    OtherKey,
+}
+
+/// An account [`NAME`] with `stray` beside it under the old stem; the
+/// account's info and, for [`Stray::OtherKey`], the other key's.
+fn account_with_stray(config: &Path, stray: Stray) -> (IdentityInfo, Option<IdentityInfo>) {
+    let api = NodeApi::new(config.to_string_lossy().into_owned(), Some(DEK.to_vec())).expect("api");
+    let made = api.identity_create(NAME.into(), false).expect("identity");
+    let (old_id, old_seed) = stem_paths(config, NAME);
+    let other = match stray {
+        Stray::SameKey => {
+            for (file, to) in [
+                (ACCOUNT_IDENTITY_FILE, &old_id),
+                (ACCOUNT_SEED_FILE, &old_seed),
+            ] {
+                std::fs::copy(config.join(NAME).join(file), to).expect("copy");
+            }
+            None
+        }
+        Stray::OtherKey => {
+            let carol = api.identity_create("carol".into(), false).expect("carol");
+            for (file, to) in [
+                (ACCOUNT_IDENTITY_FILE, &old_id),
+                (ACCOUNT_SEED_FILE, &old_seed),
+            ] {
+                std::fs::rename(config.join("carol").join(file), to).expect("move");
+            }
+            std::fs::remove_dir(config.join("carol")).expect("carol dir");
+            Some(carol)
+        }
+    };
+    (made, other)
+}
+
+/// Every key on disk under `config` that opens with [`DEK`]: the account
+/// files of each directory and the stem files, as identity hashes.
+fn keys_on_disk(config: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(config).expect("config") {
+        let path = e.expect("entry").path();
+        let file = if path.is_dir() {
+            path.join(ACCOUNT_IDENTITY_FILE)
+        } else if path.extension().is_some_and(|x| x == IDENTITY_EXT) {
+            path
+        } else {
+            continue;
+        };
+        if let Ok(id) = NodeApi::read_identity_with_dek(&file, Some(DEK)) {
+            out.push(id.public().hex_hash());
+        }
+    }
+    out.sort();
+    out
+}
+
+/// TASK-747 AC#1: a rename leaves no key file under the old name's stem.
+/// M's scene (TASK-731): the account on the current layout, its key and
+/// seed also under the old stem in `config_dir`, as a build before
+/// TASK-699 leaves them. A copy of the account's own key goes; another key
+/// is kept, under the new name's stem. Either way the account opens under
+/// the new name with its key and phrase.
+#[test]
+fn a_rename_leaves_no_old_key_files() {
+    let mut wrong = Vec::new();
+    for stray in [Stray::SameKey, Stray::OtherKey] {
+        let dir = scene_dir("rename-stray");
+        let config = dir.join("config");
+        let (made, other) = account_with_stray(&config, stray);
+        let (old_id, old_seed) = stem_paths(&config, NAME);
+        assert!(
+            old_id.is_file() && old_seed.is_file(),
+            "the scene: {stray:?} under the old stem"
+        );
+        let api =
+            NodeApi::new(config.to_string_lossy().into_owned(), Some(DEK.to_vec())).expect("api");
+        let renamed = api.identity_rename(NAME.into(), "bob".into());
+        let loaded = api.identity_load("bob".into()).map(|i| i.identity_hash_hex);
+        let phrase = api.identity_mnemonic("bob".into());
+        drop(api);
+        let (new_id, new_seed) = stem_paths(&config, "bob");
+        let left = (old_id.exists(), old_seed.exists());
+        let carried = (new_id.exists(), new_seed.exists());
+        let keys = keys_on_disk(&config);
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = renamed {
+            wrong.push(format!("{stray:?}: rename {e:?}"));
+        }
+        if left != (false, false) {
+            wrong.push(format!(
+                "{stray:?}: under the old stem (key, seed) = {left:?}"
+            ));
+        }
+        if loaded.as_ref().ok() != Some(&made.identity_hash_hex)
+            || phrase.as_ref().ok() != made.mnemonic.as_ref()
+        {
+            wrong.push(format!(
+                "{stray:?}: bob opens {loaded:?}, phrase ok {}",
+                phrase.as_ref().ok() == made.mnemonic.as_ref()
+            ));
+        }
+        let want_carried = (stray == Stray::OtherKey, stray == Stray::OtherKey);
+        if carried != want_carried {
+            wrong.push(format!(
+                "{stray:?}: under the new stem (key, seed) = {carried:?}, want {want_carried:?}"
+            ));
+        }
+        let mut want_keys = vec![made.identity_hash_hex.clone()];
+        want_keys.extend(other.map(|o| o.identity_hash_hex));
+        want_keys.sort();
+        if keys != want_keys {
+            wrong.push(format!(
+                "{stray:?}: keys on disk {keys:?}, want {want_keys:?}"
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// TASK-747 AC#1: a rename cut right after any step that changes the disk
+/// loses no key: the account opens under the old name or the new with its
+/// key and phrase, and every key that was on disk still opens from it.
+#[test]
+fn a_rename_cut_at_any_step_loses_no_key() {
+    let mut wrong = Vec::new();
+    let mut exercised = 0;
+    for stray in [Stray::SameKey, Stray::OtherKey] {
+        let rename = |config: &Path, cut: Option<usize>| {
+            let api = NodeApi::new(config.to_string_lossy().into_owned(), Some(DEK.to_vec()))
+                .expect("api");
+            let mut steps = Vec::new();
+            let mut changes = 0;
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                api.identity_rename_with(NAME.into(), "bob".into(), &mut |step| {
+                    if step.changes_disk() {
+                        steps.push(step.clone());
+                        changes += 1;
+                        if Some(changes) == cut {
+                            std::panic::resume_unwind(Box::new(Crash));
+                        }
+                    }
+                })
+                .map(drop)
+            }));
+            match (cut, outcome) {
+                (None, Ok(Ok(()))) => {}
+                (Some(_), Err(crash)) if crash.is::<Crash>() => {}
+                (cut, other) => panic!("cut {cut:?}: the rename ended with {other:?}"),
+            }
+            steps
+        };
+        let dir = scene_dir("rename-count");
+        let config = dir.join("config");
+        account_with_stray(&config, stray);
+        let steps = rename(&config, None);
+        let _ = std::fs::remove_dir_all(&dir);
+        if steps.len() < 2 {
+            wrong.push(format!("{stray:?}: the rename took {steps:?}"));
+        }
+        for (k, step) in steps.iter().enumerate() {
+            let dir = scene_dir("rename-cut");
+            let config = dir.join("config");
+            let (made, other) = account_with_stray(&config, stray);
+            let before = keys_on_disk(&config);
+            rename(&config, Some(k + 1));
+            exercised += 1;
+            let api = NodeApi::new(config.to_string_lossy().into_owned(), Some(DEK.to_vec()))
+                .expect("api");
+            let opens = [NAME, "bob"].into_iter().find(|name| {
+                api.identity_load((*name).into())
+                    .is_ok_and(|i| i.identity_hash_hex == made.identity_hash_hex)
+                    && api.identity_mnemonic((*name).into()).ok() == made.mnemonic
+            });
+            drop(api);
+            let after = keys_on_disk(&config);
+            let _ = std::fs::remove_dir_all(&dir);
+            let lost: Vec<_> = before.iter().filter(|k| !after.contains(k)).collect();
+            if opens.is_none() || !lost.is_empty() {
+                wrong.push(format!(
+                    "{stray:?}, cut {}/{} after {step:?}: account opens under {opens:?}, keys lost {lost:?}",
+                    k + 1,
+                    steps.len()
+                ));
+            }
+            let _ = other;
+        }
+    }
+    assert!(exercised >= 4, "cuts exercised: {exercised}");
+    assert!(
+        wrong.is_empty(),
+        "{} of {exercised} cuts:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}

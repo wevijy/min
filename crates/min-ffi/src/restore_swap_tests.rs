@@ -526,8 +526,23 @@ fn a_rename_to_a_name_a_backup_refuses_is_refused() {
 /// rename and in a backup. Names that only look alike are the control.
 #[test]
 fn names_of_app_files_are_refused() {
-    let app_files = ["config.toml", "CONFIG.TOML", "logs", "Logs"];
-    let plain = ["config", "config.toml.old", "my-logs", "logs2"];
+    // TASK-747: and `profileInstalled`, androidx profileinstaller's file.
+    let app_files = [
+        "config.toml",
+        "CONFIG.TOML",
+        "logs",
+        "Logs",
+        "profileInstalled",
+        "PROFILEINSTALLED",
+    ];
+    let plain = [
+        "config",
+        "config.toml.old",
+        "my-logs",
+        "logs2",
+        "profile",
+        "profileInstalled2",
+    ];
     let dir = scene_dir("app-files");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(DEK.to_vec())).expect("api");
     api.identity_create("bob".into(), false).expect("bob");
@@ -602,6 +617,7 @@ fn a_refused_name_is_given_its_reason() {
         ("bob.identity_salt", ending(".identity_salt")),
         ("config.toml", AppFile),
         ("LOGS", AppFile),
+        ("profileInstalled", AppFile),
     ];
     let mut wrong = Vec::new();
     for (name, want) in &expected {

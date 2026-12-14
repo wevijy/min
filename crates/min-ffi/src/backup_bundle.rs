@@ -523,6 +523,10 @@ const APP_RESTORE_STAGING_DIR: &str = ".restore-staging";
 /// logs, a directory in `config_dir` beside the accounts.
 const APP_LOGS_DIR: &str = "logs";
 
+/// TASK-747: the file androidx profileinstaller writes in `config_dir`
+/// (`files/profileInstalled`), lower-cased as the rule compares.
+const APP_PROFILE_INSTALLED_FILE: &str = "profileinstalled";
+
 /// TASK-731: why an account cannot be created or renamed under a name, so
 /// the screen says it before the button is pressed. One rule:
 /// [`validate_backup_name`] refuses a name exactly when
@@ -548,7 +552,7 @@ pub enum NameRefusal {
         ending: String,
     },
     /// The name is, in any case, the name of a file or directory the app
-    /// keeps in `config_dir`: `config.toml` or `logs`.
+    /// keeps in `config_dir`: `config.toml`, `logs` or (TASK-747) `profileInstalled`.
     AppFile,
 }
 
@@ -570,7 +574,7 @@ pub(super) fn backup_name_refusal(name: &str) -> Option<NameRefusal> {
         return Some(NameRefusal::LeadingDot);
     }
     let lower = name.to_ascii_lowercase();
-    if [NODE_CONFIG_FILE, APP_LOGS_DIR].contains(&lower.as_str()) {
+    if [NODE_CONFIG_FILE, APP_LOGS_DIR, APP_PROFILE_INSTALLED_FILE].contains(&lower.as_str()) {
         return Some(NameRefusal::AppFile);
     }
     let ext = [
