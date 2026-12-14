@@ -2366,6 +2366,17 @@ async fn a_rendezvous_path_lives_one_period() {
     );
 }
 
+/// TASK-743: test addresses lie on BLE when odd, on TCP when even.
+impl OnInterface for u8 {
+    fn interface(&self) -> min_transport::InterfaceKind {
+        if self % 2 == 1 {
+            min_transport::InterfaceKind::Ble
+        } else {
+            min_transport::InterfaceKind::Tcp
+        }
+    }
+}
+
 /// TASK-743: an address that carried an identity's own announce is left
 /// out of that identity's announces; a claim ties two addresses only when
 /// they share it, and goes with its address.
@@ -2401,9 +2412,25 @@ fn a_claim_never_ties_through_a_third_address() {
     aliases.note_own_announce(b, honest_b, t0);
     aliases.note_own_announce(a, replayer, t0);
     aliases.note_own_announce(b, replayer, t0);
-    assert!(aliases.same(&honest_a, &replayer));
     assert!(!aliases.same(&honest_a, &honest_b));
     assert!(!aliases.addresses_of(&a).contains(&honest_b));
+}
+
+/// TASK-743 security review: an identity claimed by two addresses on one
+/// interface ties nothing; a neighbour holds one address per interface.
+#[test]
+fn a_contested_claim_ties_nothing() {
+    let mut aliases: NeighbourAliases<u8> = NeighbourAliases::default();
+    let t0 = Instant::now();
+    let (ble, tcp, replayer_tcp) = (1u8, 2u8, 4u8);
+    let a = [0xA1; 64];
+    aliases.note_own_announce(a, ble, t0);
+    aliases.note_own_announce(a, tcp, t0);
+    assert!(aliases.same(&ble, &tcp), "a dual neighbour");
+    aliases.note_own_announce(a, replayer_tcp, t0);
+    assert!(!aliases.same(&ble, &tcp), "contested");
+    assert!(!aliases.same(&ble, &replayer_tcp), "contested");
+    assert!(!aliases.same(&tcp, &replayer_tcp), "one interface");
 }
 
 /// TASK-743: a claim expires, and an address holds a bounded number.

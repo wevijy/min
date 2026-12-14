@@ -312,17 +312,6 @@ pub(super) async fn on_packet<T: Transport>(
     } = *env;
     let lxmf = my_lxmf_dest.hash;
     let propagation = my_propagation_dest.as_ref().map(|d| d.hash);
-    // TASK-743: an own announce (`hops` 0) is noted as its identity's
-    // claim on `from` before any gate below can drop the copy: the relay
-    // fan-out and the path answer go by neighbour, not by address.
-    if let IncomingPacket::Announce(a) = &*packet {
-        if a.hops == 0 {
-            state
-                .relay
-                .aliases
-                .note_own_announce(a.public_key, from, clock.now());
-        }
-    }
     // SEC-10: pre-verify rate limit on announces per transport source. It stops the
     // CPU vector (Ed25519 verify) and the IO vector (relay broadcast) before
     // dispatch.
@@ -402,6 +391,16 @@ pub(super) async fn on_packet<T: Transport>(
             }
             recv_announce::hold_refused_announce(a, from, state);
             return;
+        }
+        // TASK-743: an own announce (`hops` 0) whose signature holds is its
+        // identity's claim on `from`: the relay fan-out and the path answer
+        // go by neighbour, not by address. After both gates above, since
+        // the check is an Ed25519 verify.
+        if a.hops == 0 && a.verify(None).is_ok() {
+            state
+                .relay
+                .aliases
+                .note_own_announce(a.public_key, from, clock.now());
         }
     }
     // `TRANSPORT-BATTERY-AWARE`: `TransportMode::Off` still

@@ -571,3 +571,109 @@ fn a_replayed_own_announce_does_not_cut_two_neighbours_apart() {
          against {ctl_b} and {ctl_a} without it"
     );
 }
+
+/// TASK-743 security review (2): C, a node N hears over TCP, brings N the
+/// path to D (it passes on D's first announce) and replays X's own
+/// announces as its own. X restarts knowing nothing, then writes D, so it
+/// asks N for D's path. Returns N's path answers to X.
+async fn answers_to_x_with_a_claimer(replayer: bool) -> usize {
+    use min_sim::{PktCtx, PktOutcome, TraceEvent};
+    use min_transport::{IncomingPacket, Transport, TransportEvent};
+    const X: NodeId = A;
+    const C: NodeId = NodeId(2);
+    const D: NodeId = NodeId(3);
+    let net = SimNet::new(7432);
+    let mut ifaces: Vec<_> = (0..4).map(|_| Some(net.add_node().1)).collect();
+    net.connect_via(X, R, link(), InterfaceKind::Tcp);
+    net.connect_via(C, R, link(), InterfaceKind::Tcp);
+    net.connect_via(D, C, link(), InterfaceKind::Tcp);
+    let mut c_iface = ifaces[C.0 as usize].take().expect("c iface");
+    let mut nodes: Vec<Option<Node>> = (0..4)
+        .map(|id| {
+            ifaces[id]
+                .take()
+                .map(|iface| spawn_node(&format!("n{id}"), iface, NodeId(id as u32) == R))
+        })
+        .collect();
+    let d_dest = nodes[D.0 as usize].as_ref().expect("d").dest_hash;
+    let n_dest = nodes[R.0 as usize].as_ref().expect("n").dest_hash;
+    let c_task = tokio::spawn(async move {
+        let mut n_addr = None;
+        let mut d_passed = false;
+        while let Some(ev) = c_iface.recv().await {
+            let TransportEvent::Packet { from, packet } = ev else {
+                continue;
+            };
+            let IncomingPacket::Announce(mut a) = *packet else {
+                continue;
+            };
+            if a.destination_hash == n_dest {
+                n_addr = Some(from);
+            }
+            let Some(to) = n_addr else { continue };
+            if a.destination_hash == d_dest && a.hops == 0 && !d_passed {
+                d_passed = true;
+                a.hops = 1;
+                a.relayed = true;
+                let _ = c_iface.send_to(to, a.to_bytes()).await;
+            } else if replayer && from == to && a.hops > 0 && a.destination_hash != d_dest {
+                a.hops = 0;
+                a.relayed = false;
+                let _ = c_iface.send_to(to, a.to_bytes()).await;
+            }
+        }
+    });
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let old_x = nodes[X.0 as usize].take().expect("x");
+    old_x.cancel.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), old_x.join).await;
+    nodes[X.0 as usize] = Some(spawn_node("x-again", net.reattach(X), false));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    net.set_trace(tx);
+    nodes[X.0 as usize]
+        .as_ref()
+        .expect("x")
+        .cmd_tx
+        .send(plain_send_lxmf("to-d", d_dest, b"there?".to_vec()))
+        .await
+        .expect("send");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    for node in nodes.into_iter().flatten() {
+        node.cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(5), node.join).await;
+    }
+    c_task.abort();
+    let (mut asks, mut answers) = (0, 0);
+    while let Ok(rec) = rx.try_recv() {
+        if let TraceEvent::Pkt {
+            from,
+            to,
+            ctx,
+            outcome: PktOutcome::Ok,
+            ..
+        } = rec.event
+        {
+            match ctx {
+                Some(PktCtx::PathRequest) if from == X.0 && to == R.0 => asks += 1,
+                Some(PktCtx::PathResponse) if from == R.0 && to == X.0 => answers += 1,
+                _ => {}
+            }
+        }
+    }
+    println!("TASK-743 claimer replayer={replayer}: X asked {asks}, N answered X {answers}");
+    answers
+}
+
+/// TASK-743 security review (2): a node that claims X's identity does not
+/// make N refuse X the path that runs through that node.
+#[test]
+fn a_claim_of_a_neighbours_identity_does_not_cost_it_path_answers() {
+    let control = paused().block_on(answers_to_x_with_a_claimer(false));
+    let attacked = paused().block_on(answers_to_x_with_a_claimer(true));
+    assert!(control > 0, "live control: N answers X");
+    assert!(
+        attacked >= control,
+        "N answered X {attacked} times with the claimer, {control} without"
+    );
+}

@@ -1728,6 +1728,19 @@ pub const NEIGHBOUR_CLAIMS_PER_ADDR: usize = 4;
 /// goes.
 pub const NEIGHBOUR_CLAIM_ADDRS_MAX: usize = 256;
 
+/// TASK-743: the interface an address lies on; a neighbour holds one
+/// address per interface.
+pub trait OnInterface {
+    /// The interface of this address.
+    fn interface(&self) -> min_transport::InterfaceKind;
+}
+
+impl OnInterface for min_transport::TransportAddr {
+    fn interface(&self) -> min_transport::InterfaceKind {
+        min_transport::InterfaceKind::of(self)
+    }
+}
+
 /// TASK-743: one identity's key, the public key its announces carry.
 pub type ClaimedIdentity = [u8; min_packet::announce::PUBLIC_KEY_LEN];
 
@@ -1745,13 +1758,24 @@ pub type ClaimedIdentity = [u8; min_packet::announce::PUBLIC_KEY_LEN];
 /// - an announce of identity I is not relayed back to any address that
 ///   claimed I ([`Self::addresses_of`]): the claimant goes without I's
 ///   announces;
-/// - two addresses are one neighbour only when they share a claim
-///   ([`Self::same`]), never through a third address. A tie by a shared
-///   frame, merged transitively, let one replaying node cut two honest
-///   neighbours apart (security review 2026-12-14; the scene
-///   `a_replayed_own_announce_does_not_cut_two_neighbours_apart`: 3 → 0).
+/// - two addresses are one neighbour ([`Self::same`]) only when they lie on
+///   different interfaces and share a claim that no two addresses on one
+///   interface make: a neighbour holds one address per interface, so a
+///   second claimant there is a replay, and that identity ties nothing.
+///   Never through a third address. A tie by a shared frame, merged
+///   transitively, let one replaying node cut two honest neighbours apart
+///   (`a_replayed_own_announce_does_not_cut_two_neighbours_apart`: 3 → 0),
+///   and a replayer on the victim's interface made N refuse the victim a
+///   path answer (`a_claim_of_a_neighbours_identity_does_not_cost_it_path_answers`:
+///   1 → 0; security reviews 2026-12-14). Left open: a replayer on an
+///   interface the victim does not use toward us looks like its second
+///   radio; it can make us refuse the victim answers for paths whose next
+///   hop is the replayer itself, a path through the replayer, and the
+///   request is still passed on.
 ///
-/// No claim routes anything to an address (TASK-195).
+/// Claims are recorded only for an announce whose signature holds
+/// (`recv::on_packet`), after the per-source and node-wide gates. No claim
+/// routes anything to an address (TASK-195).
 pub struct NeighbourAliases<A> {
     /// Address → the identities whose own announce came by it, and when last.
     claims: HashMap<A, Vec<(ClaimedIdentity, Instant)>>,
@@ -1808,15 +1832,36 @@ impl<A: Copy + Eq + std::hash::Hash> NeighbourAliases<A> {
             .collect()
     }
 
-    /// Whether `a` and `b` are one neighbour: the same address, or two
-    /// sharing a claim.
-    pub fn same(&self, a: &A, b: &A) -> bool {
-        a == b
-            || self
-                .claims
-                .get(a)
-                .zip(self.claims.get(b))
-                .is_some_and(|(x, y)| x.iter().any(|(i, _)| y.iter().any(|(j, _)| i == j)))
+    /// Whether `a` and `b` are one neighbour: the same address, or two on
+    /// different interfaces sharing a claim no other address on either
+    /// interface makes.
+    pub fn same(&self, a: &A, b: &A) -> bool
+    where
+        A: OnInterface,
+    {
+        if a == b {
+            return true;
+        }
+        if a.interface() == b.interface() {
+            return false;
+        }
+        let (Some(x), Some(y)) = (self.claims.get(a), self.claims.get(b)) else {
+            return false;
+        };
+        x.iter()
+            .filter(|(i, _)| y.iter().any(|(j, _)| i == j))
+            .any(|(i, _)| !self.contested(i))
+    }
+
+    /// Whether two addresses on one interface claim `identity`.
+    fn contested(&self, identity: &ClaimedIdentity) -> bool
+    where
+        A: OnInterface,
+    {
+        let addrs = self.addresses_of(identity);
+        let kinds: std::collections::HashSet<_> =
+            addrs.iter().map(OnInterface::interface).collect();
+        kinds.len() != addrs.len()
     }
 
     /// `addr` is gone; its claims go with it.
@@ -1905,7 +1950,10 @@ impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
     /// TASK-625: whether `asker` is the neighbour our path to `dest` came
     /// from, so answering it from our table would hand it its own path.
     /// TASK-743: over any of its interfaces.
-    pub fn next_hop_is(&self, dest: &[u8; ADDRESS_LEN], asker: &A) -> bool {
+    pub fn next_hop_is(&self, dest: &[u8; ADDRESS_LEN], asker: &A) -> bool
+    where
+        A: OnInterface,
+    {
         self.next_hops
             .get(dest)
             .is_some_and(|(hop, _)| self.aliases.same(hop, asker))
