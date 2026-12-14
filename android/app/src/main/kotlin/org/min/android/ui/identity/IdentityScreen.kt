@@ -40,7 +40,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -52,6 +55,8 @@ import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.recovery.wipeAllData
 import org.min.android.ui.recovery.WipeAllDialog
+import uniffi.min_ffi.NameRefusal
+import uniffi.min_ffi.identityNameRefusal
 import org.min.android.media.AvatarEncoding
 import org.min.android.media.encodeAvatar
 import org.min.android.security.sealedContactPrefs
@@ -450,15 +455,19 @@ private fun PhotoDialog(onPick: () -> Unit, onRemove: () -> Unit, onDismiss: () 
  * successful save.
  */
 @Composable
-private fun EditNameDialog(
+internal fun EditNameDialog(
     currentName: String,
     renameState: RenameUi,
     onSave: (String) -> Unit,
     onDismiss: () -> Unit,
+    nameRule: (String) -> NameRefusal? = ::identityNameRefusal,
 ) {
     var draft by rememberSaveable { mutableStateOf(currentName) }
     var tried by rememberSaveable { mutableStateOf(false) }
     val trimmed = draft.trim()
+    // TASK-731: why the core would refuse the new name, said while it is typed.
+    // The current name is not a new one: an earlier build may have taken it.
+    val refusal = rememberNameRefusal(draft, nameRule).takeUnless { trimmed == currentName }
     val saving = renameState == RenameUi.Saving
     val nameMissing = tried && trimmed.isEmpty()
     // TASK-558: the dialog of the app's system (stray tap asks once something
@@ -479,11 +488,21 @@ private fun EditNameDialog(
                     enabled = !saving,
                     label = { Text(stringResource(R.string.onb_name_label)) },
                     placeholder = { Text(stringResource(R.string.id_name_hint)) },
-                    isError = nameMissing,
-                    supportingText = if (nameMissing) {
-                        { Text(stringResource(R.string.form_name_required)) }
-                    } else {
-                        null
+                    isError = nameMissing || refusal != null,
+                    supportingText = when {
+                        nameMissing -> {
+                            { Text(stringResource(R.string.form_name_required)) }
+                        }
+                        // TASK-731: why the core refuses the new name, before «Save».
+                        refusal != null -> {
+                            {
+                                Text(
+                                    nameRefusalText(refusal),
+                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                )
+                            }
+                        }
+                        else -> null
                     },
                 )
                 if (renameState is RenameUi.Blocked) {
@@ -504,6 +523,8 @@ private fun EditNameDialog(
                     when {
                         trimmed.isEmpty() -> Unit
                         trimmed == currentName -> onDismiss()
+                        // Said at the field already; the press saves nothing.
+                        refusal != null -> Unit
                         else -> onSave(trimmed)
                     }
                 },

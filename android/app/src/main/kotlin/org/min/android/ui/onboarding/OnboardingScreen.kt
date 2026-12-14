@@ -64,6 +64,10 @@ import org.min.android.ui.components.SecretOnScreen
 import org.min.android.ui.components.TonalButton
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
+import org.min.android.ui.identity.rememberNameRefusal
+import org.min.android.ui.identity.nameRefusalText
+import uniffi.min_ffi.NameRefusal
+import uniffi.min_ffi.identityNameRefusal
 
 /** The onboarding steps; the numbers are saved state, so they stay as they were. */
 internal object OnboardingStep {
@@ -215,6 +219,7 @@ fun OnboardingScreen(
             onComplete()
         },
         onStep = { step = it },
+        nameRule = ::identityNameRefusal,
     )
 }
 
@@ -250,6 +255,9 @@ internal fun OnboardingContent(
     onCheckPassed: () -> Unit = {},
     onCheckLater: () -> Unit = {},
     onStep: (Int) -> Unit = {},
+    // TASK-731: the core's name rule; the screen passes it, a JVM render
+    // (no `libmin_ffi`) keeps the default that refuses nothing.
+    nameRule: (String) -> NameRefusal? = { null },
 ) {
     // TASK-561: Back walks the steps back instead of being swallowed. The
     // account already exists by screen 2, so the name step it returns to
@@ -261,7 +269,16 @@ internal fun OnboardingContent(
     var tried by rememberSaveable { mutableStateOf(false) }
     // TASK-561: Back from screen 2 returns here with the account made.
     val created = ui.done && ui.mnemonic != null
-    val submit = { if (!created && name.isBlank()) tried = true else onStart() }
+    // TASK-731: why the core would refuse the name, said while it is typed.
+    val refusal = rememberNameRefusal(name, nameRule).takeUnless { created }
+    // A refused name is said at the field already; the press makes nothing.
+    val submit = {
+        when {
+            !created && name.isBlank() -> tried = true
+            refusal != null -> Unit
+            else -> onStart()
+        }
+    }
     // TASK-690: the phrase is hidden until "Show"; not saved state, so a
     // recreated screen hides it again.
     var phraseShown by remember { mutableStateOf(false) }
@@ -308,6 +325,7 @@ internal fun OnboardingContent(
                     name = name,
                     onName = onName,
                     nameMissing = tried && name.isBlank(),
+                    refusal = refusal,
                     onDone = submit,
                     created = created,
                 )
@@ -443,6 +461,7 @@ private fun Step0(
     nameMissing: Boolean,
     onDone: () -> Unit,
     created: Boolean = false,
+    refusal: NameRefusal? = null,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -474,7 +493,7 @@ private fun Step0(
             label = { Text(stringResource(R.string.onb_name_label)) },
             // TASK-561: once the account exists, the name is changed in Settings.
             readOnly = created,
-            isError = nameMissing,
+            isError = nameMissing || refusal != null,
             supportingText = when {
                 nameMissing -> {
                     {
@@ -483,6 +502,17 @@ private fun Step0(
                             modifier = Modifier
                                 .semantics { liveRegion = LiveRegionMode.Polite }
                                 .onboardingTag(OnboardingElement.NAME_REQUIRED),
+                        )
+                    }
+                }
+                // TASK-731: why the core refuses the name, before «Create».
+                refusal != null -> {
+                    {
+                        Text(
+                            nameRefusalText(refusal),
+                            modifier = Modifier
+                                .semantics { liveRegion = LiveRegionMode.Polite }
+                                .onboardingTag(OnboardingElement.NAME_REFUSED),
                         )
                     }
                 }

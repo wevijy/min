@@ -41,6 +41,9 @@ enum class OnboardingElement(val part: OnboardingPart) {
     NAME_HINT(OnboardingPart.NAME),
     NAME_REQUIRED(OnboardingPart.NAME),
     NAME_FIXED(OnboardingPart.NAME),
+
+    /** TASK-731: why the core refuses the typed name, before «Create». */
+    NAME_REFUSED(OnboardingPart.NAME),
     START(OnboardingPart.NAME),
     HAVE_ACCOUNT(OnboardingPart.NAME),
     BUSY(OnboardingPart.NAME),

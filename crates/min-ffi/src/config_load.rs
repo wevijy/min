@@ -14,7 +14,8 @@ impl NodeApi {
     /// `FFI-CONFIG-ERRORS-SWALLOWED`: the fact of substitution is remembered in
     /// [`NodeApi::config_fallback`], otherwise it stays only in logcat.
     pub(super) fn load_config(&self) -> min_node::config::Config {
-        let (config, fallback) = Self::load_config_reporting(&self.config_dir.join("config.toml"));
+        let (config, fallback) =
+            Self::load_config_reporting(&self.config_dir.join(NODE_CONFIG_FILE));
         self.remember_config_fallback(fallback);
         config
     }

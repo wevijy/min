@@ -104,7 +104,10 @@ pub use api_files::{
     ImportedFile,
 };
 use backup_bundle::*;
-pub use backup_bundle::{backup_export, backup_import_apply, backup_import_parse, BackupContent};
+pub use backup_bundle::{
+    backup_export, backup_import_apply, backup_import_parse, identity_name_refusal, BackupContent,
+    NameRefusal,
+};
 pub use backup_stream::{
     backup_export_fd, backup_import_apply_fd, backup_read_head, BackupRestored, BackupWritten,
 };
@@ -134,6 +137,8 @@ use tcp_peer::*;
 pub use tcp_peer::{probe_node, EndpointHint, TcpPeer};
 pub use tls::{install_platform_tls, PlatformTlsConnector, PlatformTlsEngine, TlsEngineError};
 
+/// TASK-731: the node's config in `config_dir`, beside the accounts.
+const NODE_CONFIG_FILE: &str = "config.toml";
 const IDENTITY_EXT: &str = "identity";
 /// IDEXPORT base-2: sealed-entropy file (separate at-rest domain) alongside
 /// the identity file — lets the backup mnemonic be shown again.
@@ -1122,7 +1127,7 @@ impl NodeApi {
     ) -> Result<(PrivateIdentity, min_store::Store, min_node::config::Config), FfiError> {
         let config_dir = self.config_dir.clone();
         let identity = identity.to_string();
-        let config_path = self.config_dir.join("config.toml");
+        let config_path = self.config_dir.join(NODE_CONFIG_FILE);
         let dek = self.dek_unlocked();
         let (me, store, config, fallback) = tokio::task::spawn_blocking(move || {
             let id_path = identity_file_path(&config_dir, &identity)?;

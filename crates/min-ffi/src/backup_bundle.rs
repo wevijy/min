@@ -519,20 +519,60 @@ pub(super) fn ensure_absent_or_kind(path: &std::path::Path, dir: bool) -> Result
 /// previous account before a restore, in the same directory.
 const APP_RESTORE_STAGING_DIR: &str = ".restore-staging";
 
+/// TASK-731: Kotlin's `DiagJournal.DIR` and `CrashLog.DIR`: the app's
+/// logs, a directory in `config_dir` beside the accounts.
+const APP_LOGS_DIR: &str = "logs";
+
+/// TASK-731: why an account cannot be created or renamed under a name, so
+/// the screen says it before the button is pressed. One rule:
+/// [`validate_backup_name`] refuses a name exactly when
+/// [`backup_name_refusal`] gives one of these.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NameRefusal {
+    /// The name is empty.
+    Empty,
+    /// The name holds `/` or `\`.
+    Separator,
+    /// The name is longer than `max_bytes` bytes of UTF-8.
+    TooLong {
+        /// The ceiling, [`MAX_IDENTITY_NAME_BYTES`].
+        max_bytes: u32,
+    },
+    /// The name starts with `.` (`.` and `..` included).
+    LeadingDot,
+    /// The name ends, in any case, like a file the identity, the store or
+    /// a restore keeps beside the account; `ending` is that ending as Min
+    /// writes it, for example `-files`.
+    ReservedEnding {
+        /// The ending, for example `-files`.
+        ending: String,
+    },
+    /// The name is, in any case, the name of a file or directory the app
+    /// keeps in `config_dir`: `config.toml` or `logs`.
+    AppFile,
+}
+
+/// TASK-731: why [`validate_backup_name`] refuses `name`, or `None` when it
+/// takes it.
+///
 /// TASK-684 review: an account name read from a backup, which may come
 /// from someone else. On top of [`validate_identity_name`] it may not
 /// start with `.` (the salt file, the app's staging directory, `..`) or
 /// end, in any case, with the extension of a file the identity or a
 /// restore keeps in `config_dir` or with the suffix of a store sidecar:
-/// such a name would put the store directory on one of them.
-///
-/// TASK-699: the one rule for every name an account is created under:
-/// `identity_create` and the new name of `identity_rename` apply it too,
-/// so no account is made that its own backup would refuse. Loading an
-/// existing account does not, whose name an earlier build took.
-pub(super) fn validate_backup_name(name: &str) -> Result<(), FfiError> {
-    validate_identity_name(name)?;
+/// such a name would put the store directory on one of them. TASK-731: nor
+/// may it be the name of a file the app keeps there.
+pub(super) fn backup_name_refusal(name: &str) -> Option<NameRefusal> {
+    if let Some(refusal) = identity_name_shape_refusal(name) {
+        return Some(refusal);
+    }
+    if name.starts_with('.') {
+        return Some(NameRefusal::LeadingDot);
+    }
     let lower = name.to_ascii_lowercase();
+    if [NODE_CONFIG_FILE, APP_LOGS_DIR].contains(&lower.as_str()) {
+        return Some(NameRefusal::AppFile);
+    }
     let ext = [
         IDENTITY_EXT,
         SEED_EXT,
@@ -542,7 +582,8 @@ pub(super) fn validate_backup_name(name: &str) -> Result<(), FfiError> {
         // Earlier builds of `NodeApi::atomic_write_0600` staged every write
         // as `<path>.tmp`; a crash may have left one.
         "tmp",
-    ];
+    ]
+    .map(|e| format!(".{e}"));
     let suffixes = [
         IDENTITY_NAME_SALT_FILE,
         APP_RESTORE_STAGING_DIR,
@@ -550,16 +591,42 @@ pub(super) fn validate_backup_name(name: &str) -> Result<(), FfiError> {
         min_store::own_prekeys::OWN_PREKEYS_SUFFIX,
         min_store::pair_secrets::PAIR_SECRETS_SUFFIX,
     ];
-    let reserved = name.starts_with('.')
-        || ext.iter().any(|e| lower.ends_with(&format!(".{e}")))
-        || suffixes
-            .iter()
-            .chain(STORE_DB_FAMILY.iter().filter(|s| !s.is_empty()))
-            .any(|s| lower.ends_with(s));
-    if reserved {
+    // The longest ending that matches is the one to name: `-pn-files`,
+    // not the `-files` inside it.
+    ext.iter()
+        .map(String::as_str)
+        .chain(suffixes)
+        .chain(STORE_DB_FAMILY.iter().copied().filter(|s| !s.is_empty()))
+        .filter(|ending| lower.ends_with(ending))
+        .max_by_key(|ending| ending.len())
+        .map(|ending| NameRefusal::ReservedEnding {
+            ending: ending.to_string(),
+        })
+}
+
+/// TASK-731: the rule of [`NodeApi::identity_create`] and the new name of
+/// [`NodeApi::identity_rename`], asked before the user presses the button:
+/// why an account cannot be made under `name`, or `None` when it can.
+/// The caller trims the name as it does before creating.
+#[uniffi::export]
+pub fn identity_name_refusal(name: String) -> Option<NameRefusal> {
+    backup_name_refusal(&name)
+}
+
+/// TASK-684 review: an account name read from a backup, which may come
+/// from someone else, is refused by [`backup_name_refusal`].
+///
+/// TASK-699: the one rule for every name an account is created under:
+/// `identity_create` and the new name of `identity_rename` apply it too,
+/// so no account is made that its own backup would refuse. Loading an
+/// existing account does not, whose name an earlier build took.
+pub(super) fn validate_backup_name(name: &str) -> Result<(), FfiError> {
+    validate_identity_name(name)?;
+    if backup_name_refusal(name).is_some() {
         return Err(FfiError::InvalidArgument(format!(
-            "backup account name {name:?} is reserved: it starts with '.' or \
-             ends like a file the identity, the store or a restore uses"
+            "backup account name {name:?} is reserved: it starts with '.', \
+             ends like a file the identity, the store or a restore uses, \
+             or is the name of a file the app keeps beside the accounts"
         )));
     }
     Ok(())

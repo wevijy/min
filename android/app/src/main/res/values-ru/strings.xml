@@ -1160,6 +1160,12 @@
     <string name="onb_step">%1$d из %2$d</string>
     <string name="onb_next">Далее</string>
     <string name="onb_name_fixed">Аккаунт уже создан. Имя можно сменить позже в настройках.</string>
+    <!-- TASK-731: why an account name is refused, said at the field before «Create». -->
+    <string name="name_refused_separator">В имени не может быть «/» и «\\».</string>
+    <string name="name_refused_too_long">Слишком длинное имя. Сократите его.</string>
+    <string name="name_refused_leading_dot">Имя не может начинаться с точки.</string>
+    <string name="name_refused_ending">Имя не может заканчиваться на «%1$s»: так приложение называет свои файлы.</string>
+    <string name="name_refused_app_file">Это имя приложение использует для своих файлов. Выберите другое.</string>
     <string name="onb_check_title">Проверьте фразу</string>
     <string name="onb_check_hint">Введите эти три слова из записанной фразы.</string>
     <string name="onb_check_word">Слово %1$d</string>

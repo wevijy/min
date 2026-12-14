@@ -297,20 +297,36 @@ pub(super) fn settle_account(
     Ok(paths)
 }
 
-pub(super) fn validate_identity_name(name: &str) -> Result<(), FfiError> {
-    // SEC: "."/".." — path traversal (config_dir/../x) bypassing the separator filter.
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
-        return Err(FfiError::InvalidArgument(format!(
-            "identity name must be non-empty and not contain path separators: {name:?}"
-        )));
+/// TASK-731: what [`validate_identity_name`] refuses, and why; `None` for a
+/// name it takes.
+pub(super) fn identity_name_shape_refusal(name: &str) -> Option<NameRefusal> {
+    if name.is_empty() {
+        Some(NameRefusal::Empty)
+    } else if name.contains('/') || name.contains('\\') {
+        Some(NameRefusal::Separator)
+    } else if name == "." || name == ".." {
+        // SEC: "."/".." — path traversal (config_dir/../x) bypassing the separator filter.
+        Some(NameRefusal::LeadingDot)
+    } else if name.len() > MAX_IDENTITY_NAME_BYTES {
+        Some(NameRefusal::TooLong {
+            max_bytes: MAX_IDENTITY_NAME_BYTES as u32,
+        })
+    } else {
+        None
     }
-    if name.len() > MAX_IDENTITY_NAME_BYTES {
-        return Err(FfiError::InvalidArgument(format!(
+}
+
+pub(super) fn validate_identity_name(name: &str) -> Result<(), FfiError> {
+    match identity_name_shape_refusal(name) {
+        None => Ok(()),
+        Some(NameRefusal::TooLong { .. }) => Err(FfiError::InvalidArgument(format!(
             "identity name longer than {MAX_IDENTITY_NAME_BYTES} bytes: {}",
             name.len()
-        )));
+        ))),
+        Some(_) => Err(FfiError::InvalidArgument(format!(
+            "identity name must be non-empty and not contain path separators: {name:?}"
+        ))),
     }
-    Ok(())
 }
 
 impl NodeApi {

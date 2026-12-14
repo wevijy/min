@@ -1158,6 +1158,12 @@
     <string name="onb_step">%1$d of %2$d</string>
     <string name="onb_next">Next</string>
     <string name="onb_name_fixed">Your account is created. You can change the name later in Settings.</string>
+    <!-- TASK-731: why an account name is refused, said at the field before «Create». -->
+    <string name="name_refused_separator">A name can\'t contain “/” or “\\”.</string>
+    <string name="name_refused_too_long">This name is too long. Make it shorter.</string>
+    <string name="name_refused_leading_dot">A name can\'t start with a dot.</string>
+    <string name="name_refused_ending">A name can\'t end in “%1$s”: the app names its own files that way.</string>
+    <string name="name_refused_app_file">The app uses this name for its own files. Choose another one.</string>
     <string name="onb_check_title">Check your phrase</string>
     <string name="onb_check_hint">Type these three words from the phrase you wrote down.</string>
     <string name="onb_check_word">Word %1$d</string>

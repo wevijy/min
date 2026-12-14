@@ -518,3 +518,113 @@ fn a_rename_to_a_name_a_backup_refuses_is_refused() {
     kept.expect("bob still loads");
     assert_eq!(control.expect("control: a plain rename"), "carol");
 }
+
+/// TASK-731 AC#2: the app keeps `config.toml` and `logs` in `config_dir`
+/// beside the accounts, and an account directory is named by the account.
+/// An account named like either would take the node's config or the logs'
+/// place, so the one rule refuses both names, in any case: at create, at
+/// rename and in a backup. Names that only look alike are the control.
+#[test]
+fn names_of_app_files_are_refused() {
+    let app_files = ["config.toml", "CONFIG.TOML", "logs", "Logs"];
+    let plain = ["config", "config.toml.old", "my-logs", "logs2"];
+    let dir = scene_dir("app-files");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(DEK.to_vec())).expect("api");
+    api.identity_create("bob".into(), false).expect("bob");
+    let mut wrong = Vec::new();
+    for name in app_files {
+        let before = tree(&dir);
+        let created = api.identity_create(name.to_string(), false).map(drop);
+        let renamed = api
+            .identity_rename("bob".into(), name.to_string())
+            .map(drop);
+        let bundle = backup_bundle_encode(&ENTROPY, &DEK, name, b"").expect("encode");
+        let decoded = backup_bundle_decode(&bundle).map(drop);
+        for (step, r) in [
+            ("create", created),
+            ("rename", renamed),
+            ("backup", decoded),
+        ] {
+            if !matches!(r, Err(FfiError::InvalidArgument(_))) {
+                wrong.push(format!("{name:?} {step}: {r:?}"));
+            }
+        }
+        if tree(&dir) != before {
+            wrong.push(format!("{name:?}: refused, but the disk changed"));
+        }
+    }
+    let taken: Vec<_> = plain
+        .iter()
+        .filter(|name| validate_backup_name(name).is_ok())
+        .collect();
+    drop(api);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        wrong.is_empty(),
+        "{} of {} checks wrong:\n{}",
+        wrong.len(),
+        app_files.len() * 4,
+        wrong.join("\n")
+    );
+    assert_eq!(
+        taken.len(),
+        plain.len(),
+        "control: names that only look alike are taken"
+    );
+}
+
+/// TASK-731 AC#1: the screen says why a name is refused before the user
+/// presses "Create", so the rule answers with its reason. Every name the
+/// rule refuses gets one, and names an ending the way Min writes it: the
+/// longest one that matches, so `x-pn-files` names `-pn-files`, not the
+/// `-files` inside it. A name the rule takes gets none.
+#[test]
+fn a_refused_name_is_given_its_reason() {
+    use NameRefusal::*;
+    let ending = |e: &str| ReservedEnding { ending: e.into() };
+    let long = "я".repeat(MAX_IDENTITY_NAME_BYTES);
+    let expected: Vec<(&str, NameRefusal)> = vec![
+        ("", Empty),
+        ("a/b", Separator),
+        ("a\\b", Separator),
+        ("..", LeadingDot),
+        (".alice", LeadingDot),
+        (
+            long.as_str(),
+            TooLong {
+                max_bytes: MAX_IDENTITY_NAME_BYTES as u32,
+            },
+        ),
+        ("x-files", ending("-files")),
+        ("My-Journal", ending("-journal")),
+        ("x-pn-files", ending("-pn-files")),
+        ("bob.IDENTITY", ending(".identity")),
+        ("bob.identity_salt", ending(".identity_salt")),
+        ("config.toml", AppFile),
+        ("LOGS", AppFile),
+    ];
+    let mut wrong = Vec::new();
+    for (name, want) in &expected {
+        let got = identity_name_refusal((*name).to_string());
+        if got.as_ref() != Some(want) {
+            wrong.push(format!("{name:?}: want {want:?}, got {got:?}"));
+        }
+    }
+    for name in RESERVED_NAMES {
+        if identity_name_refusal(name.to_string()).is_none() {
+            wrong.push(format!("{name:?}: reserved, but no reason"));
+        }
+    }
+    for name in ["bob", "a..b", "Алиса", "x.identity.y", "carol-wall"] {
+        if let Some(r) = identity_name_refusal(name.to_string()) {
+            wrong.push(format!("{name:?}: a plain name, refused as {r:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {} names wrong:\n{}",
+        wrong.len(),
+        expected.len() + RESERVED_NAMES.len() + 5,
+        wrong.join("\n")
+    );
+}

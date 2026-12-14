@@ -116,8 +116,9 @@ class OnboardingPlacesTest {
     /**
      * Elements that are not a line of the table: what the redesign added.
      * CONNECT_INTERNET — the internet choice, form «Б» (decided 2026-12-13).
+     * NAME_REFUSED — why the core refuses the typed name (TASK-731).
      */
-    private val NEW = setOf("CONNECT_TITLE", "CONNECT_PERMISSIONS", "CONNECT_INTERNET", "PHRASE_SHOW", "CHATS_NEAR_LINE")
+    private val NEW = setOf("CONNECT_TITLE", "CONNECT_PERMISSIONS", "CONNECT_INTERNET", "PHRASE_SHOW", "CHATS_NEAR_LINE", "NAME_REFUSED")
 
     private fun text(path: String): String = File(MainSourceTree.root(), path).takeIf { it.isFile }?.readText().orEmpty()
 
