@@ -86,3 +86,36 @@ async fn a_medium_edge_delivers_in_the_order_sent() {
     let seen = long_then_short(Some(MediumModel::preset_ble()), false).await;
     assert_eq!(seen, vec![(1, 2_000), (1, 10)], "arrival order on a-b");
 }
+
+/// The short frame held behind the long one reports the delay it really
+/// had: it arrives with the long one, so its `delay_ms` is the long one's
+/// (10 ms latency + 17 ms of 2000 B at 900 kbit/s), not its own 10 ms. The
+/// queue alone keeps the order; the tail kept in the edge's books keeps
+/// the reported delay and the base of a reordered packet's jitter true.
+/// Red with `in_order = own`: `[(2000, 27), (10, 10)]`.
+#[tokio::test(start_paused = true)]
+async fn a_held_frame_reports_its_wait() {
+    let (net, [a, b, _c], _ifaces) = fork(None);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    net.set_trace(tx);
+    let tcp = InterfaceKind::Tcp;
+    for len in [2_000, 10] {
+        net.send_to(a, (b, tcp), vec![0xA5; len], Unicast::Wait)
+            .await
+            .expect("edge a-b");
+    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let mut seen = Vec::new();
+    while let Ok(rec) = rx.try_recv() {
+        if let TraceEvent::Pkt {
+            bytes,
+            delay_ms,
+            outcome: PktOutcome::ParseDrop,
+            ..
+        } = rec.event
+        {
+            seen.push((bytes, delay_ms));
+        }
+    }
+    assert_eq!(seen, vec![(2_000, 27), (10, 27)], "(bytes, delay_ms)");
+}
