@@ -255,6 +255,7 @@ const KNOWN_ZERO: &[(&str, &str)] = &[(
 /// `cargo nextest run --workspace --no-capture --run-ignored only -E 'package(min-sim) & test(measure_scene_delivery)'`
 #[tokio::test(start_paused = true)]
 #[ignore = "measurement bench, prints"]
+#[allow(clippy::print_stdout)]
 async fn measure_scene_delivery() {
     use min_sim::{run_once, RunOnceArgs, TraceLevel};
     let name = std::env::var("SCENE").expect("SCENE=<file stem>");
