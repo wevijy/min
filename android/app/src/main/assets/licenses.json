@@ -683,7 +683,7 @@
   {
    "kind": "rust",
    "name": "ecdsa",
-   "version": "0.17.0",
+   "version": "0.17.1",
    "license": "Apache-2.0 OR MIT",
    "source": "https://github.com/RustCrypto/signatures",
    "texts": [
@@ -1835,7 +1835,7 @@
   {
    "kind": "rust",
    "name": "pin-project-lite",
-   "version": "0.2.17",
+   "version": "0.2.19",
    "license": "Apache-2.0 OR MIT",
    "source": "https://github.com/taiki-e/pin-project-lite",
    "texts": [
