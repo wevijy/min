@@ -35,13 +35,14 @@ import org.min.android.ui.theme.minColors
  * TASK-563: the confirmation of "Delete all data" (Settings, and "Forgot
  * password → Erase and start over"): it repeats what goes, and the
  * stop-coloured button erases. TASK-443 (decided 2026-11-03): it also offers to
- * erase `Download/Min`, where "Share" leaves plain copies; unticked by
- * default, because a deliberate "Save to Downloads" lives there too.
- * [onConfirm] is told the tick.
+ * erase `Download/Min`, where "Share" leaves plain copies. Ticked by
+ * default (maintainer 2026-12-14, privacy first; the decision names the box,
+ * not its default) — a deliberate "Save to Downloads" lives there too and
+ * goes with it unless the box is cleared. [onConfirm] is told the tick.
  */
 @Composable
 internal fun WipeAllDialog(onConfirm: (eraseDownloads: Boolean) -> Unit, onDismiss: () -> Unit) {
-    var eraseDownloads by remember { mutableStateOf(false) }
+    var eraseDownloads by remember { mutableStateOf(true) }
     MinDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.wipe_all_title)) },

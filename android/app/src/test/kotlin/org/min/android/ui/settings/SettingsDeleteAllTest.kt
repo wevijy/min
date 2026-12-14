@@ -73,9 +73,9 @@ class SettingsDeleteAllTest {
 
     /**
      * TASK-443 (decided 2026-11-03): the confirmation offers to erase
-     * `Download/Min` too, where "Share" leaves plain copies. Off by default
-     * (a deliberate "Save to Downloads" lives there too); the tick is what
-     * the wipe is told.
+     * `Download/Min` too, where "Share" leaves plain copies. Ticked by
+     * default (maintainer 2026-12-14, privacy first: the decision names the
+     * box, not its default); the tick is what the wipe is told.
      */
     @Test
     fun wipeDialogErasesDownloadsMinOnlyWhenTicked() {
@@ -96,19 +96,19 @@ class SettingsDeleteAllTest {
 
         row.performClick()
         compose.waitForIdle()
-        box.assertIsOff()
-        confirm.performClick()
-        compose.waitForIdle()
-        assertEquals("unticked: Download/Min stays", listOf(false), asked)
-
-        row.performClick()
-        compose.waitForIdle()
-        box.assertIsOff()
-        box.performClick()
-        compose.waitForIdle()
         box.assertIsOn()
         confirm.performClick()
         compose.waitForIdle()
-        assertEquals("ticked: Download/Min goes too", listOf(false, true), asked)
+        assertEquals("ticked by default: Download/Min goes too", listOf(true), asked)
+
+        row.performClick()
+        compose.waitForIdle()
+        box.assertIsOn()
+        box.performClick()
+        compose.waitForIdle()
+        box.assertIsOff()
+        confirm.performClick()
+        compose.waitForIdle()
+        assertEquals("unticked: Download/Min stays", listOf(true, false), asked)
     }
 }
