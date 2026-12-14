@@ -867,12 +867,13 @@ fn spawn_schedule_executor(
             tokio::time::sleep_until(start + Duration::from_millis(ev.at_ms)).await;
             match ev.action {
                 ScheduledAction::LinkUp { a, b, link } => net.connect(a, b, link),
-                ScheduledAction::LinkDown { a, b } => net.disconnect(a, b),
+                // TASK-745: a break is heard as late as the field hears it.
+                ScheduledAction::LinkDown { a, b } => net.disconnect_detected(a, b),
                 ScheduledAction::NodeOffline { id } => {
                     offline.insert(id);
                     for (a, b, _) in &topo_edges {
                         if *a == id || *b == id {
-                            net.disconnect(*a, *b);
+                            net.disconnect_detected(*a, *b);
                         }
                     }
                 }

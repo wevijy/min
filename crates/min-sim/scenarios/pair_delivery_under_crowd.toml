@@ -28,6 +28,11 @@
 # `scenarios_gate::measure_scene_delivery` (SCENE=pair_delivery_under_crowd SEEDS=10), the
 # default arm, debug, tree c77dcc95 plus TASK-742; no before on this bench:
 #   10 seeds, delivery median 0.993 [q1 0.987 .. q3 1.000], min 0.980, max 1.000
+#
+# --- MEASUREMENT 2026-12-14 (TASK-745) ---
+# `preset_ble` no longer reorders (`reorder_p` 0.02 -> 0). Bench
+# `scenarios_gate::measure_scene_delivery` SEEDS=10, debug: delivery median
+# 0.990 -> 0.993; median of the seeds' p95 31.0 s -> 6.2 s.
 schema_version = 1
 name = "pair_delivery_under_crowd"
 seed = 1

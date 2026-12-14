@@ -245,8 +245,13 @@ struct SimNetInner {
     /// TASK-705: per directed edge, the packets in flight without a medium.
     edge_queues: HashMap<DirectedEdge, EdgeQueue>,
     /// TASK-652 p.3: edges that stopped carrying and whose ends have not
-    /// heard it yet ([`SimNet::disconnect_via_detected_after`]).
-    dead_links: HashSet<LinkKey>,
+    /// heard it yet ([`SimNet::disconnect_via_detected_after`]), each with
+    /// the cut it belongs to: TASK-745, an edge raised again before its
+    /// break is heard leaves the set, and a later cut's detection is not
+    /// done by an earlier one's timer.
+    dead_links: HashMap<LinkKey, u64>,
+    /// TASK-745: the number of the last cut put in `dead_links`.
+    cuts: u64,
     /// TASK-652 p.4: addressed frames the transmitter queue refused.
     unicast_refused: UnicastRefusals,
     /// TASK-652 p.2: the interface `connect` gives an edge.
@@ -315,6 +320,24 @@ impl SimNetInner {
     }
 }
 
+/// TASK-745: how long the field takes to hear that a neighbour on `kind`
+/// is gone, when the link just stops (out of range, no FIN).
+///
+/// - TCP: [`min_transport::tcp_server::PEER_WRITE_TIMEOUT`] (30 s), the
+///   kernel's bound on unacknowledged data (`TCP_USER_TIMEOUT`, TASK-489).
+///   It runs from the first frame written into the dead link, and a node
+///   writes at least its announce; the model starts it at the cut, so a
+///   silent node is heard to go earlier than in the field (lower bound).
+/// - AutoInterface: [`min_transport::auto_iface::PEERING_TIMEOUT`] (22 s).
+/// - BLE: [`crate::presets::BLE_SUPERVISION_TIMEOUT`] (5 s).
+pub fn detection_delay(kind: InterfaceKind) -> Duration {
+    match kind {
+        InterfaceKind::Tcp => min_transport::tcp_server::PEER_WRITE_TIMEOUT,
+        InterfaceKind::Auto => min_transport::auto_iface::PEERING_TIMEOUT,
+        InterfaceKind::Ble => crate::presets::BLE_SUPERVISION_TIMEOUT,
+    }
+}
+
 /// TASK-652 p.4: how a node asked to send one addressed frame. In the
 /// field `send_to` waits for room in the queue (BLE: up to 5 s) and
 /// `try_send_to` answers `WouldBlock` at once.
@@ -380,7 +403,7 @@ impl SimNetInner {
     /// not yet detected.
     fn filtered_out(&self, from: NodeId, (target, kind): Hop, bytes: &[u8]) -> bool {
         self.blocked_directions.contains(&(from, target))
-            || self.dead_links.contains(&link_key(from, target, kind))
+            || self.dead_links.contains_key(&link_key(from, target, kind))
             || self
                 .drop_filter
                 .is_some_and(|f| f.from == from && (f.matches)(bytes))
@@ -434,7 +457,8 @@ impl SimNet {
                 blocked_directions: HashSet::new(),
                 wire_tap: None,
                 edge_queues: HashMap::new(),
-                dead_links: HashSet::new(),
+                dead_links: HashMap::new(),
+                cuts: 0,
                 unicast_refused: UnicastRefusals::default(),
                 edge_kind: InterfaceKind::Tcp,
                 reassemblers: HashMap::new(),
@@ -694,6 +718,9 @@ impl SimNet {
     /// replaces its model.
     pub fn connect_via(&self, a: NodeId, b: NodeId, link: LinkModel, kind: InterfaceKind) {
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+        // TASK-745: back before its break was heard, the edge carries again
+        // and its ends never hear that it went.
+        inner.dead_links.remove(&link_key(a, b, kind));
         if inner.links.insert(link_key(a, b, kind), link).is_none() {
             inner.peers.entry(a).or_default().push((b, kind));
             inner.peers.entry(b).or_default().push((a, kind));
@@ -757,23 +784,41 @@ impl SimNet {
         detect_after: Duration,
     ) {
         let key = link_key(a, b, kind);
-        {
+        let cut = {
             let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
             if !inner.links.contains_key(&key) {
                 return;
             }
-            inner.dead_links.insert(key);
-        }
+            inner.cuts += 1;
+            let cut = inner.cuts;
+            inner.dead_links.insert(key, cut);
+            cut
+        };
         let net = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(detect_after).await;
-            net.disconnect_via(a, b, kind);
-            net.inner
-                .lock()
-                .expect("SimNet mutex poisoned")
-                .dead_links
-                .remove(&key);
+            let still_this_cut = {
+                let mut inner = net.inner.lock().expect("SimNet mutex poisoned");
+                let ours = inner.dead_links.get(&key) == Some(&cut);
+                if ours {
+                    inner.dead_links.remove(&key);
+                }
+                ours
+            };
+            if still_this_cut {
+                net.disconnect_via(a, b, kind);
+            }
         });
+    }
+
+    /// TASK-745 (decision): cut the edge `a`—`b` on every interface
+    /// it has, each heard by its ends after that interface's
+    /// [`detection_delay`]. What a scene's `link_down` and `node_offline`
+    /// do; [`Self::disconnect`] stays the break heard at once.
+    pub fn disconnect_detected(&self, a: NodeId, b: NodeId) {
+        for kind in InterfaceKind::ALL {
+            self.disconnect_via_detected_after(a, b, kind, detection_delay(kind));
+        }
     }
 
     /// TASK-354: the Link MTU of the edge from `id` to `hop`: the interface
@@ -1541,3 +1586,6 @@ mod reassembly_tests;
 
 #[cfg(test)]
 mod medium_tests;
+
+#[cfg(test)]
+mod detection_tests;

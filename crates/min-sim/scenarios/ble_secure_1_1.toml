@@ -48,6 +48,11 @@
 # on on BLE addresses (`edge_kind = "ble"`). Bench `scenarios_gate::measure_scene_delivery`
 # (SCENE=ble_secure_1_1 SEEDS=10), the default arm, debug:
 #   10 seeds, delivery median 1.000 [q1 0.972 .. q3 1.000], min 0.944, max 1.000
+#
+# --- MEASUREMENT 2026-12-14 (TASK-745) ---
+# `preset_ble` no longer reorders (`reorder_p` 0.02 -> 0). Bench
+# `scenarios_gate::measure_scene_delivery` SEEDS=10, debug: delivery median
+# 1.000 before and after; median of the seeds' p95 32.5 s -> 9.6 s.
 schema_version = 1
 name = "ble_secure_1_1"
 seed = 9

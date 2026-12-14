@@ -11,6 +11,16 @@
 # on. Bench `scenarios_gate::measure_scene_delivery`
 # (SCENE=churn_ring5 SEEDS=10), the default arm, debug:
 #   10 seeds, delivery median 0.500 [q1 0.500 .. q3 1.000], min 0.500, max 1.000
+#
+# --- MEASUREMENT 2026-12-14 (TASK-745) ---
+# A break is now heard late, as in the field (TCP: 30 s, `detection_delay`).
+# Bench `scenarios_gate::measure_scene_delivery` SEEDS=10, debug:
+#   before (break heard at once): delivery median 0.500, 6 seeds of 10 at
+#     exactly 0.500 (60 of 120: nothing after node 1 left, not even after it
+#     came back), p95 30 ms
+#   after: delivery 1.000 on 10 seeds of 10, p95 520 ms
+# A break heard at once (a TCP FIN in the field) still loses the route for
+# good on those seeds; the mechanism is not read (TASK-745 notes).
 schema_version = 1
 name = "churn_ring5"
 seed = 1

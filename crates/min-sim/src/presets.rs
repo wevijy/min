@@ -11,6 +11,15 @@ pub const BLE_MTU: usize = 185;
 /// BLE fragment header (`BleFragmenter::HEADER_SIZE`): payload
 /// of a fragment = MTU − header.
 pub const BLE_FRAG_HEADER: usize = 5;
+/// TASK-745: the BLE link's supervision timeout, after which both ends
+/// hear a silent connection gone. The app sets no connection parameters
+/// (`BleRadioManager.connectGatt`, no `requestConnectionPriority`), so the
+/// Android stack's default applies: `BTM_BLE_CONN_TIMEOUT_DEF 500` in AOSP
+/// `packages/modules/Bluetooth/system/stack/include/btm_ble_api_types.h`
+/// (main, read 2026-12-14), in the Core spec's unit of 10 ms (Vol 6 Part B
+/// §4.5.2; range 100 ms .. 32 s, `BTM_BLE_CONN_SUP_TOUT_MAX 0x0C80`). The
+/// peer's controller may ask for other parameters; not measured on phones.
+pub const BLE_SUPERVISION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Typical LoRa frame (SX127x FIFO).
 pub const LORA_MTU: usize = 255;
 /// Wi-Fi adhoc / AutoInterface UDP datagram: the link-layer MTU. Packets
@@ -97,7 +106,9 @@ impl LinkModel {
                 p_frag: 0.02,
             },
             dup_p: 0.0,
-            reorder_p: 0.02,
+            // TASK-745 (decision): one BLE connection delivers in
+            // order (the link layer retransmits in sequence).
+            reorder_p: 0.0,
             mtu: BLE_MTU,
             mtu_policy: MtuPolicy::Fragment,
         }
@@ -162,6 +173,12 @@ mod tests {
     #[test]
     fn ble_mtu_matches_min_transport_default() {
         assert_eq!(BLE_MTU, min_transport::DEFAULT_BLE_MTU as usize);
+    }
+
+    /// TASK-745 (decision): the BLE preset does not reorder.
+    #[test]
+    fn the_ble_preset_delivers_in_order() {
+        assert_eq!(LinkModel::preset_ble().reorder_p, 0.0);
     }
 
     #[test]
