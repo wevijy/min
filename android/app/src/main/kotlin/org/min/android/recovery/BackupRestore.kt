@@ -98,15 +98,40 @@ object BackupRestore {
         }
     }
 
-    /** What the restore takes away: `*.identity`, `*.seed`, `<name>/messages.db`. */
+    /**
+     * What the restore takes away: an account directory (`<name>/` with
+     * `messages.db` or, TASK-699, with [ACCOUNT_IDENTITY_FILE]), and the
+     * `*.identity` / `*.seed` an account on the layout before TASK-699 kept
+     * in [filesDir].
+     */
     private fun identityEntries(filesDir: File): List<File> =
         filesDir.listFiles().orEmpty().filter { f ->
             when {
                 f.name == STAGING_DIR_NAME -> false
-                f.isFile -> f.name.endsWith(".identity") || f.name.endsWith(".seed")
-                f.isDirectory -> File(f, "messages.db").exists()
+                f.isFile -> f.name.endsWith(IDENTITY_EXT) || f.name.endsWith(".seed")
+                f.isDirectory ->
+                    File(f, "messages.db").exists() || File(f, ACCOUNT_IDENTITY_FILE).exists()
                 else -> false
             }
+        }
+
+    /**
+     * TASK-699: Rust's `ACCOUNT_IDENTITY_FILE` — the identity key inside the
+     * account directory `<name>/`. A JVM test compares the two.
+     */
+    const val ACCOUNT_IDENTITY_FILE = "account.identity"
+    private const val IDENTITY_EXT = ".identity"
+
+    /**
+     * Whether any identity file exists in [filesDir]: an account directory's
+     * [ACCOUNT_IDENTITY_FILE] or, on the layout before TASK-699 (the first
+     * start after the upgrade moves it), a `*.identity` in [filesDir]
+     * itself. The DEK brick guard asks this.
+     */
+    fun identityFilesPresent(filesDir: File): Boolean =
+        filesDir.listFiles().orEmpty().any { f ->
+            (f.isFile && f.name.endsWith(IDENTITY_EXT)) ||
+                (f.isDirectory && File(f, ACCOUNT_IDENTITY_FILE).isFile)
         }
 
     /** The directory where [stageForRestore] moves the previous account before the apply. */

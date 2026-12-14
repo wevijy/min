@@ -53,7 +53,7 @@ internal fun mnemonicFailure(e: Throwable): MnemonicUi = when (e) {
 /**
  * FT-4: state of changing the profile name. The name is the primary key of the identity in the FFI
  * (`identity_load`/`identity_mnemonic` look it up by it). Renaming goes through
- * `identity_rename` (renames `.identity`+`.seed`+`<name>/messages.db`), after
+ * `identity_rename` (renames the account directory `<name>/`), after
  * which the `activeIdentity` pref is rewritten. `Blocked` now means a real error of the
  * FFI (for example a name collision), not "no such method".
  */
@@ -108,8 +108,8 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
      * transferred to the new name ([MinApp.migrateProfile]); the auto color/initial
      * of the avatar (without override) is derived from the new name (see `Avatar`).
      *
-     * The name is the identity's primary key: `identityRename` moves `.identity`,
-     * `.seed` and the `<name>/messages.db` directory under the hashed stem of the new name
+     * The name is the identity's primary key: `identityRename` renames the account
+     * directory `<name>/` (key, seed and `messages.db` in it, TASK-699) to the new name
      * (the sealed blob is name-agnostic, no reseal). Before renaming we quiesce the
      * node (`ACTION_STOP`) — it holds `messages.db` open under the old name;
      * after success we rewrite the `activeIdentity` pref, and the node

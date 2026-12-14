@@ -481,17 +481,27 @@ fn recovery_wrap_rejects_non_32b_dek() {
     assert!(matches!(err, FfiError::InvalidArgument(_)), "got {err:?}");
 }
 
-/// Files of one extension in the config directory (the stems are hashed).
-fn files_with_ext(dir: &std::path::Path, ext: &str) -> usize {
-    std::fs::read_dir(dir)
+/// Every entry of the config directory and of the account directories in
+/// it: TASK-699 keeps the identity files in the account directory, the
+/// layout before it kept them in the config directory.
+fn account_entries(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let top: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
-        .filter(|e| {
-            e.as_ref()
-                .unwrap()
-                .path()
-                .extension()
-                .is_some_and(|x| x == ext)
-        })
+        .map(|e| e.unwrap().path())
+        .collect();
+    let nested = top
+        .iter()
+        .filter(|p| p.is_dir())
+        .flat_map(|d| std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()));
+    nested.chain(top.clone()).collect()
+}
+
+/// Files of one extension in the config directory and its account
+/// directories.
+fn files_with_ext(dir: &std::path::Path, ext: &str) -> usize {
+    account_entries(dir)
+        .iter()
+        .filter(|p| p.extension().is_some_and(|x| x == ext))
         .count()
 }
 
@@ -511,8 +521,7 @@ fn identity_create_refused_by_a_leftover_seed_leaves_no_key() {
         (1, 1),
         "the scene: one key and its seed"
     );
-    for e in std::fs::read_dir(&dir).unwrap() {
-        let path = e.unwrap().path();
+    for path in account_entries(&dir) {
         if path.extension().is_some_and(|x| x == "identity") {
             std::fs::remove_file(path).unwrap();
         }
@@ -535,8 +544,7 @@ fn identity_create_failing_to_write_the_seed_takes_the_key_back() {
     let dir = temp_dir("seed-write-fails");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x48u8; 32])).unwrap();
     api.identity_create("alice".to_string(), false).unwrap();
-    for e in std::fs::read_dir(&dir).unwrap() {
-        let path = e.unwrap().path();
+    for path in account_entries(&dir) {
         if path.extension().is_some_and(|x| x == "seed") {
             std::fs::remove_file(&path).unwrap();
             std::fs::create_dir(&path).unwrap();

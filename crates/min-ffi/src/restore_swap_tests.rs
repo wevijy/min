@@ -347,6 +347,30 @@ fn a_cut_swap_then_a_good_restore_succeeds_and_leaves_nothing_staged() {
     assert!(left.is_empty(), "staging left: {left:?}");
 }
 
+/// Names a backup refuses: each lands on a file the identity, the store or
+/// a restore uses.
+const RESERVED_NAMES: [&str; 19] = [
+    ".alice",
+    ".identity_salt",
+    ".restore-staging",
+    "..x",
+    "bob.identity",
+    "bob.seed",
+    "bob.IDENTITY",
+    "bob.identity_salt",
+    "bob.restoring",
+    "bob.replaced",
+    "bob.discarded",
+    "bob.tmp",
+    "bob-wal",
+    "bob-shm",
+    "bob-journal",
+    "bob-files",
+    "bob-pn-files",
+    "bob-offline-prekeys",
+    "bob-pair-secrets",
+];
+
 /// A backup may come from someone else: an account name that would land
 /// on a file the identity, the store or the restore uses is refused when
 /// the bundle is read, and by the restore itself, before anything is
@@ -363,27 +387,7 @@ fn a_backup_with_a_reserved_name_is_refused_with_nothing_changed() {
         backup_bundle_decode(&bundle).map(drop)
     };
     assert!(decodes("bob").is_ok(), "control: a plain name decodes");
-    let reserved = [
-        ".alice",
-        ".identity_salt",
-        ".restore-staging",
-        "..x",
-        "bob.identity",
-        "bob.seed",
-        "bob.IDENTITY",
-        "bob.identity_salt",
-        "bob.restoring",
-        "bob.replaced",
-        "bob.discarded",
-        "bob.tmp",
-        "bob-wal",
-        "bob-shm",
-        "bob-journal",
-        "bob-files",
-        "bob-pn-files",
-        "bob-offline-prekeys",
-        "bob-pair-secrets",
-    ];
+    let reserved = RESERVED_NAMES;
     let mut wrong = Vec::new();
     for name in reserved {
         let decoded = decodes(name);
@@ -441,4 +445,76 @@ fn a_store_dir_that_is_not_a_directory_is_refused_and_untouched() {
     assert!(wrong.is_empty(), "{wrong:?}");
     assert!(still_a_link, "the symlink is still a symlink");
     assert_eq!(after, before, "nothing changed, the link's target included");
+}
+
+/// TASK-699 AC#3: `identity_create` takes a name exactly when a backup
+/// would: one predicate decides both. A refused name writes nothing. The
+/// plain names are the control that creating works at all.
+#[test]
+fn an_identity_name_a_backup_refuses_is_refused_at_create() {
+    let dir = scene_dir("create-names");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(DEK.to_vec())).expect("api");
+    let plain = ["bob", "a..b", "Алиса", "x.identity.y", "carol-wall"];
+    let mut wrong = Vec::new();
+    let mut created = 0;
+    for name in RESERVED_NAMES.iter().chain(plain.iter()) {
+        let backs_up = validate_backup_name(name).is_ok();
+        let before = tree(&dir);
+        let outcome = api.identity_create((*name).to_string(), false);
+        created += usize::from(outcome.is_ok());
+        match (backs_up, &outcome) {
+            (true, Ok(_)) => {}
+            (false, Err(FfiError::InvalidArgument(_))) if tree(&dir) == before => {}
+            (false, Err(FfiError::InvalidArgument(_))) => {
+                wrong.push(format!("{name:?}: refused, but the disk changed"))
+            }
+            _ => wrong.push(format!(
+                "{name:?}: backup {}, create {:?}",
+                if backs_up { "takes it" } else { "refuses it" },
+                outcome.as_ref().map(|_| "ok")
+            )),
+        }
+    }
+    drop(api);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        wrong.is_empty(),
+        "{} of {} names disagree:\n{}",
+        wrong.len(),
+        RESERVED_NAMES.len() + plain.len(),
+        wrong.join("\n")
+    );
+    assert_eq!(created, plain.len(), "control: every plain name creates");
+}
+
+/// TASK-699: the new name of a rename is a name an account is created
+/// under, so the backup's rule refuses it there too; the account keeps its
+/// name and loads. A plain new name is the control.
+#[test]
+fn a_rename_to_a_name_a_backup_refuses_is_refused() {
+    let dir = scene_dir("rename-names");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(DEK.to_vec())).expect("api");
+    api.identity_create("bob".into(), false).expect("bob");
+    let mut wrong = Vec::new();
+    for name in RESERVED_NAMES {
+        let outcome = api.identity_rename("bob".into(), name.to_string());
+        if !matches!(outcome, Err(FfiError::InvalidArgument(_))) {
+            wrong.push(format!("{name:?}: {:?}", outcome.map(|i| i.name)));
+        }
+    }
+    let kept = api.identity_load("bob".into()).map(drop);
+    let control = api
+        .identity_rename("bob".into(), "carol".into())
+        .map(|i| i.name);
+    drop(api);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        wrong.is_empty(),
+        "{} of {} not refused:\n{}",
+        wrong.len(),
+        RESERVED_NAMES.len(),
+        wrong.join("\n")
+    );
+    kept.expect("bob still loads");
+    assert_eq!(control.expect("control: a plain rename"), "carol");
 }

@@ -8,6 +8,7 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import java.security.SecureRandom
 import org.min.android.MinApp
+import org.min.android.recovery.BackupRestore
 import org.min.android.recovery.RecoveryGuard
 import org.min.android.recovery.RecoverySession
 
@@ -60,7 +61,6 @@ object IdentityDek {
     internal const val PREF_DEK_IV = "sec1_dek_iv"
     private const val DEK_LEN = 32
     private const val GCM_TAG_BITS = 128
-    private const val IDENTITY_EXT = ".identity"
 
     /** The decrypted DEK or `null` if the wrapped blob is absent. */
     @Synchronized
@@ -101,9 +101,8 @@ object IdentityDek {
         // DEK = sealed identity/messages.db unreadable forever (loss of
         // conversations). A loud throw instead of a silent brick.
         val prefs = context.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
-        val identityPresent =
-            context.filesDir.listFiles { f -> f.name.endsWith(IDENTITY_EXT) }
-                ?.isNotEmpty() == true
+        // TASK-699: the key moved into the account directory; both layouts count.
+        val identityPresent = BackupRestore.identityFilesPresent(context.filesDir)
         val requiresPassphrase =
             prefs.getBoolean(RecoverySession.KEY_REQUIRES_PASSPHRASE, false)
         check(

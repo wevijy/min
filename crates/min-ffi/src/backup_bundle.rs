@@ -451,8 +451,9 @@ pub fn backup_import_parse(
 /// File name of an identity's database in its store directory.
 pub(super) const STORE_DB_FILE: &str = "messages.db";
 /// TASK-684: extension of what a restore builds beside the live account:
-/// the store directory `<hashed stem>.restoring` and the identity and seed
-/// files `<path>.restoring`, all in `config_dir`.
+/// the account directory `<hashed stem>.restoring` in `config_dir`
+/// (TASK-699: with the identity and the seed in it; builds before that
+/// staged those two as `<path>.restoring` beside the live ones).
 pub(super) const RESTORE_STAGED_EXT: &str = "restoring";
 /// TASK-684: extension the live store directory is moved to while the new
 /// one takes its place: `<hashed stem>.replaced` in `config_dir`.
@@ -486,7 +487,7 @@ pub(super) fn with_ext(path: &std::path::Path, ext: &str) -> PathBuf {
 
 /// Remove the file or directory at `path`, not following a symlink;
 /// absent is fine.
-fn remove_any(path: &std::path::Path) -> Result<(), FfiError> {
+pub(super) fn remove_any(path: &std::path::Path) -> Result<(), FfiError> {
     let removed = match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
         Ok(_) => std::fs::remove_file(path),
@@ -501,7 +502,7 @@ fn remove_any(path: &std::path::Path) -> Result<(), FfiError> {
 /// TASK-684 review: `path` must be absent or, not following a symlink, a
 /// directory (`dir`) or a regular file. A restore renames and removes these
 /// paths; a link or an entry of the other kind is something it did not make.
-fn ensure_absent_or_kind(path: &std::path::Path, dir: bool) -> Result<(), FfiError> {
+pub(super) fn ensure_absent_or_kind(path: &std::path::Path, dir: bool) -> Result<(), FfiError> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(io_err(e)),
@@ -523,8 +524,12 @@ const APP_RESTORE_STAGING_DIR: &str = ".restore-staging";
 /// start with `.` (the salt file, the app's staging directory, `..`) or
 /// end, in any case, with the extension of a file the identity or a
 /// restore keeps in `config_dir` or with the suffix of a store sidecar:
-/// such a name would put the store directory on one of them. Not applied
-/// to identities in general, whose names the user typed earlier.
+/// such a name would put the store directory on one of them.
+///
+/// TASK-699: the one rule for every name an account is created under:
+/// `identity_create` and the new name of `identity_rename` apply it too,
+/// so no account is made that its own backup would refuse. Loading an
+/// existing account does not, whose name an earlier build took.
 pub(super) fn validate_backup_name(name: &str) -> Result<(), FfiError> {
     validate_identity_name(name)?;
     let lower = name.to_ascii_lowercase();
@@ -561,8 +566,9 @@ pub(super) fn validate_backup_name(name: &str) -> Result<(), FfiError> {
 }
 
 /// TASK-684: the directories of one restore's store swap, all in
-/// `config_dir`.
-struct StoreSwap {
+/// `config_dir`. TASK-699: the store directory is the account directory,
+/// the identity and the seed in it, so the swap replaces an account whole.
+pub(super) struct StoreSwap {
     /// `<name>`: the live store directory.
     live: PathBuf,
     /// `<stem>.restoring`: the new store being built; it becomes `live`.
@@ -577,23 +583,48 @@ struct StoreSwap {
 }
 
 impl StoreSwap {
-    /// Whether `name` in a store directory is not of [`STORE_DB_FAMILY`]:
-    /// a sidecar the old store's directory hands on to the new one.
+    /// The swap of account `name`, whose hashed stem is `stem`.
+    pub(super) fn at(config_dir: &std::path::Path, stem: &str, name: &str) -> Self {
+        let at_stem = |ext: &str| config_dir.join(format!("{stem}.{ext}"));
+        Self {
+            live: config_dir.join(name),
+            staging: at_stem(RESTORE_STAGED_EXT),
+            replaced: at_stem(RESTORE_REPLACED_EXT),
+            discarded: at_stem(RESTORE_DISCARDED_EXT),
+        }
+    }
+
+    /// The four directories, for the check of their kind.
+    pub(super) fn dirs(&self) -> [&PathBuf; 4] {
+        [&self.live, &self.staging, &self.replaced, &self.discarded]
+    }
+
+    /// Whether `name` in a store directory is neither of
+    /// [`STORE_DB_FAMILY`] nor the account's key or seed: a sidecar the
+    /// old store's directory hands on to the new one. TASK-699: the key and
+    /// the seed stay with their account, or an account without a seed
+    /// would take the other one's.
     fn is_sidecar(name: &std::ffi::OsStr) -> bool {
-        !STORE_DB_FAMILY.iter().any(|suffix| {
-            let mut member = std::ffi::OsString::from(STORE_DB_FILE);
-            member.push(suffix);
-            member == name
-        })
+        name != ACCOUNT_IDENTITY_FILE
+            && name != ACCOUNT_SEED_FILE
+            && !STORE_DB_FAMILY.iter().any(|suffix| {
+                let mut member = std::ffi::OsString::from(STORE_DB_FILE);
+                member.push(suffix);
+                member == name
+            })
     }
 
     /// Move the sidecars of `from` that `to` does not have into `to`.
-    fn move_sidecars(from: &std::path::Path, to: &std::path::Path) -> Result<(), FfiError> {
+    fn move_sidecars(
+        from: &std::path::Path,
+        to: &std::path::Path,
+        seam: LayoutSeam<'_>,
+    ) -> Result<(), FfiError> {
         for entry in std::fs::read_dir(from).map_err(io_err)? {
             let name = entry.map_err(io_err)?.file_name();
             let target = to.join(&name);
             if Self::is_sidecar(&name) && std::fs::symlink_metadata(&target).is_err() {
-                std::fs::rename(from.join(&name), target).map_err(io_err)?;
+                rename_durably(&from.join(&name), &target, seam)?;
             }
         }
         Ok(())
@@ -601,28 +632,30 @@ impl StoreSwap {
 
     /// Put `staging` in place of `live` by renames alone: `live` →
     /// `replaced`, its sidecars → `staging`, `staging` → `live`, then the
-    /// point of no return `replaced` → `discarded`, removed last. Anything
-    /// failing before that point is rolled back.
-    fn commit(&self) -> Result<(), FfiError> {
-        let swapped = (|| {
+    /// point of no return `replaced` → `discarded`, removed last. Each
+    /// rename is durable before the next. Anything failing before that
+    /// point is rolled back.
+    fn commit(&self, seam: LayoutSeam<'_>) -> Result<(), FfiError> {
+        let mut swap = || {
             if self.live.exists() {
-                std::fs::rename(&self.live, &self.replaced).map_err(io_err)?;
-                Self::move_sidecars(&self.replaced, &self.staging)?;
+                rename_durably(&self.live, &self.replaced, seam)?;
+                Self::move_sidecars(&self.replaced, &self.staging, seam)?;
             }
-            std::fs::rename(&self.staging, &self.live).map_err(io_err)?;
+            rename_durably(&self.staging, &self.live, seam)?;
             if self.replaced.exists() {
-                std::fs::rename(&self.replaced, &self.discarded).map_err(io_err)?;
+                rename_durably(&self.replaced, &self.discarded, seam)?;
             }
             Ok(())
-        })();
+        };
+        let swapped = swap();
         if swapped.is_err() {
             // What this leaves, the next restore rolls back first.
-            let _ = self.roll_back();
+            let _ = self.roll_back(seam);
             return swapped;
         }
         // Past the point of no return: what is not removed now goes with
-        // the next restore.
-        let _ = remove_any(&self.discarded);
+        // the next settle of the name.
+        let _ = remove_durably(&self.discarded, seam);
         Ok(())
     }
 
@@ -631,8 +664,10 @@ impl StoreSwap {
     /// old store goes back as `live`: its sidecars come back from
     /// `staging` (before the second rename) or `live` (after it), and
     /// whatever `live` holds then goes — an empty store an app start made,
-    /// or the new one.
-    fn roll_back(&self) -> Result<(), FfiError> {
+    /// or the new one. TASK-699: run by every settle of the name
+    /// ([`settle_account`]), a node start included, not only by the next
+    /// restore.
+    pub(super) fn roll_back(&self, seam: LayoutSeam<'_>) -> Result<(), FfiError> {
         if self.replaced.exists() {
             let carried = if self.staging.exists() {
                 &self.staging
@@ -640,23 +675,25 @@ impl StoreSwap {
                 &self.live
             };
             if carried.exists() {
-                Self::move_sidecars(carried, &self.replaced)?;
+                Self::move_sidecars(carried, &self.replaced, seam)?;
             }
-            remove_any(&self.live)?;
-            std::fs::rename(&self.replaced, &self.live).map_err(io_err)?;
+            remove_durably(&self.live, seam)?;
+            rename_durably(&self.replaced, &self.live, seam)?;
         }
-        remove_any(&self.staging)?;
-        remove_any(&self.discarded)
+        remove_durably(&self.staging, seam)?;
+        remove_durably(&self.discarded, seam)
     }
 }
 
 /// IDEXPORT #3 restore phase 2 — write the restored identity.
-/// Call AFTER writing `content.dek` to Keystore. Write order:
-/// **db → seed → identity LAST** (the presence of `<name>.identity` is the
-/// "restore complete" marker; a crash before it ⇒ next boot = first install,
-/// a clean retry of import without the brick-guard deadlock). `force=false` +
-/// existing `<name>.identity` → `AlreadyExists` (the replace/add policy is decided
-/// in the UI, S3).
+/// Call AFTER writing `content.dek` to Keystore. TASK-699: the whole new
+/// account (db → seed → identity, the identity's presence being the
+/// "account complete" marker) is built in a staging directory and takes
+/// the place of the account directory by one rename; a crash at any point
+/// leaves the old account whole or the new one, and the next use of the
+/// name (a node start included) clears what the restore left. `force=false`
+/// + an existing identity → `AlreadyExists` (the replace/add policy is
+/// decided in the UI, S3).
 #[uniffi::export]
 pub fn backup_import_apply(
     config_dir: String,
@@ -666,10 +703,7 @@ pub fn backup_import_apply(
     apply_restore(&config_dir, &content, force, |_, _| Ok(())).map(|_| ())
 }
 
-/// The body of [`backup_import_apply`]: `restore_files` puts the backup's
-/// sealed files into the files directory, given that directory and the
-/// held files the restored database names. Files the database names and
-/// the directory does not have are marked dropped. Returns how many were.
+/// [`apply_restore_with`] with no seam.
 pub(super) fn apply_restore(
     config_dir: &str,
     content: &BackupContent,
@@ -679,60 +713,63 @@ pub(super) fn apply_restore(
         &std::collections::HashMap<[u8; min_crypto::file_seal::FILE_ID_LEN], u64>,
     ) -> Result<(), FfiError>,
 ) -> Result<u64, FfiError> {
+    apply_restore_with(config_dir, content, force, restore_files, &mut |_| {})
+}
+
+/// The body of [`backup_import_apply`]: `restore_files` puts the backup's
+/// sealed files into the files directory, given that directory and the
+/// held files the restored database names. Files the database names and
+/// the directory does not have are marked dropped. Returns how many were.
+/// `seam` sees every step that changes the disk.
+pub(super) fn apply_restore_with(
+    config_dir: &str,
+    content: &BackupContent,
+    force: bool,
+    restore_files: impl FnOnce(
+        &std::path::Path,
+        &std::collections::HashMap<[u8; min_crypto::file_seal::FILE_ID_LEN], u64>,
+    ) -> Result<(), FfiError>,
+    seam: LayoutSeam<'_>,
+) -> Result<u64, FfiError> {
     validate_backup_name(&content.name)?;
     let dek = <[u8; 32]>::try_from(content.dek.as_slice())
         .map_err(|_| FfiError::InvalidArgument("backup DEK must be exactly 32 bytes".into()))?;
     let entropy = phrase_entropy_array(&content.entropy)?;
     let base = PathBuf::from(config_dir);
 
-    // SEC-13: hashed-stem paths. Here — a direct helper (no &self).
-    let id_path = identity_file_path(&base, &content.name)?;
-    if id_path.exists() && !force {
-        return Err(FfiError::AlreadyExists(id_path.display().to_string()));
+    // TASK-699: nothing settles this name while the restore runs. Settling
+    // first rolls back what a restore that died left, refuses paths of a
+    // kind a restore does not make, and moves an account on the earlier
+    // layout into its directory, so the swap below replaces all of it.
+    let _turn = account_layout_turn();
+    let account = settle_account(&base, &content.name, seam)?;
+    if account.identity.exists() && !force {
+        return Err(FfiError::AlreadyExists(
+            account.identity.display().to_string(),
+        ));
     }
-
-    let seed_path = seed_file_path(&base, &content.name)?;
 
     // TASK-684: the new account is built beside the live one, on the same
     // filesystem: the database, its files, the seed and the identity. The
     // live one is touched only once all of that succeeded, and then by
     // renames alone; a restore that fails before that leaves it as it was.
     //
-    // The store folder stays under the human-readable name (`<name>/messages.db`) — a leak
-    // of the same level as `<name>.identity`, but the Store API (Store::open
-    // via store_path) has no SEC-13 in scope of this iteration (carry).
-    // What the restore stages is named by the hashed stem.
-    let stem = hashed_stem(&name_salt(&base)?, &content.name);
-    let at_stem = |ext: &str| base.join(format!("{stem}.{ext}"));
-    let swap = StoreSwap {
-        live: base.join(&content.name),
-        staging: at_stem(RESTORE_STAGED_EXT),
-        replaced: at_stem(RESTORE_REPLACED_EXT),
-        discarded: at_stem(RESTORE_DISCARDED_EXT),
-    };
-    let staging = &swap.staging;
-    let seed_staged = with_ext(&seed_path, RESTORE_STAGED_EXT);
-    let id_staged = with_ext(&id_path, RESTORE_STAGED_EXT);
-    // Every path the restore renames or removes is what a restore makes
-    // there, or absent; anything else is refused with nothing touched.
-    for dir in [&swap.live, &swap.staging, &swap.replaced, &swap.discarded] {
-        ensure_absent_or_kind(dir, true)?;
-    }
-    for file in [&seed_path, &id_path, &seed_staged, &id_staged] {
-        ensure_absent_or_kind(file, false)?;
-    }
-    // What a restore that died left: a swap to roll back, staging to drop.
-    swap.roll_back()?;
-    for path in [&seed_staged, &id_staged] {
-        remove_any(path)?;
-    }
+    // The account directory stays under the human-readable name (SEC-13
+    // for it is carried); what the restore stages is named by the hashed
+    // stem.
+    let swap = StoreSwap::at(
+        &base,
+        &hashed_stem(&name_salt(&base)?, &content.name),
+        &content.name,
+    );
+    let staging = swap.staging.clone();
 
     let build = || -> Result<u64, FfiError> {
         {
             use std::os::unix::fs::DirBuilderExt;
             std::fs::DirBuilder::new()
                 .mode(0o700)
-                .create(staging)
+                .create(&staging)
                 .map_err(io_err)?;
         }
         // 1) messages.db verbatim. Empty ⇒ none (Store::open will create it).
@@ -768,8 +805,8 @@ pub(super) fn apply_restore(
             MNEMONIC_AT_REST_DOMAIN,
             MNEMONIC_AT_REST_PLACE,
         );
-        NodeApi::atomic_write_0600(&seed_staged, &seed_blob)?;
-        // 3) identity (re-derived from entropy, model-A).
+        NodeApi::atomic_write_0600(&staging.join(ACCOUNT_SEED_FILE), &seed_blob)?;
+        // 3) identity (re-derived from entropy, model-A), last.
         let (sign_seed, enc_seed) = mnemonic::derive_seeds(entropy);
         let id = PrivateIdentity::from_seeds(sign_seed, enc_seed);
         // SEC-4: private_bytes() = Zeroizing<[u8;64]>; the local binding
@@ -777,32 +814,20 @@ pub(super) fn apply_restore(
         // drop), `&id_priv[..]` coerces to &[u8] for at_rest::seal.
         let id_priv = id.private_bytes();
         let id_blob = at_rest::seal(&id_priv[..], &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE);
-        NodeApi::atomic_write_0600(&id_staged, &id_blob)?;
+        NodeApi::atomic_write_0600(&staging.join(ACCOUNT_IDENTITY_FILE), &id_blob)?;
+        seam(&LayoutStep::Staged(staging.clone()));
+        sync_dir(&base, seam)?;
         Ok(missing)
     };
     let missing = match build() {
         Ok(missing) => missing,
         Err(e) => {
-            // The staging directory holds the new database family only.
-            for path in [staging, &seed_staged, &id_staged] {
-                let _ = remove_any(path);
-            }
+            let _ = remove_any(&staging);
             return Err(e);
         }
     };
-    // Write order on the live side: db → seed → identity LAST, the
-    // presence of `<name>.identity` being the "restore complete" marker.
     // A failed swap has rolled itself back.
-    let committed = swap.commit().and_then(|()| {
-        std::fs::rename(&seed_staged, &seed_path).map_err(io_err)?;
-        std::fs::rename(&id_staged, &id_path).map_err(io_err)
-    });
-    if let Err(e) = committed {
-        for path in [&seed_staged, &id_staged] {
-            let _ = remove_any(path);
-        }
-        return Err(e);
-    }
+    swap.commit(seam)?;
     Ok(missing)
 }
 

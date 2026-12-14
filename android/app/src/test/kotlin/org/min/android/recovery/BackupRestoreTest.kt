@@ -293,4 +293,62 @@ class BackupRestoreTest {
         assertEquals("the files came back all the same", "id-alice", File(dir, "alice.identity").readText())
         dir.deleteRecursively()
     }
+
+    /**
+     * TASK-699: an account whose node never started has a directory with
+     * its key and seed and no store yet. The restore stages it all the
+     * same: left in place, the Rust restore would replace it and a rollback
+     * could not bring it back.
+     */
+    @Test
+    fun staging_takes_an_account_directory_without_a_store() {
+        val (dir, store) = sceneWithAccount()
+        File(dir, "bob").apply { mkdirs() }.let {
+            File(it, BackupRestore.ACCOUNT_IDENTITY_FILE).writeText("id-bob")
+            File(it, "account.seed").writeText("seed-bob")
+        }
+        File(dir, "crash").apply { mkdirs() }.let { File(it, "log.txt").writeText("not an account") }
+
+        val point = BackupRestore.stageForRestore(dir, store)
+
+        assertEquals("alice's three records and bob's directory", 4, point.staged)
+        assertEquals("id-bob", File(point.staging, "bob/${BackupRestore.ACCOUNT_IDENTITY_FILE}").readText())
+        assertTrue("a directory of no account stays", File(dir, "crash/log.txt").exists())
+        dir.deleteRecursively()
+    }
+
+    /**
+     * TASK-699: the DEK brick guard asks whether identity files exist. They
+     * are either on the layout before TASK-699 (`<stem>.identity` in
+     * `filesDir`) or in the account directory; anything else is no identity.
+     */
+    @Test
+    fun identity_files_are_found_on_either_layout() {
+        val dir = File.createTempFile("bk-present", "").let { it.delete(); it.mkdirs(); it }
+        File(dir, ".identity_salt").writeText("salt")
+        File(dir, "config.toml").writeText("cfg")
+        File(dir, "alice").apply { mkdirs() }.let { File(it, "messages.db").writeText("db") }
+        File(dir, "crash").apply { mkdirs() }.let { File(it, "x.identity.txt").writeText("log") }
+        assertFalse("no identity: salt, config, a store, a log", BackupRestore.identityFilesPresent(dir))
+
+        File(dir, "alice/${BackupRestore.ACCOUNT_IDENTITY_FILE}").writeText("id")
+        assertTrue("current layout", BackupRestore.identityFilesPresent(dir))
+
+        File(dir, "alice/${BackupRestore.ACCOUNT_IDENTITY_FILE}").delete()
+        File(dir, "9a4568c0ad2af957.identity").writeText("id")
+        assertTrue("the layout before TASK-699", BackupRestore.identityFilesPresent(dir))
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun account_identity_file_matches_the_rust_layout() {
+        // The brick guard and the staging look for the file Rust writes; a
+        // drift would make the guard blind again. The marker failing to match
+        // fails here rather than comparing nothing.
+        val rust = File("../../crates/min-ffi/src/identity_files.rs").readText()
+        val marker = Regex("""const ACCOUNT_IDENTITY_FILE: &str = "([^"]+)";""")
+        val found = marker.find(rust)
+        assertTrue("ACCOUNT_IDENTITY_FILE not found in identity_files.rs", found != null)
+        assertEquals(found!!.groupValues[1], BackupRestore.ACCOUNT_IDENTITY_FILE)
+    }
 }

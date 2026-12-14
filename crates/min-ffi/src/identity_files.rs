@@ -74,24 +74,216 @@ pub(super) fn hashed_stem(salt: &[u8], name: &str) -> String {
     hex::encode(&d[..IDENTITY_NAME_HASH_BYTES])
 }
 
-/// SEC-13: path of the identity file under the hashed stem.
+/// TASK-699: path of the identity file, in the account directory.
 pub(super) fn identity_file_path(
     config_dir: &std::path::Path,
     name: &str,
 ) -> Result<PathBuf, FfiError> {
-    validate_identity_name(name)?;
-    let salt = name_salt(config_dir)?;
-    Ok(config_dir.join(format!("{}.{}", hashed_stem(&salt, name), IDENTITY_EXT)))
+    account_paths(config_dir, name).map(|p| p.identity)
 }
 
-/// SEC-13: path of the sealed-entropy file (SEED_EXT) under the hashed stem.
+/// TASK-699: path of the sealed-entropy file, in the account directory.
 pub(super) fn seed_file_path(
     config_dir: &std::path::Path,
     name: &str,
 ) -> Result<PathBuf, FfiError> {
+    account_paths(config_dir, name).map(|p| p.seed)
+}
+
+/// TASK-699: the identity key of an account, inside its directory
+/// `<config_dir>/<name>/`. Mirrored by Kotlin's
+/// `BackupRestore.ACCOUNT_IDENTITY_FILE` (the DEK brick guard and the
+/// restore staging look for it); a JVM test compares the two.
+pub(super) const ACCOUNT_IDENTITY_FILE: &str = "account.identity";
+/// TASK-699: the sealed mnemonic entropy of an account, beside its key.
+pub(super) const ACCOUNT_SEED_FILE: &str = "account.seed";
+
+/// TASK-699: one change a restore or a layout migration makes on disk,
+/// reported to a test seam: a cut after any of them is a crash there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum LayoutStep {
+    /// The directory was created.
+    Created(PathBuf),
+    /// The new account was built in this staging directory.
+    Staged(PathBuf),
+    /// The first path was renamed to the second.
+    Renamed(PathBuf, PathBuf),
+    /// The directory was fsynced.
+    Synced(PathBuf),
+    /// The path was removed.
+    Removed(PathBuf),
+}
+
+impl LayoutStep {
+    /// Whether the step changed what is on disk, as opposed to making a
+    /// change durable.
+    #[cfg(test)]
+    pub(super) fn changes_disk(&self) -> bool {
+        !matches!(self, LayoutStep::Synced(_))
+    }
+}
+
+/// The seam [`LayoutStep`]s are reported to; production passes a no-op.
+pub(super) type LayoutSeam<'a> = &'a mut dyn FnMut(&LayoutStep);
+
+fn parent_of(path: &std::path::Path) -> Result<&std::path::Path, FfiError> {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| FfiError::Io(format!("{} has no parent directory", path.display())))
+}
+
+/// Fsync the directory `dir`: the renames, creations and removals of its
+/// entries before this are durable after it.
+pub(super) fn sync_dir(dir: &std::path::Path, seam: LayoutSeam<'_>) -> Result<(), FfiError> {
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| FfiError::Io(format!("fsync {}: {e}", dir.display())))?;
+    seam(&LayoutStep::Synced(dir.to_path_buf()));
+    Ok(())
+}
+
+/// TASK-699 point 3: rename `from` to `to`, then fsync the directory of
+/// each end, so that the step is on disk before the caller takes the next.
+pub(super) fn rename_durably(
+    from: &std::path::Path,
+    to: &std::path::Path,
+    seam: LayoutSeam<'_>,
+) -> Result<(), FfiError> {
+    std::fs::rename(from, to).map_err(|e| FfiError::Io(e.to_string()))?;
+    seam(&LayoutStep::Renamed(from.to_path_buf(), to.to_path_buf()));
+    let (from_dir, to_dir) = (parent_of(from)?, parent_of(to)?);
+    sync_dir(to_dir, seam)?;
+    if from_dir != to_dir {
+        sync_dir(from_dir, seam)?;
+    }
+    Ok(())
+}
+
+/// Remove the file or directory at `path` ([`remove_any`]) and fsync its
+/// directory; absent is fine and does nothing.
+pub(super) fn remove_durably(path: &std::path::Path, seam: LayoutSeam<'_>) -> Result<(), FfiError> {
+    if std::fs::symlink_metadata(path).is_err() {
+        return Ok(());
+    }
+    remove_any(path)?;
+    seam(&LayoutStep::Removed(path.to_path_buf()));
+    sync_dir(parent_of(path)?, seam)
+}
+
+/// TASK-699: settling a name ([`settle_account`]) and a restore take turns
+/// under this lock, so neither sees the other's account half-moved. Its
+/// reach is one process, as that of [`NAME_SALT_CREATE`]. A restore holds
+/// it throughout: it runs with the node stopped, and a call that names an
+/// account in the meantime waits for it.
+static ACCOUNT_LAYOUT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Take the turn of [`ACCOUNT_LAYOUT`]. A restore cut by a panic leaves
+/// the lock poisoned and the disk as a crash would: settling is what
+/// follows either, so the poison is ignored.
+pub(super) fn account_layout_turn() -> std::sync::MutexGuard<'static, ()> {
+    ACCOUNT_LAYOUT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// TASK-699: where an account lives. Everything of it is in one directory
+/// named after it, so a restore replaces an account by one rename.
+pub(super) struct AccountPaths {
+    /// `<config_dir>/<name>`: the store, its sidecars, the key and the seed.
+    pub(super) dir: PathBuf,
+    /// The sealed identity key, [`ACCOUNT_IDENTITY_FILE`].
+    pub(super) identity: PathBuf,
+    /// The sealed mnemonic entropy, [`ACCOUNT_SEED_FILE`].
+    pub(super) seed: PathBuf,
+}
+
+impl AccountPaths {
+    fn at(config_dir: &std::path::Path, name: &str) -> Self {
+        let dir = config_dir.join(name);
+        Self {
+            identity: dir.join(ACCOUNT_IDENTITY_FILE),
+            seed: dir.join(ACCOUNT_SEED_FILE),
+            dir,
+        }
+    }
+}
+
+/// TASK-699: the paths of account `name`, settled ([`settle_account`])
+/// under the turn of [`ACCOUNT_LAYOUT`]. Every name-to-path resolution
+/// goes through here, so the first use of an account after a crash or an
+/// upgrade (a node start included) finds it whole and on this layout.
+pub(super) fn account_paths(
+    config_dir: &std::path::Path,
+    name: &str,
+) -> Result<AccountPaths, FfiError> {
     validate_identity_name(name)?;
-    let salt = name_salt(config_dir)?;
-    Ok(config_dir.join(format!("{}.{}", hashed_stem(&salt, name), SEED_EXT)))
+    let _turn = account_layout_turn();
+    settle_account(config_dir, name, &mut |_| {})
+}
+
+/// TASK-699: settle what a crash or an earlier build left for account
+/// `name`, then return its paths; the caller holds the turn of
+/// [`ACCOUNT_LAYOUT`]. In order:
+///
+/// 1. A restore cut before its point of no return is rolled back, the old
+///    account coming back whole, and whatever a restore staged is dropped
+///    ([`StoreSwap::roll_back`]). Past that point the new account is
+///    already whole in place.
+/// 2. Builds before TASK-699 staged a restore's identity and seed as
+///    `<file>.restoring` beside the live ones in `config_dir`; such files
+///    are never part of the account (as the next restore of those builds
+///    treated them) and are removed.
+/// 3. The layout before TASK-699 kept the identity and the seed as
+///    `<hashed stem>.identity` and `.seed` in `config_dir`; they are moved
+///    into the account directory, the seed first and the identity last,
+///    each rename made durable before the next. The old identity file is
+///    what says the move is due, so a move cut anywhere is finished by the
+///    next settle, and a settled account is left as it is.
+pub(super) fn settle_account(
+    config_dir: &std::path::Path,
+    name: &str,
+    seam: LayoutSeam<'_>,
+) -> Result<AccountPaths, FfiError> {
+    validate_identity_name(name)?;
+    let stem = hashed_stem(&name_salt(config_dir)?, name);
+    let swap = StoreSwap::at(config_dir, &stem, name);
+    let paths = AccountPaths::at(config_dir, name);
+    let old_identity = config_dir.join(format!("{stem}.{IDENTITY_EXT}"));
+    let old_seed = config_dir.join(format!("{stem}.{SEED_EXT}"));
+    let old_staged = [
+        with_ext(&old_identity, RESTORE_STAGED_EXT),
+        with_ext(&old_seed, RESTORE_STAGED_EXT),
+    ];
+    // Every path this renames away or removes is absent or what a restore
+    // or a build of this app makes there; anything else is refused with
+    // nothing touched. (A rename only lands on a path that is absent.)
+    for dir in swap.dirs() {
+        ensure_absent_or_kind(dir, true)?;
+    }
+    for file in [&old_identity, &old_seed].into_iter().chain(&old_staged) {
+        ensure_absent_or_kind(file, false)?;
+    }
+
+    swap.roll_back(seam)?;
+    for file in &old_staged {
+        remove_durably(file, seam)?;
+    }
+    if old_identity.exists() && !paths.identity.exists() {
+        if std::fs::symlink_metadata(&paths.dir).is_err() {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&paths.dir)
+                .map_err(|e| FfiError::Io(e.to_string()))?;
+            seam(&LayoutStep::Created(paths.dir.clone()));
+            sync_dir(config_dir, seam)?;
+        }
+        if old_seed.exists() && !paths.seed.exists() {
+            rename_durably(&old_seed, &paths.seed, seam)?;
+        }
+        rename_durably(&old_identity, &paths.identity, seam)?;
+    }
+    Ok(paths)
 }
 
 pub(super) fn validate_identity_name(name: &str) -> Result<(), FfiError> {
@@ -111,7 +303,7 @@ pub(super) fn validate_identity_name(name: &str) -> Result<(), FfiError> {
 }
 
 impl NodeApi {
-    /// SEC-13: path of the identity file under the hashed stem.
+    /// TASK-699: path of the identity file, in the account directory.
     pub(super) fn identity_path(&self, name: &str) -> Result<PathBuf, FfiError> {
         identity_file_path(&self.config_dir, name)
     }
@@ -252,7 +444,7 @@ impl NodeApi {
         Ok(PrivateIdentity::from_private_bytes(&arr))
     }
 
-    /// SEC-13: path of the sealed-entropy file under the hashed stem.
+    /// TASK-699: path of the sealed-entropy file, in the account directory.
     pub(super) fn seed_path(&self, name: &str) -> Result<PathBuf, FfiError> {
         seed_file_path(&self.config_dir, name)
     }
@@ -320,11 +512,13 @@ impl NodeApi {
     /// creates an empty store — the contract "nonexistent store → `Ok(vec![])`"
     /// is frozen by `ffi_lifecycle::history_empty_when_no_store` and changes
     /// the behaviour of 17 FFI methods together with the Kotlin side.
+    ///
+    /// TASK-699: the account is settled first ([`account_paths`]), so a
+    /// restore cut mid-swap is rolled back before a store is created here.
     pub(super) fn store_path(&self, name: &str) -> Result<PathBuf, FfiError> {
-        validate_identity_name(name)?;
-        let dir = self.config_dir.join(name);
+        let dir = account_paths(&self.config_dir, name)?.dir;
         std::fs::create_dir_all(&dir).map_err(|e| FfiError::Io(e.to_string()))?;
-        Ok(dir.join("messages.db"))
+        Ok(dir.join(STORE_DB_FILE))
     }
 
     /// TASK-502: run `op` on `identity`'s store on the blocking pool — the

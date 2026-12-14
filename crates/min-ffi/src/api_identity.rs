@@ -11,6 +11,9 @@ impl NodeApi {
     /// only length since TASK-390. Curve-bound seeds stay ≈128-bit; the
     /// gain is the floor of the backup leg arm-M' under Grover (2⁶⁴ → 2¹²⁸).
     pub fn identity_create(&self, name: String, force: bool) -> Result<IdentityInfo, FfiError> {
+        // TASK-699: the backup's rule, so no account is made that its own
+        // backup would refuse.
+        validate_backup_name(&name)?;
         let path = self.identity_path(&name)?;
         let (id, phrase) = PrivateIdentity::generate_with_mnemonic();
         // TASK-273: what can refuse the seed is checked before the key is
@@ -48,13 +51,12 @@ impl NodeApi {
     }
 
     /// FT-4: rename an identity (`old_name` → `new_name`). The name is the primary
-    /// key: the hashed stem of the file `<hashed_stem(name)>.{identity,seed}` and the directory
-    /// of the store `<config_dir>/<name>/messages.db` are derived from the name. Sealed blob
-    /// **name-agnostic** (the HKDF domain is the constant `ID_AT_REST_DOMAIN`, the name is not in
-    /// AAD/KDF) — so this is a pure file-level rename, without decrypt/reseal.
-    ///
-    /// Portable artifacts: `.identity` + `.seed` (hashed stem) + the directory
-    /// `<name>/` (messages.db, plaintext name; SEC-13 for the store directory — carry).
+    /// key: the account directory `<config_dir>/<name>/` is named by it. TASK-699:
+    /// that directory holds everything of the account (the store, its sidecars, the
+    /// identity and the seed), so the rename is one atomic `rename` of it, made
+    /// durable. Sealed blob **name-agnostic** (the HKDF domain is the constant
+    /// `ID_AT_REST_DOMAIN`, the name is not in AAD/KDF) — so this is a pure
+    /// file-level rename, without decrypt/reseal.
     ///
     /// CONTRACT (caller): there must be no active writer on
     /// `<old_name>/messages.db` — stop the node for this identity before the call.
@@ -63,57 +65,35 @@ impl NodeApi {
     /// the rename will recreate an empty stale directory — therefore after renaming the active
     /// identity the node restarts under the new name (Android side).
     ///
-    /// Errors: `InvalidArgument` (bad name), `NotFound` (no `old_name`),
-    /// `AlreadyExists` (the target `.identity`/directory is taken). A partial failure
-    /// of the rename is rolled back best-effort (not a transaction, but without data loss
-    /// on one filesystem).
+    /// Errors: `InvalidArgument` (bad name, or a new name a backup would refuse),
+    /// `NotFound` (no `old_name`), `AlreadyExists` (the new name has an identity or a
+    /// directory).
     pub fn identity_rename(
         &self,
         old_name: String,
         new_name: String,
     ) -> Result<IdentityInfo, FfiError> {
         validate_identity_name(&old_name)?;
-        validate_identity_name(&new_name)?;
         if old_name == new_name {
             return self.identity_load(new_name);
         }
-        let old_id = identity_file_path(&self.config_dir, &old_name)?;
-        if !old_id.exists() {
+        // TASK-699: the new name is one an account is created under.
+        validate_backup_name(&new_name)?;
+        let turn = account_layout_turn();
+        let old = settle_account(&self.config_dir, &old_name, &mut |_| {})?;
+        if !old.identity.exists() {
             return Err(FfiError::NotFound(old_name));
         }
-        let new_id = identity_file_path(&self.config_dir, &new_name)?;
-        if new_id.exists() {
+        let new = settle_account(&self.config_dir, &new_name, &mut |_| {})?;
+        if new.identity.exists() {
             return Err(FfiError::AlreadyExists(new_name));
         }
-        let old_seed = seed_file_path(&self.config_dir, &old_name)?;
-        let new_seed = seed_file_path(&self.config_dir, &new_name)?;
-        let old_db_dir = self.config_dir.join(&old_name);
-        let new_db_dir = self.config_dir.join(&new_name);
-        if new_db_dir.exists() {
-            return Err(FfiError::AlreadyExists(new_db_dir.display().to_string()));
+        if std::fs::symlink_metadata(&new.dir).is_ok() {
+            return Err(FfiError::AlreadyExists(new.dir.display().to_string()));
         }
-
-        let io = |e: std::io::Error| FfiError::Io(e.to_string());
-        // 1) the identity file (presence marker) — first.
-        std::fs::rename(&old_id, &new_id).map_err(io)?;
-        // 2) seed (may be absent for a legacy/imported identity).
-        if old_seed.exists() {
-            if let Err(e) = std::fs::rename(&old_seed, &new_seed) {
-                let _ = std::fs::rename(&new_id, &old_id); // rollback (1)
-                return Err(FfiError::Io(e.to_string()));
-            }
-        }
-        // 3) the messages.db directory (may be absent if the chat has not been opened yet).
-        if old_db_dir.exists() {
-            if let Err(e) = std::fs::rename(&old_db_dir, &new_db_dir) {
-                if new_seed.exists() {
-                    let _ = std::fs::rename(&new_seed, &old_seed); // rollback (2)
-                }
-                let _ = std::fs::rename(&new_id, &old_id); // rollback (1)
-                return Err(FfiError::Io(e.to_string()));
-            }
-        }
-        let id = self.read_identity(&new_id)?;
+        rename_durably(&old.dir, &new.dir, &mut |_| {})?;
+        drop(turn);
+        let id = self.read_identity(&new.identity)?;
         build_identity_info(&new_name, &id, None)
     }
 

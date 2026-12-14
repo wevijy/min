@@ -10,9 +10,12 @@
 //! - Android: `Context.filesDir.absolutePath` (= `/data/data/<pkg>/files/`).
 //! - CLI/desktop: for example `~/.config/min`.
 //!
-//! `min-ffi` does NOT add a `min/` suffix itself. File layout:
-//! `<config_dir>/<name>.identity` for the private key,
-//! `<config_dir>/<name>/messages.db` for the SQLite store.
+//! `min-ffi` does NOT add a `min/` suffix itself. File layout (TASK-699):
+//! everything of account `<name>` is in `<config_dir>/<name>/`:
+//! `account.identity` for the private key, `account.seed` for the sealed
+//! mnemonic entropy, `messages.db` for the SQLite store and its sidecars.
+//! Builds before TASK-699 kept the key and the seed in `<config_dir>` under
+//! a hashed stem; the first use of the account moves them in.
 //!
 //! ## Runtime
 //!
@@ -136,8 +139,11 @@ const IDENTITY_EXT: &str = "identity";
 /// the identity file — lets the backup mnemonic be shown again.
 const SEED_EXT: &str = "seed";
 /// SEC-13: per-install salt file `.identity_salt` in `config_dir`.
-/// Identity file names are `hex(sha256(salt||name)[..8]).identity` — `ls`
-/// of the directory does not reveal the human-readable name. The salt is not a secret (it only
+/// Identity file names were `hex(sha256(salt||name)[..8]).identity` — `ls`
+/// of the directory did not reveal the human-readable name. TASK-699: the
+/// key now lives in the account directory, named by the plain name; the
+/// hashed stem names the files of that earlier layout and a restore's
+/// staging directories. The salt is not a secret (it only
 /// guards against a rainbow table without install-time access); it lives next to the identity and
 /// is created atomically on first access. Pre-existing `{name}.identity` /
 /// `{name}.seed` are migrated on the first load (rename → new hash name).
@@ -1466,6 +1472,9 @@ mod needs_newer_app_tests;
 
 #[cfg(test)]
 mod restore_swap_tests;
+
+#[cfg(test)]
+mod account_layout_tests;
 
 #[cfg(test)]
 mod width_tests;
