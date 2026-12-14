@@ -11,6 +11,7 @@ import android.os.Looper
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import android.os.SystemClock
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -318,6 +319,15 @@ class MinApp : Application() {
         runCatching { api.stop() }.onFailure {
             if (it !is FfiException.NotRunning) Timber.w(it, "node stop before restore failed")
         }
+    }
+
+    /**
+     * TASK-730: a test puts a node handle of its own (a [NodeApi] made over
+     * `NoHandle`) where the native one would be created.
+     */
+    @VisibleForTesting
+    internal fun installNodeApi(api: NodeApi) {
+        synchronized(nodeApiLock) { _nodeApi = api }
     }
 
     /** Reset the holder (logout). The next access creates a fresh NodeApi. */

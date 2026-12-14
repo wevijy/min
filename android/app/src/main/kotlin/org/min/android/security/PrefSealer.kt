@@ -177,7 +177,7 @@ class SealingLockStore(
  */
 object PrefSealer : ValueSealer {
 
-    private const val MASTER_ALIAS = "min_sec1c_prefs_master"
+    internal const val MASTER_ALIAS = "min_sec1c_prefs_master"
     private const val GCM_TAG_BITS = 128
     private const val GCM_IV_LEN = 12 // AndroidKeyStore GCM requires exactly 12 bytes
 

@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -253,30 +254,25 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        // Unit 11: pins are read as ONE value before the first
-        // frame of the feed — otherwise after a restart the chat would drop down and jump
-        // up once hydration arrives.
-        chatPinStore.pinned().takeIf { it.isNotEmpty() }?.let { pins ->
-            _state.update { it.copy(pinnedChats = pins) }
-        }
-        _state.update { it.copy(hiddenChannels = channelHideStore.hidden()) }
         viewModelScope.launch {
             DirectDrafts.texts.collect { drafts -> _state.update { it.copy(drafts = drafts) } }
         }
-        contacts.refreshContacts()
         // RESTORE-HISTORY-NOT-LOADED-UNTIL-RESTART: we remember whether an
         // identity was present at init. If it was not, ALL guarded
         // loaders came back empty, and the chat history restored from a backup would
         // stay invisible until the app restarts.
         val identityAtInit = getApplication<MinApp>().activeIdentity != null
-        loadHistory()
-        groups.refreshGroups()
-        hydratePropagationNodes()
-        loadGroupHistory()
-        loadMyDestHash()
-        restorePendingCreateNames()
-        rosters.refreshRosters()
+        readAccount()
         refreshConfigFallback()
+        // TASK-730: a restore over the account on this phone replaced its
+        // store while this model held the chats it had read; with an identity
+        // at init nothing read them again until the process restarted.
+        viewModelScope.launch {
+            AppContainer.accountSwaps.drop(1).collect {
+                forgetAccount()
+                readAccount()
+            }
+        }
         viewModelScope.launch {
             AppContainer.binder.collectLatest { binder ->
                 if (binder == null) return@collectLatest
@@ -354,6 +350,66 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update { it.copy(error = transportErrorText(msg)) }
                 }
             }
+        }
+    }
+
+    /**
+     * Everything the model reads of the active account. `init` reads it
+     * once; a restore that put an account in place reads it again over the
+     * model [forgetAccount] emptied (TASK-730).
+     */
+    private fun readAccount() {
+        // Unit 11: pins are read as ONE value before the first
+        // frame of the feed — otherwise after a restart the chat would drop down and jump
+        // up once hydration arrives.
+        chatPinStore.pinned().takeIf { it.isNotEmpty() }?.let { pins ->
+            _state.update { it.copy(pinnedChats = pins) }
+        }
+        _state.update { it.copy(hiddenChannels = channelHideStore.hidden()) }
+        contacts.refreshContacts()
+        loadHistory()
+        groups.refreshGroups()
+        hydratePropagationNodes()
+        loadGroupHistory()
+        loadMyDestHash()
+        restorePendingCreateNames()
+        rosters.refreshRosters()
+    }
+
+    /**
+     * TASK-730: drops what the model holds of the account a restore
+     * replaced, so [readAccount] fills it as a fresh model's start would.
+     * The state starts over from its defaults: what this device keeps for
+     * itself (transport switches, the config verdict, drafts) is carried
+     * over, and the files epoch moves so the screens keyed by it read again.
+     * The history and address reads of the old account still in flight are
+     * cancelled: their rows, merged after this, would come back.
+     */
+    private fun forgetAccount() {
+        historyLoad?.cancel()
+        historyLoad = null
+        myDestHashLoad?.cancel()
+        myDestHashLoad = null
+        myDestHashHex = null
+        // The new account is read here, so the post-bind read is not owed.
+        postBindReloadDone = true
+        msgMap.clear()
+        chatMap.clear()
+        nearbyRoster.clear()
+        propagationNodes.clear()
+        pendingCreateNames.clear()
+        typingExpiresAtMs.clear()
+        _state.update { st ->
+            NodeUiState(
+                configFallback = st.configFallback,
+                wifiOn = st.wifiOn,
+                bleOn = st.bleOn,
+                tcpOn = st.tcpOn,
+                activeNodes = st.activeNodes,
+                nodeRunning = st.nodeRunning,
+                drafts = st.drafts,
+                filesEpoch = st.filesEpoch + 1,
+            )
         }
     }
 

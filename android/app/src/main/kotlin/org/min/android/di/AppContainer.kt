@@ -4,6 +4,7 @@ package org.min.android.di
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.min.android.service.ContactRequests
 import org.min.android.service.MinBinder
 import org.min.android.ui.components.FeedPositions
@@ -57,6 +58,19 @@ object AppContainer {
      * service (it silences their notifications) and the screens.
      */
     val requests = ContactRequests()
+
+    /**
+     * TASK-730: how many times a restore put an account in place in this
+     * process. The models that hold an account's chats read them again when
+     * it moves; the restore's own reset of the node does not tell them.
+     */
+    private val _accountSwaps = MutableStateFlow(0)
+    val accountSwaps: StateFlow<Int> = _accountSwaps.asStateFlow()
+
+    /** TASK-730: a restore applied; the account on disk is not the one read. */
+    fun accountSwapped() {
+        _accountSwaps.update { it + 1 }
+    }
 
     /**
      * TASK-672: where the reader left each chat, so it reopens there; the

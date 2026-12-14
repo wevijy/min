@@ -4,6 +4,7 @@ package org.min.android.security
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import androidx.annotation.VisibleForTesting
 import java.security.KeyStore
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.KeyGenerator
@@ -61,6 +62,16 @@ internal fun cachedMasterKey(alias: String, load: (String) -> SecretKey): Secret
     // (reducer + composition read sealed data from different threads) the loader
     // would run twice, returning different handles to two callers.
     masterKeyCache.computeIfAbsent(alias) { load(it) }
+
+/**
+ * TASK-730: a JVM test that put a software key under [alias] through
+ * [cachedMasterKey] takes it back, so no later test of the same JVM seals
+ * with it (`AndroidKeyStore` is absent there).
+ */
+@VisibleForTesting
+internal fun forgetMasterKey(alias: String) {
+    masterKeyCache.remove(alias)
+}
 
 private fun loadOrCreateKeystoreMasterKey(alias: String): SecretKey {
     val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }

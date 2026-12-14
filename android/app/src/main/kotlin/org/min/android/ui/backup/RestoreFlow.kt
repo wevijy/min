@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.di.AppContainer
 import org.min.android.recovery.BackupRestore
 import org.min.android.security.AppLockVault
 import org.min.android.security.IdentityDek
@@ -203,6 +204,8 @@ internal fun rememberRestoreFlow(
             if (ok) {
                 // F: fresh Service+NodeApi (getOrCreate will load the backup DEK).
                 app.resetNode()
+                // TASK-730: the models still hold the chats of the account replaced.
+                AppContainer.accountSwapped()
                 (ctx as? MainActivity)?.onOnboardingComplete()
                 note(
                     BackupNote(
