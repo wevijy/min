@@ -28,6 +28,33 @@ object MissedSource {
     fun isChat(key: String, peerHashHex: String): Boolean = key.equals(peerHashHex, ignoreCase = true)
 
     /**
+     * Whether [ev], recorded under [key], raises the missed notification
+     * now. [shown] — the UI is in the foreground; [openChat] — the chat on
+     * screen ([org.min.android.di.AppContainer.openChat]); [unlockedAtMs] —
+     * wall clock of the last key unlock.
+     *
+     * TASK-736 (decided 2026-12-14, "as in Telegram"): with Min open a message
+     * notifies too, unless its chat is the one on screen. A message received
+     * before the last unlock is the unlock's drain of the spool: it came
+     * under the locked key and was announced then (`BackgroundMessageSpooled`),
+     * so it does not notify a second time (TASK-506's false duplicate).
+     */
+    fun notifiesNow(ev: NodeEvent, key: String, shown: Boolean, openChat: String?, unlockedAtMs: Long): Boolean {
+        if (ev is NodeEvent.LxmfReceived && ev.receivedAtMs < unlockedAtMs) return false
+        return !shown || openChat == null || !isChat(key, openChat)
+    }
+
+    /**
+     * TASK-576: whether [key]'s lines leave the notification now that the UI
+     * is shown: the open chat's ([openChat]) whenever it opens; a group's and
+     * a channel's when the UI has just come back ([returned]). TASK-736: not
+     * on any other change while it is open, or a group line that came while
+     * Min was open would go when an unrelated chat opens.
+     */
+    fun clearsNow(key: String, returned: Boolean, openChat: String?): Boolean =
+        (returned && clearsOnForeground(key)) || (openChat != null && isChat(key, openChat))
+
+    /**
      * Key to record, or `null` when the event raises nothing, is muted, or
      * is a direct message from a blocked contact. TASK-428: the block lives
      * only in Android (the core still delivers such messages), so this is

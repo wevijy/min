@@ -393,6 +393,15 @@ class MinApp : Application() {
     internal val dekUnlocks = DekUnlocks()
 
     /**
+     * TASK-736: wall clock of the last [unlockNodeDekAsync] call, taken before
+     * the node unlocks. A message received before it was spooled under the
+     * locked key and already announced; the unlock's drain replays it.
+     */
+    @Volatile
+    var dekUnlockedAtMs: Long = 0L
+        private set
+
+    /**
      * TASK-447: work a tap starts that must outlive the screen it was made
      * on — a copy into Downloads. Main by default; the work hops to IO itself.
      */
@@ -427,6 +436,7 @@ class MinApp : Application() {
         }
         // TASK-420 (b): the UI is back, so a lock owed to the background is void.
         dekHold.onUnlocked()
+        dekUnlockedAtMs = System.currentTimeMillis()
         dekUnlock = sec9Scope.launch {
             // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: a single zeroing point
             // for ALL callers (MainActivity ×2, RecoveryGateScreen) — the call

@@ -43,14 +43,22 @@ object AppContainer {
     }
 
     /**
-     * TASK-576: the direct chat on screen, so the service takes its lines
-     * off the missed-messages notification (and only its).
+     * TASK-576: the chat on screen, so the service takes its lines off the
+     * missed-messages notification (and only its). TASK-736: and raises none
+     * for it while Min is open. A [org.min.android.service.MissedTracker]
+     * key: a direct chat's peer hash, a group's or a channel's
+     * [org.min.android.ui.chats.FeedItem] key.
      */
     private val _openChat = MutableStateFlow<String?>(null)
     val openChat: StateFlow<String?> = _openChat.asStateFlow()
 
     fun setOpenChat(peerHashHex: String?) {
         _openChat.value = peerHashHex
+    }
+
+    /** TASK-736: the chat [key] left the screen; another chat's mark stays. */
+    fun clearOpenChat(key: String) {
+        _openChat.compareAndSet(key, null)
     }
 
     /**

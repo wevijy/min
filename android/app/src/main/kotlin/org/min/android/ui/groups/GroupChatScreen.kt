@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +43,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.min.android.R
+import org.min.android.di.AppContainer
 import org.min.android.ui.draft.rememberDraft
 import uniffi.min_ffi.DraftChatKind
 import org.min.android.service.GroupMsg
@@ -94,6 +96,12 @@ fun GroupChatScreen(
     var showInviteQr by remember { mutableStateOf(false) }
     // TASK-182 item 13: "Without notifications" for this group.
     var muted by remember(gid) { mutableStateOf(nodeVm.contacts.isChatMuted(FeedItem.groupKey(gid))) }
+    // TASK-736: the group on screen raises no notification and takes its own.
+    DisposableEffect(gid) {
+        val key = FeedItem.groupKey(gid)
+        AppContainer.setOpenChat(key)
+        onDispose { AppContainer.clearOpenChat(key) }
+    }
     // F11-S6: only the owner/admin may invite. On the welcomed-us path the role is
     // Member (see GroupReducer) — the corresponding items are hidden.
     // GROUP-ROLES S7: one's own role is authoritative (GroupRolesSnapshot syncs it into

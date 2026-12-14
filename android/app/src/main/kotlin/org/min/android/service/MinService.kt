@@ -759,12 +759,13 @@ class MinService : Service() {
      * Boundary: `binder` ≈ UI visibility (MainActivity.onStop nulls it).
      */
     private suspend fun observeForegroundClear() {
+        var wasShown = false
         combine(AppContainer.binder, AppContainer.openChat) { b, chat -> (b != null) to chat }
             .collect { (shown, chat) ->
+                val returned = shown && !wasShown
+                wasShown = shown
                 if (!shown) return@collect
-                val gone = missed.forgetChats {
-                    MissedSource.clearsOnForeground(it) || (chat != null && MissedSource.isChat(it, chat))
-                }
+                val gone = missed.forgetChats { MissedSource.clearsNow(it, returned, chat) }
                 if (gone) postMissed(quiet = true)
                 fileDone.clear()
             }
@@ -837,12 +838,20 @@ class MinService : Service() {
             // LxmfReceived / BackgroundMessageSpooled (FT-net4 bug-2/7: DEK
             // locked, the content will arrive on drain after unlock) — per sender;
             // TASK-182 item 13: a group message and a channel post — per chat, with
-            // its own "Muted" label. Cleared on return to the foreground
-            // (observeForegroundClear → cancel).
-            if (AppContainer.binder.value == null) {
-                MissedSource.keyFor(ev, contacts::isMuted, ::isSilenced, chatMutes::isMuted)
-                    ?.let { notifyMissed(it, ev) }
-            }
+            // its own "Muted" label. TASK-736: with Min open too, unless the chat
+            // is on screen ([MissedSource.notifiesNow]). Cleared by
+            // observeForegroundClear.
+            MissedSource.keyFor(ev, contacts::isMuted, ::isSilenced, chatMutes::isMuted)
+                ?.takeIf { key ->
+                    MissedSource.notifiesNow(
+                        ev,
+                        key,
+                        shown = AppContainer.binder.value != null,
+                        openChat = AppContainer.openChat.value,
+                        unlockedAtMs = MinApp.from(this).dekUnlockedAtMs,
+                    )
+                }
+                ?.let { notifyMissed(it, ev) }
             // TASK-505: a message erased "for everyone" leaves the notification too;
             // TASK-520: so does one its disappearing timer erased.
             MissedSource.deletedOf(ev)?.let { (key, ts) -> if (missed.forget(key, ts)) postMissed(quiet = true) }
@@ -1122,9 +1131,9 @@ class MinService : Service() {
     }
 
     /**
-     * MSGR-NOTIFY N3/N2: incoming LXMF. A notification only if the app is in
-     * the background (`binder == null`) — in the foreground the in-app unread badge
-     * ([ChatPreview.unread]) already carries the signal. `notify()` with a revoked
+     * MSGR-NOTIFY N3/N2: incoming LXMF. TASK-736: also with the app in the
+     * foreground, for a chat that is not on screen ([MissedSource.notifiesNow]);
+     * the open chat shows the message itself. `notify()` with a revoked
      * POST_NOTIFICATIONS (Android 13+) is a silent no-op (we do not crash; a log for
      * diagnostics). N2: one sender → tap deep-links straight into its chat
      * (intent-extra → nav-arg), several → the app.
@@ -1162,7 +1171,7 @@ class MinService : Service() {
             return
         }
         Timber.i(
-            "MSGR-NOTIFY: missed=%d from %d chat(s), level=%s, lock=%b (app backgrounded)",
+            "MSGR-NOTIFY: missed=%d from %d chat(s), level=%s, lock=%b",
             chats.sumOf { it.count },
             chats.size,
             level,

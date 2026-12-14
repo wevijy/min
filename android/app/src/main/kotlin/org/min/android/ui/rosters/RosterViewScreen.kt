@@ -32,6 +32,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.di.AppContainer
 import org.min.android.service.ChannelPost
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.chats.FeedItem
@@ -113,6 +115,12 @@ fun RosterViewScreen(
     // TASK-182 item 13: "No notifications" for this channel.
     var muted by remember(rosterIdHex) {
         mutableStateOf(nodeVm.contacts.isChatMuted(FeedItem.channelKey(rosterIdHex.lowercase())))
+    }
+    // TASK-736: the channel on screen raises no notification and takes its own.
+    DisposableEffect(rosterIdHex) {
+        val key = FeedItem.channelKey(rosterIdHex.lowercase())
+        AppContainer.setOpenChat(key)
+        onDispose { AppContainer.clearOpenChat(key) }
     }
 
     LaunchedEffect(rosterIdHex, activeIdentity, state.rostersChangedTick) {
