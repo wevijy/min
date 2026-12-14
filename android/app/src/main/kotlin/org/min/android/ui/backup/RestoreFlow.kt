@@ -28,6 +28,7 @@ import org.min.android.security.AppLockVault
 import org.min.android.security.IdentityDek
 import org.min.android.security.sealedContactPrefs
 import org.min.android.service.newerAppNotice
+import org.min.android.store.AccountPrefs
 import org.min.android.store.CONTACTS_SNAPSHOT_KEY
 import org.min.android.store.ContactStore
 import timber.log.Timber
@@ -128,6 +129,20 @@ internal fun rememberRestoreFlow(
             // unbind/stopService — like onRecoveryLogout, NOT from the IO thread).
             teardown = { (ctx as? MainActivity)?.onRestoreTeardown() },
             apply = { withContext(Dispatchers.IO) {
+                // TASK-732: whose settings the phone's prefs hold — the address of
+                // the account on the phone, read while its files are still in
+                // place. Unreadable counts as another account. Only with the
+                // phone's key at hand: without it (a logout) opening the node
+                // would make a new key (`IdentityDek.getOrCreate`).
+                val keyAtHand = app.prefs.contains(IdentityDek.PREF_DEK_CT) &&
+                    app.prefs.contains(IdentityDek.PREF_DEK_IV)
+                val former = app.activeIdentity?.takeIf { keyAtHand }?.let { name ->
+                    runCatching { app.nodeRepository.identityLoad(name).destinationHashHex }
+                        .onFailure { Timber.w(it, "restore: the former account's address unread") }
+                        .getOrNull()
+                }
+                val restoredAddress = content.identity.destinationHashHex
+                var contactsRestored = false
                 // B′+B: clear the pointers (atomic) and MOVE the identity files into
                 // staging, rather than delete — `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK`.
                 // TASK-546: pointers the disk refused to clear stop the restore
@@ -183,9 +198,16 @@ internal fun rememberRestoreFlow(
                         book?.let {
                             ContactStore(sealedContactPrefs(app.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)))
                                 .restoreSnapshot(it)
+                            contactsRestored = true
                         }
                     }.onSuccess {
                         BackupRestore.discardRestorePoint(point)
+                        // TASK-732: the settings of another account do not carry
+                        // over; here, past every step a rollback would undo.
+                        val dropped = AccountPrefs.afterRestore(
+                            app.prefs.all.keys.toSet(), store, former, restoredAddress, contactsRestored,
+                        )
+                        if (!dropped) Timber.w("restore: the former account's settings not dropped")
                     }.onFailure {
                         failure = it
                         // C or D failed ⇒ there is no new account. Return the former one.

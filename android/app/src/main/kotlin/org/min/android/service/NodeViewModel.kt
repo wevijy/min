@@ -380,8 +380,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * TASK-730: drops what the model holds of the account a restore
      * replaced, so [readAccount] fills it as a fresh model's start would.
      * The state starts over from its defaults: what this device keeps for
-     * itself (transport switches, the config verdict, drafts) is carried
-     * over, and the files epoch moves so the screens keyed by it read again.
+     * itself (transport switches, the config verdict) is carried over, and
+     * the files epoch moves so the screens keyed by it read again. The drafts
+     * are the account's (TASK-732): carried here only as the mirror of
+     * [DirectDrafts], which the restore's `MinApp.resetNode` has emptied.
      * The history and address reads of the old account still in flight are
      * cancelled: their rows, merged after this, would come back.
      */
