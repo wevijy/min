@@ -50,3 +50,63 @@ fn whole_packets_cross_whole() {
         assert_eq!(out.as_ref(), Some(&p));
     }
 }
+
+/// What `b` got of `count` distinct data packets `a` sent it one by one over
+/// a BLE edge with fragment loss: `(whole, other)` — packets equal to one
+/// sent, and packets that are not (splices).
+async fn deliveries(field_reassembly: bool, count: usize) -> (usize, usize) {
+    use min_transport::tcp_client::IncomingPacket;
+    use min_transport::Transport;
+    let net = SimNet::new(652);
+    net.set_medium(MediumModel {
+        field_reassembly,
+        ..MediumModel::preset_ble()
+    });
+    let (_a, a_iface) = net.add_node();
+    let (b, mut b_iface) = net.add_node();
+    let link = LinkModel {
+        loss: LossModel::PerFragment {
+            frag_payload: FRAG_PAYLOAD,
+            p_frag: 0.05,
+        },
+        ..LinkModel::ideal()
+    };
+    net.connect_via(_a, b, link, InterfaceKind::Ble);
+    let to_b = synth_addr_on(InterfaceKind::Ble, b);
+    let mut sent = HashSet::new();
+    for i in 0..count {
+        let token: Vec<u8> = (0..470)
+            .map(|j| (j as u8) ^ (i as u8) ^ (i >> 8) as u8)
+            .collect();
+        sent.insert(token.clone());
+        let wire =
+            min_packet::DataPacket::new([0x5D; min_identity::ADDRESS_LEN], token, 0).to_bytes();
+        a_iface.send_to(to_b, wire).await.expect("edge a-b");
+        // One frame on the air at a time: no queue drop, no collision.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (mut whole, mut other) = (0, 0);
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(1), b_iface.recv()).await {
+        if let TransportEvent::Packet { packet, .. } = ev {
+            match *packet {
+                IncomingPacket::Data(d) if sent.contains(&d.encrypted_token) => whole += 1,
+                _ => other += 1,
+            }
+        }
+    }
+    (whole, other)
+}
+
+/// TASK-652 p.7 through the delivery path: with `field_reassembly` a
+/// medium hands the receiver splices after a lost first fragment; without
+/// it every packet that arrives is one that was sent. Red with the
+/// reassembler bypassed in `start_reception`: `other` 0.
+#[tokio::test(start_paused = true)]
+async fn a_medium_with_field_reassembly_delivers_splices() {
+    let (whole, other) = deliveries(true, 300).await;
+    assert!(whole > 0, "the edge carries: {whole} whole, {other} other");
+    assert!(other > 0, "no splice reached b: {whole} whole");
+    // Control: the per-packet model never splices.
+    let (whole_off, other_off) = deliveries(false, 300).await;
+    assert_eq!(other_off, 0, "{whole_off} whole without the key");
+}

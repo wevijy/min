@@ -848,10 +848,49 @@ async fn medium_edge_kind_gives_the_edges_their_interface() {
         vec![InterfaceKind::Ble, InterfaceKind::Ble],
         "node 1's neighbours"
     );
+    // The frames carry it too: what node 0 sends, node 1 gets from a BLE
+    // address, not only the edge table says so.
+    let frame =
+        min_packet::PathRequest::new([0x5D; min_identity::ADDRESS_LEN], [0xA5; 16]).to_bytes();
+    assert_eq!(
+        ifaces[0].broadcast(frame).await,
+        1,
+        "node 0 has one neighbour"
+    );
+    let from = loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(1), ifaces[1].recv()).await {
+            Ok(Some(TransportEvent::Packet { from, .. })) => break Some(from),
+            Ok(Some(_)) => {}
+            _ => break None,
+        }
+    };
+    assert_eq!(
+        from.map(|a| InterfaceKind::of(&a)),
+        Some(InterfaceKind::Ble),
+        "the frame's sender address"
+    );
 
     let bad = format!("{LINE3}\n[medium]\npreset = \"ble\"\nedge_kind = \"radio\"\n");
     assert!(
         load_scenario_str(&bad).is_err(),
         "an unknown kind is refused"
+    );
+}
+
+/// TASK-652 pp. 5, 7: the `[medium]` keys reach the model the scene runs.
+#[test]
+fn medium_keys_reach_the_model() {
+    let text = format!(
+        "{LINE3}\n[medium]\npreset = \"ble\"\nbroadcast_per_peer = true\nfield_reassembly = true\n"
+    );
+    let medium = load_scenario_str(&text)
+        .unwrap()
+        .scenario
+        .medium
+        .expect("[medium]");
+    assert_eq!(
+        (medium.broadcast_per_peer, medium.field_reassembly),
+        (true, true),
+        "(broadcast_per_peer, field_reassembly)"
     );
 }
