@@ -217,6 +217,26 @@ class RestoreAccountPrefsTest {
     }
 
     /**
+     * Security review of `665aff5c`: a backup's book that does not apply
+     * (cut, or of a layout this build does not read) leaves the phone's book
+     * as it was, so it must not count as put in place: the old account's
+     * contacts would stay in the restored one.
+     */
+    @Test
+    fun a_backup_book_that_does_not_apply_leaves_no_old_contact() {
+        oldAccountOnThePhone()
+        val book = ContactStore(sealed())
+        val good = book.snapshot()
+        val cut = good.copyOf(good.size - 3)
+
+        val applied = book.restoreSnapshot(cut)
+        restore("Other", other, contactsRestored = applied != null)
+
+        assertEquals("no contact key of the old account", emptySet<String>(), app.prefs.all.keys.filter(AccountPrefs::isContactKey).toSet())
+        assertEquals("the cut book was not applied", null, applied)
+    }
+
+    /**
      * The restore itself runs the drop above (the scenes call it as the
      * restore does): once, only after the restore applied, with the book's
      * mark set where the backup's book is put in place.
@@ -228,8 +248,8 @@ class RestoreAccountPrefsTest {
         assertEquals("the drop runs in the restore", 1, Regex("""AccountPrefs\.afterRestore\(""").findAll(flow).count())
         assertTrue("the drop runs once the restore applied", "AccountPrefs.afterRestore(" in applied)
         assertTrue(
-            "the book's mark follows the book put in place",
-            Regex("""\.restoreSnapshot\(it\)\s*contactsRestored = true""").containsMatchIn(flow),
+            "the book's mark is the book put in place, not its presence",
+            Regex("""contactsRestored = ContactStore\([^\n]*\)\s*\.restoreSnapshot\(it\) != null""").containsMatchIn(flow),
         )
     }
 }

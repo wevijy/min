@@ -544,7 +544,7 @@ class ContactStoreTest {
         fresh.map["contact.${"c3".repeat(16)}"] = "Старый"
         fresh.map["wifi_on"] = "false"
         val book = ContactStore(fresh)
-        assertTrue(book.restoreSnapshot(snapshot) > 0)
+        assertTrue((book.restoreSnapshot(snapshot) ?: 0) > 0)
         assertEquals("Аня", book.nameFor(anna))
         assertTrue("verified", book.isVerified(anna))
         assertTrue("blocked", book.isBlocked(bob))
@@ -556,7 +556,7 @@ class ContactStoreTest {
         val cut = snapshot.copyOf(snapshot.size - 3)
         val other = FakePrefs()
         other.map["contacts.list"] = anna
-        assertEquals(0, ContactStore(other).restoreSnapshot(cut))
+        assertEquals("a cut snapshot is not applied", null, ContactStore(other).restoreSnapshot(cut))
         assertEquals(anna, other.map["contacts.list"])
     }
 
@@ -584,7 +584,7 @@ class ContactStoreTest {
         assertEquals(2, (refused as NewerContactSnapshotException).version)
         assertEquals("the book is untouched", before, held.map)
 
-        assertTrue("control: version 1 reads", ContactStore(held).restoreSnapshot(v1) > 0)
+        assertTrue("control: version 1 reads", (ContactStore(held).restoreSnapshot(v1) ?: 0) > 0)
         assertEquals("Аня", ContactStore(held).nameFor(anna))
     }
 }

@@ -443,14 +443,16 @@ class ContactStore(private val prefs: ContactPrefs) {
      * TASK-568: put back what [snapshot] took, after a restore: the book
      * becomes the snapshot's — its records written, records of addresses
      * it does not hold (an account restored over) removed. How many values
-     * were written; a snapshot of an older version or a cut one changes
-     * nothing, and a key that is not this book's is skipped.
+     * were written; a key that is not this book's is skipped. `null` when
+     * the snapshot was not applied: one of an older version or a cut one
+     * changes nothing (TASK-732 review: the restore must not count such a
+     * book as put in place; an empty book that applied is 0, not null).
      *
      * @throws NewerContactSnapshotException TASK-683: the snapshot is of a
      *   version past [SNAPSHOT_VERSION]; the book is not touched. It used to
      *   read as "nothing written", the same 0 as an empty book.
      */
-    fun restoreSnapshot(bytes: ByteArray): Int {
+    fun restoreSnapshot(bytes: ByteArray): Int? {
         bytes.firstOrNull()?.toInt()?.let { version ->
             if (version > SNAPSHOT_VERSION) throw NewerContactSnapshotException(version)
         }
@@ -461,7 +463,7 @@ class ContactStore(private val prefs: ContactPrefs) {
                 require(n in 0..SNAPSHOT_MAX_ENTRIES)
                 List(n) { readText(data) to readText(data) }.also { require(data.read() == -1) }
             }
-        }.getOrElse { return 0 }
+        }.getOrElse { return null }
         val ours = entries.filter { (k, _) -> isAccountKey(k) }
         val kept = ours.mapTo(HashSet()) { it.first }
         for (k in prefs.keys().filter(::isAccountKey)) if (k !in kept) prefs.remove(k)

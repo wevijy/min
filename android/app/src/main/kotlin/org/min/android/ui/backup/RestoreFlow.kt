@@ -195,10 +195,11 @@ internal fun rememberRestoreFlow(
                         }
                         // E: point to the restored account (atomic).
                         BackupRestore.finalizeRestore(store, content.name, sealed)
+                        // TASK-732: the book counts as put in place only when it
+                        // applied; a cut one leaves the old account's book.
                         book?.let {
-                            ContactStore(sealedContactPrefs(app.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)))
-                                .restoreSnapshot(it)
-                            contactsRestored = true
+                            contactsRestored = ContactStore(sealedContactPrefs(app.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)))
+                                .restoreSnapshot(it) != null
                         }
                     }.onSuccess {
                         BackupRestore.discardRestorePoint(point)
