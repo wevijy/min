@@ -21,9 +21,22 @@ import java.io.OutputStream
 /** The MIME type Android gives an APK. */
 const val APK_MIME = "application/vnd.android.package-archive"
 
-/** A received file is installed by Min, not handed to another app. */
-fun isApk(name: String, mime: String): Boolean =
-    mime == APK_MIME || name.endsWith(".apk", ignoreCase = true)
+/**
+ * A received file is installed by Min, not handed to another app. TASK-641:
+ * by its name, which the chat shows, not by the type the sender stated: an
+ * app sent as `photo.jpg` with the APK type is not offered for install.
+ */
+fun isApk(name: String): Boolean = name.endsWith(".apk", ignoreCase = true)
+
+/**
+ * TASK-641: the type a received file is handed to another app with. A file
+ * whose name is not `.apk` ([isApk]) but whose stated type is the APK one
+ * goes out as plain bytes, or the system installer would take it.
+ */
+fun viewMime(name: String, mime: String): String =
+    if (!isApk(name) && Intent.normalizeMimeType(mime) == APK_MIME) OCTET_STREAM else mime
+
+private const val OCTET_STREAM = "application/octet-stream"
 
 /** The received APK being installed. */
 data class ApkFile(val identity: String, val fileIdHex: String, val name: String, val size: Long)

@@ -163,11 +163,11 @@ class FileActions internal constructor(
     suspend fun openIntent(fileIdHex: String): Intent? {
         val identity = app.activeIdentity ?: return null
         val item = fileItem(fileIdHex) ?: return null
-        if (isApk(item.name, item.mime)) {
+        if (isApk(item.name)) {
             app.apkInstall.start(ApkFile(identity, fileIdHex, item.name, item.size))
             return null
         }
-        return fileViewIntent(handOut.uriFor(item), item.mime)
+        return fileViewIntent(handOut.uriFor(item), viewMime(item.name, item.mime))
     }
 
     /**

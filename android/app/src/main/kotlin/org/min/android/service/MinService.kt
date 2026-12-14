@@ -188,6 +188,10 @@ class MinService : Service() {
     // (ACTION_SET_TRANSPORT) must not drive stop/start of the same node_loop.
     private val transportMutex = Mutex()
 
+    // TASK-641 14c: the transport request sent last wins, whatever order the
+    // IO threads take [transportMutex] in.
+    private val transportOrder = TransportOrder()
+
     @Volatile
     private var shuttingDown = false
 
@@ -359,7 +363,9 @@ class MinService : Service() {
      * then start of the target. NOT via [shutdown] — it sets `shuttingDown=true`
      * and [superviseEvents] would exit; bare-stop keeps the event loop alive
      * (`recv_event` returns `None` on a closed channel → idle-poll 250ms until
-     * the new channel). Serialised by [transportMutex] against races of fast flips.
+     * the new channel). Serialised by [transportMutex] against races of fast flips;
+     * TASK-641 14c: the request sent last wins ([transportOrder]), and one a later
+     * request overtook returns `null` having done nothing.
      * The multicast lock is held by the service ITSELF (FT-net2): released on each transition,
      * re-acquired only if a wifi-containing mode actually started.
      */
@@ -369,12 +375,13 @@ class MinService : Service() {
         ble: Boolean,
         device: String?,
         tcpNodes: List<String>,
-    ): List<String> = transportMutex.withLock {
+        ticket: Long,
+    ): List<String>? = transportOrder.applyLatest(transportMutex, ticket) {
         // TASK-464: what was asked and what came up, for the bug report.
         Timber.i("transport apply wifi=%b ble=%b tcp=%d device=%b", wifi, ble, tcpNodes.size, device != null)
         val target = TransportSet(wifi && device != null, ble, tcpNodes)
         if (switchesHot(runningTransport(), identity, target)) {
-            switchTransport(identity, target, device)?.let { return@withLock it }
+            switchTransport(identity, target, device)?.let { return@applyLatest it }
         }
         // 1. bare-stop of the current (any) mode. NotRunning = already stopped → ok.
         runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
@@ -526,6 +533,9 @@ class MinService : Service() {
      * TASK-517: a TCP node refused while the rest started sends
      * [NODE_NOT_CONFIRMED] down the same channel, and either way the persisted
      * set and the toggles follow what runs ([settleTransport]).
+     *
+     * TASK-641 14c: [ticket] is the request's place in [transportOrder]; a
+     * request a later one overtook does nothing.
      */
     private suspend fun applyTransportReportingFailure(
         identity: String,
@@ -533,6 +543,7 @@ class MinService : Service() {
         ble: Boolean,
         device: String?,
         tcpNodes: List<String>,
+        ticket: Long,
     ) {
         // TASK-428: a start that revived a stopped instance waits for its stop.
         reviveJob?.join()
@@ -542,7 +553,11 @@ class MinService : Service() {
         var refused = emptyList<String>()
         var failure: Exception? = null
         try {
-            refused = applyTransport(identity, wifi, ble, device, tcpNodes)
+            refused = applyTransport(identity, wifi, ble, device, tcpNodes, ticket) ?: run {
+                // TASK-641 14c: a later request came; it carries the whole set and settles it.
+                Timber.i("transport apply dropped: a later request came")
+                return
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -962,8 +977,9 @@ class MinService : Service() {
                     }
                 }
                 if (identity != null) {
+                    val ticket = transportOrder.take()
                     scope.launchFfi("setTransport") {
-                        applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes)
+                        applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes, ticket)
                     }
                 }
             }
@@ -992,6 +1008,7 @@ class MinService : Service() {
                 }
                 if (wanted && identity != null && !transportArmed && !transportUp) {
                     transportArmed = true
+                    val ticket = transportOrder.take()
                     // applyTransport itself turns off the Wi-Fi half when device==null and
                     // brings up the others; an empty set never gets there (guard above).
                     scope.launchFfi("reapplyTransport") {
@@ -1006,7 +1023,7 @@ class MinService : Service() {
                             // the NFC card service) gets no ON_STOP; the start needs the
                             // key, so the key locks once it is over.
                             lockedAfterBackgroundStart({ app.inForeground }, app.dekHold) {
-                                applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes)
+                                applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes, ticket)
                             }
                         } finally {
                             transportArmed = false

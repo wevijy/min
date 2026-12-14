@@ -224,12 +224,31 @@ class ApkInstallTest {
         assertEquals(ApkInstallState.Failed(ApkInstallFailure.INSTALLER, "policy"), install.state.value)
     }
 
+    /**
+     * TASK-641 (10, the rest): the sender states the type, and may call an
+     * app `photo.jpg` with the APK type. «Open» on it must not install: the
+     * chat shows the name, not the type. Nor may it go out with the APK type
+     * to another app, where the system installer would take it. A file
+     * named `.apk` is the control, whatever type it came with.
+     */
+    @Test
+    fun an_apk_type_under_another_name_is_not_installed() {
+        assertTrue("photo.jpg of the APK type is not installed", !isApk("photo.jpg"))
+        assertEquals("nor handed out as an APK", "application/octet-stream", viewMime("photo.jpg", APK_MIME))
+        assertEquals(
+            "in any spelling of the type",
+            "application/octet-stream",
+            viewMime("photo.jpg", "Application/Vnd.Android.Package-Archive; x=1"),
+        )
+        assertEquals("control: a named .apk is installed", true, isApk("Yasno-1.12.apk"))
+        assertEquals("control: other types keep theirs", "image/jpeg", viewMime("photo.jpg", "image/jpeg"))
+    }
+
     @Test
     fun only_apks_take_this_path() {
-        assertTrue(isApk("x.bin", APK_MIME))
-        assertTrue(isApk("Yasno-1.12.APK", "application/octet-stream"))
-        assertTrue("control: other types keep their app", !isApk("note.txt", "text/plain"))
-        assertTrue(!isApk("photo.png", "image/png"))
+        assertTrue(isApk("Yasno-1.12.APK"))
+        assertTrue("control: other types keep their app", !isApk("note.txt"))
+        assertTrue(!isApk("photo.png"))
     }
 
     private class FakeSession : InstallSession {
