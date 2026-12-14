@@ -121,13 +121,31 @@ async fn received_within(node: &mut Node, window: Duration) -> Option<Duration> 
 /// Runs the scene; `lost` is the A–R interface that drops. Returns how
 /// long B's message to A and then A's message to B took after the drop.
 async fn after_losing(lost: InterfaceKind, direct: bool) -> (Option<Duration>, Option<Duration>) {
-    let net = SimNet::new(652);
+    after_losing_detected(lost, direct, None, 652, false).await
+}
+
+/// [`after_losing`] with the way the drop is learnt: `None` — at once, as
+/// `disconnect_via`; `Some(d)` — TASK-652 p.3, the edge stops carrying at
+/// once and its ends hear `PeerDisconnected` only `d` later, as a phone
+/// learns of a peer gone out of range.
+async fn after_losing_detected(
+    lost: InterfaceKind,
+    direct: bool,
+    detect_after: Option<Duration>,
+    seed: u64,
+    tcp_after_setup: bool,
+) -> (Option<Duration>, Option<Duration>) {
+    let net = SimNet::new(seed);
     let ifaces: Vec<_> = (0..3).map(|_| net.add_node().1).collect();
     // `direct`: A and B are the two phones, both radios in common; R stays
     // apart. Otherwise A shares both with R, and R reaches B over TCP.
     let near = if direct { B } else { R };
     net.connect_via(A, near, link(), InterfaceKind::Ble);
-    net.connect_via(A, near, link(), InterfaceKind::Tcp);
+    // `tcp_after_setup`: the Link is raised over BLE alone and the second
+    // radio comes up only then, so the Link is known to ride BLE.
+    if !tcp_after_setup {
+        net.connect_via(A, near, link(), InterfaceKind::Tcp);
+    }
     if !direct {
         net.connect_via(R, B, link(), InterfaceKind::Tcp);
     }
@@ -147,8 +165,15 @@ async fn after_losing(lost: InterfaceKind, direct: bool) -> (Option<Duration>, O
         .expect("send");
     let setup = received_within(&mut nodes[B.0 as usize], SETUP_WINDOW).await;
     assert!(setup.is_some(), "scene: the first message must reach B");
+    if tcp_after_setup {
+        net.connect_via(A, near, link(), InterfaceKind::Tcp);
+        tokio::time::sleep(GAP).await;
+    }
 
-    net.disconnect_via(A, near, lost);
+    match detect_after {
+        None => net.disconnect_via(A, near, lost),
+        Some(d) => net.disconnect_via_detected_after(A, near, lost, d),
+    }
     tokio::time::sleep(GAP).await;
 
     nodes[B.0 as usize]
@@ -163,7 +188,11 @@ async fn after_losing(lost: InterfaceKind, direct: bool) -> (Option<Duration>, O
         .await
         .expect("send");
     let forth = received_within(&mut nodes[B.0 as usize], WATCH_WINDOW).await;
-    println!("TASK-652 direct={direct} lost={lost:?}: B to A took {back:?}, A to B took {forth:?}");
+    println!(
+        "TASK-652 direct={direct} lost={lost:?} detect_after={detect_after:?} seed={seed} \
+         tcp_after_setup={tcp_after_setup}: \
+         B to A took {back:?}, A to B took {forth:?}"
+    );
 
     for node in nodes {
         node.cancel.cancel();
@@ -222,3 +251,67 @@ fn a_direct_link_survives_losing_the_ble_of_a_dual_neighbour() {
         "{took:?}, expected both within {HEAL_WINDOW:?}"
     );
 }
+
+/// TASK-652 p.3: a drop the ends learn of late. The Link rides the A–R
+/// BLE edge alone (TCP comes up after it), and the BLE edge goes silent;
+/// A hears of it only [`PEERING_TIMEOUT`](min_transport::auto_iface::PEERING_TIMEOUT)
+/// later. Until then nothing raises the restore-Link of TASK-654, so B's
+/// message, sent [`GAP`] after the drop, waits for the detection; with a
+/// loud drop it took 44 ms (measured, 3 seeds each way).
+#[test]
+fn a_silent_drop_holds_the_link_until_it_is_detected() {
+    let detect = min_transport::auto_iface::PEERING_TIMEOUT;
+    let (back, forth) = paused().block_on(after_losing_detected(
+        InterfaceKind::Ble,
+        false,
+        Some(detect),
+        652,
+        true,
+    ));
+    let back = back.expect("B's message reaches A once the drop is detected");
+    assert!(
+        back >= detect - GAP && back <= detect + RELINK_WINDOW,
+        "B to A took {back:?}: expected the detection, {detect:?} after the drop"
+    );
+    assert!(
+        forth.is_some_and(|t| t <= RELINK_WINDOW),
+        "A to B took {forth:?}"
+    );
+}
+
+/// TASK-652 p.3 arm, run by hand: one A–R edge drops silently and is
+/// detected [`DETECT_ENV`] seconds later (default 22, the AutoInterface
+/// peering timeout), against the loud drop, over `SEEDS` seeds (default 3).
+#[test]
+#[ignore = "measurement arm, TASK-652 p.3; prints"]
+fn measure_a_silent_drop_against_a_loud_one() {
+    let detect = std::env::var(DETECT_ENV)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map_or(
+            min_transport::auto_iface::PEERING_TIMEOUT,
+            Duration::from_secs,
+        );
+    let seeds: u64 = std::env::var("SEEDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3);
+    // Both kinds: which of the two A–R edges the Link rides is the node's
+    // choice, and only a drop of that edge can show a difference.
+    // `late`: the Link is raised over BLE before TCP comes up, so the BLE
+    // drop is a drop of the Link's own edge.
+    for (lost, late) in [
+        (InterfaceKind::Ble, true),
+        (InterfaceKind::Ble, false),
+        (InterfaceKind::Tcp, false),
+    ] {
+        for seed in 0..seeds {
+            for arm in [None, Some(detect)] {
+                paused().block_on(after_losing_detected(lost, false, arm, 652 + seed, late));
+            }
+        }
+    }
+}
+
+/// The detection delay of the hand-run arm, seconds.
+const DETECT_ENV: &str = "DETECT_S";

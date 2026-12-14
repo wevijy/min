@@ -244,6 +244,9 @@ struct SimNetInner {
     wire_tap: Option<Vec<(PktCtx, Vec<u8>)>>,
     /// TASK-705: per directed edge, the packets in flight without a medium.
     edge_queues: HashMap<DirectedEdge, EdgeQueue>,
+    /// TASK-652 p.3: edges that stopped carrying and whose ends have not
+    /// heard it yet ([`SimNet::disconnect_via_detected_after`]).
+    dead_links: HashSet<LinkKey>,
 }
 
 /// TASK-384: a standing loss of one sender's frames picked by their bytes.
@@ -286,9 +289,11 @@ impl SimNetInner {
     }
 
     /// TASK-384: the standing filter takes this frame; TASK-382: or the edge
-    /// does not carry this direction.
-    fn filtered_out(&self, from: NodeId, target: NodeId, bytes: &[u8]) -> bool {
+    /// does not carry this direction; TASK-652 p.3: or the edge is dead and
+    /// not yet detected.
+    fn filtered_out(&self, from: NodeId, (target, kind): Hop, bytes: &[u8]) -> bool {
         self.blocked_directions.contains(&(from, target))
+            || self.dead_links.contains(&link_key(from, target, kind))
             || self
                 .drop_filter
                 .is_some_and(|f| f.from == from && (f.matches)(bytes))
@@ -342,6 +347,7 @@ impl SimNet {
                 blocked_directions: HashSet::new(),
                 wire_tap: None,
                 edge_queues: HashMap::new(),
+                dead_links: HashSet::new(),
             })),
         }
     }
@@ -631,6 +637,41 @@ impl SimNet {
         if let Some(tx) = inner.inboxes.get(&b) {
             let _ = tx.send(TransportEvent::PeerDisconnected(synth_addr_on(kind, a)));
         }
+    }
+
+    /// TASK-652 p.3: the edge `a`—`b` over `kind` stops carrying now, and its
+    /// ends hear `PeerDisconnected` only `detect_after` later, when
+    /// [`Self::disconnect_via`] tears it down.
+    ///
+    /// The field learns of a peer gone out of range late: AutoInterface
+    /// after its peering timeout (22 s), BLE after the link's supervision
+    /// timeout. Until then a node keeps sending into the edge, and every
+    /// frame on it is lost.
+    pub fn disconnect_via_detected_after(
+        &self,
+        a: NodeId,
+        b: NodeId,
+        kind: InterfaceKind,
+        detect_after: Duration,
+    ) {
+        let key = link_key(a, b, kind);
+        {
+            let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+            if !inner.links.contains_key(&key) {
+                return;
+            }
+            inner.dead_links.insert(key);
+        }
+        let net = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(detect_after).await;
+            net.disconnect_via(a, b, kind);
+            net.inner
+                .lock()
+                .expect("SimNet mutex poisoned")
+                .dead_links
+                .remove(&key);
+        });
     }
 
     /// TASK-354: the Link MTU of the edge from `id` to `hop`: the interface
@@ -1037,7 +1078,7 @@ impl SimNet {
         }
         // `SYNC-IDENTIFY-RETRY`: a targeted drop, not tied to `LinkModel.loss`.
         if inner.take_injected_drop(meta.ctx, target)
-            || inner.filtered_out(from, target, &frame.bytes)
+            || inner.filtered_out(from, (target, kind), &frame.bytes)
         {
             drop_with(inner, PktOutcome::Loss);
             return;
@@ -1149,7 +1190,7 @@ impl SimNet {
         }
         // `SYNC-IDENTIFY-RETRY`: targeted drop, not tied to `LinkModel.loss`.
         let injected_drop =
-            inner.take_injected_drop(meta.ctx, target) || inner.filtered_out(from, target, &bytes);
+            inner.take_injected_drop(meta.ctx, target) || inner.filtered_out(from, hop, &bytes);
         let loss_p = link.loss.packet_loss_p(bytes.len());
         if injected_drop || inner.rng.random_bool(loss_p.clamp(0.0, 1.0)) {
             inner.report.lost += 1;
