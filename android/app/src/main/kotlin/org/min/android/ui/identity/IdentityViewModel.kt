@@ -10,10 +10,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.di.AppContainer
 import org.min.android.service.MinService
 import org.min.android.service.newerAppNotice
 import timber.log.Timber
@@ -157,6 +159,22 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        load()
+        // TASK-733: a restore of another account from the backup screen,
+        // where this model lives, puts another name in place.
+        viewModelScope.launch {
+            AppContainer.accountSwaps.drop(1).collect {
+                activeName = getApplication<MinApp>().activeIdentity
+                _mnemonic.value = MnemonicUi.Hidden
+                _rename.value = RenameUi.Idle
+                _state.value = IdentityUi.Loading
+                load()
+            }
+        }
+    }
+
+    /** The active account's name and address, read into [state]. */
+    private fun load() {
         val app = getApplication<MinApp>()
         val name = app.activeIdentity
         if (name == null) {
