@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -157,8 +157,8 @@ internal fun ContactsList(
                 )
             }
         }
-        items(near, key = { "n" + it.hashHex }) { p ->
-            Box(minItemMotion()) {
+        itemsIndexed(near, key = { _, it -> "n" + it.hashHex }) { index, p ->
+            Box(minItemMotion(index)) {
                 PeerRow(
                     name = p.name,
                     subtitle = presenceLabel(Presence.Near(p.links)),
@@ -199,8 +199,8 @@ internal fun ContactsList(
                 )
             }
         }
-        items(others, key = { it.hash }) { row ->
-            Box(minItemMotion()) {
+        itemsIndexed(others, key = { _, it -> it.hash }) { index, row ->
+            Box(minItemMotion(index)) {
                 ContactListRow(
                     row = row,
                     onClick = { onOpenChat(row.hash, row.name) },

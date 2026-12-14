@@ -355,7 +355,7 @@ fun ChatListScreen(
                         )
                         itemsIndexed(filteredFeed, key = { _, it -> it.stableKey }) { index, item ->
                             val divider = index > 0
-                            Box(minItemMotion()) {
+                            Box(minItemMotion(index)) {
                                 when (item) {
                                     is FeedItem.Direct -> DirectRow(
                                         item = item,

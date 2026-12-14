@@ -13,9 +13,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 
 /**
  * TASK-186: durations of Min's motion. Call sites take a token from here,
@@ -125,10 +130,25 @@ object MinMotion {
 /**
  * A lazy-list row arriving, leaving or moving (a chat lifted to the top by a
  * new message): fade on [MinMotion.enterSpec] / [MinMotion.exitSpec], slide
- * on [MinMotion.state]. Needs a stable `key` on the item.
+ * on [MinMotion.state]. Needs a stable `key` on the item and the item's
+ * [index] in the list.
+ *
+ * TASK-735: a lazy list draws its rows in their new order, so a row lifted
+ * to the top was drawn first and slid under every row it passed. The row
+ * that jumped the farthest in its last move is drawn over the rest: the one
+ * lifted (or dropped) across its neighbours, not the neighbours shifted by
+ * one place to make room for it.
  */
-fun LazyItemScope.minItemMotion(): Modifier = Modifier.animateItem(
-    fadeInSpec = MinMotion.enterSpec(),
-    placementSpec = MinMotion.state(),
-    fadeOutSpec = MinMotion.exitSpec(),
-)
+@Composable
+fun LazyItemScope.minItemMotion(index: Int): Modifier {
+    val last = remember { intArrayOf(index) }
+    val jump = remember(index) { abs(index - last[0]) }
+    SideEffect { last[0] = index }
+    return Modifier
+        .zIndex(jump.toFloat())
+        .animateItem(
+            fadeInSpec = MinMotion.enterSpec(),
+            placementSpec = MinMotion.state(),
+            fadeOutSpec = MinMotion.exitSpec(),
+        )
+}
