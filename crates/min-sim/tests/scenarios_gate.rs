@@ -242,12 +242,10 @@ const FIRST_SEEDS: std::ops::RangeInclusive<u64> = 1..=3;
 
 /// Scenes that deliver 0 on their default arm for a reason of their own,
 /// not for strangers that never meet.
-const KNOWN_ZERO: &[(&str, &str)] = &[(
-    "prop_peer_sync_transit",
-    "TASK-742 finding: the envelope reaches both peer nodes (stored at 1 \
-     and 3) and never R(4), 5 seeds of 5; delivered 1 in 30 of 30 on \
-     2026-09-21 (TASK-110). No test pinned the positive arm.",
-)];
+// TASK-752: `prop_peer_sync_transit` left the list: its acquaintances held
+// a meeting secret, unlike its sibling scenes, and a mailbox envelope waits
+// for a pull that an always-online recipient never starts.
+const KNOWN_ZERO: &[(&str, &str)] = &[];
 
 /// TASK-742 measurement bench, run by hand: `SCENE=<file stem>` and
 /// `SEEDS=<n>` (default 10), seeds `1..=n` on the scene's default arm; prints
