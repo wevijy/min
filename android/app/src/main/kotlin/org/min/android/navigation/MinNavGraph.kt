@@ -21,6 +21,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -461,7 +463,7 @@ fun MinNavGraph(
             val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             val hash = entry.arguments?.getString("hash").orEmpty()
-            val name = Uri.decode(entry.arguments?.getString("name").orEmpty())
+            val name = shownName(nodeVm, hash, Uri.decode(entry.arguments?.getString("name").orEmpty()))
             CompositionLocalProvider(LocalNavAnimatedScope provides this) {
                 ChatScreen(
                     peerHashHex = hash,
@@ -479,13 +481,15 @@ fun MinNavGraph(
             val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             val hash = entry.arguments?.getString("hash").orEmpty()
-            val name = Uri.decode(entry.arguments?.getString("name").orEmpty())
+            val name = shownName(nodeVm, hash, Uri.decode(entry.arguments?.getString("name").orEmpty()))
             CompositionLocalProvider(LocalNavAnimatedScope provides this) {
                 VerifyScreen(
                     peerHashHex = hash,
                     peerName = name,
                     onBack = { navController.popBackStack() },
                     nodeVm = nodeVm,
+                    // TASK-678: blocked or deleted on its card, the chat is gone as well.
+                    onGone = { navController.popBackStack(Routes.MAIN, inclusive = false) },
                 )
             }
         }
@@ -513,6 +517,27 @@ fun MinNavGraph(
 }
 
 /** The start route of the graph [NavHost] set before, or null before the first one. */
+/**
+ * TASK-678: the contact's name as the chat list has it now, else the one the
+ * route carried. The card renames the contact while its chat waits under it,
+ * and the route's name would bring the old one back. Saved keeps the route's
+ * ("Saved"): the list names that chat by the user's own address, and
+ * until that address is read nothing is taken from the list.
+ */
+@Composable
+private fun shownName(nodeVm: NodeViewModel, hash: String, routeName: String): String {
+    val live by remember(nodeVm, hash) {
+        nodeVm.state
+            .map { st ->
+                // While the own address is unknown, Saved cannot be told apart: keep the route's.
+                val saved = st.savedChatHash ?: return@map null
+                st.chats.firstOrNull { it.peerHashHex == hash && !hash.equals(saved, ignoreCase = true) }?.name
+            }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
+    return live?.takeIf { it.isNotBlank() } ?: routeName
+}
+
 private fun NavHostController.startRouteOrNull(): String? =
     try {
         graph.startDestinationRoute

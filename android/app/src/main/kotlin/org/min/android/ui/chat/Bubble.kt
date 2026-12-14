@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -585,12 +586,7 @@ private fun DeliveryMark(msg: ChatMsg, showRead: Boolean, wordsShown: Boolean, m
         )
     }
     Icon(
-        when {
-            failed -> MinIcons.Warning
-            waiting -> MinIcons.Clock
-            read -> MinIcons.Check2
-            else -> MinIcons.Check1
-        },
+        deliveryIcon(status, read),
         contentDescription = desc,
         tint = when {
             failed -> MaterialTheme.colorScheme.error
@@ -600,6 +596,17 @@ private fun DeliveryMark(msg: ChatMsg, showRead: Boolean, wordsShown: Boolean, m
         },
         modifier = Modifier.size(13.dp).chatTag(ChatElement.DELIVERY_MARK),
     )
+}
+
+/**
+ * The glyph of a delivery state: ⚠ not delivered, the clock on its way, ✓✓
+ * read, ✓ delivered. TASK-677: the chat row draws the same one as the bubble.
+ */
+internal fun deliveryIcon(status: MsgStatus, read: Boolean): ImageVector = when {
+    status == MsgStatus.FAILED -> MinIcons.Warning
+    status in IN_TRANSIT -> MinIcons.Clock
+    read -> MinIcons.Check2
+    else -> MinIcons.Check1
 }
 
 /** TASK-691 (decision 2026-12-12): "delivered" in the accent the person picked. */

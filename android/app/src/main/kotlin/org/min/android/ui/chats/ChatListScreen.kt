@@ -70,6 +70,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.ui.chat.ChatMsg
+import org.min.android.ui.chat.IN_TRANSIT
+import org.min.android.ui.chat.MsgStatus
+import org.min.android.ui.chat.deliveryIcon
+import org.min.android.ui.chat.statusWords
 import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeUiState
 import org.min.android.service.NodeViewModel
@@ -142,6 +146,8 @@ fun ChatListScreen(
     // then; a chat left with one keeps the map in step itself.
     val appCtx = LocalContext.current.applicationContext
     LaunchedEffect(Unit) { (appCtx as? MinApp)?.let { DirectDrafts.refresh(it) } }
+    // TASK-677: the row's ✓✓ follows the bubble's switch (ChatScreen's `showRead`).
+    val showRead = (appCtx as? MinApp)?.let { it.interfaceStore.showRead && it.sendReadReceipts } ?: true
     // rememberSaveable: the scan-QR hands off to an external CaptureActivity → under
     // "Don't keep activities" / memory pressure MainActivity is recreated;
     // the dialog must reopen so that the re-registered launcher accepts the
@@ -364,6 +370,7 @@ fun ChatListScreen(
                                         divider = divider,
                                         // TASK-676 (P3, P4, decision 3): Saved is told apart and keeps only Pin.
                                         saved = item.peerHashHex.equals(ui.savedChatHash, ignoreCase = true),
+                                        showRead = showRead,
                                         // Unit 16: a micro avatar of the counterpart, if
                                         // it sent one (`min:avatar`).
                                         photo = ui.peerAvatars[item.peerHashHex],
@@ -603,6 +610,7 @@ internal fun DirectRow(
     peek: ChatPeekSource = ChatPeekSource(messages = { emptyList() }),
     saved: Boolean = false,
     divider: Boolean = false,
+    showRead: Boolean = true,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     // TASK-658: the long press, the pin and the confirmed delete answer with a touch.
@@ -612,11 +620,8 @@ internal fun DirectRow(
     var deleteOpen by remember { mutableStateOf(false) }
     var blockOpen by remember { mutableStateOf(false) }
     if (blockOpen) {
-        // TASK-190: blocking hides the chat, so it is asked like Delete.
-        ConfirmStopDialog(
-            title = stringResource(R.string.chat_block_dialog_title, item.title),
-            body = stringResource(R.string.chat_block_dialog_body),
-            confirmLabel = stringResource(R.string.chat_block_contact),
+        BlockContactDialog(
+            name = item.title,
             onConfirm = {
                 blockOpen = false
                 onBlock()
@@ -635,24 +640,14 @@ internal fun DirectRow(
         )
     }
     if (deleteOpen) {
-        MinDialog(
-            onDismissRequest = { deleteOpen = false },
-            title = { Text(stringResource(R.string.chat_delete_dialog_title)) },
-            text = { Text(stringResource(R.string.chat_delete_dialog_body, item.title)) },
-            confirmButton = {
-                DialogPrimaryButton(stop = true, onClick = {
-                    deleteOpen = false
-                    haptics.play(MinHaptic.Delete)
-                    onDelete()
-                }) {
-                    Text(stringResource(R.string.chat_delete_confirm))
-                }
+        DeleteContactDialog(
+            name = item.title,
+            onConfirm = {
+                deleteOpen = false
+                haptics.play(MinHaptic.Delete)
+                onDelete()
             },
-            dismissButton = {
-                DialogGhostButton(onClick = { deleteOpen = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+            onDismiss = { deleteOpen = false },
         )
     }
     // TASK-656: a drag toward the end edge shows Pin and Delete, two of the menu's four.
@@ -694,7 +689,14 @@ internal fun DirectRow(
             } else {
                 Box(Modifier.placeTag(ChatsPlace.ROW_AVATAR)) { Avatar(name = item.title, size = ROW_AVATAR, photo = photo) }
             }
-            RowText(item = item, preview = { RowPreview(item, it) })
+            // TASK-677: the delivery of one's own last message; a draft line
+            // is not that message, but a failure shows through it.
+            val own = item.lastOwn?.takeIf { item.draft.isNullOrBlank() || it.status == MsgStatus.FAILED }
+            RowText(
+                item = item,
+                mark = own?.let { { RowDelivery(it, showRead) } },
+                preview = { RowPreview(item, it) },
+            )
         }
         // TASK-673: the long press peeks at the chat without reading it; the
         // chat's actions sit under the peek.
@@ -897,7 +899,11 @@ private fun PinMark(modifier: Modifier = Modifier) {
  * ellipsis; the time and the count never wrap (§1.6).
  */
 @Composable
-private fun RowScope.RowText(item: FeedItem, preview: @Composable (Modifier) -> Unit) {
+private fun RowScope.RowText(
+    item: FeedItem,
+    mark: (@Composable () -> Unit)? = null,
+    preview: @Composable (Modifier) -> Unit,
+) {
     Column(modifier = Modifier.weight(1f)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8)) {
             Text(
@@ -908,6 +914,7 @@ private fun RowScope.RowText(item: FeedItem, preview: @Composable (Modifier) -> 
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).placeTag(ChatsPlace.ROW_NAME),
             )
+            mark?.invoke()
             val time = formatChatTime(item.lastActivityMs)
             if (time.isNotEmpty()) {
                 Text(
@@ -929,6 +936,28 @@ private fun RowScope.RowText(item: FeedItem, preview: @Composable (Modifier) -> 
             if (item.unread > 0) UnreadBadge(item.unread, Modifier.placeTag(ChatsPlace.ROW_UNREAD))
         }
     }
+}
+
+/**
+ * TASK-677 (question 7 of the design page `chats-v1`): how far one's own
+ * last message got, before the time, as in Telegram — the bubble's glyph
+ * ([deliveryIcon]) and its words for TalkBack. The row's ground is not the
+ * bubble's, so both ticks take the accent; ✓ and ✓✓ differ by shape. Not
+ * delivered is the error colour, always shown.
+ */
+@Composable
+private fun RowDelivery(own: OwnDelivery, showRead: Boolean) {
+    val read = showRead && own.read
+    Icon(
+        deliveryIcon(own.status, read),
+        contentDescription = stringResource(statusWords(own.status, read)),
+        tint = when {
+            own.status == MsgStatus.FAILED -> MaterialTheme.colorScheme.error
+            own.status in IN_TRANSIT -> MaterialTheme.minColors.text2
+            else -> MaterialTheme.colorScheme.primary
+        },
+        modifier = Modifier.size(16.dp).placeTag(ChatsPlace.ROW_DELIVERY),
+    )
 }
 
 /** TASK-190: the unread count, capped, and read out as words, not a bare number. */
@@ -1096,7 +1125,7 @@ private fun SearchResultRow(
  * the chat falls back to the live nearby name or to the hex placeholder.
  */
 @Composable
-private fun RenameContactDialog(
+internal fun RenameContactDialog(
     currentName: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
@@ -1116,6 +1145,41 @@ private fun RenameContactDialog(
         confirmButton = {
             DialogPrimaryButton(onClick = { onConfirm(input.trim()) }) {
                 Text(stringResource(R.string.chat_rename_save))
+            }
+        },
+        dismissButton = {
+            DialogGhostButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
+}
+
+/**
+ * TASK-190: blocking hides the chat, so it is asked like Delete. TASK-678:
+ * the contact's card asks the same.
+ */
+@Composable
+internal fun BlockContactDialog(name: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    ConfirmStopDialog(
+        title = stringResource(R.string.chat_block_dialog_title, name),
+        body = stringResource(R.string.chat_block_dialog_body),
+        confirmLabel = stringResource(R.string.chat_block_contact),
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
+}
+
+/** "Delete contact?" — the chat row's and (TASK-678) the contact card's. */
+@Composable
+internal fun DeleteContactDialog(name: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    MinDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.chat_delete_dialog_title)) },
+        text = { Text(stringResource(R.string.chat_delete_dialog_body, name)) },
+        confirmButton = {
+            DialogPrimaryButton(stop = true, onClick = onConfirm) {
+                Text(stringResource(R.string.chat_delete_confirm))
             }
         },
         dismissButton = {
@@ -1183,6 +1247,38 @@ private fun DirectRowPreview() {
         }
     }
 }
+
+/** TASK-677: one's own last message delivered, read, on its way and not delivered. */
+@MinPreviews
+@Composable
+private fun DirectRowDeliveryPreview() {
+    MinPreviewSurface {
+        androidx.compose.foundation.layout.Column {
+            listOf(
+                "Anna" to OwnDelivery(MsgStatus.DELIVERED, read = false),
+                "Boris" to OwnDelivery(MsgStatus.DELIVERED, read = true),
+                "Vera" to OwnDelivery(MsgStatus.WAITING, read = false),
+                "Gleb" to OwnDelivery(MsgStatus.FAILED, read = false),
+            ).forEach { (name, own) ->
+                DirectRow(
+                    item = FeedItem.Direct(
+                        peerHashHex = name,
+                        title = name,
+                        subtitle = "See you at the metro",
+                        lastActivityMs = PREVIEW_ROW_TIME_MS,
+                        unread = 0,
+                        lastOwn = own,
+                    ),
+                    photo = null,
+                    onOpen = {}, onTogglePin = {}, onRename = {}, onBlock = {}, onDelete = {},
+                )
+            }
+        }
+    }
+}
+
+/** A fixed moment for the previews' row time. */
+private const val PREVIEW_ROW_TIME_MS = 1_790_685_240_000L
 
 /** TASK-560: a chat row whose name and last line break along [LongTextProvider]. */
 @MinPreviews

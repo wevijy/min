@@ -62,7 +62,8 @@ class ChatScreenPlacesTest {
         Old(HEADER, "search", "SEARCH", ChatPlace.HEADER),
         Old(HEADER, "⋮", "MENU", ChatPlace.HEADER),
         Old(MENU, "«Исчезающие сообщения»", "MENU_EPHEMERAL", ChatPlace.HEADER_MENU),
-        Old(MENU, "«Проверить»", "MENU_VERIFY", ChatPlace.HEADER_MENU),
+        // TASK-678 (decided 2026-12-09): the check lives on the card the name opens.
+        Old(MENU, "«Проверить»", "PEER_NAME", ChatPlace.HEADER),
         Old(MENU, "«Защищённая связь» ✓", "SECURE_SESSION", ChatPlace.PROFILE),
         Old(MENU, "«Без звука»", "MENU_MUTE", ChatPlace.HEADER_MENU),
         Old(MENU, "«Запросить отчёт об ошибке»", "ASK_BUG_REPORT", ChatPlace.PROFILE),

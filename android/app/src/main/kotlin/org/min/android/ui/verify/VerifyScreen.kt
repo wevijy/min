@@ -60,6 +60,13 @@ import org.min.android.ui.components.SettingsGroup
 import org.min.android.ui.components.SettingsRow
 import org.min.android.ui.components.TonalButton
 import org.min.android.ui.components.Trailing
+import org.min.android.ui.components.Choice
+import org.min.android.ui.components.ChoiceValueRow
+import org.min.android.ui.chat.EPHEMERAL_CHOICES
+import org.min.android.ui.chat.ephemeralLabel
+import org.min.android.ui.chats.BlockContactDialog
+import org.min.android.ui.chats.DeleteContactDialog
+import org.min.android.ui.chats.RenameContactDialog
 import org.min.android.ui.contacts.ContactCardSheet
 import org.min.android.ui.contacts.CardSheetState
 import org.min.android.ui.contacts.CardSheetMode
@@ -94,6 +101,8 @@ fun VerifyScreen(
     peerName: String,
     onBack: () -> Unit,
     nodeVm: NodeViewModel,
+    /** TASK-678: the contact was blocked or deleted here; its chat is gone too. */
+    onGone: () -> Unit = onBack,
 ) {
     val vm: VerifyViewModel = viewModel()
     val state by vm.state.collectAsState()
@@ -122,6 +131,10 @@ fun VerifyScreen(
     val ui by nodeVm.state.collectAsStateWithLifecycle()
     val lastMs = ui.chats.firstOrNull { it.peerHashHex == peerHashHex }?.lastMs ?: 0L
     val where = presenceLabel(presenceOf(peerHashHex, ui.nearby, ui.farContacts, lastMs))
+    // TASK-678: the same two settings the chat's «⋮» menu toggles, read from
+    // the same store; the chat reads them again when it is back on screen.
+    var muted by remember(peerHashHex) { mutableStateOf(nodeVm.contacts.isContactMuted(peerHashHex)) }
+    var ttlSeconds by remember(peerHashHex) { mutableStateOf(nodeVm.contacts.contactTtlSeconds(peerHashHex)) }
 
     Column(
         modifier = Modifier
@@ -133,38 +146,191 @@ fun VerifyScreen(
                 Icon(MinIcons.Back, stringResource(R.string.nav_back), tint = MaterialTheme.colorScheme.onSurface)
             }
         }
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = MinSpacing.s24),
-        ) {
-            PeerHead(peerHashHex, peerName, ui.peerAvatars[peerHashHex], where, verified)
-            when (val s = state) {
-                is VerifyUi.Loading -> Centered(stringResource(R.string.verify_loading))
-                is VerifyUi.Error -> Centered(stringResource(s.message))
-                is VerifyUi.Ready -> PeerChecks(
-                    peerName = peerName,
-                    number = rememberSafetyNumber(s.ownDestHashHex, peerHashHex),
-                    verified = verified,
-                    onVerified = {
-                        verified = it
-                        nodeVm.contacts.setContactVerified(peerHashHex, it)
-                    },
-                    onScan = { scanning = true },
-                    addresses = { VerifyAddresses(peerHashHex = peerHashHex, ownHashHex = s.ownDestHashHex) },
-                    qr = { VerifyCardQr() },
-                )
-            }
+        PeerCard(
+            peerHashHex = peerHashHex,
+            peerName = peerName,
+            photo = ui.peerAvatars[peerHashHex],
+            where = where,
+            verified = verified,
+            muted = muted,
+            onMuted = {
+                muted = it
+                nodeVm.contacts.setContactMuted(peerHashHex, it)
+            },
+            ttlSeconds = ttlSeconds,
+            onTtl = {
+                ttlSeconds = it
+                nodeVm.contacts.setContactTtlSeconds(peerHashHex, it)
+            },
+            onRename = { nodeVm.contacts.setContactName(peerHashHex, it) },
+            onBlock = {
+                nodeVm.contacts.setContactBlocked(peerHashHex, true)
+                onGone()
+            },
+            onDelete = {
+                nodeVm.contacts.forgetContact(peerHashHex)
+                onGone()
+            },
+            checks = {
+                when (val s = state) {
+                    is VerifyUi.Loading -> Centered(stringResource(R.string.verify_loading))
+                    is VerifyUi.Error -> Centered(stringResource(s.message))
+                    is VerifyUi.Ready -> PeerChecks(
+                        peerName = peerName,
+                        number = rememberSafetyNumber(s.ownDestHashHex, peerHashHex),
+                        verified = verified,
+                        onVerified = {
+                            verified = it
+                            nodeVm.contacts.setContactVerified(peerHashHex, it)
+                        },
+                        onScan = { scanning = true },
+                        addresses = { VerifyAddresses(peerHashHex = peerHashHex, ownHashHex = s.ownDestHashHex) },
+                        qr = { VerifyCardQr() },
+                    )
+                }
+            },
             // TASK-691 (decision 2026-12-13, question 16): the two
             // items that left the chat's «⋮» menu.
-            PeerLinkGroup(
-                established = peerHashHex in ui.secureSessions,
-                pending = peerHashHex in ui.securePending,
-                onEstablish = { nodeVm.signals.establishSecure(peerHashHex) },
-                onAskBugReport = { nodeVm.signals.askBugReport(peerHashHex)?.let { PairCode(it, peerHashHex) } },
-            )
-        }
+            link = {
+                PeerLinkGroup(
+                    established = peerHashHex in ui.secureSessions,
+                    pending = peerHashHex in ui.securePending,
+                    onEstablish = { nodeVm.signals.establishSecure(peerHashHex) },
+                    onAskBugReport = { nodeVm.signals.askBugReport(peerHashHex)?.let { PairCode(it, peerHashHex) } },
+                )
+            },
+        )
+    }
+}
+
+/**
+ * TASK-678 (question 6 of the design page `chats-v1`, decisions
+ * 2026-12-09 and 2026-12-12): the card top to bottom — who it is; what is
+ * done about the person (rename, mute, disappearing messages); the check
+ * ([checks]); the connection ([link], TASK-691); then Block and Delete
+ * contact in red at the bottom, behind the chat row's confirmations.
+ */
+@Composable
+internal fun PeerCard(
+    peerHashHex: String,
+    peerName: String,
+    photo: ByteArray?,
+    where: String,
+    verified: Boolean,
+    muted: Boolean,
+    onMuted: (Boolean) -> Unit,
+    ttlSeconds: Int?,
+    onTtl: (Int?) -> Unit,
+    onRename: (String) -> Unit,
+    onBlock: () -> Unit,
+    onDelete: () -> Unit,
+    checks: @Composable () -> Unit,
+    link: @Composable () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = MinSpacing.s24),
+    ) {
+        PeerHead(peerHashHex, peerName, photo, where, verified)
+        PeerActions(peerName, muted, onMuted, ttlSeconds, onTtl, onRename)
+        checks()
+        link()
+        PeerDanger(peerName, onBlock, onDelete)
+    }
+}
+
+/** TASK-678: rename (the chat row's dialog), mute as a switch, the disappearing timer. */
+@Composable
+private fun PeerActions(
+    peerName: String,
+    muted: Boolean,
+    onMuted: (Boolean) -> Unit,
+    ttlSeconds: Int?,
+    onTtl: (Int?) -> Unit,
+    onRename: (String) -> Unit,
+) {
+    var renaming by remember { mutableStateOf(false) }
+    if (renaming) {
+        RenameContactDialog(
+            currentName = peerName,
+            onDismiss = { renaming = false },
+            onConfirm = {
+                renaming = false
+                onRename(it)
+            },
+        )
+    }
+    SettingsGroup {
+        SettingsRow(
+            title = stringResource(R.string.chat_rename_contact),
+            icon = MinIcons.Edit,
+            onClick = { renaming = true },
+            modifier = Modifier.placeTag(ChatsPlace.PEER_RENAME),
+        )
+        SettingsRow(
+            title = stringResource(R.string.chat_mute_notifs),
+            icon = MinIcons.BellOff,
+            trailing = Trailing.Switch(muted),
+            onToggle = onMuted,
+            modifier = Modifier.placeTag(ChatsPlace.PEER_MUTE),
+        )
+        ChoiceValueRow(
+            title = stringResource(R.string.chat_ephemeral),
+            choices = EPHEMERAL_CHOICES.map { Choice(stringResource(ephemeralLabel(it))) },
+            selected = EPHEMERAL_CHOICES.indexOf(ttlSeconds).coerceAtLeast(0),
+            onSelect = { onTtl(EPHEMERAL_CHOICES[it]) },
+            icon = MinIcons.Clock,
+            sheetSubtitle = stringResource(R.string.chat_ephemeral_hint),
+            modifier = Modifier.placeTag(ChatsPlace.PEER_EPHEMERAL),
+        )
+    }
+}
+
+/** TASK-678: Block and Delete contact, in red at the bottom, each asked first as on the chat row. */
+@Composable
+private fun PeerDanger(peerName: String, onBlock: () -> Unit, onDelete: () -> Unit) {
+    var blocking by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    if (blocking) {
+        BlockContactDialog(
+            name = peerName,
+            onConfirm = {
+                blocking = false
+                onBlock()
+            },
+            onDismiss = { blocking = false },
+        )
+    }
+    if (deleting) {
+        DeleteContactDialog(
+            name = peerName,
+            onConfirm = {
+                deleting = false
+                onDelete()
+            },
+            onDismiss = { deleting = false },
+        )
+    }
+    val stop = MaterialTheme.colorScheme.error
+    SettingsGroup {
+        SettingsRow(
+            title = stringResource(R.string.chat_block_contact),
+            icon = MinIcons.Block,
+            titleColor = stop,
+            iconTint = stop,
+            onClick = { blocking = true },
+            modifier = Modifier.placeTag(ChatsPlace.PEER_BLOCK),
+        )
+        SettingsRow(
+            title = stringResource(R.string.chat_delete_contact),
+            icon = MinIcons.Trash,
+            titleColor = stop,
+            iconTint = stop,
+            onClick = { deleting = true },
+            modifier = Modifier.placeTag(ChatsPlace.PEER_DELETE),
+        )
     }
 }
 
@@ -285,7 +451,7 @@ internal fun VerifiedChip(verified: Boolean, modifier: Modifier = Modifier) {
 
 /** The two ways to verify, then the addresses; split off for the 256-register limit. */
 @Composable
-private fun PeerChecks(
+internal fun PeerChecks(
     peerName: String,
     number: String?,
     verified: Boolean,
@@ -435,6 +601,30 @@ private val VERIFY_QR = 200.dp
 
 /** TASK-658: the contact's avatar at the top of its card. */
 private val PROFILE_AVATAR = 88.dp
+
+/** TASK-678: the card's actions around the check (left out here): rename, mute, timer; Block, Delete. */
+@MinPreviews
+@Composable
+private fun PeerCardActionsPreview() {
+    MinPreviewSurface {
+        PeerCard(
+            peerHashHex = "a3f91c278e40aa01",
+            peerName = "Аня",
+            photo = null,
+            where = "рядом · Bluetooth",
+            verified = true,
+            muted = true,
+            onMuted = {},
+            ttlSeconds = 3600,
+            onTtl = {},
+            onRename = {},
+            onBlock = {},
+            onDelete = {},
+            checks = {},
+            link = {},
+        )
+    }
+}
 
 /** 4.1 and 4.2 without a node: the checks with a QR stand-in, unverified and verified. */
 @MinPreviews

@@ -76,6 +76,7 @@ enum class ChatsPlace(val page: ChatsPage, val anchor: String? = null) {
     ROW_PIN(ChatsPage.CHATS),
     ROW_UNREAD(ChatsPage.CHATS),
     ROW_SAVED_AVATAR(ChatsPage.CHATS),
+    ROW_DELIVERY(ChatsPage.CHATS),
     SWIPE_PIN(ChatsPage.CHATS, anchor = "pinAction(item.pinned, togglePin)"),
     SWIPE_DELETE(ChatsPage.CHATS, anchor = "label = stringResource(R.string.chat_delete_confirm)"),
 
@@ -173,6 +174,13 @@ enum class ChatsPlace(val page: ChatsPage, val anchor: String? = null) {
     PEER_NUMBER(ChatsPage.PEER_CARD),
     PEER_VERIFIED_SWITCH(ChatsPage.PEER_CARD),
     PEER_ADDRESSES(ChatsPage.PEER_CARD),
+
+    // TASK-678: what is done about the person, on their card
+    PEER_RENAME(ChatsPage.PEER_CARD),
+    PEER_MUTE(ChatsPage.PEER_CARD),
+    PEER_EPHEMERAL(ChatsPage.PEER_CARD),
+    PEER_BLOCK(ChatsPage.PEER_CARD),
+    PEER_DELETE(ChatsPage.PEER_CARD),
 }
 
 /** Marks a composable as the place of [place] (a test tag, so a test finds it too). */

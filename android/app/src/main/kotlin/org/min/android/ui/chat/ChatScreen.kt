@@ -164,7 +164,8 @@ fun ChatScreen(
         mutableStateOf(nodeVm.contacts.contactTtlSeconds(peerHashHex))
     }
     // MSGR-BLOCK (mute-only): local mute state, like ttlSel
-    // (sealed-prefs, the only mutator is this screen; reset by peerHashHex).
+    // (sealed-prefs; reset by peerHashHex). TASK-678: the contact card sets
+    // both as well; it covers this screen, which reads them again on return.
     var muted by remember(peerHashHex) {
         mutableStateOf(nodeVm.contacts.isContactMuted(peerHashHex))
     }
@@ -483,7 +484,6 @@ fun ChatScreen(
                 if (!searchOpen) searchQuery = ""
             },
             onBack = onBack,
-            onVerify = onVerify,
             // TASK-691: "Secure connection" and "Ask for a bug report" moved there.
             // TASK-564: the contact's own screen (address, check) from its name.
             onOpenProfile = if (isSaved) null else onVerify,

@@ -47,6 +47,7 @@ import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
 import org.min.android.ui.chat.chatPreviewText
 import org.min.android.ui.chats.FeedItem
+import org.min.android.ui.chats.lastOwnDelivery
 import org.min.android.ui.draft.DirectDrafts
 import org.min.android.ui.chats.orderedForFeed
 import timber.log.Timber
@@ -460,6 +461,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     unread = c.unread,
                     pinned = FeedItem.directKey(c.peerHashHex) in st.pinnedChats,
                     draft = st.drafts[c.peerHashHex.lowercase()],
+                    // TASK-677: the row tells how far one's own last message got.
+                    lastOwn = lastOwnDelivery(st.messages[c.peerHashHex]),
                 )
             }
         val groups = st.groups.asSequence().map { g ->

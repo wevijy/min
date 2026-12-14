@@ -151,7 +151,19 @@ class ChatsPlacesTest {
      * two sections that replace the switch (decision 2) and the line under
      * the peer's name that says where it is and whether it is verified.
      */
-    private val NEW = setOf("NEAR_SECTION", "OTHERS_SECTION", "PEER_STATUS")
+    private val NEW = setOf(
+        "NEAR_SECTION",
+        "OTHERS_SECTION",
+        "PEER_STATUS",
+        // TASK-677 (question 7): the delivery of one's own last message on the row.
+        "ROW_DELIVERY",
+        // TASK-678 (question 6): what is done about the person, on their card.
+        "PEER_RENAME",
+        "PEER_MUTE",
+        "PEER_EPHEMERAL",
+        "PEER_BLOCK",
+        "PEER_DELETE",
+    )
 
     @Test
     fun every_element_has_a_place() {

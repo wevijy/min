@@ -114,8 +114,7 @@ internal fun ChatHeader(
     searchOpen: Boolean,
     onSearchToggle: () -> Unit,
     onBack: () -> Unit,
-    onVerify: () -> Unit,
-    /** TASK-564: the name and avatar open the contact; null in Saved. */
+    /** TASK-564: the name and avatar open the contact; null in Saved. TASK-678: its card holds the check. */
     onOpenProfile: (() -> Unit)? = null,
 ) {
     val openLabel = stringResource(R.string.chat_open_profile)
@@ -256,10 +255,12 @@ internal fun ChatHeader(
                     tint = MaterialTheme.colorScheme.onSurface,
                 )
             }
-            // TASK-691 (decision 2026-12-13, question 16): three items,
-            // in the design page's order (1.7). "Secure connection" and "Ask
-            // for a bug report" moved to the contact's own screen, which the
-            // name opens (`VerifyScreen`, "Connection").
+            // TASK-691 (decision 2026-12-13, question 16): in the design
+            // page's order (1.7). "Secure connection" and "Ask for a bug report"
+            // moved to the contact's own screen, which the name opens
+            // (`VerifyScreen`, "Connection"). TASK-678 (decided 2026-12-09): so did
+            // "Verify contact"; the two toggles stay here as a shortcut and show
+            // the state the card shows (the contact's store).
             DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_ephemeral)) },
@@ -288,15 +289,6 @@ internal fun ChatHeader(
                         onMutedToggle()
                     },
                     modifier = Modifier.chatTag(ChatElement.MENU_MUTE),
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_verify_cd)) },
-                    leadingIcon = { MenuIcon(MinIcons.Shield) },
-                    onClick = {
-                        moreOpen = false
-                        onVerify()
-                    },
-                    modifier = Modifier.chatTag(ChatElement.MENU_VERIFY),
                 )
             }
             DropdownMenu(
@@ -382,10 +374,10 @@ private fun linkName(link: PeerLink): String? = when (link) {
     PeerLink.TCP -> null
 }
 
-/** Timer choices of the chat menu, in seconds; `null` is "off". */
-private val EPHEMERAL_CHOICES = listOf(null, 3600, 86400)
+/** Timer choices of the chat menu and (TASK-678) the contact card, in seconds; `null` is "off". */
+internal val EPHEMERAL_CHOICES = listOf(null, 3600, 86400)
 
-private fun ephemeralLabel(secs: Int?): Int = when (secs) {
+internal fun ephemeralLabel(secs: Int?): Int = when (secs) {
     null -> R.string.chat_ephemeral_off
     3600 -> R.string.chat_ephemeral_1h
     else -> R.string.chat_ephemeral_1d
@@ -402,7 +394,7 @@ private fun ChatHeaderCardTakenPreview() {
             pqBinding = uniffi.min_ffi.PqBinding.CARD_TAKEN, ttlSel = null, ttlMenuOpen = false,
             onTtlMenuOpen = {}, onTtlSelect = {}, muted = false, onMutedToggle = {},
             searchOpen = false, onSearchToggle = {},
-            onBack = {}, onVerify = {}, onOpenProfile = {},
+            onBack = {}, onOpenProfile = {},
         )
     }
 }

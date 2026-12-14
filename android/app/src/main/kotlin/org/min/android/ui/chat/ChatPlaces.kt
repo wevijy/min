@@ -67,7 +67,6 @@ enum class ChatElement(val place: ChatPlace) {
 
     MENU_EPHEMERAL(ChatPlace.HEADER_MENU),
     MENU_MUTE(ChatPlace.HEADER_MENU),
-    MENU_VERIFY(ChatPlace.HEADER_MENU),
 
     SECURE_SESSION(ChatPlace.PROFILE),
     ASK_BUG_REPORT(ChatPlace.PROFILE),

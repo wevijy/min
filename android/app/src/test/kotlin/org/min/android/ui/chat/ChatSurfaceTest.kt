@@ -200,7 +200,7 @@ class ChatSurfaceTest {
                     presence = Presence.Away(0L), isPeerTyping = false,
                     pqBinding = null, ttlSel = null, ttlMenuOpen = false, onTtlMenuOpen = {}, onTtlSelect = {},
                     muted = false, onMutedToggle = {},
-                    searchOpen = false, onSearchToggle = {}, onBack = {}, onVerify = {},
+                    searchOpen = false, onSearchToggle = {}, onBack = {},
                     onOpenProfile = { opened++ },
                 )
             }

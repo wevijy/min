@@ -351,7 +351,6 @@
     <string name="forward_file_not_here">Download the file first to forward it</string>
     <string name="forward_failed">Could not forward the message</string>
     <string name="forward_done">Forwarded</string>
-    <string name="chat_verify_cd">Verify contact</string>
     <!-- Unit 13: in-chat search -->
     <string name="chat_search_cd">Search in chat</string>
     <string name="chat_menu_cd">Chat menu</string>
