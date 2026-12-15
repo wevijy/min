@@ -867,53 +867,52 @@ pub(super) async fn on_ratchet_data<T: Transport>(
         let mut st = std::mem::take(&mut state.store);
         let mut reg = std::mem::take(&mut state.ratchet_registry);
         let dk_bg = dk.clone();
-        let (res, st_back, reg_back) =
-            crate::blocking::join(tokio::task::spawn_blocking(move || {
-                // `RATCHET-RX-JOINERROR-KILLS-NODE-LOOP`:
-                // the bytes inside the token are chosen by
-                // the peer, openmls parses them, and a
-                // panic there would take down the whole
-                // `node_loop` via `JoinError`
-                // below. A shield at the same level,
-                // as in `min-ratchet`
-                // (`apply_commit_gated` /
-                // `decrypt`): panic → `Err`,
-                // the Store and the registry return
-                // to their owner intact.
-                // ⚠️ Lives only under
-                // `panic = "unwind"`; in the
-                // shipped build the profile
-                // `abort` makes it inert —
-                // see `RELEASE-ABORT-MAKES-
-                // CATCH-UNWIND-INERT`.
-                let r = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    reg.on_link_message(
-                        link_id,
-                        dk_bg,
-                        peer_dir,
-                        &token,
-                        link_peer,
-                        &me_bg,
-                        |dh| {
-                            let got = peer_pubs.get(dh).copied();
-                            if got.is_none() {
-                                misses_bg.fetch_add(1, Ordering::Relaxed);
-                            }
-                            got
-                        },
-                        &mut st,
-                    )
-                })) {
-                    Ok(r) => r,
-                    Err(_) => Err(crate::ratchet_session::RatchetSessionError::Ratchet(
-                        "panic while parsing incoming \
+        let (res, st_back, reg_back) = crate::blocking::join(crate::blocking::spawn(move || {
+            // `RATCHET-RX-JOINERROR-KILLS-NODE-LOOP`:
+            // the bytes inside the token are chosen by
+            // the peer, openmls parses them, and a
+            // panic there would take down the whole
+            // `node_loop` via `JoinError`
+            // below. A shield at the same level,
+            // as in `min-ratchet`
+            // (`apply_commit_gated` /
+            // `decrypt`): panic → `Err`,
+            // the Store and the registry return
+            // to their owner intact.
+            // ⚠️ Lives only under
+            // `panic = "unwind"`; in the
+            // shipped build the profile
+            // `abort` makes it inert —
+            // see `RELEASE-ABORT-MAKES-
+            // CATCH-UNWIND-INERT`.
+            let r = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                reg.on_link_message(
+                    link_id,
+                    dk_bg,
+                    peer_dir,
+                    &token,
+                    link_peer,
+                    &me_bg,
+                    |dh| {
+                        let got = peer_pubs.get(dh).copied();
+                        if got.is_none() {
+                            misses_bg.fetch_add(1, Ordering::Relaxed);
+                        }
+                        got
+                    },
+                    &mut st,
+                )
+            })) {
+                Ok(r) => r,
+                Err(_) => Err(crate::ratchet_session::RatchetSessionError::Ratchet(
+                    "panic while parsing incoming \
                                                              RATCHET packet caught"
-                            .into(),
-                    )),
-                };
-                (r, st, reg)
-            }))
-            .await;
+                        .into(),
+                )),
+            };
+            (r, st, reg)
+        }))
+        .await;
         state.store = st_back;
         state.ratchet_registry = reg_back;
         let misses = peer_pub_misses.load(Ordering::Relaxed);

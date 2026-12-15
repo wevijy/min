@@ -102,7 +102,7 @@ pub(super) async fn on_m1<T: Transport>(
     };
     let accepted = state.link_pq.settings.accepted;
     let me = Arc::clone(me);
-    let responded = tokio::task::spawn_blocking(move || match pair {
+    let responded = crate::blocking::spawn(move || match pair {
         Some(pair) => {
             lu::responder_respond_on_pair_link(&tb, &parsed, accepted, &me, &my_dest, &pair.secret)
         }
@@ -173,8 +173,7 @@ pub(super) async fn on_m2<T: Transport>(
         None => Arc::clone(me),
     };
     let finished =
-        tokio::task::spawn_blocking(move || lu::initiator_on_m2(resp, &m2, &me, &base_classic))
-            .await;
+        crate::blocking::spawn(move || lu::initiator_on_m2(resp, &m2, &me, &base_classic)).await;
     let dest = flight.dest;
     match finished {
         Ok(Ok((done, m3))) => {
@@ -288,7 +287,7 @@ pub(super) async fn on_m3<T: Transport>(
         return;
     };
     let finished =
-        tokio::task::spawn_blocking(move || lu::responder_on_m3(*fin, &m3, &base_classic)).await;
+        crate::blocking::spawn(move || lu::responder_on_m3(*fin, &m3, &base_classic)).await;
     match finished {
         Ok(Ok((outcome, m4))) => {
             let peer = outcome.peer.address;

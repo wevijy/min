@@ -1033,7 +1033,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             let mut st = std::mem::take(&mut state.store);
             let mut reg = std::mem::take(&mut state.ratchet_registry);
             let (res, st_back, reg_back) =
-                crate::blocking::join(tokio::task::spawn_blocking(move || {
+                crate::blocking::join(crate::blocking::spawn(move || {
                     // RATCHET-RX-JOINERROR-KILLS-NODE-LOOP: see on_ratchet_data —
                     // the same shield, the same source of risk (openmls inside).
                     let Some(link_key) = link_key else {

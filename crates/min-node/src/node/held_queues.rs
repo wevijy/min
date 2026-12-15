@@ -114,7 +114,7 @@ pub(super) async fn replay_outbox_at_startup(
     events_tx: &Option<EventSink>,
 ) -> min_store::Store {
     let now_ms = clock.unix_ms_i64();
-    let (store, steps) = crate::blocking::join(tokio::task::spawn_blocking(move || {
+    let (store, steps) = crate::blocking::join(crate::blocking::spawn(move || {
         let mut store = store;
         let steps = prepare_replay(&mut store, now_ms);
         (store, steps)

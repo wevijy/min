@@ -18,6 +18,33 @@
 
 use tokio::task::JoinHandle;
 
+/// TASK-766: hand the node loop's blocking work off — to tokio's blocking
+/// pool, or, where tokio time is paused (the simulator and paused tests), to
+/// an ordinary task on the runtime's own thread.
+///
+/// On the pool the work finishes on an OS thread, and the moment it wakes
+/// its awaiter, against the other tasks ready at the same virtual instant, is
+/// the OS scheduler's: with every RNG of a scene seeded, that was what still
+/// gave one seed different numbers (`link_mtu_reroute_sim`, seed 10 of the
+/// moved Link: two outcomes in 24 runs; one on the runtime thread). Under
+/// paused time nothing is gained by the pool — virtual time does not advance
+/// while blocking work is pending either way — so the work runs in the task
+/// order. Paused time needs tokio's `test-util`, so a shipped node always
+/// takes the pool. A stamp's proof of work keeps the pool even so
+/// (`stamp_work`): there the loop serving while the stamp is worked is the
+/// point, measured in wall time (`channel_archive_sim`).
+pub(crate) fn spawn<F, R>(work: F) -> JoinHandle<R>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    if crate::clock::time_stands_still(tokio::time::Instant::now()) {
+        tokio::spawn(async move { work() })
+    } else {
+        tokio::task::spawn_blocking(work)
+    }
+}
+
 /// Awaits a blocking task the node loop cannot continue without: its value,
 /// its panic re-raised, or a park forever when the runtime cancelled it on
 /// shutdown (see the module docs).

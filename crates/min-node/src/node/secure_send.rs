@@ -555,7 +555,7 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
     // Length of the signed body, for the log, after `lxmf_wire` has moved by value
     // into the blocking task.
     let lxmf_len = lxmf_wire.len();
-    let (res, st_back, reg_back) = crate::blocking::join(tokio::task::spawn_blocking(move || {
+    let (res, st_back, reg_back) = crate::blocking::join(crate::blocking::spawn(move || {
         let r = registry.encrypt_app(&recipient_hash, &lxmf_wire, &mut store);
         (r, store, registry)
     }))

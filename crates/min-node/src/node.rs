@@ -692,7 +692,7 @@ pub async fn node_loop<T: Transport>(
     // AFTER replay (the purge-after-replay order is preserved, see below).
     let me_boot = Arc::clone(&me);
     let (store, path_table, nonce_load, group_registry, group_restore, own_prekeys, pairs) =
-        crate::blocking::join(tokio::task::spawn_blocking(move || {
+        crate::blocking::join(crate::blocking::spawn(move || {
             // PREKEY-ROTATION S2: own offline prekey slots (sidecar file):
             // load, rotate if due, persist — before anything can serve part B.
             // TASK-170 4g: on a locked store the slots live in memory only
@@ -1132,7 +1132,7 @@ pub async fn node_loop<T: Transport>(
     // purge-AFTER-replay is kept: an expired pending outbox row is handled by replay
     // before deletion, as in the source.
     // TASK-520: the received ones it erased are told, as by the tick.
-    let (store_back, purge_res) = crate::blocking::join(tokio::task::spawn_blocking(move || {
+    let (store_back, purge_res) = crate::blocking::join(crate::blocking::spawn(move || {
         let r = store.purge_expired_received(clock.unix_ms_i64());
         (store, r)
     }))

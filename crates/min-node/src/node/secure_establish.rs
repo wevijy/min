@@ -712,7 +712,7 @@ pub(super) async fn handle_dek_unlock(
     store.unlock(*dek.expose());
     info!("SEC-9: Store unlocked — at-rest operations resumed");
     let me_drain = Arc::clone(&me);
-    let (store, events, meta) = crate::blocking::join(tokio::task::spawn_blocking(move || {
+    let (store, events, meta) = crate::blocking::join(crate::blocking::spawn(move || {
         let evs = drain_inbound_spool_sync(&store, &me_drain);
         // TASK-417: what a locked store could only tombstone is erased now,
         // after the spool: a spooled copy of an erased message stays out.

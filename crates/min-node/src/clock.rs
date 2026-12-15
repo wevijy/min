@@ -164,7 +164,7 @@ const PAUSE_PROBE_READS: usize = 1_000;
 /// TASK-543: whether tokio time is paused here. tokio has no query for it;
 /// paused time stands still until advanced, any other time runs on, so
 /// `first` is read again until it moves or the probe is spent.
-fn time_stands_still(first: tokio::time::Instant) -> bool {
+pub(crate) fn time_stands_still(first: tokio::time::Instant) -> bool {
     (0..PAUSE_PROBE_READS).all(|_| tokio::time::Instant::now() == first)
 }
 

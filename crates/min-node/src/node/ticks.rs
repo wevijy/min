@@ -564,7 +564,7 @@ pub(super) async fn on_files_gc(
     let store = std::mem::take(&mut state.store);
     let limits = state.device.file_limits;
     let pn_now = clock.unix_ms_i64();
-    let (store, result, kept, pn) = crate::blocking::join(tokio::task::spawn_blocking(move || {
+    let (store, result, kept, pn) = crate::blocking::join(crate::blocking::spawn(move || {
         let now = min_store::now_ms();
         let result = store.files_gc(now);
         let pn = store.pn_files_gc(
@@ -644,7 +644,7 @@ pub(super) async fn on_outbox_tick<T: Transport>(
     // PROD-POLISH: listing and bookkeeping of rows — synchronous SQLite, so
     // in one `spawn_blocking`; the async half keeps the broadcast and events.
     let store = std::mem::take(&mut state.store);
-    let (store, steps) = crate::blocking::join(tokio::task::spawn_blocking(move || {
+    let (store, steps) = crate::blocking::join(crate::blocking::spawn(move || {
         let mut store = store;
         let steps = match store.outbox_list_pending(now_ms, 64) {
             Ok(entries) => entries

@@ -400,7 +400,7 @@ pub(super) async fn start_on_proved_link<T: Transport>(
         Some(mask) => Arc::clone(mask),
         None => Arc::clone(me),
     };
-    let started = tokio::task::spawn_blocking(move || {
+    let started = crate::blocking::spawn(move || {
         let resp = match ticket {
             Some(ticket) => {
                 lu::initiator_start_with_ticket(tb, supported, key, &me, &my_dest, ticket)

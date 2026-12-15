@@ -235,7 +235,7 @@ fn held_job(
 
 /// The answer to `job`, read off the loop.
 async fn read_segment(job: ServeJob) -> Result<Vec<u8>, Refusal> {
-    crate::blocking::join(tokio::task::spawn_blocking(move || {
+    crate::blocking::join(crate::blocking::spawn(move || {
         let len = (job.range.end - job.range.start) as usize;
         let mut answer = fp::encode_segment(&job.file_id, job.segment, &[]);
         answer.resize(fp::SEGMENT_HEADER_LEN + len, 0);
@@ -879,7 +879,7 @@ pub(super) async fn on_answer<T: Transport>(
         return;
     }
     let t = row.clone();
-    let written = crate::blocking::join(tokio::task::spawn_blocking(move || {
+    let written = crate::blocking::join(crate::blocking::spawn(move || {
         write_segment(&dir, &t, &key, segment, &raw)
     }))
     .await;

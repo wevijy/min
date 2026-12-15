@@ -231,7 +231,7 @@ pub(super) async fn on_segment(
         return;
     }
     let row = held.clone();
-    let written = crate::blocking::join(tokio::task::spawn_blocking(move || {
+    let written = crate::blocking::join(crate::blocking::spawn(move || {
         let sealed = &raw[fp::SEGMENT_HEADER_LEN..];
         write_segment(&dir, &row, segment, sealed)
     }))

@@ -394,7 +394,7 @@ async fn send_segment<T: Transport>(
         return;
     };
     let path = sealed_file_path(&dir, &file_id);
-    let read = crate::blocking::join(tokio::task::spawn_blocking(move || {
+    let read = crate::blocking::join(crate::blocking::spawn(move || {
         let len = (range.end - range.start) as usize;
         let mut answer = fp::encode_segment(&file_id, segment, &[]);
         answer.resize(fp::SEGMENT_HEADER_LEN + len, 0);

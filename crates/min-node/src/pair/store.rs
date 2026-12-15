@@ -147,8 +147,7 @@ impl NodePairs {
     /// back (`PairRegistry::mark_dirty`): the shadow of written `last_used`
     /// values already moved, and the next write must carry them.
     pub(crate) async fn write(&mut self, sealed: SealedPairSecrets, now: Instant) {
-        let written =
-            crate::blocking::join(tokio::task::spawn_blocking(move || sealed.write())).await;
+        let written = crate::blocking::join(crate::blocking::spawn(move || sealed.write())).await;
         if let Err(e) = written {
             self.write_failed(&e, now);
         }
