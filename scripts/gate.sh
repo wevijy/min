@@ -12,7 +12,7 @@
 #   scripts/gate.sh temp     sweep test debris out of the temp dir (instant)
 #   scripts/gate.sh secrets  gitleaks over the staged diff      (~0.1s)
 #   scripts/gate.sh history  gitleaks over the whole history    (~30s)
-#   scripts/gate.sh fast     fmt + mods + spdx + tasks + metrics + scripts + licenses + secrets + test-weaken — compiles nothing, ~4s
+#   scripts/gate.sh fast     fmt + mods + spdx + tasks + metrics + rng + scripts + licenses + secrets + test-weaken — compiles nothing, ~4s
 #   scripts/gate.sh clippy   lint, warnings are errors
 #   scripts/gate.sh test     cargo nextest run --workspace + doctests
 #   scripts/gate.sh rust     all of the above plus RustSec advisories, in plan order   (default)
@@ -22,6 +22,7 @@
 #   scripts/gate.sh maven    CVE of the Android dependencies via OSV (from lock files)
 #   scripts/gate.sh coverage zero cells of the coverage matrix against a live measurement
 #   scripts/gate.sh metrics  MetricsSnapshot counters that no test reads
+#   scripts/gate.sh rng      unseeded randomness in node-side code (TASK-767)
 #   scripts/gate.sh supply   deny + maven — the whole supply chain
 #   scripts/gate.sh all      rust, then android
 #   scripts/gate.sh tree-id  the id of the working tree a pass marker names
@@ -279,6 +280,10 @@ sim_coverage() { step "check-sim-coverage" python3 "$TREE/scripts/check-sim-cove
 # of currently unread ones is pinned in the script and may only shrink.
 # Not in `rust`: a tree scan, rarely edited.
 metrics_asserted() { step "check-metrics-asserted" python3 "$TREE/scripts/check-metrics-asserted.py"; }
+# TASK-767: node-side code draws randomness from a seedable generator or a
+# named exception (crypto, ids); a new unseeded draw would bring back the
+# spread between runs of one sim seed. A tree scan, ~1.5 s.
+node_rng() { step "check-node-rng" python3 "$TREE/scripts/check-node-rng.py"; }
 # Staged diff only, warn-only (never fails): removed asserts or added skip
 # markers go to the near-miss log; blocking waits for a replay over history.
 # The script is internal process (export-ignore), so the public snapshot skips it.
@@ -397,19 +402,20 @@ case "$MODE" in
   temp)    temp_sweep ;;
   secrets) secrets_staged ;;
   history) secrets_history ;;
-  fast)    run_plan rust_fmt_staged rust_mods spdx_check tasks_check metrics_asserted scripts_tests licenses_check secrets_staged test_weaken ;;
+  fast)    run_plan rust_fmt_staged rust_mods spdx_check tasks_check metrics_asserted node_rng scripts_tests licenses_check secrets_staged test_weaken ;;
   clippy)  rust_clippy ;;
   test)    rust_test ;;
-  rust)    temp_sweep; run_plan rust_fmt rust_mods spdx_check tasks_check metrics_asserted scripts_tests licenses_check secrets_staged advisories_check rust_clippy rust_test ;;
+  rust)    temp_sweep; run_plan rust_fmt rust_mods spdx_check tasks_check metrics_asserted node_rng scripts_tests licenses_check secrets_staged advisories_check rust_clippy rust_test ;;
   android) android_gate ;;
   advisories) advisories_check ;;
   deny)    cargo_deny ;;
   maven)    maven_cve ;;
   coverage) sim_coverage ;;
   metrics)  metrics_asserted ;;
+  rng)      node_rng ;;
   supply)  run_plan cargo_deny maven_cve ;;
-  all)     temp_sweep; run_plan rust_fmt rust_mods spdx_check tasks_check metrics_asserted scripts_tests licenses_check secrets_staged advisories_check rust_clippy rust_test android_gate ;;
-  *) echo "usage: scripts/gate.sh {fmt|mods|spdx|tasks|scripts|licenses|temp|secrets|history|fast|clippy|test|rust|android|advisories|deny|maven|supply|coverage|metrics|all|tree-id}" >&2; exit 2 ;;
+  all)     temp_sweep; run_plan rust_fmt rust_mods spdx_check tasks_check metrics_asserted node_rng scripts_tests licenses_check secrets_staged advisories_check rust_clippy rust_test android_gate ;;
+  *) echo "usage: scripts/gate.sh {fmt|mods|spdx|tasks|scripts|licenses|temp|secrets|history|fast|clippy|test|rust|android|advisories|deny|maven|supply|coverage|metrics|rng|all|tree-id}" >&2; exit 2 ;;
 esac
 RC=$?
 

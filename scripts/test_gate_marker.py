@@ -146,9 +146,9 @@ class StepMatrix(MarkerCase):
         self.stub("check-spdx.py", "raise SystemExit(1)")
         run = self.gate("fast")
         self.assertNotEqual(run.returncode, 0)
-        self.assertIn("gate: 2/9 steps ok (fast)", run.stdout)
+        self.assertIn("gate: 2/10 steps ok (fast)", run.stdout)
         self.assertRegex(run.stdout, r"FAIL\s+check-spdx")
-        for stage in ("tasks_check", "metrics_asserted", "scripts_tests",
+        for stage in ("tasks_check", "metrics_asserted", "node_rng", "scripts_tests",
                       "licenses_check", "secrets_staged", "test_weaken"):
             self.assertRegex(run.stdout, rf"not run\s+{stage}")
 
