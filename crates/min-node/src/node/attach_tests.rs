@@ -415,3 +415,98 @@ fn the_spool_drain_records_no_file_for_an_erased_message() {
     assert!(disk.store.file_transfer(&[1; 32]).unwrap().is_none());
     assert!(!disk.store.take_file_offered());
 }
+
+/// TASK-770, security review of `7927f2602`: what a pull under the lock left
+/// on the disk is taken up by the drain only if it opens under the key of
+/// the reference the drain records. The id is the sender's choice, so a
+/// second reference may name it with another key (another sender, or the
+/// first message refused by the drain); its row must not stand on bytes
+/// pulled under the other one. The arms: the file whole or one segment of
+/// it, under the recorded reference's own key (the control: taken up) or
+/// under another key (left behind, the pull starts from nothing).
+#[test]
+fn the_drain_takes_up_only_bytes_its_reference_opens() {
+    let me = PrivateIdentity::generate();
+    let plain: Vec<u8> = (0..3 * (1u32 << 20) + 12_345)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    let mut seen = Vec::new();
+    for whole in [true, false] {
+        for own_key in [true, false] {
+            let disk = DiskStore::new(&format!("take-up-{whole}-{own_key}"));
+            let dir = disk.store.files_dir().unwrap();
+            // What the pull under the lock wrote, under its reference's key;
+            // no row names it yet.
+            let pulled = min_store::files::seal_into_dir(&dir, plain.as_slice()).unwrap();
+            let id = pulled.file_id;
+            let sealed = min_store::files::sealed_file_path(&dir, &id);
+            let partial = min_store::files::pulling_file_path(&dir, &id);
+            if !whole {
+                let first =
+                    crate::file_pull::segment_bytes(pulled.size, pulled.chunk_len, 0).unwrap();
+                let bytes = std::fs::read(&sealed).unwrap();
+                std::fs::write(&partial, &bytes[..first.end as usize]).unwrap();
+                std::fs::remove_file(&sealed).unwrap();
+            }
+            let key = if own_key {
+                *pulled.file_key
+            } else {
+                [0x5B; 32]
+            };
+            let reference = min_lxmf::FileRef::new(
+                id,
+                key,
+                pulled.content_hash,
+                pulled.size,
+                "clip.mp4",
+                "video/mp4",
+            )
+            .unwrap();
+            let rec = crate::spool::SpoolRecord {
+                source_hash: [4; ADDRESS_LEN],
+                title: None,
+                content: Vec::new(),
+                received_at: NOW_MS,
+                ttl_secs: None,
+                reply_to: None,
+                reply_quote: None,
+                lxmf_timestamp: 1.0,
+                image: None,
+                file: None,
+                msg_hash: Some([7; min_identity::TRUNCATED_HASH_LEN]),
+                voice: false,
+                file_ref: Some(Box::new(reference)),
+                attachments_dropped: 0,
+            };
+            let row = crate::spool::seal_to_self(&me, &rec).unwrap();
+            disk.store.spool_append(&row, NOW_MS).unwrap();
+
+            let events = drain_inbound_spool_sync(&disk.store, &me);
+            assert_eq!(events.len(), 1, "the message is told");
+            let pull = disk.store.file_transfer(&id).unwrap().expect("a pull row");
+            seen.push((
+                whole,
+                own_key,
+                pull.state,
+                pull.next_segment,
+                sealed.exists(),
+                partial.exists(),
+            ));
+            if whole && own_key {
+                let read = disk.store.file_read(&id, 0, 1024).unwrap();
+                assert_eq!(read, plain[..1024], "control: the file taken up opens");
+            }
+        }
+    }
+    use min_store::files::TransferState::{Done, Offered};
+    assert_eq!(
+        seen,
+        vec![
+            (true, true, Done, 4, true, false),
+            (true, false, Offered, 0, false, false),
+            (false, true, Offered, 1, false, true),
+            (false, false, Offered, 0, false, false),
+        ],
+        "(whole, own key, state, next segment, sealed file, partial file)"
+    );
+}

@@ -655,12 +655,28 @@ fn hold_locked_ref(
         return;
     }
     let (size, chunk_len) = (reference.size(), reference.chunk_len());
-    let held = std::fs::metadata(pulling_file_path(&dir, &file_id)).map_or(0, |m| m.len());
+    let partial = pulling_file_path(&dir, &file_id);
+    let held = std::fs::metadata(&partial).map_or(0, |m| m.len());
+    let mut next_segment = fp::segments_held(size, chunk_len, held);
+    // A partial file of another reference under the same id (the id is the
+    // sender's choice) is not built on: it goes, and the pull starts over.
+    let chunks = next_segment
+        .checked_sub(1)
+        .and_then(|last| fp::segment_chunks(size, chunk_len, last))
+        .map_or(0, |c| c.end);
+    if chunks > 0 && !crate::handlers::held_chunks_open(&partial, reference, chunks) {
+        warn!(
+            file_id = %hex::encode(file_id),
+            "TASK-770: a partial file that does not open under this reference — removed"
+        );
+        let _ = std::fs::remove_file(&partial);
+        next_segment = 0;
+    }
     let transfer = FileTransfer {
         file_id,
         peer,
         state: TransferState::Offered,
-        next_segment: fp::segments_held(size, chunk_len, held),
+        next_segment,
         slow_accepted: false,
         size,
         chunk_len,
@@ -1479,6 +1495,101 @@ mod serve_refusal_tests {
             read_refusal(Error::from(ErrorKind::NotFound)),
             Refusal::NotServed,
             "a file gone stays refused"
+        );
+    }
+}
+
+#[cfg(test)]
+mod locked_ref_tests {
+    use super::*;
+
+    const DEK: [u8; 32] = [0x70; 32];
+
+    /// TASK-770, security review of `7927f2602`: under the lock a reference
+    /// read out of the spool resumes from a partial file only if that file
+    /// opens under its key. A partial file left under the same id by another
+    /// reference (the id is the sender's choice) goes, and the pull starts
+    /// from nothing. The control is the reference's own key: it resumes.
+    #[test]
+    fn a_partial_file_of_another_reference_is_not_resumed() {
+        let me = PrivateIdentity::generate();
+        let plain: Vec<u8> = (0..3 * (1u32 << 20) + 12_345)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect();
+        let mut seen = Vec::new();
+        for own_key in [true, false] {
+            let mut state = crate::node::tests::queue_rebuild_refuses_multi_file::minimal_state(
+                [0xAA; ADDRESS_LEN],
+            );
+            let db = std::env::temp_dir().join(format!(
+                "min-node-locked-ref-{own_key}-{}.db",
+                std::process::id()
+            ));
+            state.store = min_store::Store::open(&db, Some(DEK)).unwrap();
+            let dir = state.store.files_dir().unwrap();
+            let pulled = min_store::files::seal_into_dir(&dir, plain.as_slice()).unwrap();
+            let id = pulled.file_id;
+            let sealed = sealed_file_path(&dir, &id);
+            let partial = pulling_file_path(&dir, &id);
+            let first = fp::segment_bytes(pulled.size, pulled.chunk_len, 0).unwrap();
+            let bytes = std::fs::read(&sealed).unwrap();
+            std::fs::write(&partial, &bytes[..first.end as usize]).unwrap();
+            std::fs::remove_file(&sealed).unwrap();
+            state.store.lock();
+
+            let key = if own_key {
+                *pulled.file_key
+            } else {
+                [0x5B; 32]
+            };
+            let reference = min_lxmf::FileRef::new(
+                id,
+                key,
+                pulled.content_hash,
+                pulled.size,
+                "clip.mp4",
+                "video/mp4",
+            )
+            .unwrap();
+            let rec = crate::spool::SpoolRecord {
+                source_hash: [4; ADDRESS_LEN],
+                title: None,
+                content: Vec::new(),
+                received_at: 1,
+                ttl_secs: None,
+                reply_to: None,
+                reply_quote: None,
+                lxmf_timestamp: 1.0,
+                image: None,
+                file: None,
+                msg_hash: Some([7; min_identity::TRUNCATED_HASH_LEN]),
+                voice: false,
+                file_ref: Some(Box::new(reference)),
+                attachments_dropped: 0,
+            };
+            let row = crate::spool::seal_to_self(&me, &rec).unwrap();
+            state.store.spool_append(&row, 1).unwrap();
+
+            read_locked_refs(&me, &mut state);
+            let held = state
+                .file_pulls
+                .locked
+                .transfer(&id)
+                .expect("the pull is held");
+            seen.push((own_key, held.next_segment, partial.exists()));
+
+            drop(state);
+            let _ = std::fs::remove_dir_all(&dir);
+            for suffix in ["", "-wal", "-shm"] {
+                let mut name = db.as_os_str().to_os_string();
+                name.push(suffix);
+                let _ = std::fs::remove_file(PathBuf::from(name));
+            }
+        }
+        assert_eq!(
+            seen,
+            vec![(true, 1, true), (false, 0, false)],
+            "(own key, resumes from segment, partial file kept)"
         );
     }
 }

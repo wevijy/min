@@ -44,9 +44,9 @@ pub use announce::{
     build_self_announce, drop_unverified_slot, generate_random_hash, handle_incoming_announce,
     random_hash_at, warm_up_path_table,
 };
-pub(crate) use data::insert_with_file_reference;
 use data::*;
 pub use data::{handle_incoming_data, handle_incoming_data_at, handle_incoming_data_paired};
+pub(crate) use data::{held_chunks_open, insert_with_file_reference};
 pub use link_data::{
     handle_incoming_link_data, ingest_link_lxmf, ingest_link_lxmf_proved, LinkDataOutcome,
 };

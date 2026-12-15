@@ -858,9 +858,13 @@ fn record_file_reference(
 
 /// TASK-770: the row of a file just recorded takes up what a pull under the
 /// lock left on the disk: the sealed file whole (the pull is recorded done)
-/// or a partial one (the pull resumes after the segments it holds). Those
-/// segments were verified under the reference's key, which is the key the
-/// row now holds.
+/// or a partial one (the pull resumes after the segments it holds).
+///
+/// Only if those bytes open under the key of the reference recorded now
+/// (security review of `7927f2602`): the pull verified them under the
+/// reference it read out of the spool, and the id is the sender's choice,
+/// so another reference may name it with another key. Bytes that do not
+/// open are removed, and the row pulls its own file from nothing.
 fn take_up_locked_pull(
     store: &min_store::Store,
     file: &min_lxmf::FileRef,
@@ -872,16 +876,31 @@ fn take_up_locked_pull(
     };
     let file_id = file.file_id();
     let (size, chunk_len) = (file.size(), file.chunk_len());
-    let taken = if min_store::files::sealed_file_path(&dir, file_id).exists() {
+    let sealed = min_store::files::sealed_file_path(&dir, file_id);
+    let taken = if sealed.exists() {
+        let chunks = min_crypto::file_seal::chunk_count(size, chunk_len);
+        if !held_chunks_open(&sealed, file, chunks) {
+            drop_foreign_bytes(&sealed, file_id);
+            if let Err(e) = store.file_transfer_offer(file_id, peer, file.holder(), now_ms) {
+                warn!(error = %e, "TASK-333: pull of a referenced file not recorded");
+            }
+            return;
+        }
         let segments = crate::file_pull::segment_count(size, chunk_len);
         store
             .file_transfer_record_done(file_id, peer, file.holder(), segments, now_ms)
             .map(|done| done.then_some(segments))
     } else {
-        let held = std::fs::metadata(min_store::files::pulling_file_path(&dir, file_id))
-            .map_or(0, |m| m.len());
+        let partial = min_store::files::pulling_file_path(&dir, file_id);
+        let held = std::fs::metadata(&partial).map_or(0, |m| m.len());
         let segments = crate::file_pull::segments_held(size, chunk_len, held);
         if segments == 0 {
+            return;
+        }
+        let chunks =
+            crate::file_pull::segment_chunks(size, chunk_len, segments - 1).map_or(0, |c| c.end);
+        if !held_chunks_open(&partial, file, chunks) {
+            drop_foreign_bytes(&partial, file_id);
             return;
         }
         store
@@ -897,6 +916,55 @@ fn take_up_locked_pull(
         Ok(None) => {}
         Err(e) => warn!(error = %e, "TASK-770: segments pulled under the lock not taken up"),
     }
+}
+
+/// TASK-770: bytes on the disk under `file_id` that `file`'s key does not
+/// open go, so the pull of this reference does not build on them.
+fn drop_foreign_bytes(path: &std::path::Path, file_id: &[u8; min_lxmf::FILE_REF_ID_LEN]) {
+    warn!(
+        file_id = %hex::encode(file_id),
+        "TASK-770: bytes on the disk do not open under this reference — removed"
+    );
+    if let Err(e) = std::fs::remove_file(path) {
+        warn!(error = %e, "TASK-770: foreign bytes not removed");
+    }
+}
+
+/// TASK-770: whether each of the first `chunks` sealed chunks of the file at
+/// `path` opens under `file`'s key, as a pull checks each segment it writes
+/// (`write_segment`). `false` when one does not, or the file is short.
+pub(crate) fn held_chunks_open(
+    path: &std::path::Path,
+    file: &min_lxmf::FileRef,
+    chunks: u64,
+) -> bool {
+    use min_crypto::file_seal::{chunk_count, sealed_chunk_offset, sealed_len, FileOpener};
+    use std::io::{Read, Seek, SeekFrom};
+    let (size, chunk_len) = (file.size(), file.chunk_len());
+    let Ok(opener) = FileOpener::new(file.file_key(), file.file_id(), chunk_len, size) else {
+        return false;
+    };
+    let Ok(mut on_disk) = std::fs::File::open(path) else {
+        return false;
+    };
+    let total = chunk_count(size, chunk_len);
+    let mut sealed = Vec::new();
+    for index in 0..chunks.min(total) {
+        let start = sealed_chunk_offset(index, chunk_len);
+        let end = if index + 1 == total {
+            sealed_len(size, chunk_len)
+        } else {
+            sealed_chunk_offset(index + 1, chunk_len)
+        };
+        sealed.resize((end - start) as usize, 0);
+        let read = on_disk
+            .seek(SeekFrom::Start(start))
+            .and_then(|_| on_disk.read_exact(&mut sealed));
+        if read.is_err() || opener.open_chunk(index, &sealed).is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 /// Write a verified single DM: the inbox row, or the sealed spool while
