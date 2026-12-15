@@ -34,7 +34,8 @@ fn intro_link_paste_writes_nothing_before_confirm() {
         .unwrap()
         .try_into()
         .unwrap();
-    let store = || min_store::Store::open(dir_b.join("bob").join("messages.db"), None).unwrap();
+    let db = min_ffi::account_store_path(&dir_b, "bob", None).unwrap();
+    let store = || min_store::Store::open(&db, None).unwrap();
     assert!(
         store().known_dest_get(addr).unwrap().is_none(),
         "the peek wrote the peer"

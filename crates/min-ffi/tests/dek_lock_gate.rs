@@ -41,7 +41,7 @@ async fn store_write_after_lock_dek_is_refused_not_passthrough() {
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x11u8; 32])).unwrap();
     api.identity_create("alice".into(), false).unwrap();
     api.identity_create("bob".into(), false).unwrap();
-    let bob_db = dir.join("bob").join("messages.db");
+    let bob_db = min_ffi::account_store_path(&dir, "bob", Some([0x11u8; 32])).unwrap();
 
     let invite = api
         .roster_create("alice".into(), NAME.into(), FfiRosterPolicy::Group)

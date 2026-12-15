@@ -168,8 +168,10 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+/// TASK-755: where the node resolves the store of `name`; the snapshot's
+/// account moves to its id on the first resolution.
 fn db_path(config_dir: &Path, name: &str) -> PathBuf {
-    config_dir.join(name).join("messages.db")
+    min_ffi::account_store_path(config_dir, name, Some(TEST_DEK)).unwrap()
 }
 
 fn open_store(config_dir: &Path, name: &str) -> min_store::Store {

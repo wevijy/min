@@ -30,14 +30,15 @@ fn api_with_identity(tag: &str) -> (std::sync::Arc<NodeApi>, PathBuf) {
     std::fs::create_dir_all(&dir).unwrap();
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false).unwrap();
-    // The FFI makes this directory at its first store open; the test
-    // writes the store before that.
-    std::fs::create_dir_all(dir.join("alice")).unwrap();
     (api, dir)
 }
 
 fn store(dir: &Path) -> min_store::Store {
-    min_store::Store::open(dir.join("alice").join("messages.db"), None).unwrap()
+    min_store::Store::open(
+        min_ffi::account_store_path(dir, "alice", None).unwrap(),
+        None,
+    )
+    .unwrap()
 }
 
 /// One message of the scene: its chat, side and time in seconds.

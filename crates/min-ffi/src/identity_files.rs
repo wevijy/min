@@ -13,11 +13,15 @@ use super::*;
 /// the only user of this crate and declares no second process. A
 /// cross-process guard is out of reach: SELinux denies the app `link` in
 /// its data dir, and std's `File::lock` is unsupported on Android.
+#[cfg(test)]
 pub(super) static NAME_SALT_CREATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// SEC-13: read (or, on first install, create on the fly) the per-install
 /// salt from `<config_dir>/.identity_salt`. The salt is not a secret; it only protects
 /// against a rainbow table when the directory is accessed without install-time access.
+/// TASK-755: nothing names a file by the salt any more; a test builds the
+/// layouts before with it.
+#[cfg(test)]
 pub(super) fn name_salt(
     config_dir: &std::path::Path,
 ) -> Result<[u8; IDENTITY_NAME_SALT_LEN], FfiError> {
@@ -74,40 +78,188 @@ pub(super) fn hashed_stem(salt: &[u8], name: &str) -> String {
     hex::encode(&d[..IDENTITY_NAME_HASH_BYTES])
 }
 
-/// TASK-699: path of the identity file, in the account directory.
+/// TASK-699: path of the identity file, in the account directory. TASK-755:
+/// an account that does not exist is not created: the path is in a
+/// directory that is not there.
 pub(super) fn identity_file_path(
     config_dir: &std::path::Path,
     name: &str,
+    dek: Option<&[u8; 32]>,
 ) -> Result<PathBuf, FfiError> {
-    account_paths(config_dir, name).map(|p| p.identity)
+    account_paths(config_dir, name, dek, false).map(|p| p.identity)
 }
 
 /// TASK-699: path of the store of account `name`, its directory created:
-/// [`NodeApi::store_path`] without `&self`.
+/// [`NodeApi::store_path`] without `&self`. TASK-755: an account that does
+/// not exist is created, its nickname in it.
 pub(super) fn store_file_path(
     config_dir: &std::path::Path,
     name: &str,
+    dek: Option<&[u8; 32]>,
 ) -> Result<PathBuf, FfiError> {
-    let dir = account_paths(config_dir, name)?.dir;
+    let dir = account_paths(config_dir, name, dek, true)?.dir;
     std::fs::create_dir_all(&dir).map_err(|e| FfiError::Io(e.to_string()))?;
     Ok(dir.join(STORE_DB_FILE))
 }
 
-/// TASK-699: path of the sealed-entropy file, in the account directory.
+/// TASK-699: path of the sealed-entropy file, in the account directory;
+/// as [`identity_file_path`], nothing is created.
 pub(super) fn seed_file_path(
     config_dir: &std::path::Path,
     name: &str,
+    dek: Option<&[u8; 32]>,
 ) -> Result<PathBuf, FfiError> {
-    account_paths(config_dir, name).map(|p| p.seed)
+    account_paths(config_dir, name, dek, false).map(|p| p.seed)
+}
+
+/// TASK-755: the path of the store of account `name` under `config_dir`,
+/// as the node resolves it, the account created (with its nickname under
+/// `dek`) if there is none. Not exported to the app: for Rust code that
+/// opens an account's store beside the FFI, such as tests and tools.
+pub fn account_store_path(
+    config_dir: impl AsRef<std::path::Path>,
+    name: &str,
+    dek: Option<[u8; 32]>,
+) -> Result<PathBuf, FfiError> {
+    store_file_path(config_dir.as_ref(), name, dek.as_ref())
 }
 
 /// TASK-699: the identity key of an account, inside its directory
-/// `<config_dir>/<name>/`. Mirrored by Kotlin's
+/// `<config_dir>/<id>/`. Mirrored by Kotlin's
 /// `BackupRestore.ACCOUNT_IDENTITY_FILE` (the DEK brick guard and the
 /// restore staging look for it); a JVM test compares the two.
 pub(super) const ACCOUNT_IDENTITY_FILE: &str = "account.identity";
 /// TASK-699: the sealed mnemonic entropy of an account, beside its key.
 pub(super) const ACCOUNT_SEED_FILE: &str = "account.seed";
+/// TASK-755: the account's nickname, beside its key: the one place the
+/// name is on disk, sealed under the device key when one is set
+/// ([`NAME_AT_REST_DOMAIN`]). Mirrored by Kotlin's
+/// `BackupRestore.ACCOUNT_NAME_FILE`; a JVM test compares the two.
+pub(super) const ACCOUNT_NAME_FILE: &str = "account.name";
+/// TASK-755: bytes of an account's id; its directory is named by their hex.
+const ACCOUNT_ID_BYTES: usize = 16;
+
+/// TASK-755: a new account id. Random, from the OS: not derived from the
+/// key (the list of files would give away the address in the network) nor
+/// from the name (it would give away the name, and a rename would move the
+/// files).
+fn new_account_id() -> String {
+    use rand::Rng;
+    let mut buf = [0u8; ACCOUNT_ID_BYTES];
+    rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut buf);
+    hex::encode(buf)
+}
+
+/// TASK-755: whether `s` has the shape of an account id, lower-case hex
+/// of [`ACCOUNT_ID_BYTES`].
+fn is_account_id(s: &str) -> bool {
+    s.len() == 2 * ACCOUNT_ID_BYTES && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// TASK-755: the bytes of the nickname file for `name`: sealed under `dek`,
+/// or the name itself without one (the key is then in the clear too).
+fn name_file_bytes(name: &str, dek: Option<&[u8; 32]>) -> Vec<u8> {
+    match dek {
+        Some(dek) => at_rest::seal(
+            name.as_bytes(),
+            dek,
+            NAME_AT_REST_DOMAIN,
+            NAME_AT_REST_PLACE,
+        ),
+        None => name.as_bytes().to_vec(),
+    }
+}
+
+/// TASK-755: the nickname kept in the account directory `dir`; `None` when
+/// there is no nickname file or it does not open under `dek`. A nickname in
+/// the clear, written with no device key, still reads under one: the
+/// account is found, and its key in the clear is what is then refused
+/// (TASK-174), as before the nickname file.
+pub(super) fn read_account_name(dir: &std::path::Path, dek: Option<&[u8; 32]>) -> Option<String> {
+    let buf = std::fs::read(dir.join(ACCOUNT_NAME_FILE)).ok()?;
+    let bytes = match dek {
+        _ if !at_rest::is_sealed(&buf) => buf,
+        Some(dek) => at_rest::unseal(&buf, dek, NAME_AT_REST_DOMAIN, NAME_AT_REST_PLACE).ok()?,
+        None => return None,
+    };
+    String::from_utf8(bytes).ok()
+}
+
+/// TASK-755: write `name` as the nickname of the account directory `dir`,
+/// in place of any it had, durably, and read it back: an account whose
+/// nickname does not read is one nobody finds.
+pub(super) fn write_account_name(
+    dir: &std::path::Path,
+    name: &str,
+    dek: Option<&[u8; 32]>,
+    seam: LayoutSeam<'_>,
+) -> Result<(), FfiError> {
+    let path = dir.join(ACCOUNT_NAME_FILE);
+    NodeApi::atomic_write_0600(&path, &name_file_bytes(name, dek))?;
+    seam(&LayoutStep::Written(path));
+    sync_dir(dir, seam)?;
+    if read_account_name(dir, dek).as_deref() != Some(name) {
+        return Err(FfiError::Io(format!(
+            "{}: the nickname written does not read back",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+/// TASK-755: make a new directory `<config_dir>/<new id>`, 0700, durably.
+fn create_id_dir(config_dir: &std::path::Path, seam: LayoutSeam<'_>) -> Result<PathBuf, FfiError> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = config_dir.join(new_account_id());
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| FfiError::Io(e.to_string()))?;
+    seam(&LayoutStep::Created(dir.clone()));
+    sync_dir(config_dir, seam)?;
+    Ok(dir)
+}
+
+/// TASK-755: a new account `name`: its directory under a new id, then its
+/// nickname in it. A cut between the two leaves an empty directory, which
+/// the next settle removes ([`account_ids_named`]).
+fn create_account(
+    config_dir: &std::path::Path,
+    name: &str,
+    dek: Option<&[u8; 32]>,
+    seam: LayoutSeam<'_>,
+) -> Result<String, FfiError> {
+    let dir = create_id_dir(config_dir, seam)?;
+    write_account_name(&dir, name, dek, seam)?;
+    Ok(dir_name(&dir)?.to_string())
+}
+
+fn dir_name(dir: &std::path::Path) -> Result<&str, FfiError> {
+    dir.file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| FfiError::Io(format!("{}: no name", dir.display())))
+}
+
+/// TASK-755: move `files` (each to its name in the new directory) into a
+/// new directory under an id and no nickname, in order, each move durable
+/// before the next. Keys that are not the account's are kept there, out of
+/// any name's way: nothing finds them by a name, nothing removes them.
+fn park(
+    config_dir: &std::path::Path,
+    files: &[(&std::path::Path, &str)],
+    seam: LayoutSeam<'_>,
+) -> Result<(), FfiError> {
+    let files: Vec<_> = files.iter().filter(|(from, _)| from.exists()).collect();
+    if files.is_empty() {
+        return Ok(());
+    }
+    let dir = create_id_dir(config_dir, seam)?;
+    for (from, to) in files {
+        rename_durably(from, &dir.join(to), seam)?;
+    }
+    Ok(())
+}
 
 /// TASK-699: one change a restore or a layout migration makes on disk,
 /// reported to a test seam: a cut after any of them is a crash there.
@@ -117,6 +269,8 @@ pub(super) enum LayoutStep {
     Created(PathBuf),
     /// The new account was built in this staging directory.
     Staged(PathBuf),
+    /// TASK-755: the file was written in place of any there.
+    Written(PathBuf),
     /// The first path was renamed to the second.
     Renamed(PathBuf, PathBuf),
     /// The directory was fsynced.
@@ -183,7 +337,8 @@ pub(super) fn remove_durably(path: &std::path::Path, seam: LayoutSeam<'_>) -> Re
 
 /// TASK-699: settling a name ([`settle_account`]) and a restore take turns
 /// under this lock, so neither sees the other's account half-moved. Its
-/// reach is one process, as that of [`NAME_SALT_CREATE`]. A restore holds
+/// reach is one process: the Android app is the only user of this crate
+/// and declares no second process (TASK-300). A restore holds
 /// it throughout: it runs with the node stopped, and a call that names an
 /// account in the meantime waits for it.
 static ACCOUNT_LAYOUT: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -197,10 +352,12 @@ pub(super) fn account_layout_turn() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// TASK-699: where an account lives. Everything of it is in one directory
-/// named after it, so a restore replaces an account by one rename.
+/// TASK-699: where an account lives. Everything of it is in one directory,
+/// so a restore replaces an account by one rename. TASK-755: the directory
+/// is named by the account's id; the name is the nickname in it.
 pub(super) struct AccountPaths {
-    /// `<config_dir>/<name>`: the store, its sidecars, the key and the seed.
+    /// `<config_dir>/<id>`: the store, its sidecars, the key, the seed and
+    /// the nickname. Absent for an account that does not exist.
     pub(super) dir: PathBuf,
     /// The sealed identity key, [`ACCOUNT_IDENTITY_FILE`].
     pub(super) identity: PathBuf,
@@ -209,13 +366,18 @@ pub(super) struct AccountPaths {
 }
 
 impl AccountPaths {
-    fn at(config_dir: &std::path::Path, name: &str) -> Self {
-        let dir = config_dir.join(name);
+    fn at(config_dir: &std::path::Path, id: &str) -> Self {
+        let dir = config_dir.join(id);
         Self {
             identity: dir.join(ACCOUNT_IDENTITY_FILE),
             seed: dir.join(ACCOUNT_SEED_FILE),
             dir,
         }
+    }
+
+    /// The id the directory is named by.
+    pub(super) fn id(&self) -> Result<&str, FfiError> {
+        dir_name(&self.dir)
     }
 }
 
@@ -223,78 +385,291 @@ impl AccountPaths {
 /// under the turn of [`ACCOUNT_LAYOUT`]. Every name-to-path resolution
 /// goes through here, so the first use of an account after a crash or an
 /// upgrade (a node start included) finds it whole and on this layout.
+/// TASK-755: `dek` opens the nicknames; with `create` an account that does
+/// not exist is created, without it its paths point into a directory that
+/// is not there.
 pub(super) fn account_paths(
     config_dir: &std::path::Path,
     name: &str,
+    dek: Option<&[u8; 32]>,
+    create: bool,
 ) -> Result<AccountPaths, FfiError> {
     validate_identity_name(name)?;
     let _turn = account_layout_turn();
-    settle_account(config_dir, name, &mut |_| {})
+    settle_account(config_dir, name, dek, create, &mut |_| {})
 }
 
-/// TASK-699: settle what a crash or an earlier build left for account
-/// `name`, then return its paths; the caller holds the turn of
+/// TASK-755: the ids of the accounts in `config_dir` whose nickname opens
+/// under `dek` to `name`: of their directory `<id>`, or of a restore's
+/// `<id>.restoring`, `.replaced` or `.discarded` of it. An id-shaped
+/// directory that is empty is removed: a step cut before its first write
+/// made it ([`create_account`], [`park`], a restore's staging).
+fn account_ids_named(
+    config_dir: &std::path::Path,
+    name: &str,
+    dek: Option<&[u8; 32]>,
+    seam: LayoutSeam<'_>,
+) -> Result<Vec<String>, FfiError> {
+    let entries = match std::fs::read_dir(config_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_err(e)),
+    };
+    let mut ids = Vec::new();
+    let mut empty = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(io_err)?;
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        let id = match file_name.split_once('.') {
+            None => file_name,
+            Some((id, ext))
+                if [
+                    RESTORE_STAGED_EXT,
+                    RESTORE_REPLACED_EXT,
+                    RESTORE_DISCARDED_EXT,
+                ]
+                .contains(&ext) =>
+            {
+                id
+            }
+            Some(_) => continue,
+        };
+        let path = entry.path();
+        if !is_account_id(id) || !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        if read_account_name(&path, dek).as_deref() == Some(name) {
+            if !ids.iter().any(|known| known == id) {
+                ids.push(id.to_string());
+            }
+        } else if std::fs::read_dir(&path).is_ok_and(|mut d| d.next().is_none()) {
+            empty.push(path);
+        }
+    }
+    for dir in empty {
+        if std::fs::remove_dir(&dir).is_ok() {
+            seam(&LayoutStep::Removed(dir));
+            sync_dir(config_dir, seam)?;
+        }
+    }
+    Ok(ids)
+}
+
+/// TASK-699, TASK-755: settle what a crash or an earlier build left for
+/// account `name`, then return its paths; the caller holds the turn of
 /// [`ACCOUNT_LAYOUT`]. In order:
 ///
-/// 1. A restore cut before its point of no return is rolled back, the old
-///    account coming back whole, and whatever a restore staged is dropped
-///    ([`StoreSwap::roll_back`]). Past that point the new account is
-///    already whole in place.
-/// 2. Builds before TASK-699 staged a restore's identity and seed as
-///    `<file>.restoring` beside the live ones in `config_dir`; such files
-///    are never part of the account (as the next restore of those builds
-///    treated them) and are removed.
-/// 3. The layout before TASK-699 kept the identity and the seed as
+/// 1. The account is found by its nickname ([`account_ids_named`]). A
+///    restore of it cut before its point of no return is rolled back, the
+///    old account coming back whole, and whatever a restore staged is
+///    dropped ([`StoreSwap::roll_back`]). Past that point the new account
+///    is already whole in place.
+/// 2. The same for a restore of a build before TASK-755, staged under the
+///    name's hashed stem beside the name's directory. Builds before
+///    TASK-699 staged a restore's identity and seed as `<file>.restoring`
+///    beside the live ones in `config_dir`; such files are never part of
+///    the account and are removed.
+/// 3. The layout of TASK-699 kept the account in a directory named by its
+///    name. Its nickname is written in it and read back, then the
+///    directory is renamed to a new id: one rename, so a cut leaves it
+///    whole under the name (and the next settle does it again) or under
+///    the id. If the account is already under an id (a build of TASK-699
+///    run after this one made another), the name's directory is parked:
+///    its nickname removed first, then the directory renamed to an id.
+/// 4. The layout before TASK-699 kept the identity and the seed as
 ///    `<hashed stem>.identity` and `.seed` in `config_dir`; they are moved
-///    into the account directory, the seed first and the identity last,
-///    each rename made durable before the next. The old identity file is
-///    what says the move is due, so a move cut anywhere is finished by the
-///    next settle, and a settled account is left as it is.
+///    into the account directory (created if need be), the seed first and
+///    the identity last, each rename made durable before the next. The
+///    old identity file is what says the move is due, so a move cut
+///    anywhere is finished by the next settle. Files left under the stem
+///    beside an account with its own key (TASK-747) are a copy of that key,
+///    removed once read and compared, or another key, parked ([`park`]).
+/// 5. With `create`, an account not found is created.
 pub(super) fn settle_account(
     config_dir: &std::path::Path,
     name: &str,
+    dek: Option<&[u8; 32]>,
+    create: bool,
     seam: LayoutSeam<'_>,
 ) -> Result<AccountPaths, FfiError> {
     validate_identity_name(name)?;
-    let stem = hashed_stem(&name_salt(config_dir)?, name);
-    let swap = StoreSwap::at(config_dir, &stem, name);
-    let paths = AccountPaths::at(config_dir, name);
-    let old_identity = config_dir.join(format!("{stem}.{IDENTITY_EXT}"));
-    let old_seed = config_dir.join(format!("{stem}.{SEED_EXT}"));
-    let old_staged = [
-        with_ext(&old_identity, RESTORE_STAGED_EXT),
-        with_ext(&old_seed, RESTORE_STAGED_EXT),
-    ];
+    let stem = read_name_salt(&config_dir.join(IDENTITY_NAME_SALT_FILE))?
+        .map(|salt| hashed_stem(&salt, name));
+    let legacy_swap = stem
+        .as_deref()
+        .map(|stem| StoreSwap::legacy(config_dir, stem, name));
+    let stem_file = |ext: &str| {
+        stem.as_deref()
+            .map(|stem| config_dir.join(format!("{stem}.{ext}")))
+    };
+    let (old_identity, old_seed) = (stem_file(IDENTITY_EXT), stem_file(SEED_EXT));
+    let old_files: Vec<&PathBuf> = old_identity.iter().chain(&old_seed).collect();
+    let old_staged: Vec<PathBuf> = old_files
+        .iter()
+        .map(|f| with_ext(f, RESTORE_STAGED_EXT))
+        .collect();
+    let name_dir = config_dir.join(name);
     // Every path this renames away or removes is absent or what a restore
     // or a build of this app makes there; anything else is refused with
     // nothing touched. (A rename only lands on a path that is absent.)
-    for dir in swap.dirs() {
+    ensure_absent_or_kind(&name_dir, true)?;
+    for dir in legacy_swap.iter().flat_map(StoreSwap::dirs) {
         ensure_absent_or_kind(dir, true)?;
     }
-    for file in [&old_identity, &old_seed].into_iter().chain(&old_staged) {
+    for file in old_files.iter().copied().chain(&old_staged) {
         ensure_absent_or_kind(file, false)?;
     }
 
-    swap.roll_back(seam)?;
+    // 1.
+    let ids = account_ids_named(config_dir, name, dek, seam)?;
+    if ids.len() > 1 {
+        return Err(FfiError::Io(format!(
+            "{} account directories carry one nickname",
+            ids.len()
+        )));
+    }
+    let mut id = ids.into_iter().next();
+    if let Some(found) = &id {
+        let swap = StoreSwap::at(config_dir, found);
+        for dir in swap.dirs() {
+            ensure_absent_or_kind(dir, true)?;
+        }
+        swap.roll_back(seam)?;
+        if std::fs::symlink_metadata(config_dir.join(found)).is_err() {
+            id = None;
+        }
+    }
+    // 2.
+    if let Some(swap) = &legacy_swap {
+        swap.roll_back(seam)?;
+    }
     for file in &old_staged {
         remove_durably(file, seam)?;
     }
-    if old_identity.exists() && !paths.identity.exists() {
-        if std::fs::symlink_metadata(&paths.dir).is_err() {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&paths.dir)
-                .map_err(|e| FfiError::Io(e.to_string()))?;
-            seam(&LayoutStep::Created(paths.dir.clone()));
-            sync_dir(config_dir, seam)?;
+    // 3.
+    let is_legacy = id.as_deref() != Some(name)
+        && holds_an_account(&name_dir)
+        && (!name_dir.join(ACCOUNT_NAME_FILE).exists()
+            || read_account_name(&name_dir, dek).as_deref() == Some(name));
+    if is_legacy {
+        let to = config_dir.join(new_account_id());
+        if id.is_none() {
+            write_account_name(&name_dir, name, dek, seam)?;
+            rename_durably(&name_dir, &to, seam)?;
+            id = Some(dir_name(&to)?.to_string());
+        } else {
+            remove_durably(&name_dir.join(ACCOUNT_NAME_FILE), seam)?;
+            rename_durably(&name_dir, &to, seam)?;
         }
-        if old_seed.exists() && !paths.seed.exists() {
-            rename_durably(&old_seed, &paths.seed, seam)?;
-        }
-        rename_durably(&old_identity, &paths.identity, seam)?;
     }
-    Ok(paths)
+    // 4.
+    if let (Some(old_identity), Some(old_seed)) = (&old_identity, &old_seed) {
+        if id.is_none() && old_identity.exists() {
+            id = Some(create_account(config_dir, name, dek, seam)?);
+        }
+        if let Some(found) = &id {
+            let paths = AccountPaths::at(config_dir, found);
+            if old_identity.exists() && !paths.identity.exists() {
+                if old_seed.exists() && !paths.seed.exists() {
+                    rename_durably(old_seed, &paths.seed, seam)?;
+                }
+                rename_durably(old_identity, &paths.identity, seam)?;
+            }
+            settle_strays(config_dir, old_identity, old_seed, &paths, dek, seam)?;
+        } else {
+            park(config_dir, &[(old_seed, ACCOUNT_SEED_FILE)], seam)?;
+        }
+    }
+    // 5.
+    if id.is_none() && create {
+        id = Some(create_account(config_dir, name, dek, seam)?);
+    }
+    Ok(AccountPaths::at(
+        config_dir,
+        &id.unwrap_or_else(new_account_id),
+    ))
+}
+
+/// TASK-755: whether `dir` is a directory holding any file an account
+/// keeps in its directory, as Kotlin's restore staging tells one: a
+/// directory of the app's own named like an account (`logs`) is not one.
+fn holds_an_account(dir: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+        && [
+            STORE_DB_FILE,
+            ACCOUNT_IDENTITY_FILE,
+            ACCOUNT_SEED_FILE,
+            ACCOUNT_NAME_FILE,
+        ]
+        .iter()
+        .any(|file| dir.join(file).exists())
+}
+
+/// TASK-747, TASK-755: the key files an earlier layout left under the
+/// name's hashed stem beside `account`, which has its key: a build before
+/// TASK-699 run over the account (a downgrade) leaves them.
+///
+/// The account's key is read back first. A stray key that is the same key
+/// is removed; its seed goes into the account when the account has none,
+/// and is removed when it is the account's. A key or a seed that is not
+/// the account's, or does not read, is parked ([`park`]), seed first and
+/// key last: nothing is removed that the account does not hold.
+fn settle_strays(
+    config_dir: &std::path::Path,
+    stray_id: &std::path::Path,
+    stray_seed: &std::path::Path,
+    account: &AccountPaths,
+    dek: Option<&[u8; 32]>,
+    seam: LayoutSeam<'_>,
+) -> Result<(), FfiError> {
+    if !stray_id.exists() && !stray_seed.exists() {
+        return Ok(());
+    }
+    let read = |p: &std::path::Path| NodeApi::read_identity_with_dek(p, dek.copied());
+    let same_key = stray_id.exists()
+        && match (read(&account.identity), read(stray_id)) {
+            // Same key ⇔ same public key: the pair derives from the
+            // private bytes, and no secret is read for the comparison.
+            (Ok(mine), Ok(stray)) => stray.public_bytes() == mine.public_bytes(),
+            _ => false,
+        };
+    if !same_key {
+        return park(
+            config_dir,
+            &[
+                (stray_seed, ACCOUNT_SEED_FILE),
+                (stray_id, ACCOUNT_IDENTITY_FILE),
+            ],
+            seam,
+        );
+    }
+    if stray_seed.exists() {
+        if !account.seed.exists() {
+            rename_durably(stray_seed, &account.seed, seam)?;
+        } else if same_seed(stray_seed, &account.seed, dek) {
+            remove_durably(stray_seed, seam)?;
+        } else {
+            park(config_dir, &[(stray_seed, ACCOUNT_SEED_FILE)], seam)?;
+        }
+    }
+    remove_durably(stray_id, seam)
+}
+
+/// Whether the sealed seeds at `a` and `b` open, under `dek`, to the same
+/// entropy. Unreadable is not the same.
+fn same_seed(a: &std::path::Path, b: &std::path::Path, dek: Option<&[u8; 32]>) -> bool {
+    let Some(dek) = dek else {
+        return false;
+    };
+    let open = |p: &std::path::Path| {
+        std::fs::read(p).ok().and_then(|buf| {
+            at_rest::unseal(&buf, dek, MNEMONIC_AT_REST_DOMAIN, MNEMONIC_AT_REST_PLACE).ok()
+        })
+    };
+    matches!((open(a), open(b)), (Some(x), Some(y)) if x[..] == y[..])
 }
 
 /// TASK-731: what [`validate_identity_name`] refuses, and why; `None` for a
@@ -332,7 +707,13 @@ pub(super) fn validate_identity_name(name: &str) -> Result<(), FfiError> {
 impl NodeApi {
     /// TASK-699: path of the identity file, in the account directory.
     pub(super) fn identity_path(&self, name: &str) -> Result<PathBuf, FfiError> {
-        identity_file_path(&self.config_dir, name)
+        identity_file_path(&self.config_dir, name, self.dek_unlocked()?.as_ref())
+    }
+
+    /// TASK-755: the paths of account `name`, created with its nickname if
+    /// there is none: where a new account's key and seed are written.
+    pub(super) fn account_paths_created(&self, name: &str) -> Result<AccountPaths, FfiError> {
+        account_paths(&self.config_dir, name, self.dek_unlocked()?.as_ref(), true)
     }
 
     /// SEC-1: atomic write of `bytes` with mode 0600. TASK-704: through
@@ -485,108 +866,26 @@ impl NodeApi {
         }
         // TASK-699: the new name is one an account is created under.
         validate_backup_name(&new_name)?;
+        let dek = self.dek_unlocked()?;
         let turn = account_layout_turn();
-        let old = settle_account(&self.config_dir, &old_name, seam)?;
+        let old = settle_account(&self.config_dir, &old_name, dek.as_ref(), false, seam)?;
         if !old.identity.exists() {
             return Err(FfiError::NotFound(old_name));
         }
-        let new = settle_account(&self.config_dir, &new_name, seam)?;
-        if new.identity.exists() {
+        let new = settle_account(&self.config_dir, &new_name, dek.as_ref(), false, seam)?;
+        if std::fs::symlink_metadata(&new.dir).is_ok() {
             return Err(FfiError::AlreadyExists(new_name));
         }
-        if std::fs::symlink_metadata(&new.dir).is_ok() {
-            return Err(FfiError::AlreadyExists(new.dir.display().to_string()));
-        }
-        // TASK-747: key files under the old name's stem go first.
-        self.settle_strays_before_rename(&old_name, &new_name, &old, seam)?;
-        rename_durably(&old.dir, &new.dir, seam)?;
+        // TASK-755: the nickname is the one thing that changes.
+        write_account_name(&old.dir, &new_name, dek.as_ref(), seam)?;
         drop(turn);
-        let id = self.read_identity(&new.identity)?;
+        let id = self.read_identity(&old.identity)?;
         build_identity_info(&new_name, &id, None)
-    }
-
-    /// TASK-747: the key files an earlier layout left under `old_name`'s
-    /// hashed stem beside its account, settled before the rename: the stem
-    /// is the name's ([`hashed_stem`]), so after the rename nothing would
-    /// find them. [`settle_account`] moves such files into the account only
-    /// when the account has no key of its own; a build before TASK-699 run
-    /// over the account (a downgrade) leaves them beside it.
-    ///
-    /// The account's key is read back first. A stray key that is the same
-    /// key is removed; its seed goes into the account when the account has
-    /// none, and is removed when it is the account's. A key or a seed that is
-    /// not the account's, or does not read, is moved to `new_name`'s stem,
-    /// seed first and key last, each move durable before the next: nothing
-    /// is removed that the account does not hold. Under the turn of
-    /// [`ACCOUNT_LAYOUT`], before the account's own rename, so a crash
-    /// between them leaves every key on disk.
-    pub(super) fn settle_strays_before_rename(
-        &self,
-        old_name: &str,
-        new_name: &str,
-        account: &AccountPaths,
-        seam: LayoutSeam<'_>,
-    ) -> Result<(), FfiError> {
-        let salt = name_salt(&self.config_dir)?;
-        let at = |name: &str, ext: &str| {
-            self.config_dir
-                .join(format!("{}.{ext}", hashed_stem(&salt, name)))
-        };
-        let (stray_id, stray_seed) = (at(old_name, IDENTITY_EXT), at(old_name, SEED_EXT));
-        if !stray_id.exists() && !stray_seed.exists() {
-            return Ok(());
-        }
-        let (to_id, to_seed) = (at(new_name, IDENTITY_EXT), at(new_name, SEED_EXT));
-        for to in [&to_id, &to_seed] {
-            if std::fs::symlink_metadata(to).is_ok() {
-                return Err(FfiError::AlreadyExists(to.display().to_string()));
-            }
-        }
-        let mine = self.read_identity(&account.identity)?;
-        let same_key = stray_id.exists()
-            && self
-                .read_identity(&stray_id)
-                // Same key ⇔ same public key: the pair derives from the
-                // private bytes, and no secret is read for the comparison.
-                .is_ok_and(|k| k.public_bytes() == mine.public_bytes());
-        if !same_key {
-            if stray_seed.exists() {
-                rename_durably(&stray_seed, &to_seed, seam)?;
-            }
-            if stray_id.exists() {
-                rename_durably(&stray_id, &to_id, seam)?;
-            }
-            return Ok(());
-        }
-        if stray_seed.exists() {
-            if !account.seed.exists() {
-                rename_durably(&stray_seed, &account.seed, seam)?;
-            } else if self.same_seed(&stray_seed, &account.seed) {
-                remove_durably(&stray_seed, seam)?;
-            } else {
-                rename_durably(&stray_seed, &to_seed, seam)?;
-            }
-        }
-        remove_durably(&stray_id, seam)
-    }
-
-    /// Whether the sealed seeds at `a` and `b` open, under this device's
-    /// key, to the same entropy. Unreadable is not the same.
-    fn same_seed(&self, a: &std::path::Path, b: &std::path::Path) -> bool {
-        let Ok(Some(dek)) = self.dek_unlocked() else {
-            return false;
-        };
-        let open = |p: &std::path::Path| {
-            std::fs::read(p).ok().and_then(|buf| {
-                at_rest::unseal(&buf, &dek, MNEMONIC_AT_REST_DOMAIN, MNEMONIC_AT_REST_PLACE).ok()
-            })
-        };
-        matches!((open(a), open(b)), (Some(x), Some(y)) if x[..] == y[..])
     }
 
     /// TASK-699: path of the sealed-entropy file, in the account directory.
     pub(super) fn seed_path(&self, name: &str) -> Result<PathBuf, FfiError> {
-        seed_file_path(&self.config_dir, name)
+        seed_file_path(&self.config_dir, name, self.dek_unlocked()?.as_ref())
     }
 
     /// Seal the 128-bit mnemonic entropy under the device DEK (a separate
@@ -614,7 +913,9 @@ impl NodeApi {
         let Some(dek) = self.dek_unlocked()? else {
             return Ok(());
         };
-        let path = self.seed_path(name)?;
+        // TASK-755: written after the key, so the account is there; were
+        // it not, it is made with its nickname, not as a nameless directory.
+        let path = self.account_paths_created(name)?.seed;
         if path.exists() && !force {
             return Err(FfiError::AlreadyExists(path.display().to_string()));
         }
@@ -656,7 +957,7 @@ impl NodeApi {
     /// TASK-699: the account is settled first ([`account_paths`]), so a
     /// restore cut mid-swap is rolled back before a store is created here.
     pub(super) fn store_path(&self, name: &str) -> Result<PathBuf, FfiError> {
-        store_file_path(&self.config_dir, name)
+        store_file_path(&self.config_dir, name, self.dek_unlocked()?.as_ref())
     }
 
     /// TASK-699 review: [`Self::store_path`] for an async fn. Settling the
@@ -664,7 +965,8 @@ impl NodeApi {
     /// on the blocking pool, never on the async worker.
     pub(super) async fn store_path_off_worker(&self, name: &str) -> Result<PathBuf, FfiError> {
         let (config_dir, name) = (self.config_dir.clone(), name.to_string());
-        tokio::task::spawn_blocking(move || store_file_path(&config_dir, &name))
+        let dek = self.dek_unlocked()?;
+        tokio::task::spawn_blocking(move || store_file_path(&config_dir, &name, dek.as_ref()))
             .await
             .map_err(|e| FfiError::Io(format!("store path: {e}")))?
     }
@@ -673,7 +975,8 @@ impl NodeApi {
     /// blocking pool as [`Self::store_path_off_worker`].
     pub(super) async fn identity_path_off_worker(&self, name: &str) -> Result<PathBuf, FfiError> {
         let (config_dir, name) = (self.config_dir.clone(), name.to_string());
-        tokio::task::spawn_blocking(move || identity_file_path(&config_dir, &name))
+        let dek = self.dek_unlocked()?;
+        tokio::task::spawn_blocking(move || identity_file_path(&config_dir, &name, dek.as_ref()))
             .await
             .map_err(|e| FfiError::Io(format!("identity path: {e}")))?
     }

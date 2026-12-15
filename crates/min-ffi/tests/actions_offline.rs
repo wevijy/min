@@ -42,12 +42,11 @@ fn api_with_identity(tag: &str) -> (ScratchDir, std::sync::Arc<NodeApi>) {
     let dir = temp_dir(tag);
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false).unwrap();
-    std::fs::create_dir_all(dir.join("alice")).unwrap();
     (ScratchDir(dir), api)
 }
 
 fn db(dir: &Path) -> PathBuf {
-    dir.join("alice").join("messages.db")
+    min_ffi::account_store_path(dir, "alice", None).unwrap()
 }
 
 fn store(dir: &Path) -> min_store::Store {

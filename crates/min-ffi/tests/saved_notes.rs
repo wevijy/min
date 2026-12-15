@@ -187,8 +187,7 @@ fn an_empty_inline_note_or_a_voice_without_a_file_is_refused() {
 
 /// Seal `plain` into alice's files store, as `file_import_fd` does.
 fn import(dir: &std::path::Path, plain: &[u8]) -> [u8; 32] {
-    let db = dir.join("alice").join("messages.db");
-    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let db = min_ffi::account_store_path(dir, "alice", None).unwrap();
     let store = min_store::Store::open(&db, None).unwrap();
     let sealed =
         min_store::files::seal_into_dir(&min_store::files::files_dir_for(&db), plain).unwrap();

@@ -188,8 +188,7 @@ fn ble_auth_identity_hash_recompute_matches() {
 /// Remember a peer the way `bind_bundle_part_a` does it: a PQ-bound row in
 /// `known_destinations` of the very store that the FFI method will open.
 fn remember_peer(dir: &std::path::Path, identity: &str, hybrid: &[u8], hash: [u8; ADDRESS_LEN]) {
-    let db = dir.join(identity).join("messages.db");
-    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let db = min_ffi::account_store_path(dir, identity, Some([0xa1u8; 32])).unwrap();
     let store = min_store::Store::open(&db, Some([0xa1u8; 32])).unwrap();
     store
         .known_dest_upsert(&min_store::known_dest::KnownDest {

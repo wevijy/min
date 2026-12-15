@@ -366,8 +366,9 @@ pub(super) fn backup_head(
     let dek = Zeroizing::new(dek);
     let base = PathBuf::from(config_dir);
 
-    // SEC-13: hashed-stem path.
-    let seed_path = seed_file_path(&base, name)?;
+    // TASK-755: the account's directory, found by its nickname.
+    let account = account_paths(&base, name, Some(&dek), false)?;
+    let seed_path = account.seed;
     if !seed_path.exists() {
         return Err(FfiError::NotFound(format!(
             "{name}: no sealed seed — backup requires a model-A (mnemonic) identity"
@@ -390,7 +391,7 @@ pub(super) fn backup_head(
         )));
     }
 
-    let db_path = base.join(name).join("messages.db");
+    let db_path = account.dir.join(STORE_DB_FILE);
     // SEC: snapshot via VACUUM INTO (respects SQLite locks) — a direct
     // fs::read on a live node could return a torn state mid-transaction
     // (a backup with a broken or incomplete DB).
@@ -473,7 +474,7 @@ const STORE_DB_FAMILY: [&str; 5] = [
     min_store::files::FILES_DIR_SUFFIX,
 ];
 
-fn io_err(e: std::io::Error) -> FfiError {
+pub(super) fn io_err(e: std::io::Error) -> FfiError {
     FfiError::Io(e.to_string())
 }
 
@@ -639,26 +640,40 @@ pub(super) fn validate_backup_name(name: &str) -> Result<(), FfiError> {
 /// TASK-684: the directories of one restore's store swap, all in
 /// `config_dir`. TASK-699: the store directory is the account directory,
 /// the identity and the seed in it, so the swap replaces an account whole.
+/// TASK-755: named by the account's id; the staging directory holds the
+/// nickname from its first write, so a settle of the name finds a swap cut
+/// anywhere.
 pub(super) struct StoreSwap {
-    /// `<name>`: the live store directory.
+    /// `<id>`: the live store directory.
     live: PathBuf,
-    /// `<stem>.restoring`: the new store being built; it becomes `live`.
+    /// `<id>.restoring`: the new store being built; it becomes `live`.
     staging: PathBuf,
-    /// `<stem>.replaced`: the old store while the new one takes its place.
+    /// `<id>.replaced`: the old store while the new one takes its place.
     /// It exists only before the swap's point of no return, and the seed
     /// and the identity are renamed in only after it, so while it exists
     /// the identity on disk is the old one.
     replaced: PathBuf,
-    /// `<stem>.discarded`: the old store past that point, being removed.
+    /// `<id>.discarded`: the old store past that point, being removed.
     discarded: PathBuf,
 }
 
 impl StoreSwap {
-    /// The swap of account `name`, whose hashed stem is `stem`.
-    pub(super) fn at(config_dir: &std::path::Path, stem: &str, name: &str) -> Self {
+    /// TASK-755: the swap of the account whose id is `id`.
+    pub(super) fn at(config_dir: &std::path::Path, id: &str) -> Self {
+        Self::of(config_dir, id, id)
+    }
+
+    /// TASK-755: the swap a build before TASK-755 made of account `name`:
+    /// the account directory named by the name, the rest by its hashed
+    /// stem. Only rolled back, before the account moves to its id.
+    pub(super) fn legacy(config_dir: &std::path::Path, stem: &str, name: &str) -> Self {
+        Self::of(config_dir, stem, name)
+    }
+
+    fn of(config_dir: &std::path::Path, stem: &str, live: &str) -> Self {
         let at_stem = |ext: &str| config_dir.join(format!("{stem}.{ext}"));
         Self {
-            live: config_dir.join(name),
+            live: config_dir.join(live),
             staging: at_stem(RESTORE_STAGED_EXT),
             replaced: at_stem(RESTORE_REPLACED_EXT),
             discarded: at_stem(RESTORE_DISCARDED_EXT),
@@ -671,13 +686,14 @@ impl StoreSwap {
     }
 
     /// Whether `name` in a store directory is neither of
-    /// [`STORE_DB_FAMILY`] nor the account's key or seed: a sidecar the
-    /// old store's directory hands on to the new one. TASK-699: the key and
-    /// the seed stay with their account, or an account without a seed
-    /// would take the other one's.
+    /// [`STORE_DB_FAMILY`] nor the account's key, seed or nickname: a
+    /// sidecar the old store's directory hands on to the new one. TASK-699:
+    /// the key and the seed stay with their account, or an account without
+    /// a seed would take the other one's.
     fn is_sidecar(name: &std::ffi::OsStr) -> bool {
         name != ACCOUNT_IDENTITY_FILE
             && name != ACCOUNT_SEED_FILE
+            && name != ACCOUNT_NAME_FILE
             && !STORE_DB_FAMILY.iter().any(|suffix| {
                 let mut member = std::ffi::OsString::from(STORE_DB_FILE);
                 member.push(suffix);
@@ -813,7 +829,7 @@ pub(super) fn apply_restore_with(
     // kind a restore does not make, and moves an account on the earlier
     // layout into its directory, so the swap below replaces all of it.
     let _turn = account_layout_turn();
-    let account = settle_account(&base, &content.name, seam)?;
+    let account = settle_account(&base, &content.name, Some(&dek), false, seam)?;
     if account.identity.exists() && !force {
         return Err(FfiError::AlreadyExists(
             account.identity.display().to_string(),
@@ -825,24 +841,25 @@ pub(super) fn apply_restore_with(
     // live one is touched only once all of that succeeded, and then by
     // renames alone; a restore that fails before that leaves it as it was.
     //
-    // The account directory stays under the human-readable name (SEC-13
-    // for it is carried); what the restore stages is named by the hashed
-    // stem.
-    let swap = StoreSwap::at(
-        &base,
-        &hashed_stem(&name_salt(&base)?, &content.name),
-        &content.name,
-    );
+    // TASK-755: under the account's id, or a new one when there is no
+    // account of that name: no entry is named by the name or its hash.
+    let swap = StoreSwap::at(&base, account.id()?);
     let staging = swap.staging.clone();
 
     let build = || -> Result<u64, FfiError> {
         {
             use std::os::unix::fs::DirBuilderExt;
+            // TASK-755: `config_dir` too, on a first install: before, the
+            // salt's write made it, and a restore no longer writes the salt.
             std::fs::DirBuilder::new()
+                .recursive(true)
                 .mode(0o700)
                 .create(&staging)
                 .map_err(io_err)?;
         }
+        // 0) TASK-755: the nickname first, so a settle of the name finds
+        // the staging directory wherever the restore is cut.
+        write_account_name(&staging, &content.name, Some(&dek), seam)?;
         // 1) messages.db verbatim. Empty ⇒ none (Store::open will create it).
         // TASK-303 FFI3-2: a store already there is replaced either way;
         // `force` guards the identity only. Without the identity that store

@@ -14,12 +14,14 @@ impl NodeApi {
         // TASK-699: the backup's rule, so no account is made that its own
         // backup would refuse.
         validate_backup_name(&name)?;
-        let path = self.identity_path(&name)?;
+        // TASK-755: the account is made (its id, its nickname) before its key.
+        let account = self.account_paths_created(&name)?;
+        let path = account.identity;
         let (id, phrase) = PrivateIdentity::generate_with_mnemonic();
         // TASK-273: what can refuse the seed is checked before the key is
         // written — a key on disk whose mnemonic was never shown has no backup.
         if self.dek_unlocked()?.is_some() && !force {
-            let seed = self.seed_path(&name)?;
+            let seed = account.seed;
             if seed.exists() {
                 return Err(FfiError::AlreadyExists(seed.display().to_string()));
             }
@@ -50,24 +52,19 @@ impl NodeApi {
         build_identity_info(&name, &id, None)
     }
 
-    /// FT-4: rename an identity (`old_name` → `new_name`). The name is the primary
-    /// key: the account directory `<config_dir>/<name>/` is named by it. TASK-699:
-    /// that directory holds everything of the account (the store, its sidecars, the
-    /// identity and the seed), so the rename is one atomic `rename` of it, made
-    /// durable. Sealed blob **name-agnostic** (the HKDF domain is the constant
-    /// `ID_AT_REST_DOMAIN`, the name is not in AAD/KDF) — so this is a pure
-    /// file-level rename, without decrypt/reseal.
+    /// FT-4: rename an identity (`old_name` → `new_name`). TASK-755: the name is
+    /// a nickname. The account directory is named by the account's random id and
+    /// holds everything of it (the store, its sidecars, the identity, the seed and
+    /// the nickname), so the rename rewrites the nickname file alone, atomically
+    /// and durably: no file moves. Sealed key blob **name-agnostic** (the name is
+    /// not in AAD/KDF), so the key is not resealed.
     ///
-    /// CONTRACT (caller): there must be no active writer on
-    /// `<old_name>/messages.db` — stop the node for this identity before the call.
-    /// On one filesystem a directory rename is atomic and keeps the inode (an open fd
-    /// of the node follows the move), but a repeated `open_store(old_name)` after
-    /// the rename will recreate an empty stale directory — therefore after renaming the active
-    /// identity the node restarts under the new name (Android side).
+    /// CONTRACT (caller): calls naming `old_name` find nothing after the rename —
+    /// a node started under it restarts under the new name (Android side).
     ///
     /// Errors: `InvalidArgument` (bad name, or a new name a backup would refuse),
-    /// `NotFound` (no `old_name`), `AlreadyExists` (the new name has an identity or a
-    /// directory).
+    /// `NotFound` (no `old_name`), `AlreadyExists` (an account, with a key or only
+    /// a store, carries the new name).
     pub fn identity_rename(
         &self,
         old_name: String,

@@ -90,12 +90,21 @@ fn old_layout_paths(config: &Path) -> (PathBuf, PathBuf) {
     )
 }
 
+/// TASK-755: the directory account `name` lives in, found by its nickname.
+fn account_dir(config: &Path, name: &str) -> PathBuf {
+    let _turn = account_layout_turn();
+    settle_account(config, name, Some(&DEK), false, &mut |_| {})
+        .expect("settle")
+        .dir
+}
+
 /// Put the identity files of [`NAME`] back where a build before TASK-699
-/// kept them, dropping an account directory that is left empty, as such a
-/// build would have left it.
+/// kept them, and its store in the directory named by the name, dropping
+/// an account directory that is left empty, as such a build would have
+/// left it.
 fn to_old_layout(config: &Path) {
     let (old_id, old_seed) = old_layout_paths(config);
-    let dir = config.join(NAME);
+    let dir = account_dir(config, NAME);
     for (file, old) in [
         (ACCOUNT_IDENTITY_FILE, &old_id),
         (ACCOUNT_SEED_FILE, &old_seed),
@@ -104,13 +113,28 @@ fn to_old_layout(config: &Path) {
             std::fs::rename(dir.join(file), old).expect("to the old layout");
         }
     }
+    let _ = std::fs::remove_file(dir.join(ACCOUNT_NAME_FILE));
     if std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_none()) {
         std::fs::remove_dir(&dir).expect("drop the empty account dir");
+    } else {
+        std::fs::rename(&dir, config.join(NAME)).expect("the store to the name's dir");
     }
     assert!(
         old_id.is_file() && old_seed.is_file(),
         "the scene: the identity files are on the old layout"
     );
+}
+
+/// Where the account a restore replaces is on disk.
+#[derive(Clone, Copy, Debug)]
+enum Layout {
+    /// TASK-755: in a directory named by its id.
+    Current,
+    /// TASK-699: in a directory named by its name.
+    NameDir,
+    /// Before TASK-699: key and seed under the name's hashed stem, the
+    /// store in the name's directory.
+    StemFiles,
 }
 
 /// What a crashed restore or migration may leave in `config`.
@@ -136,18 +160,24 @@ struct Crash;
 
 /// The account the swap replaces, under `config`: a restore of the old
 /// copy, a sidecar a running node keeps beside its database and, on
-/// `old_layout`, the identity files where earlier builds kept them.
-fn old_account(config: &Path, scratch: &Path, old_layout: bool) {
+/// `layout`, where earlier builds kept it.
+fn old_account(config: &Path, scratch: &Path, layout: Layout) {
     let old = content(&OLD_ENTROPY, db_of_side(scratch, "old"));
     apply_restore(&config.to_string_lossy(), &old, false, |_, _| Ok(())).expect("old account");
-    let db_path = config.join(NAME).join(STORE_DB_FILE);
+    let db_path = account_dir(config, NAME).join(STORE_DB_FILE);
     std::fs::write(
         min_store::own_prekeys::own_prekeys_path_for(&db_path),
         OLD_PREKEYS,
     )
     .expect("prekeys");
-    if old_layout {
-        to_old_layout(config);
+    match layout {
+        Layout::Current => {}
+        Layout::NameDir => {
+            let dir = account_dir(config, NAME);
+            std::fs::remove_file(dir.join(ACCOUNT_NAME_FILE)).expect("drop the nickname");
+            std::fs::rename(dir, config.join(NAME)).expect("to the name's directory");
+        }
+        Layout::StemFiles => to_old_layout(config),
     }
 }
 
@@ -232,19 +262,15 @@ fn start_and_read(config: &Path) -> Result<(String, String, String, bool), FfiEr
 /// its identity, seed and database from one side, the sidecar kept, and
 /// nothing of the restore left beside it. The steps are enumerated by an
 /// uncut run; every one of them is cut once, over an account on the
-/// current layout and over one on the layout before TASK-699.
+/// current layout and over one on each layout before it ([`Layout`]).
 #[test]
 #[allow(clippy::print_stderr)] // the count of cuts is the proof they ran, printed on green too
 fn a_restore_cut_at_any_step_leaves_one_whole_account() {
     let mut wrong = Vec::new();
     let mut ends = BTreeMap::<String, usize>::new();
     let mut exercised = 0;
-    for old_layout in [false, true] {
-        let layout = if old_layout {
-            "old layout"
-        } else {
-            "current layout"
-        };
+    for old_layout in [Layout::Current, Layout::NameDir, Layout::StemFiles] {
+        let layout = format!("{old_layout:?}");
         let enumerate = scene_dir("cut-count");
         let (config, scratch) = (enumerate.join("config"), enumerate.join("scratch"));
         std::fs::create_dir_all(&scratch).expect("scratch");
@@ -287,10 +313,12 @@ fn a_restore_cut_at_any_step_leaves_one_whole_account() {
         wrong.join("\n")
     );
     for side in [
-        "current layout: old",
-        "current layout: new",
-        "old layout: old",
-        "old layout: new",
+        "Current: old",
+        "Current: new",
+        "NameDir: old",
+        "NameDir: new",
+        "StemFiles: old",
+        "StemFiles: new",
     ] {
         assert!(
             ends.get(side).is_some_and(|n| *n > 0),
@@ -307,7 +335,7 @@ fn a_restore_cut_at_any_step_leaves_one_whole_account() {
 fn every_step_of_a_restore_is_fsynced_before_the_next() {
     let mut wrong = Vec::new();
     let mut checked = 0;
-    for old_layout in [false, true] {
+    for old_layout in [Layout::Current, Layout::NameDir, Layout::StemFiles] {
         let dir = scene_dir("fsync");
         let (config, scratch) = (dir.join("config"), dir.join("scratch"));
         std::fs::create_dir_all(&scratch).expect("scratch");
@@ -318,9 +346,10 @@ fn every_step_of_a_restore_is_fsynced_before_the_next() {
             let parent = |p: &PathBuf| p.parent().expect("parent").to_path_buf();
             let mut touched = match step {
                 LayoutStep::Renamed(from, to) => vec![parent(from), parent(to)],
-                LayoutStep::Created(p) | LayoutStep::Staged(p) | LayoutStep::Removed(p) => {
-                    vec![parent(p)]
-                }
+                LayoutStep::Created(p)
+                | LayoutStep::Staged(p)
+                | LayoutStep::Written(p)
+                | LayoutStep::Removed(p) => vec![parent(p)],
                 LayoutStep::Synced(_) => continue,
             };
             touched.dedup();
@@ -396,9 +425,11 @@ fn an_old_layout_account_still_opens_after_upgrade() {
                 .map(|rows| rows.concat().concat())
         });
         let moved = (
-            config.join(NAME).join(ACCOUNT_IDENTITY_FILE).is_file(),
-            config.join(NAME).join(ACCOUNT_SEED_FILE).is_file(),
-            old_id.exists(),
+            account_dir(&config, NAME)
+                .join(ACCOUNT_IDENTITY_FILE)
+                .is_file(),
+            account_dir(&config, NAME).join(ACCOUNT_SEED_FILE).is_file(),
+            old_id.exists() || config.join(NAME).exists(),
             old_seed.exists(),
         );
         let settled = tree(&config);
@@ -428,7 +459,7 @@ fn an_old_layout_account_still_opens_after_upgrade() {
         }
         if moved != (true, true, false, false) {
             wrong.push(format!(
-                "{tag}: (new id, new seed, old id, old seed) present = {moved:?}"
+                "{tag}: (new id, new seed, old id or name dir, old seed) present = {moved:?}"
             ));
         }
         if again.ok() != Some(made.identity_hash_hex.clone()) || !unchanged {
@@ -466,7 +497,7 @@ fn a_migration_cut_at_any_step_still_starts() {
             let mut changes = 0;
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _turn = account_layout_turn();
-                settle_account(config, NAME, &mut |step| {
+                settle_account(config, NAME, Some(&DEK), false, &mut |step| {
                     if step.changes_disk() {
                         steps.push(step.clone());
                         changes += 1;
@@ -506,9 +537,11 @@ fn a_migration_cut_at_any_step_still_starts() {
             let phrase = api.identity_mnemonic(NAME.into());
             drop(api);
             let on_disk = (
-                config.join(NAME).join(ACCOUNT_IDENTITY_FILE).is_file(),
-                config.join(NAME).join(ACCOUNT_SEED_FILE).is_file(),
-                old_id.exists(),
+                account_dir(&config, NAME)
+                    .join(ACCOUNT_IDENTITY_FILE)
+                    .is_file(),
+                account_dir(&config, NAME).join(ACCOUNT_SEED_FILE).is_file(),
+                old_id.exists() || config.join(NAME).exists(),
                 old_seed.exists(),
             );
             let _ = std::fs::remove_dir_all(&dir);
@@ -816,23 +849,26 @@ fn account_with_stray(config: &Path, stray: Stray) -> (IdentityInfo, Option<Iden
     let (old_id, old_seed) = stem_paths(config, NAME);
     let other = match stray {
         Stray::SameKey => {
+            // Found once: a settle would take the first copy in.
+            let dir = account_dir(config, NAME);
             for (file, to) in [
                 (ACCOUNT_IDENTITY_FILE, &old_id),
                 (ACCOUNT_SEED_FILE, &old_seed),
             ] {
-                std::fs::copy(config.join(NAME).join(file), to).expect("copy");
+                std::fs::copy(dir.join(file), to).expect("copy");
             }
             None
         }
         Stray::OtherKey => {
             let carol = api.identity_create("carol".into(), false).expect("carol");
+            let carol_dir = account_dir(config, "carol");
             for (file, to) in [
                 (ACCOUNT_IDENTITY_FILE, &old_id),
                 (ACCOUNT_SEED_FILE, &old_seed),
             ] {
-                std::fs::rename(config.join("carol").join(file), to).expect("move");
+                std::fs::rename(carol_dir.join(file), to).expect("move");
             }
-            std::fs::remove_dir(config.join("carol")).expect("carol dir");
+            std::fs::remove_dir_all(carol_dir).expect("carol dir");
             Some(carol)
         }
     };
@@ -864,7 +900,8 @@ fn keys_on_disk(config: &Path) -> Vec<String> {
 /// M's scene (TASK-731): the account on the current layout, its key and
 /// seed also under the old stem in `config_dir`, as a build before
 /// TASK-699 leaves them. A copy of the account's own key goes; another key
-/// is kept, under the new name's stem. Either way the account opens under
+/// is kept, TASK-755: in a directory of its own under an id and no
+/// nickname, not under any stem. Either way the account opens under
 /// the new name with its key and phrase.
 #[test]
 fn a_rename_leaves_no_old_key_files() {
@@ -887,6 +924,15 @@ fn a_rename_leaves_no_old_key_files() {
         let (new_id, new_seed) = stem_paths(&config, "bob");
         let left = (old_id.exists(), old_seed.exists());
         let carried = (new_id.exists(), new_seed.exists());
+        let parked = std::fs::read_dir(&config)
+            .expect("config")
+            .map(|e| e.expect("entry").path())
+            .filter(|p| {
+                p.join(ACCOUNT_IDENTITY_FILE).is_file()
+                    && p.join(ACCOUNT_SEED_FILE).is_file()
+                    && read_account_name(p, Some(&DEK)).is_none()
+            })
+            .count();
         let keys = keys_on_disk(&config);
         let _ = std::fs::remove_dir_all(&dir);
         if let Err(e) = renamed {
@@ -905,10 +951,15 @@ fn a_rename_leaves_no_old_key_files() {
                 phrase.as_ref().ok() == made.mnemonic.as_ref()
             ));
         }
-        let want_carried = (stray == Stray::OtherKey, stray == Stray::OtherKey);
-        if carried != want_carried {
+        if carried != (false, false) {
             wrong.push(format!(
-                "{stray:?}: under the new stem (key, seed) = {carried:?}, want {want_carried:?}"
+                "{stray:?}: under the new stem (key, seed) = {carried:?}"
+            ));
+        }
+        let want_parked = usize::from(stray == Stray::OtherKey);
+        if parked != want_parked {
+            wrong.push(format!(
+                "{stray:?}: {parked} directories with a key and no nickname, want {want_parked}"
             ));
         }
         let mut want_keys = vec![made.identity_hash_hex.clone()];

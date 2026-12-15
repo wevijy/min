@@ -47,8 +47,7 @@ impl Source {
             .unwrap()
             .mnemonic
             .unwrap();
-        let db = dir.join(NAME).join("messages.db");
-        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let db = min_ffi::account_store_path(&dir, NAME, Some(DEK)).unwrap();
         let store = min_store::Store::open(&db, Some(DEK)).unwrap();
         let kept_plain: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
         let files = files_dir_for(&db);
@@ -100,7 +99,11 @@ impl Source {
 }
 
 fn restored_store(dst: &Path) -> min_store::Store {
-    min_store::Store::open(dst.join(NAME).join("messages.db"), Some(DEK)).unwrap()
+    min_store::Store::open(
+        min_ffi::account_store_path(dst, NAME, Some(DEK)).unwrap(),
+        Some(DEK),
+    )
+    .unwrap()
 }
 
 fn dropped(store: &min_store::Store, file: &SealedFile) -> bool {
@@ -213,7 +216,7 @@ fn without_the_files_every_file_is_marked_dropped() {
     );
     let store = restored_store(&dst);
     assert!(dropped(&store, &src.kept));
-    let dir = files_dir_for(&dst.join(NAME).join("messages.db"));
+    let dir = files_dir_for(&min_ffi::account_store_path(&dst, NAME, Some(DEK)).unwrap());
     assert!(!sealed_file_path(&dir, &src.kept.file_id).exists());
 }
 
@@ -273,7 +276,7 @@ fn a_stream_cut_inside_a_file_restores_the_rest_and_drops_that_file() {
             missing: 2
         }
     );
-    let dir = files_dir_for(&dst.join(NAME).join("messages.db"));
+    let dir = files_dir_for(&min_ffi::account_store_path(&dst, NAME, Some(DEK)).unwrap());
     let left: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().file_name())

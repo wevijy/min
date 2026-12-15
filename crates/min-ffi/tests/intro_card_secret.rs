@@ -32,7 +32,11 @@ fn api(dir: &Path, name: &str) -> Arc<NodeApi> {
 }
 
 fn store(dir: &Path, name: &str) -> Store {
-    Store::open(dir.join(name).join("messages.db"), Some(DEK)).unwrap()
+    Store::open(
+        min_ffi::account_store_path(dir, name, Some(DEK)).unwrap(),
+        Some(DEK),
+    )
+    .unwrap()
 }
 
 /// The secret a card with [`LABEL`] carries.

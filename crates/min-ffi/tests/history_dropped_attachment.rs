@@ -50,9 +50,9 @@ fn history_tells_a_dropped_attachment() {
     let dir = temp_dir();
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false).unwrap();
-    std::fs::create_dir_all(dir.join("alice")).unwrap();
     {
-        let store = min_store::Store::open(dir.join("alice").join("messages.db"), None).unwrap();
+        let db = min_ffi::account_store_path(&dir, "alice", None).unwrap();
+        let store = min_store::Store::open(db, None).unwrap();
         store.inbox_insert_full(row(b"", 1_000, 1)).unwrap();
         store.inbox_insert_full(row(b"control", 2_000, 0)).unwrap();
     }
