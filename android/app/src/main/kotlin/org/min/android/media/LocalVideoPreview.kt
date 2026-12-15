@@ -10,6 +10,7 @@ import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,7 +20,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
-import uniffi.min_ffi.FilePreview
 
 /*
  * TASK-634: the receiver builds the preview of a video a peer sent without
@@ -31,7 +31,7 @@ import uniffi.min_ffi.FilePreview
  * - every read fails after [LOCAL_PREVIEW_TIMEOUT_MS] ([DeadlineDataSource]),
  *   and a watchdog releases the retriever then ([underWatchdog]);
  * - one parse at a time ([LocalPreviewParses]); a file that failed is not
- *   parsed again in this process ([LocalVideoPreviews]);
+ *   parsed again in this process ([LocalVideoFrames]);
  * - a parse that never returns poisons local previews until the next purge:
  *   the feed keeps working, the bubbles just have no frames (fails closed).
  *
@@ -87,61 +87,31 @@ internal const val LOCAL_FRAME_MAX_EDGE_PX = 1024
  */
 private const val LOCAL_FRAMES_MAX_BYTES = 16 * 1024 * 1024
 
-/** Videos whose built preview is kept: a long chat's worth. */
-private const val LOCAL_PREVIEWS_MAX = 64
-
 /**
- * TASK-634: previews built on this device, by file id, for the life of the
- * process: a bubble scrolled back into view does not decode the video
- * again. About 1 KB each. A file whose build gave nothing (not a video,
- * broken, timed out) is remembered too and not parsed again. Logout and
- * restore clear both with the rest of the open media.
+ * TASK-634: the purge of what was built on this device from downloaded
+ * videos ([LocalVideoFrames]) and of the parses' poison
+ * ([LocalPreviewParses]). Logout and restore call it with the rest of the
+ * open media.
  */
 object LocalVideoPreviews {
-    private val cache = LruCache<String, FilePreview>(LOCAL_PREVIEWS_MAX)
-
-    /** Files whose build gave nothing. Guarded by this. */
-    private val failed = HashSet<String>()
-
-    /** Counts the purges, so a build that spans one is dropped. Guarded by this. */
-    private var generation = 0L
-
-    fun get(fileIdHex: String): FilePreview? = cache.get(fileIdHex)
-
-    @Synchronized
     fun clear() {
-        generation++
-        cache.evictAll()
-        failed.clear()
         LocalVideoFrames.clear()
         LocalPreviewParses.reset()
     }
-
-    /**
-     * The kept preview of [fileIdHex], or the one [build] gives, kept; a
-     * file whose build gave nothing gets `null` without another build. A
-     * purge ([clear]) while [build] runs means the account it was built for
-     * is gone: what it gave is neither kept nor shown.
-     */
-    suspend fun getOrBuild(fileIdHex: String, build: suspend () -> FilePreview?): FilePreview? {
-        get(fileIdHex)?.let { return it }
-        val started = synchronized(this) {
-            if (fileIdHex in failed) return null
-            generation
-        }
-        val preview = build()
-        synchronized(this) {
-            if (generation != started) return null
-            if (preview == null) failed += fileIdHex else cache.put(fileIdHex, preview)
-        }
-        return preview
-    }
 }
+
+/**
+ * TASK-763: what one parse of a downloaded video gives its bubble: the
+ * frame ([image], `null` when the file gave only its length) and the
+ * length. A video that came without a preview (TASK-634) takes its length
+ * from here too, so its bubble parses the file once, not twice.
+ */
+class LocalFrame(val image: Bitmap?, val durationMs: Long)
 
 /** TASK-759: what building a bubble's frame gave. */
 sealed interface FrameBuild {
     /** The frame; it is kept. */
-    data class Built(val frame: Bitmap) : FrameBuild
+    data class Built(val frame: LocalFrame) : FrameBuild
 
     /** The file gave none (no video, broken, timed out): not parsed again. */
     data object Failed : FrameBuild
@@ -154,12 +124,12 @@ sealed interface FrameBuild {
  * TASK-759: the frames downloaded videos' bubbles draw, by file and width,
  * for the life of the process, within [LOCAL_FRAMES_MAX_BYTES]: a bubble
  * scrolled back into view does not parse the video again. A file whose
- * build failed is remembered and not parsed again. The purge
+ * build failed is remembered and not parsed again (TASK-634). The purge
  * ([LocalVideoPreviews.clear]) drops them with the previews.
  */
 object LocalVideoFrames {
-    private val cache = object : LruCache<String, Bitmap>(LOCAL_FRAMES_MAX_BYTES) {
-        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    private val cache = object : LruCache<String, LocalFrame>(LOCAL_FRAMES_MAX_BYTES) {
+        override fun sizeOf(key: String, value: LocalFrame) = value.image?.allocationByteCount ?: 1
     }
 
     /** Files whose build failed. Guarded by this. */
@@ -180,7 +150,7 @@ object LocalVideoFrames {
      * kept. A purge while [build] runs means the account it was built for
      * is gone: what it gave is neither kept nor shown.
      */
-    suspend fun getOrBuild(fileIdHex: String, edgePx: Int, build: suspend () -> FrameBuild): Bitmap? {
+    suspend fun getOrBuild(fileIdHex: String, edgePx: Int, build: suspend () -> FrameBuild): LocalFrame? {
         val key = "$fileIdHex@$edgePx"
         cache.get(key)?.let { return it }
         val started = synchronized(this) {
@@ -263,30 +233,45 @@ internal object LocalPreviewParses {
 }
 
 /**
- * TASK-634: the preview of a downloaded file, by [retrieve]. The file came
- * from a peer and is parsed without a tap, so [retrieve] gets only a file
- * that is not empty, at most [LOCAL_PREVIEW_MAX_FILE_BYTES], and starts like
- * a container a phone sends ([isVideoContainer]): an extension or a type
- * saying "video" is not enough. It reads through a [DeadlineDataSource].
- */
-internal fun localVideoPreview(
-    video: PlayableVideo,
-    capBytes: Int,
-    retrieve: (MediaDataSource, Int) -> FilePreview? = ::retrieveUnderWatchdog,
-    now: () -> Long = SystemClock::elapsedRealtime,
-): FilePreview? = fencedSource(video, now)?.use { retrieve(it, capBytes) }
-
-/**
- * TASK-759: the frame a downloaded video's bubble draws, [edgePx] wide
- * (at most [LOCAL_FRAME_MAX_EDGE_PX]), behind the same fence as
- * [localVideoPreview]: the file is as untrusted here as there.
+ * TASK-759: the frame a downloaded video's bubble draws, [edgePx] wide (at
+ * most [LOCAL_FRAME_MAX_EDGE_PX]), and its length, by [retrieve]. TASK-634:
+ * the file came from a peer and is parsed without a tap, so [retrieve] gets
+ * only a file that is not empty, at most [LOCAL_PREVIEW_MAX_FILE_BYTES], and
+ * starts like a container a phone sends ([isVideoContainer]): an extension
+ * or a type saying "video" is not enough. It reads through a
+ * [DeadlineDataSource].
  */
 internal fun localVideoFrame(
     video: PlayableVideo,
     edgePx: Int,
-    retrieve: (MediaDataSource, Int) -> Bitmap? = ::retrieveFrameUnderWatchdog,
+    retrieve: (MediaDataSource, Int) -> LocalFrame? = ::retrieveFrameUnderWatchdog,
     now: () -> Long = SystemClock::elapsedRealtime,
-): Bitmap? = fencedSource(video, now)?.use { retrieve(it, edgePx.coerceIn(1, LOCAL_FRAME_MAX_EDGE_PX)) }
+): LocalFrame? = fencedSource(video, now)?.use { retrieve(it, edgePx.coerceIn(1, LOCAL_FRAME_MAX_EDGE_PX)) }
+
+/**
+ * TASK-759, TASK-763: [fileIdHex]'s frame at [edgePx] and its length, kept
+ * by [LocalVideoFrames], from one parse of [playable]'s file, one parse at a
+ * time ([LocalPreviewParses]). A request that got no turn to parse is not
+ * remembered as failed: the bubble asks again when it is drawn again.
+ */
+internal suspend fun localFrameOf(
+    fileIdHex: String,
+    edgePx: Int,
+    playable: suspend (String) -> PlayableVideo?,
+    retrieve: (MediaDataSource, Int) -> LocalFrame? = ::retrieveFrameUnderWatchdog,
+): LocalFrame? = LocalVideoFrames.getOrBuild(fileIdHex, edgePx) {
+    val video = playable(fileIdHex) ?: return@getOrBuild FrameBuild.Failed
+    val parsed = AtomicBoolean(false)
+    val frame = LocalPreviewParses.run {
+        parsed.set(true)
+        localVideoFrame(video, edgePx, retrieve)
+    }
+    when {
+        frame != null -> FrameBuild.Built(frame)
+        parsed.get() -> FrameBuild.Failed
+        else -> FrameBuild.NotNow
+    }
+}
 
 /**
  * The file as the retriever may read it: not empty, at most
@@ -302,11 +287,7 @@ private fun fencedSource(video: PlayableVideo, now: () -> Long): DeadlineDataSou
 }
 
 /** The retriever over [source], released by the watchdog at the deadline. */
-private fun retrieveUnderWatchdog(source: MediaDataSource, capBytes: Int): FilePreview? =
-    underRetriever(source) { previewFrom(it, capBytes) }
-
-/** TASK-759: the same for the bubble's frame. */
-private fun retrieveFrameUnderWatchdog(source: MediaDataSource, edgePx: Int): Bitmap? =
+private fun retrieveFrameUnderWatchdog(source: MediaDataSource, edgePx: Int): LocalFrame? =
     underRetriever(source) { frameFrom(it, edgePx) }
 
 private fun <T> underRetriever(source: MediaDataSource, read: (MediaMetadataRetriever) -> T): T {

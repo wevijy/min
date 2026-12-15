@@ -35,10 +35,11 @@ class LocalVideoFrameTest {
     /** ISO BMFF: a box size, then `ftyp`. */
     private val mp4Head = byteArrayOf(0, 0, 0, 0x20) + "ftypisom".toByteArray()
 
-    private val frame = Bitmap.createBitmap(EDGE, EDGE * 9 / 16, Bitmap.Config.ARGB_8888)
+    private val image = Bitmap.createBitmap(EDGE, EDGE * 9 / 16, Bitmap.Config.ARGB_8888)
+    private val frame = LocalFrame(image, CLIP_MS)
 
     private var retrieved = 0
-    private val retrieve: (MediaDataSource, Int) -> Bitmap? = { _, _ -> retrieved++; frame }
+    private val retrieve: (MediaDataSource, Int) -> LocalFrame? = { _, _ -> retrieved++; frame }
 
     @Before
     fun clean() = LocalVideoPreviews.clear()
@@ -49,14 +50,16 @@ class LocalVideoFrameTest {
     @Test
     fun the_frame_is_asked_of_the_retriever_at_the_bubble_size() {
         val source = DataSource.toDataSource("t759-clip")
-        ShadowMediaMetadataRetriever.addMetadata(source, MediaMetadataRetriever.METADATA_KEY_DURATION, "10000")
+        ShadowMediaMetadataRetriever.addMetadata(source, MediaMetadataRetriever.METADATA_KEY_DURATION, "$CLIP_MS")
         // A frame a second in, fitted into the bubble's width and the tallest tile it may draw.
-        ShadowMediaMetadataRetriever.addScaledFrame(source, 1_000_000L, EDGE, EDGE * 2, frame)
+        ShadowMediaMetadataRetriever.addScaledFrame(source, 1_000_000L, EDGE, EDGE * 2, image)
         val mmr = MediaMetadataRetriever().apply { setDataSource("t759-clip") }
         // The shadow answers only the size it was given, with a copy of its frame.
-        val got = frameFrom(mmr, EDGE)
+        val got = frameFrom(mmr, EDGE)?.image
         assertNotNull("the retriever was asked at another size than the bubble's", got)
         assertEquals(EDGE, got!!.width)
+        // TASK-763: the length comes from the same parse.
+        assertEquals(CLIP_MS, frameFrom(mmr, EDGE)?.durationMs)
     }
 
     @Test
@@ -86,6 +89,30 @@ class LocalVideoFrameTest {
         assertEquals("a failed file was parsed again", 2, builds)
     }
 
+    /** TASK-763 (P3 of TASK-759's acceptance): a tile of another width (a turn of the phone) gets a frame of its own width. */
+    @Test
+    fun a_frame_is_kept_per_width() = runBlocking {
+        val wide = LocalFrame(Bitmap.createBitmap(EDGE * 2, EDGE * 9 / 8, Bitmap.Config.ARGB_8888), CLIP_MS)
+        val asked = mutableListOf<Int>()
+        assertSame(frame, LocalVideoFrames.getOrBuild(ID, EDGE) { asked += EDGE; FrameBuild.Built(frame) })
+        assertSame(
+            "a frame of another width was shown",
+            wide,
+            LocalVideoFrames.getOrBuild(ID, EDGE * 2) { asked += EDGE * 2; FrameBuild.Built(wide) },
+        )
+        assertSame(frame, LocalVideoFrames.getOrBuild(ID, EDGE) { asked += EDGE; FrameBuild.Built(frame) })
+        assertEquals(listOf(EDGE, EDGE * 2), asked)
+    }
+
+    /** TASK-763 (P4 of TASK-759's acceptance): the retriever is never asked wider than [LOCAL_FRAME_MAX_EDGE_PX]. */
+    @Test
+    fun the_frame_is_asked_no_wider_than_the_ceiling() {
+        val asked = mutableListOf<Int>()
+        localVideoFrame(file(mp4Head), LOCAL_FRAME_MAX_EDGE_PX * 4, { _, edgePx -> asked += edgePx; frame })
+        localVideoFrame(file(mp4Head), 0, { _, edgePx -> asked += edgePx; frame })
+        assertEquals(listOf(LOCAL_FRAME_MAX_EDGE_PX, 1), asked)
+    }
+
     @Test
     fun a_frame_that_got_no_turn_is_asked_again() = runBlocking {
         var builds = 0
@@ -112,6 +139,7 @@ class LocalVideoFrameTest {
     private companion object {
         /** 200 dp at 2.625 px per dp: the emulator's tile, 525 px wide. */
         const val EDGE = 525
+        const val CLIP_MS = 10_000L
         val ID = "12".repeat(32)
         val OTHER = "34".repeat(32)
     }

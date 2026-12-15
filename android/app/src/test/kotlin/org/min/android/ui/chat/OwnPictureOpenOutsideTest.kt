@@ -48,7 +48,6 @@ class OwnPictureOpenOutsideTest {
 
     private fun actions() = FileRefActions(
         info = { null },
-        localPreview = { null },
         localFrame = { _, _ -> null },
         download = { _, _ -> },
         pause = {},

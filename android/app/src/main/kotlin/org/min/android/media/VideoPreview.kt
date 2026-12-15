@@ -45,12 +45,17 @@ internal fun previewFrom(mmr: MediaMetadataRetriever, capBytes: Int): FilePrevie
  * TASK-759: the frame a downloaded video's bubble draws, from [mmr], its
  * source already set: the same moment as the wire preview's, fitted into
  * [edgePx] wide and the tallest tile the bubble draws, and not squeezed
- * under any cap — it never leaves this device.
+ * under any cap — it never leaves this device. TASK-763: with the length,
+ * read in the same parse; `null` when the video gives neither.
  */
-internal fun frameFrom(mmr: MediaMetadataRetriever, edgePx: Int): Bitmap? =
-    mmr.getScaledFrameAtTime(
-        frameAtUs(durationOf(mmr)), MediaMetadataRetriever.OPTION_CLOSEST_SYNC, edgePx, edgePx * FRAME_MAX_HEIGHT_PER_WIDTH,
+internal fun frameFrom(mmr: MediaMetadataRetriever, edgePx: Int): LocalFrame? {
+    val durationMs = durationOf(mmr)
+    val image = mmr.getScaledFrameAtTime(
+        frameAtUs(durationMs), MediaMetadataRetriever.OPTION_CLOSEST_SYNC, edgePx, edgePx * FRAME_MAX_HEIGHT_PER_WIDTH,
     )
+    if (durationMs <= 0 && image == null) return null
+    return LocalFrame(image, maxOf(0L, durationMs))
+}
 
 private fun durationOf(mmr: MediaMetadataRetriever): Long =
     mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L

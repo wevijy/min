@@ -165,7 +165,6 @@ internal fun rememberChatPeek(nodeVm: NodeViewModel): (String) -> ChatPeekSource
         FileRefActions(
             info = nodeVm.files::info,
             // TASK-634 security review: the peek is read-only and parses nothing a peer sent.
-            localPreview = { null },
             localFrame = { _, _ -> null },
             download = { _, _ -> },
             pause = {},

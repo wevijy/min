@@ -83,7 +83,6 @@ class ImageFileAsPictureTest {
 
     private fun actions(meta: FileMeta, bytes: ByteArray?, calls: Calls) = FileRefActions(
         info = { meta },
-        localPreview = { null },
         localFrame = { _, _ -> null },
         download = { _, _ -> },
         pause = {},

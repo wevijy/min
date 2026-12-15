@@ -18,7 +18,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import uniffi.min_ffi.FilePreview
 
 /**
  * TASK-634 security review: the receiver builds a video's preview from a
@@ -27,12 +26,14 @@ import uniffi.min_ffi.FilePreview
  * large; every read fails after a deadline and a watchdog releases the
  * retriever then; one parse runs at a time; a file that failed is not
  * parsed again; a preview built while the open media was purged (logout,
- * identity wipe) is not kept.
+ * identity wipe) is not kept. TASK-763: the preview and the bubble's frame
+ * are one parse now ([localVideoFrame], [LocalVideoFrames]), so the fence
+ * is asserted there.
  */
 @RunWith(RobolectricTestRunner::class) // android.util.LruCache, android.media.MediaDataSource
 class LocalVideoPreviewTest {
 
-    private val built = FilePreview(40_000u, ByteArray(0))
+    private val built = LocalFrame(null, 40_000L)
 
     /** A file of [size] bytes that starts with [head], zeros after it; [fetches] counts the core reads. */
     private fun file(head: ByteArray, size: Long = 4096, fetches: AtomicInteger = AtomicInteger()) =
@@ -51,7 +52,7 @@ class LocalVideoPreviewTest {
 
     private var retrieved = 0
 
-    private val retrieve: (MediaDataSource, Int) -> FilePreview? = { _, _ -> retrieved++; built }
+    private val retrieve: (MediaDataSource, Int) -> LocalFrame? = { _, _ -> retrieved++; built }
 
     @Before
     fun clean() = LocalVideoPreviews.clear()
@@ -59,22 +60,22 @@ class LocalVideoPreviewTest {
     @Test
     fun a_file_named_mp4_whose_bytes_are_not_video_gets_no_preview() {
         val pdf = file("%PDF-1.7\n%".toByteArray())
-        assertNull(localVideoPreview(pdf, CAP, retrieve))
+        assertNull(localVideoFrame(pdf, EDGE, retrieve))
         assertEquals("the retriever ran on bytes that are no video", 0, retrieved)
     }
 
     @Test
     fun the_containers_a_phone_sends_reach_the_retriever() {
         // Live controls for the zero above: the check lets real containers through.
-        assertSame(built, localVideoPreview(file(mp4Head), CAP, retrieve))
-        assertSame(built, localVideoPreview(file(ebmlHead), CAP, retrieve))
+        assertSame(built, localVideoFrame(file(mp4Head), EDGE, retrieve))
+        assertSame(built, localVideoFrame(file(ebmlHead), EDGE, retrieve))
         assertEquals(2, retrieved)
     }
 
     @Test
     fun a_file_over_the_size_limit_is_not_parsed() {
         val huge = file(mp4Head, size = LOCAL_PREVIEW_MAX_FILE_BYTES + 1)
-        assertNull(localVideoPreview(huge, CAP, retrieve))
+        assertNull(localVideoFrame(huge, EDGE, retrieve))
         assertEquals(0, retrieved)
     }
 
@@ -83,7 +84,7 @@ class LocalVideoPreviewTest {
         var clock = 0L
         val fetches = AtomicInteger()
         var lateRead: Throwable? = null
-        localVideoPreview(file(mp4Head, fetches = fetches), CAP, { src, _ ->
+        localVideoFrame(file(mp4Head, fetches = fetches), EDGE, { src, _ ->
             val buf = ByteArray(8)
             assertEquals(8, src.readAt(0, buf, 0, 8)) // within the deadline: the block is fetched
             val fetched = fetches.get()
@@ -117,11 +118,11 @@ class LocalVideoPreviewTest {
     fun a_file_whose_parse_failed_is_not_parsed_again_until_a_purge() = runBlocking {
         val id = "12".repeat(32)
         var builds = 0
-        assertNull(LocalVideoPreviews.getOrBuild(id) { builds++; null })
-        assertNull(LocalVideoPreviews.getOrBuild(id) { builds++; null })
+        assertNull(LocalVideoFrames.getOrBuild(id, EDGE) { builds++; FrameBuild.Failed })
+        assertNull(LocalVideoFrames.getOrBuild(id, EDGE) { builds++; FrameBuild.Failed })
         assertEquals("a failed file was parsed again", 1, builds)
         LocalVideoPreviews.clear()
-        assertNull(LocalVideoPreviews.getOrBuild(id) { builds++; null })
+        assertNull(LocalVideoFrames.getOrBuild(id, EDGE) { builds++; FrameBuild.Failed })
         assertEquals("the purge did not forget the failure", 2, builds)
     }
 
@@ -189,23 +190,26 @@ class LocalVideoPreviewTest {
     @Test
     fun a_preview_built_across_a_purge_is_not_kept() = runBlocking {
         val id = "cd".repeat(32)
-        val shown = LocalVideoPreviews.getOrBuild(id) {
+        val shown = LocalVideoFrames.getOrBuild(id, EDGE) {
             LocalVideoPreviews.clear() // logout or identity wipe while the decode runs
-            built
+            FrameBuild.Built(built)
         }
-        assertNull("kept across the purge", LocalVideoPreviews.get(id))
         assertNull("shown across the purge", shown)
+        var builds = 0
+        LocalVideoFrames.getOrBuild(id, EDGE) { builds++; FrameBuild.Built(built) }
+        assertEquals("kept across the purge", 1, builds)
     }
 
     @Test
     fun a_preview_built_without_a_purge_is_kept() = runBlocking {
         val id = "ef".repeat(32)
-        assertSame(built, LocalVideoPreviews.getOrBuild(id) { built })
-        assertSame(built, LocalVideoPreviews.get(id))
+        assertSame(built, LocalVideoFrames.getOrBuild(id, EDGE) { FrameBuild.Built(built) })
+        assertSame(built, LocalVideoFrames.getOrBuild(id, EDGE) { error("a kept preview was parsed again") })
     }
 
     private companion object {
-        const val CAP = 1024
+        /** The bubble's width in pixels the frame is asked at. */
+        const val EDGE = 525
         const val WATCHDOG_MS = 50L
         const val SLOW_PARSE_MS = 300L
         const val WAIT_S = 5L

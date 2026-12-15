@@ -299,7 +299,6 @@ fun ChatScreen(
         fun launch(intent: android.content.Intent?, chooser: Boolean) = startOutside(ctx, intent, chooser)
         FileRefActions(
             info = files::info,
-            localPreview = files::localPreview,
             localFrame = files::localFrame,
             download = files::download,
             pause = files::pause,

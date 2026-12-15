@@ -15,6 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.min.android.media.LocalFrame
 import org.min.android.service.FileLive
 import org.min.android.service.FilePhase
 import org.min.android.ui.theme.MinTheme
@@ -73,11 +74,11 @@ class DownloadedVideoFrameTest {
     private fun show(phase: FilePhase, state: FilePullState, asked: MutableList<Int>) {
         val actions = FileRefActions(
             info = { meta(state) },
-            localPreview = { null },
             localFrame = { _, edgePx ->
                 asked += edgePx
-                Bitmap.createBitmap(edgePx, edgePx * 9 / 16, Bitmap.Config.ARGB_8888)
+                val image = Bitmap.createBitmap(edgePx, edgePx * 9 / 16, Bitmap.Config.ARGB_8888)
                     .apply { eraseColor(LOCAL.toArgb()) }
+                LocalFrame(image, 40_000L)
             },
             download = { _, _ -> },
             pause = {},
