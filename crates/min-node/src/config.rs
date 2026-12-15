@@ -542,6 +542,11 @@ pub struct PathfinderConfig {
     /// Number of retry attempts after the first (PR sends in total = retries + 1).
     /// Reference: `PATHFINDER_R = 1`.
     pub retries: u32,
+    /// TASK-767: seed of the retry jitter ([`Self::retry_jitter_ms`]). Set
+    /// only by the simulator, so a scene's retries follow its seed; never
+    /// read from `config.toml`, and a node without it draws from the OS.
+    #[serde(skip)]
+    pub retry_jitter_seed: Option<u64>,
 }
 
 impl Default for PathfinderConfig {
@@ -551,6 +556,7 @@ impl Default for PathfinderConfig {
             retry_grace_secs: DEFAULT_PATHFINDER_RETRY_GRACE_SECS,
             retry_jitter_ms: DEFAULT_PATHFINDER_RETRY_JITTER_MS,
             retries: DEFAULT_PATHFINDER_RETRIES,
+            retry_jitter_seed: None,
         }
     }
 }
@@ -913,6 +919,12 @@ pub struct PropagationConfig {
     /// the window the throttle is lifted. It has meaning only when
     /// [`Self::throttle_after_rejects`] > 0.
     pub throttle_secs: u64,
+    /// TASK-767: seed of the peer-sync tick shift
+    /// (`peer_sync::tick_interval_ms`). Set only by the simulator, so a
+    /// scene's rounds follow its seed; never read from `config.toml`, and a
+    /// node without it draws from the OS (decision F3(c)).
+    #[serde(skip)]
+    pub peer_sync_seed: Option<u64>,
 }
 
 /// Default PoW cost. **Not** the LXMF reference minimum (13): see
@@ -993,6 +1005,7 @@ impl Default for PropagationConfig {
             max_concurrent_deliveries: DEFAULT_MAX_CONCURRENT_DELIVERIES,
             throttle_after_rejects: 0,
             throttle_secs: DEFAULT_THROTTLE_SECS,
+            peer_sync_seed: None,
         }
     }
 }

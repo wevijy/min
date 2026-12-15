@@ -60,6 +60,9 @@ pub(super) struct PathState {
     pub(super) path_table: PathTable,
     pub(super) pending_path: HashMap<[u8; ADDRESS_LEN], PendingResolve>,
     pub(super) pending_path_answers: HashMap<[u8; ADDRESS_LEN], OwedPathAnswer>,
+    /// TASK-767: the generator of the path-request retry jitter, see
+    /// [`path_retry_rng`].
+    pub(super) retry_rng: StdRng,
 }
 
 /// PKT-F15 / TASK-609: an answer we owe from our table — when it is due and
@@ -336,6 +339,26 @@ pub(super) fn delivery_backoff_rng(config: &Config) -> StdRng {
     }
 }
 
+/// TASK-767: the generator of the path-request retry jitter. A seed from the
+/// config makes a simulated scene's retries reproducible; without one the
+/// node draws from the OS, as before.
+pub(super) fn path_retry_rng(config: &Config) -> StdRng {
+    match config.pathfinder.retry_jitter_seed {
+        Some(seed) => StdRng::seed_from_u64(seed),
+        None => StdRng::from_rng(&mut rand::rng()),
+    }
+}
+
+/// TASK-767: the generator of the peer-sync tick shift. A seed from the
+/// config makes a simulated scene's rounds reproducible; without one the
+/// node draws from the OS, as decision F3(c) asks.
+pub(super) fn peer_sync_rng(config: &Config) -> StdRng {
+    match config.propagation.peer_sync_seed {
+        Some(seed) => StdRng::seed_from_u64(seed),
+        None => StdRng::from_rng(&mut rand::rng()),
+    }
+}
+
 /// The deadline of the next self-announce.
 pub(super) fn next_self_announce_at(interval: Duration, rng: &mut StdRng) -> tokio::time::Instant {
     let roll = self_announce_roll(rng, 2 * self_announce_jitter_ms(interval));
@@ -373,6 +396,9 @@ pub(super) struct LoopTimers {
     pub(super) proof_gc_tick: tokio::time::Interval,
     pub(super) held_announce_tick: tokio::time::Interval,
     pub(super) peer_sync_at: tokio::time::Instant,
+    /// TASK-767: the generator of the peer-sync tick shift, see
+    /// [`peer_sync_rng`].
+    pub(super) peer_sync_rng: StdRng,
     pub(super) ephemeral_tick: tokio::time::Interval,
     pub(super) prekey_rotation_tick: tokio::time::Interval,
     pub(super) nonce_persist_tick: tokio::time::Interval,
@@ -428,12 +454,15 @@ impl LoopTimers {
         held_announce_tick.tick().await;
 
         // `PROP-PEER-SYNC-DRIVER` (decision F3(c)): the peer tick carries a random
-        // shift, so it is a moving deadline rather than an `Interval`. The draw is
-        // the node's own generator and is not seeded — bit-identical runs are
-        // impossible anyway (the crypto layer takes `OsRng`), and a predictable
-        // tick is what an observer correlates against the uploads it sees.
+        // shift, so it is a moving deadline rather than an `Interval`. A shipped
+        // node draws it from the OS: a predictable tick is what an observer
+        // correlates against the uploads it sees. TASK-767: the simulator seeds
+        // it from the scene ([`peer_sync_rng`]), so one seed gives one timing.
+        let mut peer_sync_rng = peer_sync_rng(config);
         let peer_sync_at = tokio::time::Instant::now()
-            + Duration::from_millis(crate::peer_sync::tick_interval_ms(peer_sync_roll()));
+            + Duration::from_millis(crate::peer_sync::tick_interval_ms(peer_sync_roll(
+                &mut peer_sync_rng,
+            )));
         let mut ephemeral_tick = tokio::time::interval(Duration::from_secs(EPHEMERAL_SWEEP_SECS));
         ephemeral_tick.tick().await; // skip immediate (startup sweep below)
 
@@ -473,6 +502,7 @@ impl LoopTimers {
             proof_gc_tick,
             held_announce_tick,
             peer_sync_at,
+            peer_sync_rng,
             ephemeral_tick,
             prekey_rotation_tick,
             nonce_persist_tick,

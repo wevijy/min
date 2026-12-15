@@ -102,6 +102,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
             path_table: PathTable::new(),
             pending_path: HashMap::new(),
             pending_path_answers: HashMap::new(),
+            retry_rng: rand::SeedableRng::seed_from_u64(0),
         },
         group_registry,
         store,

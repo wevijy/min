@@ -562,6 +562,7 @@ async fn drive_pending_path<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let pending_path = &mut state.paths.pending_path;
+    let retry_rng = &mut state.paths.retry_rng;
     let store = &mut state.store;
     if pending_path.is_empty() {
         return;
@@ -570,14 +571,18 @@ async fn drive_pending_path<T: Transport>(
     let mut to_broadcast: Vec<[u8; ADDRESS_LEN]> = Vec::new();
     let mut to_fail: Vec<[u8; ADDRESS_LEN]> = Vec::new();
 
-    for (dest, wait) in pending_path.iter_mut() {
+    // TASK-767: the resolves in the order they were opened, not the map's:
+    // the jitter draws and the requests of one tick hold from run to run.
+    let mut resolves: Vec<_> = pending_path.iter_mut().collect();
+    resolves.sort_unstable_by_key(|(_, wait)| wait.made);
+    for (dest, wait) in resolves {
         match wait.phase {
             PathPhase::AwaitingResponse { deadline } if deadline <= now => {
                 if wait.attempt < pathfinder_cfg.retries {
                     let jitter_ms = if pathfinder_cfg.retry_jitter_ms == 0 {
                         0
                     } else {
-                        rand::rng().random_range(0..=pathfinder_cfg.retry_jitter_ms)
+                        retry_rng.random_range(0..=pathfinder_cfg.retry_jitter_ms)
                     };
                     let grace = Duration::from_secs(pathfinder_cfg.retry_grace_secs)
                         + Duration::from_millis(jitter_ms);

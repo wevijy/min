@@ -433,10 +433,12 @@ pub(super) async fn handle_send_edit<T: Transport>(
 /// (`ResourceSender::new` — `RANDOM_HASH=4`/`MAPHASH=4`). Collision →
 /// (retry ≤ 2, advisor R4a invariant). One draw for the peer tick's random shift
 /// (`PROP-PEER-SYNC-DRIVER`, F3(c)).
-/// The node's generator, unseeded, over the whole span the interval may slide.
-pub(super) fn peer_sync_roll() -> u64 {
+/// TASK-767: drawn from the loop's peer-sync generator (seeded by the
+/// simulator, from the OS otherwise), over the whole span the interval may
+/// slide.
+pub(super) fn peer_sync_roll(rng: &mut rand::rngs::StdRng) -> u64 {
     use rand::RngExt;
-    rand::rng().random_range(0..=2 * crate::peer_sync::PEER_SYNC_TICK_JITTER_MS)
+    rng.random_range(0..=2 * crate::peer_sync::PEER_SYNC_TICK_JITTER_MS)
 }
 
 pub(super) fn random4() -> [u8; 4] {

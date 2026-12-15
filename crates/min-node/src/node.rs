@@ -803,6 +803,7 @@ pub async fn node_loop<T: Transport>(
         mut proof_gc_tick,
         mut held_announce_tick,
         mut peer_sync_at,
+        mut peer_sync_rng,
         mut ephemeral_tick,
         mut prekey_rotation_tick,
         mut nonce_persist_tick,
@@ -1152,6 +1153,7 @@ pub async fn node_loop<T: Transport>(
             path_table,
             pending_path,
             pending_path_answers,
+            retry_rng: state::path_retry_rng(&config),
         },
         group_registry,
         store,
@@ -1501,7 +1503,9 @@ pub async fn node_loop<T: Transport>(
         // fires anyway would cost a wake-up per interval on a phone.
         _ = tokio::time::sleep_until(peer_sync_at), if !state.propagation.peer_table.is_empty() => {
             peer_sync_at = tokio::time::Instant::now()
-                + Duration::from_millis(crate::peer_sync::tick_interval_ms(peer_sync_roll()));
+                + Duration::from_millis(crate::peer_sync::tick_interval_ms(peer_sync_roll(
+                    &mut peer_sync_rng,
+                )));
             peer_sync::on_peer_sync_tick(&env, &transport, &mut state)
             .await;
         }

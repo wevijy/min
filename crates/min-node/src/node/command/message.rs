@@ -229,6 +229,7 @@ pub(super) async fn send_channel_post<T: Transport>(
                 waiters: vec![waiter],
                 attempt: 0,
                 phase: PathPhase::AwaitingResponse { deadline },
+                made: next_resolve_made(),
             });
         }
     }

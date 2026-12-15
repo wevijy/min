@@ -145,6 +145,14 @@ const ANNOUNCE_JITTER_SEED_SALT: u64 = 0x5349_4d41_4e4e_4f55; // "SIMANNOU"
 /// [`ANNOUNCE_JITTER_SEED_SALT`].
 const BACKOFF_SEED_SALT: u64 = 0x5349_4d42_4b4f_4646; // "SIMBKOFF"
 
+/// TASK-767: salt of the per-node path-request retry jitter seed, as
+/// [`ANNOUNCE_JITTER_SEED_SALT`].
+const PATH_RETRY_SEED_SALT: u64 = 0x5349_4d50_4154_4852; // "SIMPATHR"
+
+/// TASK-767: salt of the per-node peer-sync tick shift seed, as
+/// [`ANNOUNCE_JITTER_SEED_SALT`].
+const PEER_SYNC_SEED_SALT: u64 = 0x5349_4d50_5359_4e43; // "SIMPSYNC"
+
 /// Build the network from the scenario and spawn the `node_loop` of each node.
 /// Identities are generated in place (`sim-{i}`), store is in-memory.
 pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
@@ -278,6 +286,16 @@ fn spawn(
             .outbox
             .backoff_seed
             .get_or_insert(scenario.seed ^ BACKOFF_SEED_SALT ^ (u64::from(id.0) << 32));
+        // TASK-767: and the path-request retry jitter and the peer-sync tick
+        // shift, the same class of unseeded draw.
+        config
+            .pathfinder
+            .retry_jitter_seed
+            .get_or_insert(scenario.seed ^ PATH_RETRY_SEED_SALT ^ (u64::from(id.0) << 32));
+        config
+            .propagation
+            .peer_sync_seed
+            .get_or_insert(scenario.seed ^ PEER_SYNC_SEED_SALT ^ (u64::from(id.0) << 32));
         // One atomic per shifted node for the run's life: the clock is
         // `Copy` and lives in every structure of the node, so the shift it
         // reads is a `'static` reference — a few bytes a run, in tests only.

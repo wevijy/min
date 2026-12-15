@@ -174,6 +174,17 @@ pub(super) struct PendingResolve {
     /// Number of the current attempt (0-indexed). Incremented on retry before sending.
     pub(super) attempt: u32,
     pub(super) phase: PathPhase,
+    /// TASK-767: when this resolve was opened, among all the process opened
+    /// ([`next_resolve_made`]). The retry tick walks the resolves in this
+    /// order: the map's own follows a random hasher over addresses, and in
+    /// it two resolves expiring in one tick swapped their jitter draws.
+    pub(super) made: u64,
+}
+
+/// TASK-767: the next [`PendingResolve::made`].
+pub(super) fn next_resolve_made() -> u64 {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The `PendingResolve` phase. Each phase carries the moment of the timer's next action —
