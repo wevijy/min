@@ -970,7 +970,10 @@ pub(super) async fn begin_propagation_sync<T: Transport>(
         ),
     );
     // From here on the sync is owed until the node says there is no more.
-    state.propagation.sync_debt.started();
+    state
+        .propagation
+        .sync_debt
+        .started(tokio::time::Instant::now());
     let leg = crate::client_channel::ClientLeg::Sync {
         my_dest: my_lxmf_dest.hash,
         node: node_dest,

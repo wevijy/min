@@ -3,7 +3,11 @@
 //! sync with the propagation node is still owed, and when to try it again.
 //!
 //! Policy `PKT-F10d-G1-AUTOSYNC` (decided 2026-09-03): a sync runs at start and
-//! when a path to the node appears, never on a schedule. A sync that did not
+//! when a path to the node appears. TASK-761 (decided 2026-12-14) adds one
+//! schedule: while the node is reachable and nothing is owed, the mailbox is
+//! pulled again [`ONLINE_PULL_EVERY`] after the last sync started, so mail
+//! that reached the node after it is not held until the next path or
+//! neighbour. A sync that did not
 //! reach its end is not a schedule: the mail it was for is still on the node,
 //! and no later event starts another one (the next announce does not "open"
 //! a path that is already there). So a sync is owed from its start until the
@@ -39,6 +43,17 @@ pub const NEIGHBOUR_PULL_DELAY: Duration = Duration::from_secs(2);
 /// each time; the pull is put off, not dropped.
 pub const NEIGHBOUR_PULL_MIN_GAP: Duration = Duration::from_secs(60);
 
+/// TASK-761: how long after the last sync started an online client pulls
+/// its mailbox again.
+///
+/// Assumption, named: one period for every interface, priced on the dear
+/// one, BLE: twelve pulls an hour, each a sync with the node (a Link and
+/// its requests); its bytes on the air are not measured yet. A shorter
+/// period on TCP alone would need the interface of the path to the node,
+/// which the path table does not keep. Five minutes bounds the wait the
+/// user sees for mail the node holds.
+pub const ONLINE_PULL_EVERY: Duration = Duration::from_secs(5 * 60);
+
 /// The owed-sync state of one node.
 #[derive(Debug)]
 pub struct SyncDebt {
@@ -49,6 +64,8 @@ pub struct SyncDebt {
     backoff: Duration,
     /// When the last pull owed to a new neighbour was due.
     neighbour_pull_at: Option<Instant>,
+    /// TASK-761: when the last sync started.
+    last_started: Option<Instant>,
 }
 
 impl Default for SyncDebt {
@@ -58,21 +75,24 @@ impl Default for SyncDebt {
             next_at: None,
             backoff: SYNC_RETRY_BASE,
             neighbour_pull_at: None,
+            last_started: None,
         }
     }
 }
 
 impl SyncDebt {
-    /// A sync has started: it is owed until [`Self::finished`].
-    pub fn started(&mut self) {
+    /// A sync has started at `now`: it is owed until [`Self::finished`].
+    pub fn started(&mut self, now: Instant) {
         self.owed = true;
         self.next_at = None;
+        self.last_started = Some(now);
     }
 
     /// The node said there is nothing more: nothing is owed.
     pub fn finished(&mut self) {
         *self = Self {
             neighbour_pull_at: self.neighbour_pull_at,
+            last_started: self.last_started,
             ..Self::default()
         };
     }
@@ -108,8 +128,16 @@ impl SyncDebt {
     /// known). An owed sync seen idle for the first time is scheduled one
     /// backoff later, and the backoff doubles up to [`SYNC_RETRY_MAX`].
     pub fn poll(&mut self, now: Instant, ready: bool) -> bool {
-        if !self.owed || !ready {
+        if !ready {
             return false;
+        }
+        // TASK-761: online and nothing owed — pull again once the period
+        // since the last sync is over. Only after a first sync: the start of
+        // the session and a new path pull by themselves.
+        if !self.owed {
+            return self
+                .last_started
+                .is_some_and(|last| now >= last + ONLINE_PULL_EVERY);
         }
         match self.next_at {
             None => {
@@ -138,7 +166,7 @@ mod tests {
         while out.len() < attempts {
             if debt.poll(now, true) {
                 out.push(now - start);
-                debt.started();
+                debt.started(now);
             }
             now += step;
         }
@@ -150,18 +178,42 @@ mod tests {
         let now = Instant::now();
         let mut debt = SyncDebt::default();
         assert!(!debt.poll(now, true));
-        debt.started();
+        debt.started(now);
         debt.finished();
-        for s in [0, 60, 3600] {
+        for s in [0, 60, ONLINE_PULL_EVERY.as_secs() - 1] {
             assert!(!debt.poll(now + Duration::from_secs(s), true));
         }
+    }
+
+    /// TASK-761: online, a finished sync is followed by one pull a period
+    /// after it started, then one per period — not a burst — and none while
+    /// the node is out of reach.
+    #[test]
+    fn an_online_client_pulls_once_per_period() {
+        let start = Instant::now();
+        let mut debt = SyncDebt::default();
+        debt.started(start);
+        debt.finished();
+        let mut pulls = Vec::new();
+        let mut now = start;
+        while now < start + 3 * ONLINE_PULL_EVERY + Duration::from_secs(1) {
+            if debt.poll(now, true) {
+                pulls.push((now - start).as_secs());
+                debt.started(now);
+                debt.finished();
+            }
+            now += Duration::from_secs(1);
+        }
+        let p = ONLINE_PULL_EVERY.as_secs();
+        assert_eq!(pulls, vec![p, 2 * p, 3 * p]);
+        assert!(!debt.poll(start + 10 * ONLINE_PULL_EVERY, false));
     }
 
     #[test]
     fn a_failed_sync_is_retried_with_a_doubling_pause_up_to_the_ceiling() {
         let start = Instant::now();
         let mut debt = SyncDebt::default();
-        debt.started();
+        debt.started(start);
         let offsets = retry_offsets(&mut debt, start, 7);
         let gaps: Vec<u64> = std::iter::once(offsets[0])
             .chain(offsets.windows(2).map(|w| w[1] - w[0]))
@@ -179,7 +231,7 @@ mod tests {
         debt.neighbour_came(start + Duration::from_secs(1));
         assert!(!debt.poll(start + Duration::from_secs(1), true));
         assert!(debt.poll(start + NEIGHBOUR_PULL_DELAY, true));
-        debt.started();
+        debt.started(start + NEIGHBOUR_PULL_DELAY);
         debt.finished();
         // The next neighbour waits out the gap since the previous pull.
         let again = start + Duration::from_secs(10);
@@ -193,7 +245,7 @@ mod tests {
     fn a_running_or_unreachable_sync_is_not_retried() {
         let start = Instant::now();
         let mut debt = SyncDebt::default();
-        debt.started();
+        debt.started(start);
         for s in 0..3600 {
             assert!(!debt.poll(start + Duration::from_secs(s), false));
         }
@@ -203,12 +255,12 @@ mod tests {
     fn a_sync_cut_by_the_cap_continues_soon_and_resets_the_backoff() {
         let start = Instant::now();
         let mut debt = SyncDebt::default();
-        debt.started();
+        debt.started(start);
         let _ = retry_offsets(&mut debt, start, 3);
         debt.cut_by_cap(start);
         assert!(!debt.poll(start, true));
         assert!(debt.poll(start + SYNC_CONTINUE_AFTER_CAP, true));
-        debt.started();
+        debt.started(start);
         let offsets = retry_offsets(&mut debt, start, 1);
         assert_eq!(offsets, vec![SYNC_RETRY_BASE]);
     }

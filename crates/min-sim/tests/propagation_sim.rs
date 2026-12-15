@@ -110,6 +110,64 @@ fn a_silent_recipient_pulls_its_mail_when_it_returns() {
     );
 }
 
+/// TASK-761: the scene of [`run_without_personal_announce`] with the
+/// recipient online throughout. It synced at the start of its session, the
+/// mail reaches the node a few seconds later, and nothing new happens after:
+/// no path to the node appears (it is known), no neighbour comes, nobody
+/// announces. Long enough for one online pull and its delivery.
+fn run_recipient_online(duration_ms: u64) -> WorkloadReport {
+    run_scene(|loaded| {
+        loaded.personal_announce = Some(false);
+        loaded.meeting_secrets = None;
+        loaded
+            .scenario
+            .propagation
+            .as_mut()
+            .expect("scene with a node")
+            .nodes[0]
+            .clients
+            .push(NodeId(2));
+        loaded.scenario.schedule.retain(|event| {
+            !matches!(
+                event.action,
+                min_sim::ScheduledAction::NodeOffline { .. }
+                    | min_sim::ScheduledAction::NodeOnline { .. }
+            )
+        });
+        loaded.scenario.duration_ms = duration_ms;
+        // Still exactly one send in the longer window.
+        if let min_sim::Workload::Uniform { period_ms, .. } = &mut loaded.scenario.workload {
+            *period_ms = duration_ms + 1;
+        }
+    })
+}
+
+/// TASK-761: mail that reaches the storage node after an online recipient's
+/// last sync is delivered within [`ONLINE_PULL_EVERY`] of that sync, with no
+/// new path or neighbour to start a pull.
+///
+/// Registered before the cure: delivered 0 of 1 in the window (the pull
+/// ran only at start, on a new path and on a new neighbour); after, 1 of 1,
+/// within the period plus a minute for the sync and the delivery.
+#[test]
+fn mail_reaching_the_node_after_the_last_sync_is_pulled_while_online() {
+    use min_node::sync_debt::ONLINE_PULL_EVERY;
+    let period_ms = ONLINE_PULL_EVERY.as_millis() as u64;
+    let e2e = run_recipient_online(period_ms + 60_000);
+    assert_eq!(e2e.sent, 1, "the scene is built for exactly one send");
+    assert_eq!(
+        e2e.delivery_ratio, 1.0,
+        "the mail stayed on the node: delivered {}/{}",
+        e2e.delivered, e2e.sent
+    );
+    let latency = e2e.latency.expect("one delivery");
+    assert!(
+        latency.max_ms <= period_ms + 60_000,
+        "delivered {} ms after the send",
+        latency.max_ms
+    );
+}
+
 /// Main counterfactual: the same scene, the same seed, the same acquaintances — only the
 /// propagation role is missing. Without it the scene would measure nothing: the first version
 /// of any
