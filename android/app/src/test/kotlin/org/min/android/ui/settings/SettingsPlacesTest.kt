@@ -142,11 +142,11 @@ class SettingsPlacesTest {
         SettingsPage.PASSWORD to listOf("ui/recovery/RecoverySettingsScreen.kt"),
         SettingsPage.PHRASE to listOf("ui/backup/BackupPhraseCard.kt"),
         SettingsPage.BACKUP to listOf("ui/backup/BackupSettingsScreen.kt"),
-        // TASK-764: the one node list (NodesSettingsScreen.kt) is a group of Network.
+        // TASK-764: the one node list (NodesGroup.kt) is a group of Network.
         SettingsPage.NETWORK to listOf(
             "ui/settings/NetSettingsScreen.kt",
             "ui/settings/RelayConditionsRows.kt",
-            "ui/settings/NodesSettingsScreen.kt",
+            "ui/settings/NodesGroup.kt",
         ),
         SettingsPage.PRIVACY to listOf("ui/privacy/PrivacySettingsScreen.kt"),
         SettingsPage.NOTIFICATIONS to listOf("ui/settings/NotificationsSettingsScreen.kt"),
