@@ -1062,6 +1062,14 @@ class MinApp : Application() {
         const val KEY_NOTIF_CONTENT = "notif_content" // TASK-428 (default NOTHING)
 
         /**
+         * TASK-773: the secret [ProfileStore] tags account names with in its
+         * key names, sealed. The phone's: it outlives a restore that drops
+         * the account's keys, so the profile the restore put in place stays
+         * found.
+         */
+        const val KEY_PROFILE_TAG_SECRET = "profile_tag_secret"
+
+        /**
          * META-1: string prefs sealed at rest by [PrefSealer] — node
          * addresses and the active identity name. Read and written only
          * through [scalarPrefs] or [AppLockVault.sharedStore].
