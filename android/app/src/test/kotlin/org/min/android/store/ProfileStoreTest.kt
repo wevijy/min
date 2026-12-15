@@ -224,4 +224,23 @@ class ProfileStoreTest {
         assertEquals("the secret stays", secret, map[org.min.android.MinApp.KEY_PROFILE_TAG_SECRET])
         assertEquals("the profile reads once it opens", "away", ProfileStore(CutPrefs(map)).statusText(name))
     }
+
+    /**
+     * TASK-773: the tag is keyed by a random secret of the phone. Under a
+     * fixed key (all zeros, say) anyone with the APK computes the tag of a
+     * guessed nickname and finds it in the file. Two phones tag one
+     * nickname apart, and neither tags it as the HMAC under the zero key.
+     */
+    @Test
+    fun the_tag_is_keyed_by_a_random_secret_of_the_phone() {
+        val name = "Mallory Zed"
+        val phones = List(2) { mutableMapOf<String, String>().also { ProfileStore(CutPrefs(it)).setStatusText(name, "away") } }
+        val tagged = phones.map { phone -> phone.keys.single { it.startsWith("profile.k/") } }
+        assertTrue("two phones tag one nickname apart: $tagged", tagged[0] != tagged[1])
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(ByteArray(32), "HmacSHA256"))
+        val unkeyed = mac.doFinal(name.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(32)
+        assertTrue("control: the unkeyed tag is ${unkeyed.length} hex", unkeyed.length == 32)
+        assertEquals("keys holding the tag under the zero key", emptyList<String>(), tagged.filter { unkeyed in it })
+    }
 }
