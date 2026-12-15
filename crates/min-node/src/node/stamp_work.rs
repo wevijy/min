@@ -13,6 +13,18 @@ use super::*;
 use crate::stamp::STAMP_SIZE;
 use tokio::task::JoinSet;
 
+/// TASK-767: under paused tokio time (the simulator, paused tests) a finished
+/// stamp is taken this long of virtual time after the work was handed off,
+/// and not at the moment its pool thread ends.
+///
+/// The work stays on the blocking pool even there: the loop serving while a
+/// stamp is worked is measured in wall time (`channel_archive_sim`). Virtual
+/// time cannot pass while the work runs (tokio inhibits auto-advance for a
+/// pending blocking task), so the stamp is always done when this deadline
+/// fires; the deadline is set at the hand-off, in task order, so the moment
+/// the loop takes the stamp no longer depends on the OS scheduler.
+const PAUSED_STAMP_SETTLE: Duration = Duration::from_millis(1);
+
 /// The stamps being worked, and the outbox rows they are for.
 #[derive(Default)]
 pub(super) struct StampWork {
@@ -52,15 +64,19 @@ impl StampWork {
         if let FollowUp::Upload(upload) = &follow_up {
             self.uploads.insert(upload.outbox_id);
         }
+        let now = tokio::time::Instant::now();
+        let settle_at = crate::clock::time_stands_still(now).then(|| now + PAUSED_STAMP_SETTLE);
         self.jobs.spawn(async move {
-            let stamps = tokio::task::spawn_blocking(move || {
+            let work = tokio::task::spawn_blocking(move || {
                 materials
                     .iter()
                     .map(|material| crate::stamp::generate_envelope_stamp(material, cost))
                     .collect()
-            })
-            .await
-            .map_err(|e| e.to_string());
+            });
+            if let Some(at) = settle_at {
+                tokio::time::sleep_until(at).await;
+            }
+            let stamps = work.await.map_err(|e| e.to_string());
             StampDone { follow_up, stamps }
         });
     }
