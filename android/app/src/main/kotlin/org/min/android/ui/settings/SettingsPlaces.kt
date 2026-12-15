@@ -12,10 +12,10 @@ enum class SettingsPage {
     /** 0.1/0.2 — the Settings tab. */
     HUB,
 
-    /** 1.1 — profile, ID, logging out, erasing (TASK-720: recovery moved to [BACKUP]). */
+    /** 1.1 — profile, ID, recovery (merged with "Recovery & backup"), logging out, erasing. */
     ACCOUNT,
 
-    /** 1.2 — TASK-720: "Phrase and backup", the phrase and password rows and the backup file. */
+    /** 1.2 — the backup file. */
     BACKUP,
 
     /** The recovery phrase behind its gate (was a card inside Backup). */
@@ -24,20 +24,14 @@ enum class SettingsPage {
     /** The account password screen, opened from Account. */
     PASSWORD,
 
-    /** 3.1 — what the people you talk to see, and the blocked. */
+    /** 3.1 — what this phone does (the lock among it), what the people you talk to see, the blocked. */
     PRIVACY,
-
-    /** TASK-720: "App lock" on the second level, with what this phone hides and clears. */
-    APP_LOCK,
 
     /** 4.1 — new: notification content and messages in the background. */
     NOTIFICATIONS,
 
-    /** 2.1 — the transports and the help to the network. */
+    /** 2.1 — the transports, the help to the network, the one list of nodes (TASK-720, TASK-764). */
     NETWORK,
-
-    /** TASK-720: "Nodes", one list of internet and mail nodes (decision 4). */
-    NODES,
 
     /** 5.1. */
     DATA,
@@ -59,19 +53,15 @@ enum class SettingsPage {
  * redesign against this list and against the screen that must draw it.
  */
 enum class Setting(val page: SettingsPage) {
-    // 0.1 / 0.2, TASK-720: four groups
+    // 0.1 / 0.2, TASK-764: one card of five sections again
     ACCOUNT_ENTRY(SettingsPage.HUB),
     NOTIFICATIONS_OFF_CARD(SettingsPage.HUB),
     PHRASE_CHECK_CARD(SettingsPage.HUB),
-    BACKUP_ENTRY(SettingsPage.HUB),
-    APP_LOCK(SettingsPage.HUB),
     PRIVACY_ENTRY(SettingsPage.HUB),
-    NETWORK_ENTRY(SettingsPage.HUB),
-    NODES_ENTRY(SettingsPage.HUB),
     NOTIFICATIONS_ENTRY(SettingsPage.HUB),
+    NETWORK_ENTRY(SettingsPage.HUB),
     DATA_ENTRY(SettingsPage.HUB),
     APPEARANCE_ENTRY(SettingsPage.HUB),
-    LANGUAGE(SettingsPage.HUB),
     ABOUT_ENTRY(SettingsPage.HUB),
 
     // 1.1
@@ -80,6 +70,9 @@ enum class Setting(val page: SettingsPage) {
     PHOTO(SettingsPage.ACCOUNT),
     AVATAR_COLOR(SettingsPage.ACCOUNT),
     OWN_ID(SettingsPage.ACCOUNT),
+    PHRASE_ENTRY(SettingsPage.ACCOUNT),
+    PASSWORD_ENTRY(SettingsPage.ACCOUNT),
+    BACKUP_ENTRY(SettingsPage.ACCOUNT),
     LOGOUT(SettingsPage.ACCOUNT),
     DELETE_ALL(SettingsPage.ACCOUNT),
 
@@ -90,8 +83,6 @@ enum class Setting(val page: SettingsPage) {
     SHOW_PHRASE(SettingsPage.PHRASE),
 
     // 1.2
-    PHRASE_ENTRY(SettingsPage.BACKUP),
-    PASSWORD_ENTRY(SettingsPage.BACKUP),
     BACKUP_WITH_FILES(SettingsPage.BACKUP),
     BACKUP_SAVE(SettingsPage.BACKUP),
     BACKUP_SHARE(SettingsPage.BACKUP),
@@ -107,14 +98,13 @@ enum class Setting(val page: SettingsPage) {
     RELAY_THRESHOLD(SettingsPage.NETWORK),
     RELAY_METERED(SettingsPage.NETWORK),
 
-    // TASK-720: Nodes
-    NODES(SettingsPage.NODES),
-
-    // TASK-720: App lock
-    HIDE_SCREEN(SettingsPage.APP_LOCK),
-    CLEAR_CLIPBOARD(SettingsPage.APP_LOCK),
+    // TASK-720: one list of internet and mail nodes; TASK-764: inside Network
+    NODES(SettingsPage.NETWORK),
 
     // 3.1
+    APP_LOCK(SettingsPage.PRIVACY),
+    HIDE_SCREEN(SettingsPage.PRIVACY),
+    CLEAR_CLIPBOARD(SettingsPage.PRIVACY),
     READ_RECEIPTS(SettingsPage.PRIVACY),
     SHOW_READ(SettingsPage.PRIVACY),
     TYPING(SettingsPage.PRIVACY),
@@ -151,6 +141,7 @@ enum class Setting(val page: SettingsPage) {
     ACCENT(SettingsPage.APPEARANCE),
     WALLPAPER(SettingsPage.APPEARANCE),
     TEXT_SIZE(SettingsPage.APPEARANCE),
+    LANGUAGE(SettingsPage.APPEARANCE),
 
     // 7.1
     VERSION(SettingsPage.ABOUT),

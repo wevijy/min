@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.settings
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.background
 
 import androidx.compose.foundation.border
@@ -63,6 +68,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 
 import androidx.compose.ui.layout.Layout
 
+import androidx.compose.ui.platform.LocalConfiguration
+
 import androidx.compose.ui.platform.LocalContext
 
 import androidx.compose.ui.res.stringResource
@@ -95,7 +102,11 @@ import org.min.android.ui.components.SettingsGroup
 
 import org.min.android.ui.components.SettingsIconSize
 
+import org.min.android.ui.components.SettingsRow
+
 import org.min.android.ui.components.SettingsStackRow
+
+import org.min.android.ui.components.Trailing
 
 import org.min.android.ui.theme.AccentChoicesDark
 
@@ -186,6 +197,7 @@ fun InterfaceSettingsScreen(onBack: () -> Unit) {
                     selected = store.textSize,
                     onSelect = { store.setTextSize(it) },
                 )
+                LanguageRow()
             }
             Spacer(modifier = Modifier.height(MinSpacing.s24))
         }
@@ -299,6 +311,42 @@ private fun WallpaperChoices(selected: Int, onSelect: (Int) -> Unit) {
 
 private val WallpaperSample = 56.dp
 private val SampleLine = 8.dp
+
+/**
+ * Opens the language picker: on Android 13+ the per-app one (the app's
+ * languages come from the generated locale config), below that the system
+ * language settings, which the app follows. TASK-764: back in "Appearance"
+ * (TASK-720 had put it on the first screen).
+ */
+@Composable
+private fun LanguageRow() {
+    val ctx = LocalContext.current
+    val locale = LocalConfiguration.current.locales[0]
+    val current = locale.getDisplayLanguage(locale).replaceFirstChar { it.titlecase(locale) }
+    SettingsRow(
+        title = stringResource(R.string.iface_language),
+        modifier = Modifier.settingTag(Setting.LANGUAGE),
+        icon = MinIcons.Language,
+        trailing = Trailing.Value(current),
+        onClick = {
+            val system = Intent(Settings.ACTION_LOCALE_SETTINGS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val perApp = Intent(
+                    Settings.ACTION_APP_LOCALE_SETTINGS,
+                    Uri.fromParts("package", ctx.packageName, null),
+                )
+                // Some vendor builds drop the per-app screen; the system one stays.
+                try {
+                    ctx.startActivity(perApp)
+                } catch (_: ActivityNotFoundException) {
+                    ctx.startActivity(system)
+                }
+            } else {
+                ctx.startActivity(system)
+            }
+        },
+    )
+}
 
 @Composable
 internal fun AccentRow(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {

@@ -67,8 +67,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
-import org.min.android.ui.onboarding.PhraseCheckFlag
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import org.min.android.di.AppContainer
 import org.min.android.R
 import org.min.android.recovery.BackupPasswordPolicy
@@ -141,12 +139,7 @@ internal fun backupCapBytes(maxHeapBytes: Long): Long =
  * [BackupRestore] (advisor checkpoint).
  */
 @Composable
-fun BackupSettingsScreen(
-    onBack: () -> Unit,
-    /** TASK-720: the phrase and the account password open from here, one screen for a move. */
-    onOpenPhrase: () -> Unit = {},
-    onOpenPassword: () -> Unit = {},
-) {
+fun BackupSettingsScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
     val resources = LocalResources.current
     val app = remember { MinApp.from(ctx) }
@@ -379,9 +372,7 @@ fun BackupSettingsScreen(
         ScreenHeader(title = stringResource(R.string.backup_title), onBack = { if (!working) onBack() })
         if (working) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            // TASK-720: all a move to a new phone needs, on one screen of the
-            // second level — the phrase and the password first, then the file.
-            RecoveryGroup(enabled = !working, onOpenPhrase = onOpenPhrase, onOpenPassword = onOpenPassword)
+            // TASK-674 (1.2), TASK-764: the recovery phrase and the password are rows of Account.
             BackupRows(
                 withFiles = withFiles,
                 filesLine = filesBytes?.let {
@@ -514,47 +505,6 @@ internal fun discardDocument(resolver: ContentResolver, uri: Uri) {
 private enum class ExportMode { SAVE, SHARE }
 
 /**
- * The recovery rows, each with its state: whether the phrase was checked
- * (TASK-561), whether an account password is set; both re-read on resume —
- * they change on the screens these rows open. TASK-720: they moved here from
- * Account, so the phrase, the password and the file are one screen.
- */
-@Composable
-private fun RecoveryGroup(enabled: Boolean, onOpenPhrase: () -> Unit, onOpenPassword: () -> Unit) {
-    val ctx = LocalContext.current
-    val app = remember { MinApp.from(ctx) }
-    val flag = remember { PhraseCheckFlag(app.prefs) }
-    var pending by remember { mutableStateOf(flag.pending) }
-    var passwordSet by remember { mutableStateOf(app.recoverySession.isSet()) }
-    LifecycleResumeEffect(Unit) {
-        pending = flag.pending
-        passwordSet = app.recoverySession.isSet()
-        onPauseOrDispose {}
-    }
-    SettingsGroup(label = stringResource(R.string.account_recovery)) {
-        SettingsRow(
-            title = stringResource(R.string.id_backup_phrase),
-            modifier = Modifier.settingTag(Setting.PHRASE_ENTRY),
-            subtitle = stringResource(if (pending) R.string.account_phrase_unchecked else R.string.account_phrase_checked),
-            subtitleColor = if (pending) MaterialTheme.minColors.warn else MaterialTheme.minColors.okInk,
-            icon = MinIcons.Words,
-            trailing = Trailing.Chevron,
-            enabled = enabled,
-            onClick = onOpenPhrase,
-        )
-        SettingsRow(
-            title = stringResource(R.string.s_recovery),
-            modifier = Modifier.settingTag(Setting.PASSWORD_ENTRY),
-            subtitle = stringResource(if (passwordSet) R.string.account_password_set else R.string.account_password_unset),
-            icon = MinIcons.Key,
-            trailing = Trailing.Chevron,
-            enabled = enabled,
-            onClick = onOpenPassword,
-        )
-    }
-}
-
-/**
  * TASK-674 (1.2): the backup's rows — whether the files go into it, the two
  * ways to make one, the way back. Nothing is tappable while one is running.
  */
@@ -567,7 +517,7 @@ private fun BackupRows(
     onExport: (ExportMode) -> Unit,
     onRestore: () -> Unit,
 ) {
-    SettingsGroup(label = stringResource(R.string.s_backup)) {
+    SettingsGroup {
         SettingsRow(
             title = stringResource(R.string.backup_with_files),
             modifier = Modifier.settingTag(Setting.BACKUP_WITH_FILES),

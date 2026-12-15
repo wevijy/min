@@ -113,12 +113,8 @@ sealed interface Trailing {
     /** The row is the switch; the M3 switch only shows its state. */
     data class Switch(val on: Boolean) : Trailing
 
-    /**
-     * The current value; with [opens], a chevron says a tap changes it.
-     * TASK-720: [color] marks a value that asks for attention ("Not
-     * checked", "Off" for notifications); unset, the quiet second colour.
-     */
-    data class Value(val text: String, val opens: Boolean = true, val color: Color? = null) : Trailing
+    /** The current value; with [opens], a chevron says a tap changes it. */
+    data class Value(val text: String, val opens: Boolean = true) : Trailing
 
     /** Nothing at the end. */
     data object None : Trailing
@@ -306,7 +302,7 @@ private fun TrailingPart(trailing: Trailing) {
         is Trailing.Value -> Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 trailing.text,
-                color = trailing.color ?: MaterialTheme.minColors.text2,
+                color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.End,
                 modifier = Modifier.widthIn(max = ValueMaxWidth),

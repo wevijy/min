@@ -12,9 +12,10 @@ import org.min.android.MainSourceTree
  * the way. [BEFORE] is the table «where each row went» (§10 of the agreed
  * design page, `target/design-review/settings-v2`): one line per row and
  * setting the app had before the redesign, conditional ones included, with
- * the page it lives on now — after TASK-720 (the four groups of the first
- * screen, "Phrase and backup", "App lock" and "Nodes" on the second
- * level). Each kept row must be a [Setting] on that page, and the screen
+ * the page it lives on now — after TASK-764 (the layout before TASK-720
+ * again: the phrase, password and backup in Account, the lock in Privacy,
+ * the language in Appearance; TASK-720's one list of nodes inside
+ * Network). Each kept row must be a [Setting] on that page, and the screen
  * that draws the page must place it ([settingTag]); a row dropped on
  * purpose names the decision that dropped it.
  */
@@ -46,23 +47,22 @@ class SettingsPlacesTest {
         kept(HUB, "Privacy", "PRIVACY_ENTRY", SettingsPage.HUB),
         kept(HUB, "Interface", "APPEARANCE_ENTRY", SettingsPage.HUB),
         kept(HUB, "Data and storage", "DATA_ENTRY", SettingsPage.HUB),
-        kept(HUB, "Recovery & backup", "BACKUP_ENTRY", SettingsPage.HUB),
+        kept(HUB, "Recovery & backup", "BACKUP_ENTRY", SettingsPage.ACCOUNT),
         kept(HUB, "About", "ABOUT_ENTRY", SettingsPage.HUB),
         kept(HUB, "Delete all data", "DELETE_ALL", SettingsPage.ACCOUNT),
         kept("—", "(new section) Notifications", "NOTIFICATIONS_ENTRY", SettingsPage.HUB),
-        kept("—", "(TASK-720, new section) Nodes", "NODES_ENTRY", SettingsPage.HUB),
         kept(ACCOUNT, "Change name", "NAME", SettingsPage.ACCOUNT),
         kept(ACCOUNT, "Status (field + Save)", "STATUS", SettingsPage.ACCOUNT),
         kept(ACCOUNT, "Avatar color", "AVATAR_COLOR", SettingsPage.ACCOUNT),
         kept(ACCOUNT, "Set photo / Remove photo", "PHOTO", SettingsPage.ACCOUNT),
         kept(ACCOUNT, "Your identifier", "OWN_ID", SettingsPage.ACCOUNT),
-        kept(RECOVERY, "Account password", "PASSWORD_ENTRY", SettingsPage.BACKUP),
+        kept(RECOVERY, "Account password", "PASSWORD_ENTRY", SettingsPage.ACCOUNT),
         kept(PASSWORD, "Change the account password", "CHANGE_PASSWORD", SettingsPage.PASSWORD),
         // The second «Log out» inside the password screen goes; logging out stays one row on Account.
         kept(PASSWORD, "Log out (the duplicate)", "LOGOUT", SettingsPage.ACCOUNT),
-        kept(RECOVERY, "Backup", "BACKUP_ENTRY", SettingsPage.HUB),
+        kept(RECOVERY, "Backup", "BACKUP_ENTRY", SettingsPage.ACCOUNT),
         kept(RECOVERY, "Log out", "LOGOUT", SettingsPage.ACCOUNT),
-        kept(BACKUP, "Recovery phrase (card)", "PHRASE_ENTRY", SettingsPage.BACKUP),
+        kept(BACKUP, "Recovery phrase (card)", "PHRASE_ENTRY", SettingsPage.ACCOUNT),
         kept(BACKUP, "Include files", "BACKUP_WITH_FILES", SettingsPage.BACKUP),
         kept(BACKUP, "Save as file", "BACKUP_SAVE", SettingsPage.BACKUP),
         kept(BACKUP, "Share file", "BACKUP_SHARE", SettingsPage.BACKUP),
@@ -78,12 +78,12 @@ class SettingsPlacesTest {
         kept(NET, "Battery threshold", "RELAY_THRESHOLD", SettingsPage.NETWORK),
         kept(NET, "Mobile data for others (MB per day)", "RELAY_METERED", SettingsPage.NETWORK),
         kept(NET, "Used today", "RELAY_METERED", SettingsPage.NETWORK),
-        kept(NET, "Nodes for the internet: add, delete, QR", "NODES", SettingsPage.NODES),
-        kept(NET, "Mail nodes (+ «not taking mail now»)", "NODES", SettingsPage.NODES),
-        kept(PRIVACY, "App lock", "APP_LOCK", SettingsPage.HUB),
-        kept(PRIVACY, "Hide my screen", "HIDE_SCREEN", SettingsPage.APP_LOCK),
-        kept(PRIVACY, "«While the lock is on, the screen is always hidden»", "HIDE_SCREEN", SettingsPage.APP_LOCK),
-        kept(PRIVACY, "Clear copied text after 30 s / 1 min", "CLEAR_CLIPBOARD", SettingsPage.APP_LOCK),
+        kept(NET, "Nodes for the internet: add, delete, QR", "NODES", SettingsPage.NETWORK),
+        kept(NET, "Mail nodes (+ «not taking mail now»)", "NODES", SettingsPage.NETWORK),
+        kept(PRIVACY, "App lock", "APP_LOCK", SettingsPage.PRIVACY),
+        kept(PRIVACY, "Hide my screen", "HIDE_SCREEN", SettingsPage.PRIVACY),
+        kept(PRIVACY, "«While the lock is on, the screen is always hidden»", "HIDE_SCREEN", SettingsPage.PRIVACY),
+        kept(PRIVACY, "Clear copied text after 30 s / 1 min", "CLEAR_CLIPBOARD", SettingsPage.PRIVACY),
         kept(PRIVACY, "Protect chats from screenshots", "ASK_NO_SCREENSHOTS", SettingsPage.PRIVACY),
         kept(PRIVACY, "Read receipts", "READ_RECEIPTS", SettingsPage.PRIVACY),
         kept(PRIVACY, "Show read receipts", "SHOW_READ", SettingsPage.PRIVACY),
@@ -96,7 +96,7 @@ class SettingsPlacesTest {
         kept(PRIVACY, "Notification content: Nothing", "NOTIFICATION_CONTENT", SettingsPage.NOTIFICATIONS),
         kept(PRIVACY, "Notification content: the app-lock note", "NOTIFICATION_CONTENT", SettingsPage.NOTIFICATIONS),
         kept(PRIVACY, "Blocked contacts", "BLOCKED", SettingsPage.PRIVACY),
-        kept(IFACE, "Language", "LANGUAGE", SettingsPage.HUB),
+        kept(IFACE, "Language", "LANGUAGE", SettingsPage.APPEARANCE),
         kept(IFACE, "Accent color", "ACCENT", SettingsPage.APPEARANCE),
         kept(IFACE, "Dark theme (System / Light / Dark)", "THEME", SettingsPage.APPEARANCE),
         kept(IFACE, "Chat wallpaper", "WALLPAPER", SettingsPage.APPEARANCE),
@@ -142,9 +142,12 @@ class SettingsPlacesTest {
         SettingsPage.PASSWORD to listOf("ui/recovery/RecoverySettingsScreen.kt"),
         SettingsPage.PHRASE to listOf("ui/backup/BackupPhraseCard.kt"),
         SettingsPage.BACKUP to listOf("ui/backup/BackupSettingsScreen.kt"),
-        SettingsPage.NETWORK to listOf("ui/settings/NetSettingsScreen.kt", "ui/settings/RelayConditionsRows.kt"),
-        SettingsPage.NODES to listOf("ui/settings/NodesSettingsScreen.kt"),
-        SettingsPage.APP_LOCK to listOf("ui/applock/AppLockSettingsScreen.kt"),
+        // TASK-764: the one node list (NodesSettingsScreen.kt) is a group of Network.
+        SettingsPage.NETWORK to listOf(
+            "ui/settings/NetSettingsScreen.kt",
+            "ui/settings/RelayConditionsRows.kt",
+            "ui/settings/NodesSettingsScreen.kt",
+        ),
         SettingsPage.PRIVACY to listOf("ui/privacy/PrivacySettingsScreen.kt"),
         SettingsPage.NOTIFICATIONS to listOf("ui/settings/NotificationsSettingsScreen.kt"),
         SettingsPage.DATA to listOf("ui/settings/DataStorageSettingsScreen.kt"),
@@ -155,9 +158,9 @@ class SettingsPlacesTest {
 
     @Test
     fun every_setting_has_a_place() {
-        // Execution proof: the whole table is read — its 81 rows as on the
-        // design page, and the one section TASK-720 added (Nodes).
-        assertEquals("rows of the table «where each row went»", 82, BEFORE.size)
+        // Execution proof: the whole table is read, its 81 rows as on the
+        // design page (TASK-764: TASK-720's "Nodes" section is gone again).
+        assertEquals("rows of the table «where each row went»", 81, BEFORE.size)
 
         val lost = BEFORE.filter { it.dropped == null && Setting.entries.none { s -> s.name == it.setting } }
             .map { "${it.where} · ${it.what} → ${it.setting}" }

@@ -15,8 +15,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 
-import androidx.compose.foundation.background
-
 import androidx.compose.foundation.clickable
 
 import androidx.compose.foundation.layout.Arrangement
@@ -29,8 +27,6 @@ import androidx.compose.foundation.layout.Row
 
 import androidx.compose.foundation.layout.Spacer
 
-import androidx.compose.foundation.layout.fillMaxSize
-
 import androidx.compose.foundation.layout.fillMaxWidth
 
 import androidx.compose.foundation.layout.height
@@ -39,11 +35,7 @@ import androidx.compose.foundation.layout.padding
 
 import androidx.compose.foundation.layout.size
 
-import androidx.compose.foundation.rememberScrollState
-
 import androidx.compose.foundation.shape.CircleShape
-
-import androidx.compose.foundation.verticalScroll
 
 import androidx.compose.material3.Icon
 
@@ -137,8 +129,6 @@ import org.min.android.ui.components.MinDialog
 
 import org.min.android.ui.components.MinIcons
 
-import org.min.android.ui.components.ScreenHeader
-
 import org.min.android.ui.components.SettingsGroup
 
 import org.min.android.ui.components.SettingsRow
@@ -174,11 +164,12 @@ import org.min.android.ui.theme.minColors
  * announce but never saved stands in the same list with that switch alone,
  * and so does the chosen one once nothing names it — the choice never
  * leaves sight. One node keeps the mail: switching another on moves it.
+ * TASK-764 (decision 2, 2026-12-15): a group of "Network", not a
+ * screen of its own; its dialogs come with it.
  */
 @Composable
-fun NodesSettingsScreen(
+internal fun NodesGroup(
     nodeVm: NodeViewModel,
-    onBack: () -> Unit,
     /** TASK-718: a `min://node` link opened from outside, for the add dialog. */
     incomingLink: String? = null,
     /** Called once [incomingLink] is taken, so it does not open the dialog twice. */
@@ -234,65 +225,56 @@ fun NodesSettingsScreen(
     }
     fun isChosen(id: String) = propagationNode?.equals(id, ignoreCase = true) == true
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+    SettingsGroup(
+        modifier = Modifier.settingTag(Setting.NODES),
+        label = stringResource(R.string.nodes_title),
+        footer = stringResource(R.string.nodes_footer),
+        dividerInset = MinSpacing.s16,
     ) {
-        ScreenHeader(title = stringResource(R.string.nodes_title), onBack = onBack)
-        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            SettingsGroup(
-                modifier = Modifier.settingTag(Setting.NODES),
-                footer = stringResource(R.string.nodes_footer),
-                dividerInset = MinSpacing.s16,
-            ) {
-                nodes.forEach { addr ->
-                    val active = addr in ui.activeNodes
-                    // TASK-718: a node with an `id` can keep mail; its last
-                    // announce is its last contact we know of.
-                    val id = nodeExpectIdOf(addr)
-                    val heard = id?.let { i ->
-                        ui.propagationNodes.firstOrNull { it.destinationHashHex.equals(i, ignoreCase = true) }
-                    }
-                    NodeRow(
-                        // We do not show the raw link in the list — it
-                        // is unreadable; the label "from whom" matters more (§3.8.4 item 7:
-                        // exactly as the signature of the giver, not as the node name).
-                        addr = nodeDisplayName(addr),
-                        verified = nodeIsVerified(addr),
-                        active = active,
-                        linked = addr in linked,
-                        onConnect = {
-                            if (active) {
-                                nodeVm.transport.disconnect(addr)
-                            } else if (nodeEndpointOf(addr) != null) {
-                                // The service expands the link into `host:port`
-                                // and takes `id` from it (NET-RENDEZVOUS item 3):
-                                // a fail-closed check of the node on the TCP leg.
-                                nodeVm.transport.connect(addr)
-                            }
-                        },
-                        onDelete = { nodeToDelete = addr },
-                        mailHere = id != null && isChosen(id),
-                        onMailHere = id?.let { i -> { on: Boolean -> keepMailOn(if (on) i else null) } },
-                        seen = heard?.let { ageOf(now - it.lastSeenMs) },
-                    )
-                }
-                // `PROP-ACK-MVP`: mail nodes heard by their announces
-                // (`NodeEvent.PropagationNodeAnnounced`); none is chosen by
-                // itself — only by its switch.
-                mailOnlyNodes(nodes, ui.propagationNodes, propagationNode).forEach { node ->
-                    MailNodeRow(
-                        node = node,
-                        mailHere = isChosen(node.idHex),
-                        seen = node.lastSeenMs?.let { ageOf(now - it) },
-                        onMailHere = { on -> keepMailOn(if (on) node.idHex else null) },
-                    )
-                }
-                AddRow(stringResource(R.string.net_node_add)) { addNode.open = true }
+        nodes.forEach { addr ->
+            val active = addr in ui.activeNodes
+            // TASK-718: a node with an `id` can keep mail; its last
+            // announce is its last contact we know of.
+            val id = nodeExpectIdOf(addr)
+            val heard = id?.let { i ->
+                ui.propagationNodes.firstOrNull { it.destinationHashHex.equals(i, ignoreCase = true) }
             }
-            Spacer(Modifier.height(MinSpacing.s20))
+            NodeRow(
+                // We do not show the raw link in the list — it
+                // is unreadable; the label "from whom" matters more (§3.8.4 item 7:
+                // exactly as the signature of the giver, not as the node name).
+                addr = nodeDisplayName(addr),
+                verified = nodeIsVerified(addr),
+                active = active,
+                linked = addr in linked,
+                onConnect = {
+                    if (active) {
+                        nodeVm.transport.disconnect(addr)
+                    } else if (nodeEndpointOf(addr) != null) {
+                        // The service expands the link into `host:port`
+                        // and takes `id` from it (NET-RENDEZVOUS item 3):
+                        // a fail-closed check of the node on the TCP leg.
+                        nodeVm.transport.connect(addr)
+                    }
+                },
+                onDelete = { nodeToDelete = addr },
+                mailHere = id != null && isChosen(id),
+                onMailHere = id?.let { i -> { on: Boolean -> keepMailOn(if (on) i else null) } },
+                seen = heard?.let { ageOf(now - it.lastSeenMs) },
+            )
         }
+        // `PROP-ACK-MVP`: mail nodes heard by their announces
+        // (`NodeEvent.PropagationNodeAnnounced`); none is chosen by
+        // itself — only by its switch.
+        mailOnlyNodes(nodes, ui.propagationNodes, propagationNode).forEach { node ->
+            MailNodeRow(
+                node = node,
+                mailHere = isChosen(node.idHex),
+                seen = node.lastSeenMs?.let { ageOf(now - it) },
+                onMailHere = { on -> keepMailOn(if (on) node.idHex else null) },
+            )
+        }
+        AddRow(stringResource(R.string.net_node_add)) { addNode.open = true }
     }
 
     // TASK-718: an opened link — its fields and the explicit mail choice,

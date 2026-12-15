@@ -69,12 +69,6 @@ import org.min.android.ui.components.MinDialog
 
 import org.min.android.ui.components.ScreenHeader
 
-import org.min.android.ui.components.Choice
-
-import org.min.android.ui.components.ChoiceValueRow
-
-import org.min.android.ui.components.InfoCard
-
 import org.min.android.ui.components.MinIcons
 
 import org.min.android.ui.components.SettingsGroup
@@ -82,18 +76,6 @@ import org.min.android.ui.components.SettingsGroup
 import org.min.android.ui.components.SettingsRow
 
 import org.min.android.ui.components.Trailing
-
-import org.min.android.ui.settings.Setting
-
-import org.min.android.ui.settings.settingTag
-
-import org.min.android.MainActivity
-
-import org.min.android.security.ScreenSecurityPolicy
-
-import org.min.android.security.SensitiveClipboard
-
-import android.os.Build
 
 import org.min.android.ui.recovery.RecoveryStep
 
@@ -198,8 +180,6 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                     },
                 )
             }
-            // TASK-720: what this phone shows and keeps — moved here from Privacy.
-            ThisPhoneGroup(lockOn = enabled)
         }
     }
 
@@ -261,59 +241,6 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                 showBioVerify = false
             },
             onDismiss = { showBioVerify = false },
-        )
-    }
-}
-
-/**
- * Hiding this phone's screen (SCRSEC-2 B) and how long the clipboard keeps
- * a copy (TASK-595). TASK-720: moved here from Privacy; [lockOn] is the
- * live state of the lock above, which hides the screen below Android 13.
- */
-@Composable
-private fun ThisPhoneGroup(lockOn: Boolean) {
-    val ctx = LocalContext.current
-    val app = remember { MinApp.from(ctx) }
-    var selfScr by remember { mutableStateOf(app.selfScreenSecurity) }
-    // TASK-576: below Android 13 the lock hides the screen whatever the toggle says.
-    val lockHides = ScreenSecurityPolicy.lockHidesScreen(lockOn, Build.VERSION.SDK_INT)
-    // TASK-595: how long a copied message, link or phrase stays on the clipboard.
-    var clipClear by remember { mutableStateOf(SensitiveClipboard.clearAfter(ctx)) }
-    SettingsGroup(label = stringResource(R.string.privacy_sec_lock)) {
-        SettingsRow(
-            title = stringResource(R.string.s_scrsec),
-            modifier = Modifier.settingTag(Setting.HIDE_SCREEN),
-            subtitle = stringResource(if (lockHides && !selfScr) R.string.s_scrsec_lock_sub else R.string.s_scrsec_sub),
-            icon = MinIcons.Phone,
-            trailing = Trailing.Switch(selfScr),
-            info = InfoCard(
-                MinIcons.Phone,
-                R.string.s_scrsec,
-                listOf(R.string.s_scrsec_info_1, R.string.s_scrsec_info_2),
-                note = R.string.s_scrsec_info_note,
-            ),
-            onToggle = { on ->
-                // B: the local FLAG_SECURE — applied at once (the window base).
-                app.selfScreenSecurity = on
-                (ctx as? MainActivity)?.setScreenSecure(false)
-                selfScr = on
-            },
-        )
-        ChoiceValueRow(
-            title = stringResource(R.string.s_clip_clear),
-            modifier = Modifier.settingTag(Setting.CLEAR_CLIPBOARD),
-            icon = MinIcons.Clipboard,
-            sheetSubtitle = stringResource(R.string.s_clip_clear_sheet),
-            choices = listOf(
-                Choice(stringResource(R.string.s_clip_clear_30s)),
-                Choice(stringResource(R.string.s_clip_clear_1m)),
-            ),
-            selected = SensitiveClipboard.CLEAR_AFTER_CHOICES.indexOf(clipClear),
-            onSelect = { i ->
-                val chosen = SensitiveClipboard.CLEAR_AFTER_CHOICES[i]
-                app.clipboardClearSeconds = chosen.seconds.toInt()
-                clipClear = chosen
-            },
         )
     }
 }

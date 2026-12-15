@@ -35,7 +35,7 @@ class PrivacyScrollTest {
     fun last_toggle_is_reachable_in_landscape() {
         val last = RuntimeEnvironment.getApplication().getString(R.string.s_ask_nofwd)
         compose.setContent {
-            MinTheme { PrivacySettingsScreen(onBack = {}, onOpenBlocked = {}) }
+            MinTheme { PrivacySettingsScreen(onBack = {}, onOpenAppLock = {}, onOpenBlocked = {}) }
         }
         val screen = compose.onRoot().getUnclippedBoundsInRoot()
         // The premise, measured: unscrolled, the last row is not fully on screen.

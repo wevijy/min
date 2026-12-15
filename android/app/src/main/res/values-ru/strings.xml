@@ -110,12 +110,16 @@
     <string name="btn_add">Добавить</string>
 
     <!-- settings index -->
+    <string name="settings_title">Настройки</string>
     <string name="s_account">Аккаунт и идентификатор</string>
-    <string name="s_account_sub">Профиль и ID</string>
+    <string name="s_account_sub">Аккаунт · профиль, ID, копия</string>
     <string name="s_net">Сеть</string>
+    <string name="s_net_sub">Wi-Fi, Bluetooth, помощь сети</string>
     <string name="s_data">Данные и память</string>
+    <string name="s_data_sub">Память и автозагрузка</string>
     <string name="s_about">О приложении</string>
     <string name="s_interface">Оформление</string>
+    <string name="s_interface_sub">Тема, цвет, размер текста</string>
     <!-- interface sub-screen (M4 design-first shell) -->
     <string name="iface_title">Оформление</string>
     <string name="iface_language">Язык</string>
@@ -172,6 +176,7 @@
     <string name="about_metric_ble_dropped">Потеряно кусков Bluetooth</string>
     <!-- U6 FT-9/FT-10: хабы настроек -->
     <string name="s_privacy">Приватность</string>
+    <string name="s_privacy_sub">Блокировка и скриншоты</string>
     <string name="privacy_title">Приватность</string>
     <!-- SCRSEC-2: A (default ON) — попросить собеседников; B (default OFF) — скрыть свой экран -->
     <!-- TASK-595: сколько скопированное сообщение, ссылка-контакт или фраза восстановления лежит в буфере обмена -->
@@ -501,7 +506,8 @@
 
     <!-- IDEXPORT #3 — зашифрованный backup -->
     <string name="s_backup">Резервная копия</string>
-    <string name="backup_title">Фраза и резервная копия</string>
+    <string name="s_backup_sub">Файл для переноса аккаунта</string>
+    <string name="backup_title">Резервная копия</string>
     <string name="backup_export">Сохранить файлом</string>
     <string name="backup_export_sub">В папку на этом телефоне</string>
     <string name="backup_share">Поделиться файлом</string>
@@ -1238,6 +1244,8 @@
     <string name="net_wifi_title">Wi-Fi</string>
     <string name="net_ble_title">Bluetooth</string>
     <string name="s_notifications">Уведомления</string>
+    <string name="s_notifications_sub">Что видно, сообщения в фоне</string>
+    <string name="s_data_sub_used">Занято %1$s</string>
     <string name="s_about_sub_version">Версия %1$s</string>
     <string name="s_notif_off_action">Включить</string>
     <string name="phrase_check_action">Проверить</string>
@@ -1257,6 +1265,7 @@
     <string name="account_phrase_unchecked">Не проверена</string>
     <string name="account_password_set">Задан</string>
     <string name="account_password_unset">Не задан</string>
+    <string name="account_recovery_footer">Для переноса на новый телефон нужны все три: фраза, пароль и файл копии.</string>
     <string name="account_logout_sub">Переписки останутся. Вход — по паролю</string>
     <string name="backup_make">Сделать копию</string>
     <string name="backup_restore_label">Восстановить</string>
@@ -1415,15 +1424,4 @@
     <string name="nodes_mail_here">Хранить мою почту здесь</string>
     <string name="nodes_heard">Найден в сети</string>
     <string name="nodes_not_heard">Не слышен</string>
-    <!-- TASK-720: the first screen of Settings -->
-    <string name="s_group_account">Аккаунт и защита</string>
-    <string name="s_group_connection">Связь</string>
-    <string name="s_group_app">Приложение</string>
-    <string name="s_group_help">Справка</string>
-    <string name="s_net_value_both">Wi-Fi и Bluetooth</string>
-    <string name="s_net_value_ble">Только Bluetooth</string>
-    <string name="s_nodes_value_linked">Подключено: %1$d</string>
-    <string name="s_nodes_value_off">Не подключены</string>
-    <string name="s_nodes_value_none">Нет</string>
-    <string name="s_notif_value_off">Выключены</string>
 </resources>

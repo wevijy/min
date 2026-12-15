@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -74,6 +75,7 @@ import org.min.android.ui.components.SettingsRow
 import org.min.android.ui.components.SettingsTextInset
 import org.min.android.ui.components.Trailing
 import org.min.android.ui.components.rememberCopyFeedback
+import org.min.android.ui.onboarding.PhraseCheckFlag
 import org.min.android.ui.settings.Setting
 import org.min.android.ui.settings.settingTag
 import org.min.android.ui.takeWithoutSplitting
@@ -81,14 +83,18 @@ import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
 
 /**
- * TASK-674 (1.1) / TASK-720: "Account" — the profile, your ID, logging out
- * and erasing everything. What a move to a new phone needs (the recovery
- * phrase, the account password, the backup) is one screen of its own,
- * "Phrase and backup", entered from the first screen of Settings.
+ * TASK-674 (1.1, decision 4), TASK-764: "Account" — the profile, your ID,
+ * and all a move to a new phone needs (the recovery phrase, the account
+ * password, the backup), merged with what was "Recovery & backup"; then
+ * logging out and erasing everything (TASK-720). Every row is labelled as
+ * the screen it opens is titled.
  */
 @Composable
 fun IdentityScreen(
     onBack: () -> Unit,
+    onOpenPhrase: () -> Unit = {},
+    onOpenPassword: () -> Unit = {},
+    onOpenBackup: () -> Unit = {},
     onLogout: () -> Unit = {},
     vm: IdentityViewModel = viewModel(),
 ) {
@@ -122,6 +128,7 @@ fun IdentityScreen(
                         onDismissRename = { vm.dismissRename() },
                     )
                     IdCard(hash = s.hashGrouped)
+                    RecoveryGroup(onOpenPhrase = onOpenPhrase, onOpenPassword = onOpenPassword, onOpenBackup = onOpenBackup)
                     SettingsGroup {
                         SettingsRow(
                             title = stringResource(R.string.recovery_logout),
@@ -402,6 +409,52 @@ private fun IdCard(hash: String) {
                 CopyLabel(feedback, stringResource(R.string.id_copy))
             }
         }
+    }
+}
+
+/**
+ * The recovery rows, each with its state: whether the phrase was checked
+ * (TASK-561), whether an account password is set; both re-read on resume —
+ * they change on the screens these rows open.
+ */
+@Composable
+private fun RecoveryGroup(onOpenPhrase: () -> Unit, onOpenPassword: () -> Unit, onOpenBackup: () -> Unit) {
+    val ctx = LocalContext.current
+    val app = remember { MinApp.from(ctx) }
+    val flag = remember { PhraseCheckFlag(app.prefs) }
+    var pending by remember { mutableStateOf(flag.pending) }
+    var passwordSet by remember { mutableStateOf(app.recoverySession.isSet()) }
+    LifecycleResumeEffect(Unit) {
+        pending = flag.pending
+        passwordSet = app.recoverySession.isSet()
+        onPauseOrDispose {}
+    }
+    SettingsGroup(label = stringResource(R.string.account_recovery), footer = stringResource(R.string.account_recovery_footer)) {
+        SettingsRow(
+            title = stringResource(R.string.id_backup_phrase),
+            modifier = Modifier.settingTag(Setting.PHRASE_ENTRY),
+            subtitle = stringResource(if (pending) R.string.account_phrase_unchecked else R.string.account_phrase_checked),
+            subtitleColor = if (pending) MaterialTheme.minColors.warn else MaterialTheme.minColors.okInk,
+            icon = MinIcons.Words,
+            trailing = Trailing.Chevron,
+            onClick = onOpenPhrase,
+        )
+        SettingsRow(
+            title = stringResource(R.string.s_recovery),
+            modifier = Modifier.settingTag(Setting.PASSWORD_ENTRY),
+            subtitle = stringResource(if (passwordSet) R.string.account_password_set else R.string.account_password_unset),
+            icon = MinIcons.Key,
+            trailing = Trailing.Chevron,
+            onClick = onOpenPassword,
+        )
+        SettingsRow(
+            title = stringResource(R.string.s_backup),
+            modifier = Modifier.settingTag(Setting.BACKUP_ENTRY),
+            subtitle = stringResource(R.string.s_backup_sub),
+            icon = MinIcons.Archive,
+            trailing = Trailing.Chevron,
+            onClick = onOpenBackup,
+        )
     }
 }
 

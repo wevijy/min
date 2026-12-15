@@ -62,7 +62,6 @@ import org.min.android.ui.rosters.RostersScreen
 import org.min.android.ui.settings.DataStorageSettingsScreen
 import org.min.android.ui.settings.InterfaceSettingsScreen
 import org.min.android.ui.settings.NetSettingsScreen
-import org.min.android.ui.settings.NodesSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
 import androidx.compose.runtime.collectAsState
 import org.min.android.ui.settings.DataMoreSettingsScreen
@@ -75,7 +74,6 @@ object Routes {
     const val MAIN = "main"
     const val IDENTITY = "identity"
     const val NET = "net"
-    const val NODES = "nodes"
     const val APPLOCK = "applock"
     const val PRIVACY = "privacy" // U6 FT-9: hub (applock + blocked + scrsec)
     const val INTERFACE = "interface" // UI-REDESIGN M4: appearance (design-first shell)
@@ -172,15 +170,16 @@ fun MinNavGraph(
         }
         onDeepLinkIntroConsumed()
     }
-    // TASK-718: deep link from `min://node` → Nodes (TASK-720), on the "Add
-    // node?" dialog. Consumed as `deepLinkIntro` above; the link waits in
-    // plain `remember` until the Nodes screen takes it.
+    // TASK-718: deep link from `min://node` → Network, on the "Add node?"
+    // dialog (TASK-764: the one node list is a group of Network again).
+    // Consumed as `deepLinkIntro` above; the link waits in plain `remember`
+    // until the Network screen takes it.
     var nodeLink by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(deepLinkNode) {
         val raw = deepLinkNode ?: return@LaunchedEffect
         if (isOnboarded) {
             nodeLink = raw
-            navController.navigate(Routes.NODES) { launchSingleTop = true }
+            navController.navigate(Routes.NET) { launchSingleTop = true }
         }
         onDeepLinkNodeConsumed()
     }
@@ -278,10 +277,6 @@ fun MinNavGraph(
                     )
                     MinTab.Settings -> SettingsScreen(
                         onOpenIdentity = { navController.navigate(Routes.IDENTITY) },
-                        onOpenBackup = { navController.navigate(Routes.BACKUP) },
-                        onOpenAppLock = { navController.navigate(Routes.APPLOCK) },
-                        onOpenNodes = { navController.navigate(Routes.NODES) },
-                        nodeVm = nodeVm,
                         onOpenNet = { navController.navigate(Routes.NET) },
                         onOpenPrivacy = { navController.navigate(Routes.PRIVACY) },
                         onOpenInterface = { navController.navigate(Routes.INTERFACE) },
@@ -297,6 +292,9 @@ fun MinNavGraph(
         composable(Routes.IDENTITY) {
             IdentityScreen(
                 onBack = { navController.popBackStack() },
+                onOpenPhrase = { navController.navigate(Routes.PHRASE) },
+                onOpenPassword = { navController.navigate(Routes.RECOVERY) },
+                onOpenBackup = { navController.navigate(Routes.BACKUP) },
                 onLogout = { navController.navigate("${Routes.RECOVERY}?${Routes.RECOVERY_LOGOUT_ARG}=true") },
             )
         }
@@ -309,6 +307,7 @@ fun MinNavGraph(
             val node by nodeVm.state.collectAsState()
             PrivacySettingsScreen(
                 onBack = { navController.popBackStack() },
+                onOpenAppLock = { navController.navigate(Routes.APPLOCK) },
                 onOpenBlocked = { navController.navigate(Routes.BLOCKED) },
                 blockedCount = node.blocked.size,
             )
@@ -349,11 +348,7 @@ fun MinNavGraph(
             )
         }
         composable(Routes.BACKUP) {
-            BackupSettingsScreen(
-                onBack = { navController.popBackStack() },
-                onOpenPhrase = { navController.navigate(Routes.PHRASE) },
-                onOpenPassword = { navController.navigate(Routes.RECOVERY) },
-            )
+            BackupSettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.ABOUT) {
             AboutScreen(
@@ -445,14 +440,6 @@ fun MinNavGraph(
             val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             NetSettingsScreen(
-                nodeVm = nodeVm,
-                onBack = { navController.popBackStack() },
-            )
-        }
-        composable(Routes.NODES) {
-            val activity = LocalActivity.current as ComponentActivity
-            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
-            NodesSettingsScreen(
                 nodeVm = nodeVm,
                 onBack = { navController.popBackStack() },
                 incomingLink = nodeLink,

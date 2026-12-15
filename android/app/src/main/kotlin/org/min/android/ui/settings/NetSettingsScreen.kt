@@ -101,13 +101,18 @@ import org.min.android.ui.theme.MinPreviews
 
 
 /**
- * Network: the transports (Wi-Fi, Bluetooth) and the phone's help to the
- * network. TASK-720: the nodes are a screen of their own, "Nodes".
+ * Network: the transports (Wi-Fi, Bluetooth), the phone's help to the
+ * network and the nodes — TASK-720's one list of them, back inside Network
+ * (TASK-764, decision 2), as before TASK-720.
  */
 @Composable
 fun NetSettingsScreen(
     nodeVm: NodeViewModel,
     onBack: () -> Unit,
+    /** TASK-718: a `min://node` link opened from outside, for the add dialog. */
+    incomingLink: String? = null,
+    /** Called once [incomingLink] is taken, so it does not open the dialog twice. */
+    onIncomingLinkTaken: () -> Unit = {},
 ) {
     val ui by nodeVm.state.collectAsState()
     val ctx = LocalContext.current
@@ -180,6 +185,9 @@ fun NetSettingsScreen(
                     scope.launch { withContext(Dispatchers.IO) { app.relayConditions = next } }
                 }
             }
+
+            // ── NODES ───────────────────────────────────────────────────
+            NodesGroup(nodeVm = nodeVm, incomingLink = incomingLink, onIncomingLinkTaken = onIncomingLinkTaken)
 
             Spacer(Modifier.height(MinSpacing.s20))
         }

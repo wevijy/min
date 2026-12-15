@@ -33,7 +33,6 @@ import org.min.android.ui.privacy.PrivacySettingsScreen
 import org.min.android.ui.recovery.RecoveryGateScreen
 import org.min.android.ui.settings.InterfaceSettingsScreen
 import org.min.android.ui.settings.NetSettingsScreen
-import org.min.android.ui.settings.NodesSettingsScreen
 import org.min.android.ui.settings.NotificationsSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
 import org.min.android.ui.theme.MinTheme
@@ -123,24 +122,20 @@ class ScreenShotTest(private val screen: Screen, private val variant: Variant) {
         CHAT("chat", { LAST_TEXT }, content = { vm ->
             ChatScreen(peerHashHex = PEERS.first().hash, peerName = PEERS.first().name, onBack = {}, onVerify = {}, nodeVm = vm)
         }),
-        // TASK-720: the profile on top, four groups with their values.
-        SETTINGS("settings", { it.getString(R.string.backup_title) }, content = { vm ->
+        // TASK-764: the title, the profile card, one card of five sections, "About".
+        SETTINGS("settings", { it.getString(R.string.settings_title) }, content = {
             SettingsScreen(
                 onOpenIdentity = {}, onOpenNet = {}, onOpenPrivacy = {},
                 onOpenInterface = {}, onOpenData = {}, onCheckPhrase = {}, onOpenAbout = {},
-                nodeVm = vm,
             )
         }),
-        // TASK-720: one list of nodes, and the app lock with what this phone hides.
-        NODES("nodes", { it.getString(R.string.net_node_add) }, content = { vm ->
-            NodesSettingsScreen(nodeVm = vm, onBack = {})
-        }),
-        APP_LOCK("app_lock", { it.getString(R.string.s_clip_clear) }, content = {
+        // TASK-720: the app lock on SettingsGroup rows (TASK-764: only the lock's own rows).
+        APP_LOCK("app_lock", { it.getString(R.string.applock_enable) }, content = {
             AppLockSettingsScreen(onBack = {})
         }),
-        // TASK-563, TASK-674: Privacy in two groups and the blocked list.
-        PRIVACY("privacy", { it.getString(R.string.privacy_title) }, content = {
-            PrivacySettingsScreen(onBack = {}, onOpenBlocked = {})
+        // TASK-563, TASK-674, TASK-764: Privacy with "This phone" again, and the blocked list.
+        PRIVACY("privacy", { it.getString(R.string.s_clip_clear) }, content = {
+            PrivacySettingsScreen(onBack = {}, onOpenAppLock = {}, onOpenBlocked = {})
         }),
         // TASK-674: the redesigned settings pages. Account and the phrase read
         // sealed prefs, Data and its "More" the node's file limits — absent on
@@ -148,6 +143,7 @@ class ScreenShotTest(private val screen: Screen, private val variant: Variant) {
         NOTIFICATIONS("notifications", { it.getString(R.string.notif_content_name) }, content = {
             NotificationsSettingsScreen(onBack = {})
         }),
+        // TASK-764: the one list of nodes is a group of Network.
         NETWORK("network", { it.getString(R.string.net_relay_title) }, content = { vm ->
             NetSettingsScreen(nodeVm = vm, onBack = {})
         }),

@@ -111,12 +111,16 @@
     <string name="btn_add">Add</string>
 
     <!-- settings index -->
+    <string name="settings_title">Settings</string>
     <string name="s_account">Account &amp; identity</string>
-    <string name="s_account_sub">Profile and ID</string>
+    <string name="s_account_sub">Account · profile, ID, backup</string>
     <string name="s_net">Network</string>
+    <string name="s_net_sub">Wi-Fi, Bluetooth, helping the network</string>
     <string name="s_data">Data and storage</string>
+    <string name="s_data_sub">Storage and auto-download</string>
     <string name="s_about">About</string>
     <string name="s_interface">Appearance</string>
+    <string name="s_interface_sub">Theme, color, text size</string>
     <!-- interface sub-screen (M4 design-first shell) -->
     <string name="iface_title">Appearance</string>
     <string name="iface_language">Language</string>
@@ -173,6 +177,7 @@
     <string name="about_metric_ble_dropped">Lost Bluetooth chunks</string>
     <!-- U6 FT-9/FT-10: settings hubs -->
     <string name="s_privacy">Privacy</string>
+    <string name="s_privacy_sub">Lock and screenshots</string>
     <string name="privacy_title">Privacy</string>
     <!-- SCRSEC-2: A (default ON) — ask peers; B (default OFF) — hide own screen -->
     <!-- TASK-595: how long a copied message, contact link or recovery phrase stays on the clipboard -->
@@ -504,7 +509,8 @@
 
     <!-- IDEXPORT #3 — encrypted backup -->
     <string name="s_backup">Backup</string>
-    <string name="backup_title">Phrase and backup</string>
+    <string name="s_backup_sub">A file to move the account</string>
+    <string name="backup_title">Backup</string>
     <string name="backup_export">Save as file</string>
     <string name="backup_export_sub">To a folder on this phone</string>
     <string name="backup_share">Share file</string>
@@ -1226,6 +1232,8 @@
     <string name="net_wifi_title">Wi-Fi</string>
     <string name="net_ble_title">Bluetooth</string>
     <string name="s_notifications">Notifications</string>
+    <string name="s_notifications_sub">What shows, messages in the background</string>
+    <string name="s_data_sub_used">%1$s used</string>
     <string name="s_about_sub_version">Version %1$s</string>
     <string name="s_notif_off_action">Turn on</string>
     <string name="phrase_check_action">Check</string>
@@ -1245,6 +1253,7 @@
     <string name="account_phrase_unchecked">Not checked</string>
     <string name="account_password_set">Set</string>
     <string name="account_password_unset">Not set</string>
+    <string name="account_recovery_footer">A new phone needs all three: the phrase, the password and the backup file.</string>
     <string name="account_logout_sub">Conversations stay. You log back in with the password</string>
     <string name="backup_make">Make a backup</string>
     <string name="backup_restore_label">Restore</string>
@@ -1401,15 +1410,4 @@
     <string name="nodes_mail_here">Keep my mail here</string>
     <string name="nodes_heard">Heard on the network</string>
     <string name="nodes_not_heard">Not heard</string>
-    <!-- TASK-720: the first screen of Settings -->
-    <string name="s_group_account">Account and security</string>
-    <string name="s_group_connection">Connection</string>
-    <string name="s_group_app">App</string>
-    <string name="s_group_help">Help</string>
-    <string name="s_net_value_both">Wi-Fi and Bluetooth</string>
-    <string name="s_net_value_ble">Bluetooth only</string>
-    <string name="s_nodes_value_linked">Connected: %1$d</string>
-    <string name="s_nodes_value_off">Not connected</string>
-    <string name="s_nodes_value_none">None</string>
-    <string name="s_notif_value_off">Off</string>
 </resources>

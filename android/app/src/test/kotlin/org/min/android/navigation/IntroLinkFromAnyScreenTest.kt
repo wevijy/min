@@ -33,7 +33,7 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * TASK-734: a `min://intro` link opened while a screen sits on top of the tabs
- * (Settings → Nodes, an open chat) popped back to the tabs but left the user on
+ * (Settings → Network, an open chat) popped back to the tabs but left the user on
  * the tab they came from; the "Add …?" sheet waited on Contacts until the tab
  * was tapped. From a tab itself it worked. Driven through the real
  * [MinNavGraph], the way `MainActivity` hands it the link.
@@ -59,7 +59,6 @@ class IntroLinkFromAnyScreenTest {
         Start("Chats tab", null, null),
         Start("Contacts tab", R.string.tab_nearby, null),
         Start("Settings tab", R.string.tab_settings, null),
-        Start("Settings → Nodes", R.string.tab_settings, Routes.NODES),
         Start("Settings → Network", R.string.tab_settings, Routes.NET),
         Start("Chats → a chat", null, "${Routes.CHAT}/${"ab".repeat(16)}/Boris"),
         Start("Contacts → a chat", R.string.tab_nearby, "${Routes.CHAT}/${"cd".repeat(16)}/Vera"),
