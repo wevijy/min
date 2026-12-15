@@ -11,7 +11,9 @@
 //!
 //! The pin `k` is checked after the handshake and before any byte of `n1`
 //! goes out, so a node with another certificate learns nothing past the
-//! ClientHello.
+//! ClientHello. So is the key agreement (TASK-769): the handshake must end
+//! on [`PQ_TLS_GROUP`], or a recording of today's traffic opens the wrapper
+//! once X25519 falls, and with it the frame headers inside.
 
 use std::io;
 use std::sync::{Arc, RwLock};
@@ -22,6 +24,13 @@ use tokio::net::TcpStream;
 use tracing::{debug, trace};
 
 use crate::obfs::{TlsTarget, CLOSE_LINGER, HANDSHAKE_TIMEOUT, PIN_LEN, PUMP_BUFFER, READ_CHUNK};
+
+/// The key agreement a `t1` handshake must end on: the hybrid X25519 +
+/// ML-KEM-768 group, under the name both OpenSSL and BoringSSL (Conscrypt)
+/// report for it. ML-KEM-768 and not 1024: this is the hybrid browsers send,
+/// so the wrapper looks like their traffic; the content inside is under
+/// X25519 ∧ ML-KEM-1024 anyway.
+pub const PQ_TLS_GROUP: &str = "X25519MLKEM768";
 
 /// One TLS client connection of a platform stack, driven as a byte machine.
 /// No call blocks on the network: the driver moves bytes between the engine
@@ -41,6 +50,10 @@ pub trait TlsEngine: Send {
     /// DER SubjectPublicKeyInfo of the node's certificate, once the
     /// handshake is done.
     fn peer_spki_der(&self) -> Option<Vec<u8>>;
+    /// Name of the key-agreement group the handshake ended on, as the
+    /// stack reports it (`X25519MLKEM768`, `X25519`, …); `None` before the
+    /// handshake is done or when the stack cannot tell.
+    fn negotiated_group(&self) -> Option<String>;
 }
 
 /// A platform TLS stack: makes one [`TlsEngine`] per connection. The engine
@@ -107,6 +120,19 @@ pub(crate) async fn tls_connect(
     })
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TLS handshake timed out"))??;
+
+    // Before the pin and before `n1`: a classic group is refused whatever
+    // the certificate, and the node learns nothing past the handshake.
+    let group = engine.negotiated_group();
+    if group.as_deref() != Some(PQ_TLS_GROUP) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "TLS key agreement {} is not {PQ_TLS_GROUP}",
+                group.as_deref().unwrap_or("unknown")
+            ),
+        ));
+    }
 
     if let Some(pin) = target.pin {
         let spki = engine

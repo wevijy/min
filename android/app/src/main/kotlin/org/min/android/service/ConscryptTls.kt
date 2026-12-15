@@ -114,6 +114,13 @@ private class ConscryptTlsEngine(private val engine: SSLEngine) : PlatformTlsEng
         null
     }
 
+    /**
+     * The platform Conscrypt has no public call naming the agreed group
+     * below API 37, so the answer is "cannot tell" — and the core refuses
+     * the connection (TASK-769).
+     */
+    override fun negotiatedGroup(): String? = null
+
     /** Wrap all of [src] (or one handshake flight for [EMPTY]) into [outgoing]. */
     private fun wrap(src: ByteBuffer) {
         while (true) {
