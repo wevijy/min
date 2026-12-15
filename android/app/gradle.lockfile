@@ -245,6 +245,7 @@ org.bouncycastle:bc-jdk18on-bom:1.86=debugUnitTestCompileClasspath,debugUnitTest
 org.bouncycastle:bcpkix-jdk18on:1.86=androidLintTool
 org.bouncycastle:bcprov-jdk18on:1.86=androidLintTool,debugUnitTestCompileClasspath,debugUnitTestLintChecksClasspath,debugUnitTestRuntimeClasspath
 org.bouncycastle:bcutil-jdk18on:1.86=androidLintTool
+org.conscrypt:conscrypt-android:2.10.0=debugAndroidTestCompileClasspath,debugAndroidTestLintChecksClasspath,debugCompileClasspath,debugLintChecksClasspath,debugRuntimeClasspath,debugUnitTestCompileClasspath,releaseCompileClasspath,releaseLintChecksClasspath,releaseRuntimeClasspath
 org.conscrypt:conscrypt-openjdk-uber:2.6.2=debugUnitTestLintChecksClasspath,debugUnitTestRuntimeClasspath
 org.glassfish.jaxb:jaxb-runtime:2.3.2=androidLintTool
 org.glassfish.jaxb:txw2:2.3.2=androidLintTool
