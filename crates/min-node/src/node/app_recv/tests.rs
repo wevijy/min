@@ -653,3 +653,57 @@ async fn a_not_understood_meta_message_tells_no_lxmf_received() {
         "(path, arm, LxmfReceived events): a marked meta message tells nothing"
     );
 }
+
+/// TASK-771: the receiver acknowledges every message the sender's queue
+/// waits for, a file or a picture with no caption too, and each copy of it,
+/// on an open store and on a locked one (the sealed spool, TASK-756's copy
+/// of a spooled message); a read receipt waits for nothing. Over a Link: the
+/// tail that queues the ACK (`ingest_secure_app_body`) takes this outcome.
+#[tokio::test(start_paused = true)]
+async fn a_kept_message_and_its_copy_await_an_ack_meta_does_not() {
+    use crate::handlers::must_understand_tests::{Scene, MSG_TS};
+    const DEK: [u8; 32] = [0x71; 32];
+    let file =
+        min_lxmf::FileRef::new([1; 32], [2; 32], [3; 32], 40_960, "clip.mp4", "video/mp4").unwrap();
+    let picture = [0x5A; 64];
+    let mut seen = Vec::new();
+    for locked in [false, true] {
+        for arm in ["file", "picture", "text", "read receipt"] {
+            let mut scene = Scene::new();
+            scene.store.unlock(DEK);
+            if locked {
+                scene.store.lock();
+            }
+            let (alice, bob) = (&scene.alice, scene.bob_lxmf.hash);
+            let attach = |attach| {
+                min_lxmf::build_with_attach(alice, bob, MSG_TS, b"", None, None, None, attach)
+            };
+            let wire = match arm {
+                "file" => attach(min_lxmf::Attach::Reference(&file)),
+                "picture" => attach(min_lxmf::Attach::Inline {
+                    image: Some(("webp", &picture)),
+                    files: &[],
+                }),
+                "text" => min_lxmf::build(alice, bob, MSG_TS, b"text"),
+                _ => min_lxmf::build_read_receipt(alice, bob, MSG_TS, MSG_TS - 1.0),
+            };
+            let first = awaits_delivery_ack(&scene.take_carried(&wire));
+            let copy = awaits_delivery_ack(&scene.take_carried(&wire));
+            seen.push((locked, arm, first, copy));
+        }
+    }
+    assert_eq!(
+        seen,
+        vec![
+            (false, "file", true, true),
+            (false, "picture", true, true),
+            (false, "text", true, true),
+            (false, "read receipt", false, false),
+            (true, "file", true, true),
+            (true, "picture", true, true),
+            (true, "text", true, true),
+            (true, "read receipt", false, false),
+        ],
+        "(locked, message, first copy awaits an ACK, second copy does)"
+    );
+}

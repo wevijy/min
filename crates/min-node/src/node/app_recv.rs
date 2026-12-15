@@ -1080,12 +1080,11 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
         return false;
     }
     // MSGR-DELIVERY (SIM-FIND-8): the message landed on disk (the inbox or the sealed spool while
-    // the DEK is locked) ⇒ we acknowledge it. Conditions: the body is non-empty (meta — read,
-    // react,
-    // typing — does not sit in the sender's queue), the signature is verified, and this is not the
+    // the DEK is locked) ⇒ we acknowledge it. Conditions: the sender's queue waits for it
+    // (`awaits_delivery_ack`; meta — read, react, typing — does not sit in the sender's queue),
+    // the signature is verified, and this is not the
     // ACK itself (otherwise an acknowledgement loop).
-    let is_body = !(lxmf.content.is_empty() && lxmf.title.is_empty());
-    if is_body && lxmf.verified && lxmf.delivery_ack.is_none() {
+    if awaits_delivery_ack(&lxmf) && lxmf.verified && lxmf.delivery_ack.is_none() {
         pending_acks.push((peer_dest, msg_hash));
     }
     let relay_copies = prepare_relay_copies(&lxmf, store, me);
@@ -1137,6 +1136,22 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
     )
     .await;
     true
+}
+
+/// MSGR-DELIVERY: whether the sender's queue waits for this message's ACK.
+/// A body with text does, and so does any message the store kept as a chat
+/// row: a new row, a copy of one, or the sealed spool while the store is
+/// locked. Meta (receipts, reactions, typing) is kept as no row and is not
+/// acknowledged.
+///
+/// TASK-771: text alone left out a file or a picture with no caption: the
+/// receiver kept it, the sender never heard so and sent it again for as long
+/// as the row lived (`min run`'s `/file` against the emulator).
+fn awaits_delivery_ack(lxmf: &crate::events::LxmfOutcome) -> bool {
+    let has_text = !(lxmf.content.is_empty() && lxmf.title.is_empty());
+    let kept_as_row =
+        lxmf.received_at_ms.is_some() || lxmf.duplicate || lxmf.spooled_sender.is_some();
+    has_text || kept_as_row
 }
 
 #[cfg(test)]
