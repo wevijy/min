@@ -846,3 +846,137 @@ const _: () = assert!(
         / (RELAY_ROUND_TRIP + ((WINDOW_MIN + 1) * SDU) as f64 / RATE_LINK_FAST)
         > RATE_FAST
 );
+
+// ───────── TASK-738 regression: a ceiling lowered after the fast tier ─────────
+//
+// Once the fast tier fired, a ceiling the losses lowered climbs back towards
+// `WINDOW_MAX_FAST`, not only to `WINDOW_MAX_SLOW`: the tier sets how high the
+// climb may go.
+
+/// Parts of the scene: enough rounds for the fast tier to fire, for the
+/// losses to bring the ceiling down to the window, and for the climb after.
+const FAST_CLIMB_PARTS: usize = 1500;
+
+/// Whole rounds before the losses: the fast tier fires on the last of them,
+/// at a window of 8, so the losses can take the ceiling below
+/// [`WINDOW_MAX_SLOW`].
+const FAST_CLIMB_CLEAN_LEAD: usize = FAST_RATE_THRESHOLD;
+
+/// Rounds after the lead that alternate a lost first part and a whole
+/// round: each pair takes the ceiling down by up to two and leaves the
+/// window where it was, until the ceiling meets the window.
+const FAST_CLIMB_LOSSY_SPAN: usize = 80;
+
+/// The ceiling over a transfer on [`RATE_LINK_FAST`]: lowest after the
+/// losses, and at assembly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FastClimb {
+    /// The fast rounds counted when the losses began.
+    fast_rounds_at_first_loss: usize,
+    /// The lowest ceiling once the losses began.
+    lowest_ceiling: usize,
+    /// The ceiling at assembly.
+    window_max: usize,
+}
+
+/// A transfer of [`FAST_CLIMB_PARTS`] over [`RATE_LINK_FAST`]: whole rounds
+/// for [`FAST_CLIMB_CLEAN_LEAD`], then over [`FAST_CLIMB_LOSSY_SPAN`] every
+/// other round loses its first part, then whole rounds to the end.
+fn fast_tier_then_losses() -> FastClimb {
+    let (payload, mut sender, mut rx) = scene(FAST_CLIMB_PARTS);
+    let mut now = 0.0f64;
+    let mut pending = rx.take_request_at(now);
+    now += LATENCY;
+    let mut rounds = 0usize;
+    let mut fast_rounds_at_first_loss = None;
+    let mut lowest_ceiling = usize::MAX;
+    let loss_end = FAST_CLIMB_CLEAN_LEAD + FAST_CLIMB_LOSSY_SPAN;
+    for _ in 0..100_000 {
+        let Some(req) = pending.take() else { break };
+        rounds += 1;
+        let lossy = rounds > FAST_CLIMB_CLEAN_LEAD
+            && rounds <= loss_end
+            && (rounds - FAST_CLIMB_CLEAN_LEAD) % 2 == 1;
+        let act = sender.on_request(&unpack_resource_req(&req).expect("decode REQ"));
+        if let Some(hmu) = &act.hmu {
+            let (_h, seg, hm) = unpack_resource_hmu(hmu).expect("hmu");
+            rx.on_hashmap_update(seg, &hm);
+        }
+        let (mut ready, mut need_request) = (false, false);
+        for (i, p) in act.parts.iter().enumerate() {
+            now += p.len() as f64 / RATE_LINK_FAST;
+            if lossy && i == 0 {
+                fast_rounds_at_first_loss.get_or_insert(rx.rate_rounds().0);
+                continue;
+            }
+            match rx.on_part_at(p, now) {
+                PartOutcome::ReadyToAssemble => ready = true,
+                PartOutcome::NeedRequest => need_request = true,
+                _ => {}
+            }
+        }
+        if rounds > FAST_CLIMB_CLEAN_LEAD {
+            lowest_ceiling = lowest_ceiling.min(rx.window().1);
+        }
+        if ready {
+            let window_max = rx.window().1;
+            match rx.assemble(|s| Some(s.to_vec())).expect("assemble") {
+                AssembleOutcome::Complete(a) => {
+                    assert_eq!(a.data, payload, "transfer must be byte-exact");
+                    return FastClimb {
+                        fast_rounds_at_first_loss: fast_rounds_at_first_loss
+                            .expect("the scene lost parts"),
+                        lowest_ceiling,
+                        window_max,
+                    };
+                }
+                AssembleOutcome::Corrupt => panic!("corrupt"),
+            }
+        }
+        if need_request || act.hmu.is_some() {
+            pending = rx.take_request_at(now);
+            now += LATENCY;
+            if pending.is_some() {
+                continue;
+            }
+        }
+        for _ in 0..MAX_SILENCE_WINDOWS {
+            now += PART_RTX_TIMEOUT + TICK_SLACK;
+            match rx.tick(now) {
+                RxTick::Idle => continue,
+                RxTick::Failed => panic!("the scene need not fail"),
+                RxTick::Request(req) => {
+                    pending = Some(req);
+                    now += LATENCY;
+                    break;
+                }
+            }
+        }
+        assert!(pending.is_some(), "the receiver asked again");
+    }
+    panic!("transfer did not converge: rounds={rounds}");
+}
+
+/// TASK-738 regression: a ceiling the losses lowered below
+/// [`WINDOW_MAX_SLOW`] after the fast tier fired climbs back past it on whole
+/// rounds, towards [`WINDOW_MAX_FAST`].
+#[test]
+fn a_ceiling_lowered_after_the_fast_tier_climbs_past_the_slow_one() {
+    let r = fast_tier_then_losses();
+    // The scene: the tier fired before the losses, and they took the
+    // ceiling below the slow tier's.
+    assert_eq!(
+        r.fast_rounds_at_first_loss, FAST_RATE_THRESHOLD,
+        "the fast tier fired before the losses: {r:?}"
+    );
+    assert!(
+        r.lowest_ceiling < WINDOW_MAX_SLOW,
+        "the losses took the ceiling below the slow tier's: {r:?}"
+    );
+    assert!(
+        r.window_max > WINDOW_MAX_SLOW,
+        "the ceiling climbed past the slow tier's: {r:?}"
+    );
+    // Measured: from 8 back to 55 by assembly.
+    assert_eq!((r.lowest_ceiling, r.window_max), (8, 55), "{r:?}");
+}
