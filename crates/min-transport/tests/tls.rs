@@ -15,7 +15,7 @@ use min_transport::obfs::{client_handshake, ObfsParams, ServerObfs};
 use min_transport::tls::{OpensslConnector, TlsIdentity};
 use min_transport::{
     install_tls_connector, serve_obfs, ClientEvent, ClientObfs, IncomingPacket, ServerEvent,
-    ServerHandle, TcpAnnounceClient,
+    ServerHandle, TcpAnnounceClient, WrapperError,
 };
 use openssl::ssl::{Ssl, SslConnector, SslMethod, SslVerifyMode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -47,7 +47,7 @@ async fn tls_node() -> (ServerHandle, String, String, String) {
         .unwrap()
         .with_tls(&identity)
         .unwrap();
-    let w = obfs.link_value();
+    let w = obfs.link_value().unwrap();
     let server = serve_obfs("127.0.0.1:0", None, Some(obfs)).await.unwrap();
     let addr = server.local_addr.to_string();
     (server, addr, w, identity.pin_hex().unwrap())
@@ -125,6 +125,29 @@ async fn pinned_client_reaches_the_node_and_the_node_answers() {
         .unwrap()
         .expect("no answer from the node");
     assert_eq!(got.to_bytes(), back.to_bytes());
+}
+
+/// TASK-768 switched bare `n1` off, not `t1`: a `t1` node still issues
+/// its link and a client still takes it, and the same node's bare `n1`
+/// value is refused.
+#[tokio::test]
+async fn t1_is_issued_and_taken_while_bare_n1_is_off() {
+    let identity = TlsIdentity::generate("203.0.113.7").unwrap();
+    let obfs = ServerObfs::new(StaticKey::generate(), params())
+        .unwrap()
+        .with_tls(&identity)
+        .unwrap();
+    let w = obfs.link_value().expect("a t1 node issues its link");
+    assert!(w.starts_with("t1."), "{w}");
+    let client = ClientObfs::parse(&w)
+        .expect("a t1 link is taken")
+        .with_tls_fields(Some(&identity.pin_hex().unwrap()), None)
+        .unwrap();
+    assert_eq!(client.tls().unwrap().pin, Some(identity.pin().unwrap()));
+    assert_eq!(
+        ClientObfs::parse(&obfs.bare_n1_link_value()),
+        Err(WrapperError::BareN1Off)
+    );
 }
 
 #[tokio::test]
@@ -214,7 +237,7 @@ async fn garbage_inside_tls_gets_400_and_a_close() {
 async fn an_n1_hello_for_another_node_is_not_a_peer() {
     let (mut server, addr, _, _) = tls_node().await;
     let other = ServerObfs::new(StaticKey::generate(), params()).unwrap();
-    let wrong = ClientObfs::parse(&other.link_value()).unwrap();
+    let wrong = ClientObfs::parse_allowing_bare_n1(&other.bare_n1_link_value()).unwrap();
     let mut tls = foreign_tls(&addr).await;
     let handshake = tokio::time::timeout(WINDOW, client_handshake(&mut tls, &wrong))
         .await

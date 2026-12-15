@@ -93,7 +93,7 @@ async fn tls_node() -> (ServerHandle, String, String) {
         .unwrap()
         .with_tls(&identity)
         .unwrap();
-    let w = obfs.link_value();
+    let w = obfs.link_value().unwrap();
     let node = serve_obfs("127.0.0.1:0", None, Some(obfs)).await.unwrap();
     (node, w, identity.pin_hex().unwrap())
 }

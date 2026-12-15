@@ -204,7 +204,7 @@ fn prepare(home: &NodeHome, args: &ServeArgs, detected: Option<IpAddr>) -> Resul
     } else {
         let tls = super::load_or_create_tls_identity_at(&home.tls(), &host)?;
         let obfs = super::load_or_create_wrap_state_at(&home.wrap())?.with_tls(&tls)?;
-        let value = obfs.link_value();
+        let value = obfs.link_value()?;
         (Some(obfs), Some(value), Some(tls.pin_hex()?))
     };
     let id_hex = match role {

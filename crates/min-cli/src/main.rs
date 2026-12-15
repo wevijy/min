@@ -52,6 +52,7 @@ use min_transport::start_ble_transport;
 use min_transport::tls::TlsIdentity;
 use min_transport::{
     ClientObfs, Iface, IncomingPacket, MultiTransport, ObfsParams, ServerObfs, TcpAnnounceClient,
+    WrapperError,
 };
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -217,8 +218,8 @@ enum Command {
         /// Timeout for waiting for confirmation of `--expect-id` (path response).
         #[arg(long, default_value_t = 15)]
         id_timeout: u64,
-        /// Serve only through the `n1` wrapper, with the key and
-        /// ranges of `<identity>.wrap` (created by `node-link --wrap`).
+        /// Bare `n1` — the wrapper without TLS. Switched off (TASK-768):
+        /// refused with an error; serve `--tls` instead.
         #[arg(long, requires = "listen", conflicts_with_all = ["server", "auto"])]
         wrap: bool,
         /// The link's `w=` value; the connection is wrapped and
@@ -236,8 +237,8 @@ enum Command {
         #[arg(long, requires = "wrapper")]
         sni: Option<String>,
         /// The public `ip:port` this wrapped node announces,
-        /// so saved links follow it when the address rotates. Needs `--wrap`
-        /// or `--tls`: the client trusts it only after that key answers there.
+        /// so saved links follow it when the address rotates. Needs `--tls`:
+        /// the client trusts it only after that key answers there.
         #[arg(long, requires = "listen")]
         public_endpoint: Option<std::net::SocketAddr>,
         /// TASK-458: where files pulled from a peer are saved: a `card-add`
@@ -289,9 +290,8 @@ enum Command {
         /// The `n=` label: a signature of who gives the link, NOT the node name (§3.8.4 item 7).
         #[arg(long)]
         label: Option<String>,
-        /// Add `w=` — the `n1` wrapper of this node. The key and
-        /// ranges are made once and kept in `<identity>.wrap`; serve them
-        /// with `run --listen --wrap`.
+        /// Bare `n1` — the wrapper without TLS. Switched off (TASK-768):
+        /// refused with an error; give `--tls` instead.
         #[arg(long)]
         wrap: bool,
         /// `w=t1…&k=…` — the wrapper inside TLS. The certificate is
@@ -438,7 +438,7 @@ async fn main() -> Result<()> {
                 let wrap = if tls {
                     Some(load_wrap_state(&identity)?.with_tls(&load_tls_identity(&identity)?)?)
                 } else if wrap {
-                    Some(load_wrap_state(&identity)?)
+                    return Err(WrapperError::BareN1Off).context("--wrap");
                 } else {
                     None
                 };
@@ -598,12 +598,8 @@ fn load_wrap_state(name: &str) -> Result<ServerObfs> {
 
 /// [`load_wrap_state`] from the file at `path`.
 fn load_wrap_state_at(path: &std::path::Path) -> Result<ServerObfs> {
-    let state = std::fs::read_to_string(path).with_context(|| {
-        format!(
-            "read {} — create it with `node-link --wrap`",
-            path.display()
-        )
-    })?;
+    let state = std::fs::read_to_string(path)
+        .with_context(|| format!("read {} — create it with `node-link --tls`", path.display()))?;
     ServerObfs::from_state(&state).with_context(|| format!("parse {}", path.display()))
 }
 
@@ -617,7 +613,7 @@ fn endpoint_hint(
     let Some(addr) = public else {
         return Ok(None);
     };
-    let wrap = wrap.context("--public-endpoint needs --wrap or --tls")?;
+    let wrap = wrap.context("--public-endpoint needs --tls")?;
     Ok(Some(min_node::profile::EndpointHint {
         node_key: wrap.public_key(),
         addr,
@@ -833,10 +829,10 @@ fn identity_show(name: Option<String>, app: String, aspect: Vec<String>) -> Resu
 /// NET-RENDEZVOUS item 1: prints `min://node?h=&p=&id=&n=` (§3.8.1) for the
 /// current node.
 ///
-/// `w` (`--wrap` → `n1`, `--tls` → `t1`) and, for `t1`, the pin `k` come from
-/// the node's own state, so the printed link matches what `run` serves. The
-/// link goes to stdout, its QR (§3.8.8) to stderr, so `> file` keeps the link
-/// alone.
+/// `w` (`--tls` → `t1`; `--wrap`, bare `n1`, is refused since TASK-768)
+/// and the pin `k` come from the node's own state, so the printed link
+/// matches what `run` serves. The link goes to stdout, its QR (§3.8.8) to
+/// stderr, so `> file` keeps the link alone.
 ///
 /// `id` is included only when `propagation.enabled`: by the format (§3.8.1)
 /// the field means "the dest-hash of the node for propagation", and without this role the node
@@ -856,6 +852,9 @@ fn node_link(
     if host.trim().is_empty() {
         anyhow::bail!("--host must not be empty");
     }
+    if wrap {
+        return Err(WrapperError::BareN1Off).context("--wrap");
+    }
 
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
@@ -871,12 +870,7 @@ fn node_link(
     let (wrapper, pin) = if tls {
         let identity = load_or_create_tls_identity(&identity_name, &host)?;
         let obfs = load_or_create_wrap_state(&identity_name)?.with_tls(&identity)?;
-        (Some(obfs.link_value()), Some(identity.pin_hex()?))
-    } else if wrap {
-        (
-            Some(load_or_create_wrap_state(&identity_name)?.link_value()),
-            None,
-        )
+        (Some(obfs.link_value()?), Some(identity.pin_hex()?))
     } else {
         (None, None)
     };
@@ -1882,7 +1876,7 @@ mod tests {
         let hint = endpoint_hint(Some(&wrap), Some(addr)).unwrap().unwrap();
         assert_eq!(hint.addr, addr);
         // `w=n1.<pub>.…`: the hint names the key the link names.
-        let link = wrap.link_value();
+        let link = wrap.bare_n1_link_value();
         assert_eq!(
             Some(hex::encode(hint.node_key).as_str()),
             link.split('.').nth(1)
@@ -1980,7 +1974,7 @@ mod tests {
         let link = format_node_link(
             "2001:db8::1",
             65535,
-            Some(&obfs.link_value()),
+            Some(&obfs.bare_n1_link_value()),
             Some(&"a".repeat(64)),
             Some(&"b".repeat(48)),
             Some("thirty-two-characters-label-here"),
@@ -1996,14 +1990,32 @@ mod tests {
     #[test]
     fn node_link_carries_the_wrapper_verbatim() {
         let obfs = ServerObfs::new(StaticKey::generate(), ObfsParams::random()).unwrap();
-        let w = obfs.link_value();
+        let w = obfs.bare_n1_link_value();
         let uri = format_node_link("203.0.113.7", 443, Some(&w), None, None, None);
         assert_eq!(uri, format!("min://node?h=203.0.113.7&p=443&w={w}"));
         let carried = uri.split("&w=").nth(1).unwrap();
         assert_eq!(
-            ClientObfs::parse(carried).unwrap(),
-            ClientObfs::parse(&w).unwrap()
+            ClientObfs::parse_allowing_bare_n1(carried).unwrap(),
+            ClientObfs::parse_allowing_bare_n1(&w).unwrap()
         );
+    }
+
+    /// TASK-768: `node-link --wrap` asks for bare `n1`, which is switched
+    /// off: refused before any state is read or made, with the reason.
+    #[test]
+    fn node_link_refuses_bare_n1_before_touching_state() {
+        let err = node_link(
+            "task-768-no-such-identity".into(),
+            "203.0.113.7".into(),
+            443,
+            None,
+            true,
+            false,
+            &Config::default(),
+        )
+        .expect_err("node-link --wrap issued a link");
+        let text = format!("{err:#}");
+        assert!(text.contains("--wrap") && text.contains("\"t1\""), "{text}");
     }
 
     #[test]
@@ -2013,7 +2025,7 @@ mod tests {
             .unwrap()
             .with_tls(&identity)
             .unwrap();
-        let (w, k) = (obfs.link_value(), identity.pin_hex().unwrap());
+        let (w, k) = (obfs.link_value().unwrap(), identity.pin_hex().unwrap());
         let uri = format_node_link("203.0.113.7", 443, Some(&w), Some(&k), None, None);
         assert_eq!(uri, format!("min://node?h=203.0.113.7&p=443&w={w}&k={k}"));
         let client = ClientObfs::parse(&w)
