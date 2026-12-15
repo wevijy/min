@@ -655,7 +655,8 @@ fn seeds_from_env() -> u64 {
 }
 
 /// The benches' wire: `ARM` (ble | wifi | tcp), then `BPS`, `LOSSLESS=1`,
-/// `QDEPTH`, `TEXT_BYTES`, `FILE_KIB`, `NO_TEXTS=1`, `FIELD_REASM=1` over it.
+/// `QDEPTH`, `TEXT_BYTES`, `FILE_KIB`, `NO_TEXTS=1`, `FIELD_REASM=1`,
+/// `LATENCY_MS`, `EDGE=auto` over it.
 fn wire_from_env() -> Wire {
     let arm = std::env::var("ARM").unwrap_or_else(|_| "ble".into());
     let mut wire = match arm.as_str() {
@@ -687,6 +688,16 @@ fn wire_from_env() -> Wire {
     }
     if env_u64("NO_TEXTS") == Some(1) {
         wire.texts = false;
+    }
+    // TASK-757: the edge's one-way delay, and the interface its medium
+    // stands for (`EDGE=auto`: AutoInterface, the Link MTU of Wi-Fi).
+    if let Some(ms) = env_u64("LATENCY_MS") {
+        wire.link.latency_ms = ms;
+    }
+    if std::env::var("EDGE").as_deref() == Ok("auto") {
+        if let Some(m) = wire.medium.as_mut() {
+            m.edge_kind = min_sim::EdgeKind::Auto;
+        }
     }
     // TASK-741: the BLE preset runs the field's reassembler; `0` is the
     // per-packet model.
