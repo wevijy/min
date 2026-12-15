@@ -39,7 +39,7 @@ object AccountPrefs {
         "phrase_check_pending", // PhraseCheckFlag
     )
 
-    /** Account keys by family: `group.<gid>.*` (GroupStore), `profile.<name>.*` (ProfileStore). */
+    /** Account keys by family: `group.<gid>.*` (GroupStore), `profile.*` (ProfileStore). */
     private val ACCOUNT_PREFIXES = listOf("group.", "profile.")
 
     /** The address book's list ([ContactStore]). */

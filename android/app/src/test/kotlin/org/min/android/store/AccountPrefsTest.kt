@@ -87,7 +87,8 @@ class AccountPrefsTest {
         MinNotifications.ensureChannels(app)
         FileDoneNotice(app, 1, { NotificationContent.NAME }, { false }, { false }, prefs) { it }
             .onEvent(offer(peer), backgrounded = false)
-        val written = prefs.keys()
+        // TASK-773: the profile's tag secret is the phone's (the test below names it).
+        val written = prefs.keys() - MinApp.KEY_PROFILE_TAG_SECRET
         // The plain prefs: the phrase check owed.
         val plain = app.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
         PhraseCheckFlag(plain).pending = true

@@ -119,7 +119,7 @@ class AccountSettingsTest {
     fun a_backup_carries_the_account_settings() {
         myAccountsSettings()
         val expected = settings()
-        val backup = AccountSettings.snapshot(prefs, sealed())
+        val backup = AccountSettings.snapshot(prefs, sealed(), "Me")
         val scenes = listOf(
             Triple("the same account, this phone", false, mine),
             Triple("another account's phone", false, other),
@@ -156,7 +156,7 @@ class AccountSettingsTest {
     @Test
     fun a_cut_settings_snapshot_is_not_applied() {
         myAccountsSettings()
-        val good = AccountSettings.snapshot(prefs, sealed())
+        val good = AccountSettings.snapshot(prefs, sealed(), "Me")
         anotherPhone(fresh = false)
         val before = settings()
         assertEquals(null, AccountSettings.restoreSnapshot(good.copyOf(good.size - 2), prefs, sealed()))
