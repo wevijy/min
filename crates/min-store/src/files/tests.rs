@@ -1533,3 +1533,57 @@ fn a_waiting_pull_drops_its_key_copy() {
         "a restart goes on downloading"
     );
 }
+
+/// TASK-770: under the lock a file whose reference waits in the spool is
+/// pulled with no row; the sweep leaves its partial and sealed files until
+/// the unlock, when the drain writes the row. The control is the same store
+/// unlocked: the sweep takes both.
+#[test]
+fn a_locked_store_sweeps_no_rowless_file() {
+    let mut scene = Scene::new("sweep-locked");
+    let dir = scene.dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = Duration::from_millis(UNREFERENCED_GRACE_MS as u64 + 60_000);
+    let pulling = pulling_file_path(&dir, &[0x77; FILE_ID_LEN]);
+    let sealed = sealed_path(&dir, &[0x78; FILE_ID_LEN]);
+    for path in [&pulling, &sealed] {
+        std::fs::write(path, b"x").unwrap();
+        age(path, old);
+    }
+    scene.store.lock();
+    scene.store.files_gc(NOW).unwrap();
+    assert!(
+        pulling.exists() && sealed.exists(),
+        "locked, a rowless pull stays"
+    );
+    scene.store.unlock(DEK);
+    scene.store.files_gc(NOW).unwrap();
+    assert!(
+        !pulling.exists() && !sealed.exists(),
+        "control: unlocked, the sweep takes them"
+    );
+}
+
+/// TASK-770: a pull that ended under the lock is recorded done with its
+/// segments, once; the file reads as held.
+#[test]
+fn a_pull_done_under_the_lock_is_recorded_done_once() {
+    let scene = Scene::new("pull-done-locked");
+    let store = &scene.store;
+    let held = reference(0xB7, 0x07);
+    store
+        .file_record_reference(&held, "big.bin", "application/octet-stream", NOW)
+        .unwrap();
+    assert!(store
+        .file_transfer_record_done(&held.file_id, &PEER, None, 6, NOW)
+        .unwrap());
+    assert!(!store
+        .file_transfer_record_done(&held.file_id, &[0x11; ADDRESS_LEN], None, 1, NOW + 1)
+        .unwrap());
+    let pull = store.file_transfer(&held.file_id).unwrap().unwrap();
+    assert_eq!(
+        (pull.state, pull.next_segment, pull.peer),
+        (TransferState::Done, 6, PEER)
+    );
+    assert!(store.file_held(&held.file_id).unwrap());
+}

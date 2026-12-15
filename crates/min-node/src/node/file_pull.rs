@@ -406,7 +406,7 @@ fn may_download(
     rate: Option<u64>,
     now_ms: i64,
     events_tx: &Option<EventSink>,
-    state: &NodeLoopState,
+    state: &mut NodeLoopState,
 ) -> bool {
     let received = received_of(t, t.next_segment);
     let tapped = t.state != TransferState::Offered;
@@ -420,20 +420,13 @@ fn may_download(
     let decision = match file_policy(query, &state.device.file_limits) {
         // TASK-581: a request not accepted yet downloads nothing by itself,
         // whatever the size; a store that cannot say holds it too.
-        FileDecision::Allow
-            if !tapped && !matches!(state.store.is_contact_request(&t.peer), Ok(false)) =>
-        {
-            FileDecision::AskToDownload
-        }
+        FileDecision::Allow if !tapped && may_be_request(t, state) => FileDecision::AskToDownload,
         decision => decision,
     };
     let (next, status) = match decision {
         FileDecision::Allow => {
             if t.state == TransferState::Offered {
-                let _ =
-                    state
-                        .store
-                        .file_transfer_set(&t.file_id, TransferState::Downloading, now_ms);
+                let _ = set_state(state, &t.file_id, TransferState::Downloading, now_ms);
             }
             return true;
         }
@@ -452,7 +445,7 @@ fn may_download(
             },
         ),
     };
-    if let Err(e) = state.store.file_transfer_set(&t.file_id, next, now_ms) {
+    if let Err(e) = set_state(state, &t.file_id, next, now_ms) {
         warn!(error = %e, "TASK-333: pull state not recorded");
     }
     info!(
@@ -468,6 +461,7 @@ fn may_download(
 /// downloads without a Link in flight gets one.
 pub(super) async fn start_pulls<T: Transport>(
     clock: Clock,
+    me: &PrivateIdentity,
     my_lxmf_dest: &Destination,
     transport: &T,
     events_tx: &Option<EventSink>,
@@ -485,15 +479,21 @@ pub(super) async fn start_pulls<T: Transport>(
     if state.store.is_locked() && !state.device.background_delivery {
         return;
     }
+    // TASK-770: and the references that arrived under the lock, which wait
+    // in the spool sealed to this node.
+    if state.store.is_locked() {
+        read_locked_refs(me, state);
+    }
     let now = tokio::time::Instant::now();
     let now_ms = clock.unix_ms_i64();
-    let pending = match state.store.file_transfers_pending() {
+    let mut pending = match state.store.file_transfers_pending() {
         Ok(pending) => pending,
         Err(e) => {
             tracing::debug!(error = %e, "TASK-333: pulls not listed");
             return;
         }
     };
+    pending.extend(state.file_pulls.locked.pending());
     for t in pending {
         if !may_run(&t.file_id, state) {
             continue;
@@ -585,8 +585,119 @@ fn may_run(file_id: &FileId, state: &NodeLoopState) -> bool {
     if !state.store.is_locked() {
         return true;
     }
+    // TASK-770: a reference read out of the spool carries its key.
     state.device.background_delivery
-        && matches!(state.store.file_transfer_key_copy(file_id), Ok(Some(_)))
+        && (state.file_pulls.locked.contains(file_id)
+            || matches!(state.store.file_transfer_key_copy(file_id), Ok(Some(_))))
+}
+
+/// TASK-581: whether the sender of `t` may be a contact request not
+/// accepted yet, so its file waits for a tap. TASK-770: for a reference read
+/// out of the spool under the lock, the request mark is read in the clear,
+/// and a sender whose card was adopted under the lock counts as one.
+fn may_be_request(t: &FileTransfer, state: &NodeLoopState) -> bool {
+    if state.file_pulls.locked.contains(&t.file_id) {
+        return state.file_pulls.locked.is_request(&t.peer)
+            || !matches!(state.store.is_contact_request_in_clear(&t.peer), Ok(false));
+    }
+    !matches!(state.store.is_contact_request(&t.peer), Ok(false))
+}
+
+/// TASK-770: read the spool rows written since the last read and hold the
+/// pull of each file reference in them that the store has no row for. The
+/// rows stay sealed on the disk; what is read lives in memory only.
+fn read_locked_refs(me: &PrivateIdentity, state: &mut NodeLoopState) {
+    let rows = match state
+        .store
+        .spool_list_after(state.file_pulls.locked.scanned_to())
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::debug!(error = %e, "TASK-770: spool not read for file references");
+            return;
+        }
+    };
+    for (id, sealed) in rows {
+        state.file_pulls.locked.note_scanned(id);
+        match crate::spool::unseal(me, &sealed) {
+            Ok(crate::spool::SpoolEntry::CardAdopt(card)) => {
+                state.file_pulls.locked.note_request(card.peer);
+            }
+            Ok(crate::spool::SpoolEntry::Lxmf(rec)) => {
+                if let Some(reference) = rec.file_ref.as_deref() {
+                    hold_locked_ref(rec.source_hash, reference, state);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// TASK-770: hold the pull of `reference`, sent by `peer`, unless the store
+/// knows the file (its own pull goes on by TASK-484's key copy) or it is
+/// whole on the disk already. A partial file left by an earlier run under
+/// the lock gives where the pull resumes.
+fn hold_locked_ref(
+    peer: [u8; min_identity::ADDRESS_LEN],
+    reference: &min_lxmf::FileRef,
+    state: &mut NodeLoopState,
+) {
+    let file_id = *reference.file_id();
+    if state.file_pulls.locked.contains(&file_id)
+        || !matches!(state.store.file_shape(&file_id), Ok(None))
+    {
+        return;
+    }
+    let Ok(dir) = state.store.files_dir() else {
+        return;
+    };
+    if sealed_file_path(&dir, &file_id).exists() {
+        return;
+    }
+    let (size, chunk_len) = (reference.size(), reference.chunk_len());
+    let held = std::fs::metadata(pulling_file_path(&dir, &file_id)).map_or(0, |m| m.len());
+    let transfer = FileTransfer {
+        file_id,
+        peer,
+        state: TransferState::Offered,
+        next_segment: fp::segments_held(size, chunk_len, held),
+        slow_accepted: false,
+        size,
+        chunk_len,
+        holder: reference.holder().copied(),
+    };
+    info!(
+        file_id = %hex::encode(file_id),
+        from_segment = transfer.next_segment,
+        "TASK-770: a file reference that came under the lock is pulled from its sealed copy"
+    );
+    state.file_pulls.locked.insert(fp::LockedPull {
+        transfer,
+        key: zeroize::Zeroizing::new(*reference.file_key()),
+    });
+}
+
+/// TASK-770: the pull of `file_id`: the store's row, or the one held for a
+/// reference read out of the spool under the lock.
+fn transfer_of(state: &NodeLoopState, file_id: &FileId) -> Option<FileTransfer> {
+    state
+        .file_pulls
+        .locked
+        .transfer(file_id)
+        .or_else(|| state.store.file_transfer(file_id).ok().flatten())
+}
+
+/// TASK-770: [`min_store::Store::file_transfer_set`], for a held pull too.
+fn set_state(
+    state: &mut NodeLoopState,
+    file_id: &FileId,
+    to: TransferState,
+    now_ms: i64,
+) -> min_store::Result<bool> {
+    if state.file_pulls.locked.set_state(file_id, to) {
+        return Ok(true);
+    }
+    state.store.file_transfer_set(file_id, to, now_ms)
 }
 
 /// TASK-484 (decision 2026-10-27): the store is about to lock. With
@@ -669,6 +780,10 @@ fn pull_key(
             Err(e) => Err(e.to_string()),
         };
     }
+    // TASK-770: a reference read out of the spool carries its key.
+    if let Some(key) = state.file_pulls.locked.key(file_id) {
+        return Ok(key);
+    }
     let sealed = state
         .store
         .file_transfer_key_copy(file_id)
@@ -708,8 +823,8 @@ async fn send_request<T: Transport>(
         state.file_pulls.end(&link_id, None);
         return None;
     }
-    let row = match state.store.file_transfer(&file_id) {
-        Ok(Some(row)) if row.state == TransferState::Downloading => row,
+    let row = match transfer_of(state, &file_id) {
+        Some(row) if row.state == TransferState::Downloading => row,
         _ => {
             state.file_pulls.end(&link_id, None);
             return None;
@@ -854,8 +969,7 @@ pub(super) async fn on_answer<T: Transport>(
             return;
         }
     };
-    let (Ok(Some(row)), Ok(dir)) = (state.store.file_transfer(&file_id), state.store.files_dir())
-    else {
+    let (Some(row), Ok(dir)) = (transfer_of(state, &file_id), state.store.files_dir()) else {
         state.file_pulls.end(&link_id, None);
         return;
     };
@@ -885,14 +999,14 @@ pub(super) async fn on_answer<T: Transport>(
     .await;
     match written {
         Ok(Written::Segment { last, bytes }) => {
-            let _ = state
-                .store
-                .file_transfer_advance(&file_id, segment + 1, now_ms);
-            state.file_pulls.note_written(&link_id, bytes, now);
-            if last {
+            if !state.file_pulls.locked.advance(&file_id, segment + 1) {
                 let _ = state
                     .store
-                    .file_transfer_set(&file_id, TransferState::Done, now_ms);
+                    .file_transfer_advance(&file_id, segment + 1, now_ms);
+            }
+            state.file_pulls.note_written(&link_id, bytes, now);
+            if last {
+                let _ = set_state(state, &file_id, TransferState::Done, now_ms);
                 // TASK-464: what this Link carried and how long it took; a
                 // pull resumed from an earlier Link counts only its own part.
                 let pull = state.file_pulls.get(&link_id);
@@ -944,7 +1058,9 @@ pub(super) async fn on_answer<T: Transport>(
                 file_id = %hex::encode(file_id),
                 "TASK-333: partial file shorter than its progress — the pull starts over"
             );
-            let _ = state.store.file_transfer_restart(&file_id, now_ms);
+            if !state.file_pulls.locked.restart(&file_id) {
+                let _ = state.store.file_transfer_restart(&file_id, now_ms);
+            }
             end_for_retry(&link_id, now, events_tx, state);
         }
         Ok(Written::Corrupt) => {
@@ -953,9 +1069,7 @@ pub(super) async fn on_answer<T: Transport>(
                 segment,
                 "TASK-333: a served segment did not open — the pull stops"
             );
-            let _ = state
-                .store
-                .file_transfer_set(&file_id, TransferState::Refused, now_ms);
+            let _ = set_state(state, &file_id, TransferState::Refused, now_ms);
             state.file_pulls.end(&link_id, None);
             note(
                 events_tx,
@@ -1038,12 +1152,7 @@ pub(super) fn on_response(
             // TASK-336: with a holder, one refusal turns to the other
             // source; the holder may not have the whole file yet, or the
             // sender may have dropped its copy.
-            let has_holder = state
-                .store
-                .file_transfer(&pull.file_id)
-                .ok()
-                .flatten()
-                .is_some_and(|t| t.holder.is_some());
+            let has_holder = transfer_of(state, &pull.file_id).is_some_and(|t| t.holder.is_some());
             if has_holder
                 && !state
                     .file_pulls
@@ -1051,7 +1160,8 @@ pub(super) fn on_response(
             {
                 return;
             }
-            let _ = state.store.file_transfer_set(
+            let _ = set_state(
+                state,
                 &pull.file_id,
                 TransferState::Refused,
                 clock.unix_ms_i64(),
@@ -1242,12 +1352,12 @@ mod request_tests {
         );
 
         assert!(
-            !may_download(&file, None, 3, &None, &state),
+            !may_download(&file, None, 3, &None, &mut state),
             "a request downloaded"
         );
         assert!(state.store.contact_request_accept(&PEER).unwrap());
         assert!(
-            may_download(&file, None, 4, &None, &state),
+            may_download(&file, None, 4, &None, &mut state),
             "control: accepted, it downloads"
         );
 
@@ -1256,7 +1366,7 @@ mod request_tests {
             ..offered([0x22; ADDRESS_LEN])
         };
         assert!(
-            may_download(&tapped, None, 5, &None, &state),
+            may_download(&tapped, None, 5, &None, &mut state),
             "a tap is never held"
         );
     }

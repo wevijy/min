@@ -428,7 +428,8 @@ impl Store {
     /// Delete every file no live message refers to and older than
     /// [`UNREFERENCED_GRACE_MS`], then sweep the directory of files with no
     /// row (a crash between the row and the unlink, or mid-seal) older than
-    /// the same grace by their mtime. `now_ms` is wall-clock
+    /// the same grace by their mtime; not while the store is locked
+    /// (TASK-770). `now_ms` is wall-clock
     /// ([`crate::now_ms`]), the axis rows are written in. Returns the rows
     /// deleted. An in-memory store has nothing to sweep.
     pub fn files_gc(&self, now_ms: i64) -> Result<usize> {
@@ -451,7 +452,11 @@ impl Store {
             remove_if_present(&sealed_path(&dir, id))?;
             remove_if_present(&pulling_file_path(&dir, id))?;
         }
-        self.sweep_rowless(&dir)?;
+        // TASK-770: under the lock a file whose reference waits in the
+        // spool is pulled with no row yet; the drain writes it at the unlock.
+        if !self.is_locked() {
+            self.sweep_rowless(&dir)?;
+        }
         Ok(gone.len())
     }
 

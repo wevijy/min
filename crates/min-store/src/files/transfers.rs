@@ -172,6 +172,41 @@ impl Store {
         Ok(inserted == 1)
     }
 
+    /// TASK-770: a file reference went into the spool under the lock; the
+    /// node reads it from there at its next step, as it starts an offered
+    /// pull ([`Self::take_file_offered`]).
+    pub fn note_file_offered(&self) {
+        self.file_offered.set(true);
+    }
+
+    /// TASK-770: the pull of `file_id` ended under the lock, before the
+    /// store had its row: record it done, `segments` written, as a pull
+    /// that ended unlocked leaves it. `Ok(false)` when a pull of the file is
+    /// already recorded. The file's row must exist.
+    pub fn file_transfer_record_done(
+        &self,
+        file_id: &[u8; FILE_ID_LEN],
+        peer: &[u8; ADDRESS_LEN],
+        holder: Option<&[u8; ADDRESS_LEN]>,
+        segments: u64,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let inserted = self.conn.execute(
+            "INSERT OR IGNORE INTO file_transfers \
+             (file_id, peer, state, next_segment, updated_at_ms, holder) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                &file_id[..],
+                &peer[..],
+                TransferState::Done.code(),
+                segments as i64,
+                now_ms,
+                holder.map(|h| &h[..])
+            ],
+        )?;
+        Ok(inserted == 1)
+    }
+
     /// TASK-355: whether a pull was offered since the last call. The node
     /// asks after each step, so a file under the auto-download threshold
     /// starts when its reference arrives rather than at the next outbox tick.

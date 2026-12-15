@@ -1299,7 +1299,15 @@ pub async fn node_loop<T: Transport>(
         // TASK-355: a reference the last turn recorded starts its pull now,
         // not at the next outbox tick.
         if state.store.take_file_offered() {
-            file_pull::start_pulls(clock, &my_lxmf_dest, &transport, &events_tx, &mut state).await;
+            file_pull::start_pulls(
+                clock,
+                &me,
+                &my_lxmf_dest,
+                &transport,
+                &events_tx,
+                &mut state,
+            )
+            .await;
         }
         state
             .pairs
@@ -1449,7 +1457,8 @@ pub async fn node_loop<T: Transport>(
                 &mut state,
             )
             .await;
-            file_pull::start_pulls(clock, &my_lxmf_dest, &transport, &events_tx, &mut state).await;
+            file_pull::start_pulls(clock, &me, &my_lxmf_dest, &transport, &events_tx, &mut state)
+                .await;
             file_put::start_uploads(clock, &my_lxmf_dest, &transport, &events_tx, &mut state).await;
         }
 

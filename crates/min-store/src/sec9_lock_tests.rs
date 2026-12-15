@@ -139,6 +139,26 @@ fn spool_works_while_locked() {
     );
 }
 
+/// TASK-770: a node under the lock reads only the spool rows after the
+/// last it read.
+#[test]
+fn spool_lists_the_rows_after_an_id() {
+    let path = tmp_db_path("spool_after.db");
+    let mut store = Store::open(&path, Some(dek())).unwrap();
+    store.lock();
+    let id1 = store.spool_append(b"one", 1_000).unwrap();
+    let id2 = store.spool_append(b"two", 2_000).unwrap();
+    assert_eq!(
+        store.spool_list_after(0).unwrap(),
+        store.spool_list().unwrap()
+    );
+    assert_eq!(
+        store.spool_list_after(id1).unwrap(),
+        vec![(id2, b"two".to_vec())]
+    );
+    assert!(store.spool_list_after(id2).unwrap().is_empty());
+}
+
 /// The spool survives a restart (written while locked, read after reopen+unlock).
 #[test]
 fn spool_persists_across_reopen() {

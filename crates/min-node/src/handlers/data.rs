@@ -810,6 +810,9 @@ fn record_file_reference(
     now_ms: i64,
 ) -> Option<[u8; min_lxmf::FILE_REF_ID_LEN]> {
     let file = file?;
+    // TASK-770: a file the store has no row for may have been pulled under
+    // the lock from the spooled reference; its row takes that up below.
+    let new_file = matches!(store.file_shape(file.file_id()), Ok(None));
     let sealed = min_store::files::SealedFile {
         file_id: *file.file_id(),
         file_key: zeroize::Zeroizing::new(*file.file_key()),
@@ -834,6 +837,9 @@ fn record_file_reference(
             {
                 warn!(error = %e, "TASK-333: pull of a referenced file not recorded");
             }
+            if new_file {
+                take_up_locked_pull(store, file, peer, now_ms);
+            }
             Some(sealed.file_id)
         }
         Ok(false) => {
@@ -847,6 +853,49 @@ fn record_file_reference(
             tracing::debug!(error = %e, "TASK-332: file reference not recorded");
             None
         }
+    }
+}
+
+/// TASK-770: the row of a file just recorded takes up what a pull under the
+/// lock left on the disk: the sealed file whole (the pull is recorded done)
+/// or a partial one (the pull resumes after the segments it holds). Those
+/// segments were verified under the reference's key, which is the key the
+/// row now holds.
+fn take_up_locked_pull(
+    store: &min_store::Store,
+    file: &min_lxmf::FileRef,
+    peer: &[u8; ADDRESS_LEN],
+    now_ms: i64,
+) {
+    let Ok(dir) = store.files_dir() else {
+        return;
+    };
+    let file_id = file.file_id();
+    let (size, chunk_len) = (file.size(), file.chunk_len());
+    let taken = if min_store::files::sealed_file_path(&dir, file_id).exists() {
+        let segments = crate::file_pull::segment_count(size, chunk_len);
+        store
+            .file_transfer_record_done(file_id, peer, file.holder(), segments, now_ms)
+            .map(|done| done.then_some(segments))
+    } else {
+        let held = std::fs::metadata(min_store::files::pulling_file_path(&dir, file_id))
+            .map_or(0, |m| m.len());
+        let segments = crate::file_pull::segments_held(size, chunk_len, held);
+        if segments == 0 {
+            return;
+        }
+        store
+            .file_transfer_advance(file_id, segments, now_ms)
+            .map(|advanced| advanced.then_some(segments))
+    };
+    match taken {
+        Ok(Some(segments)) => info!(
+            file_id = %hex::encode(file_id),
+            segments,
+            "TASK-770: segments pulled under the lock taken up"
+        ),
+        Ok(None) => {}
+        Err(e) => warn!(error = %e, "TASK-770: segments pulled under the lock not taken up"),
     }
 }
 

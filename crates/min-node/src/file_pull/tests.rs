@@ -622,3 +622,26 @@ fn failed_links_without_progress_back_off_and_progress_resets_them() {
     assert_eq!(pause, PULL_RETRY, "a written segment starts the count over");
     assert!(pulls.end_failed(&LINK, t0).is_none(), "the pull is gone");
 }
+
+/// TASK-770: a partial file left by a pull under the lock resumes after the
+/// segments it holds whole: one byte short of a segment's end holds the
+/// segments before it only. The last segment is never counted held, as
+/// its rename to the sealed file did not happen.
+#[test]
+fn a_partial_file_holds_the_whole_segments_before_its_end() {
+    let (size, chunk) = (3 * MIB + 12_345, FILE_CHUNK_LEN);
+    let count = segment_count(size, chunk);
+    assert_eq!(count, 4, "scene: four segments");
+    assert_eq!(segments_held(size, chunk, 0), 0);
+    for seg in 0..count - 1 {
+        let end = segment_bytes(size, chunk, seg).unwrap().end;
+        assert_eq!(segments_held(size, chunk, end - 1), seg, "short of {seg}");
+        assert_eq!(segments_held(size, chunk, end), seg + 1, "whole {seg}");
+    }
+    let whole = segment_bytes(size, chunk, count - 1).unwrap().end;
+    assert_eq!(
+        segments_held(size, chunk, whole),
+        count - 1,
+        "never the last"
+    );
+}

@@ -199,6 +199,19 @@ pub fn segment_bytes(size: u64, chunk_len: u32, segment: u64) -> Option<Range<u6
     Some(sealed_chunk_offset(chunks.start, chunk_len)..end)
 }
 
+/// TASK-770: the segments a partial file of `held` bytes holds whole, from
+/// the first: where a pull resumes when no row recorded its progress. Never
+/// the last segment: a partial file that holds it was cut before its rename
+/// to the sealed file, so the last is asked again and the rename done then.
+pub fn segments_held(size: u64, chunk_len: u32, held: u64) -> u64 {
+    let last = segment_count(size, chunk_len).saturating_sub(1);
+    (0..last)
+        .take_while(|&segment| {
+            segment_bytes(size, chunk_len, segment).is_some_and(|r| r.end <= held)
+        })
+        .count() as u64
+}
+
 fn header(file_id: &[u8; FILE_ID_LEN], segment: u32) -> [u8; SEGMENT_HEADER_LEN] {
     let mut out = [0u8; SEGMENT_HEADER_LEN];
     out[..FILE_ID_LEN].copy_from_slice(file_id);
@@ -394,6 +407,8 @@ pub struct FilePulls {
     /// TASK-701: stale restarts of each file in a row with no segment
     /// written in between; see [`stale_pause`].
     stale_restarts: HashMap<[u8; FILE_ID_LEN], u32>,
+    /// TASK-770: the pulls whose reference arrived under the lock.
+    pub locked: LockedRefs,
 }
 
 impl FilePulls {
@@ -805,6 +820,9 @@ impl FilePulls {
         self.by_link.is_empty()
     }
 }
+
+mod locked;
+pub use locked::{LockedPull, LockedRefs};
 
 #[cfg(test)]
 mod tests;

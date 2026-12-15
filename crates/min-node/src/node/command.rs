@@ -183,6 +183,8 @@ pub(super) async fn on_command<T: Transport>(
             // key copies the lock minted go now, locked or not.
             if !enabled {
                 super::file_pull::erase_key_copies(state, "background delivery off");
+                // TASK-770: so do the references read out of the spool.
+                state.file_pulls.locked.clear();
             }
         }
         // MSGR-DELIVERY: the toggle for background resend of outgoing
@@ -207,7 +209,7 @@ pub(super) async fn on_command<T: Transport>(
             accept_slow,
         } => {
             if super::file_pull::accept(file_id, accept_slow, clock, events_tx, state) {
-                super::file_pull::start_pulls(clock, my_lxmf_dest, transport, events_tx, state)
+                super::file_pull::start_pulls(clock, me, my_lxmf_dest, transport, events_tx, state)
                     .await;
             }
         }
@@ -593,6 +595,10 @@ pub(super) async fn on_command<T: Transport>(
             // TASK-484: the DEK opens the file keys again; the copies the
             // lock left for the pulls go.
             super::file_pull::erase_key_copies(state, "unlock");
+            // TASK-770: the drain above recorded the references the lock
+            // spooled, and took up what was pulled of them; the store's rows
+            // carry these pulls from now on.
+            state.file_pulls.locked.clear();
             // TASK-542: the held-sends mirror goes back under the DEK.
             super::seal_held_mirror_under_dek(me, &state.store, "unlock");
             // TASK-552: and the queues a locked start left on the disk come up.

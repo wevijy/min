@@ -347,6 +347,22 @@ impl Store {
         Ok(request.unwrap_or(false))
     }
 
+    /// TASK-770: [`Self::is_contact_request`] that also answers under the
+    /// lock: the `request` mark lies in the clear, so reading it needs no
+    /// DEK. Under the lock it does not know a card adopted since the lock
+    /// (the spool keeps that, TASK-620); the caller counts those itself.
+    pub fn is_contact_request_in_clear(&self, peer: &[u8; ADDRESS_LEN]) -> Result<bool> {
+        let request: Option<bool> = self
+            .conn
+            .query_row(
+                "SELECT request FROM rendezvous_secrets WHERE peer = ?1",
+                params![peer.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(request.unwrap_or(false))
+    }
+
     /// TASK-581: every request not accepted yet, oldest first.
     pub fn contact_requests(&self) -> Result<Vec<[u8; ADDRESS_LEN]>> {
         if self.locked {
@@ -722,6 +738,35 @@ mod tests {
         // Declined or blocked: the row and its mark go together.
         assert!(s.rendezvous_forget(&THIRD).unwrap());
         assert!(s.contact_requests().unwrap().is_empty());
+    }
+
+    /// TASK-770: the request mark lies in the clear, so it reads under the
+    /// lock too, where the gated read refuses (the control).
+    #[test]
+    fn the_request_mark_reads_in_the_clear_under_the_lock() {
+        let path =
+            std::env::temp_dir().join(format!("min-store-request-clear-{}.db", std::process::id()));
+        let mut s = Store::open(&path, Some([0x77; 32])).unwrap();
+        s.card_secret_add(&K1, 1).unwrap();
+        assert!(s.card_secret_adopt(&K1, &PEER, 2).unwrap());
+        s.rendezvous_set(&OTHER, &K2, 3).unwrap();
+        s.lock();
+        assert!(
+            matches!(s.is_contact_request(&PEER), Err(StoreError::Locked)),
+            "control: the gated read refuses under the lock"
+        );
+        assert!(s.is_contact_request_in_clear(&PEER).unwrap(), "a request");
+        assert!(!s.is_contact_request_in_clear(&OTHER).unwrap(), "a contact");
+        assert!(
+            !s.is_contact_request_in_clear(&[0x99; ADDRESS_LEN]).unwrap(),
+            "no row"
+        );
+        drop(s);
+        for suffix in ["", "-wal", "-shm"] {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(suffix);
+            let _ = std::fs::remove_file(std::path::PathBuf::from(name));
+        }
     }
 
     /// TASK-595: a card handed out past the cap retires the oldest.

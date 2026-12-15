@@ -893,6 +893,20 @@ impl Store {
             .map_err(StoreError::from)
     }
 
+    /// TASK-770: the spool entries after `after_id`, in FIFO order, as
+    /// [`Self::spool_list`] gives them: a node under the lock reads the file
+    /// references the spool keeps without reading again the rows it read.
+    pub fn spool_list_after(&self, after_id: i64) -> Result<Vec<(i64, Vec<u8>)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, sealed FROM inbound_spool WHERE id > ?1 ORDER BY id ASC")?;
+        let rows = stmt.query_map(rusqlite::params![after_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(StoreError::from)
+    }
+
     /// TASK-756: the message `msg_hash` went into the spool under this lock:
     /// a copy of it that arrives before the unlock is a duplicate
     /// ([`Store::inbox_insert_full`] answers `Ok(None)`), not a new row.

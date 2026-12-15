@@ -138,6 +138,11 @@ pub(super) fn spool_locked_inbound(
     // proof yet) is a copy, not a second message and a second notification.
     if spooled {
         store.spool_note_copy(&msg_hash);
+        // TASK-770: its file is pulled from the spooled reference, starting
+        // at the node's next step rather than at its next tick.
+        if lxmf.file_ref.is_some() {
+            store.note_file_offered();
+        }
     }
     spooled
 }
