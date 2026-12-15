@@ -318,6 +318,28 @@ class BackupRestoreTest {
     }
 
     /**
+     * TASK-755: an account is made as its id's directory with its nickname
+     * in it, before its key or store. A directory holding only the nickname
+     * is an account's, staged like one: left in place under the old device
+     * key, nothing could open it after the restore, nor take it away.
+     */
+    @Test
+    fun staging_takes_an_account_directory_with_only_its_nickname() {
+        val (dir, store) = sceneWithAccount()
+        val id = "0123456789abcdef0123456789abcdef"
+        File(dir, id).apply { mkdirs() }.let {
+            File(it, BackupRestore.ACCOUNT_NAME_FILE).writeText("sealed nickname")
+        }
+
+        val point = BackupRestore.stageForRestore(dir, store)
+
+        assertEquals("alice's three records and the nickname's directory", 4, point.staged)
+        assertTrue("staged", File(point.staging, "$id/${BackupRestore.ACCOUNT_NAME_FILE}").isFile)
+        assertFalse("not left in place", File(dir, id).exists())
+        dir.deleteRecursively()
+    }
+
+    /**
      * TASK-699: the DEK brick guard asks whether identity files exist. They
      * are either on the layout before TASK-699 (`<stem>.identity` in
      * `filesDir`) or in the account directory; anything else is no identity.
@@ -353,6 +375,9 @@ class BackupRestoreTest {
         val seed = Regex("""const ACCOUNT_SEED_FILE: &str = "([^"]+)";""").find(rust)
         assertTrue("ACCOUNT_SEED_FILE not found in identity_files.rs", seed != null)
         assertEquals(seed!!.groupValues[1], BackupRestore.ACCOUNT_SEED_FILE)
+        val nick = Regex("""const ACCOUNT_NAME_FILE: &str = "([^"]+)";""").find(rust)
+        assertTrue("ACCOUNT_NAME_FILE not found in identity_files.rs", nick != null)
+        assertEquals(nick!!.groupValues[1], BackupRestore.ACCOUNT_NAME_FILE)
     }
 
     /**

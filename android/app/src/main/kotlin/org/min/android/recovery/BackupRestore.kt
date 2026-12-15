@@ -99,8 +99,9 @@ object BackupRestore {
     }
 
     /**
-     * What the restore takes away: an account directory (`<name>/`, or a
-     * restore's `<stem>.restoring` / `.replaced` / `.discarded`) holding any
+     * What the restore takes away: an account directory (`<id>/`, or a
+     * restore's `<id>.restoring` / `.replaced` / `.discarded`; builds before
+     * TASK-755 named them `<name>/` and `<stem>.*`) holding any
      * of [ACCOUNT_FILES], and the `*.identity` / `*.seed` an account on the
      * layout before TASK-699 kept in [filesDir]. TASK-699 review: any of
      * them, because a move into the account directory cut after the seed
@@ -118,15 +119,25 @@ object BackupRestore {
 
     /**
      * TASK-699: Rust's `ACCOUNT_IDENTITY_FILE` — the identity key inside the
-     * account directory `<name>/`. A JVM test compares the two.
+     * account directory (`<id>/` since TASK-755). A JVM test compares the two.
      */
     const val ACCOUNT_IDENTITY_FILE = "account.identity"
 
     /** TASK-699: Rust's `ACCOUNT_SEED_FILE`, the sealed seed beside the key. */
     const val ACCOUNT_SEED_FILE = "account.seed"
 
-    /** Any of these in a directory makes it an account's. */
-    private val ACCOUNT_FILES = listOf("messages.db", ACCOUNT_IDENTITY_FILE, ACCOUNT_SEED_FILE)
+    /**
+     * TASK-755: Rust's `ACCOUNT_NAME_FILE`, the account's nickname, sealed:
+     * the account directory is named by a random id, not by the name.
+     */
+    const val ACCOUNT_NAME_FILE = "account.name"
+
+    /**
+     * Any of these in a directory makes it an account's. TASK-755: the
+     * nickname too, which an account holds from its first write.
+     */
+    private val ACCOUNT_FILES =
+        listOf("messages.db", ACCOUNT_IDENTITY_FILE, ACCOUNT_SEED_FILE, ACCOUNT_NAME_FILE)
     private const val IDENTITY_EXT = ".identity"
 
     /**

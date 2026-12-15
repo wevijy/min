@@ -55,7 +55,7 @@ internal fun mnemonicFailure(e: Throwable): MnemonicUi = when (e) {
 /**
  * FT-4: state of changing the profile name. The name is the primary key of the identity in the FFI
  * (`identity_load`/`identity_mnemonic` look it up by it). Renaming goes through
- * `identity_rename` (renames the account directory `<name>/`), after
+ * `identity_rename` (rewrites the account's nickname, TASK-755), after
  * which the `activeIdentity` pref is rewritten. `Blocked` now means a real error of the
  * FFI (for example a name collision), not "no such method".
  */
@@ -110,16 +110,12 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
      * transferred to the new name ([MinApp.migrateProfile]); the auto color/initial
      * of the avatar (without override) is derived from the new name (see `Avatar`).
      *
-     * The name is the identity's primary key: `identityRename` renames the account
-     * directory `<name>/` (key, seed and `messages.db` in it, TASK-699) to the new name
-     * (the sealed blob is name-agnostic, no reseal). Before renaming we quiesce the
-     * node (`ACTION_STOP`) — it holds `messages.db` open under the old name;
+     * The name is how the FFI finds the account, a nickname on disk: `identityRename`
+     * rewrites the nickname in the account directory, named by a random id (TASK-755);
+     * the key, seed and `messages.db` do not move. Before renaming we quiesce the
+     * node (`ACTION_STOP`) — it runs under the old name;
      * after success we rewrite the `activeIdentity` pref, and the node
      * restarts under the new name via the standard reconnect flow.
-     *
-     * Boundary (pending device): an on-device check of a live rename of the active
-     * identity (a narrow race "a message arrived in the rename window" on one filesystem does not
-     * corrupt data — the directory moves atomically, inode-preserving).
      */
     fun renameProfile(newName: String) {
         val old = activeName ?: return
