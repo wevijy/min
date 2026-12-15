@@ -2399,6 +2399,17 @@ fn run_handshake(init: &mut Side, resp: &mut Side, link_id: [u8; 16], link_key: 
     ));
 }
 
+/// TASK-789: a registry whose session with a fresh peer is Established on
+/// `link_id`, and that peer's address — for node tests that need a session
+/// bound to a Link.
+pub(crate) fn registry_established_on(
+    link_id: [u8; LINK_ID_LEN],
+) -> (RatchetRegistry, [u8; ADDRESS_LEN]) {
+    let (mut init, mut resp) = (side(), side());
+    run_handshake(&mut init, &mut resp, link_id, [0x42; 64]);
+    (init.reg, resp.dest)
+}
+
 /// [`run_handshake`] up to the responder's WELCOME, whose result is
 /// returned instead of asserted (TASK-261: it can fail on a locked store).
 fn run_handshake_to_welcome(

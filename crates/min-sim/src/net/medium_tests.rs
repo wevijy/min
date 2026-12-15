@@ -556,3 +556,76 @@ async fn a_broadcast_per_peer_takes_the_air_once_per_neighbour() {
     let (one, per_peer) = (frames[0], frames[1]);
     assert_eq!((one.0, per_peer.0), (1, 3), "frames on the air: {frames:?}");
 }
+
+/// TASK-783: a burst's time on the air follows the medium's bitrate, not
+/// the virtual clock's tick.
+///
+/// Before the cure the transmitter slept each frame's air and its back-off
+/// on tokio's paused clock, which wakes in whole milliseconds
+/// ([`crate::clock::VIRTUAL_CLOCK_TICK_US`]): a 1200-byte Wi-Fi frame's
+/// 0.68 ms of air cost a tick, and 15 back-off draws in 16 one more, so
+/// 200 Mbit/s and 20 Mbit/s gave the same burst time. The same burst is
+/// sent at both rates; its time is the sender's last frame's end. Both
+/// halves are needed: "faster at 200" alone would pass on a clock that
+/// rounds less, "close to the sum of airtimes" alone on a dead bitrate.
+#[tokio::test(start_paused = true)]
+async fn burst_air_time_follows_the_bitrate_not_the_clock_tick() {
+    /// Under the Wi-Fi queue (64), so nothing is cut.
+    const FRAMES: usize = 50;
+    /// A Wi-Fi Resource part's size (Auto Link MTU ≈ 1200).
+    const LEN: usize = 1_200;
+
+    async fn burst_us(bitrate_bps: u64) -> (u64, u64) {
+        let model = MediumModel {
+            bitrate_bps,
+            ..MediumModel::preset_wifi_adhoc()
+        };
+        let (net, hub, _leaves, _ifaces) = star_net(model, 1);
+        let started = net
+            .inner
+            .lock()
+            .expect("SimNet mutex poisoned")
+            .clock
+            .now_us();
+        for _ in 0..FRAMES {
+            net.broadcast(hub, None, frame(LEN)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let report = net.medium_report().expect("medium enabled");
+        assert_eq!(
+            (report.tx_frames, report.queue_drops),
+            (FRAMES as u64, 0),
+            "every frame of the burst went to air"
+        );
+        let inner = net.inner.lock().expect("SimNet mutex poisoned");
+        let radio = &inner.radios[&hub];
+        (radio.tx_busy_until_us - started, radio.deferral_us)
+    }
+
+    let (slow_us, slow_backoff_us) = burst_us(20_000_000).await;
+    let (fast_us, _) = burst_us(200_000_000).await;
+    let wifi = MediumModel::preset_wifi_adhoc();
+    let air_us = FRAMES as u64 * wifi.airtime_us(LEN);
+    let fast_air_us = FRAMES as u64
+        * MediumModel {
+            bitrate_bps: 200_000_000,
+            ..wifi
+        }
+        .airtime_us(LEN);
+    // Measured before the cure: 96 680 us at 20 Mbit/s, the last frame's
+    // own air apart the same at 200 — 1.93 ms a frame against 0.68 of air.
+    // Half the burst's air saving is the bar: the last frame alone moves
+    // the end by one frame's saving, which passes "faster" on a dead rate.
+    assert!(
+        slow_us.saturating_sub(fast_us) >= (air_us - fast_air_us) / 2,
+        "200 Mbit/s took {fast_us} us, 20 Mbit/s {slow_us} us, while the air \
+         alone differs by {} us: the burst is bound by the clock tick, not the bitrate",
+        air_us - fast_air_us
+    );
+    assert_eq!(
+        slow_us,
+        air_us + slow_backoff_us,
+        "the 20 Mbit/s burst is its frames' air ({air_us} us) plus the back-off \
+         drawn ({slow_backoff_us} us), with nothing rounded up to the tick"
+    );
+}

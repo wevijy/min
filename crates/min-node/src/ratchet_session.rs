@@ -1467,4 +1467,4 @@ fn check_identity_binding(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

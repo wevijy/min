@@ -71,7 +71,6 @@ use rand::rngs::StdRng;
 use rand::RngExt;
 use serde::Serialize;
 
-use crate::clock::VIRTUAL_CLOCK_TICK_US;
 use crate::net::PktMeta;
 use crate::trace::{PktClass, PktCtx};
 
@@ -172,36 +171,6 @@ impl MediumModel {
             .max(1)
             .saturating_mul(1u32.checked_shl(attempt.min(31)).unwrap_or(u32::MAX));
         cw.min(self.cw_max.max(self.cw_min.max(1)))
-    }
-
-    /// Maximum INITIAL back-off, µs: `(cw_min − 1) × slot_us`.
-    ///
-    /// It is exactly this that is responsible for spreading stations that started at one moment
-    /// of virtual time: before the first attempt a station always waits out a
-    /// random number of slots from `0..cw_min` (see `SimNet::carrier_sense`).
-    pub fn max_initial_backoff_us(&self) -> u64 {
-        u64::from(self.contention_window(0).max(1) - 1).saturating_mul(self.slot_us)
-    }
-
-    /// `SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: whether the WHOLE initial
-    /// contention window fits inside one tick of the virtual clock
-    /// ([`VIRTUAL_CLOCK_TICK_US`]).
-    ///
-    /// `true` means that the spreading of stations by slots on this clock is
-    /// **not representable**: however many slots there are in the window, the distinguishable
-    /// moments
-    /// of start remain two — 'the zero draw' and 'the tick'
-    /// (measurement — `clock::tests::quantises_sub_millisecond_sleeps`). Collisions and
-    /// [`MediumReport::collision_rate`] of such a run are a function of the clock granularity,
-    /// not of the CSMA model, and must not be quoted as a measurement.
-    ///
-    /// Sweep over `slot_us` on `announce_storm.toml` (2026-08-31), which
-    /// is what revealed it: **9 µs (shipped) → 1192 collisions (rate 0.2635)**,
-    /// 90 → **0**, 900 → 0, 9000 → 0 with unchanged frames 240/241 and airtime
-    /// 65/66 ms. This is a cliff, not a curve — the signature of quantisation: a window ten times
-    /// wider would reduce collisions roughly tenfold, not to zero.
-    pub fn contention_below_clock_tick(&self) -> bool {
-        self.max_initial_backoff_us() < VIRTUAL_CLOCK_TICK_US
     }
 
     /// Duration of the back-off at attempt `attempt`, µs: a random number of
@@ -328,6 +297,11 @@ pub(crate) struct Frame {
 /// the collision is detected by whoever started transmitting LATER, while BOTH frames die —
 /// so the flag must be settable after the fact.
 pub(crate) struct InFlightRx {
+    /// TASK-783: a reception is an interval, not "from now on": the
+    /// transmitter registers a frame up to one clock tick before its start
+    /// (see `SimNet::run_tx`), so two receptions of one tick may be
+    /// registered out of their start order.
+    pub start_us: u64,
     pub end_us: u64,
     pub collided: Arc<AtomicBool>,
 }
@@ -341,6 +315,10 @@ pub(crate) struct RadioState {
     pub tx_running: bool,
     /// Up to what moment the node is TRANSMITTING (µs of virtual time).
     pub tx_busy_until_us: u64,
+    /// TASK-783: from what moment its latest frame is on the air, µs. The
+    /// frame is registered up to a clock tick before it starts, so "busy
+    /// until" alone would read a frame not yet begun as already going.
+    pub tx_busy_from_us: u64,
     pub rx_inflight: Vec<InFlightRx>,
 
     // --- metrics ---
@@ -402,10 +380,13 @@ impl RadioState {
     /// with what has already been heard, not as an addend.
     ///
     /// Accuracy rests on transmissions being registered in order of non-decreasing
-    /// `start_us`: `SimNet::begin_transmission` takes `start_us` from the monotonic
-    /// virtual clock and is called from the single scheduling thread. If the order is violated,
-    /// the watershed gives an **under-count** (an interval that began before an already
-    /// counted end would vanish entirely) — guarded by
+    /// `start_us`. Since TASK-783 that order holds up to one clock tick: a
+    /// transmitter registers its frame with the frame's own start, up to a
+    /// tick ahead of the clock, so two neighbours' frames of one tick may come
+    /// in reverse. If the order is violated, the watershed gives an
+    /// **under-count** (an interval that began before an already counted end
+    /// would lose its part before that end) — bounded by a tick per such
+    /// pair, and guarded by
     /// `medium_tests::busy_fraction_unions_overlapping_transmissions`.
     pub fn note_heard(&mut self, start_us: u64, end_us: u64) {
         let start = start_us.max(self.heard_until_us);
@@ -421,26 +402,36 @@ impl RadioState {
         self.rx_inflight.retain(|rx| rx.end_us > now_us);
     }
 
-    /// Register a reception `[now_us, end_us)` and return the collision flag,
-    /// which the delivery task will see.
+    /// Register a reception `[start_us, end_us)` at virtual time `now_us`
+    /// and return the collision flag, which the delivery task will see.
     ///
-    /// A collision is declared if the node is itself transmitting at this moment
-    /// (half-duplex) or another reception is already going on at it. In the second case
+    /// A collision is declared if the node's own frame is on the air during the
+    /// reception (half-duplex) or another reception overlaps it. In the second case
     /// **both** frames are marked — the collision is symmetric.
-    pub fn begin_rx(&mut self, now_us: u64, end_us: u64) -> Arc<AtomicBool> {
+    ///
+    /// TASK-783: overlap is of intervals, and pruning goes by `now_us`, not by
+    /// `start_us`: a frame is registered up to one clock tick before it
+    /// starts, so a later registration may start earlier than this one, and
+    /// a reception that ended before `start_us` may still overlap it. No
+    /// registration starts before `now_us`.
+    pub fn begin_rx(&mut self, now_us: u64, start_us: u64, end_us: u64) -> Arc<AtomicBool> {
         self.prune_rx(now_us);
         let flag = Arc::new(AtomicBool::new(false));
 
-        let half_duplex_busy = self.tx_busy_until_us > now_us;
-        let overlapping = !self.rx_inflight.is_empty();
+        let half_duplex_busy = self.tx_busy_from_us < end_us && self.tx_busy_until_us > start_us;
+        let mut overlapping = false;
+        for rx in &self.rx_inflight {
+            if rx.start_us < end_us && rx.end_us > start_us {
+                rx.collided.store(true, Ordering::Relaxed);
+                overlapping = true;
+            }
+        }
         if half_duplex_busy || overlapping {
             flag.store(true, Ordering::Relaxed);
-            for rx in &self.rx_inflight {
-                rx.collided.store(true, Ordering::Relaxed);
-            }
         }
 
         self.rx_inflight.push(InFlightRx {
+            start_us,
             end_us,
             collided: Arc::clone(&flag),
         });
@@ -462,24 +453,14 @@ pub struct MediumReport {
     pub queue_drops: u64,
     /// Receptions killed in a collision.
     ///
-    /// ⚠️ Read only together with [`MediumReport::contention_below_clock_tick`]:
-    /// when `true` this number is an artifact of the virtual clock's granularity.
+    /// TASK-783: a transmitter's back-off and air are counted in µs, so a
+    /// contention window under the clock's tick spreads stations as drawn;
+    /// before, the 9 µs slots of `wifi_adhoc` collapsed onto the tick
+    /// (`SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: 1192 collisions at 9 µs
+    /// against 0 at 90, now 0 at both on `announce_storm`).
     pub collisions: u64,
     /// `collisions / (collisions + delivered receptions)`.
-    ///
-    /// ⚠️ The same caveat as for [`MediumReport::collisions`].
     pub collision_rate: f64,
-    /// `SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: this model's contention window
-    /// is not representable on the virtual clock
-    /// ([`MediumModel::contention_below_clock_tick`]).
-    ///
-    /// The field lives in the REPORT, not only in the runner's warning, precisely
-    /// because a warning once went unread by anyone
-    /// (`SIM-RADIO-WITHOUT-MEDIUM`: four radio scenes ran without `[medium]`, while
-    /// `run_scenario` shouted about this to stderr on every run). Here the
-    /// unreliability travels together with the number — in `summary.json` — and one can no longer
-    /// quote `collisions` silently.
-    pub contention_below_clock_tick: bool,
     /// Total airtime of all transmissions, ms.
     pub airtime_ms: u64,
     /// Node-averaged fraction of time the channel was busy (own + neighbours).
@@ -574,13 +555,13 @@ mod tests {
     fn concurrent_receptions_collide_both_ways() {
         let mut radio = RadioState::default();
         // The first reception goes on until 1000 µs.
-        let a = radio.begin_rx(0, 1_000);
+        let a = radio.begin_rx(0, 0, 1_000);
         assert!(
             !a.load(Ordering::Relaxed),
             "a single reception is not a collision"
         );
         // The second starts in the middle of the first — both die.
-        let b = radio.begin_rx(500, 1_500);
+        let b = radio.begin_rx(500, 500, 1_500);
         assert!(b.load(Ordering::Relaxed), "the late frame must be marked");
         assert!(
             a.load(Ordering::Relaxed),
@@ -613,10 +594,43 @@ mod tests {
     #[test]
     fn reception_after_previous_ended_is_clean() {
         let mut radio = RadioState::default();
-        let a = radio.begin_rx(0, 1_000);
-        let b = radio.begin_rx(1_000, 2_000);
+        let a = radio.begin_rx(0, 0, 1_000);
+        let b = radio.begin_rx(1_000, 1_000, 2_000);
         assert!(!a.load(Ordering::Relaxed));
         assert!(!b.load(Ordering::Relaxed));
+    }
+
+    /// TASK-783: a frame is registered up to a clock tick before it starts,
+    /// so a later registration may start earlier. Overlap is of intervals:
+    /// receptions registered out of order collide only if they overlap, and
+    /// pruning by the clock keeps a finished-later one that an earlier start
+    /// still overlaps.
+    #[test]
+    fn receptions_registered_out_of_order_collide_only_when_they_overlap() {
+        let mut radio = RadioState::default();
+        let late = radio.begin_rx(0, 500, 900);
+        let early = radio.begin_rx(0, 100, 300);
+        assert!(!late.load(Ordering::Relaxed), "disjoint: no collision");
+        assert!(!early.load(Ordering::Relaxed), "disjoint: no collision");
+        let middle = radio.begin_rx(0, 250, 600);
+        assert!(middle.load(Ordering::Relaxed), "overlaps both");
+        assert!(early.load(Ordering::Relaxed) && late.load(Ordering::Relaxed));
+    }
+
+    /// TASK-783: the half-duplex check reads the node's own frame as an
+    /// interval: a frame registered ahead does not kill a reception that
+    /// ends before it starts.
+    #[test]
+    fn half_duplex_spares_a_reception_before_the_own_frame_starts() {
+        let mut radio = RadioState {
+            tx_busy_from_us: 2_000,
+            tx_busy_until_us: 5_000,
+            ..Default::default()
+        };
+        let before = radio.begin_rx(1_000, 1_000, 2_000);
+        assert!(!before.load(Ordering::Relaxed));
+        let during = radio.begin_rx(1_000, 1_500, 2_500);
+        assert!(during.load(Ordering::Relaxed));
     }
 
     #[test]
@@ -625,7 +639,7 @@ mod tests {
             tx_busy_until_us: 5_000,
             ..Default::default()
         };
-        let rx = radio.begin_rx(1_000, 2_000);
+        let rx = radio.begin_rx(1_000, 1_000, 2_000);
         assert!(
             rx.load(Ordering::Relaxed),
             "a node cannot receive while it transmits"
@@ -635,8 +649,8 @@ mod tests {
     #[test]
     fn prune_drops_finished_receptions() {
         let mut radio = RadioState::default();
-        radio.begin_rx(0, 1_000);
-        radio.begin_rx(2_000, 3_000);
+        radio.begin_rx(0, 0, 1_000);
+        radio.begin_rx(2_000, 2_000, 3_000);
         radio.prune_rx(2_500);
         assert_eq!(radio.rx_inflight.len(), 1);
     }
@@ -683,75 +697,6 @@ mod tests {
         // "a third of the air on node cards" can be quoted, but "the cost of a message" cannot.
         let announce = m.airtime_us(5_428);
         assert!(m.overhead_us * 20 < announce, "announce = {announce} us");
-    }
-
-    /// `SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: the preset must ITSELF know
-    /// whether its contention window is representable on the virtual clock.
-    ///
-    /// The predicate guards not "the right numbers" but the publication: until it
-    /// existed, `docs/sim-coverage-matrix.md` for four months printed
-    /// `announce_storm | collisions | 24.3%` as a property of the CSMA model.
-    #[test]
-    fn only_wifi_adhoc_contention_falls_below_the_clock_tick() {
-        let wifi = MediumModel::preset_wifi_adhoc();
-        // cw_min = 16, slot_us = 9 ⇒ maximum 15 × 9 = 135 µs out of 1000.
-        assert_eq!(wifi.max_initial_backoff_us(), 135);
-        assert!(
-            wifi.contention_below_clock_tick(),
-            "the whole wifi_adhoc window ({} us) fits into the tick {VIRTUAL_CLOCK_TICK_US} us",
-            wifi.max_initial_backoff_us()
-        );
-
-        // Discriminating power: BLE and LoRa cross the millisecond boundary, and their
-        // collisions are not a quantisation artifact. The row
-        // `announce_storm_lora | 0.0%` in the coverage matrix is correct.
-        for name in ["ble", "lora"] {
-            let m = MediumModel::preset_by_name(name).expect(name);
-            assert!(
-                !m.contention_below_clock_tick(),
-                "{name}: window {} us must be wider than the tick {VIRTUAL_CLOCK_TICK_US} us",
-                m.max_initial_backoff_us()
-            );
-        }
-        assert_eq!(MediumModel::preset_ble().max_initial_backoff_us(), 3 * 625);
-        assert_eq!(MediumModel::preset_lora().max_initial_backoff_us(), 10_000);
-    }
-
-    /// The predicate's threshold is exactly one tick, checked from both sides of the boundary.
-    /// Without this arm the predicate could return a constant and stay green
-    /// on the test above.
-    #[test]
-    fn contention_predicate_flips_exactly_at_the_clock_tick() {
-        // cw_min = 11 ⇒ maximum = 10 slots, and the tick divides evenly by them.
-        let base = MediumModel {
-            cw_min: 11,
-            cw_max: 11,
-            ..MediumModel::preset_wifi_adhoc()
-        };
-        // Exactly one tick — already representable.
-        let at_tick = MediumModel {
-            slot_us: VIRTUAL_CLOCK_TICK_US / 10,
-            ..base
-        };
-        assert_eq!(at_tick.max_initial_backoff_us(), VIRTUAL_CLOCK_TICK_US);
-        assert!(!at_tick.contention_below_clock_tick());
-
-        let below = MediumModel {
-            slot_us: at_tick.slot_us - 1,
-            ..base
-        };
-        assert!(below.max_initial_backoff_us() < VIRTUAL_CLOCK_TICK_US);
-        assert!(below.contention_below_clock_tick());
-
-        // Degenerate window (`cw_min = 1`): the back-off is always 0, there is no
-        // spreading at all — and the predicate must recognise this, not divide by zero.
-        let degenerate = MediumModel {
-            cw_min: 1,
-            cw_max: 1,
-            ..base
-        };
-        assert_eq!(degenerate.max_initial_backoff_us(), 0);
-        assert!(degenerate.contention_below_clock_tick());
     }
 
     #[test]
