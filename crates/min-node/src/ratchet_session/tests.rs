@@ -596,8 +596,11 @@ fn full_handshake_via_registry_and_app_round_trip() {
 /// direct + relay) does NOT rebuild the HandshakeResponder. Expectation: the second
 /// call returns a byte-identical RESPONSE, and the handshake completed
 /// by the FIRST RESPONSE still converges (Established on both sides).
-#[test]
-fn duplicate_bundle_request_is_idempotent_and_handshake_completes() {
+/// TASK-772: the duplicate arrives a retransmit window after the RESPONSE;
+/// one that crossed it is
+/// `a_bundle_request_that_crossed_the_response_is_not_answered`.
+#[tokio::test(start_paused = true)]
+async fn duplicate_bundle_request_is_idempotent_and_handshake_completes() {
     let (alice_pid, alice_dest, alice_pub) = make("lxmf");
     let (bob_pid, bob_dest, bob_pub) = make("lxmf");
     let link_id = [0xABu8; 16];
@@ -605,6 +608,8 @@ fn duplicate_bundle_request_is_idempotent_and_handshake_completes() {
 
     let mut alice = RatchetRegistry::new(alice_dest);
     let mut bob = RatchetRegistry::new(bob_dest);
+    alice.set_clock(Clock::virtual_paused(0));
+    bob.set_clock(Clock::virtual_paused(0));
     let mut store_a = min_store::Store::open_in_memory().expect("store-a");
     let mut store_b = min_store::Store::open_in_memory().expect("store-b");
 
@@ -644,6 +649,7 @@ fn duplicate_bundle_request_is_idempotent_and_handshake_completes() {
             &mut store_b,
         )
         .expect("bob first bundle");
+    tokio::time::advance(HS_RETRANSMIT_BASE).await;
     let resp2 = bob
         .on_link_message(
             link_id,
@@ -844,8 +850,11 @@ fn tick_retransmits_recovers_lost_response_and_welcome() {
 
 /// SIM-FIND-6: a duplicate RESPONSE at an Established initiator with an
 /// unconfirmed WELCOME → an immediate WELCOME re-send (not a stray Err).
-#[test]
-fn dup_response_triggers_welcome_resend() {
+/// TASK-772: the duplicate arrives a retransmit window after the WELCOME;
+/// one that crossed it is
+/// `a_response_that_crossed_the_welcome_does_not_resend_it`.
+#[tokio::test(start_paused = true)]
+async fn dup_response_triggers_welcome_resend() {
     let (alice_pid, alice_dest, alice_pub) = make("lxmf");
     let (bob_pid, bob_dest, bob_pub) = make("lxmf");
     let link_id = [0xABu8; 16];
@@ -853,6 +862,8 @@ fn dup_response_triggers_welcome_resend() {
 
     let mut alice = RatchetRegistry::new(alice_dest);
     let mut bob = RatchetRegistry::new(bob_dest);
+    alice.set_clock(Clock::virtual_paused(0));
+    bob.set_clock(Clock::virtual_paused(0));
     let mut store_a = min_store::Store::open_in_memory().unwrap();
     let mut store_b = min_store::Store::open_in_memory().unwrap();
 
@@ -923,6 +934,7 @@ fn dup_response_triggers_welcome_resend() {
 
     // Duplicate RESPONSE (bob retransmits, WELCOME did not arrive) → alice
     // re-sends a byte-identical WELCOME instead of an Err.
+    tokio::time::advance(HS_RETRANSMIT_BASE).await;
     let dup = alice
         .on_link_message(
             link_id,
@@ -943,6 +955,321 @@ fn dup_response_triggers_welcome_resend() {
     };
     assert_eq!(&welcome1, welcome2, "WELCOME re-send is byte-identical");
     assert!(alice.is_established(&bob_dest), "alice's session intact");
+}
+
+/// TASK-772: a [`side`] on the paused tokio clock, so a test moves the
+/// registry's own `now` with `tokio::time::advance`.
+fn paused_side() -> Side {
+    let mut s = side();
+    s.reg.set_clock(Clock::virtual_paused(0));
+    s
+}
+
+/// TASK-772: the paused clock's `now`, the one [`paused_side`] reads.
+fn paused_now() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
+
+/// TASK-772: a handshake stage `plain` sent by `from` (tx direction
+/// `from_dir`) delivered to `to` on the Link.
+fn deliver_hs(
+    to: &mut Side,
+    from: &Side,
+    (link_id, link_key): ([u8; 16], [u8; 64]),
+    from_dir: u8,
+    plain: &[u8],
+) -> Result<Vec<RatchetAction>, RatchetSessionError> {
+    let wire = wrap_for_ratchet(plain, &link_id, from_dir, F_MLS_HANDSHAKE, &link_key);
+    to.reg.on_link_message(
+        link_id,
+        link_key,
+        from_dir,
+        &wire,
+        Some(from.dest),
+        &to.pid,
+        lookup_for(from),
+        &mut to.store,
+    )
+}
+
+/// TASK-772: the plain of the one `SendOnLink` among `acts`.
+fn sent_plain(acts: &[RatchetAction]) -> Vec<u8> {
+    let sent: Vec<_> = acts
+        .iter()
+        .filter_map(|a| match a {
+            RatchetAction::SendOnLink { plain, .. } => Some(plain.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 1, "expected one stage on the wire: {acts:?}");
+    sent.into_iter().next().expect("one")
+}
+
+/// TASK-772: the handshake up to the initiator's WELCOME, returned
+/// undelivered together with the responder's RESPONSE.
+fn to_welcome_sent(
+    init: &mut Side,
+    resp: &mut Side,
+    link: ([u8; 16], [u8; 64]),
+) -> (Vec<u8>, Vec<u8>) {
+    init.reg
+        .start_initiator(resp.dest, &init.pid)
+        .expect("start");
+    let bundle = sent_plain(
+        &init
+            .reg
+            .on_link_established_as_initiator(resp.dest, link.0)
+            .expect("lp"),
+    );
+    let response = sent_plain(
+        &deliver_hs(resp, init, link, min_crypto::LINK_DIR_INITIATOR, &bundle).expect("bundle"),
+    );
+    let iacts =
+        deliver_hs(init, resp, link, min_crypto::LINK_DIR_RESPONDER, &response).expect("response");
+    assert!(matches!(
+        iacts[1],
+        RatchetAction::Established {
+            role: LinkRole::Initiator,
+            ..
+        }
+    ));
+    (response, sent_plain(&iacts))
+}
+
+/// TASK-772, the other order of cause 1: the RESPONSE is lost, and the
+/// initiator's BUNDLE_REQUEST retransmit reaches the responder after its
+/// own RESPONSE timer fell due but before its tick ran. Answering the
+/// duplicate puts the RESPONSE on the wire, so the timer counts from that
+/// answer; before the fix the tick sent a second RESPONSE right behind it.
+/// (Seed 9 ran the opposite order, see
+/// `a_bundle_request_that_crossed_the_response_is_not_answered`.)
+#[tokio::test(start_paused = true)]
+async fn answering_a_duplicate_bundle_request_restarts_the_response_timer() {
+    let mut alice = paused_side();
+    let mut bob = paused_side();
+    let link = ([0x77u8; 16], [0x72u8; 64]);
+    alice
+        .reg
+        .start_initiator(bob.dest, &alice.pid)
+        .expect("start");
+    let bundle = sent_plain(
+        &alice
+            .reg
+            .on_link_established_as_initiator(bob.dest, link.0)
+            .expect("lp"),
+    );
+    let lost_response = sent_plain(
+        &deliver_hs(
+            &mut bob,
+            &alice,
+            link,
+            min_crypto::LINK_DIR_INITIATOR,
+            &bundle,
+        )
+        .expect("bundle"),
+    );
+
+    tokio::time::advance(HS_RETRANSMIT_BASE).await;
+    let now = paused_now();
+    let bundle_again = sent_plain(&alice.reg.tick_retransmits(now));
+    assert_eq!(bundle_again, bundle, "the BUNDLE_REQUEST retransmit");
+    let answer = sent_plain(
+        &deliver_hs(
+            &mut bob,
+            &alice,
+            link,
+            min_crypto::LINK_DIR_INITIATOR,
+            &bundle_again,
+        )
+        .expect("duplicate bundle"),
+    );
+    assert_eq!(answer, lost_response, "SIM-FIND-4: the stored RESPONSE");
+    assert!(
+        bob.reg.tick_retransmits(now).is_empty(),
+        "the answer has just sent the RESPONSE; the timer must not send it again"
+    );
+    // The timer lives on: an answer lost too goes again a window later.
+    assert_eq!(
+        sent_plain(&bob.reg.tick_retransmits(now + HS_RETRANSMIT_BASE)),
+        lost_response
+    );
+}
+
+/// TASK-772, cause 1 as the probe saw it (seed 9 on BLE addresses): the
+/// RESPONSE is lost, the responder's timer re-sends it, and the
+/// initiator's BUNDLE_REQUEST retransmit, sent before that RESPONSE could
+/// arrive, lands 34 ms later. Before the fix the answer sent a second
+/// RESPONSE right behind the first, and the initiator took it for a lost
+/// WELCOME.
+#[tokio::test(start_paused = true)]
+async fn a_bundle_request_that_crossed_the_response_is_not_answered() {
+    let mut alice = paused_side();
+    let mut bob = paused_side();
+    let link = ([0x76u8; 16], [0x62u8; 64]);
+    alice
+        .reg
+        .start_initiator(bob.dest, &alice.pid)
+        .expect("start");
+    let bundle = sent_plain(
+        &alice
+            .reg
+            .on_link_established_as_initiator(bob.dest, link.0)
+            .expect("lp"),
+    );
+    let lost_response = sent_plain(
+        &deliver_hs(
+            &mut bob,
+            &alice,
+            link,
+            min_crypto::LINK_DIR_INITIATOR,
+            &bundle,
+        )
+        .expect("bundle"),
+    );
+
+    tokio::time::advance(HS_RETRANSMIT_BASE).await;
+    let now = paused_now();
+    let response_again = sent_plain(&bob.reg.tick_retransmits(now));
+    assert_eq!(response_again, lost_response, "the RESPONSE retransmit");
+    let bundle_again = sent_plain(&alice.reg.tick_retransmits(now));
+    let crossing = deliver_hs(
+        &mut bob,
+        &alice,
+        link,
+        min_crypto::LINK_DIR_INITIATOR,
+        &bundle_again,
+    )
+    .expect("a crossing BUNDLE_REQUEST is not an error");
+    assert!(
+        crossing.is_empty(),
+        "the RESPONSE has just left: {} stages sent",
+        crossing.len()
+    );
+
+    // Past the retransmit's window a copy is answered again, with the
+    // stored RESPONSE (SIM-FIND-4).
+    tokio::time::advance(HS_RETRANSMIT_BASE * 2).await;
+    let answer = sent_plain(
+        &deliver_hs(
+            &mut bob,
+            &alice,
+            link,
+            min_crypto::LINK_DIR_INITIATOR,
+            &bundle_again,
+        )
+        .expect("late duplicate"),
+    );
+    assert_eq!(answer, lost_response);
+}
+
+/// TASK-772, cause 2: a RESPONSE reaching the initiator less than a
+/// retransmit window after its WELCOME left was sent before the WELCOME
+/// could arrive, so it says nothing about the WELCOME. Before the fix it
+/// re-sent the WELCOME at once, a second Resource of the same size.
+#[tokio::test(start_paused = true)]
+async fn a_response_that_crossed_the_welcome_does_not_resend_it() {
+    let mut alice = paused_side();
+    let mut bob = paused_side();
+    let link = ([0x78u8; 16], [0x82u8; 64]);
+    let (response, welcome) = to_welcome_sent(&mut alice, &mut bob, link);
+
+    let crossing = deliver_hs(
+        &mut alice,
+        &bob,
+        link,
+        min_crypto::LINK_DIR_RESPONDER,
+        &response,
+    )
+    .expect("a crossing RESPONSE is not an error");
+    assert!(
+        crossing.is_empty(),
+        "the WELCOME is still on its way: {} stages sent",
+        crossing.len()
+    );
+    assert!(alice.reg.is_established(&bob.dest));
+    let bacts = deliver_hs(
+        &mut bob,
+        &alice,
+        link,
+        min_crypto::LINK_DIR_INITIATOR,
+        &welcome,
+    )
+    .expect("welcome");
+    assert!(matches!(
+        bacts[0],
+        RatchetAction::Established {
+            role: LinkRole::Responder,
+            ..
+        }
+    ));
+}
+
+/// TASK-772 AC#2: ignoring a crossing RESPONSE does not strand a lost
+/// WELCOME. Unproved, the initiator's timer re-sends it a window after it
+/// left. Proved (TASK-370 silences that timer), only the responder's
+/// RESPONSE retransmit says the WELCOME is missing, and past the window it
+/// still re-sends the WELCOME.
+#[tokio::test(start_paused = true)]
+async fn a_lost_welcome_is_still_resent_after_a_crossing_response() {
+    use sha2::Digest as _;
+    for proved in [false, true] {
+        let mut alice = paused_side();
+        let mut bob = paused_side();
+        let link = ([0x79u8; 16], [0x92u8; 64]);
+        let (response, welcome) = to_welcome_sent(&mut alice, &mut bob, link);
+        if proved {
+            let digest = <[u8; 32]>::from(sha2::Sha256::digest(wrap_handshake_resource(&welcome)));
+            alice.reg.on_stage_resource_proved(link.0, &digest);
+        }
+        // The WELCOME is lost; a RESPONSE that crossed it changes nothing.
+        let crossing = deliver_hs(
+            &mut alice,
+            &bob,
+            link,
+            min_crypto::LINK_DIR_RESPONDER,
+            &response,
+        )
+        .expect("crossing");
+        assert!(
+            crossing.is_empty(),
+            "proved={proved}: {} stages sent",
+            crossing.len()
+        );
+
+        tokio::time::advance(HS_RETRANSMIT_BASE).await;
+        let now = paused_now();
+        let timer = alice.reg.tick_retransmits(now);
+        let resent = if proved {
+            assert!(timer.is_empty(), "TASK-370: a proved WELCOME is not timed");
+            let again = sent_plain(&bob.reg.tick_retransmits(now));
+            assert_eq!(again, response, "bob still waits for the WELCOME");
+            sent_plain(
+                &deliver_hs(
+                    &mut alice,
+                    &bob,
+                    link,
+                    min_crypto::LINK_DIR_RESPONDER,
+                    &again,
+                )
+                .expect("late RESPONSE"),
+            )
+        } else {
+            sent_plain(&timer)
+        };
+        assert_eq!(resent, welcome, "proved={proved}: the WELCOME goes again");
+        deliver_hs(
+            &mut bob,
+            &alice,
+            link,
+            min_crypto::LINK_DIR_INITIATOR,
+            &resent,
+        )
+        .expect("welcome");
+        assert!(
+            bob.reg.is_established(&alice.dest),
+            "proved={proved}: bob completes on the re-sent WELCOME"
+        );
+    }
 }
 
 /// Identity-binding MITM reject: peer_pub_lookup returns a DIFFERENT Ed25519

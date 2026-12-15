@@ -45,13 +45,30 @@ impl RatchetRegistry {
                 // (it matches the first RESPONSE). Idempotently re-send the
                 // stored RESPONSE.
                 let bundle_hash = min_identity::full_hash(plain);
-                match self.entries.get(&peer_dest) {
+                match self.entries.get_mut(&peer_dest) {
                     Some(Entry::PendingResponder {
                         bundle_hash: bh,
                         response_plain,
                         link_id: pending_lid,
+                        last_hs_sent,
+                        hs_attempts,
                         ..
                     }) if *bh == bundle_hash => {
+                        // TASK-772: a copy inside the RESPONSE's retransmit
+                        // window crossed the RESPONSE that just left (seed 9
+                        // on BLE addresses: the timer's RESPONSE, then this
+                        // answer 34 ms later); the timer re-sends on
+                        // schedule if that one is lost too. Once its
+                        // retransmits ran out, the copy is answered as before.
+                        let now = self.clock.now();
+                        if *hs_attempts < HS_RETRANSMIT_MAX_ATTEMPTS
+                            && !hs_retransmit_due(now, *last_hs_sent, *hs_attempts)
+                        {
+                            return Ok(vec![]);
+                        }
+                        // The answer puts the RESPONSE on the wire, so its
+                        // timer counts from here, not right behind it.
+                        *last_hs_sent = now;
                         return Ok(vec![RatchetAction::SendOnLink {
                             link_id: *pending_lid,
                             wrapper_flags: F_MLS_HANDSHAKE,
@@ -171,12 +188,20 @@ impl RatchetRegistry {
                 // unconfirmed WELCOME = direct evidence that "the peer did not
                 // receive the WELCOME" (the responder retransmits RESPONSE while it
                 // waits) — an immediate re-send of WELCOME instead of a stray Err.
+                // TASK-772: only once the WELCOME's own retransmit is due. A
+                // RESPONSE inside that window left the responder before the
+                // WELCOME could reach it and says nothing about it; the
+                // window is the schedule the timer re-sends an unproved
+                // WELCOME on, so this never waits longer than the timer.
                 if let Some(Entry::Established {
                     welcome_retx: Some(w),
                     ..
                 }) = self.entries.get_mut(&peer_dest)
                 {
                     if w.link_id == link_id && w.attempts < HS_RETRANSMIT_MAX_ATTEMPTS {
+                        if !hs_retransmit_due(self.clock.now(), w.last_sent, w.attempts) {
+                            return Ok(vec![]);
+                        }
                         w.attempts += 1;
                         w.last_sent = self.clock.now();
                         return Ok(vec![RatchetAction::SendOnLink {

@@ -14052,7 +14052,10 @@ mod bundle_relay_node_tests {
     /// fix only the peer's decrypt or delivery ACK cleared it, so a body that
     /// left later than the retransmit tick let a second WELCOME onto the air
     /// (`res_serialize_contention`, 18 of 20 runs with TASK-369's window).
-    #[tokio::test]
+    /// TASK-772: on the paused clock, so the duplicate RESPONSE can arrive
+    /// past the WELCOME's retransmit window — one inside it crossed the
+    /// WELCOME and is not answered.
+    #[tokio::test(start_paused = true)]
     async fn a_welcome_proved_by_its_resource_is_not_retransmitted() {
         use crate::ratchet_session::{RatchetAction, RatchetRegistry, HS_RETRANSMIT_BASE};
         use min_crypto::wrapper::flags::F_MLS_HANDSHAKE;
@@ -14083,6 +14086,8 @@ mod bundle_relay_node_tests {
         };
 
         let registry = &mut alice.state.ratchet_registry;
+        registry.set_clock(Clock::virtual_paused(0));
+        let now = || tokio::time::Instant::now().into_std();
         registry.start_initiator(bob_dest, &alice_me).unwrap();
         let (_, bundle) = send_plain(
             &registry
@@ -14145,7 +14150,7 @@ mod bundle_relay_node_tests {
             alice
                 .state
                 .ratchet_registry
-                .tick_retransmits(std::time::Instant::now() + HS_RETRANSMIT_BASE * 2)
+                .tick_retransmits(now() + HS_RETRANSMIT_BASE * 2)
                 .len(),
             1,
             "a foreign proof silenced the WELCOME"
@@ -14174,7 +14179,9 @@ mod bundle_relay_node_tests {
             "Bob assembled the WELCOME and proved it"
         );
 
-        // A duplicate RESPONSE still says Bob has no WELCOME: re-send it.
+        // A duplicate RESPONSE still says Bob has no WELCOME: re-send it,
+        // once past the window of the retransmit the tick above sent.
+        tokio::time::advance(HS_RETRANSMIT_BASE * 4).await;
         let wire = wrap_for_ratchet(
             &response,
             &CHAT_LINK,
@@ -14200,7 +14207,7 @@ mod bundle_relay_node_tests {
         );
         assert_eq!(again, welcome, "a duplicate RESPONSE re-sends the WELCOME");
 
-        let later = std::time::Instant::now() + HS_RETRANSMIT_BASE * 8;
+        let later = now() + HS_RETRANSMIT_BASE * 8;
         assert!(
             alice
                 .state
