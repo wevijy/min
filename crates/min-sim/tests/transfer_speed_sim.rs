@@ -1,0 +1,685 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-765: one speed table for a file over every medium.
+//!
+//! Two nodes that already know each other (node 0 sends, node 1 pulls) on
+//! one medium per row, plus a mixed path through two relays. The same file
+//! set on each row; each row is one seed, named, so a row is one number
+//! (TASK-766/767: one seed gives the same numbers in every run).
+//!
+//! Rows (the model's numbers are the presets', not field measurements):
+//! - `tcp_lan`: `LinkModel::preset_tcp_lan`, 1 ms one way, 100 Mbit/s,
+//!   no medium (a wire has no shared air);
+//! - `tcp_wan`: `preset_tcp_wan`, 40 ms, 10 Mbit/s, 0.1 % loss, 1 % reorder;
+//! - `wifi`: `preset_wifi_adhoc` under the Wi-Fi medium (64-frame
+//!   transmitter queue), the edges as AutoInterface (Link MTU ≈ 1200);
+//! - `ble`: `preset_ble` under the BLE medium (32-frame queue, the field's
+//!   reassembler), the edges as BLE (Link MTU 500);
+//! - `lora`: a profile, not a transport (TASK-760): `preset_lora`'s
+//!   500 ms, 5 kbit/s and the LoRa medium (8-frame queue), but a packet up
+//!   to the Link MTU 500 goes as 255-byte frames, each lost on its own at
+//!   5 % — what an RNode does with a 508-byte packet. The preset's own
+//!   `MtuPolicy::Drop` loses every Resource part
+//!   (`SIM-LORA-FIRST-CONTACT-INFEASIBLE`), so it would measure nothing.
+//!   No duty cycle: the sim does not model it, so LoRa's numbers are the
+//!   radio's, before the region's 1 % or 10 %;
+//! - `mixed`: sender —Wi-Fi— relay —WAN— relay —BLE— recipient, each edge
+//!   its preset with no medium (the medium is one per scene), so the
+//!   Wi-Fi and BLE hops have no transmitter queue here.
+//!
+//! What a row tells: time from the send to `Done` (what the user waits),
+//! the pull (the recipient's first word of the file to `Done`) split into
+//! setup (to the sender's first segment request: path, Link, PQ upgrade)
+//! and segments (from it to `Done`), throughputs, bytes on the wire (every
+//! packet on every edge in the pull, the path's sum), Resource
+//! retransmits, and the instrument lines that say what bounds the speed,
+//! counted over the segments: parts and window requests (parts per request
+//! is the mean window), hashmap updates, advertisements (one per segment),
+//! the seam (the sender's idle time between a segment's last part and the
+//! next segment's first), idle spans (no file packet on any edge for
+//! longer than [`IDLE_GAP_MS`]: a timer, not the wire), and the medium's
+//! queue drops.
+//!
+//! ⚠️ Under a medium a frame costs at least one tick of the virtual clock
+//! for its air and, 15 draws in 16, one more for its back-off (tokio's
+//! paused clock wakes in whole ms, `clock::VIRTUAL_CLOCK_TICK_US`). A
+//! Wi-Fi part's 0.7 ms of air is thus ~2 ms, and the `wifi` row is bound
+//! by the clock, not the radio: `MEDIUM_BPS=200000000` gives its 20 Mbit/s
+//! numbers to the ms (TASK-765, 2026-12-15). Read its changes in rounds and
+//! idle time, not in air.
+//!
+//! The bench is `measure_transfer_speed` (ignored, prints); the regular
+//! test is [`the_speed_table_has_a_row_for_every_medium`].
+
+#![allow(clippy::print_stdout)]
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use min_node::config::{Config, TransportMode};
+use min_node::events::FileTransferStatus;
+use min_node::{NodeCommand, NodeEvent};
+use min_sim::trace::{TraceEvent, TraceRecord};
+use min_sim::{
+    spawn_scenario, EdgeKind, KnownPeer, LinkModel, LossModel, MediumModel, MtuPolicy, NodeId,
+    PktCtx, PktOutcome, Scenario, ScheduledAction, ScheduledEvent, SpawnArgs, Topology, Workload,
+    LORA_MTU,
+};
+use min_transport::InterfaceKind;
+
+const KIB: u64 = 1 << 10;
+const MIB: u64 = 1 << 20;
+
+/// The file goes this far into the scene: announces have converged.
+const SEND_AT_MS: u64 = 15_000;
+
+const A: NodeId = NodeId(0);
+const B: NodeId = NodeId(1);
+/// The mixed path's relays: Wi-Fi side, BLE side.
+const R1: NodeId = NodeId(2);
+const R2: NodeId = NodeId(3);
+
+/// The file set of the table. LoRa carries only the smallest: 1 MiB is
+/// ≥ 28 min of its air at 5 kbit/s before any overhead.
+const FILE_SET: [u64; 3] = [64 * KIB, MIB, 8 * MIB];
+
+/// The seed of a table row unless `SEED` names another.
+const ROW_SEED: u64 = 1;
+
+/// One row's medium.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Medium {
+    TcpLan,
+    TcpWan,
+    Wifi,
+    Ble,
+    Lora,
+    Mixed,
+}
+
+impl Medium {
+    const ALL: [Medium; 6] = [
+        Medium::TcpLan,
+        Medium::TcpWan,
+        Medium::Wifi,
+        Medium::Ble,
+        Medium::Lora,
+        Medium::Mixed,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::TcpLan => "tcp_lan",
+            Self::TcpWan => "tcp_wan",
+            Self::Wifi => "wifi",
+            Self::Ble => "ble",
+            Self::Lora => "lora",
+            Self::Mixed => "mixed",
+        }
+    }
+
+    fn by_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+
+    /// The file sizes of the table this medium carries.
+    fn carries(self, bytes: u64) -> bool {
+        self != Self::Lora || bytes <= 64 * KIB
+    }
+
+    /// The edge model of a one-edge row.
+    fn link(self) -> LinkModel {
+        match self {
+            Self::TcpLan => LinkModel::preset_tcp_lan(),
+            Self::TcpWan | Self::Mixed => LinkModel::preset_tcp_wan(),
+            Self::Wifi => LinkModel::preset_wifi_adhoc(),
+            Self::Ble => LinkModel::preset_ble(),
+            Self::Lora => LinkModel {
+                loss: LossModel::PerFragment {
+                    frag_payload: LORA_MTU,
+                    p_frag: 0.05,
+                },
+                mtu_policy: MtuPolicy::Fragment,
+                ..LinkModel::preset_lora()
+            },
+        }
+    }
+
+    fn medium(self) -> Option<MediumModel> {
+        match self {
+            Self::TcpLan | Self::TcpWan | Self::Mixed => None,
+            Self::Wifi => Some(MediumModel {
+                edge_kind: EdgeKind::Auto,
+                ..MediumModel::preset_wifi_adhoc()
+            }),
+            Self::Ble => Some(MediumModel {
+                edge_kind: EdgeKind::Ble,
+                ..MediumModel::preset_ble()
+            }),
+            // There is no LoRa interface kind yet (TASK-760); BLE's is the
+            // narrow-radio one with the Link MTU an RNode carries in two frames.
+            Self::Lora => Some(MediumModel {
+                edge_kind: EdgeKind::Ble,
+                ..MediumModel::preset_lora()
+            }),
+        }
+    }
+
+    fn nodes(self) -> u32 {
+        if self == Self::Mixed {
+            4
+        } else {
+            2
+        }
+    }
+
+    /// The virtual time a pull may take before the row reads `STALL`.
+    fn deadline(self) -> Duration {
+        Duration::from_secs(match self {
+            Self::Lora => 4 * 3_600,
+            Self::Ble | Self::Mixed => 3 * 3_600,
+            _ => 3_600,
+        })
+    }
+}
+
+fn config(relay: bool) -> Config {
+    let mut c = Config::default();
+    c.announce.self_interval_secs = 1;
+    c.announce.personal = false;
+    c.announce.answers_permanent = false;
+    c.outbox.tick_interval_secs = 1;
+    if relay {
+        c.transport.mode = TransportMode::On;
+    }
+    c
+}
+
+/// The bench's knobs over a one-edge row's edge and medium, for the
+/// transport-property arms (unset: the presets): `LATENCY_MS`, `LINK_BPS`,
+/// `MEDIUM_BPS` (sets the edge's too, as the presets keep them equal),
+/// `MEDIUM_OVERHEAD_US`, `QDEPTH`.
+fn with_knobs(
+    mut link: LinkModel,
+    mut medium: Option<MediumModel>,
+) -> (LinkModel, Option<MediumModel>) {
+    if let Some(ms) = env_u64("LATENCY_MS") {
+        link.latency_ms = ms;
+    }
+    if let Some(bps) = env_u64("LINK_BPS") {
+        link.bandwidth_bps = bps;
+    }
+    if let Some(m) = medium.as_mut() {
+        if let Some(bps) = env_u64("MEDIUM_BPS") {
+            m.bitrate_bps = bps;
+            link.bandwidth_bps = bps;
+        }
+        if let Some(us) = env_u64("MEDIUM_OVERHEAD_US") {
+            m.overhead_us = us;
+        }
+        if let Some(depth) = env_u64("QDEPTH") {
+            m.queue_depth = depth as usize;
+        }
+    }
+    (link, medium)
+}
+
+fn scenario(medium: Medium, bytes: u64, seed: u64) -> Scenario {
+    let (link, air) = if medium == Medium::Mixed {
+        (medium.link(), medium.medium())
+    } else {
+        with_knobs(medium.link(), medium.medium())
+    };
+    let topology = match medium {
+        // The middle edge; the radio hops are connected by interface kind
+        // once the scene is up.
+        Medium::Mixed => Topology::Graph {
+            edges: vec![(R1, R2)],
+        },
+        _ => Topology::Line,
+    };
+    Scenario {
+        seed,
+        nodes: medium.nodes(),
+        topology,
+        default_link: link,
+        link_overrides: Vec::new(),
+        schedule: vec![ScheduledEvent {
+            at_ms: SEND_AT_MS,
+            action: ScheduledAction::SendFile {
+                who: A,
+                to: B,
+                bytes,
+            },
+        }],
+        medium: air,
+        propagation: None,
+        known_peers: vec![KnownPeer { who: A, peer: B }, KnownPeer { who: B, peer: A }],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    }
+}
+
+/// One row of the table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Row {
+    medium: Medium,
+    bytes: u64,
+    seed: u64,
+    /// The recipient's first word of the file (the offer arrived; a large
+    /// file's tap is auto-accepted at once), virtual ms.
+    tap_ms: Option<u64>,
+    /// `Done` at the recipient, virtual ms.
+    done_ms: Option<u64>,
+    /// The sender heard the pull's first segment request
+    /// (`FilePeerProgress`), virtual ms: before it the pull raises its Link
+    /// (path, handshake, PQ upgrade) and asks. The instrument lines below
+    /// (parts, requests, HMU, advertisements, seam) count from here.
+    anchor_ms: Option<u64>,
+    /// Every packet on every edge from the tap to `Done`.
+    wire: u64,
+    /// Of them, the file's mechanisms (Resource and the pull's asks).
+    wire_file: u64,
+    /// Resource retransmits, every node.
+    retransmits: u64,
+    /// The recipient's part timeouts that asked again.
+    rx_timeouts: u64,
+    /// Resource parts the sender put on its first edge.
+    parts: u64,
+    /// Window requests the recipient sent.
+    requests: u64,
+    /// Hashmap updates the sender sent.
+    hmu: u64,
+    /// Advertisements the sender sent: one per segment, plus re-sends.
+    advs: u64,
+    /// The sender's idle time between a segment's last part and the next
+    /// segment's first, summed.
+    seam_ms: u64,
+    /// File packets after the anchor that died on the way (loss,
+    /// collision, queue, MTU).
+    died: u64,
+    /// The medium's transmitter-queue drops.
+    queue_drops: u64,
+    /// Spans after the anchor longer than [`IDLE_GAP_MS`] with no file
+    /// packet on any edge, summed: the pull waits on a timer, not the wire.
+    idle_ms: u64,
+    idle_spans: u64,
+}
+
+/// A span with no file packet longer than this is idle: above the round
+/// trip of every row but LoRa's, whose parts alone take ~0.8 s of air.
+const IDLE_GAP_MS: u64 = 300;
+
+impl Row {
+    fn time_ms(&self) -> Option<u64> {
+        Some(self.done_ms? - SEND_AT_MS)
+    }
+
+    fn pull_ms(&self) -> Option<u64> {
+        Some(self.done_ms? - self.tap_ms?)
+    }
+
+    /// The pull's throughput, KB/s (10^3 bytes).
+    fn kbps(&self) -> Option<f64> {
+        let ms = self.pull_ms()?.max(1);
+        Some(self.bytes as f64 / ms as f64)
+    }
+
+    /// From the first word of the file to the first segment request: the
+    /// Link and the ask.
+    fn setup_ms(&self) -> Option<u64> {
+        Some(self.anchor_ms?.saturating_sub(self.tap_ms?))
+    }
+
+    /// From the first segment request to `Done`: the segments themselves.
+    fn segments_ms(&self) -> Option<u64> {
+        Some(self.done_ms?.saturating_sub(self.anchor_ms?))
+    }
+
+    /// The segments' throughput, KB/s: the file over [`Self::segments_ms`].
+    fn segments_kbps(&self) -> Option<f64> {
+        let ms = self.segments_ms()?.max(1);
+        Some(self.bytes as f64 / ms as f64)
+    }
+
+    fn line(&self) -> String {
+        let secs = |ms: Option<u64>| {
+            ms.map_or_else(|| "STALL".into(), |ms| format!("{:.2}", ms as f64 / 1e3))
+        };
+        format!(
+            "SPEED medium={} file_kib={} seed={} time_s={} pull_s={} KBps={} setup_s={} \
+             segments_s={} seg_KBps={} wire_kib={} wire_file_kib={} retx={} rx_timeouts={} parts={} reqs={} mean_window={:.1} hmu={} \
+             advs={} seam_s={:.2} idle_s={:.2} idle_spans={} died={} queue_drops={}",
+            self.medium.name(),
+            self.bytes / KIB,
+            self.seed,
+            secs(self.time_ms()),
+            secs(self.pull_ms()),
+            self.kbps().map_or_else(|| "-".into(), |v| format!("{v:.1}")),
+            secs(self.setup_ms()),
+            secs(self.segments_ms()),
+            self.segments_kbps().map_or_else(|| "-".into(), |v| format!("{v:.1}")),
+            self.wire / KIB,
+            self.wire_file / KIB,
+            self.retransmits,
+            self.rx_timeouts,
+            self.parts,
+            self.requests,
+            self.parts as f64 / self.requests.max(1) as f64,
+            self.hmu,
+            self.advs,
+            self.seam_ms as f64 / 1e3,
+            self.idle_ms as f64 / 1e3,
+            self.idle_spans,
+            self.died,
+            self.queue_drops,
+        )
+    }
+}
+
+/// The file's mechanisms: the Resource, and the pull's own request and
+/// response (`DataOther`).
+fn is_file_traffic(ctx: PktCtx) -> bool {
+    matches!(
+        ctx,
+        PktCtx::ResourcePart
+            | PktCtx::ResourceAdv
+            | PktCtx::ResourceReq
+            | PktCtx::ResourceHmu
+            | PktCtx::ResourceProof
+            | PktCtx::ResourceIcl
+            | PktCtx::ResourceRcl
+            | PktCtx::DataOther
+    )
+}
+
+async fn measure(medium: Medium, bytes: u64, seed: u64) -> Row {
+    let scenario = scenario(medium, bytes, seed);
+    let config_fn = move |id: NodeId| config(id == R1 || id == R2);
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn");
+    if medium == Medium::Mixed {
+        run.net
+            .connect_via(A, R1, LinkModel::preset_wifi_adhoc(), InterfaceKind::Auto);
+        run.net
+            .connect_via(R2, B, LinkModel::preset_ble(), InterfaceKind::Ble);
+    }
+    let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
+    run.set_trace(trace_tx);
+
+    let mut tap_ms = None;
+    let mut done_ms = None;
+    let mut anchor_ms = None;
+    let drive = async {
+        loop {
+            let Some((node, at_ms, ev)) = run.next_event().await else {
+                return;
+            };
+            if node == A && matches!(ev, NodeEvent::FilePeerProgress { .. }) {
+                anchor_ms.get_or_insert(at_ms);
+            }
+            let NodeEvent::FileTransfer { file_id, status } = ev else {
+                continue;
+            };
+            if node != B {
+                continue;
+            }
+            // The offer reached the recipient: its first word of the file
+            // (a small file is pulled on its own, a large one asks).
+            tap_ms.get_or_insert(at_ms);
+            match status {
+                FileTransferStatus::AskToDownload | FileTransferStatus::AskSlow { .. } => {
+                    run.nodes[B.0 as usize]
+                        .cmd_tx
+                        .send(NodeCommand::FileDownload {
+                            file_id,
+                            accept_slow: true,
+                        })
+                        .await
+                        .expect("recipient alive");
+                }
+                FileTransferStatus::Done => {
+                    done_ms = Some(at_ms);
+                    return;
+                }
+                FileTransferStatus::Refused { reason } => panic!("refused: {reason:?}"),
+                _ => {}
+            }
+        }
+    };
+    let _ = tokio::time::timeout(medium.deadline(), drive).await;
+    let retransmits = run
+        .nodes
+        .iter()
+        .map(|n| n.metrics.snapshot().resource_retransmits)
+        .sum();
+    let rx_timeouts = run.nodes[B.0 as usize]
+        .metrics
+        .snapshot()
+        .resource_rx_timeout_requests;
+    let queue_drops = run.net.medium_report().map_or(0, |m| m.queue_drops);
+    run.shutdown().await;
+
+    let mut row = Row {
+        medium,
+        bytes,
+        seed,
+        tap_ms,
+        done_ms,
+        anchor_ms,
+        wire: 0,
+        wire_file: 0,
+        retransmits,
+        rx_timeouts,
+        parts: 0,
+        requests: 0,
+        hmu: 0,
+        advs: 0,
+        seam_ms: 0,
+        died: 0,
+        queue_drops,
+        idle_ms: 0,
+        idle_spans: 0,
+    };
+    let from = tap_ms.unwrap_or(SEND_AT_MS);
+    let to = done_ms.unwrap_or(u64::MAX);
+    let anchor = anchor_ms.unwrap_or(u64::MAX);
+    // The sender's parts and advertisements in time order, for the seam.
+    let mut sender_marks: Vec<(u64, bool)> = Vec::new();
+    // Every file packet after the anchor, any edge, for the idle spans.
+    let mut file_times: Vec<u64> = Vec::new();
+    // `SPEED_TRACE=N`: print the first N packets of the pull, to read a row.
+    let mut traced = env_u64("SPEED_TRACE").unwrap_or(0);
+    while let Ok(record) = trace_rx.try_recv() {
+        if traced > 0 && record.t >= from && record.t <= to {
+            if let TraceEvent::Pkt { .. } = record.event {
+                traced -= 1;
+                println!("  t={} {:?}", record.t, record.event);
+            }
+        }
+        let TraceEvent::Pkt {
+            from: who,
+            bytes,
+            outcome,
+            ctx,
+            ..
+        } = record.event
+        else {
+            continue;
+        };
+        if record.t < from || record.t > to {
+            continue;
+        }
+        row.wire += bytes;
+        let Some(ctx) = ctx.filter(|c| is_file_traffic(*c)) else {
+            continue;
+        };
+        row.wire_file += bytes;
+        if record.t < anchor {
+            continue;
+        }
+        file_times.push(record.t);
+        if !matches!(outcome, PktOutcome::Ok | PktOutcome::Dup) {
+            row.died += 1;
+        }
+        match (ctx, NodeId(who)) {
+            (PktCtx::ResourcePart, A) => {
+                row.parts += 1;
+                sender_marks.push((record.t, false));
+            }
+            (PktCtx::ResourceAdv, A) => {
+                row.advs += 1;
+                sender_marks.push((record.t, true));
+            }
+            (PktCtx::ResourceHmu, A) => row.hmu += 1,
+            (PktCtx::ResourceReq, B) => row.requests += 1,
+            _ => {}
+        }
+    }
+    file_times.sort_unstable();
+    for w in file_times.windows(2) {
+        let gap = w[1] - w[0];
+        if gap > IDLE_GAP_MS {
+            row.idle_ms += gap;
+            row.idle_spans += 1;
+        }
+    }
+    sender_marks.sort_unstable();
+    // Seam: from the last part before an advertisement that follows parts
+    // to the first part after it.
+    let mut last_part: Option<u64> = None;
+    let mut seam_from: Option<u64> = None;
+    for (t, is_adv) in sender_marks {
+        if is_adv {
+            if seam_from.is_none() {
+                seam_from = last_part;
+            }
+        } else {
+            if let Some(start) = seam_from.take() {
+                row.seam_ms += t - start;
+            }
+            last_part = Some(t);
+        }
+    }
+    row
+}
+
+fn env_list(key: &str) -> Option<Vec<String>> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.split(',').map(|s| s.trim().to_string()).collect())
+}
+
+fn env_u64(key: &str) -> Option<u64> {
+    std::env::var(key).ok().and_then(|s| s.parse().ok())
+}
+
+/// The bench, run by hand:
+/// `SEEDS=5 cargo nextest run --workspace --no-capture --run-ignored only
+/// -E 'package(min-sim) and test(measure_transfer_speed)'`.
+/// `SPEED_MEDIA` (comma list of row names, default all), `SPEED_KIB`
+/// (comma list, default the file set), `SEED` (first seed, default
+/// [`ROW_SEED`]), `SEEDS` (how many from it, default 1). Prints a line per
+/// run and, per medium and size, the median and the spread across seeds.
+#[tokio::test(start_paused = true)]
+#[ignore = "measurement bench, prints"]
+async fn measure_transfer_speed() {
+    let media: Vec<Medium> = env_list("SPEED_MEDIA").map_or_else(
+        || Medium::ALL.to_vec(),
+        |names| {
+            names
+                .iter()
+                .map(|n| Medium::by_name(n).unwrap_or_else(|| panic!("no medium {n}")))
+                .collect()
+        },
+    );
+    let sizes: Vec<u64> = env_list("SPEED_KIB").map_or_else(
+        || FILE_SET.to_vec(),
+        |v| {
+            v.iter()
+                .map(|s| s.parse::<u64>().expect("KiB") * KIB)
+                .collect()
+        },
+    );
+    let first = env_u64("SEED").unwrap_or(ROW_SEED);
+    let seeds = env_u64("SEEDS").unwrap_or(1);
+    let mut runs: BTreeMap<(Medium, u64), Vec<Row>> = BTreeMap::new();
+    for &medium in &media {
+        for &bytes in sizes.iter().filter(|b| medium.carries(**b)) {
+            for seed in first..first + seeds {
+                let row = measure(medium, bytes, seed).await;
+                println!("{}", row.line());
+                runs.entry((medium, bytes)).or_default().push(row);
+            }
+        }
+    }
+    println!(
+        "| medium | file | seeds | segments s, median | min–max | spread % | pull s, median | min–max | spread % |"
+    );
+    for ((medium, bytes), rows) in runs {
+        let segments = spread(rows.iter().map(Row::segments_ms));
+        let pull = spread(rows.iter().map(Row::pull_ms));
+        println!(
+            "| {} | {} KiB | {} | {segments} | {pull} |",
+            medium.name(),
+            bytes / KIB,
+            rows.len(),
+        );
+    }
+}
+
+/// `median | min–max | spread %` of the runs' times, seconds; a run that
+/// did not end is counted as `STALL`.
+fn spread(ms: impl Iterator<Item = Option<u64>>) -> String {
+    let all: Vec<Option<u64>> = ms.collect();
+    let mut done: Vec<u64> = all.iter().flatten().copied().collect();
+    done.sort_unstable();
+    let stalls = all.len() - done.len();
+    let stalled = if stalls > 0 {
+        format!(" ({stalls} STALL)")
+    } else {
+        String::new()
+    };
+    let (Some(&lo), Some(&hi)) = (done.first(), done.last()) else {
+        return format!("STALL{stalled} | | ");
+    };
+    let median = done[done.len() / 2];
+    format!(
+        "{:.2}{stalled} | {:.2}–{:.2} | {:.1}",
+        median as f64 / 1e3,
+        lo as f64 / 1e3,
+        hi as f64 / 1e3,
+        (hi - lo) as f64 * 100.0 / median.max(1) as f64,
+    )
+}
+
+/// TASK-765 AC#2: the stand gives a row for every medium — the pull ends,
+/// with a throughput and at least the file's bytes on the wire — and one
+/// seed gives the same row twice.
+#[tokio::test(start_paused = true)]
+async fn the_speed_table_has_a_row_for_every_medium() {
+    let bytes = FILE_SET[0];
+    for medium in Medium::ALL {
+        let row = measure(medium, bytes, ROW_SEED).await;
+        println!("{}", row.line());
+        assert!(
+            row.kbps().is_some(),
+            "{} pulled the file: {row:?}",
+            medium.name()
+        );
+        assert!(
+            row.wire_file >= bytes,
+            "{}: the file's bytes crossed the wire: {row:?}",
+            medium.name()
+        );
+        assert!(row.parts > 0 && row.requests > 0 && row.advs > 0, "{row:?}");
+        if medium == Medium::Ble {
+            let again = measure(medium, bytes, ROW_SEED).await;
+            assert_eq!(row, again, "one seed, one row");
+        }
+    }
+}
