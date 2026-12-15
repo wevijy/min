@@ -1333,6 +1333,30 @@ pub async fn node_loop<T: Transport>(
         };
 
         tokio::select! {
+        // TASK-766: `biased` — the arms are polled in this order, not in a
+        // random one. tokio draws the random order from a per-runtime seed the
+        // simulator cannot set, and that draw alone moved a scene's numbers
+        // between runs of one seed. The order carries the fairness instead: the
+        // window and the stop first, so no flood holds off a stop; then the
+        // timers, each ready at most once a period (every handler moves its
+        // deadline on, an interval bursts only the ticks it missed); then the
+        // commands, the stamps and, last, the transport. A flood of packets
+        // starves no arm above it; only an endless local stream of commands
+        // could hold off the packets. `node_loop_stress` pins both floods.
+        biased;
+
+        _ = deadline_fut => {
+            info!("node-loop window elapsed");
+            flush_pairs(clock, &mut state).await;
+            return Ok(());
+        }
+
+        _ = cancel_fut => {
+            info!("node-loop shutdown requested");
+            flush_pairs(clock, &mut state).await;
+            return Ok(());
+        }
+
         _ = tokio::time::sleep_until(start_hello_at),
             if state.announce.neighbour_announces.start_check_due() => {
             neighbour_announce::start_hellos(&env, &transport, &mut state).await;
@@ -1343,31 +1367,6 @@ pub async fn node_loop<T: Transport>(
                 state::next_self_announce_at(state::self_announce_interval(&config), &mut announce_rng);
             on_announce_tick(&env, &transport, &mut state)
             .await;
-        }
-
-        cmd = cmd_fut => {
-            if let Some(command) = cmd {
-                // TASK-170 4g: an unlock owes the store the epoch issued while
-                // it was locked, and the rotation that waited for it.
-                let unlocking = matches!(command, NodeCommand::DekUnlock { .. });
-                on_command(command, &env, &transport, &mut state)
-                .await;
-                if unlocking {
-                    on_prekey_rotation(
-                        clock,
-                        &me,
-                        &my_lxmf_dest,
-                        &mut own_prekeys,
-                        &mut own_prekeys_unsaved,
-                        &mut state,
-                    );
-                }
-            } else {
-                // Every sender is gone. A closed receiver answers `None` at
-                // once, so polling it again would spin the loop: park the arm
-                // the way a node without a command channel starts.
-                commands = None;
-            }
         }
 
         _ = kp_req_retry_tick.tick() => {
@@ -1512,6 +1511,31 @@ pub async fn node_loop<T: Transport>(
             .await;
         }
 
+        cmd = cmd_fut => {
+            if let Some(command) = cmd {
+                // TASK-170 4g: an unlock owes the store the epoch issued while
+                // it was locked, and the rotation that waited for it.
+                let unlocking = matches!(command, NodeCommand::DekUnlock { .. });
+                on_command(command, &env, &transport, &mut state)
+                .await;
+                if unlocking {
+                    on_prekey_rotation(
+                        clock,
+                        &me,
+                        &my_lxmf_dest,
+                        &mut own_prekeys,
+                        &mut own_prekeys_unsaved,
+                        &mut state,
+                    );
+                }
+            } else {
+                // Every sender is gone. A closed receiver answers `None` at
+                // once, so polling it again would spin the loop: park the arm
+                // the way a node without a command channel starts.
+                commands = None;
+            }
+        }
+
         // TASK-279: a stamp worked off the loop is ready; finish its send.
         Some(done) = state.propagation.stamps.next(), if !state.propagation.stamps.is_idle() => {
             on_stamp_done(done, clock, &my_lxmf_dest, &transport, &events_tx, &mut state).await;
@@ -1638,18 +1662,6 @@ pub async fn node_loop<T: Transport>(
                     .await;
                 }
             }
-        }
-
-        _ = deadline_fut => {
-            info!("node-loop window elapsed");
-            flush_pairs(clock, &mut state).await;
-            return Ok(());
-        }
-
-        _ = cancel_fut => {
-            info!("node-loop shutdown requested");
-            flush_pairs(clock, &mut state).await;
-            return Ok(());
         }
                                     }
     }

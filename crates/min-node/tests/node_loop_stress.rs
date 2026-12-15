@@ -37,7 +37,17 @@ struct MemoryTransport {
     /// `node_loop` builds its `transport.recv()` branch once per `select!`
     /// entry and calls `recv()` nowhere else, so this is its iteration count.
     recv_calls: Arc<AtomicUsize>,
+    /// TASK-766: packet events still to flood. While above zero, `recv()`
+    /// is ready at once with one, so the transport arm is ready on every turn
+    /// of the loop until the flood runs dry.
+    flood_left: Arc<AtomicUsize>,
 }
+
+/// The address of the flood's events.
+const FLOOD_ADDR: TransportAddr = TransportAddr::Tcp(std::net::SocketAddr::new(
+    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+    4242,
+));
 
 impl Transport for MemoryTransport {
     async fn broadcast(&self, _bytes: Vec<u8>) -> usize {
@@ -52,7 +62,16 @@ impl Transport for MemoryTransport {
     }
     fn recv(&mut self) -> impl std::future::Future<Output = Option<TransportEvent>> {
         self.recv_calls.fetch_add(1, Ordering::Relaxed);
-        self.rx.recv()
+        let flooded = self
+            .flood_left
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .is_ok();
+        async move {
+            if flooded {
+                return Some(TransportEvent::PeerDisconnected(FLOOD_ADDR));
+            }
+            self.rx.recv().await
+        }
     }
 }
 
@@ -65,6 +84,8 @@ struct Harness {
     join: JoinHandle<Result<(), std::convert::Infallible>>,
     /// `node_loop` iteration count, see [`MemoryTransport::recv_calls`].
     recv_calls: Arc<AtomicUsize>,
+    /// See [`MemoryTransport::flood_left`].
+    flood_left: Arc<AtomicUsize>,
     /// Keep the paired transport sender alive → `recv()` parks, and the loop
     /// ends ONLY by `cancel` (not because the transport was closed).
     _transport_tx: mpsc::Sender<TransportEvent>,
@@ -93,10 +114,12 @@ fn spawn_node(seconds: u64) -> Harness {
     let (transport_tx, transport_rx) = mpsc::channel::<TransportEvent>(64);
 
     let recv_calls = Arc::new(AtomicUsize::new(0));
+    let flood_left = Arc::new(AtomicUsize::new(0));
     let transport = MemoryTransport {
         rx: transport_rx,
         broadcasts: Arc::new(AtomicUsize::new(0)),
         recv_calls: recv_calls.clone(),
+        flood_left: flood_left.clone(),
     };
 
     let ctx = NodeContext {
@@ -121,6 +144,7 @@ fn spawn_node(seconds: u64) -> Harness {
         events_rx,
         join,
         recv_calls,
+        flood_left,
         _transport_tx: transport_tx,
     }
 }
@@ -241,4 +265,75 @@ async fn closed_command_channel_does_not_spin_the_loop() {
          command sender dropped (limit {MAX_ITERATIONS}): the command arm spins on the \
          closed channel"
     );
+}
+
+/// TASK-766: packet events in a flood. Far more than the loop serves
+/// between the test's act and its effect, so the act lands while the flood
+/// still runs; a loop that held the act off until the flood ran dry is told
+/// by an empty flood at the effect.
+const FLOOD_TURNS: usize = 50_000;
+
+/// Turns of the loop under the flood before the test acts, so the act lands
+/// on a loop that is busy with it.
+const FLOOD_SERVED_ITERATIONS: usize = 1_000;
+
+/// Start the flood and wait until the loop has served
+/// [`FLOOD_SERVED_ITERATIONS`] of it.
+async fn start_flood(h: &Harness) {
+    h.flood_left.store(FLOOD_TURNS, Ordering::Relaxed);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while FLOOD_TURNS - h.flood_left.load(Ordering::Relaxed) < FLOOD_SERVED_ITERATIONS {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the loop never served the flood within 5s");
+}
+
+/// TASK-766: the loop polls its arms in a fixed order (`biased`), not a
+/// random one, so a stop must not wait for a flood of packets to end: the
+/// stop's arm is polled before the transport's. With the stop polled after
+/// the transport, the loop ends only once the flood runs dry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flood_of_packets_does_not_hold_off_the_stop() {
+    let h = spawn_node(0);
+    start_flood(&h).await;
+    h.cancel.cancel();
+    assert_clean_shutdown(h.join).await;
+    let left = h.flood_left.load(Ordering::Relaxed);
+    assert!(
+        left > 0,
+        "the loop ended only after all {FLOOD_TURNS} packets: the stop waited for the flood"
+    );
+}
+
+/// TASK-766: as [`a_flood_of_packets_does_not_hold_off_the_stop`] for a
+/// command: the user's command is polled before the transport, so a flood
+/// from the network does not hold it off. With the transport polled first,
+/// the command is read only once the flood runs dry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flood_of_packets_does_not_hold_off_a_command() {
+    let mut h = spawn_node(0);
+    start_flood(&h).await;
+    h.commands_tx.send(send_lxmf_cmd(9)).await.unwrap();
+    let answered = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(ev) = h.events_rx.recv().await {
+            if matches!(&ev, NodeEvent::SendReceipt { send_id, .. } if send_id == "stress-9") {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    let left = h.flood_left.load(Ordering::Relaxed);
+    assert!(
+        matches!(answered, Ok(true)),
+        "no receipt for the command: {answered:?}"
+    );
+    assert!(
+        left > 0,
+        "the command was answered only after all {FLOOD_TURNS} packets: it waited for the flood"
+    );
+    h.cancel.cancel();
+    assert_clean_shutdown(h.join).await;
 }
