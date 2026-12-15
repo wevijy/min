@@ -33,7 +33,7 @@ fn params() -> ObfsParams {
 
 async fn wrapped_node() -> (ServerHandle, String, String) {
     let obfs = ServerObfs::new(StaticKey::generate(), params()).unwrap();
-    let link = obfs.link_value();
+    let link = obfs.bare_n1_link_value();
     let server = serve_obfs("127.0.0.1:0", None, Some(obfs)).await.unwrap();
     let addr = server.local_addr.to_string();
     (server, addr, link)
@@ -106,7 +106,7 @@ async fn recording_proxy(upstream: String) -> (String, Arc<Mutex<Vec<u8>>>) {
 #[tokio::test]
 async fn wrapped_announce_reaches_the_node_and_the_node_answers() {
     let (mut server, addr, link) = wrapped_node().await;
-    let obfs = ClientObfs::parse(&link).unwrap();
+    let obfs = ClientObfs::parse_allowing_bare_n1(&link).unwrap();
     let mut client = connect_supervised_obfs(&addr, None, Some(obfs))
         .await
         .unwrap();
@@ -158,7 +158,7 @@ async fn wrapped_announce_reaches_the_node_and_the_node_answers() {
 #[tokio::test]
 async fn announce_client_half_close_delivers_before_the_end() {
     let (mut server, addr, link) = wrapped_node().await;
-    let obfs = ClientObfs::parse(&link).unwrap();
+    let obfs = ClientObfs::parse_allowing_bare_n1(&link).unwrap();
     let packet = announce();
     let mut client = TcpAnnounceClient::connect_obfs(&addr, None, Some(&obfs))
         .await
@@ -206,7 +206,7 @@ async fn a_probe_gets_silence_and_never_becomes_a_peer() {
 async fn a_replayed_hello_gets_silence() {
     let (mut server, addr, link) = wrapped_node().await;
     let (proxy, sent) = recording_proxy(addr.clone()).await;
-    let obfs = ClientObfs::parse(&link).unwrap();
+    let obfs = ClientObfs::parse_allowing_bare_n1(&link).unwrap();
     let _client = TcpAnnounceClient::connect_obfs(&proxy, None, Some(&obfs))
         .await
         .unwrap();
@@ -228,7 +228,7 @@ async fn a_replayed_hello_gets_silence() {
 async fn a_client_with_another_key_never_connects() {
     let (mut server, addr, _) = wrapped_node().await;
     let other = ServerObfs::new(StaticKey::generate(), params()).unwrap();
-    let wrong = ClientObfs::parse(&other.link_value()).unwrap();
+    let wrong = ClientObfs::parse_allowing_bare_n1(&other.bare_n1_link_value()).unwrap();
 
     let mut client = connect_supervised_obfs(&addr, None, Some(wrong))
         .await
@@ -243,7 +243,7 @@ async fn a_client_with_another_key_never_connects() {
 async fn the_wire_carries_no_hdlc_frame() {
     let (mut server, addr, link) = wrapped_node().await;
     let (proxy, sent) = recording_proxy(addr).await;
-    let obfs = ClientObfs::parse(&link).unwrap();
+    let obfs = ClientObfs::parse_allowing_bare_n1(&link).unwrap();
     let packets: Vec<AnnouncePacket> = (0..20).map(|_| announce()).collect();
     let mut client = TcpAnnounceClient::connect_obfs(&proxy, None, Some(&obfs))
         .await
@@ -296,7 +296,7 @@ async fn one_address_cannot_lock_out_another_with_silent_connections() {
     let (mut server, addr, link) = wrapped_node().await;
     let _flood = silent_flood(&addr, "127.0.0.2").await;
 
-    let obfs = ClientObfs::parse(&link).unwrap();
+    let obfs = ClientObfs::parse_allowing_bare_n1(&link).unwrap();
     let _client = connect_supervised_obfs(&addr, None, Some(obfs))
         .await
         .unwrap();

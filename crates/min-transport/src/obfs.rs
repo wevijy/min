@@ -23,6 +23,14 @@
 //! and runs `n1` inside TLS ([`crate::tls_client`], `crate::tls`); the
 //! link's `k` is then the SPKI pin of the node's certificate.
 //!
+//! Bare `n1` — the profile without TLS — is switched off (TASK-768, our
+//! decision 2026-12-15): a stream that looks random from its first byte is
+//! blocked as a class, and its handshake is classical. A node issues only
+//! `t1` links ([`ServerObfs::link_value`]) and a client refuses a bare `n1`
+//! one ([`ClientObfs::parse`]); `n1` inside `t1` is unchanged. The bare
+//! profile's code stays for its rework, reachable only by the
+//! `*_bare_n1*` calls no link a person gives goes through.
+//!
 //! A hello that does not open — a probe, a replay, a client with an old key —
 //! gets silence under `n1`: the node neither answers nor closes at once, it reads and
 //! drops bytes for a random while. Answering with an error or an immediate
@@ -92,6 +100,12 @@ pub enum WrapperError {
     /// The value does not follow `<profile>.<pub>.<hp>.<rp>.<j>.<c>`.
     #[error("malformed wrapper value: {0}")]
     Malformed(&'static str),
+    /// Bare `n1`, switched off (TASK-768).
+    #[error(
+        "wrapper profile \"n1\" without TLS is switched off: traffic that looks random \
+         from its first byte is blocked as a class; ask the node for a \"t1\" link"
+    )]
+    BareN1Off,
 }
 
 /// Sender-side shape of wrapped traffic: four ranges from the link.
@@ -212,8 +226,19 @@ impl fmt::Debug for ClientObfs {
 }
 
 impl ClientObfs {
-    /// Parse the `w` value of a node link.
+    /// Parse the `w` value of a node link. Bare `n1` is refused
+    /// ([`WrapperError::BareN1Off`]): only `t1` is accepted.
     pub fn parse(value: &str) -> Result<Self, WrapperError> {
+        if value.split('.').next() == Some(PROFILE_N1) {
+            return Err(WrapperError::BareN1Off);
+        }
+        Self::parse_allowing_bare_n1(value)
+    }
+
+    /// [`Self::parse`] with bare `n1` accepted. Bare `n1` is switched off
+    /// (TASK-768): this is for the node's own stored state, the tests of the
+    /// `n1` layer and its rework — never for a link a person gives.
+    pub fn parse_allowing_bare_n1(value: &str) -> Result<Self, WrapperError> {
         let mut fields = value.split('.');
         let profile = fields.next().unwrap_or_default();
         let tls = match profile {
@@ -340,14 +365,20 @@ impl ServerObfs {
         false
     }
 
-    /// The `w` value to publish in this node's link.
-    pub fn link_value(&self) -> String {
-        let profile = if self.is_tls() {
-            PROFILE_T1
-        } else {
-            PROFILE_N1
-        };
-        format_wrapper(profile, &self.key.public(), &self.params)
+    /// The `w` value to publish in this node's link: `t1`. A node without
+    /// TLS has no link to give — bare `n1` is switched off (TASK-768).
+    pub fn link_value(&self) -> Result<String, WrapperError> {
+        if !self.is_tls() {
+            return Err(WrapperError::BareN1Off);
+        }
+        Ok(format_wrapper(PROFILE_T1, &self.key.public(), &self.params))
+    }
+
+    /// The bare `n1` value of this node's key and ranges. Bare `n1` is
+    /// switched off (TASK-768): for the tests of the `n1` layer and its
+    /// rework, never for a link a node publishes.
+    pub fn bare_n1_link_value(&self) -> String {
+        format_wrapper(PROFILE_N1, &self.key.public(), &self.params)
     }
 
     /// The node's static public key — the `<pub>` of its `w`.
@@ -369,7 +400,7 @@ impl ServerObfs {
 
     /// Restore a node saved with [`Self::to_state`].
     pub fn from_state(state: &str) -> Result<Self, WrapperError> {
-        let parsed = ClientObfs::parse(state.trim())?;
+        let parsed = ClientObfs::parse_allowing_bare_n1(state.trim())?;
         if parsed.tls.is_some() {
             return Err(WrapperError::Malformed("state is stored as n1"));
         }
@@ -692,8 +723,8 @@ mod tests {
     #[test]
     fn link_value_roundtrips() {
         let server = ServerObfs::new(StaticKey::generate(), ObfsParams::random()).unwrap();
-        let value = server.link_value();
-        let client = ClientObfs::parse(&value).unwrap();
+        let value = server.bare_n1_link_value();
+        let client = ClientObfs::parse_allowing_bare_n1(&value).unwrap();
         assert_eq!(client.server_pub, server.key.public());
         assert_eq!(client.params, server.params);
         assert_eq!(format!("{client:?}"), value);
@@ -703,8 +734,28 @@ mod tests {
     fn state_restores_the_same_node() {
         let server = ServerObfs::new(StaticKey::generate(), ObfsParams::random()).unwrap();
         let restored = ServerObfs::from_state(&format!("{}\n", server.to_state())).unwrap();
-        assert_eq!(restored.link_value(), server.link_value());
-        assert_ne!(server.to_state(), server.link_value());
+        assert_eq!(restored.bare_n1_link_value(), server.bare_n1_link_value());
+        assert_ne!(server.to_state(), server.bare_n1_link_value());
+    }
+
+    /// TASK-768: bare `n1` is off, so a node without TLS issues no link.
+    /// The check reads the issued value through `Debug`, so the same text
+    /// holds whatever type the issuer returns.
+    #[test]
+    fn a_node_without_tls_issues_no_bare_n1_link() {
+        let server = ServerObfs::new(StaticKey::generate(), ObfsParams::random()).unwrap();
+        let issued = format!("{:?}", server.link_value());
+        assert!(!issued.contains("\"n1."), "issued a bare n1 link: {issued}");
+    }
+
+    /// TASK-768: a client refuses a bare `n1` link, and the error names
+    /// the profile it refused and the one to ask for.
+    #[test]
+    fn a_client_refuses_a_bare_n1_link_by_name() {
+        let err = ClientObfs::parse(&link("16-64.0-32.0-2.15-60"))
+            .expect_err("a bare n1 link was accepted");
+        let text = err.to_string();
+        assert!(text.contains("\"n1\"") && text.contains("t1"), "{text}");
     }
 
     #[test]
@@ -728,7 +779,9 @@ mod tests {
 
     #[test]
     fn malformed_values_are_refused() {
-        assert!(ClientObfs::parse(&link("16-64.0-32.0-2.15-60")).is_ok());
+        // Allowing bare `n1`: `parse` would refuse every value for its
+        // profile alone, and the checks below would prove nothing.
+        assert!(ClientObfs::parse_allowing_bare_n1(&link("16-64.0-32.0-2.15-60")).is_ok());
         for bad in [
             link("16-64.0-32.0-2"),           // missing field
             link("16-64.0-32.0-2.15-60.1-2"), // extra field
@@ -743,7 +796,10 @@ mod tests {
             format!("n1.{}.16-64.0-32.0-2.15-60", &KEY_HEX[..62]),
             format!("n1.{}.16-64.0-32.0-2.15-60", KEY_HEX.to_uppercase()),
         ] {
-            assert!(ClientObfs::parse(&bad).is_err(), "accepted {bad}");
+            assert!(
+                ClientObfs::parse_allowing_bare_n1(&bad).is_err(),
+                "accepted {bad}"
+            );
         }
     }
 

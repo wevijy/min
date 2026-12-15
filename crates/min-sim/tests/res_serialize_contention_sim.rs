@@ -198,6 +198,121 @@ fn scene_reproduces_first_contact_traffic() {
     );
 }
 
+/// The scene's `[medium]` as written: BLE timing and loss, TCP addresses.
+const MEDIUM_TCP_EDGES: &str = "[medium]\npreset = \"ble\"\n";
+
+/// TASK-754: why the scene stays on TCP addresses (`edge_kind` unset) while
+/// the other BLE scenes moved to BLE ones (TASK-742). On BLE addresses
+/// seed 9 gives five transfers 0→1, not four, and the fifth is a copy of
+/// the WELCOME, not a new transfer:
+///
+/// 1. on BLE edges the nodes run their BLE branches (the start-up Nearby
+///    exchange, eight frames at 32–101 ms, among them) and the medium's
+///    loss draws land on other packets: here on node 1's RESPONSE_AND_KP
+///    (425 B, `Loss` at 62 252 ms). Which of the branches moved the draw is
+///    `UNCONFIRMED`;
+/// 2. node 0 re-sends its BUNDLE_REQUEST on its backoff (63 534 ms) and
+///    node 1 answers it with the stored RESPONSE (63 541 ms); 29 ms later
+///    node 1's own RESPONSE timer fires too (63 570 ms) — answering the
+///    duplicate BUNDLE_REQUEST does not restart it;
+/// 3. node 0 takes the first RESPONSE and sends its WELCOME (ADV 183 B at
+///    63 577 ms); the second RESPONSE reads as "the peer has no WELCOME"
+///    (SIM-FIND-6) and the WELCOME goes again at once, as a second Resource
+///    of the same size (63 606 ms). Both are proved.
+///
+/// Counterfactual arms on the same binary (TASK-754 notes): without the
+/// immediate WELCOME re-send on a duplicate RESPONSE, or without the
+/// responder's RESPONSE timer, the BLE run gives four transfers, the same
+/// four sizes as on TCP addresses (187, 223, 183, 468 B).
+///
+/// The scene's count stays on TCP addresses because a copy made by loss
+/// recovery is not first-contact traffic, and unlike a re-advertisement
+/// (`resource_tx_readvertised`) no node counter names it, so the count
+/// could not subtract it. Over seeds 1..=30 the count is a property of
+/// the seed's loss draw on either address kind (four on 24 of 30 TCP
+/// seeds, 21 of 30 BLE seeds, 2..5 in all). This test pins the
+/// explanation: it goes red when the copy goes (then the scene can move to
+/// BLE addresses) or when the loss draw moves off the RESPONSE (then
+/// re-trace with `dump_full_causal_order_diagnostic`).
+#[test]
+fn ble_addresses_add_a_welcome_copy_after_a_lost_response() {
+    assert_eq!(SCENARIO.matches(MEDIUM_TCP_EDGES).count(), 1);
+    let text = SCENARIO.replace(
+        MEDIUM_TCP_EDGES,
+        &format!("{MEDIUM_TCP_EDGES}edge_kind = \"ble\"\n"),
+    );
+    set_serialize_outgoing_measurement(false);
+    let loaded = load_scenario_str(&text).expect("scenario parses");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("paused runtime");
+    let out = runtime
+        .block_on(run_once(RunOnceArgs {
+            loaded: &loaded,
+            trace: TraceLevel::Packets,
+        }))
+        .expect("run");
+
+    // (t, bytes) of the arrived ADVs 0→1; t of node 1's ratchet packets.
+    let mut adv = Vec::new();
+    let mut ratchet_lost = Vec::new();
+    let mut ratchet_arrived = Vec::new();
+    for rec in &out.trace {
+        match &rec.event {
+            TraceEvent::Pkt {
+                from: 0,
+                to: 1,
+                ctx: Some(PktCtx::ResourceAdv),
+                outcome: PktOutcome::Ok,
+                bytes,
+                ..
+            } => adv.push((rec.t, *bytes)),
+            TraceEvent::Pkt {
+                from: 1,
+                to: 0,
+                ctx: Some(PktCtx::Ratchet),
+                outcome,
+                ..
+            } => match outcome {
+                PktOutcome::Ok => ratchet_arrived.push(rec.t),
+                _ => ratchet_lost.push(rec.t),
+            },
+            _ => {}
+        }
+    }
+    adv.sort_unstable();
+    let transfers = adv.len() as u64 - out.summary.node_metrics[0].resource_tx_readvertised;
+    assert_eq!(
+        (transfers, ratchet_lost.len()),
+        (5, 1),
+        "expected five transfers 0→1 with one ratchet packet of node 1 lost; \
+         arrived ADVs {adv:?}, lost {ratchet_lost:?}"
+    );
+    let lost = ratchet_lost[0];
+    let copies: Vec<_> = adv
+        .windows(2)
+        .filter(|w| w[0].1 == w[1].1 && w[0].0 > lost)
+        .collect();
+    assert_eq!(
+        copies.len(),
+        1,
+        "expected one same-size pair of ADVs after the loss at {lost} ms (the WELCOME \
+         and its copy): {adv:?}"
+    );
+    let first_copy = copies[0][0].0;
+    let answers = ratchet_arrived
+        .iter()
+        .filter(|t| (lost..first_copy).contains(t))
+        .count();
+    assert_eq!(
+        answers, 2,
+        "expected two RESPONSEs between the loss at {lost} ms and the WELCOME at \
+         {first_copy} ms: arrived {ratchet_arrived:?}"
+    );
+}
+
 /// Chronology of Resource*/PqBundleReq/Ratchet/LinkRequest events: the direct
 /// proof of the file's finding: the body's `ResourceAdv` and the bundle's `ResourceAdv`
 /// travel over different Links (visible from the `LinkRequest`/`LinkProof` pair BEFORE
