@@ -13,8 +13,7 @@ impl ResourceLinkState {
             derived_key: derived_key.into(),
             outgoing: HashMap::new(),
             incoming: HashMap::new(),
-            outgoing_order: Vec::new(),
-            incoming_order: Vec::new(),
+            next_made: 0,
             echoes: HashMap::new(),
             proof_knocks: MAX_PROOF_KNOCKS,
             rtt: None,
@@ -118,9 +117,8 @@ impl ResourceLinkState {
         sender.set_proof_knock_cap(self.proof_knocks);
         let rhash = adv.h.clone();
         let adv_payload = adv.pack(0);
+        let sender = self.made(sender);
         self.outgoing.insert(rhash.clone(), sender);
-        self.outgoing_order.retain(|h| h != &rhash);
-        self.outgoing_order.push(rhash.clone());
         Ok((rhash, (RESOURCE_ADV_CONTEXT, adv_payload)))
     }
 
@@ -195,9 +193,8 @@ impl ResourceLinkState {
             rx.set_start_window(w);
         }
         out.accepted += 1;
+        let rx = self.made(rx);
         self.incoming.insert(rhash.clone(), rx);
-        self.incoming_order.retain(|h| h != &rhash);
-        self.incoming_order.push(rhash.clone());
         // first REQ
         if let Some(req) = self.incoming.get_mut(&rhash).unwrap().take_request_at(now) {
             out.sends.push((RESOURCE_REQ_CONTEXT, req));
@@ -322,7 +319,7 @@ impl ResourceLinkState {
                         );
                         // PKT-F1: the receiver moves into a TIME_WAIT trace. Its buffer
                         // of parts is released — the trace costs tens of bytes.
-                        let rx = self.incoming.remove(&rh).expect("owner just matched");
+                        let rx = self.incoming.remove(&rh).expect("owner just matched").inner;
                         // TASK-464: as on the sender side, only a reception
                         // that asked twice reaches the journal.
                         let (_, parts) = rx.parts();
@@ -518,12 +515,9 @@ impl ResourceLinkState {
         // leaks: the "off" measurement was catching knocks.
         let knock_cap = self.proof_knocks;
         // TASK-767: the senders in the order they were made, not the map's.
-        let outgoing = &mut self.outgoing;
-        self.outgoing_order.retain(|h| outgoing.contains_key(h));
-        for rh in &self.outgoing_order {
-            let Some(tx) = outgoing.get_mut(rh) else {
-                continue;
-            };
+        let mut senders: Vec<_> = self.outgoing.iter_mut().collect();
+        senders.sort_unstable_by_key(|(_, tx)| tx.made);
+        for (rh, tx) in senders {
             tx.set_proof_knock_cap(knock_cap);
             match tx.tick(now) {
                 TxTick::Idle => {}
@@ -564,12 +558,9 @@ impl ResourceLinkState {
         let mut out = ResourceTick::default();
         let mut drop_rx: Vec<Vec<u8>> = Vec::new();
         // TASK-767: the receivers in the order they were made, not the map's.
-        let incoming = &mut self.incoming;
-        self.incoming_order.retain(|h| incoming.contains_key(h));
-        for rh in &self.incoming_order {
-            let Some(rx) = incoming.get_mut(rh) else {
-                continue;
-            };
+        let mut receivers: Vec<_> = self.incoming.iter_mut().collect();
+        receivers.sort_unstable_by_key(|(_, rx)| rx.made);
+        for (rh, rx) in receivers {
             match rx.tick(now) {
                 RxTick::Idle => {}
                 RxTick::Request(req) => {
@@ -587,6 +578,21 @@ impl ResourceLinkState {
             self.incoming.remove(&rh);
         }
         out
+    }
+
+    /// TASK-767: `inner` with the next position of this Link's walk order.
+    fn made<T>(&mut self, inner: T) -> Made<T> {
+        let made = self.next_made;
+        self.next_made += 1;
+        Made { made, inner }
+    }
+
+    /// TASK-767: entries that hold a place in the order the Resource tick
+    /// walks in, both halves. The place lives in the map entry, so this is
+    /// the maps' size; it was not while the order was kept beside them.
+    #[cfg(test)]
+    pub(crate) fn order_entries(&self) -> usize {
+        self.outgoing.len() + self.incoming.len()
     }
 
     /// Whether any incoming Resource is in flight on this Link.

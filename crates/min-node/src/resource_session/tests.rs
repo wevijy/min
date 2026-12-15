@@ -1641,3 +1641,43 @@ fn only_the_unanswered_upgrade_message_fails_the_upgrade() {
     i.on_link_packet(adv.0, &adv.1, 0.0);
     assert_eq!(tick_silent(&mut i, 0.0, 600.0).1, None);
 }
+
+/// TASK-767 (security review of the creation-order walk): the order the
+/// Resource tick walks in never outgrows the maps it orders. A peer that
+/// advertises and cancels (`RESOURCE_ICL`), or rejects our sends
+/// (`RESOURCE_RCL`), between two ticks takes entries out of the maps at
+/// sites the tick does not see; an order kept beside the maps grew with each
+/// such cycle, and every insert walked it.
+#[test]
+fn the_walk_order_never_outgrows_the_maps() {
+    const CYCLES: u32 = 200;
+    let mut a = ResourceLinkState::new([0x1Du8; 64]);
+    let mut b = ResourceLinkState::new([0x1Du8; 64]);
+    let (mut accepted, mut rejected) = (0, 0);
+    for i in 0..CYCLES {
+        let (rhash, (_, adv)) = a
+            .start_send(
+                &incompressible(4000, i),
+                &i.to_be_bytes(),
+                &(!i).to_be_bytes(),
+            )
+            .expect("start_send");
+        accepted += b.route(RESOURCE_ADV_CONTEXT, &adv, 0.0).accepted;
+        b.route(RESOURCE_ICL_CONTEXT, &rhash, 0.0);
+        rejected += usize::from(
+            a.route(RESOURCE_RCL_CONTEXT, &rhash, 0.0)
+                .rejected
+                .is_some(),
+        );
+    }
+    assert_eq!(
+        (accepted as u32, rejected as u32),
+        (CYCLES, CYCLES),
+        "the scene: every advertisement accepted and cancelled, every send rejected"
+    );
+    assert_eq!(
+        (a.order_entries(), b.order_entries()),
+        (0, 0),
+        "the walk order holds entries the maps no longer have"
+    );
+}

@@ -210,23 +210,42 @@ pub struct RouterOut {
 /// starts at tens of KB, a file segment is ≈960 KiB.
 pub const BULK_RESOURCE_MIN: u64 = 16 * 1024;
 
+/// TASK-767: a transfer of a Link and when it was made on it. [`ResourceLinkState::tick`]
+/// walks the senders, and [`ResourceLinkState::tick_incoming`] the receivers,
+/// in this order: the map's own follows a random hasher over resource hashes
+/// drawn from a random source, and two transfers' repeats of one tick took a
+/// scene's loss in a random order. The position lives in the map entry, so it
+/// leaves with it at every removal: an order kept beside the map grew with a
+/// peer's advertise-and-cancel cycles between ticks (security review). The
+/// maps keep their random hasher: the incoming keys come from the network.
+pub(crate) struct Made<T> {
+    made: u64,
+    inner: T,
+}
+
+impl<T> std::ops::Deref for Made<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.inner
+    }
+}
+
+impl<T> std::ops::DerefMut for Made<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.inner
+    }
+}
+
 /// Per-Link Resource state. `outgoing`/`incoming` keyed by
 /// resource-hash (32 B) — a demultiplexer of several simultaneous
 /// Resources over one Link (an advisor invariant).
 pub struct ResourceLinkState {
     /// SEC-4: long-lived copy of session key — zeroize-on-drop.
     derived_key: Zeroizing<[u8; 64]>,
-    outgoing: HashMap<Vec<u8>, ResourceSender>,
-    incoming: HashMap<Vec<u8>, ResourceReceiver>,
-    /// TASK-767: the keys of `outgoing` in the order the senders were made;
-    /// [`Self::tick`] walks the senders in it. The map's own order follows a
-    /// random hasher over resource hashes drawn from a random source, and two
-    /// senders' repeats of one tick took a scene's loss in a random order.
-    /// Keys whose sender is gone are dropped on the tick.
-    outgoing_order: Vec<Vec<u8>>,
-    /// TASK-767: the same for `incoming` and [`Self::tick_incoming`]. The map
-    /// keeps its random hasher: its keys come from the network.
-    incoming_order: Vec<Vec<u8>>,
+    outgoing: HashMap<Vec<u8>, Made<ResourceSender>>,
+    incoming: HashMap<Vec<u8>, Made<ResourceReceiver>>,
+    /// TASK-767: the next [`Made::made`] of this Link.
+    next_made: u64,
     /// PKT-F1: traces of already-assembled incoming Resources (TIME_WAIT). The key is the
     /// same resource-hash as `incoming`; the receiver MOVES here on
     /// assembly, so it never lives in both maps at once.
