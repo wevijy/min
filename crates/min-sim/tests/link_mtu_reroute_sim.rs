@@ -498,14 +498,20 @@ async fn a_pull_over_a_wire_that_stays_keeps_its_link() {
 /// it), measured by the TASK-692 executor at `866355ff`.
 ///
 /// TASK-738 (the wire serialises its packets) moved the set: over seeds
-/// 1..=16 the Link dies on 8, 10, 11 and 13, and seed 2 now moves it. Seed
-/// 11 is left out: its Link dies and the recipient raises a new one a
-/// second after the close, as on the others, yet its time from the send is
-/// 113, 251 or 262 s by what ran before it in the process, against a bound
-/// of about 148 s. The same two modes show on a Link that moves (seed 2:
-/// 94 or 225 s) and on one born on BLE (seed 9: 213 s), so the tail is the
-/// scene's, not the dead Link's.
-const DEAD_LINK_SEEDS: [u64; 3] = [8, 10, 13];
+/// 1..=16 the Link dies on 8, 10, 11 and 13, and seed 2 now moves it.
+///
+/// Seed 11 was left out at first: 113, 251 or 262 s from the send against a
+/// bound of about 148 s. The long mode, also on a Link that moves (seed 2:
+/// 94 or 225 s) and on one born on BLE (seed 9: 213 s), was a trap of the
+/// Resource window, not the scene: losses brought the receiver's ceiling to
+/// two parts before the fast tier fired, and a two-part round over this
+/// relay is priced at 6169 B/s against `RATE_FAST` 6250, so the ceiling
+/// never rose again (the 1198-part pull sat at two parts a round for
+/// 190 s). The serialising wire put the round on that edge. With the cure
+/// (`b03c71078`: a whole round raises a ceiling a loss lowered) seed 11
+/// took 98.0-112.5 s against bounds of 120.0-123.6 s, green in 5 of 5 runs,
+/// and is back in the set.
+const DEAD_LINK_SEEDS: [u64; 4] = [8, 10, 11, 13];
 
 /// TASK-701: how much longer than the mean of the Link born on BLE a pull
 /// whose Link died at the drop may take, from the send. Before the cure it
