@@ -52,6 +52,9 @@ impl PlatformTlsEngine for PlatformEngine {
     fn peer_spki_der(&self) -> Option<Vec<u8>> {
         self.0.lock().unwrap().peer_spki_der()
     }
+    fn negotiated_group(&self) -> Option<String> {
+        self.0.lock().unwrap().negotiated_group()
+    }
 }
 
 fn install() {

@@ -39,6 +39,10 @@ pub trait PlatformTlsEngine: Send + Sync {
     fn is_handshaking(&self) -> bool;
     /// DER SubjectPublicKeyInfo of the node's certificate, after the handshake.
     fn peer_spki_der(&self) -> Option<Vec<u8>>;
+    /// Name of the key-agreement group the handshake ended on
+    /// (`X25519MLKEM768` is the only one the core accepts), after the
+    /// handshake; `None` when the stack cannot tell.
+    fn negotiated_group(&self) -> Option<String>;
 }
 
 /// The platform TLS stack: one [`PlatformTlsEngine`] per connection. It must
@@ -90,5 +94,9 @@ impl min_transport::TlsEngine for Engine {
 
     fn peer_spki_der(&self) -> Option<Vec<u8>> {
         self.0.peer_spki_der()
+    }
+
+    fn negotiated_group(&self) -> Option<String> {
+        self.0.negotiated_group()
     }
 }

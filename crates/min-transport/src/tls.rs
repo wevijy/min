@@ -7,7 +7,13 @@
 //! hello that opens makes a peer; anything else — an HTTP request, garbage,
 //! a replayed hello — gets what nginx would say, not silence: under TLS a
 //! server that reads and never answers is the odd one out (§3.11.7 (d)).
+//!
+//! Both sides end the handshake on [`PQ_TLS_GROUP`] or not at all
+//! (TASK-769). A client that agreed on a classic group is not a peer even
+//! with a valid hello — it is answered as a web server, so an active probe
+//! offering X25519 alone still sees plain HTTPS.
 
+use std::ffi::{c_char, c_void, CStr};
 use std::io::{self, Read, Write};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -22,7 +28,7 @@ use openssl::nid::Nid;
 use openssl::pkey::{PKey, Private};
 use openssl::ssl::{
     select_next_proto, AlpnError, ErrorCode, HandshakeError, MidHandshakeSslStream, Ssl,
-    SslAcceptor, SslConnector, SslMethod, SslStream as SyncSslStream, SslVerifyMode,
+    SslAcceptor, SslConnector, SslMethod, SslRef, SslStream as SyncSslStream, SslVerifyMode,
 };
 use openssl::x509::{X509NameBuilder, X509};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -32,7 +38,7 @@ use tracing::debug;
 
 use crate::http_decoy;
 use crate::obfs::{discard, hold_in_silence, ServerObfs, HANDSHAKE_TIMEOUT, PIN_LEN};
-use crate::tls_client::{spki_pin, TlsConnector, TlsEngine};
+use crate::tls_client::{spki_pin, TlsConnector, TlsEngine, PQ_TLS_GROUP};
 
 /// Validity of a generated certificate, days. The pin, not the dates, is
 /// what the client checks; ten years is what self-signed server
@@ -41,6 +47,39 @@ const CERT_DAYS: u32 = 3650;
 /// ALPN the node agrees to: a plain HTTP/1.1 server. An `h2`-only client
 /// gets no ALPN, as from a server without HTTP/2.
 const SERVER_ALPN: &[u8] = b"\x08http/1.1";
+/// Groups both sides offer, in OpenSSL 3.5+ tuple syntax: OpenSSL's own
+/// default list (`TLS_DEFAULT_GROUP_LIST`, `ssl/t1_lib.c`) without the `?`
+/// that lets it skip a group it does not know. The ClientHello stays the
+/// stock OpenSSL one — key shares for [`PQ_TLS_GROUP`] and X25519 — and the
+/// server prefers the first tuple; an OpenSSL older than 3.5 fails here,
+/// at setup, instead of quietly agreeing on X25519.
+const OPENSSL_GROUPS: &str =
+    "*X25519MLKEM768 / *X25519:secp256r1 / X448:secp384r1:secp521r1 / ffdhe2048:ffdhe3072";
+
+// `SSL_get0_group_name` (OpenSSL 3.2+). `openssl` 0.10 has no safe wrapper,
+// and naming `openssl-sys` directly would change `Cargo.lock`; libssl is
+// linked through `openssl` already.
+extern "C" {
+    fn SSL_get0_group_name(ssl: *mut c_void) -> *const c_char;
+}
+
+/// The key-agreement group `ssl` ended its handshake on, by OpenSSL's name
+/// for it; `None` before the handshake is done.
+pub fn negotiated_group(ssl: &SslRef) -> Option<&str> {
+    // TASK-769: one of the few `unsafe` sites, named per the workspace
+    // `unsafe_code` lint. `&SslRef` is a borrowed `SSL*` (foreign-types:
+    // `ForeignTypeRef::as_ptr` is this same cast), alive for the borrow.
+    // The name is OpenSSL's static group-table string or NULL.
+    #[allow(unsafe_code)]
+    let name = unsafe {
+        let name = SSL_get0_group_name(ssl as *const SslRef as *mut c_void);
+        if name.is_null() {
+            return None;
+        }
+        CStr::from_ptr(name)
+    };
+    name.to_str().ok()
+}
 
 /// A TLS setup that cannot be built or loaded.
 #[derive(Debug, thiserror::Error)]
@@ -116,6 +155,7 @@ impl ServerObfs {
         acceptor.set_private_key(&identity.key)?;
         acceptor.set_certificate(&identity.cert)?;
         acceptor.check_private_key()?;
+        acceptor.set_groups_list(OPENSSL_GROUPS)?;
         acceptor.set_alpn_select_callback(|_, client| {
             select_next_proto(SERVER_ALPN, client).ok_or(AlpnError::NOACK)
         });
@@ -163,6 +203,7 @@ pub(crate) async fn server_handshake_tls(
         }
         Err(_) => return None,
     }
+    let group = negotiated_group(tls.ssl()).unwrap_or("unknown").to_owned();
     let mut head = Vec::with_capacity(CLIENT_HELLO_LEN);
     let read = tokio::time::timeout(http_decoy::HEADER_TIMEOUT, read_head(&mut tls, &mut head));
     if !matches!(read.await, Ok(Ok(()))) {
@@ -172,6 +213,9 @@ pub(crate) async fn server_handshake_tls(
     }
     drop(slot);
     let refused = match <&[u8; CLIENT_HELLO_LEN]>::try_from(head.as_slice()) {
+        // Checked before the hello, so a classic client never spends a
+        // replay-cache entry or learns whether its hello would open.
+        Ok(_) if group != PQ_TLS_GROUP => "classic TLS key agreement",
         Ok(hello) => match obfs.check_hello(hello) {
             Ok(accepted) => {
                 let reply = async {
@@ -191,6 +235,7 @@ pub(crate) async fn server_handshake_tls(
     debug!(
         ?peer,
         reason = refused,
+        %group,
         "t1: not our hello, answering as a web server"
     );
     tokio::spawn(async move {
@@ -331,6 +376,13 @@ impl TlsEngine for OpensslEngine {
             .public_key_to_der()
             .ok()
     }
+
+    fn negotiated_group(&self) -> Option<String> {
+        let EngineState::Open(stream) = &self.0 else {
+            return None;
+        };
+        negotiated_group(stream.ssl()).map(str::to_owned)
+    }
 }
 
 /// The desktop TLS stack: OpenSSL client engines. The chain is not
@@ -338,10 +390,12 @@ impl TlsEngine for OpensslEngine {
 pub struct OpensslConnector(SslConnector);
 
 impl OpensslConnector {
-    /// A connector with OpenSSL's client defaults.
+    /// A connector with OpenSSL's client defaults, the group list written
+    /// out ([`OPENSSL_GROUPS`]).
     pub fn new() -> Result<Self, TlsError> {
         let mut builder = SslConnector::builder(SslMethod::tls_client())?;
         builder.set_verify(SslVerifyMode::NONE);
+        builder.set_groups_list(OPENSSL_GROUPS)?;
         Ok(Self(builder.build()))
     }
 }
@@ -359,5 +413,17 @@ impl TlsConnector for OpensslConnector {
         let mut engine = OpensslEngine(EngineState::Failed);
         engine.step(ssl.connect(MemIo::default()))?;
         Ok(Box::new(engine))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The written-out list leads with the one group `t1` accepts, as a
+    /// key-share tuple — the two constants cannot drift apart unseen.
+    #[test]
+    fn the_group_list_leads_with_the_pq_group() {
+        assert!(OPENSSL_GROUPS.starts_with(&format!("*{PQ_TLS_GROUP} / ")));
     }
 }

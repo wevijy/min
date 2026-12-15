@@ -12,12 +12,14 @@ use min_crypto::obfs::StaticKey;
 use min_identity::{Destination, PrivateIdentity};
 use min_packet::AnnouncePacket;
 use min_transport::obfs::{client_handshake, ObfsParams, ServerObfs};
-use min_transport::tls::{OpensslConnector, TlsIdentity};
+use min_transport::tls::{negotiated_group, OpensslConnector, TlsIdentity};
 use min_transport::{
     install_tls_connector, serve_obfs, ClientEvent, ClientObfs, IncomingPacket, ServerEvent,
-    ServerHandle, TcpAnnounceClient, WrapperError,
+    ServerHandle, TcpAnnounceClient, WrapperError, PQ_TLS_GROUP,
 };
-use openssl::ssl::{Ssl, SslConnector, SslMethod, SslVerifyMode};
+use openssl::pkey::PKey;
+use openssl::ssl::{Ssl, SslAcceptor, SslConnector, SslMethod, SslVerifyMode};
+use openssl::x509::X509;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_openssl::SslStream;
@@ -74,8 +76,16 @@ async fn assert_no_peer(server: &mut ServerHandle) {
 
 /// A TLS client that is not Min: OpenSSL defaults, no verification.
 async fn foreign_tls(addr: &str) -> SslStream<TcpStream> {
+    foreign_tls_offering(addr, None).await
+}
+
+/// [`foreign_tls`] offering only `groups`, when given.
+async fn foreign_tls_offering(addr: &str, groups: Option<&str>) -> SslStream<TcpStream> {
     let mut builder = SslConnector::builder(SslMethod::tls_client()).unwrap();
     builder.set_verify(SslVerifyMode::NONE);
+    if let Some(groups) = groups {
+        builder.set_groups_list(groups).unwrap();
+    }
     let ssl = Ssl::new(builder.build().context()).unwrap();
     let tcp = TcpStream::connect(addr).await.unwrap();
     let mut tls = SslStream::new(ssl, tcp).unwrap();
@@ -263,4 +273,104 @@ async fn the_first_byte_on_the_wire_is_a_tls_record() {
     assert_eq!(first[5], 0x01);
     drop(sock);
     let _ = connect.await;
+}
+
+/// A key agreement that a quantum computer opens later: X25519 alone.
+const CLASSIC_GROUP: &str = "X25519";
+
+/// Live control of the arm below: the same foreign client and our own
+/// node's hello, on OpenSSL's default groups, does become a peer — so the
+/// arm below fails on the group and not on the harness.
+#[tokio::test]
+async fn a_default_group_client_with_our_hello_becomes_a_peer() {
+    let (mut server, addr, w, _) = tls_node().await;
+    let ours = ClientObfs::parse(&w).unwrap();
+    let mut tls = foreign_tls(&addr).await;
+    tokio::time::timeout(WINDOW, client_handshake(&mut tls, &ours))
+        .await
+        .expect("the node held the connection")
+        .expect("our hello on the default groups did not open");
+    assert!(matches!(
+        next_server_event(&mut server).await,
+        ServerEvent::PeerConnected { .. }
+    ));
+}
+
+/// TASK-769: a client that agreed on a classic group never becomes a peer,
+/// even with the node's own valid `n1` hello: what it sends under TLS is
+/// open to record-now-decrypt-later.
+#[tokio::test]
+async fn a_classic_group_client_with_our_hello_is_not_a_peer() {
+    let (mut server, addr, w, _) = tls_node().await;
+    let ours = ClientObfs::parse(&w).unwrap();
+    let mut tls = foreign_tls_offering(&addr, Some(CLASSIC_GROUP)).await;
+    let handshake = tokio::time::timeout(WINDOW, client_handshake(&mut tls, &ours))
+        .await
+        .expect("the node held the connection instead of answering");
+    assert!(handshake.is_err(), "a classic-group client opened n1");
+    assert_no_peer(&mut server).await;
+}
+
+/// TASK-769: a node that agrees only on a classic group is refused by the
+/// client after the TLS handshake and before any byte of `n1`, even when
+/// its certificate matches the pin.
+#[tokio::test]
+async fn a_classic_group_node_is_refused_before_n1() {
+    let identity = TlsIdentity::generate("203.0.113.7").unwrap();
+    let w = ServerObfs::new(StaticKey::generate(), params())
+        .unwrap()
+        .with_tls(&identity)
+        .unwrap()
+        .link_value()
+        .unwrap();
+    let pem = identity.to_pem().unwrap();
+    let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+    acceptor
+        .set_private_key(&PKey::private_key_from_pem(pem.as_bytes()).unwrap())
+        .unwrap();
+    acceptor
+        .set_certificate(&X509::from_pem(pem.as_bytes()).unwrap())
+        .unwrap();
+    acceptor.set_groups_list(CLASSIC_GROUP).unwrap();
+    let acceptor = acceptor.build();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let front = listener.local_addr().unwrap().to_string();
+    let node = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.unwrap();
+        let mut tls = SslStream::new(Ssl::new(acceptor.context()).unwrap(), sock).unwrap();
+        Pin::new(&mut tls).accept().await.unwrap();
+        let mut got = Vec::new();
+        let _ = tokio::time::timeout(SILENCE, tls.read_to_end(&mut got)).await;
+        got.len()
+    });
+
+    install();
+    let obfs = ClientObfs::parse(&w)
+        .unwrap()
+        .with_tls_fields(Some(&identity.pin_hex().unwrap()), None)
+        .unwrap();
+    let err = TcpAnnounceClient::connect_obfs(&front, None, Some(&obfs))
+        .await
+        .err()
+        .expect("a classic-group node was connected");
+    assert!(err.to_string().contains("X25519MLKEM768"), "{err}");
+    let leaked = node.await.unwrap();
+    assert_eq!(
+        leaked, 0,
+        "{leaked} bytes of n1 went to a classic-group node"
+    );
+}
+
+/// TASK-769 AC#2: the node agrees on X25519MLKEM768 with a client on
+/// OpenSSL's defaults, and the reader of the group name is live — the same
+/// node reports X25519 to a client that offers nothing else.
+#[tokio::test]
+async fn t1_negotiates_x25519mlkem768_and_the_reader_tells_classic_apart() {
+    let (_server, addr, _, _) = tls_node().await;
+    let tls = foreign_tls(&addr).await;
+    assert_eq!(negotiated_group(tls.ssl()), Some(PQ_TLS_GROUP));
+    let classic = foreign_tls_offering(&addr, Some(CLASSIC_GROUP)).await;
+    // OpenSSL names the classic group in lower case (`x25519`).
+    let got = negotiated_group(classic.ssl()).expect("no group after the handshake");
+    assert!(got.eq_ignore_ascii_case(CLASSIC_GROUP), "{got}");
 }
