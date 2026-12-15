@@ -233,6 +233,22 @@ pub(super) async fn send_ratchet_stage<T: Transport>(
         transport.broadcast(pkt.to_bytes()).await;
         return;
     }
+    let wire = crate::ratchet_session::wrap_handshake_resource(plain);
+    // TASK-788: the receive path answers a peer's copy with the stage it
+    // already sent (a RESPONSE once the WELCOME's retransmit is due, while
+    // the WELCOME Resource still crosses a slow hop); the tick skips such a
+    // stage too (`path_retry.rs`). A second Resource of it would compete
+    // with the first, whose own ARQ heals its holes.
+    if resource_links
+        .get_mut(&link_id)
+        .is_some_and(|r| r.stage_in_flight_of(&wire))
+    {
+        debug!(
+            link_id = %hex::encode(link_id),
+            "TASK-788: handshake stage already in flight as a Resource — not sent again"
+        );
+        return;
+    }
     if crate::ratchet_session::handshake_stage_needs_announce(plain) {
         let marker = wrap_for_ratchet(
             &[],
@@ -252,7 +268,6 @@ pub(super) async fn send_ratchet_stage<T: Transport>(
         );
         return;
     };
-    let wire = crate::ratchet_session::wrap_handshake_resource(plain);
     let mut adv: Option<(u8, Vec<u8>)> = None;
     for attempt in 0..3 {
         match rctx.start_send_stage(&wire, &random4(), &random4()) {
