@@ -395,6 +395,11 @@ pub struct ResourceRouteOutcome {
 /// the Resource proof. `ResourceLinkState` is NOT touched (resource_e2e.rs
 /// proven, surgical).
 pub struct ResourceLinkContext {
+    /// TASK-766: when this context was made, among all the process made; the
+    /// node walks its Links in this order ([`Self::created`]). The map's own
+    /// order follows a random hasher over random link ids, and two Links'
+    /// re-requests sent in it took a scene's loss in a random order.
+    created: u64,
     state: ResourceLinkState,
     /// resource_hash → (send_id, outbox_id) for outgoing Resources.
     outgoing_ids: HashMap<Vec<u8>, (String, i64)>,
@@ -611,6 +616,12 @@ struct ServedTold {
 pub const WATCH_TOKEN_LEN: usize = min_identity::TRUNCATED_HASH_LEN;
 
 impl ResourceLinkContext {
+    /// TASK-766: the order of creation, for walking a map of contexts in an
+    /// order that holds from run to run (link ids are random).
+    pub fn created(&self) -> u64 {
+        self.created
+    }
+
     /// A new context on top of the established Link session key. `link_id`+`role`
     /// — for the XChaCha20-Poly1305 AAD of the outer Link layer (WIRE-CRYPTO-2 S4).
     /// TASK-354: `link_mtu` is the Link's negotiated MTU
@@ -622,7 +633,9 @@ impl ResourceLinkContext {
         role: crate::events::LinkRole,
         link_mtu: u32,
     ) -> Self {
+        static CREATED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self {
+            created: CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             state: ResourceLinkState::new(derived_key)
                 .with_sdu(min_packet::mtu::link_mdu_for(link_mtu as usize)),
             outgoing_ids: HashMap::new(),

@@ -350,7 +350,11 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
     // arrive, or whose own unanswered one failed to leave (TASK-378); they
     // fail after the loop, which holds the context map.
     let mut upgrade_failed: Vec<([u8; 16], LinkPqFailure)> = Vec::new();
-    for (link_id, rctx) in state.resources.resource_links.iter_mut() {
+    // TASK-766: the Links in the order they were made, not the map's: the
+    // re-requests of one tick go out in an order that holds from run to run.
+    let mut links: Vec<_> = state.resources.resource_links.iter_mut().collect();
+    links.sort_unstable_by_key(|(_, rctx)| rctx.created());
+    for (link_id, rctx) in links {
         // RNS-C2-S3b: refresh the link RTT (LRRTT may have arrived after
         // the context was created) ⇒ new transfers take the adaptive
         // part-rtx timeout instead of the conservative ASSUMED_RTT.
@@ -422,7 +426,11 @@ pub(super) async fn on_resource_rx_check<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let res_now = env.clock.unix_secs_f64();
-    for (link_id, rctx) in state.resources.resource_links.iter_mut() {
+    // TASK-766: the Links in the order they were made, not the map's: the
+    // re-requests of one tick go out in an order that holds from run to run.
+    let mut links: Vec<_> = state.resources.resource_links.iter_mut().collect();
+    links.sort_unstable_by_key(|(_, rctx)| rctx.created());
+    for (link_id, rctx) in links {
         let declared_before = rctx.incoming_declared_bytes();
         let rt = rctx.tick_incoming(res_now);
         state
