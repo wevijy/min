@@ -854,6 +854,15 @@ pub(super) const RESTORE_CROSSING_WINDOW: Duration = Duration::from_secs(30);
 /// resumed on within [`RESTORE_CROSSING_WINDOW`]), and
 /// the peer's when `offered` is ours (a session resumed on it within the
 /// window). A later restore by the peer replaces a live Link as before.
+///
+/// TASK-789: the window is between the two Links coming up, not between the
+/// bound one coming up and `offered`'s upgrade landing. Crossing Links come
+/// up together (measured: 36 ms apart), but an upgrade on BLE can land half
+/// a minute and more later (34.3 s, 50.1 s); measured to the upgrade, a late
+/// one missed the crossing whenever the lower Link resumed first, and the
+/// pair stayed on different Links (`restore_crossing_sim`, seed 2: 51 of
+/// 120 in the processes that drew that order). `now` stands in for
+/// `offered`'s coming up only if it is not in the table.
 pub(super) fn crossed_restore_winner(
     state: &NodeLoopState,
     peer: &[u8; ADDRESS_LEN],
@@ -862,10 +871,15 @@ pub(super) fn crossed_restore_winner(
     now: std::time::Instant,
 ) -> Option<[u8; min_packet::LINK_ID_LEN]> {
     use crate::link::state::LinkRole;
+    let offered_at = state
+        .link_registry
+        .get(&offered)
+        .map_or(now, |s| s.activated_at);
     let recent = |link_id: &[u8; min_packet::LINK_ID_LEN], role: LinkRole| {
         state.link_registry.get(link_id).is_some_and(|s| {
             s.role == role
-                && now.saturating_duration_since(s.activated_at) <= RESTORE_CROSSING_WINDOW
+                && offered_at.max(s.activated_at) - offered_at.min(s.activated_at)
+                    <= RESTORE_CROSSING_WINDOW
         })
     };
     let bound = state

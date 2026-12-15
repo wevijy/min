@@ -10,6 +10,12 @@
 //! on different Links, and every frame after was refused for good. Measured
 //! before the cure: 9 seeds of 10 delivered 0.26–0.36, nothing after the
 //! relay left; after: 20 runs of 20 at 0.94–1.00.
+//!
+//! TASK-789: with the medium's airtime in microseconds (TASK-783) seed 2
+//! drew the order the rule missed in some processes — the lower Link
+//! resumed first and the higher one's upgrade landed 34 s later, past the
+//! window: 51 of 120 in 3 processes of 8. Measured between the two Links
+//! coming up instead: 117 of 120 in 10 processes of 10.
 
 #![allow(clippy::print_stdout)]
 
