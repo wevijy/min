@@ -85,12 +85,20 @@
 //! time it now runs on the runtime thread, `min_node`'s `blocking::spawn`).
 //! The crypto `OsRng` was turned off by an arm and moved **no** number: its
 //! bytes differ between runs, the scene's times and byte totals do not. The
-//! two bullets below are the reading of 2026-08; other scenes can still carry
-//! orders and jitters this one never met (the senders' half of the Resource
-//! tick, the path-request retry jitter, the peer-sync tick, stamp work on the
-//! blocking pool, the harness's own blocking reads of durable nodes), so the
-//! "Consequence for ACCEPTANCE" below holds for a scene until it is shown
-//! deterministic as this one.
+//! two bullets below are the reading of 2026-08.
+//!
+//! **TASK-767 (2026-12-15): the rest of the class, each on a scene that
+//! meets it** (`tests/same_seed_sweep_sim.rs`): the peer-sync tick shift and
+//! the path-request retry jitter are seeded per node from the scene
+//! (`PropagationConfig::peer_sync_seed`, `PathfinderConfig::retry_jitter_seed`),
+//! the retry tick walks its resolves, and the Resource tick one Link's
+//! senders and receivers, in the order they were made; a stamp worked on the
+//! blocking pool is taken a fixed virtual millisecond after the hand-off;
+//! the harness's own blocking reads of durable stores run as the node's do.
+//! `scripts/check-node-rng.py` (gate) keeps a new unseeded draw out of
+//! node-side code. Map walks that drive sends have no static check: a scene
+//! still meets them first, so the "Consequence for ACCEPTANCE" below holds
+//! for a scene until a test shows it deterministic.
 //!
 //! The residual non-determinism of runs is **not the clock**:
 //! - the node's crypto layer pulls `OsRng` (nonces/ephemeral keys; red-line —
