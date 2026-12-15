@@ -2361,15 +2361,15 @@ fn on_link_closed_stale_link_does_not_kill_rebound_entry() {
 // ---- rotate (several sessions per peer): helpers + tests ----
 
 /// The side of the rotate tests: registry + identity + store.
-struct Side {
-    reg: RatchetRegistry,
-    pid: PrivateIdentity,
-    dest: [u8; ADDRESS_LEN],
-    pub32: [u8; 32],
-    store: min_store::Store,
+pub(crate) struct Side {
+    pub(crate) reg: RatchetRegistry,
+    pub(crate) pid: PrivateIdentity,
+    pub(crate) dest: [u8; ADDRESS_LEN],
+    pub(crate) pub32: [u8; 32],
+    pub(crate) store: min_store::Store,
 }
 
-fn side() -> Side {
+pub(crate) fn side() -> Side {
     let (pid, dest, pub32) = make("lxmf");
     Side {
         reg: RatchetRegistry::new(dest),
@@ -2388,7 +2388,12 @@ fn lookup_for(s: &Side) -> impl Fn(&[u8; ADDRESS_LEN]) -> Option<[u8; 32]> {
 /// Full handshake init→resp over (link_id, link_key). The wire flow
 /// is identical for vanilla and rotate (resp already Established) — the difference
 /// is only in the internal path (PendingResponder vs rekey slot).
-fn run_handshake(init: &mut Side, resp: &mut Side, link_id: [u8; 16], link_key: [u8; 64]) {
+pub(crate) fn run_handshake(
+    init: &mut Side,
+    resp: &mut Side,
+    link_id: [u8; 16],
+    link_key: [u8; 64],
+) {
     let racts = run_handshake_to_welcome(init, resp, link_id, link_key).expect("resp welcome");
     assert!(matches!(
         racts[0],
@@ -2504,7 +2509,7 @@ fn run_handshake_to_welcome(
 }
 
 /// App message sender→receiver: encrypt → wire → decrypt, byte-assert.
-fn exchange(
+pub(crate) fn exchange(
     sender: &mut Side,
     receiver: &mut Side,
     link_id: [u8; 16],

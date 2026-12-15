@@ -1761,6 +1761,8 @@ mod locked_meta_tests;
 #[cfg(test)]
 mod restore_crossing_tests;
 #[cfg(test)]
+mod restore_resume_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod unknown_context_tests;

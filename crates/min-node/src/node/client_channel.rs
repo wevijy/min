@@ -450,11 +450,50 @@ pub(super) fn note_carry_lost(events_tx: &Option<EventSink>, lost: usize) {
     }
 }
 
+/// TASK-790: the session a restore resumes on the Link it raised. `rp` was
+/// read from the store when the request was built; until the upgrade lands
+/// the session may run on another Link (a crossing missed, a live Link a
+/// relink replaces) and this node writes newer rows of it. Resuming `rp`
+/// then rolled the session back, and every save after it was refused
+/// (`mls-state rollback (stored 58, expected 28)`) for good.
+///
+/// A row newer than `rp` is this node's own later write of the session, the
+/// same one the responder end resumes from (`resume_restored_session`), so
+/// it is taken. A row older than `rp`, or none, leaves `rp` as before: the
+/// store went back or was cleared since the request, and the first save
+/// refuses it (TASK-177).
+/// Nothing a peer sends reaches this choice.
+fn newer_stored_session(
+    store: &min_store::Store,
+    peer_dest: &[u8; ADDRESS_LEN],
+    rp: RatchetResume,
+) -> RatchetResume {
+    match store.mls_state_load(peer_dest) {
+        Ok(Some(row)) if row.version > rp.version => {
+            info!(
+                dest = %hex::encode(peer_dest),
+                taken = rp.version,
+                stored = row.version,
+                "TASK-790: the session moved on since the restore began — resuming the stored one"
+            );
+            RatchetResume {
+                blob: row.blob,
+                version: row.version,
+            }
+        }
+        Ok(_) => rp,
+        Err(e) => {
+            warn!(error = %e, "TASK-790: mls_state unreadable at the resume — the request's snapshot");
+            rp
+        }
+    }
+}
+
 /// §16.5 D5 after the upgrade: the chat Link carries its first ratchet frame
 /// only now, under the key the switch installed — the resumed session of a
 /// restore (§16.6 D6) or the vanilla `BUNDLE_REQUEST`.
 #[allow(clippy::too_many_arguments)]
-async fn start_chat<T: Transport>(
+pub(super) async fn start_chat<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     peer_dest: [u8; ADDRESS_LEN],
     restore: Option<RatchetResume>,
@@ -502,6 +541,7 @@ async fn start_chat<T: Transport>(
             );
             return;
         }
+        let rp = newer_stored_session(&state.store, &peer_dest, rp);
         // A-S1 S3c: the persisted session is bound to this fresh Link and no
         // BUNDLE is exchanged; R resumes on its own `Upgraded`, which comes
         // first — M4 is its answer to M3.
