@@ -218,6 +218,15 @@ pub struct ResourceLinkState {
     derived_key: Zeroizing<[u8; 64]>,
     outgoing: HashMap<Vec<u8>, ResourceSender>,
     incoming: HashMap<Vec<u8>, ResourceReceiver>,
+    /// TASK-767: the keys of `outgoing` in the order the senders were made;
+    /// [`Self::tick`] walks the senders in it. The map's own order follows a
+    /// random hasher over resource hashes drawn from a random source, and two
+    /// senders' repeats of one tick took a scene's loss in a random order.
+    /// Keys whose sender is gone are dropped on the tick.
+    outgoing_order: Vec<Vec<u8>>,
+    /// TASK-767: the same for `incoming` and [`Self::tick_incoming`]. The map
+    /// keeps its random hasher: its keys come from the network.
+    incoming_order: Vec<Vec<u8>>,
     /// PKT-F1: traces of already-assembled incoming Resources (TIME_WAIT). The key is the
     /// same resource-hash as `incoming`; the receiver MOVES here on
     /// assembly, so it never lives in both maps at once.

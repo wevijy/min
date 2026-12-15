@@ -13,6 +13,8 @@ impl ResourceLinkState {
             derived_key: derived_key.into(),
             outgoing: HashMap::new(),
             incoming: HashMap::new(),
+            outgoing_order: Vec::new(),
+            incoming_order: Vec::new(),
             echoes: HashMap::new(),
             proof_knocks: MAX_PROOF_KNOCKS,
             rtt: None,
@@ -117,6 +119,8 @@ impl ResourceLinkState {
         let rhash = adv.h.clone();
         let adv_payload = adv.pack(0);
         self.outgoing.insert(rhash.clone(), sender);
+        self.outgoing_order.retain(|h| h != &rhash);
+        self.outgoing_order.push(rhash.clone());
         Ok((rhash, (RESOURCE_ADV_CONTEXT, adv_payload)))
     }
 
@@ -192,6 +196,8 @@ impl ResourceLinkState {
         }
         out.accepted += 1;
         self.incoming.insert(rhash.clone(), rx);
+        self.incoming_order.retain(|h| h != &rhash);
+        self.incoming_order.push(rhash.clone());
         // first REQ
         if let Some(req) = self.incoming.get_mut(&rhash).unwrap().take_request_at(now) {
             out.sends.push((RESOURCE_REQ_CONTEXT, req));
@@ -511,7 +517,13 @@ impl ResourceLinkState {
         // captured at birth would be the default — the counterfactual arm then
         // leaks: the "off" measurement was catching knocks.
         let knock_cap = self.proof_knocks;
-        for (rh, tx) in self.outgoing.iter_mut() {
+        // TASK-767: the senders in the order they were made, not the map's.
+        let outgoing = &mut self.outgoing;
+        self.outgoing_order.retain(|h| outgoing.contains_key(h));
+        for rh in &self.outgoing_order {
+            let Some(tx) = outgoing.get_mut(rh) else {
+                continue;
+            };
             tx.set_proof_knock_cap(knock_cap);
             match tx.tick(now) {
                 TxTick::Idle => {}
@@ -551,7 +563,13 @@ impl ResourceLinkState {
     pub fn tick_incoming(&mut self, now: f64) -> ResourceTick {
         let mut out = ResourceTick::default();
         let mut drop_rx: Vec<Vec<u8>> = Vec::new();
-        for (rh, rx) in self.incoming.iter_mut() {
+        // TASK-767: the receivers in the order they were made, not the map's.
+        let incoming = &mut self.incoming;
+        self.incoming_order.retain(|h| incoming.contains_key(h));
+        for rh in &self.incoming_order {
+            let Some(rx) = incoming.get_mut(rh) else {
+                continue;
+            };
             match rx.tick(now) {
                 RxTick::Idle => {}
                 RxTick::Request(req) => {
