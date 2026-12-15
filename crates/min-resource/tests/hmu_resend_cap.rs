@@ -550,18 +550,22 @@ fn sweep(per_mille: u64) -> Sweep {
 /// sender's fuse sees half the silent windows per lost round; more part and HMU
 /// serves follow from the rescued transfers, 178 → 139 knocks from the shorter
 /// silences. The deepest part and HMU repeats (13, 11) are unchanged.
+///
+/// TASK-738 regression (a whole round raises a ceiling a loss lowered): 176 →
+/// 178 complete, 7 → 5 sender failures; 91 599 → 87 756 part serves, 945 →
+/// 887 HMU serves, the deepest HMU repeat 11 → 8, 139 → 153 knocks.
 #[test]
 fn heavy_random_loss_stays_under_the_hmu_resend_cap() {
     assert_eq!(
         sweep(400),
         Sweep {
-            completed: 176,
-            sender_failed: 7,
+            completed: 178,
+            sender_failed: 5,
             max_part_serves: 13,
-            part_serves: 91_599,
-            max_hmu_serves: 11,
-            hmu_serves: 945,
-            knocks: 139,
+            part_serves: 87_756,
+            max_hmu_serves: 8,
+            hmu_serves: 887,
+            knocks: 153,
         },
         "sweep at 40% loss"
     );
@@ -586,6 +590,11 @@ fn heavy_random_loss_stays_under_the_hmu_resend_cap() {
 /// more (66 095 → 66 120, 0.04 %) and 72 → 33 knocks; at 10% 13 more
 /// (55 268 → 55 281) and 39 → 4 knocks. Every
 /// delivery, sender failure and HMU serve is unchanged.
+///
+/// TASK-738 regression (a whole round raises a ceiling a loss lowered): at
+/// 20% 66 120 → 63 034 part serves, the deepest part repeat 8 → 7, 767 → 745
+/// HMU serves, 33 → 41 knocks; at 10% 55 281 → 54 129 part serves, 663 → 668
+/// HMU serves, 4 → 11 knocks. Every delivery and sender failure is unchanged.
 #[test]
 fn lighter_random_loss_delivers_everything() {
     assert_eq!(
@@ -593,11 +602,11 @@ fn lighter_random_loss_delivers_everything() {
         Sweep {
             completed: 200,
             sender_failed: 0,
-            max_part_serves: 8,
-            part_serves: 66_120,
+            max_part_serves: 7,
+            part_serves: 63_034,
             max_hmu_serves: 5,
-            hmu_serves: 767,
-            knocks: 33,
+            hmu_serves: 745,
+            knocks: 41,
         },
         "sweep at 20% loss"
     );
@@ -607,10 +616,10 @@ fn lighter_random_loss_delivers_everything() {
             completed: 200,
             sender_failed: 0,
             max_part_serves: 6,
-            part_serves: 55_281,
+            part_serves: 54_129,
             max_hmu_serves: 3,
-            hmu_serves: 663,
-            knocks: 4,
+            hmu_serves: 668,
+            knocks: 11,
         },
         "sweep at 10% loss"
     );

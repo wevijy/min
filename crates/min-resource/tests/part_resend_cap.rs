@@ -338,9 +338,12 @@ fn heavy_random_loss_stays_under_the_resend_cap() {
     // die of the RECEIVER's own fuse, cap or no cap — and the deepest honest
     // repeat is 12 serves of one part (11 re-serves), under the 17 the cap
     // allows. The margin is real but not wide at this loss rate.
+    //
+    // TASK-738 regression (a whole round raises a ceiling a loss lowered):
+    // 23 929 → 23 101 serves; completions and the deepest repeat unchanged.
     assert_eq!(
         (completed, max_serves, total_serves),
-        (194, 12, 23_929),
+        (194, 12, 23_101),
         "sweep measured on the uncapped tree must be reproduced exactly"
     );
 }

@@ -606,6 +606,12 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
 /// ⚠️ Re-measured again after TASK-437 (76→39, 70→36): the part timeout runs from
 /// the last part stored, so a timeout round costs one window instead of two. The
 /// direction is the same — the restored tier still cuts the windows.
+///
+/// ⚠️ TASK-738 regression (a whole round raises a ceiling a loss lowered):
+/// the "before" arm's ceiling climbs back on its whole rounds too, and it now
+/// spends what the "after" arm does — 115 → 106 transmissions, 39 → 36
+/// silence windows. On this scene the tier's own saving is gone: the climb
+/// gives the unpriced arm what the tier gave the priced one.
 #[test]
 fn a_lossy_fast_link_turns_the_restored_tier_into_air() {
     let before = lossy_transfer(RATE_LINK_FAST, DROP_ONE_IN_THREE, false);
@@ -620,13 +626,13 @@ fn a_lossy_fast_link_turns_the_restored_tier_into_air() {
 
     assert_eq!(
         (before.parts_sent, after.parts_sent),
-        (115, 106),
-        "transmissions on air: 115 -> 106"
+        (106, 106),
+        "transmissions on air: equal (TASK-738 regression: the before arm's 115 -> 106)"
     );
     assert_eq!(
         (before.silence_windows, after.silence_windows),
-        (39, 36),
-        "part-timeout windows: 39 -> 36"
+        (36, 36),
+        "part-timeout windows: equal (TASK-738 regression: the before arm's 39 -> 36)"
     );
     assert_eq!(
         (before.rounds, after.rounds),
@@ -650,6 +656,14 @@ fn a_lossy_fast_link_turns_the_restored_tier_into_air() {
 /// for which the safeguard exists, so it has nothing to reward it with.
 /// The fix's gain lives on the fast link (the test above); here its cost is pinned
 /// so that the next reader does not "fix" it back.
+///
+/// ⚠️ TASK-738 regression (a whole round raises a ceiling a loss lowered,
+/// until the very slow tier fires): the "before" arm's ceiling climbs back
+/// between its losses, its rounds are larger, and it prices one very slow
+/// round, not two, so it no longer reaches the threshold — 19 → 15 rounds,
+/// 68 → 67 transmissions, 10 → 8 silence windows. The "after" arm fires the
+/// tier, which stops the climb, and is unchanged. The fuse now costs +15
+/// rounds, not +11.
 #[test]
 fn a_lossy_slow_link_pays_for_the_fuse_in_rounds() {
     let before = lossy_transfer(RATE_LINK_VERY_SLOW, DROP_ONE_IN_NINE, false);
@@ -657,14 +671,14 @@ fn a_lossy_slow_link_pays_for_the_fuse_in_rounds() {
 
     assert_eq!(
         (before.rate_rounds, after.rate_rounds),
-        ((0, VERY_SLOW_RATE_THRESHOLD), (0, VERY_SLOW_RATE_THRESHOLD)),
-        "both arms reach the threshold — only the moment differs"
+        ((0, 1), (0, VERY_SLOW_RATE_THRESHOLD)),
+        "only the clocked arm reaches the threshold (both did before TASK-738 regression)"
     );
-    assert_eq!((before.rounds, after.rounds), (19, 30), "rounds: 19 -> 30");
+    assert_eq!((before.rounds, after.rounds), (15, 30), "rounds: 15 -> 30");
     assert_eq!(
         (before.parts_sent, after.parts_sent),
-        (68, 70),
-        "transmissions nearly the same: 68 -> 70"
+        (67, 70),
+        "transmissions nearly the same: 67 -> 70"
     );
     assert_eq!(
         (before.timeout_rounds, after.timeout_rounds),
@@ -680,7 +694,7 @@ fn a_lossy_slow_link_pays_for_the_fuse_in_rounds() {
     // the cause the test is about is the timeout rounds above.
     assert_eq!(
         (before.silence_windows, after.silence_windows),
-        (10, 12),
+        (8, 12),
         "silence windows follow the RNS part deadline, which grows with the window"
     );
 }
@@ -690,3 +704,145 @@ fn a_lossy_slow_link_pays_for_the_fuse_in_rounds() {
 // Compile-time, so the scene cannot drift into "explaining itself".
 const _: () = assert!(RATE_LINK_FAST > RATE_FAST * 4.0);
 const _: () = assert!(RATE_LINK_VERY_SLOW < RATE_VERY_SLOW);
+
+// ───────────── TASK-738 regression: a ceiling the losses took ─────────────
+//
+// A round's rate is its bytes over the time from the request to its last part,
+// the round trip included. A round of `WINDOW_MIN` parts on a link whose round
+// trip is longer than `WINDOW_MIN × part / RATE_FAST` (about 140 ms for two
+// parts) therefore never counts as fast, however fast the link carries parts.
+// Losses lower the ceiling a step at a time, and the fast tier was the only
+// way back up. A ceiling the losses brought to the floor before the tier fired
+// stayed there for the rest of the transfer: in `link_mtu_reroute_sim` a
+// 1198-part pull over a BLE relay asked two parts a round for 190 s, every
+// round priced at 6169 B/s against 6250.
+
+/// The scene's round trip: a REQ out and the round's first part back, s.
+/// Two parts a round are below [`RATE_FAST`] on it, three above.
+const RELAY_ROUND_TRIP: f64 = 0.15;
+
+/// The rounds that lose their first part, counted from 1. Found by trying
+/// schedules: this one brings the window and its ceiling to the floor with
+/// two fast rounds counted, as the BLE relay trace had them (`fast=2`);
+/// sparser ones leave the ceiling at 3 or let the tier fire first.
+const LOSSY_ROUNDS: [usize; 7] = [1, 2, 6, 8, 9, 10, 11];
+
+/// What a transfer whose early losses floored the ceiling cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Recovery {
+    /// The lowest ceiling the transfer saw.
+    lowest_ceiling: usize,
+    /// The fast rounds counted when the losses stopped.
+    fast_rounds_at_last_loss: usize,
+    /// Rounds asked after the last loss.
+    clean_rounds: usize,
+    /// The ceiling at assembly.
+    window_max: usize,
+}
+
+/// A transfer over a link of [`RATE_LINK_FAST`] and [`RELAY_ROUND_TRIP`] that
+/// loses the first part of each of [`LOSSY_ROUNDS`] and nothing else.
+fn floored_then_clean() -> Recovery {
+    let (payload, mut sender, mut rx) = scene(LOSSY_PARTS);
+    let mut now = 0.0f64;
+    let mut pending = rx.take_request_at(now);
+    now += RELAY_ROUND_TRIP;
+    let mut rounds = 0usize;
+    let mut lowest_ceiling = rx.window().1;
+    let mut fast_rounds_at_last_loss = 0;
+    let mut clean_rounds = 0;
+    let last_lossy = LOSSY_ROUNDS[LOSSY_ROUNDS.len() - 1];
+    for _ in 0..100_000 {
+        let Some(req) = pending.take() else { break };
+        rounds += 1;
+        if rounds > last_lossy {
+            clean_rounds += 1;
+        }
+        let act = sender.on_request(&unpack_resource_req(&req).expect("decode REQ"));
+        assert!(act.hmu.is_none(), "the hashmap fits the advertisement");
+        let (mut ready, mut need_request) = (false, false);
+        for (i, p) in act.parts.iter().enumerate() {
+            now += p.len() as f64 / RATE_LINK_FAST;
+            if i == 0 && LOSSY_ROUNDS.contains(&rounds) {
+                fast_rounds_at_last_loss = rx.rate_rounds().0;
+                continue;
+            }
+            match rx.on_part_at(p, now) {
+                PartOutcome::ReadyToAssemble => ready = true,
+                PartOutcome::NeedRequest => need_request = true,
+                _ => {}
+            }
+        }
+        lowest_ceiling = lowest_ceiling.min(rx.window().1);
+        if ready {
+            let window_max = rx.window().1;
+            match rx.assemble(|s| Some(s.to_vec())).expect("assemble") {
+                AssembleOutcome::Complete(a) => {
+                    assert_eq!(a.data, payload, "transfer must be byte-exact");
+                    return Recovery {
+                        lowest_ceiling,
+                        fast_rounds_at_last_loss,
+                        clean_rounds,
+                        window_max,
+                    };
+                }
+                AssembleOutcome::Corrupt => panic!("corrupt"),
+            }
+        }
+        if need_request {
+            pending = rx.take_request_at(now);
+            now += RELAY_ROUND_TRIP;
+            continue;
+        }
+        for _ in 0..MAX_SILENCE_WINDOWS {
+            now += PART_RTX_TIMEOUT + TICK_SLACK;
+            match rx.tick(now) {
+                RxTick::Idle => continue,
+                RxTick::Failed => panic!("the scene need not fail"),
+                RxTick::Request(req) => {
+                    pending = Some(req);
+                    now += RELAY_ROUND_TRIP;
+                    break;
+                }
+            }
+        }
+        assert!(pending.is_some(), "the part timeout asked again");
+    }
+    panic!("transfer did not converge: rounds={rounds}");
+}
+
+/// TASK-738 regression: a ceiling the losses brought to the floor climbs back
+/// once the link stops losing, a step per whole round, though a round of the
+/// floor's size is not fast on a long round trip.
+#[test]
+fn a_floored_ceiling_climbs_back_on_whole_rounds() {
+    let r = floored_then_clean();
+    // The scene: the losses floored the ceiling before the fast tier fired.
+    assert_eq!(
+        r.lowest_ceiling, WINDOW_MIN,
+        "the ceiling hit the floor: {r:?}"
+    );
+    assert!(
+        r.fast_rounds_at_last_loss < FAST_RATE_THRESHOLD,
+        "the fast tier had not fired when the losses stopped: {r:?}"
+    );
+    assert!(
+        r.window_max > WINDOW_MIN,
+        "the ceiling left the floor once the losses stopped: {r:?}"
+    );
+    // Measured: the rest of the transfer took 8 rounds; with the ceiling
+    // held at the floor it took 22, two parts a round.
+    assert_eq!(r.clean_rounds, 8, "rounds after the last loss: {r:?}");
+}
+
+// The scene is the knife edge the regression sat on: a floor-sized round is
+// below the fast rate on this round trip, a round one part larger above it.
+const _: () = assert!(
+    (WINDOW_MIN * SDU) as f64 / (RELAY_ROUND_TRIP + (WINDOW_MIN * SDU) as f64 / RATE_LINK_FAST)
+        < RATE_FAST
+);
+const _: () = assert!(
+    ((WINDOW_MIN + 1) * SDU) as f64
+        / (RELAY_ROUND_TRIP + ((WINDOW_MIN + 1) * SDU) as f64 / RATE_LINK_FAST)
+        > RATE_FAST
+);

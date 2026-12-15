@@ -240,6 +240,12 @@ pub struct ResourceReceiver {
     consecutive_completed_height: i64,
     window: usize,
     window_max: usize,
+    /// TASK-738 regression: how high a whole round at the ceiling may raise
+    /// a ceiling a loss lowered: the tier's ceiling ([`WINDOW_MAX_SLOW`] at
+    /// the start, [`WINDOW_MAX_FAST`] once the fast tier fires), and `0`, no
+    /// climb, once the very slow tier fires: there the losses keep the
+    /// ceiling down, as in RNS.
+    regrow_ceiling: usize,
     window_min: usize,
     waiting_for_hmu: bool,
     failed: bool,
@@ -363,6 +369,7 @@ impl ResourceReceiver {
             consecutive_completed_height: -1,
             window: WINDOW,
             window_max: WINDOW_MAX_SLOW,
+            regrow_ceiling: WINDOW_MAX_SLOW,
             window_min: WINDOW_MIN,
             waiting_for_hmu: false,
             failed: false,
@@ -655,6 +662,16 @@ impl ResourceReceiver {
         if self.received_count == self.total_parts {
             PartOutcome::ReadyToAssemble
         } else if self.outstanding_parts == 0 {
+            // TASK-738 regression, a deviation from RNS: a whole round at a
+            // ceiling a loss lowered raises the ceiling a step, up to the
+            // tier's (`regrow_ceiling`). In RNS only the fast tier raises it, and a round of
+            // `window_min` parts is not fast on a round trip above
+            // `window_min × part / RATE_FAST` (about 140 ms for two parts),
+            // so a ceiling the losses floored before the tier fired stayed
+            // there for the rest of the transfer.
+            if self.window == self.window_max && self.window_max < self.regrow_ceiling {
+                self.window_max += 1;
+            }
             // window adapt (`:900-904`)
             if self.window < self.window_max {
                 self.window += 1;
@@ -752,6 +769,7 @@ impl ResourceReceiver {
             self.fast_rate_rounds += 1; // :915
             if self.fast_rate_rounds == FAST_RATE_THRESHOLD {
                 self.window_max = WINDOW_MAX_FAST; // :918
+                self.regrow_ceiling = WINDOW_MAX_FAST;
             }
         }
         if self.fast_rate_rounds == 0
@@ -765,6 +783,7 @@ impl ResourceReceiver {
                                                         // else lowering is a dead write.
                 self.window = self.window.min(self.window_max);
                 self.window_min = self.window_min.min(self.window_max);
+                self.regrow_ceiling = 0;
             }
         }
     }
