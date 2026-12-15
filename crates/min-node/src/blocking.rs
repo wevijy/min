@@ -33,7 +33,10 @@ use tokio::task::JoinHandle;
 /// takes the pool. A stamp's proof of work keeps the pool even so
 /// (`stamp_work`): there the loop serving while the stamp is worked is the
 /// point, measured in wall time (`channel_archive_sim`).
-pub(crate) fn spawn<F, R>(work: F) -> JoinHandle<R>
+///
+/// TASK-767: public for the simulator's harness, whose own blocking reads
+/// of durable nodes' stores woke it on an OS thread the same way.
+pub fn spawn<F, R>(work: F) -> JoinHandle<R>
 where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,

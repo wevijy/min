@@ -38,7 +38,7 @@ pub use min_lxmf::{FilePreview, MAX_FILE_REF_PREVIEW_BYTES};
 pub mod announce_hold;
 pub mod announce_rate;
 pub(crate) mod anon_key;
-pub(crate) mod blocking;
+pub mod blocking;
 pub(crate) mod bundle_relay;
 pub(crate) mod bundle_serve;
 pub mod catchup_hold;

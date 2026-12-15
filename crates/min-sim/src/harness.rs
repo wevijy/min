@@ -1058,8 +1058,10 @@ fn spawn_schedule_executor(
                         continue;
                     };
                     let seed = ev.at_ms ^ (seq as u64) << 32;
+                    // TASK-767: on the runtime thread under paused time, so
+                    // the harness wakes in task order, not an OS thread's.
                     let import =
-                        tokio::task::spawn_blocking(move || import_file(&db, seed, bytes)).await;
+                        min_node::blocking::spawn(move || import_file(&db, seed, bytes)).await;
                     let file_id = match import {
                         Ok(Ok(file_id)) => file_id,
                         Ok(Err(e)) => {
@@ -1160,7 +1162,9 @@ async fn last_sent_stamp(
     let send_id = last_sent.get(&(who, to))?.clone();
     let path = db[who.0 as usize].clone()?;
     let id = send_id.clone();
-    let ts = tokio::task::spawn_blocking(move || {
+    // TASK-767: on the runtime thread under paused time, as the node's own
+    // blocking work (`min_node::blocking::spawn`).
+    let ts = min_node::blocking::spawn(move || {
         let store = Store::open(&path, Some(SIM_DEK)).ok()?;
         store.outbox_get_by_send_id(&id).ok()??.lxmf_timestamp_f64
     })
