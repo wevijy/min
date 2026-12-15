@@ -49,6 +49,9 @@ kind = "direct"
 [link]
 preset = "ble"
 
+# TCP addresses on purpose (no `edge_kind`, TASK-754): on BLE addresses seed 9
+# loses a RESPONSE_AND_KP and the recovery sends the WELCOME twice, a copy the
+# count cannot subtract — see `ble_addresses_add_a_welcome_copy_after_a_lost_response`.
 [medium]
 preset = "ble"
 
