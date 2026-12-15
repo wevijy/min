@@ -583,6 +583,42 @@ async fn a_pull_does_not_ride_a_link_that_stopped_answering() {
     }
 }
 
+/// TASK-766: runs of one seed in the determinism test. Three, not two: on
+/// the code before the cure no three runs of seed 2 in one process
+/// coincided (0 of 12 triples, arm A0 in the TASK-766 task file).
+const SAME_SEED_RUNS: usize = 3;
+
+/// TASK-766 AC#2: one seed gives the same numbers in every run of one
+/// process — the time from the send and the bytes on the wire — so a speed
+/// change is accepted on numbers, not on a spread (TASK-765).
+///
+/// Three of the scene's runs: the Link born on BLE (seed 2, the one
+/// measured), and two pulls whose Link died at the drop — seed 13, the one
+/// nearest its bound in [`a_pull_does_not_ride_a_link_that_stopped_answering`],
+/// and seed 10, where receivers on two Links ask again in one tick.
+///
+/// What the numbers hung on, measured by arms (TASK-766 task file): the
+/// jitter of the delivery backoff, the order the node loop picks ready arms
+/// in, the order of the Links whose receivers ask again (a map's) and the moment
+/// blocking work wakes the loop (an OS thread's). The crypto layer's
+/// `OsRng` stays random and did not move a number.
+#[tokio::test(start_paused = true)]
+async fn one_seed_gives_the_same_numbers_in_every_run() {
+    for (arm, seed) in [(Arm::Born, 2), (Arm::Moved, 13), (Arm::Moved, 10)] {
+        let mut runs = Vec::new();
+        for _ in 0..SAME_SEED_RUNS {
+            let m = measure(seed, Shape::Relay, arm, FILE_BYTES, DEAD_LINK_DEADLINE).await;
+            print(Shape::Relay, arm, seed, FILE_BYTES, &m);
+            runs.push((m.done_ms, m.wire_after, m.wire_total, m.parts_after));
+        }
+        assert!(
+            runs.iter().all(|r| *r == runs[0]),
+            "{arm:?} seed {seed}: (done_ms, wire_after, wire_total, parts_after) differ \
+             between runs: {runs:?}"
+        );
+    }
+}
+
 /// How long the silent sender is watched, from its first silence.
 const SILENT_WINDOW_MS: u64 = 600_000;
 

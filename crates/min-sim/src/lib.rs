@@ -73,6 +73,25 @@
 //!
 //! ## Determinism ceiling (SIM-DET-RNG — recorded, not fixed)
 //!
+//! **TASK-766 (2026-12-15): measured by arms, four sources cured.** On
+//! `tests/link_mtu_reroute_sim.rs` one seed now gives the same time and bytes
+//! in every run, in a fresh process and repeated in one
+//! (`one_seed_gives_the_same_numbers_in_every_run`, seeds 2, 10, 13). What
+//! moved the numbers: the delivery backoff's unseeded jitter (now seeded per
+//! node from the scene, `OutboxConfig::backoff_seed`), the random arm order
+//! of the node loop's `select!` (now `biased`), the `HashMap` order in which
+//! the node walks its Links for the receivers' re-requests (now the order the
+//! Links were made), and the OS thread finishing blocking work (under paused
+//! time it now runs on the runtime thread, `min_node`'s `blocking::spawn`).
+//! The crypto `OsRng` was turned off by an arm and moved **no** number: its
+//! bytes differ between runs, the scene's times and byte totals do not. The
+//! two bullets below are the reading of 2026-08; other scenes can still carry
+//! orders and jitters this one never met (the senders' half of the Resource
+//! tick, the path-request retry jitter, the peer-sync tick, stamp work on the
+//! blocking pool, the harness's own blocking reads of durable nodes), so the
+//! "Consequence for ACCEPTANCE" below holds for a scene until it is shown
+//! deterministic as this one.
+//!
 //! The residual non-determinism of runs is **not the clock**:
 //! - the node's crypto layer pulls `OsRng` (nonces/ephemeral keys; red-line —
 //!   not seeded) ⇒ packet bytes and lengths change between runs;
