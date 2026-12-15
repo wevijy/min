@@ -25,9 +25,7 @@ use std::fs;
 use std::io::{BufWriter, Write as _};
 use std::path::PathBuf;
 
-use min_sim::{
-    load_scenario_value, run_once, set_toml_path, RunOnceArgs, TraceLevel, VIRTUAL_CLOCK_TICK_US,
-};
+use min_sim::{load_scenario_value, run_once, set_toml_path, RunOnceArgs, TraceLevel};
 
 struct Args {
     scenario_path: PathBuf,
@@ -185,24 +183,6 @@ fn main() -> anyhow::Result<()> {
                 m.tx_frames,
                 m.offered_frames,
             );
-            if m.contention_below_clock_tick {
-                // // `SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: we print ON
-                // // stdout, next to the number itself. The same lesson as in
-                // // `SIM-RADIO-WITHOUT-MEDIUM`, where the warning went to
-                // // stderr and was never read during the track. The primary
-                // // carrier of unreliability here is not the print but the field
-                // // `contention_below_clock_tick` in `summary.json`.
-                println!(
-                    "WARNING: model contention window ({} us) is smaller than the tick \
-                     virtual clock ({VIRTUAL_CLOCK_TICK_US} us) — \
-                     stations do not spread across slots, and collisions above \
-                     («{}», {:.1}%) reflect clock granularity, not CSMA. \
-                     They cannot be quoted as a measurement.",
-                    m.model.max_initial_backoff_us(),
-                    m.collisions,
-                    m.collision_rate * 100.0,
-                );
-            }
             let shares: Vec<String> = m
                 .airtime_share_pct
                 .iter()

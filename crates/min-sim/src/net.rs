@@ -690,7 +690,6 @@ impl SimNet {
             queue_drops: 0,
             collisions: 0,
             collision_rate: 0.0,
-            contention_below_clock_tick: model.contention_below_clock_tick(),
             airtime_ms: 0,
             busy_fraction_mean: 0.0,
             busy_fraction_max: 0.0,

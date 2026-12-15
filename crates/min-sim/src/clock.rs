@@ -20,11 +20,11 @@ use tokio::time::Instant;
 /// than a millisecond wakes at the nearest millisecond boundary, and several
 /// different sub-millisecond delays wake AT THE SAME moment.
 ///
-/// The constant exists so that the medium model can ask itself
-/// whether its contention window is representable on this clock
-/// ([`crate::MediumModel::contention_below_clock_tick`]) — without this question
-/// the collisions of `wifi_adhoc` were published for four months as a CSMA property, though
-/// they were a quantisation artifact (`SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`).
+/// The medium's transmitter counts air and back-off in µs and only waits
+/// for the clock to come within a tick of a frame's start (TASK-783).
+/// Before, it slept them on this clock, and the collisions of `wifi_adhoc`
+/// were published for four months as a CSMA property, though they were a
+/// quantisation artifact (`SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`).
 pub const VIRTUAL_CLOCK_TICK_US: u64 = 1_000;
 
 /// Monotonic virtual clock counting milliseconds from the moment of

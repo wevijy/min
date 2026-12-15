@@ -71,7 +71,6 @@ use rand::rngs::StdRng;
 use rand::RngExt;
 use serde::Serialize;
 
-use crate::clock::VIRTUAL_CLOCK_TICK_US;
 use crate::net::PktMeta;
 use crate::trace::{PktClass, PktCtx};
 
@@ -172,43 +171,6 @@ impl MediumModel {
             .max(1)
             .saturating_mul(1u32.checked_shl(attempt.min(31)).unwrap_or(u32::MAX));
         cw.min(self.cw_max.max(self.cw_min.max(1)))
-    }
-
-    /// Maximum INITIAL back-off, µs: `(cw_min − 1) × slot_us`.
-    ///
-    /// It is exactly this that is responsible for spreading stations that started at one moment
-    /// of virtual time: before the first attempt a station always waits out a
-    /// random number of slots from `0..cw_min` (see `SimNet::carrier_sense`).
-    pub fn max_initial_backoff_us(&self) -> u64 {
-        u64::from(self.contention_window(0).max(1) - 1).saturating_mul(self.slot_us)
-    }
-
-    /// `SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: whether the WHOLE initial
-    /// contention window fits inside one tick of the virtual clock
-    /// ([`VIRTUAL_CLOCK_TICK_US`]).
-    ///
-    /// `true` means that the spreading of stations by slots on this clock is
-    /// **not representable**: however many slots there are in the window, the distinguishable
-    /// moments
-    /// of start remain two — 'the zero draw' and 'the tick'
-    /// (measurement — `clock::tests::quantises_sub_millisecond_sleeps`). Collisions and
-    /// [`MediumReport::collision_rate`] of such a run are a function of the clock granularity,
-    /// not of the CSMA model, and must not be quoted as a measurement.
-    ///
-    /// Sweep over `slot_us` on `announce_storm.toml` (2026-08-31), which
-    /// is what revealed it: **9 µs (shipped) → 1192 collisions (rate 0.2635)**,
-    /// 90 → **0**, 900 → 0, 9000 → 0 with unchanged frames 240/241 and airtime
-    /// 65/66 ms. This is a cliff, not a curve — the signature of quantisation: a window ten times
-    /// wider would reduce collisions roughly tenfold, not to zero.
-    ///
-    /// ⚠️ TASK-783 (2026-12-15): the transmitter now adds its back-off to the
-    /// frame's start in microseconds instead of sleeping it on the clock, and
-    /// the same scene gives **0 collisions at 9 µs and at 90 µs** (frames 251,
-    /// airtime 68 ms in both). The cliff this flag names is gone; the flag
-    /// still reads the window against the tick and stays `true` for
-    /// `wifi_adhoc`. Whether it should go is open (TASK-783 notes).
-    pub fn contention_below_clock_tick(&self) -> bool {
-        self.max_initial_backoff_us() < VIRTUAL_CLOCK_TICK_US
     }
 
     /// Duration of the back-off at attempt `attempt`, µs: a random number of
@@ -491,24 +453,14 @@ pub struct MediumReport {
     pub queue_drops: u64,
     /// Receptions killed in a collision.
     ///
-    /// ⚠️ Read only together with [`MediumReport::contention_below_clock_tick`]:
-    /// when `true` this number is an artifact of the virtual clock's granularity.
+    /// TASK-783: a transmitter's back-off and air are counted in µs, so a
+    /// contention window under the clock's tick spreads stations as drawn;
+    /// before, the 9 µs slots of `wifi_adhoc` collapsed onto the tick
+    /// (`SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: 1192 collisions at 9 µs
+    /// against 0 at 90, now 0 at both on `announce_storm`).
     pub collisions: u64,
     /// `collisions / (collisions + delivered receptions)`.
-    ///
-    /// ⚠️ The same caveat as for [`MediumReport::collisions`].
     pub collision_rate: f64,
-    /// `SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: this model's contention window
-    /// is not representable on the virtual clock
-    /// ([`MediumModel::contention_below_clock_tick`]).
-    ///
-    /// The field lives in the REPORT, not only in the runner's warning, precisely
-    /// because a warning once went unread by anyone
-    /// (`SIM-RADIO-WITHOUT-MEDIUM`: four radio scenes ran without `[medium]`, while
-    /// `run_scenario` shouted about this to stderr on every run). Here the
-    /// unreliability travels together with the number — in `summary.json` — and one can no longer
-    /// quote `collisions` silently.
-    pub contention_below_clock_tick: bool,
     /// Total airtime of all transmissions, ms.
     pub airtime_ms: u64,
     /// Node-averaged fraction of time the channel was busy (own + neighbours).
@@ -745,75 +697,6 @@ mod tests {
         // "a third of the air on node cards" can be quoted, but "the cost of a message" cannot.
         let announce = m.airtime_us(5_428);
         assert!(m.overhead_us * 20 < announce, "announce = {announce} us");
-    }
-
-    /// `SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: the preset must ITSELF know
-    /// whether its contention window is representable on the virtual clock.
-    ///
-    /// The predicate guards not "the right numbers" but the publication: until it
-    /// existed, `docs/sim-coverage-matrix.md` for four months printed
-    /// `announce_storm | collisions | 24.3%` as a property of the CSMA model.
-    #[test]
-    fn only_wifi_adhoc_contention_falls_below_the_clock_tick() {
-        let wifi = MediumModel::preset_wifi_adhoc();
-        // cw_min = 16, slot_us = 9 ⇒ maximum 15 × 9 = 135 µs out of 1000.
-        assert_eq!(wifi.max_initial_backoff_us(), 135);
-        assert!(
-            wifi.contention_below_clock_tick(),
-            "the whole wifi_adhoc window ({} us) fits into the tick {VIRTUAL_CLOCK_TICK_US} us",
-            wifi.max_initial_backoff_us()
-        );
-
-        // Discriminating power: BLE and LoRa cross the millisecond boundary, and their
-        // collisions are not a quantisation artifact. The row
-        // `announce_storm_lora | 0.0%` in the coverage matrix is correct.
-        for name in ["ble", "lora"] {
-            let m = MediumModel::preset_by_name(name).expect(name);
-            assert!(
-                !m.contention_below_clock_tick(),
-                "{name}: window {} us must be wider than the tick {VIRTUAL_CLOCK_TICK_US} us",
-                m.max_initial_backoff_us()
-            );
-        }
-        assert_eq!(MediumModel::preset_ble().max_initial_backoff_us(), 3 * 625);
-        assert_eq!(MediumModel::preset_lora().max_initial_backoff_us(), 10_000);
-    }
-
-    /// The predicate's threshold is exactly one tick, checked from both sides of the boundary.
-    /// Without this arm the predicate could return a constant and stay green
-    /// on the test above.
-    #[test]
-    fn contention_predicate_flips_exactly_at_the_clock_tick() {
-        // cw_min = 11 ⇒ maximum = 10 slots, and the tick divides evenly by them.
-        let base = MediumModel {
-            cw_min: 11,
-            cw_max: 11,
-            ..MediumModel::preset_wifi_adhoc()
-        };
-        // Exactly one tick — already representable.
-        let at_tick = MediumModel {
-            slot_us: VIRTUAL_CLOCK_TICK_US / 10,
-            ..base
-        };
-        assert_eq!(at_tick.max_initial_backoff_us(), VIRTUAL_CLOCK_TICK_US);
-        assert!(!at_tick.contention_below_clock_tick());
-
-        let below = MediumModel {
-            slot_us: at_tick.slot_us - 1,
-            ..base
-        };
-        assert!(below.max_initial_backoff_us() < VIRTUAL_CLOCK_TICK_US);
-        assert!(below.contention_below_clock_tick());
-
-        // Degenerate window (`cw_min = 1`): the back-off is always 0, there is no
-        // spreading at all — and the predicate must recognise this, not divide by zero.
-        let degenerate = MediumModel {
-            cw_min: 1,
-            cw_max: 1,
-            ..base
-        };
-        assert_eq!(degenerate.max_initial_backoff_us(), 0);
-        assert!(degenerate.contention_below_clock_tick());
     }
 
     #[test]

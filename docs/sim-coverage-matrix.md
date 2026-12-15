@@ -617,6 +617,16 @@ wall.
 > boundary. The remainder of the backlog row is an air schedule on its own µs
 > clock; until it is done, `wifi_adhoc` collisions must not be cited.
 >
+> **TASK-783 (2026-12-15): the air schedule is in µs, the flag is gone.** The
+> transmitter adds its back-off to the frame's start in microseconds instead
+> of sleeping it on the clock. `announce_storm` at `slot_us` 9 / 90 / 900:
+> collisions 0 / 0 / 0, waiting 20 / 176 / 1746 ms — the back-off now scales
+> with the slot below the tick, where it used to collapse onto it. The
+> predicate, the `summary.json` field and the runner's warning were removed:
+> they named a cliff that no longer exists and warned on every `wifi_adhoc`
+> run. The guarantee lives in
+> `net::medium_tests::burst_air_time_follows_the_bitrate_not_the_clock_tick`.
+>
 > **`announce_storm_lora` refutes half of `SIM-FIND-7` by measurement, not by
 > reasoning.** "LoRa is completely dead" was measured on a 5.4-kilobyte announce
 > AND on infinite air. On today's 187-byte business card with a finite channel:
