@@ -642,6 +642,12 @@ pub struct OutboxConfig {
     /// TASK-374: age after which an undelivered message reads "waiting".
     /// See [`DEFAULT_OUTBOX_WAITING_STATUS_AFTER_SECS`].
     pub waiting_status_after_secs: u64,
+    /// TASK-766: seed of the delivery backoff's jitter
+    /// (`min_store::retry::next_backoff`). Set only by the simulator, so a
+    /// scene's retries follow its seed; never read from `config.toml`, and a
+    /// node without it draws from the OS.
+    #[serde(skip)]
+    pub backoff_seed: Option<u64>,
 }
 
 impl Default for OutboxConfig {
@@ -653,6 +659,7 @@ impl Default for OutboxConfig {
             offline_handoff_after_attempts: DEFAULT_OUTBOX_OFFLINE_HANDOFF_AFTER_ATTEMPTS,
             redrive_on_announce: DEFAULT_OUTBOX_REDRIVE_ON_ANNOUNCE,
             waiting_status_after_secs: DEFAULT_OUTBOX_WAITING_STATUS_AFTER_SECS,
+            backoff_seed: None,
         }
     }
 }

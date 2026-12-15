@@ -170,6 +170,9 @@ pub(super) struct DeliveryState {
     pub(super) ack_batch: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])>,
     /// When [`Self::ack_batch`] goes out; `None` while it is empty.
     pub(super) ack_flush_at: Option<tokio::time::Instant>,
+    /// TASK-766: the generator of the delivery backoff's jitter, see
+    /// [`delivery_backoff_rng`].
+    pub(super) backoff_rng: StdRng,
     /// TASK-379: the wire timestamps of the messages a user composes.
     pub(super) wire_clock: WireClock,
     /// TASK-418: the last read cursor sent to each peer, until the peer's
@@ -317,6 +320,17 @@ pub(super) fn self_announce_next_ms(interval: Duration, roll_ms: u64) -> u64 {
 /// differ from run to run); without one the node draws from the OS.
 pub(super) fn self_announce_rng(config: &Config) -> StdRng {
     match config.announce.jitter_seed {
+        Some(seed) => StdRng::seed_from_u64(seed),
+        None => StdRng::from_rng(&mut rand::rng()),
+    }
+}
+
+/// TASK-766: the generator of the delivery backoff's jitter. A seed from the
+/// config makes the retries of a simulated scene reproducible (an unseeded
+/// draw was the main source of the spread between runs of one seed); without
+/// one the node draws from the OS.
+pub(super) fn delivery_backoff_rng(config: &Config) -> StdRng {
+    match config.outbox.backoff_seed {
         Some(seed) => StdRng::seed_from_u64(seed),
         None => StdRng::from_rng(&mut rand::rng()),
     }

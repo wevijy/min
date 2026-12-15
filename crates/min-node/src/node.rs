@@ -1208,6 +1208,7 @@ pub async fn node_loop<T: Transport>(
             delivery_kick,
             ack_batch: Vec::new(),
             ack_flush_at: None,
+            backoff_rng: state::delivery_backoff_rng(&config),
             wire_clock: Default::default(),
             read_receipts_owed: HashMap::new(),
             heard_receipts_owed: HashMap::new(),

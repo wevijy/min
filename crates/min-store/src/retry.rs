@@ -7,9 +7,14 @@
 //! Wiring: on mark_failed the caller computes `next_attempt_at_ms = now_ms + backoff_ms`
 //! and passes it to `outbox_mark_failed(Some(...))`. None → `outbox_mark_failed(None)`.
 //!
-//! `next_backoff(attempt)`: `attempt >= MAX_ATTEMPTS` → `None` (mark dead);
+//! `next_backoff(attempt, rng)`: `attempt >= MAX_ATTEMPTS` → `None` (mark dead);
 //! otherwise exponential `BASE * 2^(attempt-1)` clamped at `MAX`, plus jitter
 //! (against a thundering herd after a restart). The tests below validate all 4 properties.
+//!
+//! TASK-766: the jitter is drawn from the caller's generator. The node keeps
+//! one per loop, seeded from the OS; the simulator seeds it from the scene, and
+//! a scene's runs then retry at the same moments (an unseeded draw here was
+//! the main source of the spread between runs of one seed).
 
 use std::time::Duration;
 
@@ -30,8 +35,9 @@ pub const MAX_ATTEMPTS: u32 = 10;
 
 /// Backoff until the next attempt.
 ///
-/// `attempt` is the number of failed attempts so far (1 = first failure).
-pub fn next_backoff(attempt: u32) -> Option<Duration> {
+/// `attempt` is the number of failed attempts so far (1 = first failure);
+/// `rng` draws the jitter.
+pub fn next_backoff<R: rand::Rng + ?Sized>(attempt: u32, rng: &mut R) -> Option<Duration> {
     if attempt >= MAX_ATTEMPTS {
         return None;
     }
@@ -43,7 +49,7 @@ pub fn next_backoff(attempt: u32) -> Option<Duration> {
     let capped = exp.min(MAX);
     // Symmetric jitter: capped ± JITTER/2.
     let span_ms = JITTER.as_millis() as u64;
-    let offset_ms = rand::rng().random_range(0..span_ms);
+    let offset_ms = rng.random_range(0..span_ms);
     let final_ms = capped.as_millis() as u64 + offset_ms - span_ms / 2;
     Some(Duration::from_millis(final_ms))
 }
@@ -54,8 +60,8 @@ mod tests {
 
     #[test]
     fn returns_none_at_or_above_max_attempts() {
-        assert!(next_backoff(MAX_ATTEMPTS).is_none());
-        assert!(next_backoff(MAX_ATTEMPTS + 5).is_none());
+        assert!(next_backoff(MAX_ATTEMPTS, &mut rand::rng()).is_none());
+        assert!(next_backoff(MAX_ATTEMPTS + 5, &mut rand::rng()).is_none());
     }
 
     #[test]
@@ -63,7 +69,7 @@ mod tests {
         // Average over 50 runs so that jitter does not produce a false positive.
         fn avg(attempt: u32) -> u64 {
             (0..50)
-                .map(|_| next_backoff(attempt).unwrap().as_millis() as u64)
+                .map(|_| next_backoff(attempt, &mut rand::rng()).unwrap().as_millis() as u64)
                 .sum::<u64>()
                 / 50
         }
@@ -77,7 +83,7 @@ mod tests {
     #[test]
     fn capped_at_max_plus_jitter() {
         for attempt in 1..MAX_ATTEMPTS {
-            let d = next_backoff(attempt).unwrap();
+            let d = next_backoff(attempt, &mut rand::rng()).unwrap();
             assert!(
                 d <= MAX + JITTER,
                 "attempt={}: {:?} > MAX+JITTER ({:?})",
@@ -88,11 +94,25 @@ mod tests {
         }
     }
 
+    /// TASK-766: the jitter is the caller's draw — one seed, one backoff.
+    #[test]
+    fn a_seeded_generator_gives_the_same_backoff() {
+        use rand::SeedableRng;
+        let draw = |seed| {
+            let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+            (1..MAX_ATTEMPTS)
+                .map(|attempt| next_backoff(attempt, &mut rng).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(draw(7), draw(7));
+        assert_ne!(draw(7), draw(8), "the seed reaches the jitter");
+    }
+
     #[test]
     fn has_jitter() {
         // The same attempt must yield different values (with high probability).
         let samples: Vec<u64> = (0..20)
-            .map(|_| next_backoff(3).unwrap().as_millis() as u64)
+            .map(|_| next_backoff(3, &mut rand::rng()).unwrap().as_millis() as u64)
             .collect();
         let unique: std::collections::HashSet<_> = samples.iter().collect();
         assert!(

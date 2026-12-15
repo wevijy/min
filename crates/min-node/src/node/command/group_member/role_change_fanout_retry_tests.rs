@@ -168,6 +168,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
             delivery_kick: false,
             ack_batch: Vec::new(),
             ack_flush_at: None,
+            backoff_rng: rand::SeedableRng::seed_from_u64(0),
             wire_clock: Default::default(),
             read_receipts_owed: HashMap::new(),
             heard_receipts_owed: HashMap::new(),

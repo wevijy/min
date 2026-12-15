@@ -136,7 +136,10 @@ pub(super) async fn delivery_tick<T: Transport>(
                 )
                 .await;
             }
-            let next_at = now_ms.saturating_add(delivery_backoff_ms(row.attempts));
+            let next_at = now_ms.saturating_add(delivery_backoff_ms(
+                row.attempts,
+                &mut state.delivery.backoff_rng,
+            ));
             if let Err(e) = store.outbox_reschedule_unacked(row.id, next_at) {
                 warn!(error = %e, outbox_id = row.id, "TASK-170: post reschedule failed");
             }
@@ -382,7 +385,10 @@ pub(super) async fn delivery_tick<T: Transport>(
         // nothing to resend with (the peer is offline, or the frame was reset by a re-key).
         // The backoff grows by `attempts`, so "the peer offline for a week" does not turn
         // into continuous radio noise.
-        let next_at = now_ms.saturating_add(delivery_backoff_ms(row.attempts));
+        let next_at = now_ms.saturating_add(delivery_backoff_ms(
+            row.attempts,
+            &mut state.delivery.backoff_rng,
+        ));
         if let Err(e) = store.outbox_reschedule_unacked(row.id, next_at) {
             warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: reschedule failed");
         }
@@ -712,8 +718,8 @@ pub(super) fn file_ref_of(
 /// contract: exhausting `MAX_ATTEMPTS` does NOT mean giving up. We give up only by the queue's
 /// TTL (otherwise the queue would silently die after ~5 hours instead of the chosen 7 days),
 /// so beyond that we simply keep going at the ceiling interval.
-pub(super) fn delivery_backoff_ms(attempts: u32) -> i64 {
-    min_store::retry::next_backoff(attempts)
+pub(super) fn delivery_backoff_ms(attempts: u32, rng: &mut rand::rngs::StdRng) -> i64 {
+    min_store::retry::next_backoff(attempts, rng)
         .unwrap_or(min_store::retry::MAX)
         .as_millis() as i64
 }

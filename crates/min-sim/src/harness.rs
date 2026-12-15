@@ -141,6 +141,10 @@ fn spawn_clock_metronome(step_ms: u64) -> Option<JoinHandle<()>> {
 /// Salt of the per-node self-announce shift seed, as `LAYOUT_SEED_SALT` in `geo`.
 const ANNOUNCE_JITTER_SEED_SALT: u64 = 0x5349_4d41_4e4e_4f55; // "SIMANNOU"
 
+/// TASK-766: salt of the per-node delivery backoff seed, as
+/// [`ANNOUNCE_JITTER_SEED_SALT`].
+const BACKOFF_SEED_SALT: u64 = 0x5349_4d42_4b4f_4646; // "SIMBKOFF"
+
 /// Build the network from the scenario and spawn the `node_loop` of each node.
 /// Identities are generated in place (`sim-{i}`), store is in-memory.
 pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
@@ -268,6 +272,12 @@ fn spawn(
             .announce
             .jitter_seed
             .get_or_insert(scenario.seed ^ ANNOUNCE_JITTER_SEED_SALT ^ (u64::from(id.0) << 32));
+        // TASK-766: so does the delivery backoff's jitter; unseeded, it was the
+        // main source of the spread between runs of one seed.
+        config
+            .outbox
+            .backoff_seed
+            .get_or_insert(scenario.seed ^ BACKOFF_SEED_SALT ^ (u64::from(id.0) << 32));
         // One atomic per shifted node for the run's life: the clock is
         // `Copy` and lives in every structure of the node, so the shift it
         // reads is a `'static` reference — a few bytes a run, in tests only.

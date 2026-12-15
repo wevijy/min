@@ -226,6 +226,7 @@ mod queue1_blocked_send_drops {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                backoff_rng: rand::SeedableRng::seed_from_u64(0),
                 wire_clock: Default::default(),
                 read_receipts_owed: HashMap::new(),
                 heard_receipts_owed: HashMap::new(),
@@ -1221,6 +1222,7 @@ mod node_helper_tests {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                backoff_rng: rand::SeedableRng::seed_from_u64(0),
                 wire_clock: Default::default(),
                 read_receipts_owed: std::collections::HashMap::new(),
                 heard_receipts_owed: std::collections::HashMap::new(),
@@ -2411,15 +2413,16 @@ mod node_helper_tests {
     /// applied here — otherwise a 7-day queue would die after about 5 hours.
     #[test]
     fn delivery_backoff_grows_and_never_gives_up() {
-        let first = super::delivery_backoff_ms(1);
-        let later = super::delivery_backoff_ms(4);
+        let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(1);
+        let first = super::delivery_backoff_ms(1, &mut rng);
+        let later = super::delivery_backoff_ms(4, &mut rng);
         assert!(
             first > 0 && later > first,
             "backoff grows: {first} → {later}"
         );
         let cap = min_store::retry::MAX.as_millis() as i64;
         for attempts in [min_store::retry::MAX_ATTEMPTS, 1_000, u32::MAX] {
-            let ms = super::delivery_backoff_ms(attempts);
+            let ms = super::delivery_backoff_ms(attempts, &mut rng);
             assert_eq!(
                 ms, cap,
                 "after the attempts are exhausted we keep to the ceiling interval rather than \
@@ -2437,6 +2440,7 @@ mod node_helper_tests {
             offline_handoff_after_attempts: 1,
             redrive_on_announce: Default::default(),
             waiting_status_after_secs: 3600,
+            backoff_seed: None,
         });
         assert_eq!(p.ack_deadline_at(1_000), 31_000);
         assert!(!p.queue_expired(0, 59_999));
@@ -5572,6 +5576,7 @@ mod delivery_tick_establish_tests {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                backoff_rng: rand::SeedableRng::seed_from_u64(0),
                 wire_clock: Default::default(),
                 read_receipts_owed: std::collections::HashMap::new(),
                 heard_receipts_owed: std::collections::HashMap::new(),
@@ -6063,6 +6068,7 @@ mod prekey_rotation_tick_tests {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                backoff_rng: rand::SeedableRng::seed_from_u64(0),
                 wire_clock: Default::default(),
                 read_receipts_owed: std::collections::HashMap::new(),
                 heard_receipts_owed: std::collections::HashMap::new(),
@@ -6482,6 +6488,7 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                backoff_rng: rand::SeedableRng::seed_from_u64(0),
                 wire_clock: Default::default(),
                 read_receipts_owed: HashMap::new(),
                 heard_receipts_owed: HashMap::new(),
