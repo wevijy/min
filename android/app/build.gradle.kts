@@ -290,6 +290,12 @@ dependencies {
     // Decision 2026-12-06. 2.0.1, not 2.0.2: 2.0.2 is built against
     // Compose 1.13 and would lift the whole Compose graph above our BOM (1.12.1).
     implementation("io.github.kyant0:backdrop:2.0.1")
+    // TASK-769: the TLS stack of profile `t1`, bundled instead of the
+    // platform's: it agrees on X25519MLKEM768 by default (2.7.0+) and names
+    // the agreed group (`Conscrypt.getGroupName`, 2.9.0+); the platform
+    // Conscrypt does neither below API 37. User approval 2026-12-15, this
+    // artifact and version only. Apache-2.0; BoringSSL inside.
+    implementation("org.conscrypt:conscrypt-android:2.10.0")
 
     testImplementation("junit:junit:4.13.2")
     // BUG-NEW-5: the suspend AppLockVault.verify() requires runTest for
@@ -312,6 +318,15 @@ dependencies {
     androidTestImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+// TASK-769: JVM unit tests keep Robolectric's own Conscrypt
+// (conscrypt-openjdk-uber). Both jars hold `org.conscrypt.*`, and with the
+// app's conscrypt-android first on the classpath Robolectric's provider set-up
+// loads the Android-only `conscrypt_jni` and every Robolectric test fails with
+// UnsatisfiedLinkError (measured: 986 failures in 187 classes).
+configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configureEach {
+    exclude(group = "org.conscrypt", module = "conscrypt-android")
 }
 
 // PROD-ANDROID-FGS #3 (the decision 2026-09-10, AskUserQuestion): the second

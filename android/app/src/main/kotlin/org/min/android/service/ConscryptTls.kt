@@ -12,19 +12,23 @@ import javax.net.ssl.SSLException
 import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import org.conscrypt.Conscrypt
 import uniffi.min_ffi.PlatformTlsConnector
 import uniffi.min_ffi.PlatformTlsEngine
 import uniffi.min_ffi.TlsEngineException
 
 /**
- * Profile `t1`: the platform TLS stack (Conscrypt behind
- * [SSLContext]) for the Rust core. The core owns the socket and drives each
- * [SSLEngine] as a byte machine; it checks the pin `k` itself after the
- * handshake, before any byte of the `n1` layer goes out, so no chain is
- * verified here — a node on a bare IP has none.
+ * Profile `t1`: the TLS stack for the Rust core — Conscrypt bundled with
+ * the app (TASK-769), not the platform's: it offers X25519MLKEM768 by default
+ * and names the group it agreed on. The provider is local to this context;
+ * the rest of the app keeps the platform stack. The core owns the socket and
+ * drives each [SSLEngine] as a byte machine; after the handshake it refuses
+ * any group but X25519MLKEM768 and checks the pin `k`, before any byte of
+ * the `n1` layer goes out, so no chain is verified here — a node on a bare
+ * IP has none.
  */
 class ConscryptTlsConnector : PlatformTlsConnector {
-    private val context: SSLContext = SSLContext.getInstance("TLS").apply {
+    private val context: SSLContext = SSLContext.getInstance("TLS", Conscrypt.newProvider()).apply {
         init(null, arrayOf<TrustManager>(PinCheckedInCore), null)
     }
 
@@ -111,6 +115,17 @@ private class ConscryptTlsEngine(private val engine: SSLEngine) : PlatformTlsEng
     override fun peerSpkiDer(): ByteArray? = try {
         engine.session.peerCertificates.firstOrNull()?.publicKey?.encoded
     } catch (_: SSLPeerUnverifiedException) {
+        null
+    }
+
+    /**
+     * The agreed key-agreement group, by BoringSSL's name; null before the
+     * handshake or if the stack cannot tell — the core then refuses.
+     */
+    @Synchronized
+    override fun negotiatedGroup(): String? = try {
+        Conscrypt.getGroupName(engine)
+    } catch (_: IllegalArgumentException) {
         null
     }
 

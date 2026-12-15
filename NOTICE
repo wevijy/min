@@ -60,6 +60,13 @@ libmin_ffi.so:
   "MIT/Apache-2.0" covers the build scripts. Host builds link the system
   libcrypto instead and ship none of it.
 
+  org.conscrypt:conscrypt-android 2.10.0 (Android app only, TASK-769) is
+  the TLS stack of the `t1` link profile, bundled so that it agrees on the
+  hybrid X25519MLKEM768 group. Its POM declares "Apache 2" (Apache-2.0).
+  The AAR ships libconscrypt_jni.so, which statically links Google's
+  BoringSSL, licensed Apache-2.0. It is a separate library from
+  libmin_ffi.so: the two do not link against each other.
+
   bluer (min-cli only, Linux only) declares BSD-2-Clause, which covers its
   code; its LICENSE file names two more parts. The Bluetooth assigned-numbers
   database, compiled into its `id` module, is Nordic Semiconductor's under a
@@ -109,7 +116,7 @@ Direct dependencies and their licenses:
     clap, anyhow, thiserror, hex, dirs, rand   MIT OR Apache-2.0
     openssl, tokio-openssl                     Apache-2.0 / MIT OR Apache-2.0
       (min-cli only: the `t1` TLS link profile; links the system OpenSSL.
-      The Android app uses the platform's Conscrypt instead.)
+      The Android app uses its bundled Conscrypt instead; see below.)
     qrcode                                     MIT OR Apache-2.0 (min-cli only)
     serde, serde_json, toml                    MIT OR Apache-2.0
     socket2, libc                              MIT OR Apache-2.0
