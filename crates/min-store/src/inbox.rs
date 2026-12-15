@@ -313,12 +313,16 @@ impl Store {
     }
 
     /// Whether the inbox already holds the message `a` by its dedup key
-    /// (`msg_hash`). A read, so a locked store answers it too.
+    /// (`msg_hash`). A read, so a locked store answers it too. TASK-756: so
+    /// does a message spooled under this lock ([`Store::spool_note_copy`]).
     fn inbox_holds_copy(&self, a: &InboxInsertFull) -> Result<bool> {
         use rusqlite::OptionalExtension;
         let Some(hash) = a.msg_hash else {
             return Ok(false);
         };
+        if self.spooled_copies.borrow().contains(hash) {
+            return Ok(true);
+        }
         Ok(self
             .conn
             .query_row(

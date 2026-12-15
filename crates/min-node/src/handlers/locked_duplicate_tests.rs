@@ -131,3 +131,49 @@ async fn a_duplicate_on_a_locked_store_is_proved_not_spooled_nor_notified() {
         "a duplicate on a locked store was spooled or announced: {wrong:?}"
     );
 }
+
+/// TASK-756: both copies arrive while the store is locked (the app in the
+/// background, the sender resending until it sees a proof). The first is
+/// spooled and announced; the second is a duplicate: proved, not spooled,
+/// and no second "new message" (emulator: one CLI message counted five
+/// times, `target/gate-logs/an756/`).
+#[tokio::test(start_paused = true)]
+async fn a_copy_of_a_spooled_message_is_proved_not_spooled_nor_notified() {
+    type Take = fn(&Scene, &[u8]) -> Seen;
+    let paths: [(&str, Take); 2] = [
+        ("single packet", Scene::single),
+        ("over a Link", Scene::carried),
+    ];
+    let mut wrong = Vec::new();
+    for (path, take) in paths {
+        let mut scene = Scene::new();
+        scene.store.lock();
+        let wire = min_lxmf::build(&scene.alice, scene.bob_lxmf.hash, NOW_S as f64, b"once");
+        let first = take(&scene, &wire);
+        assert_eq!(
+            first,
+            Seen {
+                proved: true,
+                notified: true,
+                duplicate: false
+            },
+            "{path}: control, the first copy on a locked store is spooled, proved and announced"
+        );
+        let second = take(&scene, &wire);
+        let spooled = scene.store.spool_count().unwrap();
+        if second
+            != (Seen {
+                proved: true,
+                notified: false,
+                duplicate: true,
+            })
+            || spooled != 1
+        {
+            wrong.push(format!("{path}: {second:?}, spool rows {spooled}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a copy of a spooled message was spooled or announced again: {wrong:?}"
+    );
+}

@@ -200,3 +200,62 @@ fn a_duplicate_on_a_locked_store_is_refused_not_spooled() {
         "a duplicate on a locked store: {dup:?}"
     );
 }
+
+/// TASK-756: a sender that saw no proof yet resends; a copy of a message
+/// the locked store already spooled went into the spool again and raised
+/// "new message" again (emulator: one CLI message counted five times). It
+/// is a duplicate until the unlock, and the unlock forgets it: the drain's
+/// insert of the spooled row must land, or the message is lost.
+#[test]
+fn a_copy_of_a_spooled_message_is_refused_until_the_unlock() {
+    const HASH: [u8; 16] = [0x6D; 16];
+    let mut store = Store::open_in_memory().unwrap();
+    store.unlock(dek());
+    store.lock();
+    let copy = |hash| crate::inbox::InboxInsertFull {
+        from_hash: [0xAA; ADDRESS_LEN],
+        title: None,
+        content: b"once",
+        received_at_ms: 1_000,
+        expires_at_ms: None,
+        reply_to: None,
+        reply_quote: None,
+        lxmf_timestamp_f64: Some(1_700_000_000.0),
+        image_bytes: None,
+        image_type: None,
+        file_name: None,
+        file_bytes: None,
+        msg_hash: hash,
+        file_id: None,
+        voice: false,
+        attachments_dropped: 0,
+    };
+    assert!(
+        matches!(
+            store.inbox_insert_full(copy(Some(&HASH))),
+            Err(StoreError::Locked)
+        ),
+        "control: the first copy on a locked store goes to the spool"
+    );
+    store.spool_note_copy(&HASH);
+    let dup = store.inbox_insert_full(copy(Some(&HASH)));
+    assert!(
+        matches!(dup, Ok(None)),
+        "a copy of a spooled message: {dup:?}"
+    );
+    assert!(
+        matches!(
+            store.inbox_insert_full(copy(Some(&[0x6E; 16]))),
+            Err(StoreError::Locked)
+        ),
+        "control: another message is still Locked, not a copy"
+    );
+    store.unlock(dek());
+    assert!(
+        store
+            .inbox_insert_full(copy(Some(&HASH)))
+            .unwrap()
+            .is_some(),
+        "the drain's insert after the unlock was read as a copy: the message is lost"
+    );
+}

@@ -286,6 +286,14 @@ pub struct Store {
     /// TASK-355: a pull was offered since the node last asked
     /// ([`Store::take_file_offered`]).
     pub(crate) file_offered: std::cell::Cell<bool>,
+    /// TASK-756: the dedup keys (`msg_hash`) of the messages spooled under
+    /// this lock ([`Store::spool_note_copy`]). The spool rows are sealed to
+    /// the node's identity and hold no key a locked store can read, so a
+    /// second copy of a spooled message was spooled again and announced
+    /// again. In memory only: [`Store::unlock`] forgets them before the drain
+    /// moves the rows into the inbox, whose own dedup takes over.
+    pub(crate) spooled_copies:
+        std::cell::RefCell<std::collections::HashSet<[u8; min_identity::TRUNCATED_HASH_LEN]>>,
 }
 
 /// TASK-170 step 6: what the sidecar files hold, for a store with no file
@@ -549,6 +557,7 @@ impl Store {
             unreadable_rows: Default::default(),
             newer_rows: Default::default(),
             file_offered: Default::default(),
+            spooled_copies: Default::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -567,6 +576,7 @@ impl Store {
             unreadable_rows: Default::default(),
             newer_rows: Default::default(),
             file_offered: Default::default(),
+            spooled_copies: Default::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -587,6 +597,9 @@ impl Store {
     pub fn unlock(&mut self, dek: [u8; 32]) {
         self.dek = Some(Zeroizing::new(dek));
         self.locked = false;
+        // TASK-756: the drain inserts the spooled rows next; a key kept here
+        // would read each of them as a copy and drop it.
+        self.spooled_copies.get_mut().clear();
     }
 
     /// `true` if the Store is currently locked. For FFI/UI honest
@@ -848,6 +861,7 @@ impl Default for Store {
             unreadable_rows: Default::default(),
             newer_rows: Default::default(),
             file_offered: Default::default(),
+            spooled_copies: Default::default(),
         }
     }
 }
@@ -877,6 +891,13 @@ impl Store {
         let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(StoreError::from)
+    }
+
+    /// TASK-756: the message `msg_hash` went into the spool under this lock:
+    /// a copy of it that arrives before the unlock is a duplicate
+    /// ([`Store::inbox_insert_full`] answers `Ok(None)`), not a new row.
+    pub fn spool_note_copy(&self, msg_hash: &[u8; min_identity::TRUNCATED_HASH_LEN]) {
+        self.spooled_copies.borrow_mut().insert(*msg_hash);
     }
 
     /// Delete one spool entry after a successful move into the inbox (drain).

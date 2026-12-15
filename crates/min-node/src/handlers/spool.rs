@@ -131,9 +131,15 @@ pub(super) fn spool_locked_inbound(
             .files
             .first()
             .map_or(0, |(name, data)| name.len() + data.len());
-    append_sealed_to_spool(store, record_bytes, received_at, || {
+    let spooled = append_sealed_to_spool(store, record_bytes, received_at, || {
         crate::spool::seal_to_self(me, &spool_record(lxmf, received_at, msg_hash))
-    })
+    });
+    // TASK-756: a resend that arrives before the unlock (the sender saw no
+    // proof yet) is a copy, not a second message and a second notification.
+    if spooled {
+        store.spool_note_copy(&msg_hash);
+    }
+    spooled
 }
 
 /// The spool row of an LXMF [`spool_locked_inbound`] keeps.
