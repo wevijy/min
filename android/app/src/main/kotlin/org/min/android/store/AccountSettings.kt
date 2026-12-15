@@ -50,7 +50,7 @@ object AccountSettings {
         "groups.pending_names.queue",
     )
 
-    /** `group.<gid>.*` (GroupStore), `profile.<name>.*` (ProfileStore). */
+    /** `group.<gid>.*` (GroupStore), `profile.*` (ProfileStore, the profile tagged by name). */
     private val ACCOUNT_PREFIXES = listOf("group.", "profile.")
 
     /** Whether [key] is a sealed string the snapshot carries. */
@@ -60,10 +60,18 @@ object AccountSettings {
     /** Whether [key] is one the snapshot carries and a restore with it sets. */
     fun isCarried(key: String): Boolean = key in SWITCH_KEYS || isCarriedString(key)
 
-    /** The carried settings of [prefs] as bytes for the backup (`NodeApi.accountStateSet`). */
-    fun snapshot(prefs: SharedPreferences, sealed: ContactPrefs): ByteArray {
-        val strings = sealed.keys().filter(::isCarriedString).sorted()
-            .mapNotNull { k -> sealed.getString(k)?.let { k to it } }
+    /**
+     * The carried settings of [prefs] as bytes for the backup of [account]
+     * (`NodeApi.accountStateSet`). TASK-773: the profile goes under the
+     * account's name ([ProfileStore.portable]), not under this phone's tag;
+     * the profiles of other accounts do not go.
+     */
+    fun snapshot(prefs: SharedPreferences, sealed: ContactPrefs, account: String): ByteArray {
+        val strings = (
+            sealed.keys().filter { isCarriedString(it) && !it.startsWith(PROFILE_PREFIX) }
+                .mapNotNull { k -> sealed.getString(k)?.let { k to it } } +
+                ProfileStore(sealed).portable(account)
+            ).sortedBy { it.first }
         val switches = SWITCH_KEYS.filter(prefs::contains).map { it to prefs.getBoolean(it, false) }
         val out = java.io.ByteArrayOutputStream()
         java.io.DataOutputStream(out).use { data ->
@@ -109,12 +117,16 @@ object AccountSettings {
         val kept = ours.mapTo(HashSet()) { it.first }
         for (k in sealed.keys().filter(::isCarriedString)) if (k !in kept) sealed.remove(k)
         for ((k, v) in ours) sealed.putString(k, v)
+        // TASK-773: the profile came under the name; its keys move to the tag.
+        ProfileStore(sealed).moveNamedKeys()
         val edit = prefs.edit()
         for (k in SWITCH_KEYS) edit.remove(k)
         for ((k, v) in oursSwitches) edit.putBoolean(k, v)
         edit.apply()
         return ours.size + oursSwitches.size
     }
+
+    private const val PROFILE_PREFIX = "profile."
 
     /** The layout of [snapshot]; another one is not read. */
     private const val SNAPSHOT_VERSION = 1

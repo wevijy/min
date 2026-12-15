@@ -5,6 +5,7 @@ import org.min.android.ui.components.AvatarColor
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 private class FakeProfilePrefs : ContactPrefs {
@@ -16,6 +17,40 @@ private class FakeProfilePrefs : ContactPrefs {
     override fun remove(key: String) {
         map.remove(key)
     }
+    override fun keys(): Set<String> = map.keys.toSet()
+}
+
+/**
+ * TASK-773: prefs over [map] that stop, as a killed process does, at the
+ * [cutAt]-th write or remove; [dropTagged] makes a write under a tagged key
+ * not land, as a disk that refused it; [unreadable] keys read as missing,
+ * as a sealed value that does not open.
+ */
+private class CutPrefs(
+    val map: MutableMap<String, String>,
+    private val cutAt: Int = Int.MAX_VALUE,
+    private val dropTagged: Boolean = false,
+    private val unreadable: Set<String> = emptySet(),
+) : ContactPrefs {
+    var changes = 0
+    var cut = false
+    private fun change() {
+        if (changes++ == cutAt) {
+            cut = true
+            throw IllegalStateException("cut at change $cutAt")
+        }
+    }
+    override fun getString(key: String): String? = if (key in unreadable) null else map[key]
+    override fun putString(key: String, value: String) {
+        change()
+        if (dropTagged && key.startsWith("profile.k/")) return
+        map[key] = value
+    }
+    override fun remove(key: String) {
+        change()
+        map.remove(key)
+    }
+    override fun keys(): Set<String> = map.keys.toSet()
 }
 
 class ProfileStoreTest {
@@ -93,7 +128,8 @@ class ProfileStoreTest {
         s.setAvatarColor("id", AvatarColor(360, 45, 60))
         assertNull(s.avatarColor("id"))
         prefs.map["profile.id.color"] = "12,abc,40"
-        assertNull(s.avatarColor("id"))
+        // TASK-773: a value under the name is moved by the next start.
+        assertNull(ProfileStore(prefs).avatarColor("id"))
     }
 
     @Test
@@ -122,5 +158,89 @@ class ProfileStoreTest {
         assertEquals(AvatarColor(0, 90, 50), own.color)
         assertEquals(33, own.hueOverride)
         assertArrayEquals(byteArrayOf(7), own.photo)
+    }
+
+    /** The profile of [name] as a build before TASK-773 left it, under its name. */
+    private fun legacy(name: String): MutableMap<String, String> = mutableMapOf(
+        "profile.$name.status" to "away",
+        "profile.$name.hue" to "200",
+        "profile.$name.color" to "10,20,30",
+        "profile.$name.avatar_webp" to java.util.Base64.getEncoder().encodeToString(byteArrayOf(9, 8, 7)),
+    )
+
+    private fun assertReadsAsBefore(s: ProfileStore, name: String, scene: String) {
+        assertEquals(scene, "away", s.statusText(name))
+        assertEquals(scene, 200, s.avatarHueOverride(name))
+        assertEquals(scene, AvatarColor(10, 20, 30), s.avatarColor(name))
+        assertArrayEquals(scene, byteArrayOf(9, 8, 7), s.avatarPhoto(name))
+    }
+
+    /**
+     * TASK-773: the move of the keys named by the account is cut at every
+     * write or remove it makes; the next start finishes it, and the profile
+     * reads as before, with no key naming the account.
+     */
+    @Test
+    fun a_cut_anywhere_in_the_move_loses_nothing() {
+        val name = "Mallory Zed"
+        val whole = CutPrefs(legacy(name)).also { ProfileStore(it) }
+        assertTrue("control: the move changes something (${whole.changes})", whole.changes >= 9)
+        var cuts = 0
+        for (cutAt in 0 until whole.changes) {
+            val map = legacy(name)
+            val cutting = CutPrefs(map, cutAt = cutAt)
+            runCatching { ProfileStore(cutting) }
+            if (cutting.cut) cuts++
+            val next = ProfileStore(CutPrefs(map))
+            assertReadsAsBefore(next, name, "cut at change $cutAt")
+            assertEquals("cut at change $cutAt: keys naming the account", emptyList<String>(), map.keys.filter { name in it })
+        }
+        assertEquals("every cut point fired", whole.changes, cuts)
+    }
+
+    /** TASK-773: a key under the name goes only once its value reads back under the tag. */
+    @Test
+    fun a_write_that_does_not_land_keeps_the_old_key() {
+        val name = "Mallory Zed"
+        val map = legacy(name)
+        ProfileStore(CutPrefs(map, dropTagged = true))
+        assertEquals("the keys under the name stay", 4, map.keys.count { name in it })
+        assertReadsAsBefore(ProfileStore(CutPrefs(map)), name, "after the disk took it")
+    }
+
+    /**
+     * TASK-773: a tag secret there that does not open (a Keystore hiccup) is
+     * not replaced: a new one would strand every key tagged under it.
+     */
+    @Test
+    fun an_unreadable_secret_is_not_replaced() {
+        val name = "Mallory Zed"
+        val map = mutableMapOf<String, String>()
+        ProfileStore(CutPrefs(map)).setStatusText(name, "away")
+        val secret = map.getValue(org.min.android.MinApp.KEY_PROFILE_TAG_SECRET)
+        val blind = ProfileStore(CutPrefs(map, unreadable = setOf(org.min.android.MinApp.KEY_PROFILE_TAG_SECRET)))
+        assertNull("nothing reads without the secret", blind.statusText(name))
+        blind.setStatusText(name, "lost")
+        assertEquals("the secret stays", secret, map[org.min.android.MinApp.KEY_PROFILE_TAG_SECRET])
+        assertEquals("the profile reads once it opens", "away", ProfileStore(CutPrefs(map)).statusText(name))
+    }
+
+    /**
+     * TASK-773: the tag is keyed by a random secret of the phone. Under a
+     * fixed key (all zeros, say) anyone with the APK computes the tag of a
+     * guessed nickname and finds it in the file. Two phones tag one
+     * nickname apart, and neither tags it as the HMAC under the zero key.
+     */
+    @Test
+    fun the_tag_is_keyed_by_a_random_secret_of_the_phone() {
+        val name = "Mallory Zed"
+        val phones = List(2) { mutableMapOf<String, String>().also { ProfileStore(CutPrefs(it)).setStatusText(name, "away") } }
+        val tagged = phones.map { phone -> phone.keys.single { it.startsWith("profile.k/") } }
+        assertTrue("two phones tag one nickname apart: $tagged", tagged[0] != tagged[1])
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(ByteArray(32), "HmacSHA256"))
+        val unkeyed = mac.doFinal(name.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(32)
+        assertTrue("control: the unkeyed tag is ${unkeyed.length} hex", unkeyed.length == 32)
+        assertEquals("keys holding the tag under the zero key", emptyList<String>(), tagged.filter { unkeyed in it })
     }
 }

@@ -176,6 +176,13 @@ fn run_mode(serialize: bool) -> ModeResult {
 /// so BUNDLE_REQUEST is 41 B and goes as one raw packet, not a Resource. The
 /// four left are the body, the WELCOME and the upgrade's M1 and M3 (arrived
 /// at 60 173, 60 676, 62 492 and 63 039 ms, none re-advertised).
+///
+/// **TCP → BLE addresses (TASK-772):** on BLE addresses seed 9 loses node
+/// 1's RESPONSE_AND_KP, and the recovery used to add a copy of the WELCOME
+/// (TASK-754). With a stage that crossed the other side's in flight no
+/// longer answered, the recovery costs no copy, and the count is four here
+/// as on TCP addresses (60 174, 61 811, 63 575 and 67 039 ms, none
+/// re-advertised).
 #[test]
 fn scene_reproduces_first_contact_traffic() {
     let r = run_mode(false);
@@ -198,51 +205,33 @@ fn scene_reproduces_first_contact_traffic() {
     );
 }
 
-/// The scene's `[medium]` as written: BLE timing and loss, TCP addresses.
-const MEDIUM_TCP_EDGES: &str = "[medium]\npreset = \"ble\"\n";
+/// The scene's `[medium]` as written: BLE timing and loss, BLE addresses.
+const MEDIUM_BLE_EDGES: &str = "[medium]\npreset = \"ble\"\nedge_kind = \"ble\"\n";
 
-/// TASK-754: why the scene stays on TCP addresses (`edge_kind` unset) while
-/// the other BLE scenes moved to BLE ones (TASK-742). On BLE addresses
-/// seed 9 gives five transfers 0→1, not four, and the fifth is a copy of
-/// the WELCOME, not a new transfer:
+/// TASK-754 → TASK-772: on BLE addresses seed 9 loses node 1's
+/// RESPONSE_AND_KP (425 B, `Loss` at 62 252 ms), and the recovery must not
+/// send the WELCOME twice. (The name is TASK-754's, whose criterion names
+/// this test; what it pins has turned over.) The copy came from two
+/// stages that crossed the other side's in flight (a probe on the
+/// registry's clock, TASK-772 notes):
 ///
-/// 1. on BLE edges the nodes run their BLE branches (the start-up Nearby
-///    exchange, eight frames at 32–101 ms, among them) and the medium's
-///    loss draws land on other packets: here on node 1's RESPONSE_AND_KP
-///    (425 B, `Loss` at 62 252 ms). Which of the branches moved the draw is
-///    `UNCONFIRMED`;
-/// 2. node 0 re-sends its BUNDLE_REQUEST on its backoff (63 534 ms) and
-///    node 1 answers it with the stored RESPONSE (63 541 ms); 29 ms later
-///    node 1's own RESPONSE timer fires too (63 570 ms) — answering the
-///    duplicate BUNDLE_REQUEST does not restart it;
-/// 3. node 0 takes the first RESPONSE and sends its WELCOME (ADV 183 B at
-///    63 577 ms); the second RESPONSE reads as "the peer has no WELCOME"
-///    (SIM-FIND-6) and the WELCOME goes again at once, as a second Resource
-///    of the same size (63 606 ms). Both are proved.
+/// 1. node 1's RESPONSE timer re-sent the RESPONSE (arrived 63 541 ms), and
+///    node 0's BUNDLE_REQUEST retransmit, sent before that could arrive,
+///    was answered 34 ms later with the stored RESPONSE (63 570 ms);
+/// 2. node 0 took the first RESPONSE, sent its WELCOME (ADV 183 B at
+///    63 577 ms), and read the second one, which left node 1 before the
+///    WELCOME could reach it, as "the peer has no WELCOME" (SIM-FIND-6):
+///    a second WELCOME Resource of the same size (63 606 ms).
 ///
-/// Counterfactual arms on the same binary (TASK-754 notes): without the
-/// immediate WELCOME re-send on a duplicate RESPONSE, or without the
-/// responder's RESPONSE timer, the BLE run gives four transfers, the same
-/// four sizes as on TCP addresses (187, 223, 183, 468 B).
-///
-/// The scene's count stays on TCP addresses because a copy made by loss
-/// recovery is not first-contact traffic, and unlike a re-advertisement
-/// (`resource_tx_readvertised`) no node counter names it, so the count
-/// could not subtract it. Over seeds 1..=30 the count is a property of
-/// the seed's loss draw on either address kind (four on 24 of 30 TCP
-/// seeds, 21 of 30 BLE seeds, 2..5 in all). This test pins the
-/// explanation: it goes red when the copy goes (then the scene can move to
-/// BLE addresses) or when the loss draw moves off the RESPONSE (then
-/// re-trace with `dump_full_causal_order_diagnostic`).
+/// Now a copy that lands inside the stage's retransmit window is not
+/// answered. The test goes red if the copy comes back, or if the loss
+/// draw moves off the RESPONSE (then the scene no longer exercises the
+/// recovery: re-trace with `dump_full_causal_order_diagnostic`).
 #[test]
 fn ble_addresses_add_a_welcome_copy_after_a_lost_response() {
-    assert_eq!(SCENARIO.matches(MEDIUM_TCP_EDGES).count(), 1);
-    let text = SCENARIO.replace(
-        MEDIUM_TCP_EDGES,
-        &format!("{MEDIUM_TCP_EDGES}edge_kind = \"ble\"\n"),
-    );
+    assert_eq!(SCENARIO.matches(MEDIUM_BLE_EDGES).count(), 1);
     set_serialize_outgoing_measurement(false);
-    let loaded = load_scenario_str(&text).expect("scenario parses");
+    let loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -283,33 +272,34 @@ fn ble_addresses_add_a_welcome_copy_after_a_lost_response() {
         }
     }
     adv.sort_unstable();
-    let transfers = adv.len() as u64 - out.summary.node_metrics[0].resource_tx_readvertised;
     assert_eq!(
-        (transfers, ratchet_lost.len()),
-        (5, 1),
-        "expected five transfers 0→1 with one ratchet packet of node 1 lost; \
-         arrived ADVs {adv:?}, lost {ratchet_lost:?}"
+        ratchet_lost.len(),
+        1,
+        "the scene must lose one ratchet packet of node 1 (its RESPONSE), \
+         or it no longer exercises the recovery: lost {ratchet_lost:?}"
     );
     let lost = ratchet_lost[0];
     let copies: Vec<_> = adv
         .windows(2)
         .filter(|w| w[0].1 == w[1].1 && w[0].0 > lost)
         .collect();
-    assert_eq!(
-        copies.len(),
-        1,
-        "expected one same-size pair of ADVs after the loss at {lost} ms (the WELCOME \
-         and its copy): {adv:?}"
+    assert!(
+        copies.is_empty(),
+        "a same-size pair of ADVs after the loss at {lost} ms is a WELCOME copy: {adv:?}"
     );
-    let first_copy = copies[0][0].0;
+    let welcome = adv
+        .iter()
+        .find(|(t, _)| *t > lost)
+        .expect("a WELCOME after the loss")
+        .0;
     let answers = ratchet_arrived
         .iter()
-        .filter(|t| (lost..first_copy).contains(t))
+        .filter(|t| (lost..welcome).contains(t))
         .count();
     assert_eq!(
-        answers, 2,
-        "expected two RESPONSEs between the loss at {lost} ms and the WELCOME at \
-         {first_copy} ms: arrived {ratchet_arrived:?}"
+        answers, 1,
+        "expected one RESPONSE between the loss at {lost} ms and the WELCOME at \
+         {welcome} ms: arrived {ratchet_arrived:?}"
     );
 }
 

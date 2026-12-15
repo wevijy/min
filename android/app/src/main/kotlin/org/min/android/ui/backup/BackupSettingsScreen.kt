@@ -196,7 +196,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             app.nodeRepository.accountStateSet(
                 identity,
                 SETTINGS_SNAPSHOT_KEY,
-                AccountSettings.snapshot(app.prefs, sealedContactPrefs(app.prefs)),
+                AccountSettings.snapshot(app.prefs, sealedContactPrefs(app.prefs), identity),
             )
             app.nodeRepository.backupExportFd(
                 app.filesDir.absolutePath,
