@@ -28,6 +28,8 @@ use min_packet::hdlc_encode;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
+
+use crate::lanes::{lane_channel, Lane, LaneRx, LaneTx};
 use tracing::{debug, info, trace, warn};
 
 use crate::ifac::{apply_outbound, IfacContext};
@@ -199,7 +201,7 @@ impl SendError {
     }
 }
 
-type PeerOutbound = mpsc::Sender<Arc<Vec<u8>>>;
+type PeerOutbound = LaneTx<Arc<Vec<u8>>>;
 type PeerMap = Arc<Mutex<HashMap<SocketAddr, PeerOutbound>>>;
 
 /// Take the peers map, recovering from poison. The contents of the map are
@@ -250,7 +252,12 @@ impl ServerSender {
         let Some(tx) = tx else {
             return Err(SendError::PeerNotFound(addr));
         };
-        match tokio::time::timeout(SEND_ENQUEUE_TIMEOUT, tx.send(Arc::new(bytes))).await {
+        match tokio::time::timeout(
+            SEND_ENQUEUE_TIMEOUT,
+            tx.send(Lane::Interactive, Arc::new(bytes)),
+        )
+        .await
+        {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(SendError::PeerClosed(addr)),
             Err(_) => Err(SendError::EnqueueTimeout(addr)),
@@ -261,6 +268,16 @@ impl ServerSender {
     /// semantics of [`Self::broadcast`] narrowed to one recipient. A full queue
     /// drops the frame and counts it, as a broadcast does.
     pub fn try_send_to_peer(&self, addr: SocketAddr, bytes: Vec<u8>) -> Result<(), SendError> {
+        self.try_send_to_peer_in(addr, bytes, Lane::Interactive)
+    }
+
+    /// TASK-737: [`Self::try_send_to_peer`] in `lane` of the peer's queue.
+    pub fn try_send_to_peer_in(
+        &self,
+        addr: SocketAddr,
+        bytes: Vec<u8>,
+        lane: Lane,
+    ) -> Result<(), SendError> {
         let tx = {
             let map = lock_peers(&self.peers);
             map.get(&addr).cloned()
@@ -268,7 +285,7 @@ impl ServerSender {
         let Some(tx) = tx else {
             return Err(SendError::PeerNotFound(addr));
         };
-        match tx.try_send(Arc::new(bytes)) {
+        match tx.try_send(lane, Arc::new(bytes)) {
             Ok(()) => Ok(()),
             Err(mpsc::error::TrySendError::Closed(_)) => Err(SendError::PeerClosed(addr)),
             Err(mpsc::error::TrySendError::Full(_)) => {
@@ -290,7 +307,7 @@ impl ServerSender {
         };
         let mut sent = 0;
         for tx in snapshot {
-            if tx.try_send(Arc::clone(&arc)).is_ok() {
+            if tx.try_send(Lane::Interactive, Arc::clone(&arc)).is_ok() {
                 sent += 1;
             } else {
                 self.note_drop(None);
@@ -312,7 +329,7 @@ impl ServerSender {
         };
         let mut sent = 0;
         for (addr, tx) in snapshot {
-            if tx.try_send(Arc::clone(&arc)).is_ok() {
+            if tx.try_send(Lane::Interactive, Arc::clone(&arc)).is_ok() {
                 sent += 1;
             } else {
                 self.note_drop(Some(addr));
@@ -469,6 +486,7 @@ async fn accept_loop(
         if let Err(e) = stream.set_nodelay(true) {
             warn!(error = %e, "failed to set_nodelay on incoming");
         }
+        crate::lanes::bound_unsent_bytes(&stream);
         info!(%peer_addr, "TCP peer accepted");
 
         let Some(obfs) = obfs.clone() else {
@@ -511,7 +529,7 @@ fn start_peer<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     peers: &PeerMap,
     ifac: Option<IfacContext>,
 ) -> bool {
-    let (out_tx, out_rx) = mpsc::channel::<Arc<Vec<u8>>>(OUTBOUND_PEER_CAPACITY);
+    let (out_tx, out_rx) = lane_channel::<Arc<Vec<u8>>>(OUTBOUND_PEER_CAPACITY);
     {
         // A wrapped connection passes the accept-time cap before its
         // handshake, so the cap is checked again where the peer is counted
@@ -582,7 +600,7 @@ fn cap_reached(
 fn remove_own_entry(peers: &PeerMap, peer_addr: SocketAddr, own: &mpsc::WeakSender<Arc<Vec<u8>>>) {
     let mut map = lock_peers(peers);
     let ours = match (map.get(&peer_addr), own.upgrade()) {
-        (Some(current), Some(own)) => current.same_channel(&own),
+        (Some(current), Some(own)) => current.is_queue_of(&own),
         _ => false,
     };
     if ours {
@@ -615,7 +633,7 @@ async fn handle_peer<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     peer_addr: SocketAddr,
     events_tx: mpsc::Sender<ServerEvent>,
-    mut out_rx: mpsc::Receiver<Arc<Vec<u8>>>,
+    mut out_rx: LaneRx<Arc<Vec<u8>>>,
     ifac: Option<IfacContext>,
 ) -> Result<(), ClientError> {
     let mut rx_buf: Vec<u8> = Vec::with_capacity(READ_CHUNK);
@@ -662,7 +680,8 @@ async fn handle_peer<S: AsyncRead + AsyncWrite + Unpin>(
                 idle_deadline = tokio::time::Instant::now() + PEER_IDLE_TIMEOUT;
             }
 
-            // Outgoing per-peer: send the frame to this peer.
+            // Outgoing per-peer: send the frame to this peer. TASK-737: the
+            // interactive lane first (`LaneRx::recv`).
             out_res = out_rx.recv() => {
                 match out_res {
                     Some(raw) => {
@@ -750,22 +769,24 @@ mod tests {
     #[test]
     fn an_old_connection_does_not_remove_the_new_one_from_the_same_address() {
         let peers: PeerMap = Arc::default();
-        let (old_tx, _old_rx) = mpsc::channel::<Arc<Vec<u8>>>(1);
+        let (old_tx, _old_rx) = lane_channel::<Arc<Vec<u8>>>(1);
         let old_weak = old_tx.downgrade();
         lock_peers(&peers).insert(addr(), old_tx);
-        let (new_tx, _new_rx) = mpsc::channel::<Arc<Vec<u8>>>(1);
-        lock_peers(&peers).insert(addr(), new_tx.clone());
+        let (new_tx, _new_rx) = lane_channel::<Arc<Vec<u8>>>(1);
+        let new_weak = new_tx.downgrade();
+        lock_peers(&peers).insert(addr(), new_tx);
 
         remove_own_entry(&peers, addr(), &old_weak);
         let map = lock_peers(&peers);
-        assert!(map.get(&addr()).is_some_and(|tx| tx.same_channel(&new_tx)));
+        let new_tx = new_weak.upgrade().expect("the new entry is alive");
+        assert!(map.get(&addr()).is_some_and(|tx| tx.is_queue_of(&new_tx)));
     }
 
     /// The connection's own entry still goes when it ends.
     #[test]
     fn a_connection_removes_its_own_entry() {
         let peers: PeerMap = Arc::default();
-        let (tx, _rx) = mpsc::channel::<Arc<Vec<u8>>>(1);
+        let (tx, _rx) = lane_channel::<Arc<Vec<u8>>>(1);
         let weak = tx.downgrade();
         lock_peers(&peers).insert(addr(), tx);
         remove_own_entry(&peers, addr(), &weak);

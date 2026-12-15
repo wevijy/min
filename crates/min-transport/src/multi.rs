@@ -413,9 +413,20 @@ impl Transport for MultiTransport {
     /// that dropped the frame on a full queue answers for all: the peer is
     /// there, and the frame went the way a broadcast's would.
     async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
+        self.try_send_to_lane(addr, bytes, crate::Lane::Interactive)
+            .await
+    }
+
+    /// TASK-737: the lane goes down to the interface that owns `addr`.
+    async fn try_send_to_lane(
+        &self,
+        addr: TransportAddr,
+        bytes: Vec<u8>,
+        lane: crate::Lane,
+    ) -> io::Result<()> {
         let mut last_err = None;
         for iface in self.ifaces.iter().filter(|i| i.owns(&addr)) {
-            match iface.try_send_to(addr, bytes.clone()).await {
+            match iface.try_send_to_lane(addr, bytes.clone(), lane).await {
                 Ok(()) => return Ok(()),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(e),
                 Err(e) => last_err = Some(e),

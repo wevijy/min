@@ -236,7 +236,17 @@ pub(super) async fn on_resource_data<T: Transport>(
     )> = None;
     for (ctx, payload) in std::mem::take(&mut r.sends) {
         let pkt = DataPacket::new_for_link(link_id, payload, ctx);
-        transport.broadcast(pkt.to_bytes()).await;
+        // TASK-737: the parts of a file wait behind the chat's frames. The
+        // hashmap update goes with them: ahead of its window's parts it cost
+        // a 24 MiB file 6 % and a 12 MiB one 23 % (measured, `tcp` arm of
+        // `file_blocks_text_sim`).
+        if r.bulk_parts
+            && (ctx == min_packet::RESOURCE_CONTEXT || ctx == min_packet::RESOURCE_HMU_CONTEXT)
+        {
+            transport.broadcast_bulk(pkt.to_bytes()).await;
+        } else {
+            transport.broadcast(pkt.to_bytes()).await;
+        }
     }
     // `LINK-PQ-UPGRADE`: after the sends — the PRF of M3 is out before R
     // switches (§5.3 item 3).

@@ -158,6 +158,20 @@ impl Transport for Iface {
         }
     }
 
+    async fn try_send_to_lane(
+        &self,
+        addr: TransportAddr,
+        bytes: Vec<u8>,
+        lane: crate::Lane,
+    ) -> io::Result<()> {
+        match self {
+            Iface::Server(h) => Transport::try_send_to_lane(h, addr, bytes, lane).await,
+            Iface::Client(h) => Transport::try_send_to_lane(h, addr, bytes, lane).await,
+            Iface::Auto(h) => Transport::try_send_to_lane(h, addr, bytes, lane).await,
+            Iface::Ble(h) => Transport::try_send_to_lane(h, addr, bytes, lane).await,
+        }
+    }
+
     async fn recv(&mut self) -> Option<TransportEvent> {
         match self {
             Iface::Server(h) => Transport::recv(h).await,

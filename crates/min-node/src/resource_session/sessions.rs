@@ -209,6 +209,7 @@ impl ResourceLinkState {
         // the receiver confirmed by asking for the next window.
         let confirmed = sender.progress();
         let act = sender.on_request(&req);
+        out.bulk_parts = sender.advertisement().t > BULK_RESOURCE_MIN;
         for p in act.parts {
             out.sends.push((RESOURCE_CONTEXT, p));
         }

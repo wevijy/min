@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use min_transport::lanes::{Lane, LaneTurn};
 use min_transport::{InterfaceKind, InterfaceSet, TransportAddr, TransportEvent};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -203,6 +204,93 @@ struct EdgeQueue {
     tx_free: Option<Instant>,
     pending: VecDeque<Arrival>,
     draining: bool,
+    /// TASK-737: packets sent while the edge was busy, by lane
+    /// (interactive, bulk), in the order sent within a lane.
+    waiting: [VecDeque<OnWire>; 2],
+    /// TASK-737: the choice between the lanes, as a TCP handle makes it.
+    turn: LaneTurn,
+    /// TASK-737: a task puts the waiting packets out.
+    pumping: bool,
+}
+
+/// TASK-737: a packet sent on a directed edge, with the draws of its send.
+struct OnWire {
+    sent: Instant,
+    link: LinkModel,
+    bytes: Vec<u8>,
+    meta: PktMeta,
+    lost: bool,
+    reordered: bool,
+    jitter: u64,
+    copies: usize,
+}
+
+/// TASK-737: what is left to do once a packet is on the edge.
+enum Transmitted {
+    Nothing,
+    /// The in-order queue got its first packet: start draining it.
+    Drain,
+    /// A packet `reorder_p` picked, delivered on its own timer.
+    Reordered {
+        at: Instant,
+        delay_ms: u64,
+        bytes: Vec<u8>,
+        copies: usize,
+        meta: PktMeta,
+    },
+}
+
+impl EdgeQueue {
+    fn waiting_is_empty(&self) -> bool {
+        self.waiting.iter().all(VecDeque::is_empty)
+    }
+
+    fn waiting_mut(&mut self, lane: Lane) -> &mut VecDeque<OnWire> {
+        match lane {
+            Lane::Interactive => &mut self.waiting[0],
+            Lane::Bulk => &mut self.waiting[1],
+        }
+    }
+
+    /// Put `frame` on the edge: it starts when the edge is free and not
+    /// before it was sent, takes `len·8/bw`, and arrives `latency` later,
+    /// in order (TASK-705, TASK-738).
+    fn transmit(&mut self, frame: OnWire) -> Transmitted {
+        let start = self.tx_free.map_or(frame.sent, |free| free.max(frame.sent));
+        let done = start + Duration::from_micros(frame.link.serialization_us(frame.bytes.len()));
+        self.tx_free = Some(done);
+        if frame.lost {
+            return Transmitted::Nothing;
+        }
+        let own = done + Duration::from_millis(frame.link.latency_ms);
+        let in_order = self.tail.map_or(own, |tail| own.max(tail));
+        if frame.reordered {
+            let at = in_order + Duration::from_millis(frame.jitter);
+            return Transmitted::Reordered {
+                at,
+                delay_ms: at.duration_since(frame.sent).as_millis() as u64,
+                bytes: frame.bytes,
+                copies: frame.copies,
+                meta: frame.meta,
+            };
+        }
+        let delay_ms = in_order.duration_since(frame.sent).as_millis() as u64;
+        self.tail = Some(in_order);
+        for copy_idx in 0..frame.copies {
+            self.pending.push_back(Arrival {
+                at: in_order,
+                bytes: frame.bytes.clone(),
+                delay_ms,
+                is_dup: copy_idx > 0,
+                meta: frame.meta,
+            });
+        }
+        if self.draining {
+            return Transmitted::Nothing;
+        }
+        self.draining = true;
+        Transmitted::Drain
+    }
 }
 
 struct SimNetInner {
@@ -937,7 +1025,7 @@ impl SimNet {
             );
         }
         for &target in &targets {
-            self.schedule_delivery(from, target, bytes.clone(), meta);
+            self.schedule_delivery(from, target, bytes.clone(), meta, Lane::Interactive);
         }
         targets.len()
     }
@@ -960,12 +1048,28 @@ impl SimNet {
             .unicast_refused
     }
 
+    #[cfg(test)]
     pub(crate) async fn send_to(
         &self,
         from: NodeId,
         target: Hop,
         bytes: Vec<u8>,
         mode: Unicast,
+    ) -> io::Result<()> {
+        self.send_to_lane(from, target, bytes, mode, Lane::Interactive)
+            .await
+    }
+
+    /// TASK-737: an addressed send in a lane of the sender's queue for the
+    /// peer. A wired edge honours it; a radio's transmitter queue is one
+    /// FIFO, as the BLE handle's is, and ignores it.
+    pub(crate) async fn send_to_lane(
+        &self,
+        from: NodeId,
+        target: Hop,
+        bytes: Vec<u8>,
+        mode: Unicast,
+        lane: Lane,
     ) -> io::Result<()> {
         let connected = {
             let inner = self.inner.lock().expect("SimNet mutex poisoned");
@@ -1013,7 +1117,7 @@ impl SimNet {
             }
             return Ok(());
         }
-        self.schedule_delivery(from, target, bytes, meta);
+        self.schedule_delivery(from, target, bytes, meta, lane);
         Ok(())
     }
 
@@ -1391,7 +1495,13 @@ impl SimNet {
     /// radio; this is a wire). A packet `reorder_p` picks is the exception the
     /// knob asks for: it arrives its jitter after the queue's tail and does
     /// not hold the queue, so a later packet may overtake it.
-    fn schedule_delivery(&self, from: NodeId, hop: Hop, bytes: Vec<u8>, meta: PktMeta) {
+    ///
+    /// TASK-737: a packet that finds the edge busy waits in the sender's
+    /// queue for that peer, in its [`Lane`], as in a TCP handle
+    /// (`min_transport::lanes`); when the edge frees, the next one comes by
+    /// [`LaneTurn`]. The draws are made here, at the send, in the order they
+    /// always were, so a seed's streams do not depend on the lanes.
+    fn schedule_delivery(&self, from: NodeId, hop: Hop, bytes: Vec<u8>, meta: PktMeta, lane: Lane) {
         let (target, kind) = hop;
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
         let link = inner
@@ -1416,22 +1526,12 @@ impl SimNet {
             });
             return;
         }
-        // TASK-738: the edge carries one packet at a time, so a packet
-        // starts when the one ahead of it is out, and is out `len·8/bw`
-        // later. Before, each packet had the whole band to itself.
-        let now = Instant::now();
-        let sent = {
-            let edge = inner.edge_queues.entry((from, hop)).or_default();
-            let start = edge.tx_free.map_or(now, |free| free.max(now));
-            let done = start + Duration::from_micros(link.serialization_us(bytes.len()));
-            edge.tx_free = Some(done);
-            done
-        };
         // `SYNC-IDENTIFY-RETRY`: targeted drop, not tied to `LinkModel.loss`.
         let injected_drop =
             inner.take_injected_drop(meta.ctx, target) || inner.filtered_out(from, hop, &bytes);
         let loss_p = link.loss.packet_loss_p(bytes.len());
-        if injected_drop || inner.rng.random_bool(loss_p.clamp(0.0, 1.0)) {
+        let lost = injected_drop || inner.rng.random_bool(loss_p.clamp(0.0, 1.0));
+        let (reordered, jitter, copies) = if lost {
             inner.report.lost += 1;
             inner.emit_trace(TraceEvent::Pkt {
                 from: from.0,
@@ -1443,59 +1543,118 @@ impl SimNet {
                 hops: meta.hops,
                 ctx: meta.ctx,
             });
-            return;
-        }
-        let base_delay = link.base_delay_ms(bytes.len());
-        // The draws keep their order (loss, reorder, dup), so a seed's loss
-        // stream does not shift with this change.
-        let reordered = inner.rng.random_bool(link.reorder_p.clamp(0.0, 1.0));
-        let jitter = if reordered {
-            inner.rng.random_range(0..=base_delay.max(1))
+            (false, 0, 0)
         } else {
-            0
+            let base_delay = link.base_delay_ms(bytes.len());
+            // The draws keep their order (loss, reorder, dup), so a seed's loss
+            // stream does not shift with this change.
+            let reordered = inner.rng.random_bool(link.reorder_p.clamp(0.0, 1.0));
+            let jitter = if reordered {
+                inner.rng.random_range(0..=base_delay.max(1))
+            } else {
+                0
+            };
+            let copies = if inner.rng.random_bool(link.dup_p.clamp(0.0, 1.0)) {
+                2
+            } else {
+                1
+            };
+            (reordered, jitter, copies)
         };
-        let copies = if inner.rng.random_bool(link.dup_p.clamp(0.0, 1.0)) {
-            2
-        } else {
-            1
+        let frame = OnWire {
+            sent: Instant::now(),
+            link,
+            bytes,
+            meta,
+            lost,
+            reordered,
+            jitter,
+            copies,
         };
-
         let edge = inner.edge_queues.entry((from, hop)).or_default();
-        let own = sent + Duration::from_millis(link.latency_ms);
-        let in_order = edge.tail.map_or(own, |tail| own.max(tail));
-        if reordered {
-            let at = in_order + Duration::from_millis(jitter);
-            let delay_ms = at.duration_since(now).as_millis() as u64;
+        let busy = edge.tx_free.is_some_and(|free| free > frame.sent);
+        if !busy && edge.waiting_is_empty() {
+            // A lost packet took the edge's time as well.
+            edge.turn
+                .next(lane == Lane::Interactive, lane == Lane::Bulk);
+            let follow = edge.transmit(frame);
             drop(inner);
-            for copy_idx in 0..copies {
-                let net = self.clone();
-                let payload = bytes.clone();
-                tokio::spawn(async move {
-                    if delay_ms > 0 {
-                        tokio::time::sleep_until(at).await;
-                    }
-                    net.deliver(from, hop, payload, delay_ms, copy_idx > 0, meta);
-                });
-            }
+            self.follow_up(from, hop, follow);
             return;
         }
-        let delay_ms = in_order.duration_since(now).as_millis() as u64;
-        edge.tail = Some(in_order);
-        for copy_idx in 0..copies {
-            edge.pending.push_back(Arrival {
-                at: in_order,
-                bytes: bytes.clone(),
-                delay_ms,
-                is_dup: copy_idx > 0,
-                meta,
-            });
-        }
-        let start = !edge.draining;
-        edge.draining = true;
+        edge.waiting_mut(lane).push_back(frame);
+        let start = !edge.pumping;
+        edge.pumping = true;
         drop(inner);
         if start {
             let net = self.clone();
-            tokio::spawn(async move { net.drain_edge(from, hop).await });
+            tokio::spawn(async move { net.pump_edge(from, hop).await });
+        }
+    }
+
+    /// TASK-737: put the edge's waiting packets out one by one, each when
+    /// the one ahead is out, the next by [`LaneTurn`]; stop when none waits.
+    async fn pump_edge(self, from: NodeId, hop: Hop) {
+        loop {
+            let free_at = {
+                let inner = self.inner.lock().expect("SimNet mutex poisoned");
+                let Some(edge) = inner.edge_queues.get(&(from, hop)) else {
+                    return;
+                };
+                edge.tx_free.filter(|free| *free > Instant::now())
+            };
+            if let Some(free) = free_at {
+                tokio::time::sleep_until(free).await;
+                continue;
+            }
+            let follow = {
+                let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+                let Some(edge) = inner.edge_queues.get_mut(&(from, hop)) else {
+                    return;
+                };
+                let next = edge
+                    .turn
+                    .next(!edge.waiting[0].is_empty(), !edge.waiting[1].is_empty());
+                let Some(lane) = next else {
+                    edge.pumping = false;
+                    return;
+                };
+                let frame = edge
+                    .waiting_mut(lane)
+                    .pop_front()
+                    .expect("the turn names a lane that holds a packet");
+                edge.transmit(frame)
+            };
+            self.follow_up(from, hop, follow);
+        }
+    }
+
+    /// What [`EdgeQueue::transmit`] left to do outside the lock.
+    fn follow_up(&self, from: NodeId, hop: Hop, follow: Transmitted) {
+        match follow {
+            Transmitted::Nothing => {}
+            Transmitted::Drain => {
+                let net = self.clone();
+                tokio::spawn(async move { net.drain_edge(from, hop).await });
+            }
+            Transmitted::Reordered {
+                at,
+                delay_ms,
+                bytes,
+                copies,
+                meta,
+            } => {
+                for copy_idx in 0..copies {
+                    let net = self.clone();
+                    let payload = bytes.clone();
+                    tokio::spawn(async move {
+                        if delay_ms > 0 {
+                            tokio::time::sleep_until(at).await;
+                        }
+                        net.deliver(from, hop, payload, delay_ms, copy_idx > 0, meta);
+                    });
+                }
+            }
         }
     }
 

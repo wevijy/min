@@ -512,6 +512,74 @@ async fn a_long_text_beside_a_file_arrives() {
     }
 }
 
+/// TASK-737: on a wire, a text does not wait behind the parts of a file.
+///
+/// The `tcp` arm (4 Mbit/s, 24 MiB, short texts), once the wire had its
+/// capacity (TASK-738): the texts in the file's direction waited behind a
+/// window of parts, 11, 30, 52, 134 and 56 ms against 11 ms without the
+/// file; the texts the other way did not wait (3 seeds, all the same: the
+/// scene has no loss). Registered before the cure: each text beside the
+/// file arrives within one part's time on the wire of the same text
+/// without the file — a part at the TCP Link MTU, ≈ 9 ms here — and the
+/// file is done no more than 5 % later than the same file without texts.
+/// The file alone is no slower than before the cure,
+/// [`FILE_ALONE_BEFORE_MS`]: with the hashmap update ahead of its window's
+/// parts it took 6 % longer.
+#[tokio::test(start_paused = true)]
+async fn a_text_is_not_held_behind_a_file() {
+    let wire = tcp();
+    let control = measure(wire, false, 737, Duration::from_secs(600)).await;
+    let beside = measure(wire, true, 737, Duration::from_secs(3_600)).await;
+    let alone = measure(
+        Wire {
+            texts: false,
+            ..wire
+        },
+        true,
+        737,
+        Duration::from_secs(3_600),
+    )
+    .await;
+    show(wire, "control", &control);
+    show(wire, "file", &beside);
+    show(wire, "file alone", &alone);
+    let part_ms = (u64::from(min_transport::interface_kind::TCP_LINK_MTU) * 8 * 1_000)
+        .div_ceil(wire.link.bandwidth_bps)
+        + 1;
+    let file_done = beside
+        .file_done_ms
+        .expect("the file is done beside the texts");
+    let during = (0..TEXTS).filter(|&i| text_at_ms(i) < file_done).count();
+    assert!(
+        during >= 4,
+        "{during} texts went while the file was in flight"
+    );
+    for i in 0..TEXTS as usize {
+        let without = control.text_ms[i].expect("control: the text arrived");
+        let with = beside.text_ms[i].expect("the text beside the file arrived");
+        assert!(
+            with <= without + part_ms,
+            "text {i}: {with} ms beside the file against {without} ms without; a part is {part_ms} ms"
+        );
+    }
+    let took = |o: &Outcome| o.file_done_ms.expect("the file is done") - FILE_AT_MS;
+    assert!(
+        took(&beside) * 100 <= took(&alone) * 105,
+        "the file took {} ms beside the texts against {} ms alone",
+        took(&beside),
+        took(&alone)
+    );
+    assert!(
+        took(&alone) * 100 <= FILE_ALONE_BEFORE_MS * 102,
+        "the file alone took {} ms against {FILE_ALONE_BEFORE_MS} ms before the lanes",
+        took(&alone)
+    );
+}
+
+/// TASK-737: the `tcp` arm's file alone before the lanes, measured at
+/// `400aa7173` (the scene has no loss: every seed gives it).
+const FILE_ALONE_BEFORE_MS: u64 = 61_751;
+
 /// TASK-437 (c): the request for the pull's second segment is lost. Nothing
 /// answers a lost request, so the pull used to wait out `PULL_STALL` (120 s)
 /// and `PULL_RETRY` (30 s): the BLE bench lost 150 s to it. A lost

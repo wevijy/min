@@ -197,7 +197,18 @@ pub struct RouterOut {
     /// slicing is computed from `sdu`, so a part longer than `sdu` is invalid
     /// regardless of which frame it arrived in.
     pub refused_part_len: u64,
+    /// TASK-737: the parts in `sends`, and the hashmap update that follows
+    /// them, are of a Resource larger than [`BULK_RESOURCE_MIN`]; they wait
+    /// in the peer's bulk lane, behind the interactive frames.
+    pub bulk_parts: bool,
 }
+
+/// TASK-737: a Resource larger than this on the wire (`adv.t`) is a file
+/// or a picture, and its parts ride the bulk lane of the peer's queue
+/// ([`min_transport::lanes`]); a long text, a receipt or a handshake stage
+/// under it goes with the chat. A long text is at most a few KB; a picture
+/// starts at tens of KB, a file segment is ≈960 KiB.
+pub const BULK_RESOURCE_MIN: u64 = 16 * 1024;
 
 /// Per-Link Resource state. `outgoing`/`incoming` keyed by
 /// resource-hash (32 B) — a demultiplexer of several simultaneous
@@ -319,6 +330,8 @@ pub struct ResourceRouteOutcome {
     pub served_progress: Option<(crate::file_pull::Served, u64)>,
     /// TASK-420: see [`RouterOut::incoming_data_len`].
     pub incoming_data_len: Option<u64>,
+    /// TASK-737: see [`RouterOut::bulk_parts`].
+    pub bulk_parts: bool,
     /// PKT-F1: answered with a repeat proof from a TIME_WAIT trace (a metric).
     pub proof_echo: bool,
     /// `PKT-F20`: a REQ in the course of reception (see [`RouterOut::window_requests`]).
@@ -1423,6 +1436,7 @@ impl ResourceLinkContext {
             out.incoming_progress = Some((hex::encode(&rh), p));
             out.incoming_data_len = r.incoming_data_len;
         }
+        out.bulk_parts = r.bulk_parts;
         out.proof_echo = r.proof_echo;
         out.window_requests = r.window_requests;
         out.premature_rerequests = r.premature_rerequests;

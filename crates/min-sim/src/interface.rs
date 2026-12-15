@@ -3,7 +3,7 @@
 
 use std::io;
 
-use min_transport::{InterfaceSet, Transport, TransportAddr, TransportEvent};
+use min_transport::{InterfaceSet, Lane, Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
 
 use crate::net::{NodeId, SimNet, Unicast};
@@ -31,14 +31,22 @@ impl SimInterface {
 }
 
 impl SimInterface {
-    async fn unicast(&self, addr: TransportAddr, bytes: Vec<u8>, mode: Unicast) -> io::Result<()> {
+    async fn unicast(
+        &self,
+        addr: TransportAddr,
+        bytes: Vec<u8>,
+        mode: Unicast,
+        lane: Lane,
+    ) -> io::Result<()> {
         let target = self.net.resolve_addr(addr).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "min-sim: TransportAddr does not belong to this SimNet",
             )
         })?;
-        self.net.send_to(self.id, target, bytes, mode).await
+        self.net
+            .send_to_lane(self.id, target, bytes, mode, lane)
+            .await
     }
 }
 
@@ -85,14 +93,27 @@ impl Transport for SimInterface {
     }
 
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
-        self.unicast(addr, bytes, Unicast::Wait).await
+        self.unicast(addr, bytes, Unicast::Wait, Lane::Interactive)
+            .await
     }
 
     /// TASK-345: [`Self::send_to`] that never waits; TASK-652 p.4: a frame
     /// a full transmitter queue refuses answers `WouldBlock`, as a BLE or
     /// TCP handle does.
     async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
-        self.unicast(addr, bytes, Unicast::Try).await
+        self.unicast(addr, bytes, Unicast::Try, Lane::Interactive)
+            .await
+    }
+
+    /// TASK-737: the lane of the sender's queue for the peer, as a TCP
+    /// handle keeps it (`SimNet::send_to_lane`).
+    async fn try_send_to_lane(
+        &self,
+        addr: TransportAddr,
+        bytes: Vec<u8>,
+        lane: Lane,
+    ) -> io::Result<()> {
+        self.unicast(addr, bytes, Unicast::Try, lane).await
     }
 
     async fn recv(&mut self) -> Option<TransportEvent> {

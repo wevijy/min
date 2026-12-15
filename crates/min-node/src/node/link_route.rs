@@ -22,7 +22,7 @@
 
 use std::io;
 
-use min_transport::{Transport, TransportAddr, TransportEvent};
+use min_transport::{Lane, Transport, TransportAddr, TransportEvent};
 
 use super::event_sink::EventSink;
 use crate::link::route::LinkRoutes;
@@ -61,7 +61,7 @@ impl<T: Transport> LinkRouted<T> {
         }
     }
 
-    async fn route(&self, bytes: Vec<u8>) -> usize {
+    async fn route(&self, bytes: Vec<u8>, lane: Lane) -> usize {
         let Some(link_id) = min_packet::link_target(&bytes) else {
             return self.inner.broadcast(bytes).await;
         };
@@ -73,7 +73,7 @@ impl<T: Transport> LinkRouted<T> {
         };
         // A copy for the fallback below: a route refused is the rare case,
         // but the frame must still go somewhere.
-        match self.inner.try_send_to(peer, bytes.clone()).await {
+        match self.inner.try_send_to_lane(peer, bytes.clone(), lane).await {
             Ok(()) => {
                 if let Some(sink) = &self.events {
                     sink.note_link_tx_unicast();
@@ -108,7 +108,16 @@ impl<T: Transport> LinkRouted<T> {
 impl<T: Transport> Transport for LinkRouted<T> {
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
         let tag = self.tag(&bytes);
-        let copies = self.route(bytes).await;
+        let copies = self.route(bytes, Lane::Interactive).await;
+        self.note_tx(tag, copies);
+        copies
+    }
+
+    /// TASK-737: a routed frame waits in the peer's bulk lane, behind the
+    /// interactive ones; an unrouted one goes as any broadcast.
+    async fn broadcast_bulk(&self, bytes: Vec<u8>) -> usize {
+        let tag = self.tag(&bytes);
+        let copies = self.route(bytes, Lane::Bulk).await;
         self.note_tx(tag, copies);
         copies
     }
@@ -166,6 +175,18 @@ impl<T: Transport> Transport for LinkRouted<T> {
     async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
         let tag = self.tag(&bytes);
         let sent = self.inner.try_send_to(addr, bytes).await;
+        self.note_tx(tag, usize::from(sent.is_ok()));
+        sent
+    }
+
+    async fn try_send_to_lane(
+        &self,
+        addr: TransportAddr,
+        bytes: Vec<u8>,
+        lane: Lane,
+    ) -> io::Result<()> {
+        let tag = self.tag(&bytes);
+        let sent = self.inner.try_send_to_lane(addr, bytes, lane).await;
         self.note_tx(tag, usize::from(sent.is_ok()));
         sent
     }

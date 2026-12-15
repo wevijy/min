@@ -14,6 +14,7 @@ use std::net::{Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use crate::interface_kind::{InterfaceKind, InterfaceSet};
+use crate::lanes::Lane;
 use crate::IncomingPacket;
 
 /// Cap on waiting for room in the per-peer outbound queue on the **addressed**
@@ -175,6 +176,31 @@ pub trait Transport: Send {
     /// no queue. A production transport implements the method EXPLICITLY.
     async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
         self.send_to(addr, bytes).await
+    }
+
+    /// TASK-737: [`Self::try_send_to`] in a lane of the peer's queue
+    /// ([`crate::lanes`]): an [`Lane::Interactive`] frame overtakes the
+    /// [`Lane::Bulk`] ones waiting there.
+    ///
+    /// The default ignores the lane: for test stubs and transports without
+    /// a queue of their own. A transport that queues per peer implements
+    /// the method EXPLICITLY, and a wrapper delegates it.
+    async fn try_send_to_lane(
+        &self,
+        addr: TransportAddr,
+        bytes: Vec<u8>,
+        lane: Lane,
+    ) -> io::Result<()> {
+        let _ = lane;
+        self.try_send_to(addr, bytes).await
+    }
+
+    /// TASK-737: [`Self::broadcast`] of a frame that may wait behind the
+    /// interactive ones: the parts of a large Resource. Only a wrapper that
+    /// routes a Link's frames to one peer can tell the lane down
+    /// ([`Self::try_send_to_lane`]); the default broadcasts as before.
+    async fn broadcast_bulk(&self, bytes: Vec<u8>) -> usize {
+        self.broadcast(bytes).await
     }
 
     /// Whether `addr` lies in this transport's address space.
@@ -362,6 +388,24 @@ impl Transport for ServerHandle {
         };
         self.sender()
             .try_send_to_peer(sock, bytes)
+            .map_err(SendError::into_io)
+    }
+
+    /// TASK-737: the peer's queue has two lanes.
+    async fn try_send_to_lane(
+        &self,
+        addr: TransportAddr,
+        bytes: Vec<u8>,
+        lane: Lane,
+    ) -> io::Result<()> {
+        let TransportAddr::Tcp(sock) = addr else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ServerHandle supports only Tcp addresses",
+            ));
+        };
+        self.sender()
+            .try_send_to_peer_in(sock, bytes, lane)
             .map_err(SendError::into_io)
     }
 
@@ -594,13 +638,23 @@ impl Transport for TcpClientHandle {
     /// address check. A refused `try_send` reads as a full queue: a closed
     /// one is followed by `PeerDisconnected`.
     async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
+        self.try_send_to_lane(addr, bytes, Lane::Interactive).await
+    }
+
+    /// TASK-737: the connection's queue has two lanes.
+    async fn try_send_to_lane(
+        &self,
+        addr: TransportAddr,
+        bytes: Vec<u8>,
+        lane: Lane,
+    ) -> io::Result<()> {
         if !self.owns(&addr) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "TcpClientHandle: send_to address is not the connected peer",
             ));
         }
-        if self.sender().try_send(bytes) {
+        if self.sender().try_send_in(bytes, lane) {
             Ok(())
         } else {
             Err(io::Error::new(

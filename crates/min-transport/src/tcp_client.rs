@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, trace, warn};
 
 use crate::ifac::{apply_inbound, apply_outbound, IfacContext};
+use crate::lanes::{lane_channel, Lane, LaneRx, LaneTx};
 
 mod attempt_log;
 use crate::obfs::{client_handshake, spawn_pump, spawn_pump_io, ClientObfs};
@@ -98,6 +99,7 @@ async fn connect_tcp(addr: impl tokio::net::ToSocketAddrs) -> Result<TcpStream, 
     let stream = connected?;
     stream.set_nodelay(true)?;
     bound_unacknowledged_data(&stream);
+    crate::lanes::bound_unsent_bytes(&stream);
     Ok(stream)
 }
 
@@ -621,7 +623,7 @@ pub enum ClientEvent {
 #[derive(Clone)]
 pub struct TcpClientSender {
     peer_addr: SocketAddr,
-    outbound: mpsc::Sender<Vec<u8>>,
+    outbound: LaneTx<Vec<u8>>,
     /// `F12-BROADCAST-DROP-UNCOUNTED`: how many frames were dropped by the full
     /// queue. See `ServerSender::dropped`.
     dropped: Arc<AtomicU64>,
@@ -641,7 +643,12 @@ impl TcpClientSender {
     /// a `select!` arm — an unbounded wait here would hang the whole node
     /// (`F12-TX-STALL-UNBOUNDED-AWAIT`).
     pub async fn send(&self, bytes: Vec<u8>) -> Result<(), TcpClientSendError> {
-        match tokio::time::timeout(SEND_ENQUEUE_TIMEOUT, self.outbound.send(bytes)).await {
+        match tokio::time::timeout(
+            SEND_ENQUEUE_TIMEOUT,
+            self.outbound.send(Lane::Interactive, bytes),
+        )
+        .await
+        {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(TcpClientSendError::PeerGone),
             Err(_) => Err(TcpClientSendError::EnqueueTimeout),
@@ -653,7 +660,12 @@ impl TcpClientSender {
     /// `false` = the queue is full (the peer does not read) or the handler is gone: the frame
     /// is dropped, the caller is not blocked.
     pub fn try_send(&self, bytes: Vec<u8>) -> bool {
-        if self.outbound.try_send(bytes).is_ok() {
+        self.try_send_in(bytes, Lane::Interactive)
+    }
+
+    /// TASK-737: [`Self::try_send`] in `lane` of the queue.
+    pub fn try_send_in(&self, bytes: Vec<u8>, lane: Lane) -> bool {
+        if self.outbound.try_send(lane, bytes).is_ok() {
             return true;
         }
         self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -718,7 +730,7 @@ pub async fn connect_persistent(
     // `addr` is scrubbed there to `<ip4>:port`.
     info!(addr = %peer_addr, ifac = ifac.is_some(), "TCP client connected (persistent)");
 
-    let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_CAPACITY);
+    let (out_tx, mut out_rx) = lane_channel::<Vec<u8>>(OUTBOUND_CAPACITY);
     let (events_tx, events_rx) = mpsc::channel::<ClientEvent>(CLIENT_EVENTS_CAPACITY);
 
     // Capacity > 0 — sending will not block; the queue starts with Connected.
@@ -796,7 +808,7 @@ pub async fn connect_supervised_obfs(
             format!("{addr}: no address resolved"),
         )
     })?;
-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_CAPACITY);
+    let (out_tx, out_rx) = lane_channel::<Vec<u8>>(OUTBOUND_CAPACITY);
     let (events_tx, events_rx) = mpsc::channel::<ClientEvent>(CLIENT_EVENTS_CAPACITY);
     let dropped = Arc::new(AtomicU64::new(0));
     tokio::spawn(supervise_client(
@@ -822,7 +834,7 @@ pub async fn connect_supervised_obfs(
 async fn supervise_client(
     peer_addr: SocketAddr,
     events_tx: mpsc::Sender<ClientEvent>,
-    mut out_rx: mpsc::Receiver<Vec<u8>>,
+    mut out_rx: LaneRx<Vec<u8>>,
     ifac: Option<IfacContext>,
     obfs: Option<ClientObfs>,
     dropped: Arc<AtomicU64>,
@@ -840,7 +852,7 @@ async fn supervise_client(
                 } else {
                     debug!(addr = %peer_addr, run, "TCP client connected");
                 }
-                while out_rx.try_recv().is_ok() {
+                while out_rx.try_recv().is_some() {
                     dropped.fetch_add(1, Ordering::Relaxed);
                 }
                 if events_tx
@@ -910,7 +922,7 @@ async fn handle_client<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     peer_addr: SocketAddr,
     events_tx: mpsc::Sender<ClientEvent>,
-    out_rx: &mut mpsc::Receiver<Vec<u8>>,
+    out_rx: &mut LaneRx<Vec<u8>>,
     ifac: Option<IfacContext>,
 ) -> Result<(), ClientError> {
     let mut rx_buf: Vec<u8> = Vec::with_capacity(READ_CHUNK);
@@ -1062,7 +1074,7 @@ mod tests {
     async fn a_silent_server_ends_the_client_connection_at_the_idle_limit() {
         let (client_side, _server_side) = tokio::io::duplex(1024);
         let (events_tx, _events_rx) = mpsc::channel(4);
-        let (_out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(4);
+        let (_out_tx, mut out_rx) = lane_channel::<Vec<u8>>(4);
         let peer: SocketAddr = "127.0.0.1:4242".parse().unwrap();
         let started = tokio::time::Instant::now();
         let exit = handle_client(client_side, peer, events_tx, &mut out_rx, None).await;
@@ -1082,13 +1094,17 @@ mod tests {
         const ANNOUNCE_EVERY: Duration = Duration::from_secs(240);
         let (client_side, _server_side) = tokio::io::duplex(64 * 1024);
         let (events_tx, _events_rx) = mpsc::channel(4);
-        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(4);
+        let (out_tx, mut out_rx) = lane_channel::<Vec<u8>>(4);
         let sent = Arc::new(AtomicU64::new(0));
         let feeder_sent = sent.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(ANNOUNCE_EVERY).await;
-                if out_tx.send(vec![0x5A; 200]).await.is_err() {
+                if out_tx
+                    .send(Lane::Interactive, vec![0x5A; 200])
+                    .await
+                    .is_err()
+                {
                     return;
                 }
                 feeder_sent.fetch_add(1, Ordering::Relaxed);
@@ -1169,14 +1185,30 @@ mod tests {
         assert_eq!(bound, Some(PEER_WRITE_TIMEOUT));
     }
 
+    /// TASK-737: the client's socket holds at most
+    /// [`crate::lanes::TCP_UNSENT_MAX`] bytes unsent, so a window of parts
+    /// waits in the bulk lane, where a text overtakes it.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[tokio::test]
+    async fn a_client_socket_bounds_unsent_bytes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stream = connect_tcp(addr).await.unwrap();
+        let bound = socket2::SockRef::from(&stream).tcp_notsent_lowat().unwrap();
+        assert_eq!(bound, crate::lanes::TCP_UNSENT_MAX);
+    }
+
     /// AUDIT-4: a server that stopped reading holds the client's write for at
     /// most the write limit.
     #[tokio::test(start_paused = true)]
     async fn a_server_that_never_reads_ends_the_client_connection() {
         let (client_side, _server_side) = tokio::io::duplex(16);
         let (events_tx, _events_rx) = mpsc::channel(4);
-        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(4);
-        out_tx.send(vec![0x5A; 256]).await.unwrap();
+        let (out_tx, mut out_rx) = lane_channel::<Vec<u8>>(4);
+        out_tx
+            .send(Lane::Interactive, vec![0x5A; 256])
+            .await
+            .unwrap();
         let peer: SocketAddr = "127.0.0.1:4242".parse().unwrap();
         let exit = handle_client(client_side, peer, events_tx, &mut out_rx, None).await;
         assert!(

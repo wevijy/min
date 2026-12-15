@@ -14,6 +14,7 @@ mod http_decoy;
 pub mod ifac;
 pub(crate) mod iface;
 pub mod interface_kind;
+pub mod lanes;
 pub(crate) mod multi;
 pub mod obfs;
 pub mod preauth_frag;
@@ -40,6 +41,7 @@ pub use ifac::{
 };
 pub use iface::Iface;
 pub use interface_kind::{InterfaceKind, InterfaceSet};
+pub use lanes::Lane;
 pub use multi::{Applied, IfaceSwitch, MultiTransport, TransportGone};
 pub use obfs::{ClientObfs, ObfsParams, ServerObfs, TlsTarget, WrapperError};
 pub use tcp_client::{
