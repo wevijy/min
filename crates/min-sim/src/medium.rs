@@ -200,6 +200,13 @@ impl MediumModel {
     /// 90 → **0**, 900 → 0, 9000 → 0 with unchanged frames 240/241 and airtime
     /// 65/66 ms. This is a cliff, not a curve — the signature of quantisation: a window ten times
     /// wider would reduce collisions roughly tenfold, not to zero.
+    ///
+    /// ⚠️ TASK-783 (2026-12-15): the transmitter now adds its back-off to the
+    /// frame's start in microseconds instead of sleeping it on the clock, and
+    /// the same scene gives **0 collisions at 9 µs and at 90 µs** (frames 251,
+    /// airtime 68 ms in both). The cliff this flag names is gone; the flag
+    /// still reads the window against the tick and stays `true` for
+    /// `wifi_adhoc`. Whether it should go is open (TASK-783 notes).
     pub fn contention_below_clock_tick(&self) -> bool {
         self.max_initial_backoff_us() < VIRTUAL_CLOCK_TICK_US
     }
@@ -328,6 +335,11 @@ pub(crate) struct Frame {
 /// the collision is detected by whoever started transmitting LATER, while BOTH frames die —
 /// so the flag must be settable after the fact.
 pub(crate) struct InFlightRx {
+    /// TASK-783: a reception is an interval, not "from now on": the
+    /// transmitter registers a frame up to one clock tick before its start
+    /// (see `SimNet::run_tx`), so two receptions of one tick may be
+    /// registered out of their start order.
+    pub start_us: u64,
     pub end_us: u64,
     pub collided: Arc<AtomicBool>,
 }
@@ -341,6 +353,10 @@ pub(crate) struct RadioState {
     pub tx_running: bool,
     /// Up to what moment the node is TRANSMITTING (µs of virtual time).
     pub tx_busy_until_us: u64,
+    /// TASK-783: from what moment its latest frame is on the air, µs. The
+    /// frame is registered up to a clock tick before it starts, so "busy
+    /// until" alone would read a frame not yet begun as already going.
+    pub tx_busy_from_us: u64,
     pub rx_inflight: Vec<InFlightRx>,
 
     // --- metrics ---
@@ -402,10 +418,13 @@ impl RadioState {
     /// with what has already been heard, not as an addend.
     ///
     /// Accuracy rests on transmissions being registered in order of non-decreasing
-    /// `start_us`: `SimNet::begin_transmission` takes `start_us` from the monotonic
-    /// virtual clock and is called from the single scheduling thread. If the order is violated,
-    /// the watershed gives an **under-count** (an interval that began before an already
-    /// counted end would vanish entirely) — guarded by
+    /// `start_us`. Since TASK-783 that order holds up to one clock tick: a
+    /// transmitter registers its frame with the frame's own start, up to a
+    /// tick ahead of the clock, so two neighbours' frames of one tick may come
+    /// in reverse. If the order is violated, the watershed gives an
+    /// **under-count** (an interval that began before an already counted end
+    /// would lose its part before that end) — bounded by a tick per such
+    /// pair, and guarded by
     /// `medium_tests::busy_fraction_unions_overlapping_transmissions`.
     pub fn note_heard(&mut self, start_us: u64, end_us: u64) {
         let start = start_us.max(self.heard_until_us);
@@ -421,26 +440,36 @@ impl RadioState {
         self.rx_inflight.retain(|rx| rx.end_us > now_us);
     }
 
-    /// Register a reception `[now_us, end_us)` and return the collision flag,
-    /// which the delivery task will see.
+    /// Register a reception `[start_us, end_us)` at virtual time `now_us`
+    /// and return the collision flag, which the delivery task will see.
     ///
-    /// A collision is declared if the node is itself transmitting at this moment
-    /// (half-duplex) or another reception is already going on at it. In the second case
+    /// A collision is declared if the node's own frame is on the air during the
+    /// reception (half-duplex) or another reception overlaps it. In the second case
     /// **both** frames are marked — the collision is symmetric.
-    pub fn begin_rx(&mut self, now_us: u64, end_us: u64) -> Arc<AtomicBool> {
+    ///
+    /// TASK-783: overlap is of intervals, and pruning goes by `now_us`, not by
+    /// `start_us`: a frame is registered up to one clock tick before it
+    /// starts, so a later registration may start earlier than this one, and
+    /// a reception that ended before `start_us` may still overlap it. No
+    /// registration starts before `now_us`.
+    pub fn begin_rx(&mut self, now_us: u64, start_us: u64, end_us: u64) -> Arc<AtomicBool> {
         self.prune_rx(now_us);
         let flag = Arc::new(AtomicBool::new(false));
 
-        let half_duplex_busy = self.tx_busy_until_us > now_us;
-        let overlapping = !self.rx_inflight.is_empty();
+        let half_duplex_busy = self.tx_busy_from_us < end_us && self.tx_busy_until_us > start_us;
+        let mut overlapping = false;
+        for rx in &self.rx_inflight {
+            if rx.start_us < end_us && rx.end_us > start_us {
+                rx.collided.store(true, Ordering::Relaxed);
+                overlapping = true;
+            }
+        }
         if half_duplex_busy || overlapping {
             flag.store(true, Ordering::Relaxed);
-            for rx in &self.rx_inflight {
-                rx.collided.store(true, Ordering::Relaxed);
-            }
         }
 
         self.rx_inflight.push(InFlightRx {
+            start_us,
             end_us,
             collided: Arc::clone(&flag),
         });
@@ -574,13 +603,13 @@ mod tests {
     fn concurrent_receptions_collide_both_ways() {
         let mut radio = RadioState::default();
         // The first reception goes on until 1000 µs.
-        let a = radio.begin_rx(0, 1_000);
+        let a = radio.begin_rx(0, 0, 1_000);
         assert!(
             !a.load(Ordering::Relaxed),
             "a single reception is not a collision"
         );
         // The second starts in the middle of the first — both die.
-        let b = radio.begin_rx(500, 1_500);
+        let b = radio.begin_rx(500, 500, 1_500);
         assert!(b.load(Ordering::Relaxed), "the late frame must be marked");
         assert!(
             a.load(Ordering::Relaxed),
@@ -613,10 +642,43 @@ mod tests {
     #[test]
     fn reception_after_previous_ended_is_clean() {
         let mut radio = RadioState::default();
-        let a = radio.begin_rx(0, 1_000);
-        let b = radio.begin_rx(1_000, 2_000);
+        let a = radio.begin_rx(0, 0, 1_000);
+        let b = radio.begin_rx(1_000, 1_000, 2_000);
         assert!(!a.load(Ordering::Relaxed));
         assert!(!b.load(Ordering::Relaxed));
+    }
+
+    /// TASK-783: a frame is registered up to a clock tick before it starts,
+    /// so a later registration may start earlier. Overlap is of intervals:
+    /// receptions registered out of order collide only if they overlap, and
+    /// pruning by the clock keeps a finished-later one that an earlier start
+    /// still overlaps.
+    #[test]
+    fn receptions_registered_out_of_order_collide_only_when_they_overlap() {
+        let mut radio = RadioState::default();
+        let late = radio.begin_rx(0, 500, 900);
+        let early = radio.begin_rx(0, 100, 300);
+        assert!(!late.load(Ordering::Relaxed), "disjoint: no collision");
+        assert!(!early.load(Ordering::Relaxed), "disjoint: no collision");
+        let middle = radio.begin_rx(0, 250, 600);
+        assert!(middle.load(Ordering::Relaxed), "overlaps both");
+        assert!(early.load(Ordering::Relaxed) && late.load(Ordering::Relaxed));
+    }
+
+    /// TASK-783: the half-duplex check reads the node's own frame as an
+    /// interval: a frame registered ahead does not kill a reception that
+    /// ends before it starts.
+    #[test]
+    fn half_duplex_spares_a_reception_before_the_own_frame_starts() {
+        let mut radio = RadioState {
+            tx_busy_from_us: 2_000,
+            tx_busy_until_us: 5_000,
+            ..Default::default()
+        };
+        let before = radio.begin_rx(1_000, 1_000, 2_000);
+        assert!(!before.load(Ordering::Relaxed));
+        let during = radio.begin_rx(1_000, 1_500, 2_500);
+        assert!(during.load(Ordering::Relaxed));
     }
 
     #[test]
@@ -625,7 +687,7 @@ mod tests {
             tx_busy_until_us: 5_000,
             ..Default::default()
         };
-        let rx = radio.begin_rx(1_000, 2_000);
+        let rx = radio.begin_rx(1_000, 1_000, 2_000);
         assert!(
             rx.load(Ordering::Relaxed),
             "a node cannot receive while it transmits"
@@ -635,8 +697,8 @@ mod tests {
     #[test]
     fn prune_drops_finished_receptions() {
         let mut radio = RadioState::default();
-        radio.begin_rx(0, 1_000);
-        radio.begin_rx(2_000, 3_000);
+        radio.begin_rx(0, 0, 1_000);
+        radio.begin_rx(2_000, 2_000, 3_000);
         radio.prune_rx(2_500);
         assert_eq!(radio.rx_inflight.len(), 1);
     }

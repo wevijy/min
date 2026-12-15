@@ -39,13 +39,12 @@
 //! longer than [`IDLE_GAP_MS`]: a timer, not the wire), and the medium's
 //! queue drops.
 //!
-//! ⚠️ Under a medium a frame costs at least one tick of the virtual clock
-//! for its air and, 15 draws in 16, one more for its back-off (tokio's
-//! paused clock wakes in whole ms, `clock::VIRTUAL_CLOCK_TICK_US`). A
-//! Wi-Fi part's 0.7 ms of air is thus ~2 ms, and the `wifi` row is bound
-//! by the clock, not the radio: `MEDIUM_BPS=200000000` gives its 20 Mbit/s
-//! numbers to the ms (TASK-765, 2026-12-15). Read its changes in rounds and
-//! idle time, not in air.
+//! Under a medium the transmitter keeps its time in microseconds
+//! (TASK-783): until then a frame cost at least one tick of the virtual
+//! clock for its air and, 15 draws in 16, one more for its back-off, so a
+//! Wi-Fi part's 0.7 ms of air was ~2 ms and `MEDIUM_BPS=200000000` gave
+//! the 20 Mbit/s numbers to the ms (TASK-765). Now 8 MiB on the `wifi` row,
+//! seeds 1..5, segments median: 15.63 s at 20 Mbit/s, 12.03 s at 200.
 //!
 //! The bench is `measure_transfer_speed` (ignored, prints); the regular
 //! test is [`the_speed_table_has_a_row_for_every_medium`].

@@ -15,7 +15,7 @@ use rand::{RngExt, SeedableRng};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::clock::VirtualClock;
+use crate::clock::{VirtualClock, VIRTUAL_CLOCK_TICK_US};
 use crate::interface::SimInterface;
 use crate::link::{LinkModel, LossModel, MtuPolicy};
 use crate::medium::{Frame, MediumModel, MediumReport, RadioState};
@@ -1211,6 +1211,18 @@ impl SimNet {
     /// A node's transmitter: while there are frames in the queue it listens to the air,
     /// backs off when busy, occupies the medium for the frame's duration, and hands out
     /// receptions to addressees. One frame at a time: this is the half-duplex transmitter.
+    ///
+    /// TASK-783: the transmitter keeps its time in microseconds, as
+    /// [`EdgeQueue::transmit`] does for an edge without a medium: a frame
+    /// starts where the previous one ended plus its back-off, not where the
+    /// clock woke the task. tokio's paused clock wakes in whole
+    /// milliseconds ([`VIRTUAL_CLOCK_TICK_US`]), so sleeping each frame's
+    /// air and back-off cost a sub-millisecond frame one tick, and 15 back-off
+    /// draws in 16 another: a Wi-Fi part's 0.68 ms of air cost about 2 ms,
+    /// and 200 Mbit/s gave the numbers of 20. The task now only waits until
+    /// the clock is within a tick of the frame's moment
+    /// ([`Self::wait_until_within_tick`]); the frame is registered with its
+    /// exact start, up to one tick ahead.
     async fn run_tx(self, node: NodeId) {
         loop {
             let (frame, model) = {
@@ -1228,9 +1240,25 @@ impl SimNet {
                 }
             };
 
-            self.carrier_sense(node, &model).await;
-            let airtime_us = self.begin_transmission(node, &frame, &model);
-            tokio::time::sleep(Duration::from_micros(airtime_us)).await;
+            let start_us = self.carrier_sense(node, &model).await;
+            let end_us = self.begin_transmission(node, &frame, &model, start_us);
+            self.wait_until_within_tick(end_us).await;
+        }
+    }
+
+    /// TASK-783: let virtual time run until it is within one clock tick of
+    /// `at_us`, never past it. tokio rounds a deadline up to its next tick,
+    /// so a sleep to `at_us − (tick − 1)` wakes in `[at_us − tick + 1, at_us]`.
+    async fn wait_until_within_tick(&self, at_us: u64) {
+        let now_us = self
+            .inner
+            .lock()
+            .expect("SimNet mutex poisoned")
+            .clock
+            .now_us();
+        let lead_us = at_us.saturating_sub(now_us);
+        if lead_us >= VIRTUAL_CLOCK_TICK_US {
+            tokio::time::sleep(Duration::from_micros(lead_us - (VIRTUAL_CLOCK_TICK_US - 1))).await;
         }
     }
 
@@ -1245,39 +1273,48 @@ impl SimNet {
     /// the nodes start strictly in sync: the model would show collisions where
     /// they come from discrete time, not physics. In real DCF the same role is
     /// played by the mandatory backoff.
-    async fn carrier_sense(&self, node: NodeId, model: &MediumModel) {
-        let initial_us = {
+    ///
+    /// TASK-783: returns the frame's start, µs. The waits are added to that
+    /// moment, not slept from the clock's: the medium sees the back-off in
+    /// microseconds. The first moment is the later of now and the end of the
+    /// node's own previous frame, which may still be on the air (it was
+    /// registered up to a tick ahead).
+    async fn carrier_sense(&self, node: NodeId, model: &MediumModel) -> u64 {
+        let mut at_us = {
             let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
             let backoff = model.backoff_us(0, &mut inner.backoff_rng);
+            let free_us = inner.clock.now_us().max(
+                inner
+                    .radios
+                    .get(&node)
+                    .map_or(0, |radio| radio.tx_busy_until_us),
+            );
             if let Some(radio) = inner.radios.get_mut(&node) {
                 radio.deferral_us += backoff;
             }
-            backoff
+            free_us + backoff
         };
-        if initial_us > 0 {
-            tokio::time::sleep(Duration::from_micros(initial_us)).await;
-        }
 
         for attempt in 0..model.max_backoff {
-            let wait_us = {
-                let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
-                let now_us = inner.clock.now_us();
-                let busy_until = Self::neighbour_busy_until_us(&inner, node);
-                if busy_until <= now_us {
-                    return;
-                }
-                let backoff = model.backoff_us(attempt, &mut inner.backoff_rng);
-                // Wait for the end of someone else's transmission, plus the delay. The term
-                // `busy_until − now` guarantees virtual time advances even with a zero
-                // random delay, otherwise the loop would hang.
-                let wait = (busy_until - now_us) + backoff;
-                if let Some(radio) = inner.radios.get_mut(&node) {
-                    radio.deferral_us += wait;
-                }
-                wait
-            };
-            tokio::time::sleep(Duration::from_micros(wait_us)).await;
+            // Let the neighbourhood register what starts before `at_us`.
+            self.wait_until_within_tick(at_us).await;
+            let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+            let busy_until = Self::neighbour_busy_until_us(&inner, node);
+            if busy_until <= at_us {
+                return at_us;
+            }
+            let backoff = model.backoff_us(attempt, &mut inner.backoff_rng);
+            // Wait for the end of someone else's transmission, plus the delay. The term
+            // `busy_until − at` guarantees the start moves on even with a zero
+            // random delay, otherwise the loop would hang.
+            let wait = (busy_until - at_us) + backoff;
+            if let Some(radio) = inner.radios.get_mut(&node) {
+                radio.deferral_us += wait;
+            }
+            at_us += wait;
         }
+        self.wait_until_within_tick(at_us).await;
+        at_us
     }
 
     /// Until what moment any of `node`'s neighbours is transmitting.
@@ -1296,19 +1333,25 @@ impl SimNet {
             .unwrap_or(0)
     }
 
-    /// Occupy the air for a frame and hand out receptions to addressees. Returns the
-    /// frame's airtime (µs): the transmitter sleeps for it.
-    fn begin_transmission(&self, from: NodeId, frame: &Frame, model: &MediumModel) -> u64 {
+    /// Occupy the air for a frame from `start_us` and hand out receptions to
+    /// addressees. Returns the frame's end (µs): the transmitter waits for it.
+    fn begin_transmission(
+        &self,
+        from: NodeId,
+        frame: &Frame,
+        model: &MediumModel,
+        start_us: u64,
+    ) -> u64 {
         let airtime_us = model.airtime_us(frame.bytes.len());
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
-        let now_us = inner.clock.now_us();
-        let end_us = now_us + airtime_us;
+        let end_us = start_us + airtime_us;
 
         if let Some(radio) = inner.radios.get_mut(&from) {
+            radio.tx_busy_from_us = start_us;
             radio.tx_busy_until_us = end_us;
             radio.tx_frames += 1;
             radio.tx_airtime_us += airtime_us;
-            radio.note_heard(now_us, end_us);
+            radio.note_heard(start_us, end_us);
             *radio.airtime_by_class.entry(frame.meta.class).or_insert(0) += airtime_us;
             // A frame WITHOUT context must still go into the breakdown: it is already in the
             // denominator (`tx_airtime_us`), and a silent skip would give a sum of shares
@@ -1330,20 +1373,22 @@ impl SimNet {
         neighbours.dedup();
         for nb in &neighbours {
             if let Some(radio) = inner.radios.get_mut(nb) {
-                radio.note_heard(now_us, end_us);
+                radio.note_heard(start_us, end_us);
             }
         }
 
         for &target in &frame.targets {
-            self.start_reception(&mut inner, from, target, frame, now_us, end_us, airtime_us);
+            self.start_reception(
+                &mut inner, from, target, frame, start_us, end_us, airtime_us,
+            );
         }
-        airtime_us
+        end_us
     }
 
     /// Start receiving a frame at one addressee: MTU, loss roll, registration
     /// of the reception (for collision detection) and deferred delivery.
     ///
-    /// The reception window is taken equal to the transmission window `[now_us, end_us)`,
+    /// The reception window is taken equal to the transmission window `[start_us, end_us)`,
     /// so the stack latency (`LinkModel::latency_ms`) does not affect collision geometry:
     /// it is added at delivery time. The real propagation delay within radio range is
     /// negligible next to the frame's airtime, and `latency_ms` in the presets describes
@@ -1355,7 +1400,7 @@ impl SimNet {
         from: NodeId,
         (target, kind): Hop,
         frame: &Frame,
-        now_us: u64,
+        start_us: u64,
         end_us: u64,
         airtime_us: u64,
     ) {
@@ -1401,7 +1446,7 @@ impl SimNet {
                     &frame.bytes,
                     frag_payload,
                     p_frag,
-                    now_us,
+                    start_us,
                 ) {
                     Some(packet) => packet,
                     None => {
@@ -1426,11 +1471,13 @@ impl SimNet {
             0
         };
         let dup = inner.rng.random_bool(link.dup_p.clamp(0.0, 1.0));
+        // TASK-783: the frame may start up to a clock tick from now.
+        let clock_us = inner.clock.now_us();
         let collided = inner
             .radios
             .entry(target)
             .or_default()
-            .begin_rx(now_us, end_us);
+            .begin_rx(clock_us, start_us, end_us);
 
         let prop_us = link
             .latency_ms
@@ -1438,6 +1485,7 @@ impl SimNet {
             .saturating_mul(1_000);
         let total_us = airtime_us.saturating_add(prop_us);
         let delay_ms = total_us / 1_000;
+        let wake_us = start_us.saturating_sub(clock_us).saturating_add(total_us);
 
         for copy_idx in 0..if dup { 2 } else { 1 } {
             let net = self.clone();
@@ -1445,7 +1493,7 @@ impl SimNet {
             let flag = Arc::clone(&collided);
             let is_dup = copy_idx > 0;
             tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_micros(total_us)).await;
+                tokio::time::sleep(Duration::from_micros(wake_us)).await;
                 if flag.load(Ordering::Relaxed) {
                     net.report_collision(from, target, payload.len() as u64, delay_ms, meta);
                     return;
