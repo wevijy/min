@@ -88,7 +88,12 @@ fn a_restore_that_fails_leaves_the_old_data_intact() {
     // running node leaves beside its database.
     let current = content(db_at_schema(&scratch, min_store::LATEST_SCHEMA_VERSION));
     apply_restore(&config_s, &current, false, |_, _| Ok(())).expect("the old account");
-    let db_path = config.join(NAME).join("messages.db");
+    let db_path = account_dir(&config).join("messages.db");
+    let id = account_dir(&config)
+        .file_name()
+        .expect("id")
+        .to_string_lossy()
+        .into_owned();
     let side = |suffix: &str| {
         let mut p = db_path.clone().into_os_string();
         p.push(suffix);
@@ -110,12 +115,13 @@ fn a_restore_that_fails_leaves_the_old_data_intact() {
     std::fs::write(files_dir.join("0011.sealed"), b"old sealed file").expect("old file");
     let before = tree(&config);
     for must in [
-        "alice/messages.db",
-        "alice/messages.db-wal",
-        "alice/messages.db-shm",
-        "alice/messages.db-files/0011.sealed",
+        "messages.db",
+        "messages.db-wal",
+        "messages.db-shm",
+        "messages.db-files/0011.sealed",
     ] {
-        assert!(before.contains_key(must), "the scene holds {must}");
+        let must = format!("{id}/{must}");
+        assert!(before.contains_key(&must), "the scene holds {must}");
     }
 
     let newer = content(db_at_schema(&scratch, min_store::LATEST_SCHEMA_VERSION + 1));
@@ -154,7 +160,7 @@ fn a_restore_that_fails_leaves_the_old_data_intact() {
 fn account(config: &Path, scratch: &Path) -> PathBuf {
     let current = content(db_at_schema(scratch, min_store::LATEST_SCHEMA_VERSION));
     apply_restore(&config.to_string_lossy(), &current, false, |_, _| Ok(())).expect("account");
-    let db_path = config.join(NAME).join(STORE_DB_FILE);
+    let db_path = account_dir(config).join(STORE_DB_FILE);
     std::fs::write(
         min_store::own_prekeys::own_prekeys_path_for(&db_path),
         b"old prekeys",
@@ -164,10 +170,17 @@ fn account(config: &Path, scratch: &Path) -> PathBuf {
     db_path
 }
 
-/// What the restore stages in `config` for [`NAME`].
+/// TASK-755: the directory of account [`NAME`] in `config`, named by its id.
+fn account_dir(config: &Path) -> PathBuf {
+    let _turn = account_layout_turn();
+    settle_account(config, NAME, Some(&DEK), false, &mut |_| {})
+        .expect("settle")
+        .dir
+}
+
+/// What the restore stages in `config` for [`NAME`]: `<id>.<ext>`.
 fn staged_dir(config: &Path, ext: &str) -> PathBuf {
-    let salt = name_salt(config).expect("salt");
-    config.join(format!("{}.{ext}", hashed_stem(&salt, NAME)))
+    with_ext(&account_dir(config), ext)
 }
 
 /// A restore over an account replaces the database family and carries the
@@ -219,9 +232,10 @@ fn a_swap_cut_between_its_renames_is_undone_by_the_next_restore() {
     std::fs::create_dir_all(&scratch).expect("scratch");
     account(&config, &scratch);
     let before = tree(&config);
+    let live = account_dir(&config);
     let replaced = staged_dir(&config, RESTORE_REPLACED_EXT);
     let staging = staged_dir(&config, RESTORE_STAGED_EXT);
-    std::fs::rename(config.join(NAME), &replaced).expect("the first rename");
+    std::fs::rename(live, &replaced).expect("the first rename");
     std::fs::create_dir_all(&staging).expect("staging");
     std::fs::write(staging.join(STORE_DB_FILE), b"half a new store").expect("half");
 
@@ -269,7 +283,7 @@ enum Cut {
 fn cut_swap(config: &Path, scratch: &Path, cut: Cut) -> BTreeMap<String, String> {
     account(config, scratch);
     let before = tree(config);
-    let live = config.join(NAME);
+    let live = account_dir(config);
     let replaced = staged_dir(config, RESTORE_REPLACED_EXT);
     let staging = staged_dir(config, RESTORE_STAGED_EXT);
     std::fs::create_dir_all(&staging).expect("staging");
@@ -332,7 +346,7 @@ fn a_cut_swap_then_a_good_restore_succeeds_and_leaves_nothing_staged() {
     let good = content(db_at_schema(&scratch, min_store::LATEST_SCHEMA_VERSION));
     let outcome = apply_restore(&config.to_string_lossy(), &good, true, |_, _| Ok(()));
 
-    let db_path = config.join(NAME).join(STORE_DB_FILE);
+    let db_path = account_dir(&config).join(STORE_DB_FILE);
     let prekeys = std::fs::read(min_store::own_prekeys::own_prekeys_path_for(&db_path));
     let opens = min_store::Store::open(&db_path, Some(DEK)).map(drop);
     let left = leftovers(&config);

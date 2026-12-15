@@ -31,9 +31,7 @@ const DEK: [u8; 32] = [0x42; 32];
 /// hybrid (`stored_bytes`) ⇒ Bound, core-only (`to_bytes`) ⇒ CoreOnly.
 /// We write into the same file that the FFI method will open.
 fn seed_peer(dir: &Path, identity: &str, hybrid: bool) -> [u8; ADDRESS_LEN] {
-    let idir = dir.join(identity);
-    std::fs::create_dir_all(&idir).unwrap();
-    let path = idir.join("messages.db");
+    let path = min_ffi::account_store_path(dir, identity, Some(DEK)).unwrap();
     let store = Store::open(&path, Some(DEK)).unwrap();
     let peer = PrivateIdentity::generate();
     let pubid = peer.public();
@@ -94,7 +92,7 @@ fn a_peer_whose_card_was_taken_reads_as_card_taken() {
     let dir = temp_dir("taken");
     let api = api_with_identity(&dir);
     let peer = seed_peer(&dir, "alice", true);
-    let path = dir.join("alice").join("messages.db");
+    let path = min_ffi::account_store_path(&dir, "alice", Some(DEK)).unwrap();
     {
         let store = Store::open(&path, Some(DEK)).unwrap();
         store.rendezvous_set(&peer, &[0x51; 32], 1).unwrap();

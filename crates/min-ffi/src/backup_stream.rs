@@ -148,12 +148,15 @@ fn held_files(
     name: &str,
     dek: &[u8],
 ) -> Result<Vec<(std::path::PathBuf, min_store::files::HeldFile)>, FfiError> {
-    let db_path = PathBuf::from(config_dir).join(name).join("messages.db");
+    let dek = <[u8; 32]>::try_from(dek)
+        .map_err(|_| FfiError::InvalidArgument("device DEK must be exactly 32 bytes".into()))?;
+    // TASK-755: the account's directory, found by its nickname.
+    let db_path = account_paths(std::path::Path::new(config_dir), name, Some(&dek), false)?
+        .dir
+        .join(STORE_DB_FILE);
     if !db_path.exists() {
         return Ok(Vec::new());
     }
-    let dek = <[u8; 32]>::try_from(dek)
-        .map_err(|_| FfiError::InvalidArgument("device DEK must be exactly 32 bytes".into()))?;
     let store = min_store::Store::open(&db_path, Some(dek)).map_err(FfiError::from)?;
     let dir = min_store::files::files_dir_for(&db_path);
     Ok(store

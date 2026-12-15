@@ -756,7 +756,9 @@ bounded lane, sized by
 ## 5. Storage
 
 `min-store` keeps one SQLite database per identity at
-`<config_dir>/<name>/messages.db`.
+`<config_dir>/<id>/messages.db`. The `<id>` is a random local id, not
+derived from the key or the name; the identity's name is a nickname
+sealed in `account.name` beside its key, so a rename moves no file.
 
 - **Schema.** The schema is versioned with SQL migrations in
   `crates/min-store/src/migrations/`.

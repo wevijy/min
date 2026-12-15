@@ -52,8 +52,9 @@ fn intro_card_carries_the_persisted_slot_not_the_identity_key() {
 
     let first = prekey_of(&api.intro_card_export("alice".into(), "A".into()).unwrap());
 
-    let sidecar =
-        min_store::own_prekeys::own_prekeys_path_for(&dir.join("alice").join("messages.db"));
+    let sidecar = min_store::own_prekeys::own_prekeys_path_for(
+        &min_ffi::account_store_path(&dir, "alice", Some(DEK)).unwrap(),
+    );
     let raw = std::fs::read(&sidecar).expect("export persisted the slots next to the store");
     assert!(
         min_crypto::at_rest::is_sealed(&raw),

@@ -38,8 +38,7 @@ fn and_gate_opens_by_both_factors_and_by_neither_alone() {
     // A real Tier-2 row under the device DEK: proves that the backup DEK
     // decrypts the sealed messages.db AFTER restore (the core value of #3).
     {
-        let db_path = src.join("alice").join("messages.db");
-        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let db_path = min_ffi::account_store_path(&src, "alice", Some([0x33u8; 32])).unwrap();
         let store = min_store::Store::open(&db_path, Some([0x33u8; 32])).unwrap();
         store
             .inbox_insert(
@@ -81,9 +80,8 @@ fn and_gate_opens_by_both_factors_and_by_neither_alone() {
     assert_eq!(rapi.identity_mnemonic("alice".into()).unwrap(), phrase);
     // The Tier-2 messages.db reads under the backup DEK.
     {
-        let store =
-            min_store::Store::open(dst.join("alice").join("messages.db"), Some([0x33u8; 32]))
-                .unwrap();
+        let db_path = min_ffi::account_store_path(&dst, "alice", Some([0x33u8; 32])).unwrap();
+        let store = min_store::Store::open(db_path, Some([0x33u8; 32])).unwrap();
         let rows = store.inbox_list(10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].content, b"secret-body".to_vec());
@@ -287,9 +285,9 @@ fn exported(name: &str, dek: &[u8], with_db: bool) -> (min_ffi::BackupContent, S
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.to_vec())).unwrap();
     let created = api.identity_create(name.into(), false).unwrap();
     if with_db {
-        let db_path = src.join(name).join("messages.db");
-        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
-        min_store::Store::open(&db_path, Some(dek.try_into().unwrap())).unwrap();
+        let dek: [u8; 32] = dek.try_into().unwrap();
+        let db_path = min_ffi::account_store_path(&src, name, Some(dek)).unwrap();
+        min_store::Store::open(&db_path, Some(dek)).unwrap();
     }
     let blob = backup_export(
         src.to_string_lossy().into_owned(),
@@ -305,7 +303,8 @@ fn exported(name: &str, dek: &[u8], with_db: bool) -> (min_ffi::BackupContent, S
 }
 
 /// A destination holding `<name>/messages.db` and its WAL from elsewhere,
-/// and no identity: a restore that died before its commit marker.
+/// and no identity: a restore of a build before TASK-755 (the account
+/// directory named by the name) that died before its commit marker.
 fn dst_with_stale_store(name: &str) -> (PathBuf, PathBuf) {
     let dst = temp_dir("stale-dst");
     let stale_db = dst.join(name).join("messages.db");
@@ -334,7 +333,9 @@ fn a_restore_that_died_before_the_identity_retries_without_force() {
             .identity_hash_hex,
         identity_hash
     );
-    min_store::Store::open(&stale_db, Some(dek)).expect("the backup's database opens");
+    let _ = stale_db;
+    let db = min_ffi::account_store_path(&dst, "carol", Some(dek)).unwrap();
+    min_store::Store::open(&db, Some(dek)).expect("the backup's database opens");
     std::fs::remove_dir_all(&dst).ok();
 }
 
@@ -350,12 +351,18 @@ fn a_backup_without_a_database_clears_the_stale_one() {
 
     backup_import_apply(dst.to_string_lossy().into_owned(), parsed, false).unwrap();
 
-    assert!(!stale_db.exists(), "the stale database is gone");
+    let db = min_ffi::account_store_path(&dst, "dave", Some(dek)).unwrap();
     assert!(
-        !dst.join("dave").join("messages.db-wal").exists(),
+        !stale_db.exists() && !db.exists(),
+        "the stale database is gone"
+    );
+    let mut wal = db.clone().into_os_string();
+    wal.push("-wal");
+    assert!(
+        !PathBuf::from(wal).exists() && !dst.join("dave").join("messages.db-wal").exists(),
         "and its WAL"
     );
-    min_store::Store::open(&stale_db, Some(dek)).expect("a fresh store opens");
+    min_store::Store::open(&db, Some(dek)).expect("a fresh store opens");
     std::fs::remove_dir_all(&dst).ok();
 }
 
@@ -427,8 +434,7 @@ fn a_restore_drops_pair_sessions_and_owes_the_groups_a_rotation() {
         .mnemonic
         .expect("create returns mnemonic");
     {
-        let db_path = src.join("alice").join("messages.db");
-        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let db_path = min_ffi::account_store_path(&src, "alice", Some([0x44u8; 32])).unwrap();
         let mut store = min_store::Store::open(&db_path, Some([0x44u8; 32])).unwrap();
         store.mls_state_save(b"bob", b"spent state", None).unwrap();
         store
@@ -451,8 +457,8 @@ fn a_restore_drops_pair_sessions_and_owes_the_groups_a_rotation() {
     let parsed = backup_import_parse(blob, PASS.into(), phrase).unwrap();
     backup_import_apply(dst.to_string_lossy().into_owned(), parsed, false).unwrap();
 
-    let store =
-        min_store::Store::open(dst.join("alice").join("messages.db"), Some([0x44u8; 32])).unwrap();
+    let db_path = min_ffi::account_store_path(&dst, "alice", Some([0x44u8; 32])).unwrap();
+    let store = min_store::Store::open(db_path, Some([0x44u8; 32])).unwrap();
     assert!(
         store.mls_state_load(b"bob").unwrap().is_none(),
         "the restored 1:1 state is dropped"

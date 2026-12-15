@@ -30,9 +30,11 @@ const HEARD_AT: i64 = 1_700_000_000_000;
 const LATER: i64 = HEARD_AT + 3_600_000;
 
 fn store_of(dir: &Path, identity: &str) -> Store {
-    let idir = dir.join(identity);
-    std::fs::create_dir_all(&idir).unwrap();
-    Store::open(idir.join("messages.db"), Some(DEK)).unwrap()
+    Store::open(
+        min_ffi::account_store_path(dir, identity, Some(DEK)).unwrap(),
+        Some(DEK),
+    )
+    .unwrap()
 }
 
 /// A core-only row, as an announce writes it, heard at [at].

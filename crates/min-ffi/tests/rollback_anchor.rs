@@ -49,8 +49,8 @@ fn rolled_back_states_are_dropped_only_with_the_node_stopped() {
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false).unwrap();
     {
-        std::fs::create_dir_all(dir.join("alice")).unwrap();
-        let mut store = Store::open(dir.join("alice").join("messages.db"), None).unwrap();
+        let db = min_ffi::account_store_path(&dir, "alice", None).unwrap();
+        let mut store = Store::open(db, None).unwrap();
         store.mls_state_save(b"bob", b"spent state", None).unwrap();
     }
 
@@ -81,6 +81,7 @@ fn rolled_back_states_are_dropped_only_with_the_node_stopped() {
             }
         );
     });
-    let store = Store::open(dir.join("alice").join("messages.db"), None).unwrap();
+    let db = min_ffi::account_store_path(&dir, "alice", None).unwrap();
+    let store = Store::open(db, None).unwrap();
     assert!(store.mls_state_load(b"bob").unwrap().is_none());
 }

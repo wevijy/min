@@ -1098,9 +1098,7 @@ fn inject_in_flight_outbox_row(
     payload: &[u8],
     send_id: &str,
 ) -> i64 {
-    let store_dir = config_dir.join(identity_name);
-    std::fs::create_dir_all(&store_dir).unwrap();
-    let store_path = store_dir.join("messages.db");
+    let store_path = min_ffi::account_store_path(config_dir, identity_name, None).unwrap();
     let store = Store::open(&store_path, None).unwrap();
     let now_ms = min_store::now_ms();
     let outbox_id = store
@@ -1259,9 +1257,7 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
     api.identity_create("alice".to_string(), false).unwrap();
 
     // We open the store directly, insert a legacy row (`outbox_insert` without send_id).
-    let store_dir = dir.join("alice");
-    std::fs::create_dir_all(&store_dir).unwrap();
-    let store_path = store_dir.join("messages.db");
+    let store_path = min_ffi::account_store_path(&dir, "alice", None).unwrap();
     let store = Store::open(&store_path, None).unwrap();
     let now_ms = min_store::now_ms();
     let outbox_id = store
@@ -1367,10 +1363,9 @@ fn start_client_refused_returns_transport_error() {
 fn history_returns_merged_inbox_outbox_sorted() {
     let dir = temp_dir("hist-merge");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    let store_dir = dir.join("alice");
-    std::fs::create_dir_all(&store_dir).unwrap();
     {
-        let store = Store::open(store_dir.join("messages.db"), None).unwrap();
+        let db = min_ffi::account_store_path(&dir, "alice", None).unwrap();
+        let store = Store::open(db, None).unwrap();
         store
             .inbox_insert([1u8; ADDRESS_LEN], Some(b"t-in"), b"hello-in", 1000)
             .unwrap();
@@ -1416,10 +1411,9 @@ fn history_returns_merged_inbox_outbox_sorted() {
 fn history_skips_legacy_null_content_outbox_row() {
     let dir = temp_dir("hist-legacy");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    let store_dir = dir.join("bob");
-    std::fs::create_dir_all(&store_dir).unwrap();
     {
-        let store = Store::open(store_dir.join("messages.db"), None).unwrap();
+        let db = min_ffi::account_store_path(&dir, "bob", None).unwrap();
+        let store = Store::open(db, None).unwrap();
         // Legacy: outbox without plaintext (content NULL) — must be excluded.
         store
             .outbox_insert([9u8; ADDRESS_LEN], b"legacy-wire", 500)

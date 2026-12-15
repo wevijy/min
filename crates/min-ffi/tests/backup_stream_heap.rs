@@ -91,8 +91,7 @@ fn round(size: u64) -> (usize, usize, PathBuf) {
         .unwrap()
         .mnemonic
         .unwrap();
-    let db = src.join(NAME).join("messages.db");
-    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let db = min_ffi::account_store_path(&src, NAME, Some(DEK)).unwrap();
     let file = SealedFile {
         file_id: rand::random(),
         file_key: Zeroizing::new([0x11; 32]),
@@ -145,7 +144,7 @@ fn round(size: u64) -> (usize, usize, PathBuf) {
         }
     );
     let back = sealed_file_path(
-        &files_dir_for(&dst.join(NAME).join("messages.db")),
+        &files_dir_for(&min_ffi::account_store_path(&dst, NAME, Some(DEK)).unwrap()),
         &file.file_id,
     );
     assert_eq!(
@@ -174,12 +173,14 @@ fn a_100_mib_file_goes_round_without_the_heap_growing_with_it() {
     // the file's exact size failed by 753 B once (TASK-621).
     let (read, whole) = peak_over(|| {
         std::fs::read(
-            std::fs::read_dir(files_dir_for(&big_dst.join(NAME).join("messages.db")))
-                .unwrap()
-                .next()
-                .unwrap()
-                .unwrap()
-                .path(),
+            std::fs::read_dir(files_dir_for(
+                &min_ffi::account_store_path(&big_dst, NAME, Some(DEK)).unwrap(),
+            ))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path(),
         )
         .unwrap()
         .len()

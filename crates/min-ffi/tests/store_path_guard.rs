@@ -31,7 +31,9 @@ fn read_path_validates_identity_name_before_touching_the_filesystem() {
     // Scene control: the real path IS executed and the store is created for it.
     assert!(api.history("alice".into(), 10).unwrap().is_empty());
     assert!(
-        cfg.join("alice").join("messages.db").exists(),
+        min_ffi::account_store_path(&cfg, "alice", Some([0x45u8; 32]))
+            .unwrap()
+            .exists(),
         "a legitimate name must keep creating the store"
     );
 

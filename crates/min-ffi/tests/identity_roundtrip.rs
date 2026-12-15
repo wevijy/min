@@ -150,30 +150,26 @@ fn plaintext_identity_is_refused_under_a_dek() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// SEC-13, TASK-755: no file is named by the salt any more, so a new
+/// install makes none; the salt an earlier build made is read to move its
+/// accounts, and never rewritten.
 #[test]
-fn install_salt_file_is_created_and_stable() {
-    // SEC-13: `.identity_salt` is created on the first identity_create and
-    // is NOT regenerated on repeated calls (otherwise the paths would change
-    // and the identity could not be found).
+fn install_salt_file_is_not_created_and_an_old_one_stays() {
     let dir = temp_dir("salt-stable");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("a".to_string(), false).unwrap();
-    let salt1 = std::fs::read(dir.join(".identity_salt")).unwrap();
-    assert_eq!(salt1.len(), 16);
-
+    assert!(
+        !dir.join(".identity_salt").exists(),
+        "a new install made a salt"
+    );
+    std::fs::write(dir.join(".identity_salt"), [7u8; 16]).unwrap();
     api.identity_create("b".to_string(), false).unwrap();
-    let salt2 = std::fs::read(dir.join(".identity_salt")).unwrap();
-    assert_eq!(salt1, salt2, "salt must be stable across creates");
-
-    // Permissions: 0600.
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(dir.join(".identity_salt"))
-        .unwrap()
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(mode, 0o600);
-
+    api.identity_load("a".to_string()).unwrap();
+    assert_eq!(
+        std::fs::read(dir.join(".identity_salt")).unwrap(),
+        vec![7u8; 16],
+        "the salt of an earlier build changed"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -187,6 +183,8 @@ fn an_unreadable_salt_is_an_error_and_stays() {
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("a".to_string(), false).unwrap();
     let salt_path = dir.join(".identity_salt");
+    // TASK-755: the salt an earlier build made.
+    std::fs::write(&salt_path, [7u8; 16]).unwrap();
     let before = std::fs::read(&salt_path).unwrap();
 
     std::fs::set_permissions(&salt_path, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -273,17 +271,17 @@ fn first_creates_racing_on_an_empty_directory_share_one_salt() {
 // ---- FT-4: identity_rename ----
 
 #[test]
-fn identity_rename_moves_identity_seed_and_db() {
+fn identity_rename_keeps_identity_seed_and_db() {
     // With a device DEK: create the identity (writes `.identity` + sealed `.seed`),
-    // manually put `<old>/messages.db`, rename, and check the transfer of
-    // all three artifacts + preservation of the identity hash (rename, not reseed).
+    // manually put its `messages.db`, rename, and check that all three answer
+    // to the new name + preservation of the identity hash (rename, not reseed).
+    // TASK-755: the account directory is named by its id, so nothing moves.
     let dir = temp_dir("rename-move");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![3u8; 32])).unwrap();
 
     let created = api.identity_create("alice".to_string(), false).unwrap();
-    let db_dir = dir.join("alice");
-    std::fs::create_dir_all(&db_dir).unwrap();
-    std::fs::write(db_dir.join("messages.db"), b"sqlite-bytes").unwrap();
+    let db = min_ffi::account_store_path(&dir, "alice", Some([3u8; 32])).unwrap();
+    std::fs::write(&db, b"sqlite-bytes").unwrap();
 
     let renamed = api
         .identity_rename("alice".to_string(), "alice2".to_string())
@@ -308,12 +306,10 @@ fn identity_rename_moves_identity_seed_and_db() {
         "the moved `.seed` yields the same phrase"
     );
 
-    // messages.db moved; the old directory is gone.
-    assert_eq!(
-        std::fs::read(dir.join("alice2").join("messages.db")).unwrap(),
-        b"sqlite-bytes"
-    );
-    assert!(!dir.join("alice").exists(), "old store directory removed");
+    // messages.db answers to the new name, where it was.
+    let db_after = min_ffi::account_store_path(&dir, "alice2", Some([3u8; 32])).unwrap();
+    assert_eq!(db_after, db, "the store did not move");
+    assert_eq!(std::fs::read(&db_after).unwrap(), b"sqlite-bytes");
 
     std::fs::remove_dir_all(&dir).ok();
 }

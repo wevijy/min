@@ -27,7 +27,11 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 fn store(dir: &Path) -> min_store::Store {
-    min_store::Store::open(dir.join("alice").join("messages.db"), None).unwrap()
+    min_store::Store::open(
+        min_ffi::account_store_path(dir, "alice", None).unwrap(),
+        None,
+    )
+    .unwrap()
 }
 
 /// Messages of the chat with [peer] the history shows: (received, sent).
@@ -48,7 +52,6 @@ fn forget_contact_with_no_node_erases_or_refuses() {
     let dir = temp_dir("offline");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("alice".to_string(), false).unwrap();
-    std::fs::create_dir_all(dir.join("alice")).unwrap();
     for peer in [PEER, OTHER] {
         store(&dir)
             .inbox_insert(peer, None, b"hello", 1_000)

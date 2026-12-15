@@ -131,6 +131,7 @@ pub use history::{
     AttachmentBlob, ChatMessageRef, GroupHistoryItem, HistoryItem, MsgStatus, SearchCursor,
     SearchHit, SearchPage, SearchScanPosition,
 };
+pub use identity_files::account_store_path;
 use identity_files::*;
 use pending_drain::*;
 use tcp_peer::*;
@@ -146,12 +147,11 @@ const SEED_EXT: &str = "seed";
 /// SEC-13: per-install salt file `.identity_salt` in `config_dir`.
 /// Identity file names were `hex(sha256(salt||name)[..8]).identity` — `ls`
 /// of the directory did not reveal the human-readable name. TASK-699: the
-/// key now lives in the account directory, named by the plain name; the
-/// hashed stem names the files of that earlier layout and a restore's
-/// staging directories. The salt is not a secret (it only
-/// guards against a rainbow table without install-time access); it lives next to the identity and
-/// is created atomically on first access. Pre-existing `{name}.identity` /
-/// `{name}.seed` are migrated on the first load (rename → new hash name).
+/// key moved into the account directory. TASK-755: that directory is named
+/// by a random id, so the salt only names the files of the layouts before
+/// (the key, the seed and a restore's staging under the hashed stem); it is
+/// read to move them, never created. The salt is not a secret (it only
+/// guards against a rainbow table without install-time access).
 const IDENTITY_NAME_SALT_FILE: &str = ".identity_salt";
 const IDENTITY_NAME_SALT_LEN: usize = 16;
 const IDENTITY_NAME_HASH_BYTES: usize = 8;
@@ -163,6 +163,10 @@ const ID_AT_REST_DOMAIN: &[u8] = b"min-identity-at-rest-v1";
 /// entropy cannot stand in for each other even under one domain mix-up.
 const ID_AT_REST_PLACE: &[u8] = b"identity.private";
 const MNEMONIC_AT_REST_PLACE: &[u8] = b"identity.entropy";
+/// TASK-755: the at-rest domain and place of an account's nickname
+/// (`ACCOUNT_NAME_FILE`), sealed under the device DEK like its key.
+const NAME_AT_REST_DOMAIN: &[u8] = b"min-account-name-at-rest-v1";
+const NAME_AT_REST_PLACE: &[u8] = b"account.name";
 const LXMF_ASPECTS: &[&str] = &[DELIVERY_ASPECT];
 /// Event channel. When the buffer is full, `try_send` drops the event and logs a warning.
 const EVENTS_BUFFER: usize = 256;
@@ -1130,12 +1134,12 @@ impl NodeApi {
         let config_path = self.config_dir.join(NODE_CONFIG_FILE);
         let dek = self.dek_unlocked();
         let (me, store, config, fallback) = tokio::task::spawn_blocking(move || {
-            let id_path = identity_file_path(&config_dir, &identity)?;
+            let dek = dek?;
+            let id_path = identity_file_path(&config_dir, &identity, dek.as_ref())?;
             if !id_path.exists() {
                 return Err(FfiError::NotFound(identity));
             }
-            let store_path = store_file_path(&config_dir, &identity)?;
-            let dek = dek?;
+            let store_path = store_file_path(&config_dir, &identity, dek.as_ref())?;
             let me = Self::read_identity_with_dek(&id_path, dek)?;
             let store = min_store::Store::open(&store_path, dek).map_err(FfiError::from)?;
             let (config, fallback) = Self::load_config_reporting(&config_path);
@@ -1485,6 +1489,9 @@ mod restore_swap_tests;
 
 #[cfg(test)]
 mod account_layout_tests;
+
+#[cfg(test)]
+mod account_id_tests;
 
 #[cfg(test)]
 mod width_tests;

@@ -47,16 +47,17 @@ pub fn account_state_read(
     device_dek: Vec<u8>,
     key: String,
 ) -> Result<Option<Vec<u8>>, FfiError> {
-    let db_path = std::path::PathBuf::from(config_dir)
-        .join(name)
-        .join("messages.db");
-    if !db_path.exists() {
-        return Ok(None);
-    }
     let dek =
         zeroize::Zeroizing::new(<[u8; 32]>::try_from(device_dek.as_slice()).map_err(|_| {
             FfiError::InvalidArgument("device DEK must be exactly 32 bytes".into())
         })?);
+    // TASK-755: the account's directory, found by its nickname.
+    let db_path = account_paths(std::path::Path::new(&config_dir), &name, Some(&dek), false)?
+        .dir
+        .join(STORE_DB_FILE);
+    if !db_path.exists() {
+        return Ok(None);
+    }
     let store = min_store::Store::open(&db_path, Some(*dek)).map_err(FfiError::from)?;
     store.account_state_get(&key).map_err(FfiError::from)
 }
