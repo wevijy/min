@@ -62,6 +62,26 @@ fn winner(
     second_born: Duration,
     upgrade_at: Duration,
 ) -> Option<[u8; 16]> {
+    winner_born(
+        first,
+        second,
+        second_is_ours,
+        Duration::ZERO,
+        second_born,
+        upgrade_at,
+    )
+}
+
+/// [`winner`] with `first` coming up `first_born` after the scene's start
+/// too, so `second` can be the older of the two.
+fn winner_born(
+    first: [u8; 16],
+    second: [u8; 16],
+    second_is_ours: bool,
+    first_born: Duration,
+    second_born: Duration,
+    upgrade_at: Duration,
+) -> Option<[u8; 16]> {
     let (registry, peer) = registry_established_on(first);
     let mut state = minimal_state([0x01; ADDRESS_LEN]);
     state.ratchet_registry = registry;
@@ -71,7 +91,9 @@ fn winner(
         (LinkRole::Initiator, LinkRole::Responder)
     };
     let t0 = Instant::now();
-    let _ = state.link_registry.insert(link(first, first_role, t0));
+    let _ = state
+        .link_registry
+        .insert(link(first, first_role, t0 + first_born));
     let _ = state
         .link_registry
         .insert(link(second, second_role, t0 + second_born));
@@ -145,4 +167,38 @@ fn a_restore_raised_after_the_window_still_replaces_the_live_link() {
             "ours: {ours}"
         );
     }
+}
+
+/// maintainer acceptance of TASK-789: the session already runs on a Link that came
+/// up more than the window AFTER `offered` (a peer that heard the loss late
+/// raised it, while `offered` was still upgrading), and `offered`'s upgrade
+/// lands only now. `offered` is no later restore (TASK-712 replaces a live
+/// Link only with a younger one), so this is a crossing: both ends see the
+/// upgrades in the same order and keep the lower Link, whichever it is.
+/// Counted from the two births both ways, the older Link would take the
+/// session from the younger one just for landing last.
+#[test]
+fn an_older_restore_landing_late_crosses_the_younger_one() {
+    let bound_born = Duration::from_secs(40);
+    let lands = bound_born + Duration::from_secs(5);
+    let mut wrong = Vec::new();
+    for ours in [false, true] {
+        for (bound, offered, want) in [(LOW, HIGH, Some(LOW)), (HIGH, LOW, None)] {
+            let got = winner_born(bound, offered, ours, bound_born, Duration::ZERO, lands);
+            if got != want {
+                wrong.push(format!(
+                    "bound {:02x}, offered {:02x} (ours: {ours}): got {:?}, want {:?}",
+                    bound[0],
+                    offered[0],
+                    got.map(|l| l[0]),
+                    want.map(|l| l[0])
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of 4 cases wrong: {wrong:#?}",
+        wrong.len()
+    );
 }
