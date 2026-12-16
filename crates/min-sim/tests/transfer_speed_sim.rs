@@ -24,7 +24,15 @@
 //!   radio's, before the region's 1 % or 10 %;
 //! - `mixed`: sender —Wi-Fi— relay —WAN— relay —BLE— recipient, each edge
 //!   its preset with no medium (the medium is one per scene), so the
-//!   Wi-Fi and BLE hops have no transmitter queue here.
+//!   Wi-Fi and BLE hops have no transmitter queue here;
+//! - `mixed_holder` (TASK-797): the same path, the file through a holder.
+//!   The Wi-Fi-side relay is the sender's propagation node; the recipient
+//!   is off the path while the sender sends, so the message lies on the
+//!   node and the file is uploaded to it (the default upload mode). Once
+//!   the upload is on the node the sender leaves and the recipient comes up
+//!   on the BLE side and pulls from the node, two hops away. `upload_s` is
+//!   the sender's time (send to the upload on the node); the pull columns
+//!   are the recipient's, from its first word of the file.
 //!
 //! What a row tells: time from the send to `Done` (what the user waits),
 //! the pull (the recipient's first word of the file to `Done`) split into
@@ -55,14 +63,14 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use min_node::config::{Config, TransportMode};
-use min_node::events::FileTransferStatus;
+use min_node::events::{FileTransferStatus, FileUploadStatus, SendStatus};
 use min_node::file_pull::PULL_RETRY;
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::trace::{TraceEvent, TraceRecord};
 use min_sim::{
-    spawn_scenario, EdgeKind, KnownPeer, LinkModel, LossModel, MediumModel, MtuPolicy, NodeId,
-    PktCtx, PktOutcome, Scenario, ScheduledAction, ScheduledEvent, SpawnArgs, Topology, Workload,
-    LORA_MTU,
+    spawn_scenario, spawn_scenario_by_bare_address, EdgeKind, KnownPeer, LinkModel, LossModel,
+    MediumModel, MtuPolicy, NodeId, PktCtx, PktOutcome, PropagationRoles, Scenario,
+    ScheduledAction, ScheduledEvent, SpawnArgs, Topology, Workload, LORA_MTU,
 };
 use min_transport::InterfaceKind;
 
@@ -94,16 +102,18 @@ enum Medium {
     Ble,
     Lora,
     Mixed,
+    MixedHolder,
 }
 
 impl Medium {
-    const ALL: [Medium; 6] = [
+    const ALL: [Medium; 7] = [
         Medium::TcpLan,
         Medium::TcpWan,
         Medium::Wifi,
         Medium::Ble,
         Medium::Lora,
         Medium::Mixed,
+        Medium::MixedHolder,
     ];
 
     fn name(self) -> &'static str {
@@ -114,7 +124,27 @@ impl Medium {
             Self::Ble => "ble",
             Self::Lora => "lora",
             Self::Mixed => "mixed",
+            Self::MixedHolder => "mixed_holder",
         }
+    }
+
+    /// TASK-797: the file goes through the Wi-Fi-side relay as its holder.
+    fn holder(self) -> bool {
+        self == Self::MixedHolder
+    }
+
+    /// The node the recipient pulls from.
+    fn server(self) -> NodeId {
+        if self.holder() {
+            R1
+        } else {
+            A
+        }
+    }
+
+    /// The four-node path through two relays.
+    fn mixed(self) -> bool {
+        matches!(self, Self::Mixed | Self::MixedHolder)
     }
 
     fn by_name(name: &str) -> Option<Self> {
@@ -130,7 +160,7 @@ impl Medium {
     fn link(self) -> LinkModel {
         match self {
             Self::TcpLan => LinkModel::preset_tcp_lan(),
-            Self::TcpWan | Self::Mixed => LinkModel::preset_tcp_wan(),
+            Self::TcpWan | Self::Mixed | Self::MixedHolder => LinkModel::preset_tcp_wan(),
             Self::Wifi => LinkModel::preset_wifi_adhoc(),
             Self::Ble => LinkModel::preset_ble(),
             Self::Lora => LinkModel {
@@ -146,7 +176,7 @@ impl Medium {
 
     fn medium(self) -> Option<MediumModel> {
         match self {
-            Self::TcpLan | Self::TcpWan | Self::Mixed => None,
+            Self::TcpLan | Self::TcpWan | Self::Mixed | Self::MixedHolder => None,
             Self::Wifi => Some(MediumModel {
                 edge_kind: EdgeKind::Auto,
                 ..MediumModel::preset_wifi_adhoc()
@@ -165,7 +195,7 @@ impl Medium {
     }
 
     fn nodes(self) -> u32 {
-        if self == Self::Mixed {
+        if self.mixed() {
             4
         } else {
             2
@@ -176,7 +206,7 @@ impl Medium {
     fn deadline(self) -> Duration {
         Duration::from_secs(match self {
             Self::Lora => 4 * 3_600,
-            Self::Ble | Self::Mixed => 3 * 3_600,
+            Self::Ble | Self::Mixed | Self::MixedHolder => 3 * 3_600,
             _ => 3_600,
         })
     }
@@ -225,7 +255,7 @@ fn with_knobs(
 
 /// `queue`: the medium's transmitter queue, frames, over the knobs.
 fn scenario(medium: Medium, bytes: u64, seed: u64, queue: Option<usize>) -> Scenario {
-    let (link, mut air) = if medium == Medium::Mixed {
+    let (link, mut air) = if medium.mixed() {
         (medium.link(), medium.medium())
     } else {
         with_knobs(medium.link(), medium.medium())
@@ -236,7 +266,7 @@ fn scenario(medium: Medium, bytes: u64, seed: u64, queue: Option<usize>) -> Scen
     let topology = match medium {
         // The middle edge; the radio hops are connected by interface kind
         // once the scene is up.
-        Medium::Mixed => Topology::Graph {
+        Medium::Mixed | Medium::MixedHolder => Topology::Graph {
             edges: vec![(R1, R2)],
         },
         _ => Topology::Line,
@@ -256,7 +286,9 @@ fn scenario(medium: Medium, bytes: u64, seed: u64, queue: Option<usize>) -> Scen
             },
         }],
         medium: air,
-        propagation: None,
+        propagation: medium
+            .holder()
+            .then(|| PropagationRoles::single(R1, vec![A])),
         known_peers: vec![KnownPeer { who: A, peer: B }, KnownPeer { who: B, peer: A }],
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
         delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
@@ -281,6 +313,9 @@ struct Row {
     /// (path, handshake, PQ upgrade) and asks. The instrument lines below
     /// (parts, requests, HMU, advertisements, seam) count from here.
     anchor_ms: Option<u64>,
+    /// TASK-797: the sender's upload on the holder, virtual ms; `None` on
+    /// the rows without one.
+    upload_ms: Option<u64>,
     /// Every packet on every edge from the tap to `Done`.
     wire: u64,
     /// Of them, the file's mechanisms (Resource and the pull's asks).
@@ -354,7 +389,7 @@ impl Row {
         format!(
             "SPEED medium={} file_kib={} seed={} time_s={} pull_s={} KBps={} setup_s={} \
              segments_s={} seg_KBps={} wire_kib={} wire_file_kib={} retx={} rx_timeouts={} parts={} reqs={} mean_window={:.1} hmu={} \
-             advs={} seam_s={:.2} idle_s={:.2} idle_spans={} died={} queue_drops={}",
+             advs={} seam_s={:.2} idle_s={:.2} idle_spans={} died={} queue_drops={} upload_s={}",
             self.medium.name(),
             self.bytes / KIB,
             self.seed,
@@ -378,6 +413,10 @@ impl Row {
             self.idle_spans,
             self.died,
             self.queue_drops,
+            self.upload_ms.map_or_else(
+                || "-".into(),
+                |ms| format!("{:.2}", ms.saturating_sub(SEND_AT_MS) as f64 / 1e3)
+            ),
         )
     }
 }
@@ -415,20 +454,76 @@ struct Knobs {
 /// [`measure`] with `knobs` over the row's scene.
 async fn measure_with(medium: Medium, bytes: u64, seed: u64, knobs: Knobs) -> Row {
     let scenario = scenario(medium, bytes, seed, knobs.queue);
-    let config_fn = move |id: NodeId| config(id == R1 || id == R2);
-    let mut run = spawn_scenario(SpawnArgs {
+    let holder = medium.holder();
+    let config_fn = move |id: NodeId| {
+        let mut c = config(id == R1 || id == R2);
+        if holder {
+            // As `file_holder_sim`: the node hands mail to the recipient's
+            // permanent address, and its store is on a RAM disk.
+            min_sim::met_by_announce(&mut c);
+            if id == R1 {
+                c.propagation.file_disk_reserve_bytes = 0;
+            }
+        }
+        c
+    };
+    let args = SpawnArgs {
         scenario: &scenario,
         config_fn: &config_fn,
-    })
+    };
+    let mut run = if holder {
+        spawn_scenario_by_bare_address(args, 0)
+    } else {
+        spawn_scenario(args)
+    }
     .expect("spawn");
-    if medium == Medium::Mixed {
+    if medium.mixed() {
         run.net
             .connect_via(A, R1, LinkModel::preset_wifi_adhoc(), InterfaceKind::Auto);
-        run.net
-            .connect_via(R2, B, LinkModel::preset_ble(), InterfaceKind::Ble);
+        if !holder {
+            run.net
+                .connect_via(R2, B, LinkModel::preset_ble(), InterfaceKind::Ble);
+        }
     }
     let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
     run.set_trace(trace_tx);
+
+    // TASK-797: the sender's half — the message on the node and the file
+    // uploaded to it; then the sender leaves and the recipient comes up.
+    let mut upload_ms = None;
+    if holder {
+        let mut stored = false;
+        let sender = async {
+            loop {
+                let Some((node, at_ms, ev)) = run.next_event().await else {
+                    return;
+                };
+                match ev {
+                    NodeEvent::SendReceipt {
+                        status: SendStatus::StoredOnNode,
+                        ..
+                    } if node == A => stored = true,
+                    NodeEvent::FileUpload { status, .. } if node == A => match status {
+                        FileUploadStatus::OnNode => {
+                            upload_ms.get_or_insert(at_ms);
+                        }
+                        FileUploadStatus::Refused | FileUploadStatus::Cancelled => {
+                            panic!("the upload settled as {status:?}")
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+                if stored && upload_ms.is_some() {
+                    return;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(medium.deadline(), sender).await;
+        run.net.disconnect(A, R1);
+        run.net
+            .connect_via(R2, B, LinkModel::preset_ble(), InterfaceKind::Ble);
+    }
 
     let mut tap_ms = None;
     let mut done_ms = None;
@@ -495,6 +590,7 @@ async fn measure_with(medium: Medium, bytes: u64, seed: u64, knobs: Knobs) -> Ro
         anchor_ms,
         wire: 0,
         wire_file: 0,
+        upload_ms,
         retransmits,
         rx_timeouts,
         parts: 0,
@@ -509,14 +605,35 @@ async fn measure_with(medium: Medium, bytes: u64, seed: u64, knobs: Knobs) -> Ro
     };
     let from = tap_ms.unwrap_or(SEND_AT_MS);
     let to = done_ms.unwrap_or(u64::MAX);
-    let anchor = anchor_ms.unwrap_or(u64::MAX);
+    let records: Vec<TraceRecord> = std::iter::from_fn(|| trace_rx.try_recv().ok()).collect();
+    let server = medium.server();
+    if holder {
+        // A holder tells no `FilePeerProgress`: the anchor is the pull's
+        // first request reaching it (the edge from the BLE-side relay).
+        row.anchor_ms = records
+            .iter()
+            .find(|r| {
+                r.t >= from
+                    && matches!(
+                        r.event,
+                        TraceEvent::Pkt {
+                            from: f,
+                            to: dst,
+                            ctx: Some(PktCtx::DataOther),
+                            ..
+                        } if NodeId(f) == R2 && NodeId(dst) == R1
+                    )
+            })
+            .map(|r| r.t);
+    }
+    let anchor = row.anchor_ms.unwrap_or(u64::MAX);
     // The sender's parts and advertisements in time order, for the seam.
     let mut sender_marks: Vec<(u64, bool)> = Vec::new();
     // Every file packet after the anchor, any edge, for the idle spans.
     let mut file_times: Vec<u64> = Vec::new();
     // `SPEED_TRACE=N`: print the first N packets of the pull, to read a row.
     let mut traced = env_u64("SPEED_TRACE").unwrap_or(0);
-    while let Ok(record) = trace_rx.try_recv() {
+    for record in records {
         if traced > 0 && record.t >= from && record.t <= to {
             if let TraceEvent::Pkt { .. } = record.event {
                 traced -= 1;
@@ -548,17 +665,18 @@ async fn measure_with(medium: Medium, bytes: u64, seed: u64, knobs: Knobs) -> Ro
         if !matches!(outcome, PktOutcome::Ok | PktOutcome::Dup) {
             row.died += 1;
         }
-        match (ctx, NodeId(who)) {
-            (PktCtx::ResourcePart, A) => {
+        let who = NodeId(who);
+        match ctx {
+            PktCtx::ResourcePart if who == server => {
                 row.parts += 1;
                 sender_marks.push((record.t, false));
             }
-            (PktCtx::ResourceAdv, A) => {
+            PktCtx::ResourceAdv if who == server => {
                 row.advs += 1;
                 sender_marks.push((record.t, true));
             }
-            (PktCtx::ResourceHmu, A) => row.hmu += 1,
-            (PktCtx::ResourceReq, B) => row.requests += 1,
+            PktCtx::ResourceHmu if who == server => row.hmu += 1,
+            PktCtx::ResourceReq if who == B => row.requests += 1,
             _ => {}
         }
     }
@@ -699,6 +817,16 @@ async fn the_speed_table_has_a_row_for_every_medium() {
             medium.name()
         );
         assert!(row.parts > 0 && row.requests > 0 && row.advs > 0, "{row:?}");
+        // TASK-797 AC#1: the holder row went through the node: the upload
+        // landed and the node, not the sender, served the parts. Named
+        // apart from `Medium::holder`, so the row cannot lose its node and
+        // pass.
+        assert_eq!(
+            row.upload_ms.is_some(),
+            medium == Medium::MixedHolder,
+            "{}: an upload only on the holder row: {row:?}",
+            medium.name()
+        );
         if medium == Medium::Ble {
             let again = measure(medium, bytes, ROW_SEED).await;
             assert_eq!(row, again, "one seed, one row");
