@@ -267,3 +267,47 @@ fn a_blocked_first_profile_reaches_the_t1_node_by_the_second() {
     });
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// TASK-776: a road to another node key is never connected — the person
+/// approved profile 0 alone. Here profile 0 names node A and the second
+/// road is node B with its own key and pin, a working node: before the
+/// rule B became a peer.
+#[test]
+fn a_road_to_another_node_key_is_never_connected() {
+    install();
+    let (alice, dir) = alice("other-key");
+    runtime().block_on(async {
+        let (_a, w_a, pin_a) = tls_node().await;
+        let (mut b, w_b, pin_b) = tls_node().await;
+        let (blocked, _) = blocked_road().await;
+        alice
+            .start_combined(
+                "alice".to_string(),
+                vec![TcpPeer {
+                    addr: blocked,
+                    expect_id_hex: None,
+                    wrapper: Some(w_a),
+                    pin: Some(pin_a),
+                    sni: None,
+                    alternates: vec![TcpProfile {
+                        addr: b.local_addr.to_string(),
+                        wrapper: Some(w_b),
+                        pin: Some(pin_b),
+                        sni: None,
+                    }],
+                    try_order: Vec::new(),
+                }],
+                false,
+                true,
+                None,
+                "delivery".to_string(),
+            )
+            .await
+            .expect("start_combined: BLE keeps the node running");
+        if let Ok(event) = tokio::time::timeout(SILENCE, b.events.recv()).await {
+            panic!("a road to another node key became a peer: {event:?}");
+        }
+        alice.stop().await.expect("alice stop");
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}

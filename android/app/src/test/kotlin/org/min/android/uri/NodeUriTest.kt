@@ -411,21 +411,56 @@ class NodeUriTest {
     /** Numbered profiles inherit `w`/`k`/`s` and carry their own port and mark. */
     @Test
     fun numbered_profiles_inherit_the_wrapper_and_carry_their_own_port() {
-        val r = NodeUri.parse("$base&s=example.org&h1=203.0.113.7&p1=443&m1=w&h2=%5B2001%3Adb8%3A%3A17%5D&p2=24123&s2=&m=c")!!
+        val r = NodeUri.parse("$base&s=example.org&h1=203.0.113.7&p1=443&m1=w&h2=%5B2001%3Adb8%3A%3A17%5D&p2=24123&m=c")!!
         assertEquals(3, r.profiles.size)
         assertEquals(NodeProfile("203.0.113.7", 24123, w, pin, "example.org", NetMark.CELL), r.profiles[0])
         assertEquals(NodeProfile("203.0.113.7", 443, w, pin, "example.org", NetMark.WIFI), r.profiles[1])
-        assertEquals(NodeProfile("[2001:db8::17]", 24123, w, pin, null, null), r.profiles[2])
+        assertEquals(NodeProfile("[2001:db8::17]", 24123, w, pin, "example.org", null), r.profiles[2])
         // Profile 0 stays in the old fields, for every caller that predates the list.
         assertEquals("203.0.113.7:24123", r.endpoint())
     }
 
+    /**
+     * The dialog shows profile 0 alone, so a road may not lead elsewhere: another node
+     * key, a dropped pin or SNI refuse the whole link. Its own pin for the same key is
+     * fine — the node key inside still proves the node.
+     */
     @Test
-    fun a_profile_may_carry_its_own_wrapper_and_pin() {
-        val w2 = "t1.${"cd".repeat(32)}.16-64.0-32.0-2.15-60"
+    fun every_road_ends_at_the_node_of_profile_0() {
+        val other = "t1.${"cd".repeat(32)}.16-64.0-32.0-2.15-60"
         val k2 = "ee".repeat(32)
-        val r = NodeUri.parse("$base&h1=198.51.100.9&p1=8443&w1=$w2&k1=$k2")!!
-        assertEquals(NodeProfile("198.51.100.9", 8443, w2, k2, null, null), r.profiles[1])
+        assertNull(NodeUri.parse("$base&h1=198.51.100.9&p1=8443&w1=$other"))
+        assertNull(NodeUri.parse("$base&h1=198.51.100.9&p1=8443&k1="))
+        assertNull(NodeUri.parse("$base&s=example.org&h1=198.51.100.9&p1=8443&s1="))
+        val r = NodeUri.parse("$base&h1=198.51.100.9&p1=8443&k1=$k2")!!
+        assertEquals(NodeProfile("198.51.100.9", 8443, w, k2, null, null), r.profiles[1])
+    }
+
+    /**
+     * The corpus the Rust parser reads too (`crates/min-ffi/src/node_link.rs`): one
+     * verdict per link on both sides, so a link the dialog approves is the link the
+     * core connects.
+     */
+    @Test
+    fun kotlin_reads_the_node_link_corpus_as_rust_does() {
+        val corpus = listOf("../../crates", "../crates", "crates")
+            .map { java.io.File(it, "min-ffi/tests/node_links_corpus.txt") }
+            .firstOrNull { it.isFile }
+        assertNotNull("corpus not found (cwd=${java.io.File(".").absolutePath})", corpus)
+        var ok = 0
+        var no = 0
+        for (line in corpus!!.readLines().map { it.trim() }) {
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val verdict = line.substringBefore(' ')
+            val link = line.substringAfter(' ')
+            when (verdict) {
+                "ok" -> { assertNotNull("refused: $link", NodeUri.parse(link)); ok++ }
+                "no" -> { assertNull("accepted: $link", NodeUri.parse(link)); no++ }
+                else -> error("verdict $verdict")
+            }
+        }
+        // A counter of what was read: an empty corpus would pass every line.
+        assertTrue("corpus read: ok=$ok no=$no", ok >= 5 && no >= 10)
     }
 
     /** Every break of the numbering rules refuses the whole link. */

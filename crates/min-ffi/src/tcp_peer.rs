@@ -103,6 +103,27 @@ pub(super) async fn connect_tcp_peer(
         pin: peer.pin.clone(),
         sni: peer.sni.clone(),
     };
+    // TASK-776: every road ends at the node profile 0 names, with its pin
+    // and SNI — the person approved profile 0 alone. A peer that breaks it
+    // is not connected at all, as `NodeUri.kt` refuses the link.
+    let first_fields = (
+        own.wrapper.as_deref(),
+        own.pin.as_deref(),
+        own.sni.as_deref(),
+    );
+    if let Some(bad) = peer.alternates.iter().position(|road| {
+        !crate::node_link::road_agrees(
+            first_fields,
+            (
+                road.wrapper.as_deref(),
+                road.pin.as_deref(),
+                road.sni.as_deref(),
+            ),
+        )
+    }) {
+        tracing::warn!(%addr, profile = bad + 1, "TCP server road to another node, refused");
+        return Ok(TcpPeerStart::Skipped);
+    }
     let mut usable: Vec<(usize, min_transport::ClientProfile)> = Vec::new();
     for (index, profile) in std::iter::once(&own).chain(&peer.alternates).enumerate() {
         let wrapper = profile

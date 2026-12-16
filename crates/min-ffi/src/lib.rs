@@ -92,6 +92,7 @@ mod events;
 mod history;
 mod identity_files;
 mod intro_qr;
+pub mod node_link;
 mod pending_drain;
 mod tcp_peer;
 mod tls;

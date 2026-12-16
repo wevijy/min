@@ -41,7 +41,8 @@ import org.min.android.identity.AddressWidth
  *
  * **A list of profiles (TASK-776, `plans/transport-candidates-2026-12.md` §7).** The
  * fields above are profile 0; profile `i` (1…[MAX_PROFILES]−1) is written with the
- * same keys and its number — `h1=&p1=&w1=&k1=&s1=&m1=`. `h<i>`/`p<i>` are required;
+ * same keys and its number — `h1=&p1=&w1=&k1=&s1=&m1=`. Every road ends at profile 0's
+ * node key and keeps its pin and SNI: the person approves profile 0 alone. `h<i>`/`p<i>` are required;
  * `w<i>`/`k<i>`/`s<i>` absent mean "as profile 0", empty mean "none"; `m<i>` is the
  * network mark ([NetMark]). Numbers run from 1 without a gap, every profile is wrapped
  * or none is, and any break of these rejects the whole link. An app that predates the
@@ -199,9 +200,28 @@ data class NodeUri(
                 val sni = inherited(params["s$n"], first.sni) { v -> v.takeIf { isValidHost(it) } }
                     ?: return null
                 val mark = params["m$n"]?.let { NetMark.of(decode(it) ?: return null) ?: return null }
-                NodeProfile(host, port, wrapper.value, pin.value, sni.value, mark)
+                val road = NodeProfile(host, port, wrapper.value, pin.value, sni.value, mark)
+                if (!roadAgrees(first, road)) return null
+                road
             }
         }
+
+        /**
+         * Whether [road] may stand next to [first] in one link: the consent dialog shows
+         * profile 0 alone, so every road must end at the same node key and keep the pin
+         * and SNI profile 0 has. The same rule as `road_agrees` in
+         * `crates/min-ffi/src/node_link.rs`; `crates/min-ffi/tests/node_links_corpus.txt`
+         * holds both parsers to one verdict.
+         */
+        private fun roadAgrees(first: NodeProfile, road: NodeProfile): Boolean {
+            val k0 = first.wrapper?.let(::nodeKeyOfWrapper)
+            if (first.wrapper != null && (k0 == null || road.wrapper?.let(::nodeKeyOfWrapper) != k0)) return false
+            if (first.pin != null && road.pin == null) return false
+            if (first.sni != null && road.sni == null) return false
+            return true
+        }
+
+        private fun nodeKeyOfWrapper(wrapper: String): String? = wrapper.split('.').getOrNull(1)?.lowercase()
 
         /** A field of a numbered profile; `null` — the value is invalid. */
         private class Field(val value: String?)
