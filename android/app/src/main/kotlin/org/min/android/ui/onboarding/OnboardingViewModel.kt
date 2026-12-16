@@ -73,17 +73,6 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * TASK-690 (decided 2026-12-13, form «Б»): screen 2's "Nearby only" /
-     * "Nearby and over the internet" writes the existing internet switch,
-     * [MinApp.tcpOn], and keeps the answer itself ([MinApp.internetChosen]).
-     */
-    fun chooseInternet(on: Boolean) {
-        val app = getApplication<MinApp>()
-        app.internetChosen = on
-        app.tcpOn = on
-    }
-
     fun complete(name: String) {
         if (_state.value.creating) return
         val app = getApplication<MinApp>()

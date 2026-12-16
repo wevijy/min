@@ -394,8 +394,9 @@ class MessageActions internal constructor(
      * the cache, deleted once the send is over; [uri] still names the file
      * and its type. Without them the file goes as it is.
      *
-     * TASK-715: [removeLocation] — the setting for the paperclip's "File"
-     * (since 2026-12-14 it removes all metadata, not only the place): a
+     * TASK-715: [removeLocation] — the per-send flag of the paperclip's
+     * "File" (TASK-810; it was a Privacy setting; since 2026-12-14 it removes
+     * all metadata, not only the place): a
      * JPEG, PNG, WebP or HEIC photo picked there is cleaned in the open step
      * ([openCleaned]).
      */
@@ -436,7 +437,7 @@ class MessageActions internal constructor(
      */
     fun saveNoteFile(savedHashHex: String, uri: android.net.Uri, content: String, removeLocation: Boolean = false) {
         val identity = app.activeIdentity ?: return
-        // TASK-715: a note can be forwarded later, so the setting holds here too.
+        // TASK-715: a note can be forwarded later, so the flag holds here too.
         val cleaned = java.util.concurrent.atomic.AtomicReference<OutgoingCopy?>()
         val job = pickedFiles.start(
             savedHashHex,
@@ -513,7 +514,7 @@ class MessageActions internal constructor(
      * photo is sealed through a cleaned copy, kept in [made] for the send to
      * delete; anything else as it is. A photo that does not clean is not
      * sent; a part cut off is not named after the send (decision
-     * 2026-12-14: say it before or not at all — the setting's text says it).
+     * 2026-12-14: say it before or not at all — the flag's text says it).
      */
     private suspend fun openCleaned(
         uri: android.net.Uri,

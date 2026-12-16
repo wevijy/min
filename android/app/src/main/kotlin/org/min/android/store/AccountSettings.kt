@@ -13,7 +13,7 @@ const val SETTINGS_SNAPSHOT_KEY = "android.settings"
  * them from it, under the same account or another, on this phone or a new
  * one:
  * - the privacy switches: read receipts, "typing", the asks not to
- *   screenshot and not to forward, stripping photo metadata;
+ *   screenshot and not to forward;
  * - the nodes: the saved node addresses and the chosen delivery node ("we
  *   keep them like contacts");
  * - pins, muted chats, hidden channels, groups, the own profile.
@@ -35,8 +35,14 @@ object AccountSettings {
         MinApp.KEY_SEND_TYPING,
         MinApp.KEY_ASK_NOSS,
         MinApp.KEY_ASK_NO_FORWARD,
-        MinApp.KEY_STRIP_PHOTO_METADATA,
     )
+
+    /**
+     * TASK-810: switches a backup of an earlier version may carry and this
+     * one no longer has (the photo metadata switch). They count toward the
+     * snapshot's bound, so such a backup still restores, and are skipped.
+     */
+    private val RETIRED_SWITCH_KEYS = listOf(MinApp.KEY_STRIP_PHOTO_METADATA)
 
     /** The nodes (`MinApp`), sealed strings. */
     private val NODE_KEYS = setOf(MinApp.KEY_NODE_ADDRS, MinApp.KEY_PROP_NODE)
@@ -106,7 +112,7 @@ object AccountSettings {
                 require(n in 0..SNAPSHOT_MAX_ENTRIES)
                 val strings = List(n) { readText(data) to readText(data) }
                 val m = data.readInt()
-                require(m in 0..SWITCH_KEYS.size)
+                require(m in 0..SWITCH_KEYS.size + RETIRED_SWITCH_KEYS.size)
                 val switches = List(m) { readText(data) to data.readBoolean() }
                 require(data.read() == -1)
                 strings to switches

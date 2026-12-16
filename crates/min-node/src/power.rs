@@ -11,8 +11,8 @@
 //! additionally conditioned on the battery and, per **egress interface**, on
 //! the network (TASK-435, decisions 2026-10-20):
 //!
-//! - battery: `charging ∨ (¬only_when_charging ∧ battery > threshold)`, both
-//!   knobs the user's ([`RelayPrefs`]);
+//! - battery: `charging ∨ battery > threshold`, the threshold the user's
+//!   ([`RelayPrefs`]; TASK-811 removed "only while charging");
 //! - BLE and AutoInterface (the local Wi-Fi/LAN segment): the battery alone;
 //! - TCP: also an unmetered network, or, over a metered one, other people's
 //!   traffic within the user's daily budget (TASK-666).
@@ -117,9 +117,9 @@ pub struct BatteryReading {
 /// pushed together with each [`BatteryReading`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RelayPrefs {
-    /// Relay only while charging; the battery threshold is then unused.
-    pub only_when_charging: bool,
     /// Off the charger, relay while the battery is above this percentage.
+    /// TASK-811 (decided 2026-12-16): the only battery limit; there is no
+    /// "only while charging", it stopped the relay for most of the day.
     pub min_battery_percent: u8,
     /// TASK-666: bytes of other people's traffic this node may relay onto
     /// TCP peers over a metered network per local day; `0` relays none.
@@ -128,8 +128,7 @@ pub struct RelayPrefs {
 
 /// TASK-435: does the battery condition hold? Interface-independent.
 pub fn battery_allows(reading: &BatteryReading, prefs: &RelayPrefs) -> bool {
-    reading.charging
-        || (!prefs.only_when_charging && reading.battery_percent > prefs.min_battery_percent)
+    reading.charging || reading.battery_percent > prefs.min_battery_percent
 }
 
 /// TASK-435: may a relayed frame leave by an interface of `kind`, given a

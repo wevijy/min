@@ -134,7 +134,6 @@ async fn delivered(r_to_c: InterfaceKind, reading: Reading) -> bool {
                 relayed_metered_today: 0,
             },
             prefs: RelayPrefs {
-                only_when_charging: false,
                 min_battery_percent: reading.min_battery_percent,
                 // TASK-666: the setting is now a daily budget; this scene
                 // relays one message, far under it.

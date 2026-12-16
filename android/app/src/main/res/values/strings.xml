@@ -4,8 +4,8 @@
     <string name="app_name">Min</string>
 
     <!-- onboarding -->
-    <string name="onb_tag">Stay in touch when networks go down</string>
-    <string name="onb_pitch">Messages over Wi-Fi and Bluetooth — works even with no internet.\nNo account and no phone number.</string>
+    <string name="onb_tag">Stay online when networks go down</string>
+    <string name="onb_pitch">Messages over Bluetooth and Wi-Fi, even without the internet.\nNo phone number needed.</string>
     <string name="onb_start">Get started</string>
     <string name="onb_name_label">Your name</string>
     <string name="onb_name_hint">This is how people nearby will see you</string>
@@ -13,27 +13,23 @@
     <string name="onb_err_create">Couldn\'t create the profile. Try again.</string>
     <!-- IDEXPORT base-3 M4: mandatory backup-phrase display on create -->
     <string name="onb_backup_title">Your recovery phrase</string>
-    <string name="onb_backup_hint">This is the only way to recover your account. Write the words down offline, in order, and keep them safe.</string>
+    <string name="onb_backup_hint">The only way to get your account back. Write the words on paper, in order, and keep them safe.</string>
     <string name="onb_backup_saved">Phrase written down</string>
     <string name="onb_connect_title">Min links phones directly</string>
-    <string name="onb_connect_body">Messages travel over Bluetooth and Wi-Fi from phone to phone. Your phone passes other people\'s messages on, too — it cannot read them.</string>
-    <string name="onb_connect_ask">Now the phone will ask for permissions:</string>
+    <string name="onb_connect_body">Messages go from phone to phone over Bluetooth and Wi-Fi. Yours passes others\' messages on without reading them.</string>
+    <string name="onb_connect_ask">The phone will now ask for:</string>
     <string name="onb_connect_notif">notifications</string>
     <string name="onb_connect_notif_why">so messages arrive while Min is closed</string>
     <string name="onb_connect_nearby">nearby devices</string>
     <string name="onb_connect_nearby_why">to find people</string>
     <string name="onb_connect_location">location</string>
-    <string name="onb_connect_location_why">below Android 12, a Bluetooth search for nearby phones needs it</string>
+    <string name="onb_connect_location_why">before Android 12, Bluetooth search needs it</string>
     <string name="onb_connect_bluetooth">turn Bluetooth on</string>
     <string name="onb_connect_bluetooth_why">without it Min cannot see people nearby</string>
     <string name="onb_connect_row">%1$s — %2$s</string>
     <string name="onb_connect_go">Allow and continue</string>
     <string name="onb_connect_next">Next</string>
     <string name="onb_connect_limits">Limit the cost: Settings → Network</string>
-    <string name="onb_internet_nearby">Nearby only</string>
-    <string name="onb_internet_both">Nearby and over the internet</string>
-    <string name="onb_internet_note">Over the internet, messages go through the project\'s nodes. A node sees your IP address and the time, but not the text.</string>
-    <string name="onb_internet_required">Choose one of the two.</string>
     <string name="onb_phrase_show">Show</string>
     <string name="onb_phrase_hide">Hide</string>
     <string name="onb_phrase_hidden">The phrase is hidden. Tap Show to see the words.</string>
@@ -42,7 +38,6 @@
 
     <!-- identity -->
     <string name="id_title">Account</string>
-    <string name="id_your_id">Your identifier</string>
     <string name="id_backup_phrase">Recovery phrase</string>
     <string name="id_show">Show</string>
     <string name="id_copy">Copy</string>
@@ -215,13 +210,11 @@
 
     <string name="net_relay_label">Help the network</string>
     <string name="net_relay_title">Relay other people\'s messages</string>
-    <string name="net_relay_charging_title">Only while charging</string>
     <string name="net_relay_threshold_title">Battery threshold</string>
-    <string name="net_relay_threshold_sub_unused">Not used: your phone relays only while charging</string>
     <string name="net_relay_metered_title">Mobile data</string>
     <string name="net_relay_metered_field">MB per day</string>
-    <string name="net_relay_metered_sub">Through an internet node over mobile data, up to this much of other people\'s traffic a day; after that, only over Wi-Fi. Your own messages are not limited. Over Bluetooth and the local Wi-Fi your phone relays anyway</string>
-    <string name="net_relay_metered_sub_zero">Through an internet node only over an unmetered network, usually Wi-Fi. Your own messages are not limited. Over Bluetooth and the local Wi-Fi your phone relays anyway</string>
+    <string name="net_relay_metered_sub">Up to this much of other people\'s traffic a day through an internet node over mobile data, then only over Wi-Fi. Your own messages, Bluetooth and Wi-Fi nearby are not limited.</string>
+    <string name="net_relay_metered_sub_zero">Other people\'s messages go through an internet node only over an unlimited network, usually Wi-Fi. Your own messages, Bluetooth and Wi-Fi nearby are not limited.</string>
 
     <string name="net_node_add">Add node</string>
     <string name="net_node_connected">Connected</string>
@@ -247,10 +240,15 @@
 
     <!-- foreground service -->
     <string name="svc_notif_title">Min is running</string>
-    <string name="svc_notif_idle">Waiting for connection</string>
+    <string name="svc_notif_idle">No connection</string>
     <string name="svc_limit_title">Min stopped in the background</string>
     <string name="svc_limit_text">Android lets Min work in the background over the internet for 6 hours a day. Open Min to get messages again.</string>
-    <string name="svc_peers">Nearby: %1$d</string>
+    <!-- TASK-805: the service notification's line -->
+    <plurals name="svc_people_nearby">
+        <item quantity="one">%1$d person nearby</item>
+        <item quantity="other">%1$d people nearby</item>
+    </plurals>
+    <string name="svc_via_node">Connected through an internet node</string>
     <string name="svc_reconnecting">Reconnecting…</string>
     <string name="svc_stop">Stop</string>
     <string name="svc_channel">Min background activity</string>
@@ -799,7 +797,6 @@
     <string name="verify_bad_hash">— couldn\'t get the number —</string>
     <string name="verify_scan">Scan their QR</string>
     <string name="verify_peer_address">Contact\'s address</string>
-    <string name="verify_own_address">Your address</string>
     <string name="msg_status_stored_on_node">On a node, not picked up yet</string>
     <string name="pq_core_only">Your contact’s key is still on its way — it arrives when you are both online</string>
     <string name="pq_unknown">This address is unknown yet — waiting for it to show up on the network</string>
@@ -1058,7 +1055,6 @@
     <string name="peer_remote_footer">Compare the number aloud, on a call. If it matches, only the two of you can read the conversation.</string>
     <string name="peer_mark_verified">Marked verified</string>
     <string name="peer_mark_verified_sub">If your numbers match</string>
-    <string name="peer_addresses_label">Addresses</string>
     <string name="peer_addresses_footer">Needed only to match Min with a computer.</string>
     <!-- TASK-396: Nearby with contacts, the add-contact menu, the card sheet. -->
     <string name="battery_sheet_title">Let Min work in the background</string>
@@ -1186,6 +1182,15 @@
     <string name="card_scan_rejected">This code did not pass the check. Scan it again, or ask your friend to show it again.</string>
     <string name="card_link_rejected">This link did not pass the check. Ask your friend to send it again.</string>
     <string name="onb_restore">I already have an account</string>
+    <!-- TASK-804: before the file manager -->
+    <string name="onb_restore_title">Restore from a backup file</string>
+    <string name="onb_restore_file_label">The file</string>
+    <string name="onb_restore_file">min-backup.mbk, saved in Min on your old phone: Settings → Account → Backup.</string>
+    <string name="onb_restore_where_label">Where it is</string>
+    <string name="onb_restore_where">Usually in Downloads, or wherever you sent it: a cloud drive, email, a chat.</string>
+    <string name="onb_restore_opens_label">What opens it</string>
+    <string name="onb_restore_opens">Your account password and the 24 words. The words alone are not enough: you need the file too.</string>
+    <string name="onb_restore_pick">Choose the file</string>
     <string name="onb_step">%1$d of %2$d</string>
     <string name="onb_next">Next</string>
     <string name="onb_name_fixed">Your account is created. You can change the name later in Settings.</string>
@@ -1239,7 +1244,6 @@
     <string name="phrase_check_action">Check</string>
     <string name="settings_info_cd">More about: %1$s</string>
     <string name="settings_info_ok">Got it</string>
-    <string name="settings_always">Always</string>
     <string name="account_profile">Profile</string>
     <string name="account_name">Name</string>
     <string name="account_status_none">Not set</string>
@@ -1247,7 +1251,6 @@
     <string name="account_photo">Profile photo</string>
     <string name="account_photo_none">No photo</string>
     <string name="account_photo_set">Chosen</string>
-    <string name="account_id_footer">Your address in Min. You can give it to the people you talk to.</string>
     <string name="account_recovery">Recovery</string>
     <string name="account_phrase_checked">Checked</string>
     <string name="account_phrase_unchecked">Not checked</string>
@@ -1288,10 +1291,9 @@
     <string name="net_wifi_vpn_short">A VPN is on — neighbours on Wi-Fi are not seen.</string>
     <string name="net_wifi_vpn_fix">How to fix</string>
     <string name="net_wifi_vpn_title">A VPN and Wi-Fi neighbours</string>
-    <string name="net_relay_state_charging">Only while charging</string>
     <string name="net_relay_state_battery">While the battery is above %1$d%%</string>
-    <string name="net_relay_info_1">Your phone passes neighbours\' messages on, so the connection reaches places a direct link cannot. Your phone cannot read them.</string>
-    <string name="net_relay_info_2">It cannot be turned off completely: talking without the internet rests on it. But it can be limited by battery and mobile data.</string>
+    <string name="net_relay_info_1">Your phone passes on messages of people nearby, so they reach further than a direct link. It cannot read them.</string>
+    <string name="net_relay_info_2">Talking without the internet rests on this, so it does not turn off. You can limit it by battery and mobile data.</string>
     <string name="net_relay_threshold_value">%1$d%%</string>
     <string name="net_relay_metered_row_sub">Per day · today %1$s MB</string>
     <string name="net_relay_metered_wifi_only">Wi-Fi only</string>
@@ -1319,6 +1321,11 @@
     <string name="iface_preview_time_me">18:03</string>
     <string name="about_counters">Counters</string>
     <string name="about_report_label">Bug report</string>
+    <!-- TASK-809: the permanent address, for troubleshooting only -->
+    <string name="about_address_label">Permanent address</string>
+    <string name="about_address_warning">This address never changes, so whoever has it can recognise you in the network. Give it only to someone helping you sort out a problem; to add a contact, show your card.</string>
+    <string name="about_address_show">Show address</string>
+    <string name="about_address_hide">Hide</string>
     <string name="about_journal_info">Errors and counters, without names, addresses or message texts. Stays on the phone until you share it, and starts afresh when you clear it.</string>
     <!-- TASK-691: the chat screen redesign -->
     <string name="chat_peer_near">nearby</string>
@@ -1392,11 +1399,12 @@
     <string name="photo_original_cut">Part of this photo cannot be cleaned, so it will be cut off: the live photo\'s video or HDR will not go.</string>
     <string name="photo_original_unclean">The metadata cannot be removed from this photo, so it cannot go this way. Send it as is or in normal quality.</string>
     <string name="photo_original_clean_location">Remove metadata</string>
+    <!-- TASK-810: a photo picked as "File" asks before it leaves -->
+    <string name="file_send_title">Send the photo as a file</string>
+    <string name="file_send_as_is">It goes as it is: the place, the camera and the time stay if the photo has them.</string>
+    <string name="file_send_stripped">The place, the camera and the time are removed; the picture, a live photo\'s video and HDR stay. A photo that cannot be cleaned is not sent.</string>
     <string name="photo_clean_refused">Could not remove the metadata from this photo. Nothing was sent: send it as is or in normal quality.</string>
     <!-- TASK-715: the setting that removes the metadata from photos sent as "File". -->
-    <string name="privacy_sec_files">Files you send</string>
-    <string name="s_remove_file_location">Remove metadata from photos</string>
-    <string name="s_remove_file_location_sub">From photos sent as “File”: the place, the camera and the time. The picture, a live photo\'s video and HDR stay. What cannot be cleaned does not go.</string>
     <string name="err_file_location_unclean">Could not remove the metadata from this photo. Nothing was sent: turn off “Remove metadata from photos” in Privacy to send it as is.</string>
     <string name="profile_link_label">Connection</string>
     <string name="profile_link_footer">For sorting out problems with the connection.</string>

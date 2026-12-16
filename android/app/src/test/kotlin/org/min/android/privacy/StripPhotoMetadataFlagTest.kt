@@ -14,9 +14,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * TASK-750 (decided 2026-12-14): the photo metadata switch is named for what
- * it does, `stripPhotoMetadata`; its value under the old key
- * `remove_file_location` is kept through the update.
+ * TASK-810 (decided 2026-12-16): the Privacy switch "Remove metadata from
+ * photos" is gone — the choice is made on each send of a photo as "File".
+ * Its value is not kept: an update drops it under both names it had
+ * (`remove_file_location` before TASK-750, `strip_photo_metadata` since).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
@@ -36,12 +37,18 @@ class StripPhotoMetadataFlagTest {
         return value to prefs.contains(MinApp.KEY_REMOVE_FILE_LOCATION_OLD)
     }
 
+    /**
+     * The name is TASK-750's (its AC names this test, and `check-tasks`
+     * holds it); what it checks is TASK-810's: the value no longer survives,
+     * neither under the old key nor under the new one. To be renamed
+     * `the_retired_photo_switch_is_not_kept` together with TASK-750's AC.
+     */
     @Test
     fun the_old_flag_value_survives_the_rename() {
         assertEquals(
-            "(value under the new key, old key left): on, off, a new value already set, nothing set",
-            listOf(true to false, false to false, false to false, null to false),
-            listOf(migrated(true, null), migrated(false, null), migrated(true, false), migrated(null, null)),
+            "(value under the new key, old key left): old on, old off, both set, new only, nothing set",
+            List(5) { null to false },
+            listOf(migrated(true, null), migrated(false, null), migrated(true, true), migrated(null, true), migrated(null, null)),
         )
         // The real path: every read of the app's prefs goes through the migration first.
         val minApp = MainSourceTree.file("MinApp.kt").readText()

@@ -45,6 +45,7 @@ import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinLogo
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.components.SecretCopyButton
 import org.min.android.ui.components.SettingsGroup
 import org.min.android.ui.components.SettingsRow
 import org.min.android.ui.components.TonalButton
@@ -54,6 +55,7 @@ import org.min.android.ui.settings.settingTag
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
+import org.min.android.ui.verify.addressLines
 
 /**
  * U6 FT-8, TASK-674 (7.1): "About". The name, a plain tagline, the build
@@ -76,6 +78,17 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
         value = withContext(Dispatchers.IO) {
             runCatching {
                 (ctx.applicationContext as org.min.android.MinApp).nodeRepository.metrics()
+            }.getOrNull()
+        }
+    }
+
+    // TASK-809: the permanent address, read off the main thread like the
+    // counters; `null` (no account, NodeApi unavailable) hides its group.
+    val address by produceState<String?>(null) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val app = ctx.applicationContext as org.min.android.MinApp
+                app.activeIdentity?.let { app.nodeRepository.identityLoad(it).destinationHashHex }
             }.getOrNull()
         }
     }
@@ -189,6 +202,7 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                     }
                 }
             }
+            address?.let { PermanentAddressGroup(it) }
             Spacer(Modifier.height(MinSpacing.s24))
         }
     }
@@ -211,6 +225,45 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                 }
             },
         )
+    }
+}
+
+/**
+ * TASK-809 (decided 2026-12-16): the permanent address of this account, kept
+ * only for troubleshooting. Hidden until asked for, the warning in view
+ * before the reveal; the copy is marked sensitive and leaves the clipboard
+ * like the recovery phrase does.
+ */
+@Composable
+private fun PermanentAddressGroup(hex: String) {
+    // Not saveable: a recreated screen hides the address again.
+    var shown by remember { mutableStateOf(false) }
+    SettingsGroup(
+        modifier = Modifier.settingTag(Setting.OWN_ID),
+        label = stringResource(R.string.about_address_label),
+        footer = stringResource(R.string.about_address_warning),
+    ) {
+        if (!shown) {
+            SettingsRow(
+                title = stringResource(R.string.about_address_show),
+                icon = MinIcons.Eye,
+                onClick = { shown = true },
+            )
+        } else {
+            Column(modifier = Modifier.fillMaxWidth().padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s12)) {
+                Text(
+                    addressLines(hex),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = TabularFigures),
+                )
+                Row {
+                    SecretCopyButton(hex)
+                    TextButton(onClick = { shown = false }) {
+                        Text(stringResource(R.string.about_address_hide), color = MaterialTheme.minColors.text2)
+                    }
+                }
+            }
+        }
     }
 }
 

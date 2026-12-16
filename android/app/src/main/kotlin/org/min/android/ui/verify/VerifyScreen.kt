@@ -184,7 +184,7 @@ fun VerifyScreen(
                             nodeVm.contacts.setContactVerified(peerHashHex, it)
                         },
                         onScan = { scanning = true },
-                        addresses = { VerifyAddresses(peerHashHex = peerHashHex, ownHashHex = s.ownDestHashHex) },
+                        addresses = { VerifyAddresses(peerHashHex = peerHashHex) },
                         qr = { VerifyCardQr() },
                     )
                 }
@@ -642,10 +642,7 @@ private fun PeerChecksPreview() {
                 onVerified = {},
                 onScan = {},
                 addresses = {
-                    VerifyAddresses(
-                        peerHashHex = "c99781df2ad95eedab7f60a32fabce57e29f8d41707a895d",
-                        ownHashHex = "5e0d9b21c4a8f3760e1d2b9a4c7f8e3d6a5b0c1f2e9d8a74",
-                    )
+                    VerifyAddresses(peerHashHex = "c99781df2ad95eedab7f60a32fabce57e29f8d41707a895d")
                 },
                 qr = { Box(Modifier.size(VERIFY_QR).clip(MinShapes.qrCard).background(QrPaper)) },
             )

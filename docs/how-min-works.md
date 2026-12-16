@@ -220,15 +220,15 @@ node with a battery, `transport.mode = "on"` is not enough. Each relayed
 frame is judged by the interface it would leave through
 (`power::egress_allowed`):
 
-- the battery condition must hold: the phone is charging, or
-  "only while charging" is off and the charge is above the threshold;
+- the battery condition must hold: the phone is charging, or the charge
+  is above the threshold;
 - BLE and AutoInterface need nothing more;
 - TCP also needs an unmetered network, unless the owner allowed mobile data.
 
 A reading older than `stale_after_mins` (5 minutes) counts as no reading,
 and no reading means no relaying. A node without a battery (the CLI, a
 server) is `Platform::NoBattery` and the gate does not apply. The Android
-defaults are a 50 % threshold, "only while charging" off and mobile data off
+defaults are a 20 % threshold and 50 MB a day over mobile data
 (`android/app/.../node/RelayConditions.kt`).
 
 ### 3.4 The wire cipher and the pair envelope

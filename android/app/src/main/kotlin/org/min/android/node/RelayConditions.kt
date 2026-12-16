@@ -6,7 +6,7 @@ package org.min.android.node
  * settings half of the core's gate (`min_node::power::RelayPrefs`).
  *
  * Battery: while charging always; off the charger only above
- * [minBatteryPercent], and never when [onlyWhenCharging]. The battery
+ * [minBatteryPercent] (TASK-811: there is no "only while charging"). The battery
  * condition holds for every interface. A TCP node over a metered network
  * (mobile data) additionally needs budget left: TASK-666, at most
  * [meteredBudgetMb] MB of other people's traffic per local day, counted by
@@ -14,13 +14,11 @@ package org.min.android.node
  * more.
  */
 data class RelayConditions(
-    val onlyWhenCharging: Boolean = false,
     val minBatteryPercent: Int = DEFAULT_THRESHOLD,
     val meteredBudgetMb: Int = DEFAULT_BUDGET_MB,
 ) {
     /** The FFI record the core's gate reads. */
     fun toFfi(): uniffi.min_ffi.RelayPrefs = uniffi.min_ffi.RelayPrefs(
-        onlyWhenCharging = onlyWhenCharging,
         minBatteryPercent = minBatteryPercent.toUByte(),
         meteredBudgetBytes = meteredBudgetMb.toULong() * BYTES_PER_MB.toULong(),
     )

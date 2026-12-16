@@ -51,6 +51,7 @@ class OnboardingFlowTest {
 
     private val phrase = (1..24).joinToString(" ") { "word$it" }
 
+    /** TASK-804: the explainer's "Choose the file" starts the restore; Back returns to the name. */
     @Test
     fun onboardingOffersRestoreFromBackup() {
         var restores = 0
@@ -58,16 +59,20 @@ class OnboardingFlowTest {
         compose.setContent {
             MinTheme {
                 OnboardingContent(
-                    step = OnboardingStep.NAME, name = "", ui = OnboardingState(),
+                    step = OnboardingStep.RESTORE, name = "", ui = OnboardingState(),
                     onName = {}, onStart = { starts++ }, onSaved = {}, onConnect = {},
                     onRestore = { restores++ },
                 )
             }
         }
-        compose.onNode(hasText(s(R.string.onb_restore)) and hasClickAction()).performClick()
+        assertTrue("it says what the file is", shown(s(R.string.onb_restore_file)))
+        assertTrue("where it lives", shown(s(R.string.onb_restore_where)))
+        assertTrue("and what opens it", shown(s(R.string.onb_restore_opens)))
+        compose.onNode(hasText(s(R.string.onb_restore_pick)) and hasClickAction()).performClick()
         compose.waitForIdle()
         assertEquals("the restore starts", 1, restores)
         assertEquals("and no account is created", 0, starts)
+        assertEquals(OnboardingStep.NAME, onboardingBackTarget(OnboardingStep.RESTORE))
     }
 
     @Test

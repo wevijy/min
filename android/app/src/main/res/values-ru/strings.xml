@@ -4,8 +4,8 @@
     <string name="app_name">Min</string>
 
     <!-- onboarding -->
-    <string name="onb_tag">Связь, когда сеть не работает</string>
-    <string name="onb_pitch">Сообщения через Wi-Fi и Bluetooth — работает даже без интернета.\nБез аккаунта и без номера телефона.</string>
+    <string name="onb_tag">На связи, даже когда сеть легла</string>
+    <string name="onb_pitch">Сообщения по Bluetooth и Wi-Fi, даже без интернета.\nНомер телефона не нужен.</string>
     <string name="onb_start">Начать</string>
     <string name="onb_name_label">Ваше имя</string>
     <string name="onb_name_hint">Так вас увидят люди рядом</string>
@@ -13,27 +13,23 @@
     <string name="onb_err_create">Не удалось создать профиль. Попробуйте ещё раз.</string>
     <!-- IDEXPORT base-3 M4: обязательный показ backup-фразы при создании -->
     <string name="onb_backup_title">Ваша фраза восстановления</string>
-    <string name="onb_backup_hint">Это единственный способ восстановить аккаунт. Запишите слова офлайн по порядку и храните в надёжном месте.</string>
+    <string name="onb_backup_hint">Только по ней можно вернуть аккаунт. Запишите слова на бумаге по порядку и храните в надёжном месте.</string>
     <string name="onb_backup_saved">Фраза записана</string>
     <string name="onb_connect_title">Min связывает телефоны напрямую</string>
-    <string name="onb_connect_body">Сообщения идут по Bluetooth и Wi-Fi от телефона к телефону. Ваш телефон тоже передаёт чужие сообщения дальше — прочитать их он не может.</string>
-    <string name="onb_connect_ask">Сейчас телефон спросит разрешения:</string>
+    <string name="onb_connect_body">Сообщения идут от телефона к телефону по Bluetooth и Wi-Fi. Ваш передаёт и чужие — не читая их.</string>
+    <string name="onb_connect_ask">Сейчас телефон попросит:</string>
     <string name="onb_connect_notif">уведомления</string>
     <string name="onb_connect_notif_why">чтобы сообщения приходили, когда Min закрыт</string>
     <string name="onb_connect_nearby">устройства рядом</string>
     <string name="onb_connect_nearby_why">чтобы найти людей</string>
     <string name="onb_connect_location">местоположение</string>
-    <string name="onb_connect_location_why">без него Android до 12-й версии не ищет телефоны рядом по Bluetooth</string>
+    <string name="onb_connect_location_why">до Android 12 без него Bluetooth не ищет телефоны</string>
     <string name="onb_connect_bluetooth">включить Bluetooth</string>
     <string name="onb_connect_bluetooth_why">без него Min не видит людей рядом</string>
     <string name="onb_connect_row">%1$s — %2$s</string>
     <string name="onb_connect_go">Разрешить и продолжить</string>
     <string name="onb_connect_next">Далее</string>
     <string name="onb_connect_limits">Ограничить расход: Настройки → Сеть</string>
-    <string name="onb_internet_nearby">Только рядом</string>
-    <string name="onb_internet_both">Рядом и через интернет</string>
-    <string name="onb_internet_note">Через интернет сообщения идут через узлы проекта. Узел видит ваш IP-адрес и время, но не текст.</string>
-    <string name="onb_internet_required">Выберите один из вариантов.</string>
     <string name="onb_phrase_show">Показать</string>
     <string name="onb_phrase_hide">Скрыть</string>
     <string name="onb_phrase_hidden">Фраза скрыта. Нажмите «Показать», чтобы увидеть слова.</string>
@@ -41,7 +37,6 @@
 
     <!-- identity -->
     <string name="id_title">Аккаунт</string>
-    <string name="id_your_id">Ваш идентификатор</string>
     <string name="id_backup_phrase">Фраза восстановления</string>
     <string name="id_show">Показать</string>
     <string name="id_copy">Скопировать</string>
@@ -214,13 +209,11 @@
 
     <string name="net_relay_label">Помощь сети</string>
     <string name="net_relay_title">Передавать чужие сообщения</string>
-    <string name="net_relay_charging_title">Только при зарядке</string>
     <string name="net_relay_threshold_title">Порог заряда</string>
-    <string name="net_relay_threshold_sub_unused">Не нужен: телефон передаёт только на зарядке</string>
     <string name="net_relay_metered_title">Мобильный трафик</string>
     <string name="net_relay_metered_field">МБ в сутки</string>
-    <string name="net_relay_metered_sub">Через интернет-узел по мобильным данным — не больше этого чужого трафика за сутки, потом только по Wi-Fi. Свои сообщения не ограничены. Через Bluetooth и локальный Wi-Fi телефон передаёт и так</string>
-    <string name="net_relay_metered_sub_zero">Через интернет-узел — только по безлимитной сети, обычно Wi-Fi. Свои сообщения не ограничены. Через Bluetooth и локальный Wi-Fi телефон передаёт и так</string>
+    <string name="net_relay_metered_sub">Не больше стольких мегабайт чужого трафика в сутки через интернет-узел по мобильным данным, дальше только по Wi-Fi. Ваши сообщения, Bluetooth и Wi-Fi рядом не ограничены.</string>
+    <string name="net_relay_metered_sub_zero">Чужие сообщения идут через интернет-узел только по безлимитной сети, обычно Wi-Fi. Ваши сообщения, Bluetooth и Wi-Fi рядом не ограничены.</string>
 
     <string name="net_node_add">Добавить узел</string>
     <string name="net_node_connected">Подключён</string>
@@ -246,10 +239,17 @@
 
     <!-- foreground service -->
     <string name="svc_notif_title">Min работает</string>
-    <string name="svc_notif_idle">Ожидание подключения</string>
+    <string name="svc_notif_idle">Нет связи</string>
     <string name="svc_limit_title">Min остановлен в фоне</string>
     <string name="svc_limit_text">Android разрешает Min работать в фоне через интернет 6 часов в сутки. Откройте Min, чтобы снова получать сообщения.</string>
-    <string name="svc_peers">Рядом: %1$d</string>
+    <!-- TASK-805: строка постоянного уведомления -->
+    <plurals name="svc_people_nearby">
+        <item quantity="one">Рядом %1$d человек</item>
+        <item quantity="few">Рядом %1$d человека</item>
+        <item quantity="many">Рядом %1$d человек</item>
+        <item quantity="other">Рядом %1$d человека</item>
+    </plurals>
+    <string name="svc_via_node">Связь через интернет-узел</string>
     <string name="svc_reconnecting">Переподключение…</string>
     <string name="svc_stop">Остановить</string>
     <string name="svc_channel">Фоновая работа Min</string>
@@ -804,7 +804,6 @@
     <string name="verify_bad_hash">— не удалось получить число —</string>
     <string name="verify_scan">Сканировать QR собеседника</string>
     <string name="verify_peer_address">Адрес контакта</string>
-    <string name="verify_own_address">Ваш адрес</string>
     <string name="msg_status_stored_on_node">На узле, получатель ещё не забрал</string>
     <!-- ONBOARD-PQ-BOUND-NOT-IN-UI: состояние знакомства, а не связи. -->
     <string name="pq_core_only">Ключ собеседника ещё в пути — придёт, когда вы оба будете в сети</string>
@@ -1071,8 +1070,7 @@
     <string name="peer_remote_footer">Сверьте число вслух, по звонку. Совпало — переписку читаете только вы двое.</string>
     <string name="peer_mark_verified">Отмечен проверенным</string>
     <string name="peer_mark_verified_sub">Если числа у вас совпали</string>
-    <string name="peer_addresses_label">Адреса</string>
-    <string name="peer_addresses_footer">Нужны, только если сверяете Min с компьютером.</string>
+    <string name="peer_addresses_footer">Нужен, только если сверяете Min с компьютером.</string>
     <!-- TASK-396: Nearby with contacts, the add-contact menu, the card sheet. -->
     <string name="battery_sheet_title">Пусть Min работает в фоне</string>
     <string name="battery_sheet_body">Min работает без серверов, поэтому сообщения приходят в фоне, только пока работает сам Min. Разрешите ему не экономить батарею — иначе телефон усыпит Min, и сообщения будут ждать, пока вы его не откроете.</string>
@@ -1196,6 +1194,15 @@
     <string name="card_scan_rejected">Код не прошёл проверку. Отсканируйте его снова или попросите друга показать его заново.</string>
     <string name="card_link_rejected">Ссылка не прошла проверку. Попросите друга прислать её заново.</string>
     <string name="onb_restore">У меня уже есть аккаунт</string>
+    <!-- TASK-804: перед выбором файла -->
+    <string name="onb_restore_title">Восстановить из файла копии</string>
+    <string name="onb_restore_file_label">Файл</string>
+    <string name="onb_restore_file">min-backup.mbk — его сохраняют в Min на старом телефоне: Настройки → Аккаунт → Резервная копия.</string>
+    <string name="onb_restore_where_label">Где он</string>
+    <string name="onb_restore_where">Обычно в «Загрузках» или там, куда вы его отправили: облако, почта, чат.</string>
+    <string name="onb_restore_opens_label">Чем открыть</string>
+    <string name="onb_restore_opens">Паролем аккаунта и 24 словами. Одних слов мало — нужен и файл.</string>
+    <string name="onb_restore_pick">Выбрать файл</string>
     <string name="onb_step">%1$d из %2$d</string>
     <string name="onb_next">Далее</string>
     <string name="onb_name_fixed">Аккаунт уже создан. Имя можно сменить позже в настройках.</string>
@@ -1251,7 +1258,6 @@
     <string name="phrase_check_action">Проверить</string>
     <string name="settings_info_cd">Подробнее: %1$s</string>
     <string name="settings_info_ok">Понятно</string>
-    <string name="settings_always">Всегда</string>
     <string name="account_profile">Профиль</string>
     <string name="account_name">Имя</string>
     <string name="account_status_none">Не задан</string>
@@ -1259,7 +1265,6 @@
     <string name="account_photo">Фото профиля</string>
     <string name="account_photo_none">Нет фото</string>
     <string name="account_photo_set">Выбрано</string>
-    <string name="account_id_footer">Ваш адрес в Min. Его можно дать собеседнику.</string>
     <string name="account_recovery">Восстановление</string>
     <string name="account_phrase_checked">Проверена</string>
     <string name="account_phrase_unchecked">Не проверена</string>
@@ -1300,10 +1305,9 @@
     <string name="net_wifi_vpn_short">Включён VPN — соседей по Wi-Fi не видно.</string>
     <string name="net_wifi_vpn_fix">Как исправить</string>
     <string name="net_wifi_vpn_title">VPN и соседи по Wi-Fi</string>
-    <string name="net_relay_state_charging">Только на зарядке</string>
     <string name="net_relay_state_battery">Пока заряд выше %1$d %%</string>
-    <string name="net_relay_info_1">Ваш телефон передаёт сообщения соседей дальше — так связь доходит туда, куда напрямую не достаёт. Прочитать их ваш телефон не может.</string>
-    <string name="net_relay_info_2">Совсем выключить нельзя: на этом держится связь без интернета. Но можно ограничить — по заряду и мобильному трафику.</string>
+    <string name="net_relay_info_1">Ваш телефон передаёт сообщения людей рядом, и они доходят туда, куда напрямую не достать. Прочитать их он не может.</string>
+    <string name="net_relay_info_2">На этом держится связь без интернета, поэтому это не выключается. Ограничить можно по заряду и мобильному трафику.</string>
     <string name="net_relay_threshold_value">%1$d %%</string>
     <string name="net_relay_metered_row_sub">В сутки · сегодня %1$s МБ</string>
     <string name="net_relay_metered_wifi_only">Только Wi-Fi</string>
@@ -1331,6 +1335,11 @@
     <string name="iface_preview_time_me">18:03</string>
     <string name="about_counters">Счётчики</string>
     <string name="about_report_label">Отчёт об ошибке</string>
+    <!-- TASK-809: постоянный адрес, только для разбора проблем -->
+    <string name="about_address_label">Постоянный адрес</string>
+    <string name="about_address_warning">Этот адрес не меняется, и по нему вас можно узнать в сети. Давайте его только тому, кто помогает разобраться с проблемой; чтобы добавить контакт, покажите карточку.</string>
+    <string name="about_address_show">Показать адрес</string>
+    <string name="about_address_hide">Скрыть</string>
     <string name="about_journal_info">Ошибки и счётчики, без имён, адресов и текстов сообщений. Остаётся на телефоне, пока вы им не поделитесь, и начинается заново, когда вы его очистите.</string>
     <!-- TASK-691: редизайн экрана переписки -->
     <string name="chat_peer_near">рядом</string>
@@ -1406,11 +1415,12 @@
     <string name="photo_original_cut">Часть фото не очистить, поэтому её отрежем: видео «живого фото» или HDR не уйдут.</string>
     <string name="photo_original_unclean">Из этого фото не убрать метаданные, и так его не отправить. Отправьте как есть или в обычном качестве.</string>
     <string name="photo_original_clean_location">Убрать метаданные</string>
+    <!-- TASK-810: фото, выбранное как «Файл», спрашивает перед отправкой -->
+    <string name="file_send_title">Отправить фото файлом</string>
+    <string name="file_send_as_is">Уходит как есть: место съёмки, камера и время остаются, если они есть в фото.</string>
+    <string name="file_send_stripped">Место съёмки, камера и время убираются; снимок, видео «живого фото» и HDR остаются. Фото, которое не очистить, не уйдёт.</string>
     <string name="photo_clean_refused">Не удалось убрать метаданные из этого фото. Ничего не отправлено: отправьте как есть или в обычном качестве.</string>
     <!-- TASK-715: the setting that removes the metadata from photos sent as "File". -->
-    <string name="privacy_sec_files">Отправляемые файлы</string>
-    <string name="s_remove_file_location">Убирать метаданные из фото</string>
-    <string name="s_remove_file_location_sub">Из фото, отправленных как «Файл», — место съёмки, камера и время. Снимок, видео «живого фото» и HDR остаются. Что не очистить, то не уйдёт.</string>
     <string name="err_file_location_unclean">Не удалось убрать метаданные из этого фото. Ничего не отправлено: чтобы отправить как есть, выключите «Убирать метаданные из фото» в «Приватности».</string>
     <string name="profile_link_label">Связь</string>
     <string name="profile_link_footer">Для разбора поломок связи.</string>

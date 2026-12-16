@@ -2,6 +2,7 @@
 package org.min.android.node
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,7 +24,7 @@ class RelayConditionsTest {
     @Test
     fun defaults_are_the_former_gate_minus_the_wifi_demand() {
         val app = RuntimeEnvironment.getApplication() as MinApp
-        assertEquals(RelayConditions(false, 20, 50), app.relayConditions)
+        assertEquals(RelayConditions(20, 50), app.relayConditions)
         assertEquals(RelayConditions(), app.relayConditions)
         // TASK-579 (decided 2026-12-07): relay itself is on for a fresh account.
         assertTrue("relay itself", app.relayForwarding)
@@ -44,12 +45,11 @@ class RelayConditionsTest {
     fun every_field_is_persisted() {
         val app = RuntimeEnvironment.getApplication() as MinApp
         for (c in listOf(
-            RelayConditions(onlyWhenCharging = true),
             RelayConditions(minBatteryPercent = 30),
             RelayConditions(minBatteryPercent = 40),
             RelayConditions(meteredBudgetMb = 0),
             RelayConditions(meteredBudgetMb = 200),
-            RelayConditions(true, 35, 0),
+            RelayConditions(35, 0),
         )) {
             app.relayConditions = c
             assertEquals(c, app.relayConditions)
@@ -74,12 +74,10 @@ class RelayConditionsTest {
 
     @Test
     fun the_ffi_record_carries_every_field() {
-        val prefs = RelayConditions(onlyWhenCharging = true, minBatteryPercent = 35, meteredBudgetMb = 7).toFfi()
-        assertEquals(true, prefs.onlyWhenCharging)
+        val prefs = RelayConditions(minBatteryPercent = 35, meteredBudgetMb = 7).toFfi()
         assertEquals(35.toUByte(), prefs.minBatteryPercent)
         assertEquals(7_000_000uL, prefs.meteredBudgetBytes)
         val defaults = RelayConditions().toFfi()
-        assertEquals(false, defaults.onlyWhenCharging)
         assertEquals(20.toUByte(), defaults.minBatteryPercent)
         assertEquals(50_000_000uL, defaults.meteredBudgetBytes)
     }
@@ -108,6 +106,27 @@ class RelayConditionsTest {
         assertEquals(1234L, RelayConditions.meteredSeed(savedDay = 20_429, savedBytes = 1234, today = 20_429))
         assertEquals(0L, RelayConditions.meteredSeed(savedDay = 20_428, savedBytes = 1234, today = 20_429))
         assertEquals(0L, RelayConditions.meteredSeed(savedDay = -1, savedBytes = 0, today = 20_429))
+    }
+
+    /**
+     * TASK-811 (decided 2026-12-16): "Only while charging" is gone. A phone that
+     * had it on reads the default threshold (the threshold it kept was
+     * unused meanwhile); one that had it off keeps its threshold. Either way
+     * the key goes.
+     */
+    @Test
+    fun a_stored_only_charging_reads_as_the_default_threshold() {
+        val app = RuntimeEnvironment.getApplication() as MinApp
+        val retired = "relay_only_charging"
+        app.prefs.edit().putBoolean(retired, true).putInt(MinApp.KEY_RELAY_MIN_BATTERY, 35).commit()
+        MinApp.migrateRenamedKeys(app.prefs)
+        assertEquals("on: the default threshold", RelayConditions.DEFAULT_THRESHOLD, app.relayConditions.minBatteryPercent)
+        assertFalse("on: the key goes", app.prefs.contains(retired))
+        // Control: off keeps the threshold the person chose, so 20 above is not a constant.
+        app.prefs.edit().putBoolean(retired, false).putInt(MinApp.KEY_RELAY_MIN_BATTERY, 35).commit()
+        MinApp.migrateRenamedKeys(app.prefs)
+        assertEquals("off: the threshold as stored", 35, app.relayConditions.minBatteryPercent)
+        assertFalse("off: the key goes", app.prefs.contains(retired))
     }
 
     /** TASK-666: the node's answer is kept and read back as today's count. */

@@ -55,7 +55,8 @@ class SettingsPlacesTest {
         kept(ACCOUNT, "Status (field + Save)", "STATUS", SettingsPage.ACCOUNT),
         kept(ACCOUNT, "Avatar color", "AVATAR_COLOR", SettingsPage.ACCOUNT),
         kept(ACCOUNT, "Set photo / Remove photo", "PHOTO", SettingsPage.ACCOUNT),
-        kept(ACCOUNT, "Your identifier", "OWN_ID", SettingsPage.ACCOUNT),
+        // TASK-809 (decided 2026-12-16): the permanent address moved to About, behind a reveal.
+        kept(ACCOUNT, "Your identifier", "OWN_ID", SettingsPage.ABOUT),
         kept(RECOVERY, "Account password", "PASSWORD_ENTRY", SettingsPage.ACCOUNT),
         kept(PASSWORD, "Change the account password", "CHANGE_PASSWORD", SettingsPage.PASSWORD),
         // The second «Log out» inside the password screen goes; logging out stays one row on Account.
@@ -74,7 +75,7 @@ class SettingsPlacesTest {
         kept(NET, "Background work: battery optimization", "BATTERY", SettingsPage.NOTIFICATIONS),
         kept(NET, "Background work: autostart (Xiaomi)", "AUTOSTART", SettingsPage.NOTIFICATIONS),
         kept(NET, "Relay other people's messages", "RELAY", SettingsPage.NETWORK),
-        kept(NET, "Only while charging", "RELAY_ONLY_CHARGING", SettingsPage.NETWORK),
+        Old(NET, "Only while charging", null, null, dropped = "TASK-811 (decided 2026-12-16): the threshold is the only battery limit"),
         kept(NET, "Battery threshold", "RELAY_THRESHOLD", SettingsPage.NETWORK),
         kept(NET, "Mobile data for others (MB per day)", "RELAY_METERED", SettingsPage.NETWORK),
         kept(NET, "Used today", "RELAY_METERED", SettingsPage.NETWORK),
@@ -132,7 +133,6 @@ class SettingsPlacesTest {
     private val INSIDE = setOf(
         "SHOW_PHRASE",
         "DATA_MORE_ENTRY",
-        "REMOVE_FILE_LOCATION", // TASK-715: new after the redesign, decision 2026-12-13
     )
 
     /** The screens that draw each page; a setting of the page must be placed in one of them. */
@@ -172,7 +172,7 @@ class SettingsPlacesTest {
         assertEquals("rows on another page than agreed", emptyList<String>(), moved)
 
         val dropped = BEFORE.filter { it.dropped != null }
-        assertEquals("rows dropped on purpose, each by a named decision", 2, dropped.size)
+        assertEquals("rows dropped on purpose, each by a named decision", 3, dropped.size)
 
         val root = MainSourceTree.root()
         val unplaced = Setting.entries.filter { s ->

@@ -111,6 +111,7 @@ class ChatsPlacesTest {
         kept("CardTabs", "Show / Scan", "CARD_TABS", S),
         kept("CardShowPane", "QR of changing frames with the Min mark", "CARD_QR", S),
         kept("FrameDots", "frame dots", "CARD_FRAMES", S),
+        // TASK-809: the short ID under the name is gone; the name stays.
         kept("CardShowPane", "name and short ID", "CARD_ME", S),
         kept("CardShowPane", "three-line hint", "CARD_SHOW_HINT", S),
         kept("CardShowPane", "«Could not build the card…»", "CARD_EXPORT_FAILED", S),
@@ -139,7 +140,7 @@ class ChatsPlacesTest {
         kept("VerifyScreen", "instruction «Compare this number…»", "PEER_REMOTE", V),
         kept("VerifyScreen", "safety number in monospace", "PEER_NUMBER", V),
         kept("VerifyAddresses", "contact's address + «Copy»", "PEER_ADDRESSES", V),
-        kept("VerifyAddresses", "your address + «Copy»", "PEER_ADDRESSES", V),
+        Old("VerifyAddresses", "your address + «Copy»", null, null, decision = "809: TASK-809, decided 2026-12-16 — the permanent address only in About, behind a reveal"),
         kept("VerifyScreen", "five-line hint about the QR", "PEER_MEET", V),
         kept("VerifyCardQr", "your card as a QR", "PEER_QR", V),
         kept("VerifyScanButton", "«Scan their QR»", "PEER_SCAN", V),
@@ -179,9 +180,9 @@ class ChatsPlacesTest {
             .map { "${it.where} · ${it.what}: ${ChatsPlace.valueOf(it.place!!).page}, agreed ${it.page}" }
         assertEquals("rows on another page than agreed", emptyList<String>(), moved)
 
-        // The design page marks four rows removed or hidden; each names its decision.
-        assertEquals("rows removed or hidden by a named decision", 4, BEFORE.count { it.decision != null })
-        assertEquals("rows dropped outright", listOf("2", "4"), BEFORE.filter { it.place == null }.map { it.decision!!.take(1) })
+        // The design page marks four rows removed or hidden, TASK-809 a fifth; each names its decision.
+        assertEquals("rows removed or hidden by a named decision", 5, BEFORE.count { it.decision != null })
+        assertEquals("rows dropped outright", listOf("2", "4", "8"), BEFORE.filter { it.place == null }.map { it.decision!!.take(1) })
 
         val root = MainSourceTree.root()
         val unplaced = ChatsPlace.entries.filter { p ->

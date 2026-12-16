@@ -48,20 +48,20 @@ internal fun addressLines(hex: String): String =
     hex.chunked(GROUP).chunked(GROUPS_PER_LINE).joinToString("\n") { it.joinToString(" ") }
 
 /**
- * TASK-470: the contact's address and our own — the LXMF destination the
- * CLI prints as `lxmf_destination=` and takes in `/to` — so a contact can be
- * matched to a node by eye. A tap copies the bare value. TASK-676: the last
- * group of the contact card, with the copy glyph at the row's end.
+ * TASK-470: the contact's address — the LXMF destination the CLI prints as
+ * `lxmf_destination=` and takes in `/to` — so a contact can be matched to a
+ * node by eye. A tap copies the bare value. TASK-676: the last group of the
+ * contact card, with the copy glyph at the row's end. TASK-809 (decided
+ * 2026-12-16): our own permanent address is not here; it is in About,
+ * behind a reveal.
  */
 @Composable
-internal fun VerifyAddresses(peerHashHex: String, ownHashHex: String) {
+internal fun VerifyAddresses(peerHashHex: String) {
     SettingsGroup(
-        label = stringResource(R.string.peer_addresses_label),
         footer = stringResource(R.string.peer_addresses_footer),
         modifier = Modifier.placeTag(ChatsPlace.PEER_ADDRESSES),
     ) {
         AddressRow(stringResource(R.string.verify_peer_address), peerHashHex)
-        AddressRow(stringResource(R.string.verify_own_address), ownHashHex)
     }
 }
 
@@ -111,9 +111,6 @@ private fun AddressRow(label: String, hex: String) {
 @Composable
 private fun VerifyAddressesPreview() {
     MinPreviewSurface {
-        VerifyAddresses(
-            peerHashHex = "c99781df2ad95eedab7f60a32fabce57e29f8d41707a895d",
-            ownHashHex = "5e0d9b21c4a8f3760e1d2b9a4c7f8e3d6a5b0c1f2e9d8a74",
-        )
+        VerifyAddresses(peerHashHex = "c99781df2ad95eedab7f60a32fabce57e29f8d41707a895d")
     }
 }

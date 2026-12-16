@@ -165,12 +165,12 @@ fun NetSettingsScreen(
                 // TASK-474: a VPN over Min drops what the Wi-Fi neighbours send.
                 if (wifiVpnHint(ui.wifiOn, vpnCovers)) WifiVpnHintRow(Modifier.settingTag(Setting.VPN_HINT))
                 // TASK-579: Bluetooth is a condition of using Min, shown, not switched.
+                // TASK-811: nothing at its end ("Always" read as "could be off").
                 SettingsRow(
                     title = stringResource(R.string.net_ble_title),
                     modifier = Modifier.settingTag(Setting.BLUETOOTH),
                     subtitle = stringResource(R.string.net_ble_sub),
                     icon = MinIcons.Bluetooth,
-                    trailing = Trailing.Value(stringResource(R.string.settings_always), opens = false),
                 )
                 // TASK-395: what stops the radio; the gate screen covers the
                 // causes a person fixes, so here it is the rest (radio refused).
@@ -197,22 +197,18 @@ fun NetSettingsScreen(
 /**
  * Unit 10: the relay row — not a transport but the phone's role in the
  * network. Decided 2026-12-07: no switch — everyone helps the network, and
- * [RelayConditionsRows] below are the limits. TASK-674 (2.1/2.2): "Always"
- * at its end instead of a switch that would promise it turns off; the line
- * under it is the rule as it stands, the explanation is in its (i).
+ * [RelayConditionsRows] below are the limits. TASK-811 (decided 2026-12-16):
+ * nothing at its end — "Always" (TASK-674) read as a state that could be
+ * switched off. The line under it is the rule as it stands, the
+ * explanation is in its (i).
  */
 @Composable
 private fun RelayRow(conditions: RelayConditions) {
     SettingsRow(
         title = stringResource(R.string.net_relay_title),
         modifier = Modifier.settingTag(Setting.RELAY),
-        subtitle = if (conditions.onlyWhenCharging) {
-            stringResource(R.string.net_relay_state_charging)
-        } else {
-            stringResource(R.string.net_relay_state_battery, conditions.minBatteryPercent)
-        },
+        subtitle = stringResource(R.string.net_relay_state_battery, conditions.minBatteryPercent),
         icon = MinIcons.ViaRelay,
-        trailing = Trailing.Value(stringResource(R.string.settings_always), opens = false),
         info = InfoCard(MinIcons.ViaRelay, R.string.net_relay_title, listOf(R.string.net_relay_info_1, R.string.net_relay_info_2)),
     )
 }
@@ -239,7 +235,6 @@ private fun ConnectionPreview() {
                     title = stringResource(R.string.net_ble_title),
                     subtitle = stringResource(R.string.net_ble_sub),
                     icon = MinIcons.Bluetooth,
-                    trailing = Trailing.Value(stringResource(R.string.settings_always), opens = false),
                 )
             }
             SettingsGroup(label = stringResource(R.string.net_relay_label)) {

@@ -42,7 +42,8 @@ class EveryCopyGoesThroughOneNoticeTest {
             }
         }
         println("every_copy_goes_through_one_notice: examined ${files.size} files, clipboard writers $writers")
-        assertTrue("only ${writers.size} clipboard writers found: $writers — the scan misses a shape", writers.size >= 5)
+        // Four known sites since TASK-809 took the address copy off Account (About copies through CopyFeedback.kt).
+        assertTrue("only ${writers.size} clipboard writers found: $writers — the scan misses a shape", writers.size >= 4)
         assertEquals("these copy without confirming through MinNotices.copied/CopyFeedback", emptyList<String>(), unconfirmed)
         assertEquals("these say \"copied\" by themselves (use MinNotices.copied)", emptyList<String>(), saysCopied)
 

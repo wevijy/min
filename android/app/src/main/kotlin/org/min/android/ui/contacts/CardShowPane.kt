@@ -38,7 +38,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,8 +60,9 @@ import org.min.android.ui.theme.QrPaper
 import org.min.android.ui.theme.minColors
 
 /**
- * TASK-396 (artboard `Card`): my card as a loop of QR frames, my name and
- * short address, and the two other carriers. "Link" copies the card link and
+ * TASK-396 (artboard `Card`): my card as a loop of QR frames, my name, and
+ * the two other carriers. TASK-809: no piece of the permanent address under
+ * the name — the card is what is handed out. "Link" copies the card link and
  * confirms it on the button itself (TASK-391: Android 13+ shows its own
  * clipboard overlay, a toast on top would be a second one).
  */
@@ -110,12 +110,6 @@ internal fun CardShowPane(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
-            )
-            Text(
-                me.hashGrouped.split(" ").take(3).joinToString(" "),
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                modifier = Modifier.padding(top = MinSpacing.s4),
             )
         }
     }

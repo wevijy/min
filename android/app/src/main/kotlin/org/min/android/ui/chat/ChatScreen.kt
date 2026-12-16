@@ -14,6 +14,7 @@ import org.min.android.ui.components.NewMessagesPill
 import org.min.android.ui.components.UnderGlassBar
 import org.min.android.ui.components.rememberUndoableDelete
 import android.content.Context
+import android.net.Uri
 import org.min.android.ui.components.sameDay
 import org.min.android.ui.components.longDate
 import androidx.activity.compose.BackHandler
@@ -206,6 +207,8 @@ fun ChatScreen(
     // TASK-727: the picked photo and the choices in its preview outlive a
     // recreated activity (rotation, theme): a view model of the screen.
     val pendingPhoto = rememberPendingPhoto(peerHashHex)
+    // TASK-810: a photo picked as "File" waits for its "Remove metadata" choice.
+    val pendingFile = rememberPendingFile(peerHashHex)
 
     // TASK-190: reading the picked file and re-encoding the image run off the
     // main thread — a camera photo is megabytes and a decode+encode pass.
@@ -270,12 +273,9 @@ fun ChatScreen(
     // TASK-334: "File" in the paperclip goes by reference, whatever its
     // size: the picked file's descriptor is sealed by the core, never read
     // into the heap, and the recipient pulls the content.
-    val pickFile = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent(),
-    ) { uri ->
-        if (uri != null) guardedSend {
-            // TASK-715: byte for byte unless the setting removes a photo's metadata.
-            val removeLocation = MinApp.from(ctx).stripPhotoMetadata
+    // TASK-715, TASK-810: byte for byte unless the per-send flag removes a photo's metadata.
+    val sendPickedFile: (Uri, Boolean) -> Unit = { uri, removeLocation ->
+        guardedSend {
             // TASK-457: in Saved the file is sealed the same way and a note names it.
             if (isSaved) {
                 nodeVm.messaging.saveNoteFile(peerHashHex, uri, draft.trim(), removeLocation)
@@ -284,6 +284,15 @@ fun ChatScreen(
             }
             draft = ""
             pendingReply = null
+        }
+    }
+    val pickFile = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        // TASK-810: a photo asks whether to remove its metadata; anything else goes at once.
+        if (uri != null) pickScope.launch {
+            val photo = photoPicked(ctx.contentResolver, uri)
+            if (photo != null) pendingFile.show(photo) else sendPickedFile(uri, false)
         }
     }
     // TASK-335 / TASK-415: the open picture and video live in the process
@@ -858,6 +867,10 @@ fun ChatScreen(
                 sendPicture(picked.uri, type, bytes, choice)
             }
         }
+
+        // TASK-810: the "Remove metadata" choice of a photo picked as "File";
+        // its Send goes through guardedSend too.
+        FileSendHost(pendingFile, onSend = sendPickedFile)
 
         // SEC-15 TOFU: confirmation dialog before the 1st send
         // to an unverified contact. "Send" → ack + run

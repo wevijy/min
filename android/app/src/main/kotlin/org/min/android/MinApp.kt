@@ -630,15 +630,14 @@ class MinApp : Application() {
     val relayForwarding: Boolean get() = true
 
     /**
-     * TASK-435: when relay may run — "only while charging", the battery
-     * threshold, TASK-666 the daily budget over metered data. Not in
+     * TASK-435: when relay may run — the battery threshold (TASK-811: the
+     * only battery limit), TASK-666 the daily budget over metered data. Not in
      * `config.toml`: they travel with
      * every power push ([setPowerStateAsync]), so a change applies at once,
      * without a node restart.
      */
     var relayConditions: RelayConditions
         get() = RelayConditions(
-            onlyWhenCharging = prefs.getBoolean(KEY_RELAY_ONLY_CHARGING, false),
             minBatteryPercent = RelayConditions.threshold(
                 prefs.getInt(KEY_RELAY_MIN_BATTERY, RelayConditions.DEFAULT_THRESHOLD),
             ),
@@ -648,7 +647,6 @@ class MinApp : Application() {
         )
         set(value) {
             prefs.edit()
-                .putBoolean(KEY_RELAY_ONLY_CHARGING, value.onlyWhenCharging)
                 .putInt(KEY_RELAY_MIN_BATTERY, value.minBatteryPercent)
                 .putInt(KEY_RELAY_METERED_BUDGET_MB, value.meteredBudgetMb)
                 .apply()
@@ -860,18 +858,6 @@ class MinApp : Application() {
         get() = prefs.getBoolean(KEY_ASK_NO_FORWARD, false)
         set(value) = prefs.edit().putBoolean(KEY_ASK_NO_FORWARD, value).apply()
 
-    /**
-     * TASK-715 (decisions 2026-12-13, 2026-12-14): remove a photo's
-     * metadata (place, camera, time; `PhotoMetadata`) from what the
-     * paperclip's "File" sends. Default **OFF**: "File" goes byte for byte,
-     * as the person picked it. TASK-750: named for what it does since; it
-     * was `removeFileLocation` (key `remove_file_location`) when it removed
-     * only the place ([migrateRenamedKeys]).
-     */
-    var stripPhotoMetadata: Boolean
-        get() = prefs.getBoolean(KEY_STRIP_PHOTO_METADATA, false)
-        set(value) = prefs.edit().putBoolean(KEY_STRIP_PHOTO_METADATA, value).apply()
-
     // MSGR-PROFILE: sealed (SEC-1c) ProfileStore for the self status of the active
     // identity — the same "profile.*" namespace as IdentityScreen/NodeViewModel
     // (Keystore AES-256-GCM). Read on the status re-push after the node starts.
@@ -981,7 +967,9 @@ class MinApp : Application() {
      * "Nearby only" / "Nearby and over the internet"; null until given.
      * Kept apart from [tcpOn], which mirrors the active nodes and is
      * rewritten by [MinService] on every transport change: the answer is
-     * what TASK-659 reads when it brings the built-in nodes.
+     * what TASK-659 reads when it brings the built-in nodes. TASK-804 (decided
+     * 2026-12-16): onboarding no longer asks it, so it stays null until
+     * TASK-659 asks again.
      */
     var internetChosen: Boolean?
         get() = if (prefs.contains(KEY_INTERNET_CHOSEN)) prefs.getBoolean(KEY_INTERNET_CHOSEN, false) else null
@@ -1032,7 +1020,8 @@ class MinApp : Application() {
         const val KEY_SELF_SCRSEC = "self_screen_security" // SCRSEC-2 B (default OFF)
         const val KEY_BACKGROUND_DELIVERY = "background_delivery" // FT-net4 (default ON)
         const val KEY_VOICE_SPEED = "voice_speed" // TASK-662 (default 1x)
-        const val KEY_RELAY_ONLY_CHARGING = "relay_only_charging" // TASK-435 (default OFF)
+        /** TASK-811: "Only while charging" (TASK-435), retired; read once by [migrateRenamedKeys], then removed. */
+        const val KEY_RELAY_ONLY_CHARGING_RETIRED = "relay_only_charging"
         const val KEY_RELAY_MIN_BATTERY = "relay_min_battery" // TASK-435 (default 20, TASK-579)
         const val KEY_RELAY_METERED_BUDGET_MB = "relay_metered_budget_mb" // TASK-666 (default 50)
         const val KEY_RELAY_METERED_DAY = "relay_metered_day" // TASK-666: epoch day of the count
@@ -1041,23 +1030,38 @@ class MinApp : Application() {
         const val KEY_SEND_READ_RECEIPTS = "send_read_receipts" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_TYPING = "send_typing_markers" // MSGR-TYPING (default ON)
         const val KEY_ASK_NO_FORWARD = "ask_no_forward" // FWD-POLICY (default OFF)
-        const val KEY_STRIP_PHOTO_METADATA = "strip_photo_metadata" // TASK-715, TASK-750 (default OFF)
+        /**
+         * TASK-810: the Privacy switch "Remove metadata from photos" (TASK-715,
+         * TASK-750), retired — the choice is made on each send of a photo as
+         * "File". Not read; [migrateRenamedKeys] removes it.
+         */
+        const val KEY_STRIP_PHOTO_METADATA = "strip_photo_metadata"
 
-        /** TASK-750: [KEY_STRIP_PHOTO_METADATA]'s key before the rename; read once, then removed. */
+        /** TASK-750: [KEY_STRIP_PHOTO_METADATA]'s key before the rename; retired with it. */
         const val KEY_REMOVE_FILE_LOCATION_OLD = "remove_file_location"
 
         /**
-         * TASK-750: the value of a key renamed since an earlier version
-         * moves to its new name, once; the old key goes. A value already
-         * under the new name wins. One commit, before anything reads it.
+         * Keys an earlier version stored and this one no longer reads
+         * (TASK-750 began it with a rename). TASK-811: a retired key is read
+         * once into what replaces it, then goes. TASK-810: a retired key with
+         * nothing to replace it just goes. One commit, before anything reads it.
          */
         fun migrateRenamedKeys(prefs: SharedPreferences) {
-            if (!prefs.contains(KEY_REMOVE_FILE_LOCATION_OLD)) return
+            val photoSwitch = prefs.contains(KEY_REMOVE_FILE_LOCATION_OLD) || prefs.contains(KEY_STRIP_PHOTO_METADATA)
+            val chargingOnly = prefs.contains(KEY_RELAY_ONLY_CHARGING_RETIRED)
+            if (!photoSwitch && !chargingOnly) return
             val edit = prefs.edit()
-            if (!prefs.contains(KEY_STRIP_PHOTO_METADATA)) {
-                edit.putBoolean(KEY_STRIP_PHOTO_METADATA, prefs.getBoolean(KEY_REMOVE_FILE_LOCATION_OLD, false))
+            // TASK-810 (decided 2026-12-16): the photo switch left Privacy; each send asks.
+            if (photoSwitch) edit.remove(KEY_REMOVE_FILE_LOCATION_OLD).remove(KEY_STRIP_PHOTO_METADATA)
+            // TASK-811 (decided 2026-12-16): "Only while charging" is gone. Its threshold
+            // was unused while it was on, so such a phone takes the default one.
+            if (chargingOnly) {
+                if (prefs.getBoolean(KEY_RELAY_ONLY_CHARGING_RETIRED, false)) {
+                    edit.putInt(KEY_RELAY_MIN_BATTERY, RelayConditions.DEFAULT_THRESHOLD)
+                }
+                edit.remove(KEY_RELAY_ONLY_CHARGING_RETIRED)
             }
-            edit.remove(KEY_REMOVE_FILE_LOCATION_OLD).commit()
+            edit.commit()
         }
         const val KEY_WIFI_ON = "wifi_on" // FT-net4 bug-3 (default ON, TASK-579)
         const val KEY_BT_ENABLE_DECLINED = "bt_enable_declined" // TASK-450 (default OFF)

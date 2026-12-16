@@ -61,7 +61,6 @@ class AccountSettingsTest {
             .putBoolean(MinApp.KEY_SEND_TYPING, false)
             .putBoolean(MinApp.KEY_ASK_NOSS, false)
             .putBoolean(MinApp.KEY_ASK_NO_FORWARD, true)
-            .putBoolean(MinApp.KEY_STRIP_PHOTO_METADATA, true)
             .commit()
         sealed().putString(MinApp.KEY_NODE_ADDRS, "node.example:4242\n10.0.0.2:4242")
         sealed().putString(MinApp.KEY_PROP_NODE, deliveryNode)
@@ -88,7 +87,6 @@ class AccountSettingsTest {
         prefs.getBoolean(MinApp.KEY_SEND_TYPING, true),
         prefs.getBoolean(MinApp.KEY_ASK_NOSS, true),
         prefs.getBoolean(MinApp.KEY_ASK_NO_FORWARD, false),
-        prefs.getBoolean(MinApp.KEY_STRIP_PHOTO_METADATA, false),
         sealed().getString(MinApp.KEY_NODE_ADDRS),
         sealed().getString(MinApp.KEY_PROP_NODE),
         ChatPinStore(sealed()).pinned(),
@@ -144,12 +142,48 @@ class AccountSettingsTest {
         assertEquals(
             "the phone's switches and nodes stay, the old account's pins and the rest go",
             listOf(
-                false, false, false, true, true,
+                false, false, false, true,
                 "node.example:4242\n10.0.0.2:4242", deliveryNode,
                 emptySet<String>(), false, false, null, null, null,
             ),
             got,
         )
+    }
+
+    /**
+     * TASK-810: a backup made while the photo switch existed carries it among
+     * its switches. The switch is retired; the backup still restores the
+     * rest, and the retired switch is not written back.
+     */
+    @Test
+    fun an_old_backup_with_the_retired_photo_switch_still_restores() {
+        val out = java.io.ByteArrayOutputStream()
+        java.io.DataOutputStream(out).use { data ->
+            fun text(t: String) = t.toByteArray(Charsets.UTF_8).let { data.writeInt(it.size); data.write(it) }
+            data.writeByte(1)
+            data.writeInt(1)
+            text(MinApp.KEY_NODE_ADDRS)
+            text("node.example:4242")
+            val switches = listOf(
+                MinApp.KEY_SEND_READ_RECEIPTS to false,
+                MinApp.KEY_SEND_TYPING to false,
+                MinApp.KEY_ASK_NOSS to false,
+                MinApp.KEY_ASK_NO_FORWARD to true,
+                "strip_photo_metadata" to true,
+            )
+            data.writeInt(switches.size)
+            for ((k, v) in switches) {
+                text(k)
+                data.writeBoolean(v)
+            }
+        }
+        anotherPhone(fresh = true)
+        val applied = AccountSettings.restoreSnapshot(out.toByteArray(), prefs, sealed())
+        assertEquals("the snapshot is applied", true, applied != null)
+        assertEquals("node.example:4242", sealed().getString(MinApp.KEY_NODE_ADDRS))
+        assertEquals(true, prefs.getBoolean(MinApp.KEY_ASK_NO_FORWARD, false))
+        assertEquals(false, prefs.getBoolean(MinApp.KEY_SEND_READ_RECEIPTS, true))
+        assertEquals("the retired switch is not written back", false, prefs.contains(MinApp.KEY_STRIP_PHOTO_METADATA))
     }
 
     /** A cut snapshot changes nothing and does not count as put in place. */
