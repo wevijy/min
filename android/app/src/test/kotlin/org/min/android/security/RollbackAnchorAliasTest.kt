@@ -75,15 +75,15 @@ class RollbackAnchorAliasTest {
 
     private val tagKey = TagKey().apply { create() }
 
-    private fun tagOf(name: String): String = AnchorTags(tagKey, Aliases(mutableSetOf())).tag(name)!!
+    private fun tagOf(name: String): String = AnchorTags(tagKey, Aliases(mutableSetOf())).tag(name)
 
     private fun keys(aliases: Aliases, name: String = NAME) = KeystoreAnchorKeys(name, tagOf(name), aliases)
 
     private fun move(aliases: Aliases) = KeystoreAnchorKeys.moveNamedAliases(::tagOf, aliases)
 
     /** A start as the service makes it ([AnchorStart]): the move, then the check, whatever the move did. */
-    private fun start(aliases: Aliases, file: File, key: TagKey = tagKey): AnchorVerdict =
-        runBlocking { AnchorStart(AnchorTags(key, aliases), aliases).check(NAME, file) }
+    private fun start(aliases: Aliases, file: File, key: TagKey = tagKey, name: String = NAME): AnchorVerdict =
+        runBlocking { AnchorStart(AnchorTags(key, aliases), aliases).check(name, file) }
 
     /** The detector: aliases that hold an account's name. */
     private fun naming(set: Set<String>) = set.filter { alias -> NAMES.any { it in alias } }.sorted()
@@ -232,7 +232,7 @@ class RollbackAnchorAliasTest {
         key.secret = null
         assertEquals(AnchorVerdict.ROLLED_BACK, start(Aliases(set), file, key))
         assertEquals(1, file.forgets)
-        assertEquals("a new key after the drop, not before", 2, key.made)
+        assertEquals("one new key", 2, key.made)
         assertEquals("the anchor starts over under it", AnchorVerdict.INTACT, start(Aliases(set), file, key))
         assertEquals(1, file.forgets)
     }
@@ -259,6 +259,95 @@ class RollbackAnchorAliasTest {
         assertEquals(AnchorVerdict.UNANCHORED, start(Aliases(set), file, key))
         assertEquals(0, file.forgets)
         assertEquals(1L, file.generation)
+        assertTrue("the account the lost anchor named still owes", "min_rollback_owed_${"ab".repeat(16)}" in set)
+    }
+
+    /** Markers of a lost key that must be gone once every account paid. */
+    private fun markers(set: Set<String>) = set.filter { it.startsWith("min_rollback_") }
+
+    /** Two accounts anchored at 2 each under [key], on [set]. */
+    private fun twoAnchored(key: TagKey, set: MutableSet<String>): Pair<File, File> {
+        val a = File(0)
+        val b = File(0)
+        repeat(2) {
+            start(Aliases(set), a, key, NAME)
+            start(Aliases(set), b, key, OTHER_NAME)
+        }
+        assertEquals("scene: both anchored at 2", 2L to 2L, a.generation to b.generation)
+        return a to b
+    }
+
+    /**
+     * The tag key is lost beside the anchors of two accounts: each reads
+     * as rolled back at its next start, not only the first to start.
+     */
+    @Test
+    fun every_account_a_lost_key_anchored_reads_as_rolled_back() {
+        val key = TagKey()
+        val set = mutableSetOf<String>()
+        val (a, b) = twoAnchored(key, set)
+        key.secret = null
+        assertEquals("first account", AnchorVerdict.ROLLED_BACK, start(Aliases(set), a, key, NAME))
+        assertEquals("second account", AnchorVerdict.ROLLED_BACK, start(Aliases(set), b, key, OTHER_NAME))
+        assertEquals(1 to 1, a.forgets to b.forgets)
+        assertEquals(AnchorVerdict.INTACT, start(Aliases(set), a, key, NAME))
+        assertEquals(AnchorVerdict.INTACT, start(Aliases(set), b, key, OTHER_NAME))
+        assertEquals("every debt paid", emptyList<String>(), markers(set))
+        assertEquals("one anchor per account", 2, set.size)
+    }
+
+    /** Control: a rename without a lost key is unanchored, as before: nothing is dropped. */
+    @Test
+    fun a_rename_without_a_lost_key_drops_nothing() {
+        val key = TagKey()
+        val set = mutableSetOf<String>()
+        val (a, _) = twoAnchored(key, set)
+        assertEquals(AnchorVerdict.UNANCHORED, start(Aliases(set), a, key, "Alice Renamed"))
+        assertEquals(0, a.forgets)
+        assertEquals(emptyList<String>(), markers(set))
+    }
+
+    /**
+     * The first start after the key is lost is cut at every change it makes
+     * in the Keystore; the next starts still take both accounts as rolled
+     * back. A debt is left over only by the cut between the anchor and the
+     * pay: an over-count, never one too few.
+     */
+    @Test
+    fun a_cut_anywhere_in_the_rekey_loses_no_debt() {
+        val wholeSet = mutableSetOf<String>()
+        val wholeKey = TagKey()
+        val (wa, _) = twoAnchored(wholeKey, wholeSet)
+        wholeKey.secret = null
+        val whole = Aliases(wholeSet)
+        start(whole, wa, wholeKey, NAME)
+        assertTrue("control: the first start changes the Keystore (${whole.changes})", whole.changes >= 8)
+        var cuts = 0
+        var overs = 0
+        for (cutAt in 0 until whole.changes) {
+            val scene = "cut at change $cutAt"
+            val key = TagKey()
+            val set = mutableSetOf<String>()
+            val (a, b) = twoAnchored(key, set)
+            key.secret = null
+            val cutting = Aliases(set, cutAt = cutAt)
+            runCatching { start(cutting, a, key, NAME) }
+            if (cutting.cut) cuts++
+            start(Aliases(set), a, key, NAME)
+            assertTrue("$scene: first account forgets (${a.forgets})", a.forgets in 1..2)
+            assertEquals("$scene: second account", AnchorVerdict.ROLLED_BACK, start(Aliases(set), b, key, OTHER_NAME))
+            assertEquals("$scene", 1, b.forgets)
+            assertEquals("$scene", AnchorVerdict.INTACT, start(Aliases(set), a, key, NAME))
+            assertEquals("$scene", AnchorVerdict.INTACT, start(Aliases(set), b, key, OTHER_NAME))
+            val left = markers(set)
+            assertTrue(
+                "$scene: at most one debt over, never a cut rekey: $left",
+                left.size <= 1 && left.all { "owed" in it },
+            )
+            if (left.isNotEmpty()) overs++
+        }
+        assertEquals("a debt over only for the cut between the anchor and the pay", 1, overs)
+        assertEquals("every cut point fired", whole.changes, cuts)
     }
 
     private companion object {
@@ -268,5 +357,6 @@ class RollbackAnchorAliasTest {
         const val RENAMED = "Old_Name"
         val NAMES = listOf(NAME, RENAMED)
         const val OTHER = "min_sec1c_prefs_master"
+        const val OTHER_NAME = "Bob K"
     }
 }

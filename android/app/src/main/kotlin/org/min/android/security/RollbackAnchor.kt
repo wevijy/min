@@ -79,10 +79,10 @@ object RollbackAnchor {
     }
 
     /**
-     * TASK-782: the check when the key that tags the anchors is gone while
-     * anchors tagged by it stay ([AnchorTags]): no generation can be read,
-     * and no evidence here is what a rollback that took the key would
-     * leave, so a file that was anchored once is taken as rolled back.
+     * TASK-782: the check of an account whose anchors went with a lost tag
+     * key ([AnchorTags]): no generation can be read, and no evidence here is
+     * what a rollback that took the key would leave, so a file that was
+     * anchored once is taken as rolled back.
      */
     suspend fun checkUntagged(file: AnchorFile): AnchorVerdict {
         if (file.generation() <= 0) return AnchorVerdict.UNANCHORED
@@ -131,47 +131,89 @@ object AndroidKeystoreTagKey : AnchorTagKey {
  *
  * The key is made on first use, but not while anchors tagged by a key
  * stay: one that is gone beside them is a rollback's trace or a fault, and
- * a fresh key would read them as absent. Then [tag] is `null`, and
- * [AnchorStart] takes the file as rolled back before it makes a new key.
+ * a fresh key would read them as absent ([lost]). [rekey] leaves, for
+ * each account those anchors named, a debt in the Keystore, and an account
+ * that finds itself unanchored while a debt stands is taken as rolled
+ * back ([AnchorStart]). A debt names the account by its old tag, which
+ * nothing can tie to a name once the key is gone, so the debts are counted,
+ * not matched: each such account pays one. The app's files are not asked
+ * which accounts there are: no list of them exists outside the account
+ * directories, and a rollback of the files is the thing being caught.
  */
 class AnchorTags(private val key: AnchorTagKey, private val aliases: AnchorAliases = AndroidKeystoreAliases) {
 
-    fun tag(name: String): String? {
-        if (!key.exists()) {
-            if (aliases.list().any { it.startsWith(KeystoreAnchorKeys.TAGGED_PREFIX) }) return null
-            key.create()
-        }
+    /** The tag of [name]; the caller replaces a [lost] key first ([AnchorStart]). */
+    fun tag(name: String): String {
+        if (!key.exists()) key.create()
         return key.mac(name.toByteArray(Charsets.UTF_8)).copyOf(TAG_BYTES).joinToString("") { "%02x".format(it) }
     }
 
-    /** A new key, after [RollbackAnchor.checkUntagged] took the file as rolled back. */
-    fun rekey() = key.create()
+    /** The key is gone beside anchors it tagged, or a [rekey] was cut. */
+    fun lost(): Boolean {
+        val held = aliases.list()
+        return REKEYING in held || (!key.exists() && held.any { it.startsWith(KeystoreAnchorKeys.TAGGED_PREFIX) })
+    }
+
+    /**
+     * A new key; the anchors of the lost one become one debt per account
+     * they named, then go. A cut anywhere is finished by the next call:
+     * [REKEYING] stands until the end, and each step is idempotent.
+     */
+    fun rekey() {
+        if (!aliases.contains(REKEYING)) aliases.generate(REKEYING)
+        if (!key.exists()) key.create()
+        val orphans = aliases.list().filter { it.startsWith(KeystoreAnchorKeys.TAGGED_PREFIX) }
+        for (old in orphans.map { it.removePrefix(KeystoreAnchorKeys.TAGGED_PREFIX).substringBefore('_') }.toSet()) {
+            if (!aliases.contains(OWED_PREFIX + old)) aliases.generate(OWED_PREFIX + old)
+        }
+        orphans.forEach(aliases::delete)
+        aliases.delete(REKEYING)
+    }
+
+    /** One debt left by a [rekey], or `null` when none stands. */
+    fun debt(): String? = aliases.list().firstOrNull { it.startsWith(OWED_PREFIX) }
 
     private companion object {
         /** 128 bits of the MAC name an account. */
         const val TAG_BYTES = 16
+
+        /** A [rekey] in progress. Neither marker starts with an anchor prefix. */
+        const val REKEYING = "min_rollback_rekeying"
+        const val OWED_PREFIX = "min_rollback_owed_"
     }
 }
 
 /**
- * TASK-782: the anchor's check as a node start makes it: aliases an earlier
- * build named by an account move to the tag first (a move that fails does
- * not stop the check, which reads both), then the check under the tag.
- * With the tag key gone beside its anchors the file is taken as rolled
- * back once, and the anchor starts over under a new key.
+ * TASK-782: the anchor's check as a node start makes it. A lost tag key is
+ * replaced first ([AnchorTags.rekey]); aliases an earlier build named by an
+ * account move to the tag (a move that fails does not stop the check,
+ * which reads both); then the check under the tag. An account with an
+ * anchored file and no anchor under its tag while a debt of a lost key
+ * stands is taken as rolled back once, pays the debt and is anchored
+ * anew. Without a debt the same state stays unanchored, as after a rename.
  */
 class AnchorStart(private val tags: AnchorTags, private val aliases: AnchorAliases = AndroidKeystoreAliases) {
 
     suspend fun check(identity: String, file: AnchorFile): AnchorVerdict {
+        if (tags.lost()) {
+            Timber.e("TASK-782: the anchor tag key is gone beside its anchors; their accounts read as rolled back")
+            tags.rekey()
+        }
         runCatching { KeystoreAnchorKeys.moveNamedAliases(tags::tag, aliases) }
             .onFailure { Timber.w(it, "TASK-782: anchor aliases named by an account not moved") }
-        tags.tag(identity)?.let { return RollbackAnchor.check(file, KeystoreAnchorKeys(identity, it, aliases)) }
-        Timber.e("TASK-782: the anchor tag key is gone beside its anchors; the file is taken as rolled back")
-        val verdict = RollbackAnchor.checkUntagged(file)
-        tags.rekey()
-        val tag = tags.tag(identity) ?: return verdict
-        RollbackAnchor.check(file, KeystoreAnchorKeys(identity, tag, aliases))
-        return verdict
+        val tag = tags.tag(identity)
+        val keys = KeystoreAnchorKeys(identity, tag, aliases)
+        val debt = tags.debt()
+        if (debt != null && keys.held().isEmpty() && file.generation() > 0) {
+            // Forget, anchor, then pay: a cut can make an account forget or
+            // pay twice over, leaving a debt over (one more start of an
+            // unanchored file reads as rolled back), never one too few.
+            val verdict = RollbackAnchor.checkUntagged(file)
+            RollbackAnchor.check(file, keys)
+            aliases.delete(debt)
+            return verdict
+        }
+        return RollbackAnchor.check(file, keys)
     }
 }
 
