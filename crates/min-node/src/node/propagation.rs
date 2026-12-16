@@ -453,6 +453,7 @@ pub(super) async fn upload_offline_wire<T: Transport>(
         recipient,
         node_dest,
         keep_payload: item.keep_payload,
+        stamped: stamped_upload,
     };
     if !stamped_upload {
         return upload_envelope(
@@ -515,6 +516,8 @@ pub(super) struct StampedUpload {
     node_dest: [u8; ADDRESS_LEN],
     /// See [`OfflineWire::keep_payload`].
     keep_payload: bool,
+    /// TASK-617: the envelope pays with a stamp, so it needs no name.
+    stamped: bool,
 }
 
 /// The upload leg of P3-C.2 once the envelope is final (stamped when the node
@@ -535,6 +538,7 @@ pub(super) async fn upload_envelope<T: Transport>(
         recipient,
         node_dest,
         keep_payload,
+        stamped,
     } = upload;
     if envelope.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
         warn!(send_id = %send_id, len = envelope.len(),
@@ -582,10 +586,15 @@ pub(super) async fn upload_envelope<T: Transport>(
         &state.paths.path_table,
         store,
     );
+    // TASK-617: a paid envelope goes under a throwaway identity, so the node
+    // does not learn who wrote, unless this node refused it unnamed before.
+    let unnamed = stamped && !state.propagation.named_upload_nodes.contains(&node_dest);
     let leg = crate::client_channel::ClientLeg::Upload {
         envelope,
         send_id: send_id.clone(),
         outbox_id,
+        node: node_dest,
+        unnamed,
     };
     match client_channel::open(
         node_dest,

@@ -1174,6 +1174,7 @@ pub async fn node_loop<T: Transport>(
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
             stamps: Default::default(),
+            named_upload_nodes: HashSet::new(),
         },
         pending_ratchet_links,
         pq_link_state,

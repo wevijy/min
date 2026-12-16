@@ -258,12 +258,39 @@ async fn storage_node_sees_no_recipient_identity() {
     assert_eq!(o.at_b, 1, "B collected its mail");
     assert_eq!(o.left_on_c, 0, "the collected row is gone from C");
     assert!(
-        o.proved_to_c.contains(&o.a_addr),
-        "the instrument sees who proves itself to C: the uploader does"
-    );
-    assert!(
         !o.proved_to_c.contains(&o.b_addr),
         "B proved itself to C: {:?}",
+        o.proved_to_c
+    );
+}
+
+/// TASK-617 point 1: a sender that pays for its upload with a stamp (the
+/// default) raises the upload's Link under an identity made for it alone, so
+/// the storage node learns neither who wrote nor that the writer is the one
+/// it knew from before. The control arm pays with a name (`Identify`): the
+/// same instrument sees A prove itself to C, so it is shown to see it.
+#[tokio::test(start_paused = true)]
+async fn a_stamped_upload_proves_no_identity_to_the_storage_node() {
+    let o = run_scene(true, BACK_AT_MS, ANNOUNCE_SECS).await;
+    assert_eq!(o.mailbox_rows.len(), 1, "the one message lies in a mailbox");
+    assert_eq!(o.at_b, 1, "B collected its mail");
+    assert!(
+        !o.proved_to_c.contains(&o.a_addr),
+        "A proved itself to C: {:?}",
+        o.proved_to_c
+    );
+
+    let identify = |id| {
+        let mut c = hidden(id, ANNOUNCE_SECS);
+        if id == A {
+            c.propagation.upload_auth = min_node::config::UploadAuth::Identify;
+        }
+        c
+    };
+    let o = run_scene_with(true, BACK_AT_MS, &identify).await;
+    assert!(
+        o.proved_to_c.contains(&o.a_addr),
+        "an uploader paying with its name proves itself: {:?}",
         o.proved_to_c
     );
 }
