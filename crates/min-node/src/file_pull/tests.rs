@@ -594,9 +594,10 @@ fn stale_restarts_without_progress_back_off_and_progress_resets_them() {
 }
 
 /// TASK-706: a pull whose Link failed (the LinkRequest or the PQ upgrade
-/// came to nothing) counts with the stale restarts: the pause is
-/// `PULL_RETRY` while `stale_pause` gives none, then doubles as it does;
-/// a written segment starts the count over.
+/// came to nothing) counts with the stale restarts: the pause doubles as
+/// `stale_pause` does; a written segment starts the count over. TASK-795:
+/// the first failure in a row resumes at once, as a stale end does (it was
+/// `PULL_RETRY`, and a lost `LinkProof` paid it on top of the proof's wait).
 #[test]
 fn failed_links_without_progress_back_off_and_progress_resets_them() {
     let t0 = Instant::now();
@@ -608,18 +609,29 @@ fn failed_links_without_progress_back_off_and_progress_resets_them() {
         pulls.note_opened(LINK, ID, SHAPE, peer, false, t0);
         let (pull, pause) = pulls.end_failed(&LINK, t0).expect("a pull on the Link");
         assert_eq!(pull.file_id, ID);
-        assert!(!pulls.may_start(&ID, false, t0 + pause - Duration::from_millis(1)));
-        assert!(pulls.may_start(&ID, false, t0 + pause));
+        if pause.is_zero() {
+            assert!(
+                pulls.may_start(&ID, false, t0),
+                "the first failure resumes at once"
+            );
+        } else {
+            assert!(!pulls.may_start(&ID, false, t0 + pause - Duration::from_millis(1)));
+            assert!(pulls.may_start(&ID, false, t0 + pause));
+        }
         pulls.note_tapped(&ID);
         pauses.push(pause.as_secs());
     }
-    assert_eq!(pauses, [30, 30, 60, 120, 240, 480, 900, 900]);
+    assert_eq!(pauses, [0, 30, 60, 120, 240, 480, 900, 900]);
 
     pulls.note_opened(LINK, ID, SHAPE, peer, false, t0);
     pulls.note_asked(&LINK, 0, t0);
     pulls.note_written(&LINK, MIB, t0);
     let (_, pause) = pulls.end_failed(&LINK, t0).expect("a pull on the Link");
-    assert_eq!(pause, PULL_RETRY, "a written segment starts the count over");
+    assert_eq!(
+        pause,
+        Duration::ZERO,
+        "a written segment starts the count over"
+    );
     assert!(pulls.end_failed(&LINK, t0).is_none(), "the pull is gone");
 }
 

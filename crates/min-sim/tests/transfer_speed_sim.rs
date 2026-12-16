@@ -56,6 +56,7 @@ use std::time::Duration;
 
 use min_node::config::{Config, TransportMode};
 use min_node::events::FileTransferStatus;
+use min_node::file_pull::PULL_RETRY;
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::trace::{TraceEvent, TraceRecord};
 use min_sim::{
@@ -398,12 +399,22 @@ fn is_file_traffic(ctx: PktCtx) -> bool {
 }
 
 async fn measure(medium: Medium, bytes: u64, seed: u64) -> Row {
-    measure_at_queue(medium, bytes, seed, None).await
+    measure_with(medium, bytes, seed, Knobs::default()).await
 }
 
-/// [`measure`] with the medium's transmitter queue set to `queue` frames.
-async fn measure_at_queue(medium: Medium, bytes: u64, seed: u64, queue: Option<usize>) -> Row {
-    let scenario = scenario(medium, bytes, seed, queue);
+/// What a regular test sets over a row's scene.
+#[derive(Debug, Clone, Copy, Default)]
+struct Knobs {
+    /// The medium's transmitter queue, frames.
+    queue: Option<usize>,
+    /// TASK-795: lose the first `LinkProof` the recipient is sent after
+    /// its first word of the file: the pull's own Link loses its proof.
+    lose_pull_link_proof: bool,
+}
+
+/// [`measure`] with `knobs` over the row's scene.
+async fn measure_with(medium: Medium, bytes: u64, seed: u64, knobs: Knobs) -> Row {
+    let scenario = scenario(medium, bytes, seed, knobs.queue);
     let config_fn = move |id: NodeId| config(id == R1 || id == R2);
     let mut run = spawn_scenario(SpawnArgs {
         scenario: &scenario,
@@ -438,6 +449,9 @@ async fn measure_at_queue(medium: Medium, bytes: u64, seed: u64, queue: Option<u
             }
             // The offer reached the recipient: its first word of the file
             // (a small file is pulled on its own, a large one asks).
+            if tap_ms.is_none() && knobs.lose_pull_link_proof {
+                run.net.drop_pkts_to_with_ctx(B, PktCtx::LinkProof, 1);
+            }
             tap_ms.get_or_insert(at_ms);
             match status {
                 FileTransferStatus::AskToDownload | FileTransferStatus::AskSlow { .. } => {
@@ -701,7 +715,11 @@ async fn the_speed_table_has_a_row_for_every_medium() {
 #[tokio::test(start_paused = true)]
 async fn a_window_under_the_queue_loses_no_frame_to_it() {
     for (medium, depth) in [(Medium::Wifi, 16), (Medium::Ble, 16), (Medium::Ble, 8)] {
-        let row = measure_at_queue(medium, MIB, ROW_SEED, Some(depth)).await;
+        let knobs = Knobs {
+            queue: Some(depth),
+            ..Knobs::default()
+        };
+        let row = measure_with(medium, MIB, ROW_SEED, knobs).await;
         println!("queue {depth}: {}", row.line());
         assert!(
             row.kbps().is_some(),
@@ -715,4 +733,34 @@ async fn a_window_under_the_queue_loses_no_frame_to_it() {
             medium.name()
         );
     }
+}
+
+/// TASK-795 AC#1: the pull's Link loses its `LinkProof` (a point drop, not
+/// a seed that happens to lose it). The pull's first failed Link is raised
+/// again at once, as a stale one is, so the lost proof costs its wait and
+/// one more handshake, not the [`PULL_RETRY`] pause on top (plan §3: 43.7 s
+/// of setup on BLE seed 1, 10 s of proof wait and 30 s of pause). The row
+/// without the drop is the live control: the drop did cost something.
+#[tokio::test(start_paused = true)]
+async fn a_lost_link_proof_costs_one_retry_not_the_pull_pause() {
+    let clean = measure(Medium::TcpLan, MIB, ROW_SEED).await;
+    let knobs = Knobs {
+        lose_pull_link_proof: true,
+        ..Knobs::default()
+    };
+    let lost = measure_with(Medium::TcpLan, MIB, ROW_SEED, knobs).await;
+    println!("clean: {}\nlost proof: {}", clean.line(), lost.line());
+    let clean_setup = clean.setup_ms().expect("the clean pull asked");
+    let lost_setup = lost
+        .setup_ms()
+        .expect("the pull asked after the lost proof");
+    assert!(
+        lost_setup > clean_setup + 1_000,
+        "control: the drop hit the pull's Link: {lost_setup} ms against {clean_setup} ms"
+    );
+    let pause = u64::try_from(PULL_RETRY.as_millis()).expect("ms");
+    assert!(
+        lost_setup < pause,
+        "a lost LinkProof cost {lost_setup} ms of setup, the pause alone is {pause} ms"
+    );
 }
