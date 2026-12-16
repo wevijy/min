@@ -511,11 +511,16 @@ impl ResourceReceiver {
     /// than by the window ceiling. The state lives on the Link, so the driver supplies
     /// it — the core does not know its Link.
     ///
-    /// Clamped to `[window_min, window_max]`: a carried-over window has no right
-    /// to end up above the ceiling the receiver was just created with —
-    /// otherwise a "warm start" would silently cancel the downward tiering.
+    /// TASK-792: carried as far as the path's transmit queue
+    /// ([`Self::set_window_cap`]), and the starting ceiling rises to the
+    /// carried window. Until then it was clamped to the starting ceiling
+    /// [`WINDOW_MAX_SLOW`], so every segment of a file began again at 10 and
+    /// a wire spent 17–19 rounds a segment climbing (`plans/transfer-speed-2026-12.md`
+    /// §3); python-rns carries it unclamped. The very slow tier still lowers
+    /// the ceiling: a fresh receiver has priced no fast round.
     pub fn set_start_window(&mut self, window: usize) {
-        self.window = window.clamp(self.window_min, self.window_max);
+        self.window = window.clamp(self.window_min, self.window_cap);
+        self.window_max = self.window_max.max(self.window);
     }
 
     /// `request_next` with the driver's clock (`:971-973`: `req_sent`,

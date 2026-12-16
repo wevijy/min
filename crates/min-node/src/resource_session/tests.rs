@@ -257,6 +257,62 @@ fn the_window_stays_under_the_narrowest_queue_of_the_path() {
     assert!(at_hop <= HOP, "a hop of {HOP}: window {at_hop}");
 }
 
+/// TASK-792 AC#1: the next Resource of the same Link (the next segment of
+/// a file) starts from the window the last one ended on, past the starting
+/// ceiling [`min_resource::consts::WINDOW_MAX_SLOW`], up to the path's
+/// transmit queue and no further.
+#[test]
+fn a_segment_starts_from_the_last_window_up_to_the_queue() {
+    use min_resource::consts::WINDOW_MAX_SLOW;
+    use min_transport::interface_kind::{BLE_LINK_MTU, TCP_LINK_MTU};
+    use min_transport::InterfaceKind;
+    let dk = [0x39u8; 64];
+    let payload = incompressible(200_000, 0x5EED_0792);
+
+    // The window the second Resource is created with, and the first's last.
+    fn second_starts_at(b: ResourceLinkState, payload: &[u8], tag: u8) -> (usize, usize) {
+        let mut a = ResourceLinkState::new([0x39u8; 64]);
+        let mut b = b;
+        send_one(&mut a, &mut b, payload, tag, 1e-6);
+        let last = b.last_incoming_window.expect("window remembered");
+        let (_h, (ctx, plain)) = a
+            .start_send(payload, &[tag ^ 0x0F; 4], &[tag ^ 0xF0; 4])
+            .expect("start_send");
+        b.route(ctx, &plain, 1.0);
+        let start = b
+            .incoming
+            .values()
+            .next()
+            .expect("receiver created")
+            .window()
+            .0;
+        (last, start)
+    }
+
+    let (last, start) = second_starts_at(
+        ResourceLinkState::new(dk).with_queue_floor_at(TCP_LINK_MTU),
+        &payload,
+        0x71,
+    );
+    assert!(
+        last > WINDOW_MAX_SLOW,
+        "the first climbed past {WINDOW_MAX_SLOW}: {last}"
+    );
+    assert_eq!(start, last, "an all-TCP path carries the window whole");
+
+    let queue = InterfaceKind::Ble.tx_queue_depth();
+    let (last, start) = second_starts_at(
+        ResourceLinkState::new(dk).with_queue_floor_at(BLE_LINK_MTU),
+        &payload,
+        0x72,
+    );
+    assert_eq!(last, queue, "the first climbed to the BLE queue");
+    assert_eq!(
+        start, queue,
+        "the second starts there, not at {WINDOW_MAX_SLOW}"
+    );
+}
+
 #[test]
 fn coupling_roundtrip_100kb() {
     let dk = [0x5Au8; 64];
