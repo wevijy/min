@@ -67,12 +67,8 @@ class ProfileStore(private val prefs: ContactPrefs) {
     /** The value under [key], or `null` when there is none or no key. */
     private fun read(key: String?): String? = key?.let(prefs::getString)
 
-    /**
-     * TASK-773: the tag of [name] in key names: an HMAC under the phone's
-     * secret; `null` while the secret does not open. TASK-782: the rollback
-     * anchor's Keystore aliases name the account by it too.
-     */
-    fun tag(name: String): String? {
+    /** TASK-773: the tag of [name] in key names: an HMAC under the phone's secret. */
+    private fun tag(name: String): String? {
         val secret = tagSecret() ?: return null
         val mac = Mac.getInstance(TAG_MAC)
         mac.init(SecretKeySpec(secret, TAG_MAC))

@@ -915,12 +915,6 @@ class MinApp : Application() {
     }
 
     /**
-     * TASK-782: the tag of account [name] ([ProfileStore.tag]), for names
-     * kept outside the sealed prefs that must not hold the account's name.
-     */
-    fun accountTag(name: String): String? = profileStore.tag(name)
-
-    /**
      * MSGR-PROFILE (unit 16): the micro-avatar of the active identity — bytes
      * that travel to the peer when the chat is opened (`min:avatar`). `null` — no photo
      * is set. The same source that the profile screen draws.

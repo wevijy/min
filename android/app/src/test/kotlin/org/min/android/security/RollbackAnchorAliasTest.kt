@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.security
 
-import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -11,8 +13,10 @@ import org.junit.Test
 /**
  * TASK-782: the rollback anchor's Keystore aliases name the account by its
  * tag, not by its name, and the aliases an earlier build named by the
- * account move over without losing the anchor. The Keystore is a fake by
- * alias, as in [RollbackAnchorTest].
+ * account move over without losing the anchor. The tag's key cannot be
+ * moved by a rollback of the app's files, and one that is gone beside its
+ * anchors reads as a rollback. The Keystore is a fake by alias and a fake
+ * HMAC key, as in [RollbackAnchorTest].
  */
 class RollbackAnchorAliasTest {
 
@@ -57,20 +61,29 @@ class RollbackAnchorAliasTest {
         }
     }
 
-    /** Stands in for the HMAC under the phone's secret: one-way, hex. */
-    private fun tagOf(name: String): String =
-        MessageDigest.getInstance("SHA-256").digest(name.toByteArray()).copyOf(16)
-            .joinToString("") { "%02x".format(it) }
+    /** The HMAC key that tags names; [secret] `null` when there is none. */
+    private class TagKey(var secret: ByteArray? = null) : AnchorTagKey {
+        var made = 0
+        override fun exists(): Boolean = secret != null
+        override fun create() {
+            made++
+            secret = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        }
+        override fun mac(data: ByteArray): ByteArray =
+            Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(secret!!, "HmacSHA256")) }.doFinal(data)
+    }
+
+    private val tagKey = TagKey().apply { create() }
+
+    private fun tagOf(name: String): String = AnchorTags(tagKey, Aliases(mutableSetOf())).tag(name)!!
 
     private fun keys(aliases: Aliases, name: String = NAME) = KeystoreAnchorKeys(name, tagOf(name), aliases)
 
     private fun move(aliases: Aliases) = KeystoreAnchorKeys.moveNamedAliases(::tagOf, aliases)
 
-    /** A start as the service makes it: the move, then the check, which runs whatever the move did. */
-    private fun start(aliases: Aliases, file: File): AnchorVerdict {
-        runCatching { move(aliases) }
-        return runBlocking { RollbackAnchor.check(file, keys(aliases)) }
-    }
+    /** A start as the service makes it ([AnchorStart]): the move, then the check, whatever the move did. */
+    private fun start(aliases: Aliases, file: File, key: TagKey = tagKey): AnchorVerdict =
+        runBlocking { AnchorStart(AnchorTags(key, aliases), aliases).check(NAME, file) }
 
     /** The detector: aliases that hold an account's name. */
     private fun naming(set: Set<String>) = set.filter { alias -> NAMES.any { it in alias } }.sorted()
@@ -166,6 +179,86 @@ class RollbackAnchorAliasTest {
         }
         assertEquals("the file stays at a held generation", 3L, file.generation)
         assertEquals(setOf(3L), keys(Aliases(set)).held())
+    }
+
+    /**
+     * Two starts anchor the file at 2; then the app's files are put back as
+     * they were after the first start, and the rollback does [tamper] to
+     * [key]. What the next start reads, and how many forgets it made.
+     */
+    private fun rolledBack(key: TagKey, tamper: () -> Unit): Pair<AnchorVerdict, Int> {
+        val set = mutableSetOf<String>()
+        val file = File(0)
+        assertEquals(AnchorVerdict.UNANCHORED, start(Aliases(set), file, key))
+        assertEquals(AnchorVerdict.INTACT, start(Aliases(set), file, key))
+        assertEquals("scene: anchored at 2", 2L, file.generation)
+        file.generation = 1
+        tamper()
+        return start(Aliases(set), file, key) to file.forgets
+    }
+
+    /**
+     * The secret of a tag kept in the app's files (as TASK-773's profile
+     * secret) goes back with them; the Keystore key does not. Control: a
+     * tag key that the rollback replaced hides the rollback, as the profile
+     * secret would have.
+     */
+    @Test
+    fun a_rollback_that_replaced_the_files_secret_is_still_seen() {
+        val keystore = TagKey()
+        val replacedInFiles = ByteArray(32) { 7 }
+        assertEquals(
+            "the Keystore key is out of the files' reach",
+            AnchorVerdict.ROLLED_BACK to 1,
+            rolledBack(keystore) { /* the rollback replaces only what lies in the files */ },
+        )
+        val inFiles = TagKey()
+        assertEquals(
+            "control: a tag key in the files, replaced by the rollback, hides it",
+            AnchorVerdict.UNANCHORED to 0,
+            rolledBack(inFiles) { inFiles.secret = replacedInFiles },
+        )
+    }
+
+    /** A tag key gone beside its anchors: the anchors cannot be read, and that reads as a rollback. */
+    @Test
+    fun a_tag_key_gone_beside_its_anchors_reads_as_a_rollback() {
+        val key = TagKey()
+        val set = mutableSetOf<String>()
+        val file = File(0)
+        start(Aliases(set), file, key)
+        start(Aliases(set), file, key)
+        file.generation = 1
+        key.secret = null
+        assertEquals(AnchorVerdict.ROLLED_BACK, start(Aliases(set), file, key))
+        assertEquals(1, file.forgets)
+        assertEquals("a new key after the drop, not before", 2, key.made)
+        assertEquals("the anchor starts over under it", AnchorVerdict.INTACT, start(Aliases(set), file, key))
+        assertEquals(1, file.forgets)
+    }
+
+    /** Control: a fresh install, no anchors and no key, is never anchored, as before. */
+    @Test
+    fun a_fresh_install_is_unanchored_as_before() {
+        val key = TagKey()
+        val set = mutableSetOf<String>()
+        val file = File(0)
+        assertEquals(AnchorVerdict.UNANCHORED, start(Aliases(set), file, key))
+        assertEquals(0, file.forgets)
+        assertEquals(1, key.made)
+        assertEquals(1L, file.generation)
+        assertEquals(1, set.size)
+    }
+
+    /** A key gone beside anchors, on a file never anchored: it starts over, nothing is dropped. */
+    @Test
+    fun a_tag_key_gone_on_a_new_file_starts_over() {
+        val key = TagKey()
+        val set = mutableSetOf("min_anchor_${"ab".repeat(16)}_4")
+        val file = File(0)
+        assertEquals(AnchorVerdict.UNANCHORED, start(Aliases(set), file, key))
+        assertEquals(0, file.forgets)
+        assertEquals(1L, file.generation)
     }
 
     private companion object {

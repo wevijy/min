@@ -5,6 +5,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
 import javax.crypto.KeyGenerator
+import javax.crypto.Mac
+import javax.crypto.SecretKey
 import timber.log.Timber
 import uniffi.min_ffi.NodeApi
 
@@ -75,6 +77,102 @@ object RollbackAnchor {
         held.forEach(keys::delete)
         return verdict
     }
+
+    /**
+     * TASK-782: the check when the key that tags the anchors is gone while
+     * anchors tagged by it stay ([AnchorTags]): no generation can be read,
+     * and no evidence here is what a rollback that took the key would
+     * leave, so a file that was anchored once is taken as rolled back.
+     */
+    suspend fun checkUntagged(file: AnchorFile): AnchorVerdict {
+        if (file.generation() <= 0) return AnchorVerdict.UNANCHORED
+        file.forgetRolledBack()
+        return AnchorVerdict.ROLLED_BACK
+    }
+}
+
+/** The key that tags account names in anchor aliases: the seam the JVM tests fake. */
+interface AnchorTagKey {
+    fun exists(): Boolean
+    fun create()
+    fun mac(data: ByteArray): ByteArray
+}
+
+/** [AnchorTagKey] as a non-exportable HMAC key in `AndroidKeyStore`. */
+object AndroidKeystoreTagKey : AnchorTagKey {
+    private const val KEYSTORE = "AndroidKeyStore"
+    private const val MAC = "HmacSHA256"
+
+    /** Starts with neither anchor prefix, so no anchor reads it as one. */
+    private const val ALIAS = "min_rollback_tag_key"
+
+    private fun keyStore(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+
+    override fun exists(): Boolean = keyStore().containsAlias(ALIAS)
+
+    override fun create() {
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, KEYSTORE)
+        gen.init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN).build())
+        gen.generateKey()
+    }
+
+    override fun mac(data: ByteArray): ByteArray {
+        val key = keyStore().getKey(ALIAS, null) as SecretKey
+        return Mac.getInstance(MAC).apply { init(key) }.doFinal(data)
+    }
+}
+
+/**
+ * TASK-782: the tag that names an account in anchor aliases: an HMAC of the
+ * name under a key that lives in the Keystore and never leaves it. Not the
+ * profile's tag (TASK-773): that one's secret lies in the app's files, and
+ * a rollback of the files that replaced it would move every alias off the
+ * account, so the anchor would read as never set.
+ *
+ * The key is made on first use, but not while anchors tagged by a key
+ * stay: one that is gone beside them is a rollback's trace or a fault, and
+ * a fresh key would read them as absent. Then [tag] is `null`, and
+ * [AnchorStart] takes the file as rolled back before it makes a new key.
+ */
+class AnchorTags(private val key: AnchorTagKey, private val aliases: AnchorAliases = AndroidKeystoreAliases) {
+
+    fun tag(name: String): String? {
+        if (!key.exists()) {
+            if (aliases.list().any { it.startsWith(KeystoreAnchorKeys.TAGGED_PREFIX) }) return null
+            key.create()
+        }
+        return key.mac(name.toByteArray(Charsets.UTF_8)).copyOf(TAG_BYTES).joinToString("") { "%02x".format(it) }
+    }
+
+    /** A new key, after [RollbackAnchor.checkUntagged] took the file as rolled back. */
+    fun rekey() = key.create()
+
+    private companion object {
+        /** 128 bits of the MAC name an account. */
+        const val TAG_BYTES = 16
+    }
+}
+
+/**
+ * TASK-782: the anchor's check as a node start makes it: aliases an earlier
+ * build named by an account move to the tag first (a move that fails does
+ * not stop the check, which reads both), then the check under the tag.
+ * With the tag key gone beside its anchors the file is taken as rolled
+ * back once, and the anchor starts over under a new key.
+ */
+class AnchorStart(private val tags: AnchorTags, private val aliases: AnchorAliases = AndroidKeystoreAliases) {
+
+    suspend fun check(identity: String, file: AnchorFile): AnchorVerdict {
+        runCatching { KeystoreAnchorKeys.moveNamedAliases(tags::tag, aliases) }
+            .onFailure { Timber.w(it, "TASK-782: anchor aliases named by an account not moved") }
+        tags.tag(identity)?.let { return RollbackAnchor.check(file, KeystoreAnchorKeys(identity, it, aliases)) }
+        Timber.e("TASK-782: the anchor tag key is gone beside its anchors; the file is taken as rolled back")
+        val verdict = RollbackAnchor.checkUntagged(file)
+        tags.rekey()
+        val tag = tags.tag(identity) ?: return verdict
+        RollbackAnchor.check(file, KeystoreAnchorKeys(identity, tag, aliases))
+        return verdict
+    }
 }
 
 /** [AnchorFile] on `identity`'s `messages.db`, through FFI. */
@@ -133,10 +231,10 @@ object AndroidKeystoreAliases : AnchorAliases {
 /**
  * [AnchorKeys] in the Keystore: one key per generation, per identity.
  *
- * TASK-782: the alias names the account by its [tag] (TASK-773, an HMAC of
- * the name under the phone's secret), not by the name: aliases live in the
- * keystore database outside the app's directory, a disk image carries them,
- * and an account renamed away left its name there for good. An earlier
+ * TASK-782: the alias names the account by its [tag] ([AnchorTags]), not
+ * by the name: aliases live in the keystore database outside the app's
+ * directory, a disk image carries them, and an account renamed away left
+ * its name there for good. An earlier
  * build's aliases, `min_rollback_anchor_<name>_<generation>`, count as held
  * and go with the rest, so a start whose [moveNamedAliases] did not run or
  * was cut still reads the anchor whole.
