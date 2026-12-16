@@ -569,6 +569,11 @@ fn autosync_runs_again_only_after_the_path_to_the_node_was_lost() {
 ///   manual probe at 100 s did complete, so the path was alive;
 /// - after: the failed sync is retried [`SYNC_RETRY_BASE`] after its end (one
 ///   debt tick of slack) and completes; no third sync — success owes nothing.
+///
+/// TASK-817 (the first failed sync in a row is retried at once): the retry
+/// at once comes while C is still offline and fails too, at 22 s; the one
+/// after it waits [`SYNC_RETRY_BASE`] and completes. Three syncs, two
+/// failures, one completion.
 #[test]
 fn a_failed_start_of_session_sync_is_retried_while_the_path_lives() {
     use min_node::sync_debt::SYNC_RETRY_BASE;
@@ -589,8 +594,8 @@ fn a_failed_start_of_session_sync_is_retried_while_the_path_lives() {
 
     assert_eq!(
         tally.failed_at_ms.len(),
-        1,
-        "the scene must fail the first sync exactly once: {tally:?}"
+        2,
+        "the scene must fail the first sync and its retry at once: {tally:?}"
     );
     assert!(
         tally.linking_at_ms[0] < NODE_OFFLINE_MS,
@@ -602,11 +607,16 @@ fn a_failed_start_of_session_sync_is_retried_while_the_path_lives() {
     );
     assert_eq!(
         (tally.linking, tally.completed),
-        (2, 1),
-        "the failed sync must be retried once and complete: {tally:?}"
+        (3, 1),
+        "the failed sync must be retried at once, then after a pause, and complete: {tally:?}"
     );
-    let failed = tally.failed_at_ms[0];
-    let retry = tally.linking_at_ms[1];
+    let (first_failed, at_once) = (tally.failed_at_ms[0], tally.linking_at_ms[1]);
+    assert!(
+        at_once >= first_failed && at_once <= first_failed + 1_000,
+        "retry at {at_once} ms, failure at {first_failed} ms: expected at once: {tally:?}"
+    );
+    let failed = tally.failed_at_ms[1];
+    let retry = tally.linking_at_ms[2];
     let base = SYNC_RETRY_BASE.as_millis() as u64;
     assert!(
         retry >= failed + base && retry <= failed + base + 1_000,
