@@ -23,7 +23,7 @@ use crate::consts::{
     HMU_WAIT_FACTOR, MAX_PARTS, MAX_PART_RTX_TIMEOUT, MAX_RETRIES, MAX_TRANSFER_SIZE,
     PART_RTX_TIMEOUT, PART_TIMEOUT_FACTOR_AFTER_RTT, PROOF_ECHO_TIME_WAIT, RATE_FAST,
     RATE_VERY_SLOW, RESOURCE_WINDOW_LOG_MAX, RETRY_GRACE_TIME, VERY_SLOW_RATE_THRESHOLD, WINDOW,
-    WINDOW_FLEXIBILITY, WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
+    WINDOW_FLEXIBILITY, WINDOW_MAX, WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{
@@ -246,6 +246,13 @@ pub struct ResourceReceiver {
     /// climb, once the very slow tier fires: there the losses keep the
     /// ceiling down, as in RNS.
     regrow_ceiling: usize,
+    /// TASK-791: the transmit queue of the path, frames: no window, ceiling
+    /// or tier goes above it ([`Self::set_window_cap`]). [`WINDOW_MAX`]
+    /// until the driver says, which caps nothing.
+    window_cap: usize,
+    /// TASK-793: no part of this Resource has been lost yet, so a whole
+    /// round doubles the window instead of adding one.
+    doubling: bool,
     window_min: usize,
     waiting_for_hmu: bool,
     failed: bool,
@@ -370,6 +377,8 @@ impl ResourceReceiver {
             window: WINDOW,
             window_max: WINDOW_MAX_SLOW,
             regrow_ceiling: WINDOW_MAX_SLOW,
+            window_cap: WINDOW_MAX,
+            doubling: true,
             window_min: WINDOW_MIN,
             waiting_for_hmu: false,
             failed: false,
@@ -482,6 +491,21 @@ impl ResourceReceiver {
         self.request_inner(None)
     }
 
+    /// TASK-791: the narrowest transmit queue of the path the parts come
+    /// by, frames. A window above it is cut by the queue: the parts past it
+    /// are dropped before the air and the round waits for the part timer
+    /// (`plans/transfer-speed-2026-12.md` §4.8). The window, its ceiling and
+    /// every tier's ceiling stay at or under `cap` from here on; a cap under
+    /// [`WINDOW_MIN`] lowers the floor with it, and `0` counts as `1`.
+    pub fn set_window_cap(&mut self, cap: usize) {
+        let cap = cap.max(1);
+        self.window_cap = cap;
+        self.window = self.window.min(cap);
+        self.window_max = self.window_max.min(cap);
+        self.window_min = self.window_min.min(cap);
+        self.regrow_ceiling = self.regrow_ceiling.min(cap);
+    }
+
     /// `RES-WARM-WINDOW`: start not from the cold [`WINDOW`], but from the window
     /// with which the previous Resource of the same Link ended
     /// (`Resource.py:216-219` ← `Link.last_resource_window`).
@@ -491,11 +515,16 @@ impl ResourceReceiver {
     /// than by the window ceiling. The state lives on the Link, so the driver supplies
     /// it — the core does not know its Link.
     ///
-    /// Clamped to `[window_min, window_max]`: a carried-over window has no right
-    /// to end up above the ceiling the receiver was just created with —
-    /// otherwise a "warm start" would silently cancel the downward tiering.
+    /// TASK-792: carried as far as the path's transmit queue
+    /// ([`Self::set_window_cap`]), and the starting ceiling rises to the
+    /// carried window. Until then it was clamped to the starting ceiling
+    /// [`WINDOW_MAX_SLOW`], so every segment of a file began again at 10 and
+    /// a wire spent 17–19 rounds a segment climbing (`plans/transfer-speed-2026-12.md`
+    /// §3); python-rns carries it unclamped. The very slow tier still lowers
+    /// the ceiling: a fresh receiver has priced no fast round.
     pub fn set_start_window(&mut self, window: usize) {
-        self.window = window.clamp(self.window_min, self.window_max);
+        self.window = window.clamp(self.window_min, self.window_cap);
+        self.window_max = self.window_max.max(self.window);
     }
 
     /// `request_next` with the driver's clock (`:971-973`: `req_sent`,
@@ -672,9 +701,17 @@ impl ResourceReceiver {
             if self.window == self.window_max && self.window_max < self.regrow_ceiling {
                 self.window_max += 1;
             }
-            // window adapt (`:900-904`)
+            // window adapt (`:900-904`). TASK-793, a deviation from RNS:
+            // until the first loss a whole round doubles the window, up to
+            // the ceiling and so the path's queue, as a TCP slow start
+            // does; from it on, +1 a round as in RNS. Without it a wire
+            // spent most of a segment climbing (`plans/transfer-speed-2026-12.md` §3).
             if self.window < self.window_max {
-                self.window += 1;
+                self.window = if self.doubling {
+                    (self.window * 2).min(self.window_max)
+                } else {
+                    self.window + 1
+                };
                 if (self.window - self.window_min) > (WINDOW_FLEXIBILITY - 1) {
                     self.window_min += 1;
                 }
@@ -768,8 +805,9 @@ impl ResourceReceiver {
         if rate > RATE_FAST && self.fast_rate_rounds < FAST_RATE_THRESHOLD {
             self.fast_rate_rounds += 1; // :915
             if self.fast_rate_rounds == FAST_RATE_THRESHOLD {
-                self.window_max = WINDOW_MAX_FAST; // :918
-                self.regrow_ceiling = WINDOW_MAX_FAST;
+                // TASK-791: the fast tier stops at the path's queue.
+                self.window_max = WINDOW_MAX_FAST.min(self.window_cap); // :918
+                self.regrow_ceiling = self.window_max;
             }
         }
         if self.fast_rate_rounds == 0
@@ -778,9 +816,9 @@ impl ResourceReceiver {
         {
             self.very_slow_rate_rounds += 1; // :921
             if self.very_slow_rate_rounds == VERY_SLOW_RATE_THRESHOLD {
-                self.window_max = WINDOW_MAX_VERY_SLOW; // :924
-                                                        // clamp: window may exceed the new ceiling
-                                                        // else lowering is a dead write.
+                self.window_max = WINDOW_MAX_VERY_SLOW.min(self.window_cap); // :924
+                                                                             // clamp: window may exceed the new ceiling
+                                                                             // else lowering is a dead write.
                 self.window = self.window.min(self.window_max);
                 self.window_min = self.window_min.min(self.window_max);
                 self.regrow_ceiling = 0;
@@ -804,6 +842,7 @@ impl ResourceReceiver {
     /// [`WINDOW_FLEXIBILITY`]. So the ceiling catches up with the fallen window within a reasonable
     /// number of losses, not in 65.
     fn shrink_window_on_loss(&mut self) {
+        self.doubling = false;
         if self.window <= self.window_min {
             return;
         }
@@ -992,7 +1031,9 @@ impl ResourceReceiver {
     /// RNS: the reference's `request_next` is one for both paths. The cost
     /// is measured — `tests/window_scaling.rs`,
     /// `a_lossy_slow_link_pays_for_the_fuse_in_rounds`: +11 rounds out of 19 on a
-    /// slow link with the loss of every ninth transfer.
+    /// slow link with the loss of every ninth transfer. Since TASK-793 both
+    /// arms of that scene fire the fuse on the same round and the cost there
+    /// is zero.
     ///
     /// Closes the hang: the loss of a part leaves `outstanding_parts>0`
     /// forever (the normal `on_part` path gives no `NeedRequest`), and

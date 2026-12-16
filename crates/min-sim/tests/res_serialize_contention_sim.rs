@@ -208,6 +208,12 @@ fn scene_reproduces_first_contact_traffic() {
 /// The scene's `[medium]` as written: BLE timing and loss, BLE addresses.
 const MEDIUM_BLE_EDGES: &str = "[medium]\npreset = \"ble\"\nedge_kind = \"ble\"\n";
 
+/// The scene's seed as written.
+const SCENE_SEED: &str = "\nseed = 9\n";
+
+/// TASK-793: a seed on which node 1 loses its RESPONSE once.
+const LOST_RESPONSE_SEED: &str = "\nseed = 22\n";
+
 /// TASK-754 → TASK-772: on BLE addresses seed 9 loses node 1's
 /// RESPONSE_AND_KP (425 B, `Loss` at 62 252 ms), and the recovery must not
 /// send the WELCOME twice. (The name is TASK-754's, whose criterion names
@@ -227,11 +233,19 @@ const MEDIUM_BLE_EDGES: &str = "[medium]\npreset = \"ble\"\nedge_kind = \"ble\"\
 /// answered. The test goes red if the copy comes back, or if the loss
 /// draw moves off the RESPONSE (then the scene no longer exercises the
 /// recovery: re-trace with `dump_full_causal_order_diagnostic`).
+///
+/// TASK-793 (the Resource window doubles until the first loss) moved the
+/// loss draw: on seed 9 node 1 loses no ratchet packet any more. Over
+/// seeds 1-60 two lose node 1's 425 B RESPONSE once (22 at 63 795 ms, 45
+/// at 61 442 ms); this test runs the scene on seed 22, the rest of the
+/// file stays on 9.
 #[test]
 fn ble_addresses_add_a_welcome_copy_after_a_lost_response() {
     assert_eq!(SCENARIO.matches(MEDIUM_BLE_EDGES).count(), 1);
+    assert_eq!(SCENARIO.matches(SCENE_SEED).count(), 1);
+    let scenario = SCENARIO.replace(SCENE_SEED, LOST_RESPONSE_SEED);
     set_serialize_outgoing_measurement(false);
-    let loaded = load_scenario_str(SCENARIO).expect("scenario parses");
+    let loaded = load_scenario_str(&scenario).expect("scenario parses");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)

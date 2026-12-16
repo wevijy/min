@@ -341,6 +341,10 @@ pub(super) fn end_for_retry(
 /// pauses with the TASK-701 backoff ([`fp::FilePulls::end_failed`]): a
 /// sender that accepts each LinkRequest and breaks the upgrade cost a full
 /// handshake every ~30 s for as long as it did. Progress resets the count.
+///
+/// TASK-795: the first failure in a row has no pause and tells nothing, as a
+/// stale end ([`end_on_stale`]): the pull is raised again on the next tick,
+/// and the bubble keeps the `Connecting` the next try is.
 pub(super) fn end_on_failed_link(
     link_id: &[u8; min_packet::LINK_ID_LEN],
     events_tx: &Option<EventSink>,
@@ -350,6 +354,13 @@ pub(super) fn end_on_failed_link(
     let Some((pull, pause)) = state.file_pulls.end_failed(link_id, now) else {
         return;
     };
+    if pause.is_zero() {
+        info!(
+            file_id = %hex::encode(pull.file_id),
+            "TASK-795: pull's Link came up without a PQ session — resumes on a new Link"
+        );
+        return;
+    }
     info!(
         file_id = %hex::encode(pull.file_id),
         pause_secs = pause.as_secs(),
