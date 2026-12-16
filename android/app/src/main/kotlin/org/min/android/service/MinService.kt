@@ -1289,17 +1289,17 @@ class MinService : Service() {
     }
 
     /**
-     * TASK-456: the notification as it should read now — the title, the text
-     * and the Wi-Fi / Bluetooth indicators for the persisted Wi-Fi and what
-     * stops the BLE radio. TASK-579: Bluetooth is always on in Min, so the
-     * node is never connected to nothing by choice.
+     * The notification as it should read now — the title, one status line
+     * and what a tap does. TASK-805 (decided 2026-12-16): no Wi-Fi or Bluetooth
+     * button; what stops the BLE radio is named in the line, and the tap
+     * removes it.
      */
     private fun notice(): ServiceNotice {
-        val app = MinApp.from(this)
+        val blocker = bleBlockerNow(this)
         return ServiceNotice(
             getString(R.string.svc_notif_title),
-            serviceNoticeLine(this, reconnecting, peers.size),
-            shadeButtons(app.wifiOn, bleBlockerNow(this)),
+            serviceNoticeLine(this, reconnecting, peers.flow.value, blocker),
+            shadeTap(blocker),
         )
     }
 
@@ -1339,21 +1339,22 @@ class MinService : Service() {
         val builder = MinNotifications.serviceBuilder(this)
             .setContentTitle(notice.title)
             .setContentText(notice.text)
-        // TASK-456: Wi-Fi, Bluetooth and "Stop" as icon buttons (decided
-        // 2026-10-25: three text actions got cut short). An action's icon is
-        // not drawn since Android 7, so the row is a custom view, and since
-        // Android 12 a custom view must sit in the decorated style.
+            // TASK-805: the tap on the notification opens Min or removes the blocker its line names.
+            .setContentIntent(shadeTapIntent(notice.tap))
+        // TASK-456: "Stop" as an icon button (decided 2026-10-25: text actions got
+        // cut short). An action's icon is not drawn since Android 7, so the row
+        // is a custom view, and since Android 12 a custom view must sit in the
+        // decorated style.
         return builder
             .setStyle(NotificationCompat.DecoratedCustomViewStyle())
-            .setCustomContentView(shadeViews(this, R.layout.notif_service, notice, ::shadeTapIntent, stopIntent))
-            .setCustomBigContentView(shadeViews(this, R.layout.notif_service_big, notice, ::shadeTapIntent, stopIntent))
+            .setCustomContentView(shadeViews(this, R.layout.notif_service, notice, stopIntent))
+            .setCustomBigContentView(shadeViews(this, R.layout.notif_service_big, notice, stopIntent))
             .build()
     }
 
     /**
-     * TASK-579: the Wi-Fi / Bluetooth buttons are indicators: a tap opens
-     * Min, where the Wi-Fi switch lives; a blocker is removed where the
-     * Nearby pill removes it ([shadeFixIntent]).
+     * TASK-805: a tap on the notification opens Min; a blocker is removed
+     * where the Nearby pill removes it ([shadeFixIntent]).
      */
     private fun shadeTapIntent(tap: ShadeTap): PendingIntent = when (tap) {
         ShadeTap.OpenMin -> PendingIntent.getActivity(

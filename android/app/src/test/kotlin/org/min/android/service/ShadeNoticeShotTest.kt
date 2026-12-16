@@ -31,48 +31,48 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ShadeNoticeShotTest {
 
-    /** TASK-579: Wi-Fi switched off in Settings → Network; Bluetooth has no off. */
+    /** TASK-805: two people nearby, the line and "Stop" only. */
     @Test
     @Config(qualifiers = "ru-w360dp-notnight")
-    fun wifi_off_light() = shot("shade_wifi_off_light", wifiOn = false, bleBlocker = null)
+    fun nearby_light() = shot("shade_nearby_light", links = NEARBY, bleBlocker = null)
 
     @Test
     @Config(qualifiers = "ru-w360dp-night")
-    fun wifi_off_dark() = shot("shade_wifi_off_dark", wifiOn = false, bleBlocker = null)
+    fun nearby_dark() = shot("shade_nearby_dark", links = NEARBY, bleBlocker = null)
 
     @Test
     @Config(qualifiers = "ru-w360dp-notnight")
-    fun wifi_off_light_font_1_3() {
+    fun nearby_light_font_1_3() {
         RuntimeEnvironment.setFontScale(FONT_SCALE)
-        shot("shade_wifi_off_light_font1.3", wifiOn = false, bleBlocker = null)
+        shot("shade_nearby_light_font1.3", links = NEARBY, bleBlocker = null)
     }
 
-    /** TASK-579: Bluetooth switched off on the phone: the indicator says "not working". */
+    /** TASK-805: Bluetooth switched off on the phone: the line names it and what a tap does. */
     @Test
     @Config(qualifiers = "ru-w360dp-notnight")
-    fun ble_down_light() = shot("shade_ble_down_light", wifiOn = true, bleBlocker = BleBlocker.ADAPTER_OFF)
+    fun ble_down_light() = shot("shade_ble_down_light", links = emptySet(), bleBlocker = BleBlocker.ADAPTER_OFF)
 
     @Test
     @Config(qualifiers = "ru-w360dp-night")
-    fun ble_down_dark() = shot("shade_ble_down_dark", wifiOn = true, bleBlocker = BleBlocker.ADAPTER_OFF)
+    fun ble_down_dark() = shot("shade_ble_down_dark", links = emptySet(), bleBlocker = BleBlocker.ADAPTER_OFF)
 
     @Test
     @Config(qualifiers = "ru-w360dp-night")
     fun ble_down_dark_font_1_3() {
         RuntimeEnvironment.setFontScale(FONT_SCALE)
-        shot("shade_ble_down_dark_font1.3", wifiOn = true, bleBlocker = BleBlocker.ADAPTER_OFF)
+        shot("shade_ble_down_dark_font1.3", links = emptySet(), bleBlocker = BleBlocker.ADAPTER_OFF)
     }
 
-    private fun shot(name: String, wifiOn: Boolean, bleBlocker: BleBlocker?) {
+    private fun shot(name: String, links: Set<String>, bleBlocker: BleBlocker?) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
             Configuration.UI_MODE_NIGHT_YES
         val notice = ServiceNotice(
             activity.getString(R.string.svc_notif_title),
-            serviceNoticeLine(activity, reconnecting = false, peers = 0),
-            shadeButtons(wifiOn, bleBlocker),
+            serviceNoticeLine(activity, reconnecting = false, links = links, bleBlocker = bleBlocker),
+            shadeTap(bleBlocker),
         )
-        val tap = PendingIntent.getService(activity, 0, Intent(), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(activity, 0, Intent(), PendingIntent.FLAG_IMMUTABLE)
         val column = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             // Stand-ins for the shade's surface, light and dark.
@@ -80,7 +80,7 @@ class ShadeNoticeShotTest {
             setPadding(PAD, PAD, PAD, PAD)
         }
         for (layout in listOf(R.layout.notif_service, R.layout.notif_service_big)) {
-            val row = shadeViews(activity, layout, notice, { tap }, tap).apply(activity, column)
+            val row = shadeViews(activity, layout, notice, stop).apply(activity, column)
             column.addView(row)
             assertEquals(notice.text, row.findViewById<TextView>(R.id.notif_text).text.toString())
         }
@@ -92,6 +92,7 @@ class ShadeNoticeShotTest {
     }
 
     private companion object {
+        val NEARBY = setOf("ble://0a1b2c", "udp://[fe80::1%wlan0]:4242")
         const val PAD = 32
         const val FONT_SCALE = 1.3f
     }

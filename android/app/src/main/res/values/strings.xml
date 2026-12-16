@@ -244,10 +244,15 @@
 
     <!-- foreground service -->
     <string name="svc_notif_title">Min is running</string>
-    <string name="svc_notif_idle">Waiting for connection</string>
+    <string name="svc_notif_idle">No connection</string>
     <string name="svc_limit_title">Min stopped in the background</string>
     <string name="svc_limit_text">Android lets Min work in the background over the internet for 6 hours a day. Open Min to get messages again.</string>
-    <string name="svc_peers">Nearby: %1$d</string>
+    <!-- TASK-805: the service notification's line -->
+    <plurals name="svc_people_nearby">
+        <item quantity="one">%1$d person nearby</item>
+        <item quantity="other">%1$d people nearby</item>
+    </plurals>
+    <string name="svc_via_node">Connected through an internet node</string>
     <string name="svc_reconnecting">Reconnecting…</string>
     <string name="svc_stop">Stop</string>
     <string name="svc_channel">Min background activity</string>

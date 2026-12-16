@@ -243,10 +243,17 @@
 
     <!-- foreground service -->
     <string name="svc_notif_title">Min работает</string>
-    <string name="svc_notif_idle">Ожидание подключения</string>
+    <string name="svc_notif_idle">Нет связи</string>
     <string name="svc_limit_title">Min остановлен в фоне</string>
     <string name="svc_limit_text">Android разрешает Min работать в фоне через интернет 6 часов в сутки. Откройте Min, чтобы снова получать сообщения.</string>
-    <string name="svc_peers">Рядом: %1$d</string>
+    <!-- TASK-805: строка постоянного уведомления -->
+    <plurals name="svc_people_nearby">
+        <item quantity="one">Рядом %1$d человек</item>
+        <item quantity="few">Рядом %1$d человека</item>
+        <item quantity="many">Рядом %1$d человек</item>
+        <item quantity="other">Рядом %1$d человека</item>
+    </plurals>
+    <string name="svc_via_node">Связь через интернет-узел</string>
     <string name="svc_reconnecting">Переподключение…</string>
     <string name="svc_stop">Остановить</string>
     <string name="svc_channel">Фоновая работа Min</string>
