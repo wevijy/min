@@ -60,7 +60,7 @@ fixed = [[0, 2]]
 [propagation]
 enabled = true
 node = 1
-clients = [0]
+clients = [0, 2]
 
 [node_config]
 personal_announce = true
@@ -68,11 +68,9 @@ answers_permanent = true
 # relay is intentionally empty: C is a propagation node, not a transport relay.
 self_announce_interval_secs = 2
 known_peers = [[0, 2], [2, 0]]
-# TASK-594: the node pushes this mail when the addressee announces, which it
-# can do only for mail filed under the addressee's own address: the contact
-# is made by a bare address. Mail of a pair with a meeting secret lies in a
-# mailbox and is collected by the addressee (`propagation_sim`).
-meeting_secrets = false
+# TASK-802: the acquaintances hold a meeting secret (the default), so the
+# mail lies on the node under the pair's mailbox, and the addressee, a client
+# of its node, collects it on a pull (`sync_debt.rs`).
 
 # The addressee goes away BEFORE the send and returns 55 s after it — clearly
 # later than the 30-second establish window.

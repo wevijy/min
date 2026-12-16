@@ -25,8 +25,9 @@
 //! state of a neighbouring propagation node (`peer`), and offer/want between
 //! a client and a propagation node (`sync`).
 
-// Used only in this file's tests (several test modules).
-#[cfg(test)]
+// Used only in this file's tests (several test modules) and the TASK-802
+// fixture.
+#[cfg(any(test, feature = "test-utils"))]
 use min_identity::ADDRESS_LEN;
 use min_store::Store;
 
@@ -745,6 +746,43 @@ pub fn transient_id_of(envelope_bytes: &[u8]) -> [u8; 16] {
     let mut tid = [0u8; 16];
     tid.copy_from_slice(&hash[..16]);
     tid
+}
+
+/// TASK-802: file on a storage node's `store` the envelope an older client
+/// or another implementation uploads: `from`'s LXMF with `content`, sealed
+/// to `to`'s static keys under `to`'s permanent delivery address. This node
+/// files no such envelope (TASK-617 point 6), yet a storage node still
+/// accepts one and pushes it when the addressee announces; the scenes of that
+/// push file it with this. Returns the addressee's delivery address.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn file_under_permanent_address(
+    store: &Store,
+    from: &min_identity::PrivateIdentity,
+    to: &min_identity::PrivateIdentity,
+    content: &[u8],
+    timestamp: f64,
+    now_ms: i64,
+) -> Result<[u8; ADDRESS_LEN], String> {
+    let dest = min_identity::Destination::single_input(
+        &to.public(),
+        peer::LXMF_APP_NAME,
+        &[peer::DELIVERY_ASPECT],
+    )
+    .map_err(|e| format!("{e:?}"))?
+    .hash;
+    let lxmf = min_lxmf::build(from, dest, timestamp, content);
+    let (_dk, ek) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(&to.mlkem_derivation_seed());
+    let envelope = min_ratchet::offline_envelope::seal_offline_envelope(
+        &dest,
+        &to.public().encryption_pub_bytes(),
+        &ek,
+        &lxmf,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    store
+        .propagation_store(&transient_id_of(&envelope), &dest, &envelope, now_ms, None)
+        .map_err(|e| format!("{e:?}"))?;
+    Ok(dest)
 }
 
 /// C-S2 SEC-3: store the propagation envelope in the queue opaque (without decrypting it).

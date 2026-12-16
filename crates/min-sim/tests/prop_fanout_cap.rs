@@ -6,9 +6,18 @@
 //! The scene is `prop_fanout_concurrency.toml` (added by the `PKT-F9b` rollers and
 //! `5d7de04`): A(0) sender, C(1) propagation node, B(2) recipient, the line
 //! 0-1-2, C is **not** a relay ⇒ there is no transport path A<->B at any moment, and
-//! the only bridge between them is the propagation leg. N sends go out AT ONE
-//! MOMENT (t=5 s) while B is offline; B returns at second 90, and C hands out
-//! the whole queue at once.
+//! the only bridge between them is the propagation leg. N envelopes from A to
+//! B reach C AT ONE MOMENT (t=5 s) while B is offline; B returns at second 90,
+//! and C hands out the whole queue at once.
+//!
+//! TASK-802: the push serves only mail filed under B's own address, and our
+//! client files none (TASK-617 point 6: a pair's mail lies under its
+//! mailbox, and B collects it by a pull over one Link). An older client or
+//! another implementation still files such mail, and C still pushes it, so
+//! the scene files it on C as one would
+//! (`min_node::propagation::file_under_permanent_address`, signed by A,
+//! sealed to B), in place of A's sends; B is not C's client here, so nothing
+//! but the push reaches it.
 //!
 //! The instrument is `node_metrics[1].prop_delivery_links_inflight_max`: the peak number of
 //! deliveries whose Link has not yet been upgraded (`ClientLeg::Deliver`; before
@@ -23,16 +32,18 @@
 // `clock_hazard.rs`.
 #![allow(clippy::print_stdout)]
 
-use min_sim::{
-    load_scenario_str, run_once, LoadedScenario, NodeId, RunOnceArgs, ScheduledAction,
-    ScheduledEvent, TraceLevel,
-};
+use std::time::Duration;
+
+use min_sim::{load_scenario_str, LoadedScenario, NodeId, ScheduledAction, ScheduledEvent};
 
 const SCENARIO: &str = include_str!("../scenarios/prop_fanout_concurrency.toml");
 
 /// The moment of the one-shot batch of sends, the same as in the TOML.
 const SEND_AT_MS: u64 = 5_000;
 const PAYLOAD_BYTES: usize = 128;
+const A: NodeId = NodeId(0);
+const C: NodeId = NodeId(1);
+const B: NodeId = NodeId(2);
 /// A send after the recipient's first announce once it is back (240 s, the
 /// production cadence the arms below run at): its envelope reaches C after
 /// the delivery pass.
@@ -61,15 +72,11 @@ struct Measured {
     announce_rx: u64,
     /// How many Resources node C(1) started: the cost of the drain.
     resource_tx_started: u64,
-    /// `PROP-FANOUT-CAP-FLAKE`: how many envelopes C(1) stored. A fall of
-    /// `links_max` did not reproduce in ~315 runs, so these fields go into
-    /// the assertion text: the next red run will say itself whether all
-    /// the envelopes reached C and how many upgrades the flood from A(0) cost.
-    stored: u64,
-    /// PQ upgrades of Links started by node A(0) (the flood to C with repeats).
-    a_upgrades_started: u64,
-    /// Of them, those that completed successfully.
-    a_upgrades_ok: u64,
+    /// `PROP-FANOUT-CAP-FLAKE`: how many envelopes were filed on C(1), so
+    /// the assertion text says whether all of them reached C. TASK-802: the
+    /// upload flood from A(0) this field once diagnosed is gone (the
+    /// envelopes are filed), and so are its upgrade counters.
+    filed: u64,
 }
 
 /// Run the scene with exactly `n` simultaneous sends A->B.
@@ -93,7 +100,7 @@ fn run_full(
     run_sends_at(&vec![SEND_AT_MS; n], seed, duration_ms, cap, announce_secs)
 }
 
-/// The same, but each A->B send at its own moment `sends_at_ms`.
+/// The same, but each A->B envelope filed on C at its own moment `sends_at_ms`.
 fn run_sends_at(
     sends_at_ms: &[u64],
     seed: u64,
@@ -108,35 +115,62 @@ fn run_sends_at(
     if let Some(secs) = announce_secs {
         loaded.announce_interval_secs = Some(secs);
     }
+    // TASK-802: the envelopes are filed below, not sent; B collects nothing
+    // by a pull, so only the push can reach it.
     loaded
         .scenario
         .schedule
         .retain(|ev| !matches!(ev.action, ScheduledAction::Send { .. }));
-    for &at_ms in sends_at_ms {
-        loaded.scenario.schedule.push(ScheduledEvent {
-            at_ms,
-            action: ScheduledAction::Send {
-                who: NodeId(0),
-                to: NodeId(2),
-                payload_bytes: PAYLOAD_BYTES,
-            },
-        });
-    }
+    loaded
+        .scenario
+        .propagation
+        .as_mut()
+        .expect("scene with a node")
+        .nodes[0]
+        .clients
+        .retain(|id| *id == A);
+    // C's store is a file, so the fixture files on it beside the node; the
+    // lock is past the window and never comes.
+    loaded.scenario.schedule.push(ScheduledEvent {
+        at_ms: duration_ms + 1,
+        action: ScheduledAction::NodeLock { id: C },
+    });
     loaded.scenario.schedule.sort_by_key(|ev| ev.at_ms);
     loaded.scenario.validate().expect("scene is valid");
+    let mut sends_at_ms = sends_at_ms.to_vec();
+    sends_at_ms.sort_unstable();
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
         .build()
         .expect("paused runtime");
-    let out = runtime
-        .block_on(run_once(RunOnceArgs {
-            loaded: &loaded,
-            trace: TraceLevel::Off,
-        }))
-        .expect("run");
-    let m = &out.summary.node_metrics;
+    let (m, filed) = runtime.block_on(async {
+        let config_fn = |id: NodeId| min_sim::runner::node_config(&loaded, id);
+        let run = min_sim::spawn_scenario(min_sim::SpawnArgs {
+            scenario: &loaded.scenario,
+            config_fn: &config_fn,
+        })
+        .expect("spawn");
+        let start = tokio::time::Instant::now();
+        let mut filed = 0u64;
+        for (n, at_ms) in sends_at_ms.iter().enumerate() {
+            tokio::time::sleep_until(start + Duration::from_millis(*at_ms)).await;
+            let store = run.open_store(C).expect("durable").expect("open");
+            min_node::propagation::file_under_permanent_address(
+                &store,
+                run.nodes[A.0 as usize].identity(),
+                run.nodes[B.0 as usize].identity(),
+                &[b'x'; PAYLOAD_BYTES],
+                n as f64 + 1.0,
+                (min_sim::SIM_WALL_EPOCH_MS + run.net.now_ms()) as i64,
+            )
+            .expect("filed on C");
+            filed += 1;
+        }
+        tokio::time::sleep_until(start + Duration::from_millis(duration_ms)).await;
+        (run.shutdown().await.node_metrics, filed)
+    });
     Measured {
         links_max: m[1].prop_delivery_links_inflight_max,
         inflight_max: m[1].prop_delivery_inflight_max,
@@ -145,9 +179,7 @@ fn run_sends_at(
         delivered: m[2].rx,
         announce_rx: m[1].announce_rx,
         resource_tx_started: m[1].resource_tx_started,
-        stored: m[1].prop_ingest_stored,
-        a_upgrades_started: m[0].link_pq_upgrade_started,
-        a_upgrades_ok: m[0].link_pq_upgrade_ok,
+        filed,
     }
 }
 
@@ -209,7 +241,8 @@ fn measure_cap_vs_announce_cadence() {
 /// and rides the next pass: 49 then 1, both correct. Measured 2026-10-04:
 /// 72 of 72 runs with every upload before 240 s read 50, the one run with an
 /// upload at 260 s read 49; `a_late_upload_rides_the_next_pass` is that run
-/// made deterministic.
+/// made deterministic. TASK-802: the envelopes are filed on C now, not
+/// uploaded, so that race is gone and the check stays as it was.
 #[test]
 fn uncapped_arm_fans_out_one_link_per_envelope() {
     const N: usize = 50;
@@ -237,6 +270,7 @@ fn uncapped_arm_fans_out_one_link_per_envelope() {
 /// TASK-395: B's card now reaches C when B comes back at 90 s rather than
 /// with B's announce at 240 s, so the widest pass found 40, not 49 (seed 1;
 /// 49 on `c91f6645`): the rest of A's uploads were still on their way.
+/// TASK-802: the 49 are filed at 5 s and the late one at 245 s.
 #[test]
 fn a_late_upload_rides_the_next_pass() {
     const N: usize = 50;

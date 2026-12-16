@@ -9,8 +9,8 @@
 //!   TASK-336: a propagation node serves, on a Link to its propagation
 //!   destination, a file it holds whole for the address the upgrade proved.
 //! - **Source** (TASK-336): a pull whose sender named a holder node asks
-//!   the sender first and turns to the other source after each failure or
-//!   refusal; a refusal from both ends it.
+//!   the holder first (TASK-799) and turns to the other source after each
+//!   failure or refusal; a refusal from both ends it.
 //! - **Receiver**: the tick ([`start_pulls`]) runs the download policy over
 //!   the offered pulls and raises a Link for each one downloading
 //!   (`ClientLeg::FilePull`); [`ask_next`] asks for the next segment;

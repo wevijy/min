@@ -164,7 +164,7 @@ pub(super) fn offline_target_inner(
             })
         })
         .ok_or(OfflineDecline::NoPrekey)?;
-    if !has_mailbox && !propagation_cfg.file_without_mailbox {
+    if !has_mailbox {
         return Err(OfflineDecline::NoMailbox);
     }
     Ok(OfflineTarget {
@@ -432,10 +432,10 @@ pub(super) async fn upload_offline_wire<T: Transport>(
     let stamped_upload = propagation_cfg.upload_auth == crate::config::UploadAuth::Stamp;
     // TASK-594: a contact that shares a meeting secret gets its mail filed
     // under the pair's mailbox address of today, so the node does not learn
-    // whose mail it holds. TASK-617: without a secret nothing is filed
-    // (`OfflineDecline::NoMailbox`, checked by the caller's target), unless
-    // this node files such mail under the permanent address by its config;
-    // the guard here keeps the address off the node if a caller did not ask.
+    // whose mail it holds. TASK-617/802: without a secret nothing is filed
+    // (`OfflineDecline::NoMailbox`, checked by the caller's target); the
+    // guard here keeps the permanent address off the node if a caller did
+    // not check.
     let sealed = match state.rendezvous.mailbox_to(&recipient) {
         Some(mailbox) => min_ratchet::offline_envelope::seal_mailbox_envelope(
             &mailbox,
@@ -444,7 +444,7 @@ pub(super) async fn upload_offline_wire<T: Transport>(
             lxmf_wire,
             stamped_upload,
         ),
-        None if !propagation_cfg.file_without_mailbox => {
+        None => {
             debug!(
                 send_id = %item.send_id,
                 peer = %hex::encode(recipient),
@@ -452,20 +452,6 @@ pub(super) async fn upload_offline_wire<T: Transport>(
             );
             return false;
         }
-        None if stamped_upload => {
-            min_ratchet::offline_envelope::seal_offline_envelope_stamped_body(
-                &recipient,
-                recipient_x25519_pub,
-                recipient_mlkem_ek,
-                lxmf_wire,
-            )
-        }
-        None => min_ratchet::offline_envelope::seal_offline_envelope(
-            &recipient,
-            recipient_x25519_pub,
-            recipient_mlkem_ek,
-            lxmf_wire,
-        ),
     };
     let envelope = match sealed {
         Ok(e) => e,

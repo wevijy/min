@@ -910,6 +910,8 @@ async fn send_upload<T: Transport>(
                     // The ADV goes out on the line below: the node has no
                     // bytes yet.
                     bytes_delivered: false,
+                    early_accepted: false,
+                    delivered_at: None,
                 },
             );
             let pkt = DataPacket::new_for_link(link_id, payload, ctx);

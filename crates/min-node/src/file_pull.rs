@@ -19,9 +19,9 @@
 //! (`file_transfers`) and the in-flight question here ([`FilePulls`]).
 //!
 //! TASK-336: when the sender named a node to hold the file, the pull asks
-//! the node the same questions over its propagation destination. A failed
-//! or refused try goes to the other source next; only a refusal from both
-//! ends the pull.
+//! the node the same questions over its propagation destination, the node
+//! first (TASK-799). A failed or refused try goes to the other source next;
+//! only a refusal from both ends the pull.
 //!
 //! Sans-io: no transport, no clock, no store; time comes in as an argument.
 //! The node half is `crate::node::file_pull`.
@@ -474,9 +474,12 @@ impl FilePulls {
     }
 
     /// TASK-336: whether the next try of `file_id` goes to its holder. The
-    /// sender comes first; each failure or refusal turns to the other one.
+    /// holder comes first (TASK-799): a reference names one only when the
+    /// message went through the node, that is, when the sender was out of
+    /// reach, and a first try at a sender that left costs a Link timeout.
+    /// Each failure or refusal turns to the other one.
     pub fn from_holder(&self, file_id: &[u8; FILE_ID_LEN], has_holder: bool) -> bool {
-        has_holder && self.next_from_holder.get(file_id).copied().unwrap_or(false)
+        has_holder && self.next_from_holder.get(file_id).copied().unwrap_or(true)
     }
 
     /// A Link `link_id` to `peer` is coming up for `file_id` of `shape`.
