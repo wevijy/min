@@ -344,13 +344,17 @@ fn a_pull_alternates_between_sender_and_holder() {
 fn a_first_failed_link_resumes_at_once_on_the_other_source() {
     let t0 = Instant::now();
     let mut pulls = FilePulls::default();
-    assert!(!pulls.from_holder(&ID, true), "the sender first");
-    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, t0);
+    // TASK-799: with a holder named, the first try asks the holder.
+    assert!(pulls.from_holder(&ID, true), "the holder first");
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], true, t0);
     let (_, pause) = pulls.end_failed(&LINK, t0).expect("a pull on the Link");
     assert_eq!(pause, Duration::ZERO, "the first failure has no pause");
-    assert!(pulls.from_holder(&ID, true), "the next try asks the holder");
-    assert!(pulls.may_start(&ID, true, t0), "the holder at once");
-    assert!(pulls.may_start(&ID, false, t0), "the sender has no pause");
+    assert!(
+        !pulls.from_holder(&ID, true),
+        "the next try asks the sender"
+    );
+    assert!(pulls.may_start(&ID, false, t0), "the sender at once");
+    assert!(pulls.may_start(&ID, true, t0), "the holder has no pause");
 }
 
 /// TASK-420: the pull knows its answer by the length the sender's Resource
