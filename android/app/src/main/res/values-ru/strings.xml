@@ -213,13 +213,11 @@
 
     <string name="net_relay_label">Помощь сети</string>
     <string name="net_relay_title">Передавать чужие сообщения</string>
-    <string name="net_relay_charging_title">Только при зарядке</string>
     <string name="net_relay_threshold_title">Порог заряда</string>
-    <string name="net_relay_threshold_sub_unused">Не нужен: телефон передаёт только на зарядке</string>
     <string name="net_relay_metered_title">Мобильный трафик</string>
     <string name="net_relay_metered_field">МБ в сутки</string>
-    <string name="net_relay_metered_sub">Через интернет-узел по мобильным данным — не больше этого чужого трафика за сутки, потом только по Wi-Fi. Свои сообщения не ограничены. Через Bluetooth и локальный Wi-Fi телефон передаёт и так</string>
-    <string name="net_relay_metered_sub_zero">Через интернет-узел — только по безлимитной сети, обычно Wi-Fi. Свои сообщения не ограничены. Через Bluetooth и локальный Wi-Fi телефон передаёт и так</string>
+    <string name="net_relay_metered_sub">Не больше стольких мегабайт чужого трафика в сутки через интернет-узел по мобильным данным, дальше только по Wi-Fi. Ваши сообщения, Bluetooth и Wi-Fi рядом не ограничены.</string>
+    <string name="net_relay_metered_sub_zero">Чужие сообщения идут через интернет-узел только по безлимитной сети, обычно Wi-Fi. Ваши сообщения, Bluetooth и Wi-Fi рядом не ограничены.</string>
 
     <string name="net_node_add">Добавить узел</string>
     <string name="net_node_connected">Подключён</string>
@@ -1248,7 +1246,6 @@
     <string name="phrase_check_action">Проверить</string>
     <string name="settings_info_cd">Подробнее: %1$s</string>
     <string name="settings_info_ok">Понятно</string>
-    <string name="settings_always">Всегда</string>
     <string name="account_profile">Профиль</string>
     <string name="account_name">Имя</string>
     <string name="account_status_none">Не задан</string>
@@ -1296,10 +1293,9 @@
     <string name="net_wifi_vpn_short">Включён VPN — соседей по Wi-Fi не видно.</string>
     <string name="net_wifi_vpn_fix">Как исправить</string>
     <string name="net_wifi_vpn_title">VPN и соседи по Wi-Fi</string>
-    <string name="net_relay_state_charging">Только на зарядке</string>
     <string name="net_relay_state_battery">Пока заряд выше %1$d %%</string>
-    <string name="net_relay_info_1">Ваш телефон передаёт сообщения соседей дальше — так связь доходит туда, куда напрямую не достаёт. Прочитать их ваш телефон не может.</string>
-    <string name="net_relay_info_2">Совсем выключить нельзя: на этом держится связь без интернета. Но можно ограничить — по заряду и мобильному трафику.</string>
+    <string name="net_relay_info_1">Ваш телефон передаёт сообщения людей рядом, и они доходят туда, куда напрямую не достать. Прочитать их он не может.</string>
+    <string name="net_relay_info_2">На этом держится связь без интернета, поэтому это не выключается. Ограничить можно по заряду и мобильному трафику.</string>
     <string name="net_relay_threshold_value">%1$d %%</string>
     <string name="net_relay_metered_row_sub">В сутки · сегодня %1$s МБ</string>
     <string name="net_relay_metered_wifi_only">Только Wi-Fi</string>

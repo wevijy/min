@@ -214,13 +214,11 @@
 
     <string name="net_relay_label">Help the network</string>
     <string name="net_relay_title">Relay other people\'s messages</string>
-    <string name="net_relay_charging_title">Only while charging</string>
     <string name="net_relay_threshold_title">Battery threshold</string>
-    <string name="net_relay_threshold_sub_unused">Not used: your phone relays only while charging</string>
     <string name="net_relay_metered_title">Mobile data</string>
     <string name="net_relay_metered_field">MB per day</string>
-    <string name="net_relay_metered_sub">Through an internet node over mobile data, up to this much of other people\'s traffic a day; after that, only over Wi-Fi. Your own messages are not limited. Over Bluetooth and the local Wi-Fi your phone relays anyway</string>
-    <string name="net_relay_metered_sub_zero">Through an internet node only over an unmetered network, usually Wi-Fi. Your own messages are not limited. Over Bluetooth and the local Wi-Fi your phone relays anyway</string>
+    <string name="net_relay_metered_sub">Up to this much of other people\'s traffic a day through an internet node over mobile data, then only over Wi-Fi. Your own messages, Bluetooth and Wi-Fi nearby are not limited.</string>
+    <string name="net_relay_metered_sub_zero">Other people\'s messages go through an internet node only over an unlimited network, usually Wi-Fi. Your own messages, Bluetooth and Wi-Fi nearby are not limited.</string>
 
     <string name="net_node_add">Add node</string>
     <string name="net_node_connected">Connected</string>
@@ -1236,7 +1234,6 @@
     <string name="phrase_check_action">Check</string>
     <string name="settings_info_cd">More about: %1$s</string>
     <string name="settings_info_ok">Got it</string>
-    <string name="settings_always">Always</string>
     <string name="account_profile">Profile</string>
     <string name="account_name">Name</string>
     <string name="account_status_none">Not set</string>
@@ -1284,10 +1281,9 @@
     <string name="net_wifi_vpn_short">A VPN is on — neighbours on Wi-Fi are not seen.</string>
     <string name="net_wifi_vpn_fix">How to fix</string>
     <string name="net_wifi_vpn_title">A VPN and Wi-Fi neighbours</string>
-    <string name="net_relay_state_charging">Only while charging</string>
     <string name="net_relay_state_battery">While the battery is above %1$d%%</string>
-    <string name="net_relay_info_1">Your phone passes neighbours\' messages on, so the connection reaches places a direct link cannot. Your phone cannot read them.</string>
-    <string name="net_relay_info_2">It cannot be turned off completely: talking without the internet rests on it. But it can be limited by battery and mobile data.</string>
+    <string name="net_relay_info_1">Your phone passes on messages of people nearby, so they reach further than a direct link. It cannot read them.</string>
+    <string name="net_relay_info_2">Talking without the internet rests on this, so it does not turn off. You can limit it by battery and mobile data.</string>
     <string name="net_relay_threshold_value">%1$d%%</string>
     <string name="net_relay_metered_row_sub">Per day · today %1$s MB</string>
     <string name="net_relay_metered_wifi_only">Wi-Fi only</string>

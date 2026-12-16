@@ -295,9 +295,8 @@ impl NodeApi {
 /// held in Android prefs and pushed with every [`NodeApi::set_power_state`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct RelayPrefs {
-    /// Relay only while charging; the battery threshold is then unused.
-    pub only_when_charging: bool,
-    /// Off the charger, relay while the battery is above this percentage.
+    /// Off the charger, relay while the battery is above this percentage
+    /// (TASK-811: the only battery limit).
     pub min_battery_percent: u8,
     /// TASK-666: bytes of other people's traffic the node may relay onto
     /// TCP peers over a metered network (mobile data) per local day; `0`
@@ -308,7 +307,6 @@ pub struct RelayPrefs {
 impl From<RelayPrefs> for min_node::power::RelayPrefs {
     fn from(p: RelayPrefs) -> Self {
         Self {
-            only_when_charging: p.only_when_charging,
             min_battery_percent: p.min_battery_percent,
             metered_budget_bytes: p.metered_budget_bytes,
         }

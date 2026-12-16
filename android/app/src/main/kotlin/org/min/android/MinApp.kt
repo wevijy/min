@@ -630,15 +630,14 @@ class MinApp : Application() {
     val relayForwarding: Boolean get() = true
 
     /**
-     * TASK-435: when relay may run — "only while charging", the battery
-     * threshold, TASK-666 the daily budget over metered data. Not in
+     * TASK-435: when relay may run — the battery threshold (TASK-811: the
+     * only battery limit), TASK-666 the daily budget over metered data. Not in
      * `config.toml`: they travel with
      * every power push ([setPowerStateAsync]), so a change applies at once,
      * without a node restart.
      */
     var relayConditions: RelayConditions
         get() = RelayConditions(
-            onlyWhenCharging = prefs.getBoolean(KEY_RELAY_ONLY_CHARGING, false),
             minBatteryPercent = RelayConditions.threshold(
                 prefs.getInt(KEY_RELAY_MIN_BATTERY, RelayConditions.DEFAULT_THRESHOLD),
             ),
@@ -648,7 +647,6 @@ class MinApp : Application() {
         )
         set(value) {
             prefs.edit()
-                .putBoolean(KEY_RELAY_ONLY_CHARGING, value.onlyWhenCharging)
                 .putInt(KEY_RELAY_MIN_BATTERY, value.minBatteryPercent)
                 .putInt(KEY_RELAY_METERED_BUDGET_MB, value.meteredBudgetMb)
                 .apply()
@@ -1032,7 +1030,8 @@ class MinApp : Application() {
         const val KEY_SELF_SCRSEC = "self_screen_security" // SCRSEC-2 B (default OFF)
         const val KEY_BACKGROUND_DELIVERY = "background_delivery" // FT-net4 (default ON)
         const val KEY_VOICE_SPEED = "voice_speed" // TASK-662 (default 1x)
-        const val KEY_RELAY_ONLY_CHARGING = "relay_only_charging" // TASK-435 (default OFF)
+        /** TASK-811: "Only while charging" (TASK-435), retired; read once by [migrateRenamedKeys], then removed. */
+        const val KEY_RELAY_ONLY_CHARGING_RETIRED = "relay_only_charging"
         const val KEY_RELAY_MIN_BATTERY = "relay_min_battery" // TASK-435 (default 20, TASK-579)
         const val KEY_RELAY_METERED_BUDGET_MB = "relay_metered_budget_mb" // TASK-666 (default 50)
         const val KEY_RELAY_METERED_DAY = "relay_metered_day" // TASK-666: epoch day of the count
@@ -1049,15 +1048,29 @@ class MinApp : Application() {
         /**
          * TASK-750: the value of a key renamed since an earlier version
          * moves to its new name, once; the old key goes. A value already
-         * under the new name wins. One commit, before anything reads it.
+         * under the new name wins. TASK-811: a retired key is read once into
+         * what replaces it, then goes. One commit, before anything reads it.
          */
         fun migrateRenamedKeys(prefs: SharedPreferences) {
-            if (!prefs.contains(KEY_REMOVE_FILE_LOCATION_OLD)) return
+            val renamed = prefs.contains(KEY_REMOVE_FILE_LOCATION_OLD)
+            val chargingOnly = prefs.contains(KEY_RELAY_ONLY_CHARGING_RETIRED)
+            if (!renamed && !chargingOnly) return
             val edit = prefs.edit()
-            if (!prefs.contains(KEY_STRIP_PHOTO_METADATA)) {
-                edit.putBoolean(KEY_STRIP_PHOTO_METADATA, prefs.getBoolean(KEY_REMOVE_FILE_LOCATION_OLD, false))
+            if (renamed) {
+                if (!prefs.contains(KEY_STRIP_PHOTO_METADATA)) {
+                    edit.putBoolean(KEY_STRIP_PHOTO_METADATA, prefs.getBoolean(KEY_REMOVE_FILE_LOCATION_OLD, false))
+                }
+                edit.remove(KEY_REMOVE_FILE_LOCATION_OLD)
             }
-            edit.remove(KEY_REMOVE_FILE_LOCATION_OLD).commit()
+            // TASK-811 (decided 2026-12-16): "Only while charging" is gone. Its threshold
+            // was unused while it was on, so such a phone takes the default one.
+            if (chargingOnly) {
+                if (prefs.getBoolean(KEY_RELAY_ONLY_CHARGING_RETIRED, false)) {
+                    edit.putInt(KEY_RELAY_MIN_BATTERY, RelayConditions.DEFAULT_THRESHOLD)
+                }
+                edit.remove(KEY_RELAY_ONLY_CHARGING_RETIRED)
+            }
+            edit.commit()
         }
         const val KEY_WIFI_ON = "wifi_on" // FT-net4 bug-3 (default ON, TASK-579)
         const val KEY_BT_ENABLE_DECLINED = "bt_enable_declined" // TASK-450 (default OFF)

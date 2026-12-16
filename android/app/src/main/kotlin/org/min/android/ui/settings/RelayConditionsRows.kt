@@ -37,9 +37,10 @@ import org.min.android.ui.theme.minColors
 import kotlin.math.roundToInt
 
 /**
- * TASK-435: the conditions under the relay row — "only while charging",
- * the battery threshold, TASK-666 the daily budget over mobile data with
- * what was used of it today ([meteredToday], bytes). The relay row above
+ * TASK-435: the conditions under the relay row — the battery threshold,
+ * TASK-666 the daily budget over mobile data with what was used of it today
+ * ([meteredToday], bytes). TASK-811 (decided 2026-12-16): no "only while
+ * charging"; it stopped the relay for most of the day. The relay row above
  * says the rule as it stands. Its own composable: the network screen is
  * near the register ceiling (`scripts/check-compose-registers.py`).
  */
@@ -49,16 +50,8 @@ internal fun RelayConditionsRows(
     meteredToday: Long,
     onChange: (RelayConditions) -> Unit,
 ) {
-    SettingsRow(
-        title = stringResource(R.string.net_relay_charging_title),
-        modifier = Modifier.settingTag(Setting.RELAY_ONLY_CHARGING),
-        icon = MinIcons.Bolt,
-        trailing = Trailing.Switch(conditions.onlyWhenCharging),
-        onToggle = { onChange(conditions.copy(onlyWhenCharging = it)) },
-    )
     ThresholdSliderRow(
         threshold = conditions.minBatteryPercent,
-        enabled = !conditions.onlyWhenCharging,
         onCommit = { onChange(conditions.copy(minBatteryPercent = it)) },
     )
     MeteredBudgetRow(
@@ -136,11 +129,10 @@ private fun megabytes(bytes: Long): String =
 /**
  * The battery threshold as a slider over [RelayConditions.THRESHOLDS], its
  * value beside the title. The value follows the thumb while dragging and is
- * committed (and pushed into the node) once, when the drag ends. Unused —
- * and said so — while the phone relays only on the charger.
+ * committed (and pushed into the node) once, when the drag ends.
  */
 @Composable
-private fun ThresholdSliderRow(threshold: Int, enabled: Boolean, onCommit: (Int) -> Unit) {
+private fun ThresholdSliderRow(threshold: Int, onCommit: (Int) -> Unit) {
     var dragged by remember { mutableStateOf<Int?>(null) }
     val shown = dragged ?: threshold
     val range = RelayConditions.THRESHOLD_RANGE
@@ -148,12 +140,10 @@ private fun ThresholdSliderRow(threshold: Int, enabled: Boolean, onCommit: (Int)
         title = stringResource(R.string.net_relay_threshold_title),
         modifier = Modifier.settingTag(Setting.RELAY_THRESHOLD),
         icon = MinIcons.Battery,
-        subtitle = if (enabled) null else stringResource(R.string.net_relay_threshold_sub_unused),
-        enabled = enabled,
         titleEnd = {
             Text(
                 stringResource(R.string.net_relay_threshold_value, shown),
-                color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text3,
+                color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.padding(start = MinSpacing.s8),
             )
@@ -168,7 +158,6 @@ private fun ThresholdSliderRow(threshold: Int, enabled: Boolean, onCommit: (Int)
             },
             valueRange = range.first.toFloat()..range.last.toFloat(),
             steps = RelayConditions.THRESHOLDS.size - 2,
-            enabled = enabled,
         )
         Row(modifier = Modifier.fillMaxWidth()) {
             Text(
@@ -199,10 +188,10 @@ private fun RelayConditionsRowsPreview() {
 
 @MinPreviews
 @Composable
-private fun RelayConditionsRowsChargingOnlyPreview() {
+private fun RelayConditionsRowsWifiOnlyPreview() {
     MinPreviewSurface {
         SettingsGroup {
-            RelayConditionsRows(RelayConditions(onlyWhenCharging = true, meteredBudgetMb = 0), meteredToday = 0L) {}
+            RelayConditionsRows(RelayConditions(minBatteryPercent = 0, meteredBudgetMb = 0), meteredToday = 0L) {}
         }
     }
 }

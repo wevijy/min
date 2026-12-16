@@ -132,7 +132,6 @@ async fn push(r: &mut Node, local_day: u32, budget: u64) -> u64 {
                 relayed_metered_today: 0,
             },
             prefs: RelayPrefs {
-                only_when_charging: false,
                 min_battery_percent: 20,
                 metered_budget_bytes: budget,
             },

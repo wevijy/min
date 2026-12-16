@@ -75,7 +75,7 @@ class SettingsPlacesTest {
         kept(NET, "Background work: battery optimization", "BATTERY", SettingsPage.NOTIFICATIONS),
         kept(NET, "Background work: autostart (Xiaomi)", "AUTOSTART", SettingsPage.NOTIFICATIONS),
         kept(NET, "Relay other people's messages", "RELAY", SettingsPage.NETWORK),
-        kept(NET, "Only while charging", "RELAY_ONLY_CHARGING", SettingsPage.NETWORK),
+        Old(NET, "Only while charging", null, null, dropped = "TASK-811 (decided 2026-12-16): the threshold is the only battery limit"),
         kept(NET, "Battery threshold", "RELAY_THRESHOLD", SettingsPage.NETWORK),
         kept(NET, "Mobile data for others (MB per day)", "RELAY_METERED", SettingsPage.NETWORK),
         kept(NET, "Used today", "RELAY_METERED", SettingsPage.NETWORK),
@@ -173,7 +173,7 @@ class SettingsPlacesTest {
         assertEquals("rows on another page than agreed", emptyList<String>(), moved)
 
         val dropped = BEFORE.filter { it.dropped != null }
-        assertEquals("rows dropped on purpose, each by a named decision", 2, dropped.size)
+        assertEquals("rows dropped on purpose, each by a named decision", 3, dropped.size)
 
         val root = MainSourceTree.root()
         val unplaced = Setting.entries.filter { s ->

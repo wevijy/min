@@ -4,7 +4,6 @@ use super::*;
 /// Off the charger above 50 %, TCP only over an unmetered network (no
 /// metered budget).
 const DEFAULT_PREFS: RelayPrefs = RelayPrefs {
-    only_when_charging: false,
     min_battery_percent: 50,
     metered_budget_bytes: 0,
 };
@@ -120,16 +119,25 @@ fn below_threshold_off_charger_relays_nothing() {
     );
 }
 
-/// "Only while charging" ignores the threshold: 100 % off the charger
-/// relays nothing, 5 % on the charger relays.
+/// TASK-811 (decided 2026-12-16): there is no "only while charging". Off the
+/// charger the phone relays on every interface while the battery is above
+/// the threshold, and stops at it; on the charger it relays at any charge.
 #[test]
-fn only_when_charging_ignores_the_threshold() {
+fn relay_runs_off_charger_above_threshold() {
     let prefs = RelayPrefs {
-        only_when_charging: true,
-        ..DEFAULT_PREFS
+        min_battery_percent: 20,
+        metered_budget_bytes: 0,
     };
     assert_eq!(
+        egress_set(&reading(false, 21, false), &prefs, 0),
+        InterfaceSet::ALL
+    );
+    assert_eq!(
         egress_set(&reading(false, 100, false), &prefs, 0),
+        InterfaceSet::ALL
+    );
+    assert_eq!(
+        egress_set(&reading(false, 20, false), &prefs, 0),
         InterfaceSet::NONE
     );
     assert_eq!(
@@ -160,34 +168,30 @@ fn truth_table_matches_the_stated_policy() {
     for charging in [false, true] {
         for battery_percent in [10u8, 30, 31, 50, 51, 70, 71, 100] {
             for metered in [false, true] {
-                for only_when_charging in [false, true] {
-                    for min_battery_percent in [30u8, 50, 70] {
-                        for (metered_budget_bytes, spent) in
-                            [(0u64, 0u64), (2, 0), (2, 1), (2, 2), (2, 3)]
-                        {
-                            let r = reading(charging, battery_percent, metered);
-                            let prefs = RelayPrefs {
-                                only_when_charging,
-                                min_battery_percent,
-                                metered_budget_bytes,
+                for min_battery_percent in [30u8, 50, 70] {
+                    for (metered_budget_bytes, spent) in
+                        [(0u64, 0u64), (2, 0), (2, 1), (2, 2), (2, 3)]
+                    {
+                        let r = reading(charging, battery_percent, metered);
+                        let prefs = RelayPrefs {
+                            min_battery_percent,
+                            metered_budget_bytes,
+                        };
+                        let battery = charging || battery_percent > min_battery_percent;
+                        for kind in InterfaceKind::ALL {
+                            let network = match kind {
+                                InterfaceKind::Tcp => !metered || spent < metered_budget_bytes,
+                                InterfaceKind::Ble | InterfaceKind::Auto => true,
                             };
-                            let battery = charging
-                                || (!only_when_charging && battery_percent > min_battery_percent);
-                            for kind in InterfaceKind::ALL {
-                                let network = match kind {
-                                    InterfaceKind::Tcp => !metered || spent < metered_budget_bytes,
-                                    InterfaceKind::Ble | InterfaceKind::Auto => true,
-                                };
-                                assert_eq!(
-                                    egress_allowed(&r, &prefs, spent, kind),
-                                    battery && network,
-                                    "{r:?} {prefs:?} {spent} {kind:?}"
-                                );
-                                assert_eq!(
-                                    egress_set(&r, &prefs, spent).admits(kind),
-                                    battery && network
-                                );
-                            }
+                            assert_eq!(
+                                egress_allowed(&r, &prefs, spent, kind),
+                                battery && network,
+                                "{r:?} {prefs:?} {spent} {kind:?}"
+                            );
+                            assert_eq!(
+                                egress_set(&r, &prefs, spent).admits(kind),
+                                battery && network
+                            );
                         }
                     }
                 }

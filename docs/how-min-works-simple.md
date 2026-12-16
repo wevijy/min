@@ -45,8 +45,8 @@ launch; that is in progress.
 
 **By default your phone does not carry other people's messages.** Min asks
 about this once, at first launch. If you agree, your phone helps people who
-cannot reach each other directly. You can limit it: only while charging, only
-above a battery level you set, not over mobile data.
+cannot reach each other directly. You can limit it: only above a battery level
+you set, not over mobile data.
 
 ## 3. How to add a person
 

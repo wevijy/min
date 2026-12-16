@@ -93,7 +93,6 @@ enum class Setting(val page: SettingsPage) {
     VPN_HINT(SettingsPage.NETWORK),
     BLUETOOTH(SettingsPage.NETWORK),
     RELAY(SettingsPage.NETWORK),
-    RELAY_ONLY_CHARGING(SettingsPage.NETWORK),
     RELAY_THRESHOLD(SettingsPage.NETWORK),
     RELAY_METERED(SettingsPage.NETWORK),
 
