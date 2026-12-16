@@ -1014,7 +1014,13 @@ async fn supervise_client(
     // TASK-464: the journal hears the transitions and a thinning of repeats.
     let mut attempts = AttemptLog::default();
     loop {
-        let wait = connect_budget::wait_for(node);
+        // A connection already open has spent its handshake: it is kept at
+        // once, the budget only gates the ones still to open.
+        let wait = if first.is_some() {
+            Duration::ZERO
+        } else {
+            connect_budget::wait_for(node)
+        };
         if !wait.is_zero() {
             debug!(addr = %node, wait_ms = wait.as_millis() as u64, "TASK-778: connect budget spent, waiting");
             if !idle(wait, &mut out_rx, &dropped).await {
@@ -1439,6 +1445,43 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(3200)).await;
         let connects = accepted.load(Ordering::Relaxed);
         assert!(connects <= 4, "{connects} connects in 3.2 s");
+    }
+
+    /// TASK-778: a connection already open — the one the `id=` check ran on
+    /// — is kept at once, even when the node's connect budget is spent: its
+    /// handshake has gone out already, and holding it idle would only delay
+    /// the node by up to a window.
+    #[tokio::test]
+    async fn an_open_connection_is_kept_at_once_with_the_budget_spent() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        let client = TcpAnnounceClient::connect(&addr.to_string(), None)
+            .await
+            .unwrap();
+        for _ in 0..connect_budget::MAX_CONNECTS_PER_WINDOW {
+            connect_budget::note_connect(addr);
+        }
+        let profile = ClientProfile {
+            addr: addr.to_string(),
+            obfs: None,
+        };
+        let first = OpenConnection { profile: 0, client };
+        let mut handle = connect_supervised_profiles(vec![profile], &[], None, Some(first))
+            .await
+            .unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(5), handle.events.recv())
+            .await
+            .expect("the open connection waited for the budget");
+        assert!(
+            matches!(event, Some(ClientEvent::Connected { .. })),
+            "{event:?}"
+        );
     }
 
     /// S6-A4c: the marker is recognised as PreauthFragment, the marker stripped.
