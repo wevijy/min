@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,6 +41,7 @@ import org.min.android.R
 import org.min.android.di.AppContainer
 import org.min.android.ui.chats.unreadBadge
 import com.kyant.backdrop.Backdrop
+import org.min.android.ui.theme.MinGlass
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
@@ -110,44 +112,65 @@ fun BottomTabBar(
                     .selectableGroup(),
             ) {
                 MinTab.entries.forEachIndexed { i, tab ->
-                    val active = current == tab.route
-                    val share = tabActiveShare(at(), i)
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            // TASK-190: a tab with its selected state; the label below
-                            // is the only name (the icon stays silent). TASK-808: no
-                            // ripple — the indicator moving here answers the tap.
-                            .selectable(
-                                selected = active,
-                                interactionSource = null,
-                                indication = null,
-                                role = Role.Tab,
-                                onClick = { onTab(tab.route) },
-                            )
-                            .padding(top = MinSpacing.s2, bottom = MinSpacing.s2),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
-                    ) {
-                        val badge = if (tab == MinTab.Nearby) contactsBadge else 0
-                        Box(modifier = Modifier.padding(horizontal = MinSpacing.s20, vertical = MinSpacing.s4)) {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = null,
-                                tint = lerp(glass.ink2, MaterialTheme.colorScheme.onPrimary, share),
-                                modifier = Modifier.size(TabIconSize),
-                            )
-                            if (badge > 0) TabBadge(badge, onPill = share > 0.5f, Modifier.align(Alignment.TopEnd))
-                        }
-                        Text(
-                            text = stringResource(tab.labelRes),
-                            color = lerp(glass.ink2, glass.ink, share),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
+                    TabItem(
+                        tab = tab,
+                        active = current == tab.route,
+                        share = tabActiveShare(at(), i),
+                        badge = if (tab == MinTab.Nearby) contactsBadge else 0,
+                        glass = glass,
+                        onClick = { onTab(tab.route) },
+                    )
                 }
             }
         }
+    }
+}
+
+/**
+ * One tab: icon over label, inks blended by [share] (how close the pill
+ * is). Split off the bar for the 256-register limit
+ * (`scripts/check-compose-registers.py`).
+ */
+@Composable
+private fun RowScope.TabItem(
+    tab: MinTab,
+    active: Boolean,
+    share: Float,
+    badge: Int,
+    glass: MinGlass,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            // TASK-190: a tab with its selected state; the label below
+            // is the only name (the icon stays silent). TASK-808: no
+            // ripple — the indicator moving here answers the tap.
+            .selectable(
+                selected = active,
+                interactionSource = null,
+                indication = null,
+                role = Role.Tab,
+                onClick = onClick,
+            )
+            .padding(top = MinSpacing.s2, bottom = MinSpacing.s2),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s4),
+    ) {
+        Box(modifier = Modifier.padding(horizontal = MinSpacing.s20, vertical = MinSpacing.s4)) {
+            Icon(
+                imageVector = tab.icon,
+                contentDescription = null,
+                tint = lerp(glass.ink2, MaterialTheme.colorScheme.onPrimary, share),
+                modifier = Modifier.size(TabIconSize),
+            )
+            if (badge > 0) TabBadge(badge, onPill = share > 0.5f, Modifier.align(Alignment.TopEnd))
+        }
+        Text(
+            text = stringResource(tab.labelRes),
+            color = lerp(glass.ink2, glass.ink, share),
+            style = MaterialTheme.typography.labelSmall,
+        )
     }
 }
 
