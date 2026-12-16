@@ -250,6 +250,9 @@ pub struct ResourceReceiver {
     /// or tier goes above it ([`Self::set_window_cap`]). [`WINDOW_MAX`]
     /// until the driver says, which caps nothing.
     window_cap: usize,
+    /// TASK-793: no part of this Resource has been lost yet, so a whole
+    /// round doubles the window instead of adding one.
+    doubling: bool,
     window_min: usize,
     waiting_for_hmu: bool,
     failed: bool,
@@ -375,6 +378,7 @@ impl ResourceReceiver {
             window_max: WINDOW_MAX_SLOW,
             regrow_ceiling: WINDOW_MAX_SLOW,
             window_cap: WINDOW_MAX,
+            doubling: true,
             window_min: WINDOW_MIN,
             waiting_for_hmu: false,
             failed: false,
@@ -697,9 +701,17 @@ impl ResourceReceiver {
             if self.window == self.window_max && self.window_max < self.regrow_ceiling {
                 self.window_max += 1;
             }
-            // window adapt (`:900-904`)
+            // window adapt (`:900-904`). TASK-793, a deviation from RNS:
+            // until the first loss a whole round doubles the window, up to
+            // the ceiling and so the path's queue, as a TCP slow start
+            // does; from it on, +1 a round as in RNS. Without it a wire
+            // spent most of a segment climbing (`plans/transfer-speed-2026-12.md` §3).
             if self.window < self.window_max {
-                self.window += 1;
+                self.window = if self.doubling {
+                    (self.window * 2).min(self.window_max)
+                } else {
+                    self.window + 1
+                };
                 if (self.window - self.window_min) > (WINDOW_FLEXIBILITY - 1) {
                     self.window_min += 1;
                 }
@@ -830,6 +842,7 @@ impl ResourceReceiver {
     /// [`WINDOW_FLEXIBILITY`]. So the ceiling catches up with the fallen window within a reasonable
     /// number of losses, not in 65.
     fn shrink_window_on_loss(&mut self) {
+        self.doubling = false;
         if self.window <= self.window_min {
             return;
         }
@@ -1018,7 +1031,9 @@ impl ResourceReceiver {
     /// RNS: the reference's `request_next` is one for both paths. The cost
     /// is measured — `tests/window_scaling.rs`,
     /// `a_lossy_slow_link_pays_for_the_fuse_in_rounds`: +11 rounds out of 19 on a
-    /// slow link with the loss of every ninth transfer.
+    /// slow link with the loss of every ninth transfer. Since TASK-793 both
+    /// arms of that scene fire the fuse on the same round and the cost there
+    /// is zero.
     ///
     /// Closes the hang: the loss of a part leaves `outstanding_parts>0`
     /// forever (the normal `on_part` path gives no `NeedRequest`), and

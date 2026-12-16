@@ -155,12 +155,15 @@ fn transfer(target_parts: usize, rate: f64, adaptive: bool) -> Transfer {
 /// the same number of rounds. The bottleneck of short resources is the RAMP
 /// of the window, not its ceiling: raising the ceiling does not speed up
 /// the PQ first-contact bundle by a single round.
+///
+/// TASK-793 (doubling until the first loss): 4 → 3 rounds, windows 4,8,5;
+/// the ceiling still does not bind.
 #[test]
 fn seventeen_parts_never_touch_the_ceiling() {
     let before = transfer(17, RATE_LINK_FAST, false);
     let after = transfer(17, RATE_LINK_FAST, true);
 
-    assert_eq!(before.rounds, 4, "17 parts = 4 rounds (window 4,5,6,2)");
+    assert_eq!(before.rounds, 3, "17 parts = 3 rounds (window 4,8,5)");
     assert_eq!(
         (after.rounds, after.parts_sent),
         (before.rounds, before.parts_sent),
@@ -186,9 +189,11 @@ fn the_ceiling_binds_only_past_fifty_parts() {
         after.rounds < before.rounds,
         "raising the ceiling must cut rounds: {before:?} vs {after:?}"
     );
-    // The scene's numbers — the report quotes them.
-    assert_eq!((before.rounds, before.parts_sent), (45, 400));
-    assert_eq!((after.rounds, after.parts_sent), (27, 400));
+    // The scene's numbers — the report quotes them. TASK-793 (doubling
+    // until the first loss): the ramp to the ceiling is shorter, 45 → 44.
+    assert_eq!((before.rounds, before.parts_sent), (44, 400));
+    // TASK-793: the "after" arm doubles up to the raised ceiling, 27 → 12.
+    assert_eq!((after.rounds, after.parts_sent), (12, 400));
 }
 
 /// `PKT-F3`, second half of the acceptance: the safeguard is not removed.
@@ -209,7 +214,9 @@ fn a_very_slow_link_lowers_the_ceiling_instead() {
         after.rounds > before.rounds,
         "a lowered ceiling must COST rounds (otherwise it affects nothing): {before:?} vs {after:?}"
     );
-    assert_eq!((before.rounds, after.rounds), (45, 103));
+    // TASK-793 (doubling until the first loss): (45, 103) → (44, 102), one
+    // round fewer on the ramp in each arm.
+    assert_eq!((before.rounds, after.rounds), (44, 102));
 }
 
 /// `PKT-F17` G5, and at the same time the safeguard for `PKT-F3`: a raised
@@ -274,8 +281,12 @@ fn a_raised_ceiling_comes_back_down_under_loss() {
     // Measured: 75 -> 69 and 8 -> 5. The shrink hits `window_min` (RNS gates
     // the whole branch by `window > window_min`), so of 10 silence windows
     // only 3 fired — the rest moved nothing.
-    assert_eq!((window_at_peak, ceiling_at_peak), (8, WINDOW_MAX_FAST));
-    assert_eq!((window_after, ceiling_after), (5, 69));
+    // TASK-793 (doubling until the first loss): the window at the peak is
+    // 10, not 8.
+    assert_eq!((window_at_peak, ceiling_at_peak), (10, WINDOW_MAX_FAST));
+    // TASK-793: from the window of 10 the shrinks fire six times, not three:
+    // 10 -> 4 and 75 -> 63 (was 8 -> 5 and 75 -> 69).
+    assert_eq!((window_after, ceiling_after), (4, 63));
 }
 
 // ───────────── RES-TICK-UNPRICED-ROUND: lossy scene ──────────────
@@ -481,10 +492,11 @@ fn without_losses_the_clocked_tick_changes_nothing() {
     );
     assert_eq!(before.silence_windows, 0, "nor are there silence windows");
     assert_eq!(before, after, "zero delta: {before:?} vs {after:?}");
+    // TASK-793 (doubling until the first loss): 15 → 14 rounds.
     assert_eq!(
         (before.rounds, before.parts_sent),
-        (15, LOSSY_PARTS),
-        "lossless scene: 60 parts in 15 rounds, no extra transfers"
+        (14, LOSSY_PARTS),
+        "lossless scene: 60 parts in 14 rounds, no extra transfers"
     );
 }
 
@@ -664,26 +676,36 @@ fn a_lossy_fast_link_turns_the_restored_tier_into_air() {
 /// 68 → 67 transmissions, 10 → 8 silence windows. The "after" arm fires the
 /// tier, which stops the climb, and is unchanged. The fuse now costs +15
 /// rounds, not +11.
+///
+/// TASK-793 (doubling until the first loss): the "before" arm's first
+/// rounds are larger again, it prices two very slow rounds and fires the
+/// fuse on the same round as the clocked arm. The two arms are one
+/// transfer: 19 rounds, 70 transmissions, 5 timeout rounds, 8 silence
+/// windows each. The fuse's cost in this scene is now zero; the name keeps
+/// the history.
 #[test]
 fn a_lossy_slow_link_pays_for_the_fuse_in_rounds() {
     let before = lossy_transfer(RATE_LINK_VERY_SLOW, DROP_ONE_IN_NINE, false);
     let after = lossy_transfer(RATE_LINK_VERY_SLOW, DROP_ONE_IN_NINE, true);
 
+    // TASK-793 (doubling until the first loss): the "before" arm's rounds
+    // are larger again and it prices two very slow rounds, so both arms
+    // reach the threshold, as before the TASK-738 regression.
     assert_eq!(
         (before.rate_rounds, after.rate_rounds),
-        ((0, 1), (0, VERY_SLOW_RATE_THRESHOLD)),
-        "only the clocked arm reaches the threshold (both did before TASK-738 regression)"
+        ((0, VERY_SLOW_RATE_THRESHOLD), (0, VERY_SLOW_RATE_THRESHOLD)),
+        "both arms reach the threshold"
     );
-    assert_eq!((before.rounds, after.rounds), (15, 30), "rounds: 15 -> 30");
+    assert_eq!((before.rounds, after.rounds), (19, 19), "rounds: equal");
     assert_eq!(
         (before.parts_sent, after.parts_sent),
-        (67, 70),
-        "transmissions nearly the same: 67 -> 70"
+        (70, 70),
+        "transmissions: equal"
     );
     assert_eq!(
         (before.timeout_rounds, after.timeout_rounds),
-        (7, 7),
-        "timeout rounds are equal — extra rounds do not come from timeouts"
+        (5, 5),
+        "timeout rounds are equal"
     );
     // TASK-440: (8, 8) -> (10, 12). Both arms price rounds here, so both wait
     // the RNS part deadline (`Resource.py:599-604`): on 120 B/s it is
@@ -692,11 +714,13 @@ fn a_lossy_slow_link_pays_for_the_fuse_in_rounds() {
     // with the parts outstanding, i.e. with
     // the arm's window. Equal windows were a property of the fixed timeout;
     // the cause the test is about is the timeout rounds above.
+    // TASK-793: (8, 12) -> (8, 8), the arms' windows are the same.
     assert_eq!(
         (before.silence_windows, after.silence_windows),
-        (8, 12),
+        (8, 8),
         "silence windows follow the RNS part deadline, which grows with the window"
     );
+    assert_eq!(before, after, "TASK-793: the two arms are one transfer");
 }
 
 // The scenes tell the tiers apart by their speed, not by tuning the thresholds: the fast
@@ -857,10 +881,11 @@ const _: () = assert!(
 /// losses to bring the ceiling down to the window, and for the climb after.
 const FAST_CLIMB_PARTS: usize = 1500;
 
-/// Whole rounds before the losses: the fast tier fires on the last of them,
-/// at a window of 8, so the losses can take the ceiling below
-/// [`WINDOW_MAX_SLOW`].
-const FAST_CLIMB_CLEAN_LEAD: usize = FAST_RATE_THRESHOLD;
+/// Rounds before the losses: the fast tier fires on the last of them, at a
+/// window of 8, so the losses can take the ceiling below
+/// [`WINDOW_MAX_SLOW`]. TASK-793: the first of them loses a part (see
+/// `priming`), so one more round leads.
+const FAST_CLIMB_CLEAN_LEAD: usize = FAST_RATE_THRESHOLD + 1;
 
 /// Rounds after the lead that alternate a lost first part and a whole
 /// round: each pair takes the ceiling down by up to two and leaves the
@@ -897,6 +922,10 @@ fn fast_tier_then_losses() -> FastClimb {
         let lossy = rounds > FAST_CLIMB_CLEAN_LEAD
             && rounds <= loss_end
             && (rounds - FAST_CLIMB_CLEAN_LEAD) % 2 == 1;
+        // TASK-793: the first round loses a part too, so the window climbs
+        // by one a round, not by doubling, and stands at 8 when the fast
+        // tier fires, as the scene was built for.
+        let priming = rounds == 1;
         let act = sender.on_request(&unpack_resource_req(&req).expect("decode REQ"));
         if let Some(hmu) = &act.hmu {
             let (_h, seg, hm) = unpack_resource_hmu(hmu).expect("hmu");
@@ -907,6 +936,9 @@ fn fast_tier_then_losses() -> FastClimb {
             now += p.len() as f64 / RATE_LINK_FAST;
             if lossy && i == 0 {
                 fast_rounds_at_first_loss.get_or_insert(rx.rate_rounds().0);
+                continue;
+            }
+            if priming && i == 1 {
                 continue;
             }
             match rx.on_part_at(p, now) {
@@ -986,12 +1018,22 @@ fn a_ceiling_lowered_after_the_fast_tier_climbs_past_the_slow_one() {
 /// parts the sender put out for each REQ, in order, and the highest window
 /// ceiling the receiver reached.
 fn rounds_of(cap: Option<usize>, lose: Option<usize>) -> (Vec<usize>, usize) {
+    let (rounds, _, ceiling) = rounds_and_windows_of(cap, lose);
+    (rounds, ceiling)
+}
+
+/// [`rounds_of`], with the receiver's window after each round as well.
+fn rounds_and_windows_of(
+    cap: Option<usize>,
+    lose: Option<usize>,
+) -> (Vec<usize>, Vec<usize>, usize) {
     let (payload, mut sender, mut rx) = scene(400);
     if let Some(cap) = cap {
         rx.set_window_cap(cap);
     }
     let (mut now, mut sent, mut ceiling) = (0.0f64, 0usize, rx.window().1);
     let mut rounds = Vec::new();
+    let mut windows = Vec::new();
     for _ in 0..100_000 {
         now += LATENCY;
         let Some(req_bytes) = rx.take_request_at(now) else {
@@ -1014,12 +1056,13 @@ fn rounds_of(cap: Option<usize>, lose: Option<usize>) -> (Vec<usize>, usize) {
             ready |= rx.on_part_at(p, now) == PartOutcome::ReadyToAssemble;
             ceiling = ceiling.max(rx.window().1);
         }
+        windows.push(rx.window().0);
         if ready {
             match rx.assemble(|s| Some(s.to_vec())).expect("assemble") {
                 AssembleOutcome::Complete(a) => assert_eq!(a.data, payload),
                 AssembleOutcome::Corrupt => panic!("corrupt"),
             }
-            return (rounds, ceiling);
+            return (rounds, windows, ceiling);
         }
     }
     panic!("transfer did not converge");
@@ -1043,5 +1086,37 @@ fn a_capped_window_never_passes_the_queue() {
     assert!(
         widest <= CAP && ceiling <= CAP,
         "capped at {CAP}: widest round {widest}, ceiling {ceiling}"
+    );
+}
+
+/// TASK-793 AC#1: until the first loss a whole round doubles the window
+/// (4, then 8), up to the ceiling and never past the cap; from the first
+/// loss on, a round adds at most one part to the receiver's window. The
+/// arm losing one transmission in the third round is the counterpart:
+/// doubling stops at the loss. Parts per request are not the window: a
+/// request at the end of a hashmap segment asks for what is left of it.
+#[test]
+fn the_window_doubles_until_the_first_loss_and_not_past_the_cap() {
+    use min_resource::consts::WINDOW;
+    const CAP: usize = 16;
+    let (rounds, _) = rounds_of(Some(CAP), None);
+    assert_eq!(
+        rounds[..2],
+        [WINDOW, 2 * WINDOW],
+        "a clean round doubles the window: {rounds:?}"
+    );
+    assert!(
+        rounds.iter().all(|&r| r <= CAP),
+        "never past the cap {CAP}: {rounds:?}"
+    );
+
+    // The third round (after 4 + 8 parts) loses its third part.
+    let lose = 2 * WINDOW + WINDOW + 3;
+    let (rounds, windows, _) = rounds_and_windows_of(Some(CAP), Some(lose));
+    assert_eq!(rounds[..2], [WINDOW, 2 * WINDOW], "{rounds:?}");
+    let after_loss = &windows[2..];
+    assert!(
+        after_loss.windows(2).all(|w| w[1] <= w[0] + 1),
+        "after the first loss a round adds at most one part: {windows:?}"
     );
 }

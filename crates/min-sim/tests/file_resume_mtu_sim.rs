@@ -197,6 +197,13 @@ struct Resumed {
     after: Parts,
     /// Parts from the recipient's first Link request after the restart.
     new_link: Parts,
+    /// TASK-793: the old Link's last part sent again after the new Link was
+    /// requested: the sender knocks for the proof of a Resource the
+    /// restarted recipient forgot. Not a part of the new Link. Told apart
+    /// as a part as long as the old Link's last one and longer than any the
+    /// new Link has sent so far; a new Link's own segment tail of the same
+    /// length comes after its full parts, so it stays the new Link's.
+    old_knocks: Parts,
 }
 
 impl Resumed {
@@ -286,6 +293,7 @@ async fn run_scene(before: LinkModel, restart: Option<Restart>) -> Resumed {
     );
 
     let mut new_link_at = None;
+    let mut old_last_part = None;
     while let Ok(record) = trace_rx.try_recv() {
         let TraceEvent::Pkt {
             from: tx,
@@ -309,9 +317,14 @@ async fn run_scene(before: LinkModel, restart: Option<Restart>) -> Resumed {
         }
         if record.t < restart_at_ms {
             m.before.add(bytes);
+            old_last_part = Some(bytes);
         } else {
             m.after.add(bytes);
-            if new_link_at.is_some() {
+            if new_link_at.is_none() {
+                old_last_part = Some(bytes);
+            } else if old_last_part == Some(bytes) && bytes > m.new_link.longest {
+                m.old_knocks.add(bytes);
+            } else {
                 m.new_link.add(bytes);
             }
         }
@@ -319,8 +332,8 @@ async fn run_scene(before: LinkModel, restart: Option<Restart>) -> Resumed {
     println!(
         "restart at {restart_at_ms} ms, new Link requested at {new_link_at:?} ms; \
          progress {:?}; resumed from {:?}; served after {:?}; \
-         parts before {:?}; after {:?}; on the new Link {:?}",
-        m.progress, m.resumed_from, m.served_after, m.before, m.after, m.new_link
+         parts before {:?}; after {:?}; on the new Link {:?}; the old Link's knocks {:?}",
+        m.progress, m.resumed_from, m.served_after, m.before, m.after, m.new_link, m.old_knocks
     );
     m
 }

@@ -568,7 +568,9 @@ fn a_last_part_that_overtook_the_round_does_not_ask_again() {
         assert_eq!(rx.on_part(p), PartOutcome::InFlight);
     }
     assert_eq!(rx.on_part(&parts[round - 2]), PartOutcome::NeedRequest);
-    assert_eq!(rx.window().0, window_before + 1, "a clean round grows it");
+    // TASK-793: before the first loss a clean round doubles the window (it
+    // added one).
+    assert_eq!(rx.window().0, 2 * window_before, "a clean round grows it");
 }
 
 /// TASK-437 (a): with the driver's clock the part timeout runs from the
@@ -652,8 +654,9 @@ fn the_part_deadline_follows_the_measured_rate() {
             assert_eq!(rx.on_part_at(p, now), expect);
         }
         rx.take_request_at(now).unwrap();
-        // The second round loses only its last part.
-        let round = WINDOW + 1;
+        // The second round loses only its last part. TASK-793: the clean
+        // first round doubled the window (it was `WINDOW + 1`).
+        let round = 2 * WINDOW;
         for p in &parts[WINDOW..WINDOW + round - 1] {
             now += GAP;
             assert_eq!(rx.on_part_at(p, now), PartOutcome::InFlight);
