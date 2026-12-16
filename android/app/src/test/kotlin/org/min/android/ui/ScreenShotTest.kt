@@ -28,6 +28,8 @@ import org.min.android.ui.chats.ChatListScreen
 import org.min.android.ui.onboarding.ConnectAsk
 import org.min.android.ui.onboarding.OnboardingContent
 import org.min.android.ui.onboarding.OnboardingState
+import org.min.android.ui.onboarding.OnboardingStep
+import org.min.android.ui.onboarding.PhraseCheckState
 import org.min.android.ui.applock.AppLockSettingsScreen
 import org.min.android.ui.privacy.PrivacySettingsScreen
 import org.min.android.ui.recovery.RecoveryGateScreen
@@ -173,6 +175,20 @@ class ScreenShotTest(private val screen: Screen, private val variant: Variant) {
             OnboardingContent(
                 step = 1, name = OWN_NAME, ui = OnboardingState(done = true, mnemonic = PHRASE),
                 onName = {}, onStart = {}, onSaved = {}, onConnect = {},
+            )
+        }),
+        // TASK-804: the explainer before the file manager, and the phrase check.
+        ONBOARDING_RESTORE("onboarding_restore", { it.getString(R.string.onb_restore_title) }, content = {
+            OnboardingContent(
+                step = OnboardingStep.RESTORE, name = "", ui = OnboardingState(),
+                onName = {}, onStart = {}, onSaved = {}, onConnect = {},
+            )
+        }),
+        ONBOARDING_CHECK("onboarding_check", { it.getString(R.string.onb_check_title) }, content = {
+            OnboardingContent(
+                step = OnboardingStep.CHECK, name = OWN_NAME, ui = OnboardingState(done = true, mnemonic = PHRASE),
+                onName = {}, onStart = {}, onSaved = {}, onConnect = {},
+                check = PhraseCheckState(PHRASE.split(" "), positions = listOf(2, 11, 20)),
             )
         }),
         LOCK("lock", { it.getString(R.string.applock_enter_pin) }, dense = true, content = {

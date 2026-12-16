@@ -42,6 +42,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import androidx.annotation.StringRes
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -80,6 +82,12 @@ internal object OnboardingStep {
     /** TASK-561: three words of the phrase asked back. */
     const val CHECK = 3
 
+    /**
+     * TASK-804: before the file manager, what the backup file is, where it
+     * usually lives and what opens it. Off screen 1, outside the count.
+     */
+    const val RESTORE = 4
+
     /** How many screens a new account goes through: name, connection, phrase. */
     const val TOTAL = 3
 
@@ -98,11 +106,14 @@ internal object OnboardingStep {
  * Onboarding, TASK-690 (design page `onboarding-v1`, decisions
  * 2026-12-12/13):
  *  NAME — logo, tagline, pitch and name → the identity is created; or
- *         "I already have an account", a restore from a backup file, which
- *         creates nothing;
+ *         "I already have an account" → RESTORE;
+ *  RESTORE — TASK-804: what the backup file is, where it lives, what opens
+ *         it, then "Choose the file": a restore from it, which creates
+ *         nothing;
  *  CONNECT — how Min works and the system questions it needs, asked by its
  *         button ([MainActivity.askConnectQuestions]); the relay statement
- *         of TASK-435 lives here;
+ *         of TASK-435 lives here. TASK-804: no internet choice until
+ *         TASK-659 gives the answer something to do;
  *  PHRASE — the recovery phrase, hidden until "Show", with "Copy";
  *  CHECK — three words of it asked back, or "Check later" (the reminder
  *         stays in Settings until a check passes) → onComplete.
@@ -135,8 +146,6 @@ fun OnboardingScreen(
     var restored by rememberSaveable { mutableStateOf(false) }
     // The account's creation moved the steps on once; a recreated screen does not again.
     var advanced by rememberSaveable { mutableStateOf(false) }
-    // TASK-690 (decided 2026-12-13, form «Б»): nearby only or also over the internet; no default.
-    var internet by rememberSaveable { mutableStateOf<Boolean?>(null) }
     // The words typed back are words of the phrase: memory only, never saved state.
     var check by remember { mutableStateOf<PhraseCheckState?>(null) }
     var restoreNote by remember { mutableStateOf<BackupNote?>(null) }
@@ -191,15 +200,11 @@ fun OnboardingScreen(
             step = OnboardingStep.CHECK
         },
         onConnect = {
-            // A restored account keeps the network settings of its copy.
-            if (!restored) internet?.let(vm::chooseInternet)
             askQuestions {
                 if (restored) onComplete() else step = OnboardingStep.PHRASE
             }
         },
         asks = rememberConnectAsks(),
-        internet = internet,
-        onInternet = { internet = it },
         restored = restored,
         onRestore = {
             restoreNote = null
@@ -225,6 +230,7 @@ fun OnboardingScreen(
 
 /** Where Back leads from [step]; null leaves Back to the system. */
 internal fun onboardingBackTarget(step: Int, restored: Boolean = false): Int? = when (step) {
+    OnboardingStep.RESTORE -> OnboardingStep.NAME
     OnboardingStep.CONNECT -> if (restored) null else OnboardingStep.NAME
     OnboardingStep.PHRASE -> OnboardingStep.CONNECT
     OnboardingStep.CHECK -> OnboardingStep.PHRASE
@@ -245,8 +251,6 @@ internal fun OnboardingContent(
     onSaved: () -> Unit,
     onConnect: () -> Unit,
     asks: List<ConnectAsk> = emptyList(),
-    internet: Boolean? = null,
-    onInternet: (Boolean) -> Unit = {},
     restored: Boolean = false,
     onRestore: () -> Unit = {},
     restoring: Boolean = false,
@@ -282,9 +286,6 @@ internal fun OnboardingContent(
     // TASK-690: the phrase is hidden until "Show"; not saved state, so a
     // recreated screen hides it again.
     var phraseShown by remember { mutableStateOf(false) }
-    // TASK-690: screen 2 does not go on without the internet answer; said after the press, as for the name.
-    var internetMissing by remember { mutableStateOf(false) }
-    val connect = { if (!restored && internet == null) internetMissing = true else onConnect() }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -295,7 +296,8 @@ internal fun OnboardingContent(
             ScreenHeader(
                 title = "",
                 onBack = back?.let { target -> { onStep(target) } },
-                right = {
+                right = if (step == OnboardingStep.RESTORE) null else {
+                    {
                     Text(
                         stringResource(
                             R.string.onb_step,
@@ -306,6 +308,7 @@ internal fun OnboardingContent(
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(end = MinSpacing.s8).onboardingTag(OnboardingElement.STEP_COUNTER),
                     )
+                    }
                 },
             )
         }
@@ -329,17 +332,8 @@ internal fun OnboardingContent(
                     onDone = submit,
                     created = created,
                 )
-                OnboardingStep.CONNECT -> OnboardingConnectStep(asks) {
-                    if (!restored) {
-                        InternetChoice(
-                            choice = internet,
-                            onChoose = {
-                                internetMissing = false
-                                onInternet(it)
-                            },
-                        )
-                    }
-                }
+                OnboardingStep.RESTORE -> RestoreExplainer()
+                OnboardingStep.CONNECT -> OnboardingConnectStep(asks)
                 OnboardingStep.CHECK -> if (check != null) {
                     PhraseCheckStep(check, Modifier.onboardingTag(OnboardingElement.CHECK_FIELDS))
                 } else {
@@ -358,19 +352,14 @@ internal fun OnboardingContent(
         ) {
             when (step) {
                 OnboardingStep.NAME -> NameButtons(
-                    busy = ui.creating || restoring,
-                    restoring = restoring,
+                    busy = ui.creating,
                     created = created,
                     onSubmit = submit,
-                    onRestore = onRestore,
+                    onHaveAccount = { onStep(OnboardingStep.RESTORE) },
                     error = ui.error,
-                    restoreNote = restoreNote,
                 )
-                OnboardingStep.CONNECT -> OnboardingConnectButtons(
-                    asks = asks,
-                    onContinue = connect,
-                    internetMissing = internetMissing && internet == null,
-                )
+                OnboardingStep.RESTORE -> RestoreButtons(busy = restoring, onPick = onRestore, note = restoreNote)
+                OnboardingStep.CONNECT -> OnboardingConnectButtons(asks = asks, onContinue = onConnect)
                 OnboardingStep.CHECK -> {
                     PillButton(
                         text = stringResource(R.string.onb_check_ok),
@@ -401,12 +390,10 @@ internal fun OnboardingContent(
 @Composable
 private fun NameButtons(
     busy: Boolean,
-    restoring: Boolean,
     created: Boolean,
     onSubmit: () -> Unit,
-    onRestore: () -> Unit,
+    onHaveAccount: () -> Unit,
     error: Int?,
-    restoreNote: BackupNote?,
 ) {
     if (busy) {
         Row(
@@ -420,7 +407,7 @@ private fun NameButtons(
                 color = MaterialTheme.colorScheme.primary,
             )
             Text(
-                text = stringResource(if (restoring) R.string.backup_checking else R.string.onb_gen_keys),
+                text = stringResource(R.string.onb_gen_keys),
                 color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -433,10 +420,11 @@ private fun NameButtons(
             primary = true,
         )
         // TASK-561: an account from a backup file, without creating a
-        // throwaway one first; TASK-690: said as a person says it.
+        // throwaway one first; TASK-690: said as a person says it; TASK-804:
+        // the file is explained before the file manager opens.
         if (!created) {
             TextButton(
-                onClick = onRestore,
+                onClick = onHaveAccount,
                 modifier = Modifier.fillMaxWidth().onboardingTag(OnboardingElement.HAVE_ACCOUNT),
             ) {
                 Text(stringResource(R.string.onb_restore))
@@ -451,7 +439,87 @@ private fun NameButtons(
             modifier = Modifier.onboardingTag(OnboardingElement.CREATE_ERROR),
         )
     }
-    restoreNote?.let { Box(Modifier.onboardingTag(OnboardingElement.RESTORE_NOTE)) { BackupNoteText(it) } }
+}
+
+/**
+ * TASK-804 (decided 2026-12-16): the restore explained before the file
+ * manager — what the file is, where it usually lives, what opens it. There
+ * is no restore by the phrase alone (no such FFI call; the copy opens with
+ * the account password and the 24 words together), so the screen says the
+ * file is needed rather than offering a path that does not exist.
+ */
+@Composable
+private fun RestoreExplainer() {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = stringResource(R.string.onb_restore_title),
+            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.headlineSmall,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.semantics { heading() }.onboardingTag(OnboardingElement.RESTORE_TITLE),
+        )
+        Spacer(Modifier.height(MinSpacing.s20))
+        Column(
+            modifier = Modifier.fillMaxWidth().onboardingTag(OnboardingElement.RESTORE_FACTS),
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+        ) {
+            RestoreFact(MinIcons.File, R.string.onb_restore_file_label, R.string.onb_restore_file)
+            RestoreFact(MinIcons.Folder, R.string.onb_restore_where_label, R.string.onb_restore_where)
+            RestoreFact(MinIcons.Key, R.string.onb_restore_opens_label, R.string.onb_restore_opens)
+        }
+    }
+}
+
+/** One fact about the backup file: a glyph, what it is about, and the fact. */
+@Composable
+private fun RestoreFact(icon: androidx.compose.ui.graphics.vector.ImageVector, @StringRes label: Int, @StringRes body: Int) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MinShapes.card)
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s12)
+            .semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(stringResource(label), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelLarge)
+            Text(
+                stringResource(body),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = MinSpacing.s2),
+            )
+        }
+    }
+}
+
+/** The explainer's action: "Choose the file", or the spinner while the copy is read, and what the pick said. */
+@Composable
+private fun RestoreButtons(busy: Boolean, onPick: () -> Unit, note: BackupNote?) {
+    if (busy) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+            modifier = Modifier.onboardingTag(OnboardingElement.BUSY),
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+            Text(
+                text = stringResource(R.string.backup_checking),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    } else {
+        PillButton(
+            text = stringResource(R.string.onb_restore_pick),
+            onClick = onPick,
+            modifier = Modifier.fillMaxWidth().onboardingTag(OnboardingElement.RESTORE_PICK),
+            primary = true,
+        )
+    }
+    note?.let { Box(Modifier.onboardingTag(OnboardingElement.RESTORE_NOTE)) { BackupNoteText(it) } }
 }
 
 @Composable

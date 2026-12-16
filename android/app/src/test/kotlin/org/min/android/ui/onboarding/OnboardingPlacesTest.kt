@@ -107,6 +107,7 @@ class OnboardingPlacesTest {
     /** The files that draw each part; an element of the part must be placed in one of them. */
     private val files = mapOf(
         OnboardingPart.NAME to listOf(SCREEN),
+        OnboardingPart.RESTORE to listOf(SCREEN),
         OnboardingPart.CONNECT to listOf(SCREEN, "ui/onboarding/OnboardingRelayStep.kt"),
         OnboardingPart.PHRASE to listOf(SCREEN),
         OnboardingPart.CHECK to listOf(SCREEN),
@@ -115,10 +116,14 @@ class OnboardingPlacesTest {
 
     /**
      * Elements that are not a line of the table: what the redesign added.
-     * CONNECT_INTERNET — the internet choice, form «Б» (decided 2026-12-13).
+     * RESTORE_* — TASK-804's explainer before the file manager (decided 2026-12-16);
+     * the internet choice of form «Б» left with TASK-804 until TASK-659.
      * NAME_REFUSED — why the core refuses the typed name (TASK-731).
      */
-    private val NEW = setOf("CONNECT_TITLE", "CONNECT_PERMISSIONS", "CONNECT_INTERNET", "PHRASE_SHOW", "CHATS_NEAR_LINE", "NAME_REFUSED")
+    private val NEW = setOf(
+        "CONNECT_TITLE", "CONNECT_PERMISSIONS", "PHRASE_SHOW", "CHATS_NEAR_LINE", "NAME_REFUSED",
+        "RESTORE_TITLE", "RESTORE_FACTS", "RESTORE_PICK",
+    )
 
     private fun text(path: String): String = File(MainSourceTree.root(), path).takeIf { it.isFile }?.readText().orEmpty()
 

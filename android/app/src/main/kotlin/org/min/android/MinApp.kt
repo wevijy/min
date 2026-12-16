@@ -967,7 +967,9 @@ class MinApp : Application() {
      * "Nearby only" / "Nearby and over the internet"; null until given.
      * Kept apart from [tcpOn], which mirrors the active nodes and is
      * rewritten by [MinService] on every transport change: the answer is
-     * what TASK-659 reads when it brings the built-in nodes.
+     * what TASK-659 reads when it brings the built-in nodes. TASK-804 (decided
+     * 2026-12-16): onboarding no longer asks it, so it stays null until
+     * TASK-659 asks again.
      */
     var internetChosen: Boolean?
         get() = if (prefs.contains(KEY_INTERNET_CHOSEN)) prefs.getBoolean(KEY_INTERNET_CHOSEN, false) else null

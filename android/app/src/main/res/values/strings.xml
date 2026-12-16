@@ -4,8 +4,8 @@
     <string name="app_name">Min</string>
 
     <!-- onboarding -->
-    <string name="onb_tag">Stay in touch when networks go down</string>
-    <string name="onb_pitch">Messages over Wi-Fi and Bluetooth — works even with no internet.\nNo account and no phone number.</string>
+    <string name="onb_tag">Stay online when networks go down</string>
+    <string name="onb_pitch">Messages over Bluetooth and Wi-Fi, even without the internet.\nNo phone number needed.</string>
     <string name="onb_start">Get started</string>
     <string name="onb_name_label">Your name</string>
     <string name="onb_name_hint">This is how people nearby will see you</string>
@@ -13,27 +13,23 @@
     <string name="onb_err_create">Couldn\'t create the profile. Try again.</string>
     <!-- IDEXPORT base-3 M4: mandatory backup-phrase display on create -->
     <string name="onb_backup_title">Your recovery phrase</string>
-    <string name="onb_backup_hint">This is the only way to recover your account. Write the words down offline, in order, and keep them safe.</string>
+    <string name="onb_backup_hint">The only way to get your account back. Write the words on paper, in order, and keep them safe.</string>
     <string name="onb_backup_saved">Phrase written down</string>
     <string name="onb_connect_title">Min links phones directly</string>
-    <string name="onb_connect_body">Messages travel over Bluetooth and Wi-Fi from phone to phone. Your phone passes other people\'s messages on, too — it cannot read them.</string>
-    <string name="onb_connect_ask">Now the phone will ask for permissions:</string>
+    <string name="onb_connect_body">Messages go from phone to phone over Bluetooth and Wi-Fi. Yours passes others\' messages on without reading them.</string>
+    <string name="onb_connect_ask">The phone will now ask for:</string>
     <string name="onb_connect_notif">notifications</string>
     <string name="onb_connect_notif_why">so messages arrive while Min is closed</string>
     <string name="onb_connect_nearby">nearby devices</string>
     <string name="onb_connect_nearby_why">to find people</string>
     <string name="onb_connect_location">location</string>
-    <string name="onb_connect_location_why">below Android 12, a Bluetooth search for nearby phones needs it</string>
+    <string name="onb_connect_location_why">before Android 12, Bluetooth search needs it</string>
     <string name="onb_connect_bluetooth">turn Bluetooth on</string>
     <string name="onb_connect_bluetooth_why">without it Min cannot see people nearby</string>
     <string name="onb_connect_row">%1$s — %2$s</string>
     <string name="onb_connect_go">Allow and continue</string>
     <string name="onb_connect_next">Next</string>
     <string name="onb_connect_limits">Limit the cost: Settings → Network</string>
-    <string name="onb_internet_nearby">Nearby only</string>
-    <string name="onb_internet_both">Nearby and over the internet</string>
-    <string name="onb_internet_note">Over the internet, messages go through the project\'s nodes. A node sees your IP address and the time, but not the text.</string>
-    <string name="onb_internet_required">Choose one of the two.</string>
     <string name="onb_phrase_show">Show</string>
     <string name="onb_phrase_hide">Hide</string>
     <string name="onb_phrase_hidden">The phrase is hidden. Tap Show to see the words.</string>
@@ -1186,6 +1182,15 @@
     <string name="card_scan_rejected">This code did not pass the check. Scan it again, or ask your friend to show it again.</string>
     <string name="card_link_rejected">This link did not pass the check. Ask your friend to send it again.</string>
     <string name="onb_restore">I already have an account</string>
+    <!-- TASK-804: before the file manager -->
+    <string name="onb_restore_title">Restore from a backup file</string>
+    <string name="onb_restore_file_label">The file</string>
+    <string name="onb_restore_file">min-backup.mbk, saved in Min on your old phone: Settings → Account → Backup.</string>
+    <string name="onb_restore_where_label">Where it is</string>
+    <string name="onb_restore_where">Usually in Downloads, or wherever you sent it: a cloud drive, email, a chat.</string>
+    <string name="onb_restore_opens_label">What opens it</string>
+    <string name="onb_restore_opens">Your account password and the 24 words. The words alone are not enough: you need the file too.</string>
+    <string name="onb_restore_pick">Choose the file</string>
     <string name="onb_step">%1$d of %2$d</string>
     <string name="onb_next">Next</string>
     <string name="onb_name_fixed">Your account is created. You can change the name later in Settings.</string>

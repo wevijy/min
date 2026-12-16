@@ -14,6 +14,9 @@ enum class OnboardingPart {
     /** 1.x — acquaintance and name. */
     NAME,
 
+    /** TASK-804: before the file manager — what the backup file is, where it lives, what opens it. */
+    RESTORE,
+
     /** 2.x — "Min links phones directly": the permissions and "you help the network". */
     CONNECT,
 
@@ -50,6 +53,11 @@ enum class OnboardingElement(val part: OnboardingPart) {
     CREATE_ERROR(OnboardingPart.NAME),
     RESTORE_NOTE(OnboardingPart.NAME),
 
+    /** TASK-804: the restore explainer — its title, the three facts, "Choose the file". */
+    RESTORE_TITLE(OnboardingPart.RESTORE),
+    RESTORE_FACTS(OnboardingPart.RESTORE),
+    RESTORE_PICK(OnboardingPart.RESTORE),
+
     /** "N of 3" in the bar over steps 2 and 3, with Back. */
     STEP_COUNTER(OnboardingPart.CONNECT),
     CONNECT_ART(OnboardingPart.CONNECT),
@@ -57,8 +65,6 @@ enum class OnboardingElement(val part: OnboardingPart) {
     CONNECT_BODY(OnboardingPart.CONNECT),
     CONNECT_PERMISSIONS(OnboardingPart.CONNECT),
 
-    /** Decided 2026-12-13, form «Б»: "Nearby only" / "Nearby and over the internet", no default. */
-    CONNECT_INTERNET(OnboardingPart.CONNECT),
     CONNECT_GO(OnboardingPart.CONNECT),
     CONNECT_LIMITS(OnboardingPart.CONNECT),
 
