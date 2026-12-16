@@ -26,11 +26,13 @@
 //!   its preset with no medium (the medium is one per scene), so the
 //!   Wi-Fi and BLE hops have no transmitter queue here;
 //! - `mixed_holder` (TASK-797): the same path, the file through a holder.
-//!   The Wi-Fi-side relay is the sender's propagation node; the recipient
-//!   is off the path while the sender sends, so the message lies on the
-//!   node and the file is uploaded to it (the default upload mode). Once
-//!   the upload is on the node the sender leaves and the recipient comes up
-//!   on the BLE side and pulls from the node, two hops away. `upload_s` is
+//!   The Wi-Fi-side relay is the storage node of both ends, met by card
+//!   (a meeting secret), as `holder_pull_sim`; the recipient is off the
+//!   path while the sender sends, so the message lies on the node under
+//!   the pair's mailbox and the file is uploaded to it (the default upload
+//!   mode). Once the upload is on the node the sender leaves and the
+//!   recipient comes up on the BLE side, collects its mailbox and pulls
+//!   from the node, two hops away. `upload_s` is
 //!   the sender's time (send to the upload on the node); the pull columns
 //!   are the recipient's, from its first word of the file.
 //!
@@ -68,9 +70,9 @@ use min_node::file_pull::PULL_RETRY;
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::trace::{TraceEvent, TraceRecord};
 use min_sim::{
-    spawn_scenario, spawn_scenario_by_bare_address, EdgeKind, KnownPeer, LinkModel, LossModel,
-    MediumModel, MtuPolicy, NodeId, PktCtx, PktOutcome, PropagationRoles, Scenario,
-    ScheduledAction, ScheduledEvent, SpawnArgs, Topology, Workload, LORA_MTU,
+    spawn_scenario, EdgeKind, KnownPeer, LinkModel, LossModel, MediumModel, MtuPolicy, NodeId,
+    PktCtx, PktOutcome, PropagationRoles, Scenario, ScheduledAction, ScheduledEvent, SpawnArgs,
+    Topology, Workload, LORA_MTU,
 };
 use min_transport::InterfaceKind;
 
@@ -288,7 +290,7 @@ fn scenario(medium: Medium, bytes: u64, seed: u64, queue: Option<usize>) -> Scen
         medium: air,
         propagation: medium
             .holder()
-            .then(|| PropagationRoles::single(R1, vec![A])),
+            .then(|| PropagationRoles::single(R1, vec![A, B])),
         known_peers: vec![KnownPeer { who: A, peer: B }, KnownPeer { who: B, peer: A }],
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
         delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
@@ -457,25 +459,16 @@ async fn measure_with(medium: Medium, bytes: u64, seed: u64, knobs: Knobs) -> Ro
     let holder = medium.holder();
     let config_fn = move |id: NodeId| {
         let mut c = config(id == R1 || id == R2);
-        if holder {
-            // As `file_holder_sim`: the node hands mail to the recipient's
-            // permanent address, and its store is on a RAM disk.
-            min_sim::met_by_announce(&mut c);
-            if id == R1 {
-                c.propagation.file_disk_reserve_bytes = 0;
-            }
+        if holder && id == R1 {
+            // The scene's stores sit on a RAM disk.
+            c.propagation.file_disk_reserve_bytes = 0;
         }
         c
     };
-    let args = SpawnArgs {
+    let mut run = spawn_scenario(SpawnArgs {
         scenario: &scenario,
         config_fn: &config_fn,
-    };
-    let mut run = if holder {
-        spawn_scenario_by_bare_address(args, 0)
-    } else {
-        spawn_scenario(args)
-    }
+    })
     .expect("spawn");
     if medium.mixed() {
         run.net
@@ -608,8 +601,10 @@ async fn measure_with(medium: Medium, bytes: u64, seed: u64, knobs: Knobs) -> Ro
     let records: Vec<TraceRecord> = std::iter::from_fn(|| trace_rx.try_recv().ok()).collect();
     let server = medium.server();
     if holder {
-        // A holder tells no `FilePeerProgress`: the anchor is the pull's
-        // first request reaching it (the edge from the BLE-side relay).
+        // A holder tells no `FilePeerProgress`, and the recipient's mailbox
+        // sync crosses the same edge as its file requests: the anchor is
+        // the holder's first advertisement after the tap, its answer to the
+        // first segment request.
         row.anchor_ms = records
             .iter()
             .find(|r| {
@@ -618,10 +613,9 @@ async fn measure_with(medium: Medium, bytes: u64, seed: u64, knobs: Knobs) -> Ro
                         r.event,
                         TraceEvent::Pkt {
                             from: f,
-                            to: dst,
-                            ctx: Some(PktCtx::DataOther),
+                            ctx: Some(PktCtx::ResourceAdv),
                             ..
-                        } if NodeId(f) == R2 && NodeId(dst) == R1
+                        } if NodeId(f) == R1
                     )
             })
             .map(|r| r.t);
