@@ -1389,11 +1389,12 @@
     <string name="photo_original_cut">Part of this photo cannot be cleaned, so it will be cut off: the live photo\'s video or HDR will not go.</string>
     <string name="photo_original_unclean">The metadata cannot be removed from this photo, so it cannot go this way. Send it as is or in normal quality.</string>
     <string name="photo_original_clean_location">Remove metadata</string>
+    <!-- TASK-810: a photo picked as "File" asks before it leaves -->
+    <string name="file_send_title">Send the photo as a file</string>
+    <string name="file_send_as_is">It goes as it is: the place, the camera and the time stay if the photo has them.</string>
+    <string name="file_send_stripped">The place, the camera and the time are removed; the picture, a live photo\'s video and HDR stay. A photo that cannot be cleaned is not sent.</string>
     <string name="photo_clean_refused">Could not remove the metadata from this photo. Nothing was sent: send it as is or in normal quality.</string>
     <!-- TASK-715: the setting that removes the metadata from photos sent as "File". -->
-    <string name="privacy_sec_files">Files you send</string>
-    <string name="s_remove_file_location">Remove metadata from photos</string>
-    <string name="s_remove_file_location_sub">From photos sent as “File”: the place, the camera and the time. The picture, a live photo\'s video and HDR stay. What cannot be cleaned does not go.</string>
     <string name="err_file_location_unclean">Could not remove the metadata from this photo. Nothing was sent: turn off “Remove metadata from photos” in Privacy to send it as is.</string>
     <string name="profile_link_label">Connection</string>
     <string name="profile_link_footer">For sorting out problems with the connection.</string>

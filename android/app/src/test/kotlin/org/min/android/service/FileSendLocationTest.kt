@@ -25,8 +25,8 @@ import java.io.InputStream
 
 /**
  * TASK-715 (decision 2026-12-13): the paperclip's "File" goes byte for
- * byte; the setting "remove metadata from photos", off by default,
- * cleans a picture told by its content. What the seal reads is judged the way
+ * byte; the "Remove metadata" flag (TASK-810: chosen on each send, off by
+ * default; it was a Privacy setting) cleans a picture told by its content. What the seal reads is judged the way
  * `MessageActions.sendFile` wires it: the copy when there is one, else the
  * picked file.
  */

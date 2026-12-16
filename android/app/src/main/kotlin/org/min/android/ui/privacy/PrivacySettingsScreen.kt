@@ -64,7 +64,6 @@ fun PrivacySettingsScreen(
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
             ThisPhoneGroup(onOpenAppLock = onOpenAppLock)
             PeersGroup()
-            FilesGroup()
             SettingsGroup {
                 SettingsRow(
                     title = stringResource(R.string.s_blocked),
@@ -143,32 +142,6 @@ private fun ThisPhoneGroup(onOpenAppLock: () -> Unit) {
                 val chosen = SensitiveClipboard.CLEAR_AFTER_CHOICES[i]
                 app.clipboardClearSeconds = chosen.seconds.toInt()
                 clipClear = chosen
-            },
-        )
-    }
-}
-
-/**
- * TASK-715 (decisions 2026-12-13, 2026-12-14): a photo's metadata
- * (place, camera, time) out of what the paperclip's "File" sends; the text
- * says what goes and what stays, since nothing is said at the send. Off by
- * default: "File" goes as picked.
- */
-@Composable
-private fun FilesGroup() {
-    val ctx = LocalContext.current
-    val app = remember { MinApp.from(ctx) }
-    var removeLocation by remember { mutableStateOf(app.stripPhotoMetadata) }
-    SettingsGroup(label = stringResource(R.string.privacy_sec_files)) {
-        SettingsRow(
-            title = stringResource(R.string.s_remove_file_location),
-            modifier = Modifier.settingTag(Setting.REMOVE_FILE_LOCATION),
-            subtitle = stringResource(R.string.s_remove_file_location_sub),
-            icon = MinIcons.Image,
-            trailing = Trailing.Switch(removeLocation),
-            onToggle = { on ->
-                app.stripPhotoMetadata = on
-                removeLocation = on
             },
         )
     }

@@ -1403,11 +1403,12 @@
     <string name="photo_original_cut">Часть фото не очистить, поэтому её отрежем: видео «живого фото» или HDR не уйдут.</string>
     <string name="photo_original_unclean">Из этого фото не убрать метаданные, и так его не отправить. Отправьте как есть или в обычном качестве.</string>
     <string name="photo_original_clean_location">Убрать метаданные</string>
+    <!-- TASK-810: фото, выбранное как «Файл», спрашивает перед отправкой -->
+    <string name="file_send_title">Отправить фото файлом</string>
+    <string name="file_send_as_is">Уходит как есть: место съёмки, камера и время остаются, если они есть в фото.</string>
+    <string name="file_send_stripped">Место съёмки, камера и время убираются; снимок, видео «живого фото» и HDR остаются. Фото, которое не очистить, не уйдёт.</string>
     <string name="photo_clean_refused">Не удалось убрать метаданные из этого фото. Ничего не отправлено: отправьте как есть или в обычном качестве.</string>
     <!-- TASK-715: the setting that removes the metadata from photos sent as "File". -->
-    <string name="privacy_sec_files">Отправляемые файлы</string>
-    <string name="s_remove_file_location">Убирать метаданные из фото</string>
-    <string name="s_remove_file_location_sub">Из фото, отправленных как «Файл», — место съёмки, камера и время. Снимок, видео «живого фото» и HDR остаются. Что не очистить, то не уйдёт.</string>
     <string name="err_file_location_unclean">Не удалось убрать метаданные из этого фото. Ничего не отправлено: чтобы отправить как есть, выключите «Убирать метаданные из фото» в «Приватности».</string>
     <string name="profile_link_label">Связь</string>
     <string name="profile_link_footer">Для разбора поломок связи.</string>
