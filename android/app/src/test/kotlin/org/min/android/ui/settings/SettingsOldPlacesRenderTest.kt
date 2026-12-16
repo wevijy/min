@@ -88,7 +88,7 @@ class SettingsOldPlacesRenderTest {
         val places = placesOf { IdentityScreen(onBack = {}, vm = vm) }
         assertEquals(
             "Account, top to bottom",
-            listOf("NAME", "STATUS", "PHOTO", "AVATAR_COLOR", "OWN_ID", "PHRASE_ENTRY", "PASSWORD_ENTRY", "BACKUP_ENTRY", "LOGOUT", "DELETE_ALL"),
+            listOf("NAME", "STATUS", "PHOTO", "AVATAR_COLOR", "PHRASE_ENTRY", "PASSWORD_ENTRY", "BACKUP_ENTRY", "LOGOUT", "DELETE_ALL"),
             places.filter { Setting.valueOf(it).page == SettingsPage.ACCOUNT },
         )
     }

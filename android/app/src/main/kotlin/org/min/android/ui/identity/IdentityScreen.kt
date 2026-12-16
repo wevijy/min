@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.identity
 
-import org.min.android.ui.theme.TabularFigures
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,7 +23,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -37,14 +35,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -64,7 +60,6 @@ import org.min.android.security.sealedContactPrefs
 import org.min.android.store.ProfileStore
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.AvatarColor
-import org.min.android.ui.components.CopyLabel
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
@@ -74,7 +69,6 @@ import org.min.android.ui.components.SettingsGroup
 import org.min.android.ui.components.SettingsRow
 import org.min.android.ui.components.SettingsTextInset
 import org.min.android.ui.components.Trailing
-import org.min.android.ui.components.rememberCopyFeedback
 import org.min.android.ui.onboarding.PhraseCheckFlag
 import org.min.android.ui.settings.Setting
 import org.min.android.ui.settings.settingTag
@@ -83,11 +77,12 @@ import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
 
 /**
- * TASK-674 (1.1, decision 4), TASK-764: "Account" — the profile, your ID,
- * and all a move to a new phone needs (the recovery phrase, the account
- * password, the backup), merged with what was "Recovery & backup"; then
- * logging out and erasing everything (TASK-720). Every row is labelled as
- * the screen it opens is titled.
+ * TASK-674 (1.1, decision 4), TASK-764: "Account" — the profile and all a
+ * move to a new phone needs (the recovery phrase, the account password, the
+ * backup), merged with what was "Recovery & backup"; then logging out and
+ * erasing everything (TASK-720). Every row is labelled as the screen it
+ * opens is titled. TASK-809 (decided 2026-12-16): the permanent address is not
+ * here — people are added by card; About keeps it behind a reveal.
  */
 @Composable
 fun IdentityScreen(
@@ -127,7 +122,6 @@ fun IdentityScreen(
                         onRename = { vm.renameProfile(it) },
                         onDismissRename = { vm.dismissRename() },
                     )
-                    IdCard(hash = s.hashGrouped)
                     RecoveryGroup(onOpenPhrase = onOpenPhrase, onOpenPassword = onOpenPassword, onOpenBackup = onOpenBackup)
                     SettingsGroup {
                         SettingsRow(
@@ -380,37 +374,6 @@ private val CameraBadge = 30.dp
 
 // How far the camera mark reaches past the avatar's edge.
 private val CameraOverhang = 4.dp
-
-/**
- * The address of this identity and "Copy". TASK-396: the QR and the tap
- * live on the contact card on Nearby; the address stays here. Public
- * material, like the card link: it stays on the clipboard.
- */
-@Composable
-private fun IdCard(hash: String) {
-    val clipboard = LocalClipboardManager.current
-    val feedback = rememberCopyFeedback()
-    SettingsGroup(
-        modifier = Modifier.settingTag(Setting.OWN_ID),
-        label = stringResource(R.string.id_your_id),
-        footer = stringResource(R.string.account_id_footer),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s12)) {
-            Text(
-                hash,
-                color = MaterialTheme.colorScheme.onSurface,
-                // TASK-719 (design audit №50): tabular figures, not monospace.
-                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = TabularFigures),
-            )
-            TextButton(onClick = {
-                clipboard.setText(AnnotatedString(hash.filterNot { it.isWhitespace() }))
-                feedback.copied()
-            }) {
-                CopyLabel(feedback, stringResource(R.string.id_copy))
-            }
-        }
-    }
-}
 
 /**
  * The recovery rows, each with its state: whether the phrase was checked

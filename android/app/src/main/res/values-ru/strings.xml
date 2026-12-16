@@ -41,7 +41,6 @@
 
     <!-- identity -->
     <string name="id_title">Аккаунт</string>
-    <string name="id_your_id">Ваш идентификатор</string>
     <string name="id_backup_phrase">Фраза восстановления</string>
     <string name="id_show">Показать</string>
     <string name="id_copy">Скопировать</string>
@@ -804,7 +803,6 @@
     <string name="verify_bad_hash">— не удалось получить число —</string>
     <string name="verify_scan">Сканировать QR собеседника</string>
     <string name="verify_peer_address">Адрес контакта</string>
-    <string name="verify_own_address">Ваш адрес</string>
     <string name="msg_status_stored_on_node">На узле, получатель ещё не забрал</string>
     <!-- ONBOARD-PQ-BOUND-NOT-IN-UI: состояние знакомства, а не связи. -->
     <string name="pq_core_only">Ключ собеседника ещё в пути — придёт, когда вы оба будете в сети</string>
@@ -1071,8 +1069,7 @@
     <string name="peer_remote_footer">Сверьте число вслух, по звонку. Совпало — переписку читаете только вы двое.</string>
     <string name="peer_mark_verified">Отмечен проверенным</string>
     <string name="peer_mark_verified_sub">Если числа у вас совпали</string>
-    <string name="peer_addresses_label">Адреса</string>
-    <string name="peer_addresses_footer">Нужны, только если сверяете Min с компьютером.</string>
+    <string name="peer_addresses_footer">Нужен, только если сверяете Min с компьютером.</string>
     <!-- TASK-396: Nearby with contacts, the add-contact menu, the card sheet. -->
     <string name="battery_sheet_title">Пусть Min работает в фоне</string>
     <string name="battery_sheet_body">Min работает без серверов, поэтому сообщения приходят в фоне, только пока работает сам Min. Разрешите ему не экономить батарею — иначе телефон усыпит Min, и сообщения будут ждать, пока вы его не откроете.</string>
@@ -1259,7 +1256,6 @@
     <string name="account_photo">Фото профиля</string>
     <string name="account_photo_none">Нет фото</string>
     <string name="account_photo_set">Выбрано</string>
-    <string name="account_id_footer">Ваш адрес в Min. Его можно дать собеседнику.</string>
     <string name="account_recovery">Восстановление</string>
     <string name="account_phrase_checked">Проверена</string>
     <string name="account_phrase_unchecked">Не проверена</string>
@@ -1331,6 +1327,11 @@
     <string name="iface_preview_time_me">18:03</string>
     <string name="about_counters">Счётчики</string>
     <string name="about_report_label">Отчёт об ошибке</string>
+    <!-- TASK-809: постоянный адрес, только для разбора проблем -->
+    <string name="about_address_label">Постоянный адрес</string>
+    <string name="about_address_warning">Этот адрес не меняется, и по нему вас можно узнать в сети. Давайте его только тому, кто помогает разобраться с проблемой; чтобы добавить контакт, покажите карточку.</string>
+    <string name="about_address_show">Показать адрес</string>
+    <string name="about_address_hide">Скрыть</string>
     <string name="about_journal_info">Ошибки и счётчики, без имён, адресов и текстов сообщений. Остаётся на телефоне, пока вы им не поделитесь, и начинается заново, когда вы его очистите.</string>
     <!-- TASK-691: редизайн экрана переписки -->
     <string name="chat_peer_near">рядом</string>

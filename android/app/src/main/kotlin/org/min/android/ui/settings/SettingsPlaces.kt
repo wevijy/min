@@ -69,7 +69,6 @@ enum class Setting(val page: SettingsPage) {
     STATUS(SettingsPage.ACCOUNT),
     PHOTO(SettingsPage.ACCOUNT),
     AVATAR_COLOR(SettingsPage.ACCOUNT),
-    OWN_ID(SettingsPage.ACCOUNT),
     PHRASE_ENTRY(SettingsPage.ACCOUNT),
     PASSWORD_ENTRY(SettingsPage.ACCOUNT),
     BACKUP_ENTRY(SettingsPage.ACCOUNT),
@@ -150,6 +149,9 @@ enum class Setting(val page: SettingsPage) {
     JOURNAL(SettingsPage.ABOUT),
     SHARE_DIAGNOSTICS(SettingsPage.ABOUT),
     CLEAR_JOURNAL(SettingsPage.ABOUT),
+
+    // TASK-809: the permanent address, behind a reveal (was on Account).
+    OWN_ID(SettingsPage.ABOUT),
 }
 
 /** Marks a row as the place of [setting] (a test tag, so a test finds it too). */

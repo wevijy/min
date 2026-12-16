@@ -55,7 +55,8 @@ class SettingsPlacesTest {
         kept(ACCOUNT, "Status (field + Save)", "STATUS", SettingsPage.ACCOUNT),
         kept(ACCOUNT, "Avatar color", "AVATAR_COLOR", SettingsPage.ACCOUNT),
         kept(ACCOUNT, "Set photo / Remove photo", "PHOTO", SettingsPage.ACCOUNT),
-        kept(ACCOUNT, "Your identifier", "OWN_ID", SettingsPage.ACCOUNT),
+        // TASK-809 (decided 2026-12-16): the permanent address moved to About, behind a reveal.
+        kept(ACCOUNT, "Your identifier", "OWN_ID", SettingsPage.ABOUT),
         kept(RECOVERY, "Account password", "PASSWORD_ENTRY", SettingsPage.ACCOUNT),
         kept(PASSWORD, "Change the account password", "CHANGE_PASSWORD", SettingsPage.PASSWORD),
         // The second «Log out» inside the password screen goes; logging out stays one row on Account.

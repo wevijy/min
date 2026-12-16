@@ -3,6 +3,8 @@ package org.min.android.ui.verify
 
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -34,7 +36,7 @@ class VerifyAddressesTest {
     private val ownLxmf = "0123456789abcdef0123456789abcdef0123456789abcdef"
 
     private fun show() = compose.setContent {
-        MinTheme { VerifyAddresses(peerHashHex = bobLxmf, ownHashHex = ownLxmf) }
+        MinTheme { VerifyAddresses(peerHashHex = bobLxmf) }
     }
 
     private fun clip(): String? =
@@ -47,13 +49,16 @@ class VerifyAddressesTest {
         assertEquals(bobLxmf, addressLines(bobLxmf).filterNot(Char::isWhitespace))
     }
 
+    /**
+     * TASK-809: our own permanent address is not on the contact's card; it
+     * lives in About, behind a reveal. The contact's address is the control.
+     */
     @Test
-    fun both_addresses_are_shown_grouped() {
+    fun contact_card_does_not_show_own_address() {
         show()
         compose.onNodeWithText(bobShown, useUnmergedTree = true).assertExists()
-        compose.onNodeWithText(addressLines(ownLxmf), useUnmergedTree = true).assertExists()
         compose.onNodeWithText(app.getString(R.string.verify_peer_address), useUnmergedTree = true).assertExists()
-        compose.onNodeWithText(app.getString(R.string.verify_own_address), useUnmergedTree = true).assertExists()
+        compose.onAllNodes(hasText(ownLxmf.take(4), substring = true), useUnmergedTree = true).assertCountEquals(0)
     }
 
     /** The copy is the bare CLI value, ready for `/to`, without the reading spaces. */
@@ -63,8 +68,5 @@ class VerifyAddressesTest {
         compose.onNodeWithText(app.getString(R.string.verify_peer_address), substring = true).performClick()
         compose.waitForIdle()
         assertEquals(bobLxmf, clip())
-        compose.onNodeWithText(app.getString(R.string.verify_own_address), substring = true).performClick()
-        compose.waitForIdle()
-        assertEquals(ownLxmf, clip())
     }
 }
