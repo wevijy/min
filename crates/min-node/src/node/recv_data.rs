@@ -519,12 +519,6 @@ pub(super) async fn on_link_data<T: Transport>(
                 )
                 .await;
             }
-            None if super::delivery::unnamed_upload_not_admitted(
-                &mut state.resources.tracked_uploads,
-                &mut state.propagation.named_upload_nodes,
-                link_id,
-                verdict,
-            ) => {}
             None => {
                 let stored = apply_upload_verdict(
                     &state.store,

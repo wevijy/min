@@ -126,7 +126,6 @@ async fn promote_bob_to_admin(s: &mut Scene) {
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
             stamps: Default::default(),
-            named_upload_nodes: Default::default(),
         },
         pending_ratchet_links: HashMap::new(),
         pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),

@@ -208,16 +208,12 @@ pub(super) async fn on_upgraded<T: Transport>(
             envelope,
             send_id,
             outbox_id,
-            node,
-            unnamed,
+            ..
         } => {
-            let upload = TrackedUpload {
-                send_id,
-                outbox_id,
-                bytes_delivered: false,
-                unnamed_to: unnamed.then_some(node),
-            };
-            send_upload(link_id, envelope, upload, transport, events_tx, state).await
+            send_upload(
+                link_id, envelope, send_id, outbox_id, transport, events_tx, state,
+            )
+            .await
         }
         ClientLeg::Deliver {
             envelope,
@@ -851,13 +847,12 @@ async fn send_delivery<T: Transport>(
 async fn send_upload<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     envelope: Vec<u8>,
-    upload: TrackedUpload,
+    send_id: String,
+    outbox_id: i64,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    let send_id = upload.send_id.clone();
-    let outbox_id = upload.outbox_id;
     let (Some(role), Some(key)) = (
         state.link_registry.get(&link_id).map(|s| s.role),
         state.link_registry.derived_key(&link_id),
@@ -907,9 +902,16 @@ async fn send_upload<T: Transport>(
             // the application verdict that arrives after the Resource proof
             // has already dropped the binding. Only for the storage node —
             // that is the only responder entitled to refuse an upload.
-            // The ADV goes out on the line below: the node has no bytes
-            // yet (`bytes_delivered` is still `false`).
-            state.resources.tracked_uploads.insert(link_id, upload);
+            state.resources.tracked_uploads.insert(
+                link_id,
+                TrackedUpload {
+                    send_id: send_id.clone(),
+                    outbox_id,
+                    // The ADV goes out on the line below: the node has no
+                    // bytes yet.
+                    bytes_delivered: false,
+                },
+            );
             let pkt = DataPacket::new_for_link(link_id, payload, ctx);
             transport.broadcast(pkt.to_bytes()).await;
             info!(

@@ -67,8 +67,6 @@ pub enum ClientLeg {
         send_id: String,
         /// The outbox row the node's verdict settles.
         outbox_id: i64,
-        /// The storage node, by its propagation address.
-        node: [u8; ADDRESS_LEN],
         /// TASK-617: the envelope pays with a stamp, so the Link is raised
         /// under a throwaway identity and the node is not told who wrote.
         unnamed: bool,
@@ -426,7 +424,6 @@ mod tests {
             envelope: vec![1, 2, 3],
             send_id: format!("s{outbox_id}"),
             outbox_id,
-            node: [0x22; ADDRESS_LEN],
             unnamed: false,
         }
     }

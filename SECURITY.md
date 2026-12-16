@@ -170,9 +170,10 @@ improving on the analysis is:
   erased. What stays: the node sees which
   envelopes one visitor took in one visit, so that they belong to one
   person; a sender that pays for leaving an envelope with its name instead
-  of a stamp (`upload_auth = identify`), or leaves it on a node that admits
-  only listed uploaders, still proves its identity to the node, while one
-  that pays with a stamp (the default) uploads under a throwaway identity
+  of a stamp (`upload_auth = identify`, the only way onto a node that
+  admits listed uploaders alone) still proves its identity to the node,
+  while one that pays with a stamp (the default) uploads under a throwaway
+  identity, and a node's refusal does not make it name itself
   (`UNLINK-6B-STORAGE-NODE-REMAINDERS`); over a direct TCP connection the
   node sees the connection's address. A node that announces itself and answers on its permanent
   address (a server, a node run from the library defaults) still collects

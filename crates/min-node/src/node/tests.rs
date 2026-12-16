@@ -184,7 +184,6 @@ mod queue1_blocked_send_drops {
                 peer_rounds: Default::default(),
                 peer_origins: Default::default(),
                 stamps: Default::default(),
-                named_upload_nodes: std::collections::HashSet::new(),
             },
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -1182,7 +1181,6 @@ mod node_helper_tests {
                 peer_rounds: Default::default(),
                 peer_origins: Default::default(),
                 stamps: Default::default(),
-                named_upload_nodes: std::collections::HashSet::new(),
             },
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -5538,7 +5536,6 @@ mod delivery_tick_establish_tests {
                 peer_rounds: Default::default(),
                 peer_origins: Default::default(),
                 stamps: Default::default(),
-                named_upload_nodes: std::collections::HashSet::new(),
             },
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -5884,7 +5881,6 @@ mod delivery_tick_establish_tests {
                     // window between
                     // it and the node's verdict.
                     bytes_delivered: true,
-                    unnamed_to: None,
                 },
             );
         }
@@ -6033,7 +6029,6 @@ mod prekey_rotation_tick_tests {
                 peer_rounds: Default::default(),
                 peer_origins: Default::default(),
                 stamps: Default::default(),
-                named_upload_nodes: std::collections::HashSet::new(),
             },
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -6234,7 +6229,6 @@ mod prop_verdict_accepted_needs_upload_proof {
                 send_id: "s-verdict".into(),
                 outbox_id: id,
                 bytes_delivered,
-                unnamed_to: None,
             },
         );
         (store, tracked, id)
@@ -6456,7 +6450,6 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
                 peer_rounds: Default::default(),
                 peer_origins: Default::default(),
                 stamps: Default::default(),
-                named_upload_nodes: std::collections::HashSet::new(),
             },
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),

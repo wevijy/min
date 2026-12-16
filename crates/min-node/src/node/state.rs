@@ -114,9 +114,6 @@ pub(super) struct PropagationState {
     pub(super) peer_origins: crate::peer_sync::PeerOrigins,
     /// TASK-279: the proof-of-work stamps being worked off the loop.
     pub(super) stamps: stamp_work::StampWork,
-    /// TASK-617: storage nodes that refused an unnamed upload as not
-    /// admitted (an `AllowList` node); uploads to them name this node.
-    pub(super) named_upload_nodes: HashSet<[u8; ADDRESS_LEN]>,
 }
 
 /// Announces: rate limits, verify budget, held announces, our app data.

@@ -816,9 +816,6 @@ pub(super) struct TrackedUpload {
     pub(super) send_id: String,
     pub(super) outbox_id: i64,
     pub(super) bytes_delivered: bool,
-    /// TASK-617: the storage node this upload went to under a throwaway
-    /// identity, `None` when it went under this node's name.
-    pub(super) unnamed_to: Option<[u8; ADDRESS_LEN]>,
 }
 
 /// `PKT-F10b-UPLOAD-REJECT-SILENT` (**client**): the node named the reason for refusing
@@ -937,34 +934,6 @@ pub(super) fn apply_upload_verdict(
         },
     );
     None
-}
-
-/// TASK-617: a node that admits uploaders by a list (`AllowList`) refused an
-/// upload that came under a throwaway identity. The refusal is about the
-/// missing name, not about the message: the node is remembered as one to
-/// upload to by name, and the queue row, still in flight, is uploaded again
-/// by the tick with this node's name. `true` when the verdict was that one.
-pub(super) fn unnamed_upload_not_admitted(
-    tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
-    named_upload_nodes: &mut HashSet<[u8; ADDRESS_LEN]>,
-    link_id: [u8; min_packet::LINK_ID_LEN],
-    verdict: crate::propagation::UploadVerdict,
-) -> bool {
-    use crate::propagation::{UploadReject, UploadVerdict};
-    if verdict != UploadVerdict::Rejected(UploadReject::NotAdmitted) {
-        return false;
-    }
-    let Some(node) = tracked_uploads.get(&link_id).and_then(|t| t.unnamed_to) else {
-        return false;
-    };
-    let outbox_id = tracked_uploads.remove(&link_id).map(|t| t.outbox_id);
-    named_upload_nodes.insert(node);
-    info!(
-        node = %hex::encode(node),
-        ?outbox_id,
-        "TASK-617: the node admits by name only — the next upload names this node"
-    );
-    true
 }
 
 /// MSGR-DELIVERY (SIM-FIND-8): the peer has appeared, so pull its queue rows forward
@@ -1229,65 +1198,5 @@ pub(super) async fn send_delivery_acks<T: Transport>(
             acks = msg_hashes.len(),
             "MSGR-DELIVERY: ACK sent",
         );
-    }
-}
-
-#[cfg(test)]
-mod unnamed_upload_tests {
-    use super::*;
-    use crate::propagation::{UploadReject, UploadVerdict};
-
-    const LINK: [u8; min_packet::LINK_ID_LEN] = [0x17; min_packet::LINK_ID_LEN];
-    const NODE: [u8; ADDRESS_LEN] = [0x61; ADDRESS_LEN];
-
-    fn tracked(unnamed_to: Option<[u8; ADDRESS_LEN]>) -> HashMap<[u8; 16], TrackedUpload> {
-        HashMap::from([(
-            LINK,
-            TrackedUpload {
-                send_id: "s".into(),
-                outbox_id: 7,
-                bytes_delivered: true,
-                unnamed_to,
-            },
-        )])
-    }
-
-    /// TASK-617 point 1: an `AllowList` node refuses an upload that shows no
-    /// name. The node is remembered as one to upload to by name, and the
-    /// refusal is not the message's: it is not passed on as a failure.
-    /// The arms: the same refusal of a named upload, and another refusal of
-    /// an unnamed one, are left to the ordinary verdict.
-    #[test]
-    fn an_unnamed_upload_refused_as_not_admitted_goes_again_by_name() {
-        let not_admitted = UploadVerdict::Rejected(UploadReject::NotAdmitted);
-        let mut named = HashSet::new();
-
-        let mut uploads = tracked(Some(NODE));
-        assert!(unnamed_upload_not_admitted(
-            &mut uploads,
-            &mut named,
-            LINK,
-            not_admitted
-        ));
-        assert!(named.contains(&NODE), "the node is to be named to");
-        assert!(uploads.is_empty(), "the verdict is spent on this attempt");
-
-        let mut named = HashSet::new();
-        let mut uploads = tracked(None);
-        assert!(!unnamed_upload_not_admitted(
-            &mut uploads,
-            &mut named,
-            LINK,
-            not_admitted
-        ));
-        let mut uploads_unnamed = tracked(Some(NODE));
-        assert!(!unnamed_upload_not_admitted(
-            &mut uploads_unnamed,
-            &mut named,
-            LINK,
-            UploadVerdict::Rejected(UploadReject::InvalidStamp)
-        ));
-        assert!(named.is_empty(), "{named:?}");
-        assert_eq!(uploads.len() + uploads_unnamed.len(), 2);
     }
 }

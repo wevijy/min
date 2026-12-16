@@ -98,6 +98,8 @@ struct Outcome {
     at_b: usize,
     /// Rows left on C at the end.
     left_on_c: usize,
+    /// Uploads C refused as not admitted.
+    c_refused_admission: u64,
 }
 
 impl Outcome {
@@ -232,6 +234,10 @@ async fn run_scene_with(
     let store = run.open_store(C).expect("durable").expect("open");
     outcome.left_on_c = store.propagation_stats().expect("stats").rows as usize;
     drop(store);
+    outcome.c_refused_admission = run.nodes[C.0 as usize]
+        .metrics
+        .snapshot()
+        .prop_ingest_refused_admission;
     run.shutdown().await;
     outcome
 }
@@ -291,6 +297,30 @@ async fn a_stamped_upload_proves_no_identity_to_the_storage_node() {
     assert!(
         o.proved_to_c.contains(&o.a_addr),
         "an uploader paying with its name proves itself: {:?}",
+        o.proved_to_c
+    );
+}
+
+/// TASK-617 point 1, the review of `477b73b19`: a storage node that admits
+/// uploaders by a list refuses the unnamed upload. Its answer must not make
+/// the sender name itself — otherwise any node could strip the anonymity a
+/// stamp pays for with one refusal. The refusal is the upload's failure,
+/// and A proves itself to C at no point. The live control: C did refuse.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_of_an_unnamed_upload_does_not_make_the_sender_name_itself() {
+    let private_node = |id| {
+        let mut c = hidden(id, ANNOUNCE_SECS);
+        if id == C {
+            c.propagation.admission = min_node::config::PropagationAdmission::AllowList;
+        }
+        c
+    };
+    let o = run_scene_with(true, BACK_AT_MS, &private_node).await;
+    assert!(o.c_refused_admission >= 1, "C refused no upload: {o:?}");
+    assert!(o.mailbox_rows.is_empty(), "{o:?}");
+    assert!(
+        !o.proved_to_c.contains(&o.a_addr),
+        "A proved itself to C after the refusal: {:?}",
         o.proved_to_c
     );
 }

@@ -587,14 +587,13 @@ pub(super) async fn upload_envelope<T: Transport>(
         store,
     );
     // TASK-617: a paid envelope goes under a throwaway identity, so the node
-    // does not learn who wrote, unless this node refused it unnamed before.
-    let unnamed = stamped && !state.propagation.named_upload_nodes.contains(&node_dest);
+    // does not learn who wrote. Nothing the node answers turns it into a
+    // named one: only this node's own `upload_auth = identify` names it.
     let leg = crate::client_channel::ClientLeg::Upload {
         envelope,
         send_id: send_id.clone(),
         outbox_id,
-        node: node_dest,
-        unnamed,
+        unnamed: stamped,
     };
     match client_channel::open(
         node_dest,
