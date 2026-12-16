@@ -516,7 +516,13 @@ const DEAD_LINK_SEEDS: [u64; 4] = [8, 10, 11, 13];
 /// TASK-701: how much longer than the mean of the Link born on BLE a pull
 /// whose Link died at the drop may take, from the send. Before the cure it
 /// waited out the Link's watchdog: 826–892 s against about 100 s.
-const DEAD_LINK_SLACK: f64 = 1.5;
+///
+/// TASK-794 (the part timer's grace 0.25 → 0.1 s) made every pull of the
+/// scene faster and the born one most: born mean 82.9 → 73.4 s, dead seeds
+/// 8, 10, 11, 13 89.4/90.7/117.0/122.1 → 80.5/84.1/103.8/115.2 s. Seed 13,
+/// already the nearest at 1.47 of the born mean, went to 1.57 against 1.5.
+/// The slack is 1.75 now; the uncured run still sits 11× over the born mean.
+const DEAD_LINK_SLACK: f64 = 1.75;
 
 /// How long a run with a dead Link may take: enough for the watchdog's
 /// 725 s and the pull after it, so the measurement without the cure ends.

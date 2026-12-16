@@ -294,8 +294,12 @@ pub const SENDER_GRACE_TIME: f64 = 10.0;
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const PROCESSING_GRACE: f64 = 1.0;
 /// `RETRY_GRACE_TIME`, s — TASK-440: the grace of the receiver's part
-/// deadline (`Resource.py:604`).
-pub const RETRY_GRACE_TIME: f64 = 0.25;
+/// deadline (`Resource.py:604`). TASK-794, a deviation from RNS's 0.25 s:
+/// a round whose tail is lost waits out the whole grace before the tail is
+/// asked again, and on BLE that wait was a third of a transfer
+/// (`plans/transfer-speed-2026-12.md` §3, §4.5: 0.1 s is 5–17 % faster on
+/// BLE and the mixed path, at about 10 % more retransmits).
+pub const RETRY_GRACE_TIME: f64 = 0.1;
 /// `PER_RETRY_DELAY`, s — the step of the linear back-off of the retry window
 /// (`RES-RETRY-NO-BACKOFF`). See [`retry_extra_wait`].
 pub const PER_RETRY_DELAY: f64 = 0.5;
