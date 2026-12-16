@@ -18,6 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.R
 import org.min.android.identity.AddressWidth
+import org.min.android.uri.endpoint
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -120,5 +121,17 @@ class NodeLinkDialogTest {
         compose.setContent { MinTheme { NodeLinkDialog(offer = offer, onDismiss = {}, onConfirm = {}) } }
         compose.onNodeWithText("Kolya").assertExists()
         compose.onNodeWithText(s(R.string.net_node_link_mail)).assertDoesNotExist()
+    }
+
+    /**
+     * TASK-776: a link with more roads opens the same dialog on its first
+     * road; a link whose numbered roads break the rules is refused as broken.
+     */
+    @Test
+    fun a_link_with_more_roads_is_offered_on_its_first() {
+        val offer = offerOf("$mailLink&h1=198.51.100.9&p1=443&m1=w")
+        assertEquals("203.0.113.7:4242", offer.uri.endpoint())
+        assertEquals(2, offer.uri.profiles.size)
+        assertEquals(NodeLinkOffer.Broken, nodeLinkOffer("$mailLink&h2=198.51.100.9&p2=443", emptyList()))
     }
 }

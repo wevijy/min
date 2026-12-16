@@ -1002,6 +1002,14 @@ class MinApp : Application() {
         set(value) = putSealed(KEY_NODE_ADDRS, value.joinToString("\n"))
 
     /**
+     * TASK-776: which road of each saved node worked last on each network
+     * ([org.min.android.service.NodeRoadMemory]), sealed as [nodeAddresses] is.
+     */
+    var nodeRoads: String?
+        get() = scalarPrefs.getString(KEY_NODE_ROADS)
+        set(value) = putSealed(KEY_NODE_ROADS, value)
+
+    /**
      * Saved nodes (entries of [nodeAddresses], as typed) the TCP
      * client holds at once. [tcpOn] is true exactly when this is non-empty;
      * [MinService] writes both.
@@ -1057,6 +1065,7 @@ class MinApp : Application() {
         const val KEY_TCP_ON = "tcp_on" // ANDROID-TCP-CLIENT (default OFF)
         const val KEY_INTERNET_CHOSEN = "internet_chosen" // TASK-690 (no default: asked at onboarding)
         const val KEY_NODE_ADDRS = "node_addresses" // NET-REDESIGN (newline list)
+        const val KEY_NODE_ROADS = "node_roads" // TASK-776 (sealed lines node|network\thost:port)
         const val KEY_ACTIVE_NODES = "active_nodes" // several active nodes (newline list)
         const val KEY_NODE_STOPPED = "node_stopped_by_user" // TASK-428 (default OFF)
         const val KEY_NOTIF_CONTENT = "notif_content" // TASK-428 (default NOTHING)
@@ -1085,6 +1094,7 @@ class MinApp : Application() {
             KEY_LAST_NODE_EXPECT_ID,
             KEY_PROP_NODE,
             KEY_NODE_ADDRS,
+            KEY_NODE_ROADS,
             KEY_ACTIVE_NODES,
             RecoverySession.KEY_RECOVERY_BLOB,
             DiagJournal.KEY_SECRET,

@@ -395,4 +395,80 @@ class NodeUriTest {
         assertEquals(null, nodeMovedTo("203.0.113.7:443", "198.51.100.4:8443"))
         assertEquals(null, nodeMovedTo(link, "not an endpoint"))
     }
+
+    // ── TASK-776: a list of profiles (plans/transport-candidates-2026-12.md §7) ──
+
+    private val w = "t1.${"ab".repeat(32)}.16-64.0-32.0-2.15-60"
+    private val base = "min://node?h=203.0.113.7&p=24123&w=$w&k=$pin"
+
+    /** The old link is a list of one profile, read as before. */
+    @Test
+    fun an_old_link_is_one_profile() {
+        val r = NodeUri.parse(base)!!
+        assertEquals(listOf(NodeProfile("203.0.113.7", 24123, w, pin, null, null)), r.profiles)
+    }
+
+    /** Numbered profiles inherit `w`/`k`/`s` and carry their own port and mark. */
+    @Test
+    fun numbered_profiles_inherit_the_wrapper_and_carry_their_own_port() {
+        val r = NodeUri.parse("$base&s=example.org&h1=203.0.113.7&p1=443&m1=w&h2=%5B2001%3Adb8%3A%3A17%5D&p2=24123&s2=&m=c")!!
+        assertEquals(3, r.profiles.size)
+        assertEquals(NodeProfile("203.0.113.7", 24123, w, pin, "example.org", NetMark.CELL), r.profiles[0])
+        assertEquals(NodeProfile("203.0.113.7", 443, w, pin, "example.org", NetMark.WIFI), r.profiles[1])
+        assertEquals(NodeProfile("[2001:db8::17]", 24123, w, pin, null, null), r.profiles[2])
+        // Profile 0 stays in the old fields, for every caller that predates the list.
+        assertEquals("203.0.113.7:24123", r.endpoint())
+    }
+
+    @Test
+    fun a_profile_may_carry_its_own_wrapper_and_pin() {
+        val w2 = "t1.${"cd".repeat(32)}.16-64.0-32.0-2.15-60"
+        val k2 = "ee".repeat(32)
+        val r = NodeUri.parse("$base&h1=198.51.100.9&p1=8443&w1=$w2&k1=$k2")!!
+        assertEquals(NodeProfile("198.51.100.9", 8443, w2, k2, null, null), r.profiles[1])
+    }
+
+    /** Every break of the numbering rules refuses the whole link. */
+    @Test
+    fun broken_numbering_refuses_the_link() {
+        val broken = listOf(
+            "$base&h2=198.51.100.9&p2=443", // a gap: no profile 1
+            "$base&h1=198.51.100.9", // no port
+            "$base&p1=443", // no host
+            "$base&h1=198.51.100.9&p1=443&k2=$pin", // a field of a profile that is not there
+            "$base&h01=198.51.100.9&p01=443", // a leading zero
+            "$base&h0=198.51.100.9&p0=443", // profile 0 has no number
+            "$base&h1=198.51.100.9&p1=443&m1=x", // an unknown mark
+            "$base&m=wifi", // a mark is one letter
+            "$base&h1=198.51.100.9&p1=443&w1=", // a plain road in a wrapped link
+            "min://node?h=203.0.113.7&p=4242&h1=198.51.100.9&p1=443&w1=$w", // a wrapped road in a plain one
+            "$base&h1=198.51.100.9&p1=443&k1=xyz", // a bad pin
+            "$base&h1=198.51.100.9&p1=443&h1=198.51.100.10", // a duplicate numbered key
+            "$base&h1=198.51.100.9&p1=70000", // a port out of range
+        )
+        for (link in broken) assertNull(link, NodeUri.parse(link))
+        // Counterfactual: the same base with a correct profile 1 parses.
+        assertNotNull(NodeUri.parse("$base&h1=198.51.100.9&p1=443"))
+    }
+
+    @Test
+    fun at_most_eight_profiles() {
+        val seven = (1..7).joinToString("") { "&h$it=198.51.100.$it&p$it=443" }
+        assertEquals(NodeUri.MAX_PROFILES, NodeUri.parse("$base$seven")?.profiles?.size)
+        assertNull(NodeUri.parse("$base$seven&h8=198.51.100.8&p8=443"))
+    }
+
+    /** An app that predates the list reads profile 0: the numbered keys are unknown to it. */
+    @Test
+    fun numbered_keys_do_not_touch_profile_0() {
+        val r = NodeUri.parse("$base&h1=198.51.100.9&p1=443")!!
+        assertEquals(NodeUri.parse(base)!!.copy(profiles = r.profiles), r)
+    }
+
+    @Test
+    fun a_legacy_entry_is_one_plain_profile() {
+        assertEquals(listOf(NodeProfile("203.0.113.7", 4242, null, null, null, null)), nodeProfilesOf("203.0.113.7:4242"))
+        assertEquals("[2001:db8::1]:4242", nodeProfilesOf("[2001:db8::1]:4242").single().endpoint())
+        assertEquals(2, nodeProfilesOf("$base&h1=198.51.100.9&p1=443").size)
+    }
 }

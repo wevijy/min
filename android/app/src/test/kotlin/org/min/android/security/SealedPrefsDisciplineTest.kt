@@ -128,7 +128,7 @@ class SealedPrefsDisciplineTest {
         val names = Regex("""KEY_\w+""").findAll(block).map { it.value }.toList()
         // Counter of what was considered: an empty list means the parser lost
         // the declaration, not that there is nothing to guard.
-        assertEquals("SEALED_PREF_KEYS not parsed: $names", 8, names.size)
+        assertEquals("SEALED_PREF_KEYS not parsed: $names", 9, names.size)
 
         val raw = Regex(
             """\.(?:getString|putString)\(\s*(?:\w+\.)?(?:${names.joinToString("|")})\s*,""",
