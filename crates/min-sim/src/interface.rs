@@ -151,4 +151,13 @@ impl Transport for SimInterface {
             None => min_transport::InterfaceKind::of(addr).link_mtu(),
         }
     }
+
+    /// TASK-791: under a medium every frame of the node waits in its one
+    /// transmitter queue, so the medium's depth; without one an edge has no
+    /// queue to overflow, and the kind answers as on a real node.
+    fn tx_queue_to(&self, addr: &TransportAddr) -> usize {
+        self.net
+            .medium_queue_depth()
+            .unwrap_or_else(|| min_transport::InterfaceKind::of(addr).tx_queue_depth())
+    }
 }

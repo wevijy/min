@@ -222,12 +222,16 @@ fn with_knobs(
     (link, medium)
 }
 
-fn scenario(medium: Medium, bytes: u64, seed: u64) -> Scenario {
-    let (link, air) = if medium == Medium::Mixed {
+/// `queue`: the medium's transmitter queue, frames, over the knobs.
+fn scenario(medium: Medium, bytes: u64, seed: u64, queue: Option<usize>) -> Scenario {
+    let (link, mut air) = if medium == Medium::Mixed {
         (medium.link(), medium.medium())
     } else {
         with_knobs(medium.link(), medium.medium())
     };
+    if let (Some(depth), Some(m)) = (queue, air.as_mut()) {
+        m.queue_depth = depth;
+    }
     let topology = match medium {
         // The middle edge; the radio hops are connected by interface kind
         // once the scene is up.
@@ -394,7 +398,12 @@ fn is_file_traffic(ctx: PktCtx) -> bool {
 }
 
 async fn measure(medium: Medium, bytes: u64, seed: u64) -> Row {
-    let scenario = scenario(medium, bytes, seed);
+    measure_at_queue(medium, bytes, seed, None).await
+}
+
+/// [`measure`] with the medium's transmitter queue set to `queue` frames.
+async fn measure_at_queue(medium: Medium, bytes: u64, seed: u64, queue: Option<usize>) -> Row {
+    let scenario = scenario(medium, bytes, seed, queue);
     let config_fn = move |id: NodeId| config(id == R1 || id == R2);
     let mut run = spawn_scenario(SpawnArgs {
         scenario: &scenario,
@@ -680,5 +689,30 @@ async fn the_speed_table_has_a_row_for_every_medium() {
             let again = measure(medium, bytes, ROW_SEED).await;
             assert_eq!(row, again, "one seed, one row");
         }
+    }
+}
+
+/// TASK-791 AC#2: on a transmitter queue as deep as the one BLE and Wi-Fi
+/// declare (16 frames), or as the 8 a phone may turn out to have, a pull
+/// loses no frame to the queue: the window stays under the hop's queue.
+/// Before, a window grown past the queue was cut by it on every row
+/// (`plans/transfer-speed-2026-12.md` §4.8: BLE at 8 frames, 1107 drops
+/// on 8 MiB).
+#[tokio::test(start_paused = true)]
+async fn a_window_under_the_queue_loses_no_frame_to_it() {
+    for (medium, depth) in [(Medium::Wifi, 16), (Medium::Ble, 16), (Medium::Ble, 8)] {
+        let row = measure_at_queue(medium, MIB, ROW_SEED, Some(depth)).await;
+        println!("queue {depth}: {}", row.line());
+        assert!(
+            row.kbps().is_some(),
+            "{} pulled the file: {row:?}",
+            medium.name()
+        );
+        assert_eq!(
+            row.queue_drops,
+            0,
+            "{} at a queue of {depth}: {row:?}",
+            medium.name()
+        );
     }
 }

@@ -308,6 +308,17 @@ pub trait Transport: Send {
     fn link_mtu_to(&self, addr: &TransportAddr) -> u32 {
         crate::InterfaceKind::of(addr).link_mtu()
     }
+
+    /// TASK-791: the depth of the transmit queue on the hop to neighbour
+    /// `addr`, frames: a Resource arriving by that hop asks for no more
+    /// parts at once than it holds. A hop's two ends are the same kind, so
+    /// one's own queue stands for the sender's. On a real node the address
+    /// names the interface ([`crate::InterfaceKind::tx_queue_depth`]); a
+    /// transport whose edges differ under one address variant (the
+    /// simulator) answers per edge.
+    fn tx_queue_to(&self, addr: &TransportAddr) -> usize {
+        crate::InterfaceKind::of(addr).tx_queue_depth()
+    }
 }
 
 // ---- impls ----

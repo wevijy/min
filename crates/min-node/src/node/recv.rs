@@ -472,6 +472,11 @@ pub(super) async fn on_packet<T: Transport>(
                         || (data.context == min_packet::resource::RESOURCE_ADV_CONTEXT
                             && ratchet_link::revive_resource_context(&link_id, state)))
                 {
+                    // TASK-791: a Resource arriving by this hop asks for no
+                    // more parts at once than the hop's transmit queue holds.
+                    if let Some(rctx) = state.resources.resource_links.get_mut(&link_id) {
+                        rctx.set_hop_tx_queue(transport.tx_queue_to(&from));
+                    }
                     on_resource_data(
                         data,
                         link_id,

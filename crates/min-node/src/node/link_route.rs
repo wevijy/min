@@ -214,6 +214,10 @@ impl<T: Transport> Transport for LinkRouted<T> {
     fn link_mtu_to(&self, addr: &TransportAddr) -> u32 {
         self.inner.link_mtu_to(addr)
     }
+
+    fn tx_queue_to(&self, addr: &TransportAddr) -> usize {
+        self.inner.tx_queue_to(addr)
+    }
 }
 
 #[cfg(test)]

@@ -216,6 +216,47 @@ fn the_ceiling_only_moves_when_the_driver_supplies_a_clock() {
     );
 }
 
+/// TASK-791 AC#1: a Resource on a Link whose MTU a BLE hop narrowed asks
+/// for no more parts at once than the BLE transmit queue holds, and the
+/// declared queue of the hop it comes by narrows that further. The free arm
+/// (no Link MTU given) is the live control: the same transfer climbs past
+/// the queue.
+#[test]
+fn the_window_stays_under_the_narrowest_queue_of_the_path() {
+    use min_transport::interface_kind::BLE_LINK_MTU;
+    use min_transport::InterfaceKind;
+    let dk = [0x37u8; 64];
+    let payload = incompressible(200_000, 0x0BAD_F00D);
+    let queue = InterfaceKind::Ble.tx_queue_depth();
+
+    let (mut a, mut b) = (ResourceLinkState::new(dk), ResourceLinkState::new(dk));
+    send_one(&mut a, &mut b, &payload, 0x61, 1e-6);
+    let free = b.last_incoming_window.expect("window remembered");
+    assert!(
+        free > queue,
+        "control: the free window {free} climbs past {queue}"
+    );
+
+    let mut a = ResourceLinkState::new(dk);
+    let mut b = ResourceLinkState::new(dk).with_queue_floor_at(BLE_LINK_MTU);
+    assert_eq!(b.window_cap(), queue);
+    send_one(&mut a, &mut b, &payload, 0x62, 1e-6);
+    let at_floor = b.last_incoming_window.expect("window remembered");
+    assert!(
+        at_floor <= queue,
+        "a BLE-narrowed Link: window {at_floor} over the queue {queue}"
+    );
+
+    const HOP: usize = 8;
+    let mut a = ResourceLinkState::new(dk);
+    let mut b = ResourceLinkState::new(dk).with_queue_floor_at(BLE_LINK_MTU);
+    b.set_hop_tx_queue(HOP);
+    assert_eq!(b.window_cap(), HOP);
+    send_one(&mut a, &mut b, &payload, 0x63, 1e-6);
+    let at_hop = b.last_incoming_window.expect("window remembered");
+    assert!(at_hop <= HOP, "a hop of {HOP}: window {at_hop}");
+}
+
 #[test]
 fn coupling_roundtrip_100kb() {
     let dk = [0x5Au8; 64];

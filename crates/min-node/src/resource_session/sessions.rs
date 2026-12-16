@@ -19,7 +19,32 @@ impl ResourceLinkState {
             rtt: None,
             last_incoming_window: None,
             sdu: SDU,
+            queue_floor: usize::MAX,
+            hop_queue: None,
         }
+    }
+
+    /// TASK-791: the narrowest transmit queue of a path whose Link settled
+    /// at `link_mtu` ([`min_transport::InterfaceKind::tx_queue_floor_at_link_mtu`]).
+    /// The MTU travels on the wire and every hop clamps it, so the floor
+    /// needs no field of its own there.
+    #[must_use]
+    pub fn with_queue_floor_at(mut self, link_mtu: u32) -> Self {
+        self.queue_floor = min_transport::InterfaceKind::tx_queue_floor_at_link_mtu(link_mtu);
+        self
+    }
+
+    /// TASK-791: the transmit queue of the hop this Link's packets come by,
+    /// frames ([`min_transport::Transport::tx_queue_to`]). The driver sets it
+    /// as a Resource packet arrives; a receiver created after takes it.
+    pub fn set_hop_tx_queue(&mut self, depth: usize) {
+        self.hop_queue = Some(depth);
+    }
+
+    /// TASK-791: the window cap of an incoming Resource: the narrower of the
+    /// path's floor and the hop's queue.
+    pub fn window_cap(&self) -> usize {
+        self.queue_floor.min(self.hop_queue.unwrap_or(usize::MAX))
     }
 
     /// TASK-354: the part size of a Link negotiated above the floor MTU
@@ -188,6 +213,9 @@ impl ResourceLinkState {
         // TASK-440: the RNS part deadline from the measured rate (the lever
         // is the bench's counterfactual arm, on outside `test-utils`).
         rx.set_part_deadline_from_eifr(part_deadline_from_eifr_measurement());
+        // TASK-791: no window above the path's transmit queue; before the
+        // warm start, which the cap then bounds.
+        rx.set_window_cap(self.window_cap());
         // `RES-WARM-WINDOW` (`Resource.py:216-219`): a warm start of the window.
         if let Some(w) = self.last_incoming_window {
             rx.set_start_window(w);

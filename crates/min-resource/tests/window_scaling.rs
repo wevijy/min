@@ -980,3 +980,68 @@ fn a_ceiling_lowered_after_the_fast_tier_climbs_past_the_slow_one() {
     // Measured: from 8 back to 55 by assembly.
     assert_eq!((r.lowest_ceiling, r.window_max), (8, 55), "{r:?}");
 }
+
+/// TASK-791: a fast 400-part transfer, the receiver's window capped at `cap`
+/// or not, losing the `lose`-th transmission once if given. Returns the
+/// parts the sender put out for each REQ, in order, and the highest window
+/// ceiling the receiver reached.
+fn rounds_of(cap: Option<usize>, lose: Option<usize>) -> (Vec<usize>, usize) {
+    let (payload, mut sender, mut rx) = scene(400);
+    if let Some(cap) = cap {
+        rx.set_window_cap(cap);
+    }
+    let (mut now, mut sent, mut ceiling) = (0.0f64, 0usize, rx.window().1);
+    let mut rounds = Vec::new();
+    for _ in 0..100_000 {
+        now += LATENCY;
+        let Some(req_bytes) = rx.take_request_at(now) else {
+            break;
+        };
+        let req = unpack_resource_req(&req_bytes).expect("decode REQ");
+        let act = sender.on_request(&req);
+        if let Some(hmu) = &act.hmu {
+            let (_h, seg, hm) = unpack_resource_hmu(hmu).expect("hmu");
+            rx.on_hashmap_update(seg, &hm);
+        }
+        rounds.push(act.parts.len());
+        let mut ready = false;
+        for p in &act.parts {
+            now += p.len() as f64 / RATE_LINK_FAST;
+            sent += 1;
+            if lose == Some(sent) {
+                continue;
+            }
+            ready |= rx.on_part_at(p, now) == PartOutcome::ReadyToAssemble;
+            ceiling = ceiling.max(rx.window().1);
+        }
+        if ready {
+            match rx.assemble(|s| Some(s.to_vec())).expect("assemble") {
+                AssembleOutcome::Complete(a) => assert_eq!(a.data, payload),
+                AssembleOutcome::Corrupt => panic!("corrupt"),
+            }
+            return (rounds, ceiling);
+        }
+    }
+    panic!("transfer did not converge");
+}
+
+/// TASK-791 AC#1: a receiver capped at the path's transmit queue never asks
+/// for more parts at once than the queue holds, and its ceiling, the fast
+/// tier's included, stays at the cap. The uncapped arm is the live control:
+/// the same transfer climbs past the cap, so the bound is the cap's doing.
+#[test]
+fn a_capped_window_never_passes_the_queue() {
+    const CAP: usize = 16;
+    let (free, free_ceiling) = rounds_of(None, None);
+    let free_widest = free.iter().copied().max().unwrap_or(0);
+    assert!(
+        free_widest > CAP && free_ceiling == WINDOW_MAX_FAST,
+        "control: uncapped climbs past {CAP}: widest {free_widest}, ceiling {free_ceiling}"
+    );
+    let (capped, ceiling) = rounds_of(Some(CAP), None);
+    let widest = capped.iter().copied().max().unwrap_or(0);
+    assert!(
+        widest <= CAP && ceiling <= CAP,
+        "capped at {CAP}: widest round {widest}, ceiling {ceiling}"
+    );
+}

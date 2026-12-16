@@ -594,6 +594,8 @@ pub async fn send_announce(addr: &str, packet: &AnnouncePacket) -> Result<(), Cl
 /// `tcp_server::OUTBOUND_PEER_CAPACITY`, where the number is also taken from. Here the queue
 /// is one for the whole connection, so it is also the entire outbound budget of the client node.
 const OUTBOUND_CAPACITY: usize = 512;
+// TASK-791: the TCP kind declares this queue as its transmit queue.
+const _: () = assert!(OUTBOUND_CAPACITY == crate::interface_kind::TCP_TX_QUEUE_DEPTH);
 /// Buffers events between the reader task and the caller.
 const CLIENT_EVENTS_CAPACITY: usize = 64;
 

@@ -272,6 +272,14 @@ pub struct ResourceLinkState {
     /// longest part accepted. `min_packet::mtu::link_mdu_for` of the Link's
     /// negotiated MTU; [`SDU`] at the floor.
     sdu: usize,
+    /// TASK-791: the narrowest transmit queue a path at this Link's MTU may
+    /// hold ([`min_transport::InterfaceKind::tx_queue_floor_at_link_mtu`]),
+    /// frames; `usize::MAX`, capping nothing, where the MTU is not given.
+    queue_floor: usize,
+    /// TASK-791: the transmit queue of the hop this Link's packets last came
+    /// by ([`min_transport::Transport::tx_queue_to`]); `None` until the
+    /// driver says.
+    hop_queue: Option<usize>,
 }
 
 /// Outcome of `ResourceLinkState::tick` (plaintext packets + failures).
@@ -665,7 +673,8 @@ impl ResourceLinkContext {
         Self {
             created: CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             state: ResourceLinkState::new(derived_key)
-                .with_sdu(min_packet::mtu::link_mdu_for(link_mtu as usize)),
+                .with_sdu(min_packet::mtu::link_mdu_for(link_mtu as usize))
+                .with_queue_floor_at(link_mtu),
             outgoing_ids: HashMap::new(),
             outgoing_delivery: HashMap::new(),
             outgoing_watched: HashMap::new(),
@@ -913,6 +922,16 @@ impl ResourceLinkContext {
     /// `link_registry.rtt(link_id)`). It affects the timeouts of new sender/receiver.
     pub fn set_rtt(&mut self, rtt: Option<f64>) {
         self.state.set_rtt(rtt);
+    }
+
+    /// TASK-791: see [`ResourceLinkState::set_hop_tx_queue`].
+    pub fn set_hop_tx_queue(&mut self, depth: usize) {
+        self.state.set_hop_tx_queue(depth);
+    }
+
+    /// TASK-791: see [`ResourceLinkState::window_cap`].
+    pub fn window_cap(&self) -> usize {
+        self.state.window_cap()
     }
 
     /// PKT-F1: the knock policy for the proof, from the node config

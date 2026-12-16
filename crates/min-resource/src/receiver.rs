@@ -23,7 +23,7 @@ use crate::consts::{
     HMU_WAIT_FACTOR, MAX_PARTS, MAX_PART_RTX_TIMEOUT, MAX_RETRIES, MAX_TRANSFER_SIZE,
     PART_RTX_TIMEOUT, PART_TIMEOUT_FACTOR_AFTER_RTT, PROOF_ECHO_TIME_WAIT, RATE_FAST,
     RATE_VERY_SLOW, RESOURCE_WINDOW_LOG_MAX, RETRY_GRACE_TIME, VERY_SLOW_RATE_THRESHOLD, WINDOW,
-    WINDOW_FLEXIBILITY, WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
+    WINDOW_FLEXIBILITY, WINDOW_MAX, WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{
@@ -246,6 +246,10 @@ pub struct ResourceReceiver {
     /// climb, once the very slow tier fires: there the losses keep the
     /// ceiling down, as in RNS.
     regrow_ceiling: usize,
+    /// TASK-791: the transmit queue of the path, frames: no window, ceiling
+    /// or tier goes above it ([`Self::set_window_cap`]). [`WINDOW_MAX`]
+    /// until the driver says, which caps nothing.
+    window_cap: usize,
     window_min: usize,
     waiting_for_hmu: bool,
     failed: bool,
@@ -370,6 +374,7 @@ impl ResourceReceiver {
             window: WINDOW,
             window_max: WINDOW_MAX_SLOW,
             regrow_ceiling: WINDOW_MAX_SLOW,
+            window_cap: WINDOW_MAX,
             window_min: WINDOW_MIN,
             waiting_for_hmu: false,
             failed: false,
@@ -480,6 +485,21 @@ impl ResourceReceiver {
     /// starting value. The clock is supplied by [`Self::take_request_at`].
     pub fn take_request(&mut self) -> Option<Vec<u8>> {
         self.request_inner(None)
+    }
+
+    /// TASK-791: the narrowest transmit queue of the path the parts come
+    /// by, frames. A window above it is cut by the queue: the parts past it
+    /// are dropped before the air and the round waits for the part timer
+    /// (`plans/transfer-speed-2026-12.md` §4.8). The window, its ceiling and
+    /// every tier's ceiling stay at or under `cap` from here on; a cap under
+    /// [`WINDOW_MIN`] lowers the floor with it, and `0` counts as `1`.
+    pub fn set_window_cap(&mut self, cap: usize) {
+        let cap = cap.max(1);
+        self.window_cap = cap;
+        self.window = self.window.min(cap);
+        self.window_max = self.window_max.min(cap);
+        self.window_min = self.window_min.min(cap);
+        self.regrow_ceiling = self.regrow_ceiling.min(cap);
     }
 
     /// `RES-WARM-WINDOW`: start not from the cold [`WINDOW`], but from the window
@@ -768,8 +788,9 @@ impl ResourceReceiver {
         if rate > RATE_FAST && self.fast_rate_rounds < FAST_RATE_THRESHOLD {
             self.fast_rate_rounds += 1; // :915
             if self.fast_rate_rounds == FAST_RATE_THRESHOLD {
-                self.window_max = WINDOW_MAX_FAST; // :918
-                self.regrow_ceiling = WINDOW_MAX_FAST;
+                // TASK-791: the fast tier stops at the path's queue.
+                self.window_max = WINDOW_MAX_FAST.min(self.window_cap); // :918
+                self.regrow_ceiling = self.window_max;
             }
         }
         if self.fast_rate_rounds == 0
@@ -778,9 +799,9 @@ impl ResourceReceiver {
         {
             self.very_slow_rate_rounds += 1; // :921
             if self.very_slow_rate_rounds == VERY_SLOW_RATE_THRESHOLD {
-                self.window_max = WINDOW_MAX_VERY_SLOW; // :924
-                                                        // clamp: window may exceed the new ceiling
-                                                        // else lowering is a dead write.
+                self.window_max = WINDOW_MAX_VERY_SLOW.min(self.window_cap); // :924
+                                                                             // clamp: window may exceed the new ceiling
+                                                                             // else lowering is a dead write.
                 self.window = self.window.min(self.window_max);
                 self.window_min = self.window_min.min(self.window_max);
                 self.regrow_ceiling = 0;
