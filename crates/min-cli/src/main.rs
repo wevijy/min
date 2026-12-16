@@ -19,8 +19,10 @@
 mod card;
 mod chat;
 mod contacts;
+mod link_profiles;
 mod serve;
 
+use link_profiles::AlsoProfile;
 use min_identity::ADDRESS_LEN;
 use std::io::IsTerminal;
 use std::net::Ipv6Addr;
@@ -287,6 +289,13 @@ enum Command {
         /// become a signature by which Min could be blocked.
         #[arg(long)]
         port: u16,
+        /// TASK-776: another road to the node, `[host:]port[/wifi|/cell]`;
+        /// repeatable, tried in the order given after `--host`/`--port`. The
+        /// host defaults to `--host`; the mark limits the road to one kind of
+        /// network. Example: `--also 443/wifi` for closed Wi-Fi that lets
+        /// only 443 out.
+        #[arg(long, value_parser = AlsoProfile::parse)]
+        also: Vec<AlsoProfile>,
         /// The `n=` label: a signature of who gives the link, NOT the node name (§3.8.4 item 7).
         #[arg(long)]
         label: Option<String>,
@@ -491,10 +500,11 @@ async fn main() -> Result<()> {
             identity,
             host,
             port,
+            also,
             label,
             wrap,
             tls,
-        } => node_link(identity, host, port, label, wrap, tls, &cfg),
+        } => node_link(identity, host, port, also, label, wrap, tls, &cfg),
         Command::CardShow {
             identity,
             name,
@@ -837,10 +847,12 @@ fn identity_show(name: Option<String>, app: String, aspect: Vec<String>) -> Resu
 /// `id` is included only when `propagation.enabled`: by the format (§3.8.1)
 /// the field means "the dest-hash of the node for propagation", and without this role the node
 /// has nothing to report in it.
+#[allow(clippy::too_many_arguments)]
 fn node_link(
     identity_name: String,
     host: String,
     port: u16,
+    also: Vec<AlsoProfile>,
     label: Option<String>,
     wrap: bool,
     tls: bool,
@@ -849,6 +861,7 @@ fn node_link(
     if port == 0 {
         anyhow::bail!("--port is required and must be in the range 1..65535 (§3.8.2 item 1)");
     }
+    link_profiles::check_count(&also)?;
     if host.trim().is_empty() {
         anyhow::bail!("--host must not be empty");
     }
@@ -879,6 +892,7 @@ fn node_link(
         port,
         wrapper.as_deref(),
         pin.as_deref(),
+        &also,
         id_hex.as_deref(),
         label.as_deref(),
     );
@@ -904,11 +918,15 @@ fn node_link(
 
 /// Assembles `min://node?h=&p=&id=&n=` (§3.8.1) from ready parts — a pure
 /// function, separated from [`node_link`] for unit tests without identity/FS.
+///
+/// TASK-776: `also` are profiles 1… (`plans/transport-candidates-2026-12.md`
+/// §7), written after profile 0 and inheriting its wrapper and pin.
 fn format_node_link(
     host: &str,
     port: u16,
     wrapper: Option<&str>,
     pin: Option<&str>,
+    also: &[AlsoProfile],
     id_hex: Option<&str>,
     label: Option<&str>,
 ) -> String {
@@ -921,6 +939,7 @@ fn format_node_link(
         uri.push_str("&k=");
         uri.push_str(k);
     }
+    uri.push_str(&link_profiles::link_suffix(host, also, encode_query_value));
     if let Some(id) = id_hex {
         uri.push_str("&id=");
         uri.push_str(id);
@@ -1961,7 +1980,7 @@ mod tests {
     /// (label not set): §3.8.1 example 1, "open TCP".
     #[test]
     fn node_link_minimal_has_no_id_or_label() {
-        let uri = format_node_link("203.0.113.7", 443, None, None, None, None);
+        let uri = format_node_link("203.0.113.7", 443, None, None, &[], None, None);
         assert_eq!(uri, "min://node?h=203.0.113.7&p=443");
     }
 
@@ -1976,6 +1995,7 @@ mod tests {
             65535,
             Some(&obfs.bare_n1_link_value()),
             Some(&"a".repeat(64)),
+            &[],
             Some(&"b".repeat(48)),
             Some("thirty-two-characters-label-here"),
         );
@@ -1991,7 +2011,7 @@ mod tests {
     fn node_link_carries_the_wrapper_verbatim() {
         let obfs = ServerObfs::new(StaticKey::generate(), ObfsParams::random()).unwrap();
         let w = obfs.bare_n1_link_value();
-        let uri = format_node_link("203.0.113.7", 443, Some(&w), None, None, None);
+        let uri = format_node_link("203.0.113.7", 443, Some(&w), None, &[], None, None);
         assert_eq!(uri, format!("min://node?h=203.0.113.7&p=443&w={w}"));
         let carried = uri.split("&w=").nth(1).unwrap();
         assert_eq!(
@@ -2008,6 +2028,7 @@ mod tests {
             "task-768-no-such-identity".into(),
             "203.0.113.7".into(),
             443,
+            Vec::new(),
             None,
             true,
             false,
@@ -2026,7 +2047,7 @@ mod tests {
             .with_tls(&identity)
             .unwrap();
         let (w, k) = (obfs.link_value().unwrap(), identity.pin_hex().unwrap());
-        let uri = format_node_link("203.0.113.7", 443, Some(&w), Some(&k), None, None);
+        let uri = format_node_link("203.0.113.7", 443, Some(&w), Some(&k), &[], None, None);
         assert_eq!(uri, format!("min://node?h=203.0.113.7&p=443&w={w}&k={k}"));
         let client = ClientObfs::parse(&w)
             .unwrap()
@@ -2038,7 +2059,7 @@ mod tests {
     #[test]
     fn node_link_includes_id_when_given() {
         let id = "a".repeat(min_identity::ADDRESS_LEN * 2);
-        let uri = format_node_link("203.0.113.7", 443, None, None, Some(&id), None);
+        let uri = format_node_link("203.0.113.7", 443, None, None, &[], Some(&id), None);
         assert_eq!(uri, format!("min://node?h=203.0.113.7&p=443&id={id}"));
     }
 
@@ -2047,7 +2068,7 @@ mod tests {
     /// with an extra `&n=` without content).
     #[test]
     fn node_link_omits_empty_label() {
-        let uri = format_node_link("203.0.113.7", 443, None, None, None, Some(""));
+        let uri = format_node_link("203.0.113.7", 443, None, None, &[], None, Some(""));
         assert_eq!(uri, "min://node?h=203.0.113.7&p=443");
     }
 
@@ -2055,7 +2076,7 @@ mod tests {
     /// UTF-8 bytes, symmetric to `URLDecoder.decode(_, "UTF-8")` on the receiver.
     #[test]
     fn node_link_percent_encodes_non_ascii_label() {
-        let uri = format_node_link("203.0.113.7", 443, None, None, None, Some("Коля"));
+        let uri = format_node_link("203.0.113.7", 443, None, None, &[], None, Some("Коля"));
         assert_eq!(
             uri,
             "min://node?h=203.0.113.7&p=443&n=%D0%9A%D0%BE%D0%BB%D1%8F"
@@ -2067,8 +2088,73 @@ mod tests {
     /// part of the unreserved set and therefore are encoded on their own.
     #[test]
     fn node_link_encodes_ipv6_brackets() {
-        let uri = format_node_link("[2001:db8::1]", 4242, None, None, None, None);
+        let uri = format_node_link("[2001:db8::1]", 4242, None, None, &[], None, None);
         assert_eq!(uri, "min://node?h=%5B2001%3Adb8%3A%3A1%5D&p=4242");
+    }
+
+    /// TASK-776: `--also` roads follow profile 0 as numbered keys, before
+    /// `id`/`n`; the wrapper and pin are not repeated (inherited, §7.1).
+    #[test]
+    fn node_link_carries_the_profiles_after_profile_0() {
+        let also: Vec<AlsoProfile> = ["443/wifi", "[2001:db8::1]:24123", "198.51.100.9:8443/cell"]
+            .iter()
+            .map(|t| AlsoProfile::parse(t).unwrap())
+            .collect();
+        let uri = format_node_link(
+            "203.0.113.7",
+            24123,
+            Some("t1.w"),
+            Some("kk"),
+            &also,
+            None,
+            Some("Kolya"),
+        );
+        assert_eq!(
+            uri,
+            "min://node?h=203.0.113.7&p=24123&w=t1.w&k=kk\
+             &h1=203.0.113.7&p1=443&m1=w\
+             &h2=%5B2001%3Adb8%3A%3A1%5D&p2=24123\
+             &h3=198.51.100.9&p3=8443&m3=c&n=Kolya"
+        );
+    }
+
+    /// TASK-776 §7.2: a `min serve --role mail` link with five profiles (four
+    /// `--also`, their wrapper inherited) is one QR of version 15 at most, at
+    /// the level `QrCode::new` picks. The numbers of the plan's table.
+    #[test]
+    fn a_five_profile_link_fits_qr_version_15() {
+        let obfs = ServerObfs::new(StaticKey::generate(), ObfsParams::random()).unwrap();
+        let w = obfs.bare_n1_link_value().replacen("n1", "t1", 1);
+        let also: Vec<AlsoProfile> = [
+            "443/wifi",
+            "198.51.100.23:24123",
+            "[2001:db8::17]:24123",
+            "192.0.2.200:443/cell",
+        ]
+        .iter()
+        .map(|t| AlsoProfile::parse(t).unwrap())
+        .collect();
+        let id = "c".repeat(min_identity::ADDRESS_LEN * 2);
+        let mut sizes = Vec::new();
+        for n in [1usize, 3, 5] {
+            let link = format_node_link(
+                "203.0.113.7",
+                24123,
+                Some(&w),
+                Some(&"b".repeat(64)),
+                &also[..n - 1],
+                Some(&id),
+                Some("Kolya"),
+            );
+            let code = qrcode::QrCode::new(link.as_bytes()).unwrap();
+            let qrcode::Version::Normal(version) = code.version() else {
+                panic!("micro QR for a link")
+            };
+            sizes.push((n, link.len(), version));
+        }
+        eprintln!("profiles, bytes, QR version: {sizes:?}");
+        let (_, _, five) = sizes[2];
+        assert!(five <= 15, "{sizes:?}");
     }
 
     /// `+` is the only character that is "safe per RFC 3986, but dangerous for

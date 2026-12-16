@@ -15,6 +15,7 @@ fn args(host: Option<&str>, port: Option<u16>, role: Option<RoleArg>) -> ServeAr
         home: None,
         host: host.map(str::to_owned),
         port,
+        also: Vec::new(),
         role,
         plain: false,
         label: None,
@@ -186,4 +187,35 @@ fn only_public_addresses_count_as_found() {
     for public in ["203.0.112.9", "8.8.8.8", "2a00:1450::1"] {
         assert!(is_public(public.parse().unwrap()), "{public}");
     }
+}
+
+/// TASK-776/778 AC#1: the port is a field of each road. `--also` adds
+/// roads to the link after the node's own, is remembered like `--port`, and
+/// the node listens on each one without a host of its own.
+#[test]
+fn also_roads_go_into_the_link_and_are_remembered() {
+    let dir = scratch("also");
+    let home = NodeHome::at(dir.clone()).unwrap();
+    let mut a = args(Some(HOST), Some(24_123), None);
+    a.plain = true;
+    a.also = ["443/wifi", "198.51.100.9:8443"]
+        .iter()
+        .map(|t| AlsoProfile::parse(t).unwrap())
+        .collect();
+    let first = prepare(&home, &a, None).unwrap();
+    assert_eq!(
+        first.link,
+        format!("min://node?h={HOST}&p=24123&h1={HOST}&p1=443&m1=w&h2=198.51.100.9&p2=8443")
+    );
+    assert_eq!(
+        listen_ports(&first),
+        vec![24_123, 443],
+        "the operator's road is not ours to bind"
+    );
+
+    let mut later = args(Some(HOST), None, None);
+    later.plain = true;
+    let again = prepare(&home, &later, None).unwrap();
+    assert_eq!(again.link, first.link, "the roads are remembered");
+    let _ = std::fs::remove_dir_all(dir);
 }
