@@ -1328,6 +1328,44 @@ mod tests {
         }
     }
 
+    /// TASK-807 (pins today's behaviour, not a decision): an own one-shot
+    /// card nobody has used has no lifetime. Minted at the store's time 0,
+    /// it is still listened on ten years later, both when read from the
+    /// store and after the clock has moved on in memory. Its only ends are
+    /// its first holder, a revocation, and being the oldest past
+    /// `CARD_SECRETS_MAX`.
+    #[tokio::test(start_paused = true)]
+    async fn an_unused_one_time_card_has_no_lifetime_today() {
+        const TEN_YEARS_SECS: u64 = 10 * 365 * 24 * 3600;
+        let store = min_store::Store::open_in_memory().unwrap();
+        store.card_secret_add(&secret(1), 0).unwrap();
+        let clock = Clock::virtual_paused(TEN_YEARS_SECS * 1000);
+        let mut alice = Rendezvous::new(ALICE, clock);
+        alice.load(&store);
+        let at = |c: &Clock| rendezvous_addr(&secret(1), &ALICE, rendezvous_period(c.unix_secs()));
+        assert!(alice.listens(&at(&clock)), "read ten years after its mint");
+
+        tokio::time::advance(Duration::from_secs(TEN_YEARS_SECS)).await;
+        alice.refresh();
+        assert!(
+            alice.listens(&at(&clock)),
+            "ten more years in memory: the card is still answered"
+        );
+        assert_eq!(store.card_secrets_all().unwrap().len(), 1, "the row stays");
+
+        // Live control: the same instrument says "not answered" for a card
+        // that did end, here by a revocation.
+        store.card_secret_add(&secret(2), 0).unwrap();
+        alice.load(&store);
+        let other = rendezvous_addr(&secret(2), &ALICE, rendezvous_period(clock.unix_secs()));
+        assert!(
+            alice.listens(&other),
+            "control: the second card is answered"
+        );
+        alice.revoke_card(secret(2));
+        assert!(!alice.listens(&other), "control: a revoked card is not");
+    }
+
     /// TASK-595: a card revoked while the store refuses the erase stays
     /// revoked: the next read neither brings it back nor leaves its row.
     #[tokio::test(start_paused = true)]
