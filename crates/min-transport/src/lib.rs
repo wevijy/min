@@ -45,10 +45,11 @@ pub use lanes::Lane;
 pub use multi::{Applied, IfaceSwitch, MultiTransport, TransportGone};
 pub use obfs::{ClientObfs, ObfsParams, ServerObfs, TlsTarget, WrapperError};
 pub use tcp_client::{
-    connect_persistent, connect_supervised, connect_supervised_obfs, note_parse_failure,
-    parse_failures, parse_failures_spoken, send_announce, try_parse_packet, ClientError,
-    ClientEvent, IncomingPacket, ParseFailure, TcpAnnounceClient, TcpClientHandle,
-    TcpClientSendError, TcpClientSender, PARSE_FAILURE_KINDS, PREAUTH_FRAG_MARKER,
+    connect_persistent, connect_supervised, connect_supervised_obfs, connect_supervised_profiles,
+    note_parse_failure, parse_failures, parse_failures_spoken, send_announce, try_parse_packet,
+    ClientError, ClientEvent, ClientProfile, IncomingPacket, OpenConnection, ParseFailure,
+    TcpAnnounceClient, TcpClientHandle, TcpClientSendError, TcpClientSender, WorkingProfile,
+    PARSE_FAILURE_KINDS, PREAUTH_FRAG_MARKER,
 };
 pub use tcp_server::{
     events_dropped_on_full, events_dropped_spoken, serve, serve_obfs, SendError, ServerEvent,

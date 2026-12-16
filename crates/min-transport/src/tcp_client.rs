@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +22,7 @@ use crate::ifac::{apply_inbound, apply_outbound, IfacContext};
 use crate::lanes::{lane_channel, Lane, LaneRx, LaneTx};
 
 mod attempt_log;
+pub mod connect_budget;
 use crate::obfs::{client_handshake, spawn_pump, spawn_pump_io, ClientObfs};
 use crate::tcp_server::{PEER_IDLE_TIMEOUT, PEER_WRITE_TIMEOUT};
 use crate::transport::SEND_ENQUEUE_TIMEOUT;
@@ -132,7 +133,19 @@ pub(crate) async fn open_conn(
     addr: impl tokio::net::ToSocketAddrs,
     obfs: Option<&ClientObfs>,
 ) -> Result<Box<dyn Conn>, ClientError> {
+    open_conn_noting(addr, obfs, || {}).await
+}
+
+/// [`open_conn`] that calls `tcp_up` once the TCP connection is up, before
+/// the TLS or wrapper handshake: from that moment the node has seen a
+/// handshake start, whatever comes of it ([`connect_budget`]).
+async fn open_conn_noting(
+    addr: impl tokio::net::ToSocketAddrs,
+    obfs: Option<&ClientObfs>,
+    tcp_up: impl FnOnce(),
+) -> Result<Box<dyn Conn>, ClientError> {
     let mut stream = connect_tcp(addr).await?;
+    tcp_up();
     let Some(obfs) = obfs else {
         return Ok(Box::new(stream));
     };
@@ -297,6 +310,13 @@ impl TcpAnnounceClient {
                 Ok(Err(e)) => return Err(ClientError::Io(e)),
             }
         }
+    }
+
+    /// TASK-778: the open connection and the bytes read past the last
+    /// parsed frame, for [`connect_supervised_profiles`] to keep. Packets
+    /// already parsed and not taken are dropped: the node hears them again.
+    fn into_conn(self) -> (Box<dyn Conn>, Vec<u8>) {
+        (self.stream, self.rx_buf)
     }
 
     /// Close the connection cleanly (half-close the write side).
@@ -704,9 +724,30 @@ pub struct TcpClientHandle {
     /// Events from the handler task. **Single-consumer** (mpsc receiver).
     pub events: mpsc::Receiver<ClientEvent>,
     sender: TcpClientSender,
+    /// Index of the profile that connected last; [`NO_PROFILE`] before.
+    working: Arc<AtomicUsize>,
+}
+
+/// TASK-776: which road to a node carried its last connection, readable
+/// after the handle has gone into the node loop.
+#[derive(Debug, Clone)]
+pub struct WorkingProfile(Arc<AtomicUsize>);
+
+impl WorkingProfile {
+    /// Index of the profile, in the list given to
+    /// [`connect_supervised_profiles`], that connected last; `None` before
+    /// any did.
+    pub fn get(&self) -> Option<usize> {
+        Some(self.0.load(Ordering::Relaxed)).filter(|i| *i != NO_PROFILE)
+    }
 }
 
 impl TcpClientHandle {
+    /// The profile that carried the last connection to the node.
+    pub fn working_profile(&self) -> WorkingProfile {
+        WorkingProfile(self.working.clone())
+    }
+
     /// The address of the peer that is connected.
     pub fn peer_addr(&self) -> SocketAddr {
         self.peer_addr
@@ -743,6 +784,7 @@ pub async fn connect_persistent(
     tokio::spawn(async move {
         let exit = handle_client(
             stream,
+            Vec::new(),
             peer_addr,
             events_tx_for_handler.clone(),
             &mut out_rx,
@@ -766,6 +808,7 @@ pub async fn connect_persistent(
             outbound: out_tx,
             dropped: Arc::new(AtomicU64::new(0)),
         },
+        working: Arc::new(AtomicUsize::new(0)),
     })
 }
 
@@ -802,61 +845,211 @@ pub async fn connect_supervised_obfs(
     ifac: Option<IfacContext>,
     obfs: Option<ClientObfs>,
 ) -> Result<TcpClientHandle, ClientError> {
-    let peer_addr = tokio::net::lookup_host(addr).await?.next().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("{addr}: no address resolved"),
-        )
-    })?;
+    let profile = ClientProfile {
+        addr: addr.to_owned(),
+        obfs,
+    };
+    connect_supervised_profiles(vec![profile], &[], ifac, None).await
+}
+
+/// TASK-776: one road to a node — an address and the wrapper to go through.
+#[derive(Debug, Clone)]
+pub struct ClientProfile {
+    /// `host:port`.
+    pub addr: String,
+    /// The wrapper of this road; `None` is plain TCP.
+    pub obfs: Option<ClientObfs>,
+}
+
+/// A connection already open to one profile, for the supervisor to keep
+/// as its first one instead of opening another: the `id=` check of a node
+/// link runs on it (TASK-778 AC#3).
+pub struct OpenConnection {
+    /// Index of the profile it is open to.
+    pub profile: usize,
+    /// The connection.
+    pub client: TcpAnnounceClient,
+}
+
+/// [`connect_supervised_obfs`] over several roads to one node (TASK-776).
+///
+/// `try_order` lists the indices of `profiles` in the order to try them
+/// (empty: as given; an index it leaves out is tried after it, in the
+/// given order). A connection that fails, or ends before
+/// [`RECONNECT_STABLE_AFTER`], moves on to the next profile; one that lived
+/// past it is retried on the same profile first. A full round of failures
+/// waits out the doubling pause. Whatever the profile, no more than
+/// [`connect_budget::MAX_CONNECTS_PER_WINDOW`] connections reach the node
+/// in [`connect_budget::CONNECT_WINDOW`].
+///
+/// The node is reported under one address for all its profiles — the first
+/// one that resolves, in the given order — so the node loop sees one peer
+/// whichever road carries it. [`TcpClientHandle::working_profile`] names
+/// the road. A profile whose address does not resolve is left out; none
+/// resolving is an error, as for one address.
+pub async fn connect_supervised_profiles(
+    profiles: Vec<ClientProfile>,
+    try_order: &[usize],
+    ifac: Option<IfacContext>,
+    first: Option<OpenConnection>,
+) -> Result<TcpClientHandle, ClientError> {
+    let mut roads = Vec::with_capacity(profiles.len());
+    let mut unresolved = None;
+    for (index, profile) in profiles.into_iter().enumerate() {
+        match tokio::net::lookup_host(profile.addr.as_str()).await {
+            Ok(mut found) => match found.next() {
+                Some(addr) => roads.push(Road {
+                    index,
+                    addr,
+                    obfs: profile.obfs,
+                }),
+                None => {
+                    unresolved = Some(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("{}: no address resolved", profile.addr),
+                    ))
+                }
+            },
+            Err(e) => {
+                warn!(error = %e, "TCP node profile address unresolved, left out");
+                unresolved = Some(e);
+            }
+        }
+    }
+    let Some(node) = roads.first().map(|road| road.addr) else {
+        return Err(ClientError::Io(unresolved.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "no profile given")
+        })));
+    };
+    let mut order: Vec<usize> = Vec::with_capacity(roads.len());
+    order.extend(
+        try_order
+            .iter()
+            .filter_map(|i| roads.iter().position(|road| road.index == *i)),
+    );
+    for pos in 0..roads.len() {
+        if !order.contains(&pos) {
+            order.push(pos);
+        }
+    }
+    let first = first.and_then(|open| {
+        let pos = roads.iter().position(|road| road.index == open.profile)?;
+        Some((order.iter().position(|p| *p == pos)?, open.client))
+    });
     let (out_tx, out_rx) = lane_channel::<Vec<u8>>(OUTBOUND_CAPACITY);
     let (events_tx, events_rx) = mpsc::channel::<ClientEvent>(CLIENT_EVENTS_CAPACITY);
     let dropped = Arc::new(AtomicU64::new(0));
+    let working = Arc::new(AtomicUsize::new(NO_PROFILE));
+    let ordered: Vec<Road> = {
+        let mut slots: Vec<Option<Road>> = roads.into_iter().map(Some).collect();
+        order.iter().filter_map(|pos| slots[*pos].take()).collect()
+    };
     tokio::spawn(supervise_client(
-        peer_addr,
+        node,
+        ordered,
+        first,
         events_tx,
         out_rx,
         ifac,
-        obfs,
         dropped.clone(),
+        working.clone(),
     ));
     Ok(TcpClientHandle {
-        peer_addr,
+        peer_addr: node,
         events: events_rx,
         sender: TcpClientSender {
-            peer_addr,
+            peer_addr: node,
             outbound: out_tx,
             dropped,
         },
+        working,
     })
 }
 
-/// Reconnect loop behind [`connect_supervised`]; ends when the handle is gone.
+/// [`TcpClientHandle::working`] before any profile connected.
+const NO_PROFILE: usize = usize::MAX;
+
+/// A resolved profile.
+struct Road {
+    /// Index in the caller's list.
+    index: usize,
+    addr: SocketAddr,
+    obfs: Option<ClientObfs>,
+}
+
+/// Wait `pause`, dropping the frames queued meanwhile. `false` when the
+/// handle is gone.
+async fn idle(pause: Duration, out_rx: &mut LaneRx<Vec<u8>>, dropped: &AtomicU64) -> bool {
+    let pause = tokio::time::sleep(pause);
+    tokio::pin!(pause);
+    loop {
+        tokio::select! {
+            _ = &mut pause => return true,
+            frame = out_rx.recv() => match frame {
+                Some(_) => { dropped.fetch_add(1, Ordering::Relaxed); }
+                None => return false,
+            },
+        }
+    }
+}
+
+/// Reconnect loop behind [`connect_supervised_profiles`]; ends when the
+/// handle is gone. `roads` are in the order to try; `node` is the address
+/// the node is reported under.
+#[allow(clippy::too_many_arguments)]
 async fn supervise_client(
-    peer_addr: SocketAddr,
+    node: SocketAddr,
+    roads: Vec<Road>,
+    mut first: Option<(usize, TcpAnnounceClient)>,
     events_tx: mpsc::Sender<ClientEvent>,
     mut out_rx: LaneRx<Vec<u8>>,
     ifac: Option<IfacContext>,
-    obfs: Option<ClientObfs>,
     dropped: Arc<AtomicU64>,
+    working: Arc<AtomicUsize>,
 ) {
     let mut backoff = RECONNECT_BACKOFF_MIN;
+    let mut pos = first.as_ref().map_or(0, |(pos, _)| *pos);
+    // Failed attempts since the last connection that held or the last pause.
+    let mut failed_in_round = 0usize;
     // TASK-464: the journal hears the transitions and a thinning of repeats.
     let mut attempts = AttemptLog::default();
     loop {
-        match open_conn(peer_addr, obfs.as_ref()).await {
-            Ok(stream) => {
+        let wait = connect_budget::wait_for(node);
+        if !wait.is_zero() {
+            debug!(addr = %node, wait_ms = wait.as_millis() as u64, "TASK-778: connect budget spent, waiting");
+            if !idle(wait, &mut out_rx, &dropped).await {
+                return;
+            }
+        }
+        let road = &roads[pos];
+        let opened = match first.take() {
+            Some((_, client)) => {
+                connect_budget::note_connect(node);
+                let (conn, rx) = client.into_conn();
+                Ok((conn, rx))
+            }
+            None => open_conn_noting(road.addr, road.obfs.as_ref(), || {
+                connect_budget::note_connect(node)
+            })
+            .await
+            .map(|conn| (conn, Vec::new())),
+        };
+        let mut held = false;
+        match opened {
+            Ok((stream, initial)) => {
                 let connected_at = tokio::time::Instant::now();
+                working.store(road.index, Ordering::Relaxed);
                 let (run, loud) = attempts.note(Attempt::Connected);
                 if loud {
-                    info!(addr = %peer_addr, run, "TCP client connected");
+                    info!(addr = %node, via = %road.addr, profile = road.index, run, "TCP client connected");
                 } else {
-                    debug!(addr = %peer_addr, run, "TCP client connected");
+                    debug!(addr = %node, via = %road.addr, profile = road.index, run, "TCP client connected");
                 }
                 while out_rx.try_recv().is_some() {
                     dropped.fetch_add(1, Ordering::Relaxed);
                 }
                 if events_tx
-                    .send(ClientEvent::Connected { peer_addr })
+                    .send(ClientEvent::Connected { peer_addr: node })
                     .await
                     .is_err()
                 {
@@ -864,7 +1057,8 @@ async fn supervise_client(
                 }
                 let exit = handle_client(
                     stream,
-                    peer_addr,
+                    initial,
+                    node,
                     events_tx.clone(),
                     &mut out_rx,
                     ifac.clone(),
@@ -872,20 +1066,20 @@ async fn supervise_client(
                 .await;
                 let Err(e) = exit else { return };
                 let lived_ms = connected_at.elapsed().as_millis() as u64;
-                let stable = connected_at.elapsed() >= RECONNECT_STABLE_AFTER;
+                held = connected_at.elapsed() >= RECONNECT_STABLE_AFTER;
                 // The end of a connection whose start was logged, or of one
                 // that lived: either is a transition the reader needs.
-                if loud || stable {
-                    info!(addr = %peer_addr, error = %e, lived_ms, run, "TCP client connection ended");
+                if loud || held {
+                    info!(addr = %node, error = %e, lived_ms, run, "TCP client connection ended");
                 } else {
-                    debug!(addr = %peer_addr, error = %e, lived_ms, run, "TCP client connection ended");
+                    debug!(addr = %node, error = %e, lived_ms, run, "TCP client connection ended");
                 }
-                if stable {
+                if held {
                     backoff = RECONNECT_BACKOFF_MIN;
                     attempts.note_stable();
                 }
                 if events_tx
-                    .send(ClientEvent::Disconnected { peer_addr })
+                    .send(ClientEvent::Disconnected { peer_addr: node })
                     .await
                     .is_err()
                 {
@@ -895,22 +1089,26 @@ async fn supervise_client(
             Err(e) => {
                 let (run, loud) = attempts.note(Attempt::Failed);
                 if loud {
-                    info!(addr = %peer_addr, error = %e, run, backoff_ms = backoff.as_millis() as u64, "TCP client connect failed");
+                    info!(addr = %node, via = %road.addr, profile = road.index, error = %e, run, backoff_ms = backoff.as_millis() as u64, "TCP client connect failed");
                 } else {
-                    debug!(addr = %peer_addr, error = %e, run, "TCP client connect failed");
+                    debug!(addr = %node, via = %road.addr, profile = road.index, error = %e, run, "TCP client connect failed");
                 }
             }
         }
-        let pause = tokio::time::sleep(backoff);
-        tokio::pin!(pause);
-        loop {
-            tokio::select! {
-                _ = &mut pause => break,
-                frame = out_rx.recv() => match frame {
-                    Some(_) => { dropped.fetch_add(1, Ordering::Relaxed); }
-                    None => return,
-                },
+        if held {
+            // The road held: it is tried again first, after the short pause.
+            failed_in_round = 0;
+        } else {
+            failed_in_round += 1;
+            pos = (pos + 1) % roads.len();
+            if failed_in_round < roads.len() {
+                // The next road at once; the budget still bounds the node.
+                continue;
             }
+            failed_in_round = 0;
+        }
+        if !idle(backoff, &mut out_rx, &dropped).await {
+            return;
         }
         backoff = (backoff * 2).min(RECONNECT_BACKOFF_MAX);
     }
@@ -920,12 +1118,14 @@ async fn supervise_client(
 /// `tcp_server::handle_peer`: select! between reading from the stream and the outbound mpsc.
 async fn handle_client<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
+    initial: Vec<u8>,
     peer_addr: SocketAddr,
     events_tx: mpsc::Sender<ClientEvent>,
     out_rx: &mut LaneRx<Vec<u8>>,
     ifac: Option<IfacContext>,
 ) -> Result<(), ClientError> {
-    let mut rx_buf: Vec<u8> = Vec::with_capacity(READ_CHUNK);
+    let mut rx_buf: Vec<u8> = initial;
+    rx_buf.reserve(READ_CHUNK);
     let mut read_chunk = vec![0u8; READ_CHUNK];
     // AUDIT-4: the server's limits, kept on this side too. Without them a
     // server gone without a FIN (or one that stopped reading) parked this
@@ -1077,7 +1277,7 @@ mod tests {
         let (_out_tx, mut out_rx) = lane_channel::<Vec<u8>>(4);
         let peer: SocketAddr = "127.0.0.1:4242".parse().unwrap();
         let started = tokio::time::Instant::now();
-        let exit = handle_client(client_side, peer, events_tx, &mut out_rx, None).await;
+        let exit = handle_client(client_side, Vec::new(), peer, events_tx, &mut out_rx, None).await;
         assert!(
             matches!(exit, Err(ClientError::IdleTimeout { .. })),
             "{exit:?}"
@@ -1114,7 +1314,7 @@ mod tests {
         let started = tokio::time::Instant::now();
         let exit = tokio::time::timeout(
             PEER_IDLE_TIMEOUT * 3,
-            handle_client(client_side, peer, events_tx, &mut out_rx, None),
+            handle_client(client_side, Vec::new(), peer, events_tx, &mut out_rx, None),
         )
         .await;
         let sent = sent.load(Ordering::Relaxed);
@@ -1210,7 +1410,7 @@ mod tests {
             .await
             .unwrap();
         let peer: SocketAddr = "127.0.0.1:4242".parse().unwrap();
-        let exit = handle_client(client_side, peer, events_tx, &mut out_rx, None).await;
+        let exit = handle_client(client_side, Vec::new(), peer, events_tx, &mut out_rx, None).await;
         assert!(
             matches!(exit, Err(ClientError::WriteTimeout { .. })),
             "{exit:?}"

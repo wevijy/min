@@ -20,6 +20,8 @@ fn peer(addr: String, wrapper: Option<String>) -> TcpPeer {
         wrapper,
         pin: None,
         sni: None,
+        alternates: Vec::new(),
+        try_order: Vec::new(),
     }
 }
 

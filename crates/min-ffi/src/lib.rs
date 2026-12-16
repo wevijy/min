@@ -135,7 +135,7 @@ pub use identity_files::account_store_path;
 use identity_files::*;
 use pending_drain::*;
 use tcp_peer::*;
-pub use tcp_peer::{probe_node, EndpointHint, TcpPeer};
+pub use tcp_peer::{probe_node, EndpointHint, TcpPeer, TcpProfile};
 pub use tls::{install_platform_tls, PlatformTlsConnector, PlatformTlsEngine, TlsEngineError};
 
 /// TASK-731: the node's config in `config_dir`, beside the accounts.
@@ -566,6 +566,8 @@ struct LocalTransports {
     /// asked with, and the address each resolved to — the name its
     /// interface goes by when one node is taken away.
     tcp: std::collections::HashMap<String, std::net::SocketAddr>,
+    /// TASK-776: the roads of each TCP node in [`Self::tcp`], by the same key.
+    roads: std::collections::HashMap<String, tcp_peer::PeerRoads>,
 }
 
 impl RunState {
@@ -997,6 +999,7 @@ impl NodeApi {
             ble: transport.has_kind(InterfaceKind::Ble),
             config: config.clone(),
             tcp: std::collections::HashMap::new(),
+            roads: std::collections::HashMap::new(),
         };
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
