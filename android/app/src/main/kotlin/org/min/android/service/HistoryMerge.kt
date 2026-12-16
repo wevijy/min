@@ -7,6 +7,7 @@ import org.min.android.ui.chat.PreviewLabels
 import org.min.android.ui.chat.ReplyTarget
 import org.min.android.ui.chat.previewText
 import org.min.android.ui.chat.sendFailureOf
+import org.min.android.ui.chat.toUi
 import uniffi.min_ffi.HistoryItem
 
 /**
@@ -185,4 +186,6 @@ private fun HistoryItem.toChatMsg(id: String): ChatMsg = ChatMsg(
     fileIdHex = fileIdHex,
     // TASK-751: "the attachment did not come" survives a restart.
     attachmentsDropped = attachmentsDropped.toInt(),
+    // TASK-812: how an incoming message reached the phone, as the row keeps it.
+    arrival = arrival?.toUi(),
 )

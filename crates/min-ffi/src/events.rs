@@ -38,6 +38,29 @@ pub enum PeerLink {
     Ble,
 }
 
+/// TASK-812: how an incoming message reached this phone, for "Message
+/// info": the interface its delivering packet came over and the Reticulum
+/// header hops it carried (`0` = straight from the sender). Local only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct MessageArrival {
+    /// The interface kind.
+    pub link: PeerLink,
+    /// Header hops as received.
+    pub hops: u8,
+}
+
+impl From<min_store::inbox::Arrival> for MessageArrival {
+    fn from(a: min_store::inbox::Arrival) -> Self {
+        use min_store::inbox::ArrivalLink;
+        let link = match a.link {
+            ArrivalLink::Tcp => PeerLink::Tcp,
+            ArrivalLink::Wifi => PeerLink::Wifi,
+            ArrivalLink::Ble => PeerLink::Ble,
+        };
+        Self { link, hops: a.hops }
+    }
+}
+
 impl From<&TransportAddr> for PeerLink {
     fn from(addr: &TransportAddr) -> Self {
         match addr {
@@ -733,6 +756,9 @@ pub enum NodeEvent {
         // the doc line: docs go into the UniFFI metadata of `NodeEvent`,
         // which is near its size limit (`uniffi_core` `BUF_SIZE`).
         attachments_dropped: u32,
+        /// TASK-812: how it came; `None` if not known.
+        #[uniffi(default = None)]
+        arrival: Option<MessageArrival>,
     },
     /// A transport-level peer connected.
     PeerConnected {

@@ -98,6 +98,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
     let group_registry = std::mem::take(&mut s.reg);
 
     let mut state = NodeLoopState {
+        arrival: None,
         paths: crate::node::PathState {
             path_table: PathTable::new(),
             pending_path: HashMap::new(),

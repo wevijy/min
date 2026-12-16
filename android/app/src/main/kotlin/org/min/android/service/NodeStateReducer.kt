@@ -11,6 +11,7 @@ import org.min.android.ui.chat.asReplyTarget
 import org.min.android.ui.chat.indexOfReplyTarget
 import org.min.android.ui.chat.previewText
 import org.min.android.ui.chat.sendFailureOf
+import org.min.android.ui.chat.toUi
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.ReactionSide
 import uniffi.min_ffi.SendStatus
@@ -319,6 +320,8 @@ object NodeStateReducer {
             viaRelay = ev.viaRelay,
             // TASK-700 (4): the attachment the core dropped, for the bubble.
             attachmentsDropped = ev.attachmentsDropped.toInt(),
+            // TASK-812: how it reached the phone, for the message details.
+            arrival = ev.arrival?.toUi(),
         )
 
     /**

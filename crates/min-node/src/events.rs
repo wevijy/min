@@ -174,6 +174,10 @@ pub enum NodeEvent {
         /// Live only: the inbox row does not keep it, and a message that
         /// waited in the spool comes with `0`.
         attachments_dropped: u32,
+        /// TASK-812: how the packet that delivered it reached the node, as
+        /// the inbox row records it; `None` when not known (a message that
+        /// waited in the spool, or a hold released later).
+        arrival: Option<min_store::inbox::Arrival>,
     },
     /// MSGR-CHANNEL C-S2: a channel post was accepted (`fields[0xFD]["min:channel"]`
     /// was present AND passed sender verification: `source_hash ==

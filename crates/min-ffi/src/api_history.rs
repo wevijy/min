@@ -513,6 +513,7 @@ fn inbox_item(store: &min_store::Store, e: min_store::inbox::InboxEntry) -> Hist
         file_id_hex: e.file_id.map(hex::encode),
         voice: e.voice,
         attachments_dropped: e.attachments_dropped,
+        arrival: e.arrival.map(Into::into),
     }
 }
 
@@ -552,5 +553,6 @@ fn outbox_item(store: &min_store::Store, e: min_store::outbox::OutboxEntry) -> H
         file_id_hex: e.file_id.map(hex::encode),
         voice: e.voice,
         attachments_dropped: 0,
+        arrival: None,
     }
 }

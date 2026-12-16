@@ -1356,6 +1356,21 @@
     <string name="msg_details_title">О сообщении</string>
     <string name="msg_details_sent">Отправлено</string>
     <string name="msg_details_to">Кому</string>
+    <!-- TASK-812: сведения о входящем сообщении -->
+    <string name="msg_details_from">От кого</string>
+    <string name="msg_details_received">Получено</string>
+    <string name="msg_details_came">Как пришло</string>
+    <string name="msg_arrival_line">%1$s, %2$s</string>
+    <string name="msg_arrival_ble">Bluetooth</string>
+    <string name="msg_arrival_wifi">Wi-Fi</string>
+    <string name="msg_arrival_internet">Интернет</string>
+    <string name="msg_arrival_direct">напрямую</string>
+    <plurals name="msg_arrival_hops">
+        <item quantity="one">через %d узел</item>
+        <item quantity="few">через %d узла</item>
+        <item quantity="many">через %d узлов</item>
+        <item quantity="other">через %d узла</item>
+    </plurals>
     <string name="msg_details_next_sending">Уходит сейчас. Если %1$s не в сети, сообщение подождёт и уйдёт само.</string>
     <string name="msg_details_next_waiting">Уйдёт само, когда %1$s появится в сети. Если за 7 дней не дойдёт, станет «Не доставлено» — тогда его можно отправить снова.</string>
     <string name="msg_details_next_transport">Wi-Fi и Bluetooth в Min выключены — отправить нечем. Уйдёт само, как только что-то из них включится.</string>

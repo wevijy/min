@@ -1282,3 +1282,41 @@ fn migration_0077_reads_old_rows_with_no_dropped_attachment() {
         "the old row is kept with nothing dropped, the new one keeps its count"
     );
 }
+
+/// TASK-812: the arrival a node records reads back with the row, in both
+/// list modes; a row it was not recorded for, and a code no build wrote,
+/// read as not known.
+#[test]
+fn an_arrival_reads_back_with_its_row() {
+    let store = Store::open_in_memory().unwrap();
+    let relayed = store
+        .inbox_insert([1; ADDRESS_LEN], None, b"relayed", 1000)
+        .unwrap();
+    let unknown = store
+        .inbox_insert([2; ADDRESS_LEN], None, b"unknown", 2000)
+        .unwrap();
+    let forged = store
+        .inbox_insert([3; ADDRESS_LEN], None, b"forged", 3000)
+        .unwrap();
+    let wifi_one_hop = Arrival {
+        link: ArrivalLink::Wifi,
+        hops: 1,
+    };
+    store.inbox_set_arrival(relayed, wifi_one_hop).unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE inbox SET arrival_link = 99, arrival_hops = 0 WHERE id = ?1",
+            [forged],
+        )
+        .unwrap();
+    for list in [
+        store.inbox_list(10).unwrap(),
+        store.inbox_list_lite(10).unwrap(),
+    ] {
+        let of = |id: i64| list.iter().find(|e| e.id == id).unwrap().arrival;
+        assert_eq!(of(relayed), Some(wifi_one_hop));
+        assert_eq!(of(unknown), None, "not recorded is not known");
+        assert_eq!(of(forged), None, "an unknown code is not known");
+    }
+}

@@ -1342,6 +1342,19 @@
     <string name="msg_details_title">About this message</string>
     <string name="msg_details_sent">Sent</string>
     <string name="msg_details_to">To</string>
+    <!-- TASK-812: an incoming message's details -->
+    <string name="msg_details_from">From</string>
+    <string name="msg_details_received">Received</string>
+    <string name="msg_details_came">Came</string>
+    <string name="msg_arrival_line">%1$s, %2$s</string>
+    <string name="msg_arrival_ble">Bluetooth</string>
+    <string name="msg_arrival_wifi">Wi-Fi</string>
+    <string name="msg_arrival_internet">Internet</string>
+    <string name="msg_arrival_direct">directly</string>
+    <plurals name="msg_arrival_hops">
+        <item quantity="one">via %d node</item>
+        <item quantity="other">via %d nodes</item>
+    </plurals>
     <string name="msg_details_next_sending">It is leaving now. If %1$s is not online, it waits and leaves by itself.</string>
     <string name="msg_details_next_waiting">It leaves by itself when %1$s is online. If it is not delivered within 7 days, it becomes “Not delivered”, and you can send it again.</string>
     <string name="msg_details_next_transport">Wi-Fi and Bluetooth are off in Min, so there is nothing to send it with. It leaves by itself once one is on.</string>

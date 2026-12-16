@@ -1149,6 +1149,7 @@ pub async fn node_loop<T: Transport>(
     }
 
     let mut state = NodeLoopState {
+        arrival: None,
         paths: PathState {
             path_table,
             pending_path,

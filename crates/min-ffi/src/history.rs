@@ -206,6 +206,10 @@ pub struct HistoryItem {
     /// Always `0` for outgoing rows.
     #[uniffi(default = 0)]
     pub attachments_dropped: u32,
+    /// TASK-812: how an incoming message reached this phone
+    /// (`inbox.arrival_*`); `None` for outgoing rows and when not known.
+    #[uniffi(default = None)]
+    pub arrival: Option<crate::MessageArrival>,
 }
 
 /// MSGR-SEARCH: one match of the global search over message bodies. Android

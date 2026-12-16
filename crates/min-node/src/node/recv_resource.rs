@@ -1366,6 +1366,11 @@ pub(super) async fn on_resource_data<T: Transport>(
                                     NodeEvent::BackgroundMessageSpooled { source_hash: src },
                                 );
                             } else {
+                                // TASK-812: delivered by the packet being handled.
+                                let lxmf = crate::events::LxmfOutcome {
+                                    arrival: state.arrival,
+                                    ..lxmf
+                                };
                                 emit_lxmf_or_apply_receipt(
                                     clock,
                                     events_tx,

@@ -128,6 +128,66 @@ pub struct InboxEntry {
     /// TASK-751 (v77): how many attachments the parse dropped
     /// (`LxmfMessage::attachments_dropped`); `0` on rows before v77.
     pub attachments_dropped: u32,
+    /// TASK-812 (v78): how this copy reached the phone; `None` when not
+    /// known (rows before v78, a message drained from the sealed spool).
+    pub arrival: Option<Arrival>,
+}
+
+/// TASK-812: the kind of interface an incoming message's last packet came
+/// over, as the receiving node saw it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrivalLink {
+    /// Bluetooth LE.
+    Ble,
+    /// AutoInterface over the local network (Wi-Fi).
+    Wifi,
+    /// A TCP connection to a node.
+    Tcp,
+}
+
+/// `inbox.arrival_link` codes: stored integers, so never renumbered.
+const ARRIVAL_LINK_BLE: i64 = 1;
+const ARRIVAL_LINK_WIFI: i64 = 2;
+const ARRIVAL_LINK_TCP: i64 = 3;
+
+impl ArrivalLink {
+    fn code(self) -> i64 {
+        match self {
+            Self::Ble => ARRIVAL_LINK_BLE,
+            Self::Wifi => ARRIVAL_LINK_WIFI,
+            Self::Tcp => ARRIVAL_LINK_TCP,
+        }
+    }
+
+    fn of_code(code: i64) -> Option<Self> {
+        match code {
+            ARRIVAL_LINK_BLE => Some(Self::Ble),
+            ARRIVAL_LINK_WIFI => Some(Self::Wifi),
+            ARRIVAL_LINK_TCP => Some(Self::Tcp),
+            _ => None,
+        }
+    }
+}
+
+/// TASK-812: how an incoming message reached this phone — the interface and
+/// the Reticulum header hops of the packet that delivered it (`0` = straight
+/// from the sender). Local only: nothing of it goes on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arrival {
+    /// The interface kind.
+    pub link: ArrivalLink,
+    /// Header hops as received.
+    pub hops: u8,
+}
+
+impl Arrival {
+    /// Both columns read back; `None` unless both are set and the code is known.
+    fn of_columns(link: Option<i64>, hops: Option<i64>) -> Option<Self> {
+        Some(Self {
+            link: ArrivalLink::of_code(link?)?,
+            hops: u8::try_from(hops?).ok()?,
+        })
+    }
 }
 
 /// PROD-ANDROID-ATTACH-RAM: decrypted attachment bytes of one row,
@@ -213,6 +273,7 @@ struct RawInbox {
     voice: bool,
     heard_at_ms: Option<i64>,
     attachments_dropped: u32,
+    arrival: Option<Arrival>,
 }
 
 /// PROD-STORE-TX: arguments of [`Store::inbox_insert_full`] (RORO — mirrors
@@ -559,7 +620,7 @@ impl Store {
                     edit_content, edit_at_ms, deleted_at_ms, \
                     CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), \
                     file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms, \
-                    attachments_dropped{blobs} \
+                    attachments_dropped, arrival_link, arrival_hops{blobs} \
              FROM inbox WHERE ({filter}) AND {INBOX_NOT_ERASED} \
              ORDER BY received_at_ms DESC, id DESC LIMIT ?1"
         );
@@ -602,8 +663,9 @@ impl Store {
                         reply_to: ReplyTo::from_columns(row.get(21)?, row.get(22)?),
                         heard_at_ms: row.get(23)?,
                         attachments_dropped: row.get(24)?,
-                        image_bytes: if load_bytes { row.get(25)? } else { None },
-                        file_bytes: if load_bytes { row.get(26)? } else { None },
+                        arrival: Arrival::of_columns(row.get(25)?, row.get(26)?),
+                        image_bytes: if load_bytes { row.get(27)? } else { None },
+                        file_bytes: if load_bytes { row.get(28)? } else { None },
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -668,8 +730,19 @@ impl Store {
                 voice: r.voice,
                 heard_at_ms: r.heard_at_ms,
                 attachments_dropped: r.attachments_dropped,
+                arrival: r.arrival,
             })
         })
+    }
+
+    /// TASK-812: record how the incoming row `id` reached the phone. Called
+    /// by the receiving node right after the insert; a missing id is a no-op.
+    pub fn inbox_set_arrival(&self, id: i64, arrival: Arrival) -> Result<()> {
+        self.conn.execute(
+            "UPDATE inbox SET arrival_link = ?1, arrival_hops = ?2 WHERE id = ?3",
+            params![arrival.link.code(), i64::from(arrival.hops), id],
+        )?;
+        Ok(())
     }
 
     /// PROD-ANDROID-ATTACH-RAM: lazily load the attachment bytes of ONE inbox

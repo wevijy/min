@@ -739,6 +739,11 @@ pub(super) async fn on_nonlink_data<T: Transport>(
         )
         .await;
         if !consumed {
+            // TASK-812: delivered by the packet being handled.
+            let lxmf = crate::events::LxmfOutcome {
+                arrival: state.arrival,
+                ..lxmf
+            };
             emit_lxmf_or_apply_receipt(clock, events_tx, &state.store, me, lxmf);
         }
         send_relay_copies(

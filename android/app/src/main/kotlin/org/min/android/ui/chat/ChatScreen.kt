@@ -603,8 +603,9 @@ fun ChatScreen(
                         Bubble(
                             msg,
                             wordsShown = msg.id in wordsIds,
-                            // TASK-691: details of one's own message; a note in Saved went nowhere.
-                            detailsTo = peerName.takeIf { msg.mine && !isSaved },
+                            // TASK-691: details of a message; a note in Saved went nowhere.
+                            // TASK-812: an incoming one's too, to say how it came.
+                            detailsTo = peerName.takeIf { !isSaved },
                             modifier = Modifier
                                 .highlighted(highlight, msg.id, highlightColor)
                                 .arrival(arrivals, msg.id, if (msg.mine) barHeight else MinMotion.ArrivalRise),

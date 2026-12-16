@@ -382,6 +382,11 @@ pub struct LxmfOutcome {
     /// a meta message with no row and no event. `false` when unverified,
     /// as every field the body decides.
     pub not_understood_meta: bool,
+    /// TASK-812: the inbox row this message went in as; `None` when none did.
+    pub inbox_id: Option<i64>,
+    /// TASK-812: how the packet that delivered it reached the node, set by
+    /// the live receive paths; the row is stamped with it at the emit.
+    pub arrival: Option<min_store::inbox::Arrival>,
 }
 
 impl LxmfOutcome {
@@ -451,6 +456,8 @@ impl LxmfOutcome {
                 received_at_ms: None,
                 attachments_dropped: lxmf.attachments_dropped,
                 not_understood_meta: lxmf.not_understood_meta,
+                inbox_id: None,
+                arrival: None,
             }
         } else {
             Self {
@@ -511,6 +518,8 @@ impl LxmfOutcome {
                 received_at_ms: None,
                 attachments_dropped: 0,
                 not_understood_meta: false,
+                inbox_id: None,
+                arrival: None,
             }
         }
     }
