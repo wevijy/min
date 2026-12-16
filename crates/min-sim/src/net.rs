@@ -1144,6 +1144,12 @@ impl SimNet {
         self.medium().is_some()
     }
 
+    /// TASK-791: the depth of a node's transmitter queue under the medium,
+    /// frames; `None` without a medium.
+    pub(crate) fn medium_queue_depth(&self) -> Option<usize> {
+        self.medium().map(|m| m.queue_depth)
+    }
+
     fn medium(&self) -> Option<MediumModel> {
         self.inner.lock().expect("SimNet mutex poisoned").medium
     }

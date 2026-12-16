@@ -259,16 +259,18 @@ async fn a_tap_on_continue_is_answered_at_once() {
 }
 
 /// TASK-420 (item 4): **the tap lifts the retry pause**. A known sender that
-/// is away: the first try fails on the Link and the bubble reads `Waiting`.
+/// is away: the tries fail on the Link and the bubble reads `Waiting`.
 /// The user pauses and taps "continue" again — a new try goes out at once
 /// and says so, rather than "connecting" over a pause that still has most of
-/// `PULL_RETRY` to run.
+/// `PULL_RETRY` to run. TASK-795: the first failure in a row has no pause,
+/// so two tries fail before the bubble waits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tap_after_waiting_tries_again_at_once() {
     let seen = script(
         true,
         0,
         &[
+            Step::Tap(LINK_GIVES_UP),
             Step::Tap(LINK_GIVES_UP),
             Step::Pause(AT_ONCE),
             Step::Tap(AT_ONCE),
@@ -280,12 +282,13 @@ async fn a_tap_after_waiting_tries_again_at_once() {
         TransferState::Downloading,
         "the second tap was handled"
     );
-    let second_tap = LINK_GIVES_UP + AT_ONCE;
-    // The lever held: the first try failed and was told so before the pause.
+    let waited = 2 * LINK_GIVES_UP;
+    let second_tap = waited + AT_ONCE;
+    // The lever held: the tries failed and were told so before the pause.
     assert!(
         seen.told
             .iter()
-            .any(|(at, s)| *at < LINK_GIVES_UP && matches!(s, FileTransferStatus::Waiting { .. })),
+            .any(|(at, s)| *at < waited && matches!(s, FileTransferStatus::Waiting { .. })),
         "the first try never read as waiting: {:?}",
         seen.told
     );
@@ -315,9 +318,21 @@ async fn a_tap_after_waiting_tries_again_at_once() {
 
 /// A Link request nobody answers: the try fails on the Link, later than the
 /// tap, and the bubble is told the pull waits. The row stays downloading.
+///
+/// Re-pinned by TASK-795 (the first failure of a pull's Link resumes at
+/// once): was one tap, its failure told as `Waiting { PULL_RETRY }`. The
+/// first failure in a row now has no pause and tells nothing: the pull is
+/// raised again on the next tick (here held off, so a second tap stands in
+/// for it), and the bubble keeps the `Connecting` that try is. The second
+/// failure in a row pauses for `PULL_RETRY` and says so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sender_that_never_answers_reads_as_waiting() {
-    let seen = tap(true, LINK_GIVES_UP).await;
+    let seen = script(
+        true,
+        0,
+        &[Step::Tap(LINK_GIVES_UP), Step::Tap(LINK_GIVES_UP)],
+    )
+    .await;
     assert_eq!(
         seen.row_state,
         TransferState::Downloading,
@@ -337,22 +352,30 @@ async fn a_sender_that_never_answers_reads_as_waiting() {
         "{:?}",
         seen.told
     );
+    assert!(
+        !seen
+            .told
+            .iter()
+            .any(|(at, s)| *at < LINK_GIVES_UP && matches!(s, FileTransferStatus::Waiting { .. })),
+        "the first failed try waits for nothing: {:?}",
+        seen.told
+    );
     let waiting = seen
         .told
         .iter()
         .find(|(_, s)| matches!(s, FileTransferStatus::Waiting { .. }))
-        .unwrap_or_else(|| panic!("the failed try is never told: {:?}", seen.told));
+        .unwrap_or_else(|| panic!("the second failed try is never told: {:?}", seen.told));
     assert_eq!(
         waiting.1,
         FileTransferStatus::Waiting {
             retry_in_secs: PULL_RETRY.as_secs()
         }
     );
-    // The lever held: this try went out and failed on the Link, it was not
-    // refused on the spot like the unknown sender's.
+    // The lever held: these tries went out and failed on the Link, they
+    // were not refused on the spot like the unknown sender's.
     assert!(
-        waiting.0 > AT_ONCE,
-        "the try failed on the Link, not before it: {:?}",
+        waiting.0 > LINK_GIVES_UP,
+        "the tries failed on the Link, not before it: {:?}",
         seen.told
     );
 }

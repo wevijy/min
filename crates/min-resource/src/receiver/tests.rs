@@ -568,7 +568,9 @@ fn a_last_part_that_overtook_the_round_does_not_ask_again() {
         assert_eq!(rx.on_part(p), PartOutcome::InFlight);
     }
     assert_eq!(rx.on_part(&parts[round - 2]), PartOutcome::NeedRequest);
-    assert_eq!(rx.window().0, window_before + 1, "a clean round grows it");
+    // TASK-793: before the first loss a clean round doubles the window (it
+    // added one).
+    assert_eq!(rx.window().0, 2 * window_before, "a clean round grows it");
 }
 
 /// TASK-437 (a): with the driver's clock the part timeout runs from the
@@ -652,8 +654,9 @@ fn the_part_deadline_follows_the_measured_rate() {
             assert_eq!(rx.on_part_at(p, now), expect);
         }
         rx.take_request_at(now).unwrap();
-        // The second round loses only its last part.
-        let round = WINDOW + 1;
+        // The second round loses only its last part. TASK-793: the clean
+        // first round doubled the window (it was `WINDOW + 1`).
+        let round = 2 * WINDOW;
         for p in &parts[WINDOW..WINDOW + round - 1] {
             now += GAP;
             assert_eq!(rx.on_part_at(p, now), PartOutcome::InFlight);
@@ -683,6 +686,65 @@ fn the_part_deadline_follows_the_measured_rate() {
         (at - last - RTX).abs() < 2.0 * STEP,
         "the counterfactual keeps the RTT-derived timeout, got {}",
         at - last
+    );
+}
+
+/// TASK-792: a carried window above the bound starts at the bound, and the
+/// ceiling it raises stays there too.
+#[test]
+fn a_carried_window_is_clamped_to_the_cap() {
+    let payload: Vec<u8> = (0..3000u32).map(|x| (x % 251) as u8).collect();
+    let sdu = 128;
+    let (adv, _parts) = make_plain(&payload, sdu);
+    let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+    rx.set_window_cap(8);
+    rx.set_start_window(30);
+    assert_eq!(rx.window(), (8, 8), "window and ceiling at the cap");
+}
+
+/// TASK-794 AC#1: a round that lost its last part asks again a tenth of a
+/// second past the time its outstanding part takes at the measured rate
+/// (twice, as RNS prices it), not a quarter: the grace is the wait a lost
+/// tail costs every time.
+#[test]
+fn a_lost_tail_is_asked_again_a_tenth_of_a_second_past_its_price() {
+    use crate::consts::PART_TIMEOUT_FACTOR_AFTER_RTT;
+    const STEP: f64 = 0.001;
+    const GAP: f64 = 0.01;
+    const GRACE: f64 = 0.1;
+    let payload: Vec<u8> = (0..3000u32).map(|x| (x % 251) as u8).collect();
+    let sdu = 128;
+    let (adv, parts) = make_plain(&payload, sdu);
+    let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+    rx.set_part_rtx_timeout(1.0);
+    let mut now = 0.0;
+    rx.take_request_at(now).unwrap();
+    for p in &parts[..WINDOW] {
+        now += GAP;
+        rx.on_part_at(p, now);
+    }
+    rx.take_request_at(now).unwrap();
+    // The REQ asked for a whole window: the round is that long.
+    let asked = rx.window().0;
+    // The round loses only its last part.
+    for p in &parts[WINDOW..WINDOW + asked - 1] {
+        now += GAP;
+        assert_eq!(rx.on_part_at(p, now), PartOutcome::InFlight);
+    }
+    let last = now;
+    let at = loop {
+        now += STEP;
+        assert!(now < last + 10.0, "no re-request");
+        if let RxTick::Request(_) = rx.tick(now) {
+            break now;
+        }
+    };
+    let eifr = (WINDOW * sdu * 8) as f64 / (WINDOW as f64 * GAP);
+    let price = PART_TIMEOUT_FACTOR_AFTER_RTT * (sdu * 8) as f64 / eifr;
+    assert!(
+        (at - last - price - GRACE).abs() < 2.0 * STEP,
+        "the lost tail is asked {} s past its price of {price} s, not {GRACE}",
+        at - last - price
     );
 }
 

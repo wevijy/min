@@ -19,9 +19,9 @@
 //! (`file_transfers`) and the in-flight question here ([`FilePulls`]).
 //!
 //! TASK-336: when the sender named a node to hold the file, the pull asks
-//! the node the same questions over its propagation destination. A failed
-//! or refused try goes to the other source next; only a refusal from both
-//! ends the pull.
+//! the node the same questions over its propagation destination, the node
+//! first (TASK-799). A failed or refused try goes to the other source next;
+//! only a refusal from both ends the pull.
 //!
 //! Sans-io: no transport, no clock, no store; time comes in as an argument.
 //! The node half is `crate::node::file_pull`.
@@ -474,9 +474,12 @@ impl FilePulls {
     }
 
     /// TASK-336: whether the next try of `file_id` goes to its holder. The
-    /// sender comes first; each failure or refusal turns to the other one.
+    /// holder comes first (TASK-799): a reference names one only when the
+    /// message went through the node, that is, when the sender was out of
+    /// reach, and a first try at a sender that left costs a Link timeout.
+    /// Each failure or refusal turns to the other one.
     pub fn from_holder(&self, file_id: &[u8; FILE_ID_LEN], has_holder: bool) -> bool {
-        has_holder && self.next_from_holder.get(file_id).copied().unwrap_or(false)
+        has_holder && self.next_from_holder.get(file_id).copied().unwrap_or(true)
     }
 
     /// A Link `link_id` to `peer` is coming up for `file_id` of `shape`.
@@ -748,9 +751,17 @@ impl FilePulls {
     /// TASK-706: the pull on `link_id` ends because its Link failed: the
     /// LinkRequest or the PQ upgrade came to nothing. It counts with the
     /// stale restarts, so a sender that accepts each Link and breaks its
-    /// upgrade is not redialled at a fixed pace: the source pauses for
-    /// [`PULL_RETRY`] while [`stale_pause`] gives none, then for the
-    /// doubling pause. The pull and the pause it got.
+    /// upgrade is not redialled at a fixed pace: the source pauses for the
+    /// doubling [`stale_pause`]. The pull and the pause it got.
+    ///
+    /// TASK-795: the first failure in a row resumes at once, as a stale end
+    /// does ([`STALE_RESTARTS_AT_ONCE`]): a lost `LinkProof` cost the pull
+    /// [`PULL_RETRY`] on top of the proof's wait
+    /// (`plans/transfer-speed-2026-12.md` §3: 30 s of the 43.7 s BLE seed 1
+    /// spent getting ready). It still turns to the other source, as every
+    /// failure does: on the `mixed_holder` row (sender gone) staying on the
+    /// sender cost a second failed Link, 23 s of setup against 12 s (§5). A
+    /// second failure in a row pauses as before.
     pub fn end_failed(
         &mut self,
         link_id: &[u8; LINK_ID_LEN],
@@ -759,7 +770,7 @@ impl FilePulls {
         let pull = self.by_link.remove(link_id)?;
         let restarts = self.stale_restarts.entry(pull.file_id).or_default();
         *restarts = restarts.saturating_add(1);
-        let pause = stale_pause(*restarts).unwrap_or(PULL_RETRY);
+        let pause = stale_pause(*restarts).unwrap_or(Duration::ZERO);
         self.retry_at
             .insert((pull.file_id, pull.from_holder), now + pause);
         self.next_from_holder

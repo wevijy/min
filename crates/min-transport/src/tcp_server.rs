@@ -68,6 +68,8 @@ const MAX_PENDING_FRAME: usize = 64 * 1024;
 /// holds this number. Whether the queue overflows on such a slice is not measured —
 /// `GROUP-META-LONG-CUT-VS-OUTBOUND-QUEUE`.
 const OUTBOUND_PEER_CAPACITY: usize = 512;
+// TASK-791: the TCP kind declares this queue as its transmit queue.
+const _: () = assert!(OUTBOUND_PEER_CAPACITY == crate::interface_kind::TCP_TX_QUEUE_DEPTH);
 
 /// `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT`: cap on concurrent connections.
 ///

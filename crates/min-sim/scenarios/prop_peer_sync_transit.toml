@@ -61,13 +61,6 @@ answers_permanent = true
 relay = [2]
 self_announce_interval_secs = 2
 known_peers = [[0, 4], [4, 0]]
-# TASK-752: as in `prop_peer_sync.toml`, the acquaintances hold no meeting
-# secret. With one (the default since TASK-592), S's envelope is a mailbox
-# envelope (`propagation.rs`, TASK-594): B files it under the pair's
-# mailbox and hands it out only when R pulls, and R pulls at start and when
-# a path or a neighbour appears (`sync_debt.rs`, policy
-# PKT-F10d-G1-AUTOSYNC), never on a schedule. R's only pull ran at 0-20 ms,
-# the envelope reached B at ~61 s, and nothing later started another:
-# 0 delivered on 5 seeds of 5. Without a secret the envelope is addressed,
-# and B hands it to R on R's announce (delivered at 66.5 s, seed 1).
-meeting_secrets = false
+# TASK-802: the acquaintances hold a meeting secret (the default), so the
+# mail lies on the node under the pair's mailbox, and the addressee, a client
+# of its node, collects it on a pull (`sync_debt.rs`).

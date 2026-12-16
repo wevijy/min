@@ -310,28 +310,51 @@ fn busy_asks_again_after_its_pause_and_rate_is_measured() {
     );
 }
 
-/// TASK-336: with a holder, the sender comes first and each failure turns
-/// to the other source; a refusal turns at once, and only a refusal from
-/// both ends the pull. Without a holder every try goes to the sender.
+/// TASK-336: with a holder, each failure turns to the other source; a
+/// refusal turns at once, and only a refusal from both ends the pull.
+/// Without a holder every try goes to the sender. TASK-799: the holder
+/// comes first — a reference names one only when the sender was out of
+/// reach.
 #[test]
 fn a_pull_alternates_between_sender_and_holder() {
     let t0 = Instant::now();
     let mut pulls = FilePulls::default();
-    assert!(!pulls.from_holder(&ID, true), "the sender first");
-    pulls.note_failed(ID, false, t0);
-    assert!(pulls.from_holder(&ID, true), "after the sender failed");
+    assert!(pulls.from_holder(&ID, true), "the holder first");
+    pulls.note_failed(ID, true, t0);
+    assert!(!pulls.from_holder(&ID, true), "after the holder failed");
     assert!(!pulls.from_holder(&ID, false), "no holder, no turn");
 
-    assert!(!pulls.may_start(&ID, false, t0), "the sender pauses");
-    assert!(pulls.may_start(&ID, true, t0), "its holder does not");
-    pulls.note_opened(LINK, ID, SHAPE, [0x9A; ADDRESS_LEN], true, t0 + PULL_RETRY);
+    assert!(!pulls.may_start(&ID, true, t0), "the holder pauses");
+    assert!(pulls.may_start(&ID, false, t0), "its sender does not");
+    pulls.note_opened(LINK, ID, SHAPE, [0x9A; ADDRESS_LEN], false, t0 + PULL_RETRY);
     pulls.end(&LINK, Some(t0 + PULL_RETRY));
-    assert!(!pulls.from_holder(&ID, true), "after the holder failed");
+    assert!(pulls.from_holder(&ID, true), "after the sender failed");
 
-    assert!(!pulls.note_refused(ID, false), "the holder is left");
-    assert!(pulls.from_holder(&ID, true));
-    assert!(pulls.note_refused(ID, true), "both refused");
-    assert!(!pulls.from_holder(&ID, true), "forgotten once it ends");
+    assert!(!pulls.note_refused(ID, true), "the sender is left");
+    assert!(!pulls.from_holder(&ID, true));
+    assert!(pulls.note_refused(ID, false), "both refused");
+    assert!(pulls.from_holder(&ID, true), "forgotten once it ends");
+}
+
+/// TASK-795: the first failed Link of a pull resumes at once and still
+/// turns to the other source, as every failure does (TASK-336). Measured on
+/// the `mixed_holder` row: with the sender gone, staying on it cost a second
+/// failed Link before the holder was asked.
+#[test]
+fn a_first_failed_link_resumes_at_once_on_the_other_source() {
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    // TASK-799: with a holder named, the first try asks the holder.
+    assert!(pulls.from_holder(&ID, true), "the holder first");
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], true, t0);
+    let (_, pause) = pulls.end_failed(&LINK, t0).expect("a pull on the Link");
+    assert_eq!(pause, Duration::ZERO, "the first failure has no pause");
+    assert!(
+        !pulls.from_holder(&ID, true),
+        "the next try asks the sender"
+    );
+    assert!(pulls.may_start(&ID, false, t0), "the sender at once");
+    assert!(pulls.may_start(&ID, true, t0), "the holder has no pause");
 }
 
 /// TASK-420: the pull knows its answer by the length the sender's Resource
@@ -594,9 +617,10 @@ fn stale_restarts_without_progress_back_off_and_progress_resets_them() {
 }
 
 /// TASK-706: a pull whose Link failed (the LinkRequest or the PQ upgrade
-/// came to nothing) counts with the stale restarts: the pause is
-/// `PULL_RETRY` while `stale_pause` gives none, then doubles as it does;
-/// a written segment starts the count over.
+/// came to nothing) counts with the stale restarts: the pause doubles as
+/// `stale_pause` does; a written segment starts the count over. TASK-795:
+/// the first failure in a row resumes at once, as a stale end does (it was
+/// `PULL_RETRY`, and a lost `LinkProof` paid it on top of the proof's wait).
 #[test]
 fn failed_links_without_progress_back_off_and_progress_resets_them() {
     let t0 = Instant::now();
@@ -608,18 +632,29 @@ fn failed_links_without_progress_back_off_and_progress_resets_them() {
         pulls.note_opened(LINK, ID, SHAPE, peer, false, t0);
         let (pull, pause) = pulls.end_failed(&LINK, t0).expect("a pull on the Link");
         assert_eq!(pull.file_id, ID);
-        assert!(!pulls.may_start(&ID, false, t0 + pause - Duration::from_millis(1)));
-        assert!(pulls.may_start(&ID, false, t0 + pause));
+        if pause.is_zero() {
+            assert!(
+                pulls.may_start(&ID, false, t0),
+                "the first failure resumes at once"
+            );
+        } else {
+            assert!(!pulls.may_start(&ID, false, t0 + pause - Duration::from_millis(1)));
+            assert!(pulls.may_start(&ID, false, t0 + pause));
+        }
         pulls.note_tapped(&ID);
         pauses.push(pause.as_secs());
     }
-    assert_eq!(pauses, [30, 30, 60, 120, 240, 480, 900, 900]);
+    assert_eq!(pauses, [0, 30, 60, 120, 240, 480, 900, 900]);
 
     pulls.note_opened(LINK, ID, SHAPE, peer, false, t0);
     pulls.note_asked(&LINK, 0, t0);
     pulls.note_written(&LINK, MIB, t0);
     let (_, pause) = pulls.end_failed(&LINK, t0).expect("a pull on the Link");
-    assert_eq!(pause, PULL_RETRY, "a written segment starts the count over");
+    assert_eq!(
+        pause,
+        Duration::ZERO,
+        "a written segment starts the count over"
+    );
     assert!(pulls.end_failed(&LINK, t0).is_none(), "the pull is gone");
 }
 

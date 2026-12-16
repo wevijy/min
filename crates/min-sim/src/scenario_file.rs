@@ -1020,6 +1020,11 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                     who: NodeId(need(s.node, "node")?),
                     peer: NodeId(need(s.peer, "peer")?),
                 },
+                // TASK-802: `node` and `peer` exchange contact cards.
+                "exchange_cards" => ScheduledAction::ExchangeCards {
+                    a: NodeId(need(s.node, "node")?),
+                    b: NodeId(need(s.peer, "peer")?),
+                },
                 // `SIM-GROUP-SCENE`: `node` creates the group and invites `members`.
                 "group_create" => ScheduledAction::GroupCreate {
                     owner: NodeId(need(s.node, "node")?),

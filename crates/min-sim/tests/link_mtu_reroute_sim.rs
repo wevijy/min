@@ -469,7 +469,16 @@ async fn a_link_moved_to_a_narrow_hop_slices_for_it() {
 /// Measured with and without the cure, byte for byte the same in each of
 /// the 20 runs of both shapes (TASK-692 executor report); 19 of them, seed
 /// 1 of both shapes among them, came to this number.
-const KEPT_PULL_WIRE_BYTES: u64 = 535_216;
+///
+/// TASK-793 (the window doubles until the first loss): seed 1 of the two
+/// shapes no longer comes to one number: 535 216 → 534 913 direct and
+/// → 534 652 over the relay.
+fn kept_pull_wire_bytes(shape: Shape) -> u64 {
+    match shape {
+        Shape::Direct => 534_913,
+        Shape::Relay => 534_652,
+    }
+}
 
 /// TASK-692 AC#3: with the path unchanged, a pull over the wire is as
 /// before the cure: no Link is closed or raised again, the parts ride at
@@ -487,7 +496,8 @@ async fn a_pull_over_a_wire_that_stays_keeps_its_link() {
             "{shape:?}: the parts ride above the floor"
         );
         assert_eq!(
-            m.wire_after, KEPT_PULL_WIRE_BYTES,
+            m.wire_after,
+            kept_pull_wire_bytes(shape),
             "{shape:?}: the pull's bytes"
         );
     }
@@ -516,7 +526,13 @@ const DEAD_LINK_SEEDS: [u64; 4] = [8, 10, 11, 13];
 /// TASK-701: how much longer than the mean of the Link born on BLE a pull
 /// whose Link died at the drop may take, from the send. Before the cure it
 /// waited out the Link's watchdog: 826–892 s against about 100 s.
-const DEAD_LINK_SLACK: f64 = 1.5;
+///
+/// TASK-794 (the part timer's grace 0.25 → 0.1 s) made every pull of the
+/// scene faster and the born one most: born mean 82.9 → 73.4 s, dead seeds
+/// 8, 10, 11, 13 89.4/90.7/117.0/122.1 → 80.5/84.1/103.8/115.2 s. Seed 13,
+/// already the nearest at 1.47 of the born mean, went to 1.57 against 1.5.
+/// The slack is 1.75 now; the uncured run still sits 11× over the born mean.
+const DEAD_LINK_SLACK: f64 = 1.75;
 
 /// How long a run with a dead Link may take: enough for the watchdog's
 /// 725 s and the pull after it, so the measurement without the cure ends.

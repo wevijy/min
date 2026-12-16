@@ -14,6 +14,9 @@
 # Course of the run (virtual time):
 #   t=1s   a TEMPORARY direct edge 0—2 comes up: "they are nearby". It is not
 #          topological, and this is load-bearing — see below;
+#   t=2s   they exchange contact cards (`exchange_cards`, TASK-802): both hold the
+#          pair's meeting secret, so A's mail will lie on C under the pair's
+#          mailbox. A card carries no pre-key and nothing else is seeded;
 #   t=8s   A gets acquainted with B over the air (`meet_over_air`): a PQ bundle pull
 #          over the Link — part A (address verified), followed by part B (ML-KEM pre-key);
 #   t=10s  B gets acquainted with A in return. Needed not for symmetry: without the full
@@ -27,8 +30,8 @@
 #   t≈60s  `SECURE_SEND_ESTABLISH_TTL` (30 s) expires → A brews a PQ offline
 #          envelope (ver=4 with a stamp) to the PULLED-OVER-THE-AIR pre-key
 #          and uploads it to C via Link+Resource;
-#   t=90s  B returns and announces itself → C brings up a Link to B and hands over the envelope;
-#          a queue entry on C is removed only on B's Resource-proof.
+#   t=90s  B returns; a client of C, it pulls its mailbox on the returning neighbour
+#          and C hands over the envelope; the entry on C goes when B proves it opened it.
 #
 # Why the edge 0—2 is brought up by the schedule rather than being part of the topology.
 # `node_online` restores ONLY topological edges (`resolved_edges`).
@@ -73,7 +76,7 @@ fixed = [[0, 2]]
 [propagation]
 enabled = true
 node = 1
-clients = [0]
+clients = [0, 2]
 
 [node_config]
 personal_announce = true
@@ -81,10 +84,6 @@ answers_permanent = true
 # relay is deliberately empty: C is a propagation node, not a transport relay.
 self_announce_interval_secs = 2
 # known_peers is EMPTY: the whole acquaintance travels over the air.
-# TASK-617: met over the air by address, the pair shares no meeting secret, so
-# A files its mail under B's permanent address only as a client set to do so
-# (`file_without_mailbox`, which this switch turns on), and the node pushes it.
-meeting_secrets = false
 
 # Temporary "we are nearby": an edge outside the topology (see the header).
 [[schedule]]
@@ -94,6 +93,12 @@ a = 0
 b = 2
 
 # Acquaintance over the air: a PQ bundle pull from the present peer.
+[[schedule]]
+at_ms = 2000
+action = "exchange_cards"
+node = 0
+peer = 2
+
 [[schedule]]
 at_ms = 8000
 action = "meet_over_air"

@@ -11,6 +11,8 @@
 //! Here the pre-key arrives **as part B over the air**, and the envelope is brewed
 //! precisely with it: `known_peers` is empty in the scene, and after
 //! `ANNOUNCE-A5` no other source of the pre-key exists (it no longer travels in the card).
+//! TASK-802: the two exchange cards first (`exchange_cards`), which gives the pair only
+//! its meeting secret: without one a pair's mail is not filed on the node at all.
 //!
 //! The mechanics without which the scene would not come together. The offline envelope is brewed
 //! in exactly one place — when `SECURE_SEND_ESTABLISH_TTL` expires for a record of
@@ -89,7 +91,7 @@ fn air_met_peer_gone_offline_is_still_served_by_propagation_node() {
         "offline leg after acquaintance over the air did not work: delivered {}/{}. \
          Chain in logs (RUST_LOG=min_node=info): pull of parts A and B → \
          P3-C.2 secure timeout → PQ offline envelope → P2-A ingest on node → \
-         P2-A.2 delivery by addressee announce → P3-D envelope opening",
+         the addressee's mailbox pull on its return → P3-D envelope opening",
         o.delivered, o.sent
     );
     // Two bindings per side = part A (address verified) + part B (pre-key).

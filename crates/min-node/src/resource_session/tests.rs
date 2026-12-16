@@ -216,6 +216,141 @@ fn the_ceiling_only_moves_when_the_driver_supplies_a_clock() {
     );
 }
 
+/// TASK-791 AC#1: a Resource on a Link whose MTU a BLE hop narrowed asks
+/// for no more parts at once than the BLE transmit queue holds, and the
+/// declared queue of the hop it comes by narrows that further. The free arm
+/// (no Link MTU given) is the live control: the same transfer climbs past
+/// the queue.
+#[test]
+fn the_window_stays_under_the_narrowest_queue_of_the_path() {
+    use min_transport::interface_kind::BLE_LINK_MTU;
+    use min_transport::InterfaceKind;
+    let dk = [0x37u8; 64];
+    let payload = incompressible(200_000, 0x0BAD_F00D);
+    let queue = InterfaceKind::Ble.tx_queue_depth();
+
+    let (mut a, mut b) = (ResourceLinkState::new(dk), ResourceLinkState::new(dk));
+    send_one(&mut a, &mut b, &payload, 0x61, 1e-6);
+    let free = b.last_incoming_window.expect("window remembered");
+    assert!(
+        free > queue,
+        "control: the free window {free} climbs past {queue}"
+    );
+
+    let mut a = ResourceLinkState::new(dk);
+    let mut b = ResourceLinkState::new(dk).with_queue_floor_at(BLE_LINK_MTU);
+    assert_eq!(b.window_cap(), queue);
+    send_one(&mut a, &mut b, &payload, 0x62, 1e-6);
+    let at_floor = b.last_incoming_window.expect("window remembered");
+    assert!(
+        at_floor <= queue,
+        "a BLE-narrowed Link: window {at_floor} over the queue {queue}"
+    );
+
+    const HOP: usize = 8;
+    let mut a = ResourceLinkState::new(dk);
+    let mut b = ResourceLinkState::new(dk).with_queue_floor_at(BLE_LINK_MTU);
+    b.set_hop_tx_queue(HOP);
+    assert_eq!(b.window_cap(), HOP);
+    send_one(&mut a, &mut b, &payload, 0x63, 1e-6);
+    let at_hop = b.last_incoming_window.expect("window remembered");
+    assert!(at_hop <= HOP, "a hop of {HOP}: window {at_hop}");
+}
+
+/// TASK-792 AC#1: the next Resource of the same Link (the next segment of
+/// a file) starts from the window the last one ended on, past the starting
+/// ceiling [`min_resource::consts::WINDOW_MAX_SLOW`], up to the path's
+/// transmit queue and no further.
+#[test]
+fn a_segment_starts_from_the_last_window_up_to_the_queue() {
+    use min_resource::consts::WINDOW_MAX_SLOW;
+    use min_transport::interface_kind::{BLE_LINK_MTU, TCP_LINK_MTU};
+    use min_transport::InterfaceKind;
+    let dk = [0x39u8; 64];
+    let payload = incompressible(200_000, 0x5EED_0792);
+
+    // The window the second Resource is created with, and the first's last.
+    fn second_starts_at(b: ResourceLinkState, payload: &[u8], tag: u8) -> (usize, usize) {
+        let mut a = ResourceLinkState::new([0x39u8; 64]);
+        let mut b = b;
+        send_one(&mut a, &mut b, payload, tag, 1e-6);
+        let last = b.last_incoming_window.expect("window remembered");
+        let (_h, (ctx, plain)) = a
+            .start_send(payload, &[tag ^ 0x0F; 4], &[tag ^ 0xF0; 4])
+            .expect("start_send");
+        b.route(ctx, &plain, 1.0);
+        let start = b
+            .incoming
+            .values()
+            .next()
+            .expect("receiver created")
+            .window()
+            .0;
+        (last, start)
+    }
+
+    let (last, start) = second_starts_at(
+        ResourceLinkState::new(dk).with_queue_floor_at(TCP_LINK_MTU),
+        &payload,
+        0x71,
+    );
+    assert!(
+        last > WINDOW_MAX_SLOW,
+        "the first climbed past {WINDOW_MAX_SLOW}: {last}"
+    );
+    assert_eq!(start, last, "an all-TCP path carries the window whole");
+
+    let queue = InterfaceKind::Ble.tx_queue_depth();
+    let (last, start) = second_starts_at(
+        ResourceLinkState::new(dk).with_queue_floor_at(BLE_LINK_MTU),
+        &payload,
+        0x72,
+    );
+    assert_eq!(last, queue, "the first climbed to the BLE queue");
+    assert_eq!(
+        start, queue,
+        "the second starts there, not at {WINDOW_MAX_SLOW}"
+    );
+}
+
+/// TASK-792, the review's case: the bound moves between two Resources of
+/// one live Link. The driver sets the hop's queue on every Resource packet
+/// from the hop it came by (`node/recv.rs`), so a Link whose route moved onto
+/// a shallower hop has a lower bound for the next segment than the window
+/// the last one grew to. The carried window starts at the new bound, not at
+/// the old window.
+#[test]
+fn a_carried_window_starts_under_a_bound_that_fell_since() {
+    use min_transport::interface_kind::TCP_LINK_MTU;
+    let dk = [0x3Bu8; 64];
+    let payload = incompressible(200_000, 0x5EED_0793);
+    let mut a = ResourceLinkState::new(dk);
+    let mut b = ResourceLinkState::new(dk).with_queue_floor_at(TCP_LINK_MTU);
+    send_one(&mut a, &mut b, &payload, 0x75, 1e-6);
+    let grown = b.last_incoming_window.expect("window remembered");
+
+    const SHALLOW: usize = 8;
+    assert!(
+        grown > SHALLOW,
+        "the first grew past the new bound: {grown}"
+    );
+    b.set_hop_tx_queue(SHALLOW);
+    let (_h, (ctx, plain)) = a
+        .start_send(&payload, &[0x76; 4], &[0x77; 4])
+        .expect("start_send");
+    b.route(ctx, &plain, 1.0);
+    let (start, ceiling) = b
+        .incoming
+        .values()
+        .next()
+        .expect("receiver created")
+        .window();
+    assert!(
+        start <= SHALLOW && ceiling <= SHALLOW,
+        "carried {grown} under a bound of {SHALLOW}: window {start}, ceiling {ceiling}"
+    );
+}
+
 #[test]
 fn coupling_roundtrip_100kb() {
     let dk = [0x5Au8; 64];

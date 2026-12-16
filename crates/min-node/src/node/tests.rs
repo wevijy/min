@@ -5928,6 +5928,9 @@ mod delivery_tick_establish_tests {
                     // window between
                     // it and the node's verdict.
                     bytes_delivered: true,
+                    early_accepted: false,
+                    // Within the verdict's wait (TASK-800).
+                    delivered_at: Some(std::time::Instant::now()),
                 },
             );
         }
@@ -6281,6 +6284,8 @@ mod prop_verdict_accepted_needs_upload_proof {
                 send_id: "s-verdict".into(),
                 outbox_id: id,
                 bytes_delivered,
+                early_accepted: false,
+                delivered_at: None,
             },
         );
         (store, tracked, id)

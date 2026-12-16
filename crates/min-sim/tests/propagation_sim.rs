@@ -7,7 +7,8 @@
 //! never ran in the simulator, so its failures were measured by nothing.
 //!
 //! Scene (`scenarios/propagation_offline.toml`): A(0) → C(1, propagation node)
-//! → B(2, recipient). There is NO transport path A↔B, ever (C is not a relay); the recipient
+//! → B(2, recipient, C's client: TASK-802, the mail lies under the pair's
+//! mailbox and B pulls it). There is NO transport path A↔B, ever (C is not a relay); the recipient
 //! is absent at the moment of sending and returns after 55 s. Exactly one send:
 //! one. On a dense scene a neighbouring message brings the session up by itself, and
 //! the offline leg would not be needed.
@@ -63,29 +64,19 @@ fn offline_recipient_is_served_by_propagation_node() {
     assert_eq!(
         e2e.delivery_ratio, 1.0,
         "offline leg did not work: delivered {}/{}. Look at the chain in logs \
-         (RUST_LOG=min_node=info): upload to node (P3-C.2/P2-A) → delivery by \
-         addressee announce (P2-A.2) → opening ver=3 (P3-D)",
+         (RUST_LOG=min_node=info): upload to node (P3-C.2/P2-A) → the addressee's \
+         mailbox pull on its return (PKT-F10d G1) → opening ver=3 (P3-D)",
         e2e.delivered, e2e.sent
     );
 }
 
 /// TASK-594: the scene with nobody's personal announce on the air. The
-/// recipient is the node's client too and leaves at 4 s, after its
+/// recipient (the node's client, as in the scene) leaves at 4 s, after its
 /// start-of-session sync, so the path to the node is known when it returns
 /// and no announce of the node "opens" it again.
 fn run_without_personal_announce() -> WorkloadReport {
     run_scene(|loaded| {
         loaded.personal_announce = Some(false);
-        // The pair holds a meeting secret, so the mail lies in its mailbox.
-        loaded.meeting_secrets = None;
-        loaded
-            .scenario
-            .propagation
-            .as_mut()
-            .expect("scene with a node")
-            .nodes[0]
-            .clients
-            .push(NodeId(2));
         let leaves = loaded
             .scenario
             .schedule
@@ -118,15 +109,6 @@ fn a_silent_recipient_pulls_its_mail_when_it_returns() {
 fn run_recipient_online(duration_ms: u64) -> WorkloadReport {
     run_scene(|loaded| {
         loaded.personal_announce = Some(false);
-        loaded.meeting_secrets = None;
-        loaded
-            .scenario
-            .propagation
-            .as_mut()
-            .expect("scene with a node")
-            .nodes[0]
-            .clients
-            .push(NodeId(2));
         loaded.scenario.schedule.retain(|event| {
             !matches!(
                 event.action,
@@ -383,6 +365,18 @@ fn tally_client_syncs(
     use min_node::{NodeEvent, PropagationSyncStatus as Sync};
     use std::time::Duration;
 
+    // TASK-802: B is the node's client in the scene, to collect its mail;
+    // here A is the only client, so the run's path requests are A's alone.
+    let mut loaded = loaded.clone();
+    loaded
+        .scenario
+        .propagation
+        .as_mut()
+        .expect("scene with a node")
+        .nodes[0]
+        .clients
+        .retain(|id| *id == NodeId(0));
+    let loaded = &loaded;
     let config_fn = |id: NodeId| {
         let mut config = min_sim::runner::node_config(loaded, id);
         tweak_config(id, &mut config);

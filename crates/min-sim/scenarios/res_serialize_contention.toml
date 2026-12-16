@@ -52,7 +52,8 @@ preset = "ble"
 # BLE addresses (TASK-772): seed 9 loses a RESPONSE_AND_KP here, and since
 # TASK-772 the recovery sends one RESPONSE and one WELCOME, so the count is the
 # same four as on TCP addresses — see
-# `ble_addresses_add_a_welcome_copy_after_a_lost_response`.
+# `ble_addresses_add_a_welcome_copy_after_a_lost_response`. Since TASK-793
+# seed 9 loses no RESPONSE; that test runs this scene on seed 22.
 [medium]
 preset = "ble"
 edge_kind = "ble"
