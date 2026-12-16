@@ -26,6 +26,8 @@
 //! ("Cannot start a runtime from within a runtime"), see `ffi_lifecycle.rs`.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use min_ffi::{FfiError, NodeApi, TcpPeer};
 
@@ -95,6 +97,8 @@ fn start_combined_expect_id_matching_dest_connects() {
                     wrapper: None,
                     pin: None,
                     sni: None,
+                    alternates: Vec::new(),
+                    try_order: Vec::new(),
                 }],
                 false,
                 false,
@@ -170,6 +174,8 @@ fn start_combined_expect_id_unrelated_dest_fails_closed_without_half_open_loop()
                     wrapper: None,
                     pin: None,
                     sni: None,
+                    alternates: Vec::new(),
+                    try_order: Vec::new(),
                 }],
                 false,
                 false,
@@ -237,6 +243,8 @@ fn start_combined_starts_on_the_live_server_when_others_are_down() {
                         wrapper: None,
                         pin: None,
                         sni: None,
+                        alternates: Vec::new(),
+                        try_order: Vec::new(),
                     },
                     TcpPeer {
                         addr: dead(),
@@ -244,6 +252,8 @@ fn start_combined_starts_on_the_live_server_when_others_are_down() {
                         wrapper: None,
                         pin: None,
                         sni: None,
+                        alternates: Vec::new(),
+                        try_order: Vec::new(),
                     },
                     TcpPeer {
                         addr: bob_addr,
@@ -251,6 +261,8 @@ fn start_combined_starts_on_the_live_server_when_others_are_down() {
                         wrapper: None,
                         pin: None,
                         sni: None,
+                        alternates: Vec::new(),
+                        try_order: Vec::new(),
                     },
                 ],
                 false,
@@ -323,6 +335,8 @@ fn unconfirmed_tcp_node_still_starts_ble() {
             wrapper: None,
             pin: None,
             sni: None,
+            alternates: Vec::new(),
+            try_order: Vec::new(),
         };
 
         let result = alice
@@ -361,6 +375,89 @@ fn unconfirmed_tcp_node_still_starts_ble() {
         bob.stop().await.expect("bob stop");
     });
 
+    std::fs::remove_dir_all(&bob_dir).ok();
+    std::fs::remove_dir_all(&alice_dir).ok();
+}
+
+/// A TCP relay in front of `target`; returns its address and the count of
+/// connections it took — the instrument "connections to the node".
+async fn counting_relay(target: String) -> (String, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let taken = Arc::new(AtomicUsize::new(0));
+    let counter = taken.clone();
+    tokio::spawn(async move {
+        while let Ok((mut inbound, _)) = listener.accept().await {
+            counter.fetch_add(1, Ordering::Relaxed);
+            let target = target.clone();
+            tokio::spawn(async move {
+                if let Ok(mut outbound) = tokio::net::TcpStream::connect(&target).await {
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                }
+            });
+        }
+    });
+    (addr, taken)
+}
+
+/// TASK-778 AC#3: a node from a link with `id=` gets one long connection.
+/// The check used to run on a probe that was closed before the real
+/// connection opened: two TLS handshakes to the node on every start.
+#[test]
+fn a_verified_node_gets_one_connection() {
+    let bob_dir = temp_dir("bob-one-conn");
+    write_slow_announce_config(&bob_dir);
+    let bob = NodeApi::new(bob_dir.to_string_lossy().into_owned(), None).unwrap();
+    bob.set_personal_announce(true);
+    bob.identity_create("bob".to_string(), false).unwrap();
+    let alice_dir = temp_dir("alice-one-conn");
+    let alice = NodeApi::new(alice_dir.to_string_lossy().into_owned(), None).unwrap();
+    alice.identity_create("alice".to_string(), false).unwrap();
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(4)
+        .build()
+        .unwrap();
+    test_rt.block_on(async {
+        let bob_addr = bob
+            .start_listen(
+                "bob".to_string(),
+                "127.0.0.1:0".to_string(),
+                "delivery".to_string(),
+            )
+            .await
+            .expect("bob start_listen");
+        let (relay, taken) = counting_relay(bob_addr).await;
+        alice
+            .start_combined(
+                "alice".to_string(),
+                vec![TcpPeer {
+                    addr: relay,
+                    expect_id_hex: Some(bob.saved_chat_hash("bob".to_string()).unwrap()),
+                    wrapper: None,
+                    pin: None,
+                    sni: None,
+                    alternates: Vec::new(),
+                    try_order: Vec::new(),
+                }],
+                false,
+                false,
+                None,
+                "delivery".to_string(),
+            )
+            .await
+            .expect("the node confirms its id");
+        // Past the reconnect pause a closed probe would be followed by.
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        assert_eq!(
+            taken.load(Ordering::Relaxed),
+            1,
+            "connections to the node on one start"
+        );
+        alice.stop().await.expect("alice stop");
+        bob.stop().await.expect("bob stop");
+    });
     std::fs::remove_dir_all(&bob_dir).ok();
     std::fs::remove_dir_all(&alice_dir).ok();
 }

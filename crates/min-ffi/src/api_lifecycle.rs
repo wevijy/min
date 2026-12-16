@@ -200,10 +200,12 @@ impl NodeApi {
         // TASK-517: a node that does not confirm its `id=` refuses only itself.
         let mut refused: Vec<(TcpPeer, FfiError)> = Vec::new();
         let mut tcp_up = std::collections::HashMap::new();
+        let mut tcp_roads = std::collections::HashMap::new();
         for peer in &tcp_peers {
             match connect_tcp_peer(peer, &config).await? {
-                TcpPeerStart::Up(client) => {
+                TcpPeerStart::Up(client, roads) => {
                     tcp_up.insert(peer.addr.clone(), client.peer_addr());
+                    tcp_roads.insert(peer.addr.clone(), roads);
                     ifaces.push(Iface::Client(client));
                 }
                 TcpPeerStart::Skipped => {}
@@ -250,6 +252,7 @@ impl NodeApi {
         .await?;
         if let Some(local) = guard.as_mut().and_then(|run| run.local.as_mut()) {
             local.tcp = tcp_up;
+            local.roads = tcp_roads;
         }
         Ok(format!("ble://{own_id_hex}"))
     }
@@ -368,7 +371,7 @@ impl NodeApi {
         let mut refused = Vec::new();
         for peer in peers.iter().filter(|peer| !have.contains(&peer.addr)) {
             match connect_tcp_peer(peer, &config).await? {
-                TcpPeerStart::Up(client) => {
+                TcpPeerStart::Up(client, roads) => {
                     let resolved = client.peer_addr();
                     switch
                         .attach(Iface::Client(client))
@@ -379,6 +382,7 @@ impl NodeApi {
                     let mut guard = self.state.lock().await;
                     if let Some(local) = guard.as_mut().and_then(|run| run.local.as_mut()) {
                         local.tcp.insert(peer.addr.clone(), resolved);
+                        local.roads.insert(peer.addr.clone(), roads);
                     }
                 }
                 TcpPeerStart::Skipped => {}
@@ -391,6 +395,19 @@ impl NodeApi {
             "TCP nodes added"
         );
         Ok(refused)
+    }
+
+    /// TASK-776: the `host:port` of the profile that carried the last
+    /// connection to the TCP node asked for as `addr` ([`TcpPeer::addr`]),
+    /// for the app to remember it for the network it is on. `None` when the
+    /// node is not connected yet, not asked for, or nothing runs.
+    pub async fn tcp_working_endpoint(&self, addr: String) -> Option<String> {
+        let guard = self.state.lock().await;
+        guard
+            .as_ref()
+            .and_then(|run| run.local.as_ref())
+            .and_then(|local| local.roads.get(&addr))
+            .and_then(PeerRoads::working_addr)
     }
 
     /// TASK-616: take TCP nodes away from the running node, without a stop
@@ -410,6 +427,7 @@ impl NodeApi {
             .ok_or(FfiError::NotRunning)?;
         let mut removed = 0usize;
         for peer in &peers {
+            local.roads.remove(&peer.addr);
             let Some(resolved) = local.tcp.remove(&peer.addr) else {
                 continue;
             };

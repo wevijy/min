@@ -39,6 +39,16 @@ import org.min.android.identity.AddressWidth
  * the person trusted consciously. The wording "the channel is not protected" must not be
  * used in the UI: it is false (§3.8.2 item 2).
  *
+ * **A list of profiles (TASK-776, `plans/transport-candidates-2026-12.md` §7).** The
+ * fields above are profile 0; profile `i` (1…[MAX_PROFILES]−1) is written with the
+ * same keys and its number — `h1=&p1=&w1=&k1=&s1=&m1=`. Every road ends at profile 0's
+ * node key and keeps its pin and SNI: the person approves profile 0 alone; an unwrapped
+ * link carries no second road. `h<i>`/`p<i>` are required;
+ * `w<i>`/`k<i>`/`s<i>` absent mean "as profile 0", empty mean "none"; `m<i>` is the
+ * network mark ([NetMark]). Numbers run from 1 without a gap, every profile is wrapped
+ * or none is, and any break of these rejects the whole link. An app that predates the
+ * list skips the numbered keys and reads profile 0 alone.
+ *
  * @return [NodeUri] or `null` — for any violation of the §3.8.4 rules.
  */
 data class NodeUri(
@@ -56,6 +66,8 @@ data class NodeUri(
     val id: String?,
     /** `n` — signature of the giver, **not** the node name (§3.8.4 item 7). `""` if none. */
     val label: String,
+    /** TASK-776: every road to the node, profile 0 first, in the link's order. */
+    val profiles: List<NodeProfile> = listOf(NodeProfile(host, port, wrapper, pin, sni, null)),
 ) {
 
     companion object {
@@ -79,6 +91,12 @@ data class NodeUri(
 
         private const val PORT_MIN = 1
         private const val PORT_MAX = 65535
+
+        /** TASK-776: most profiles one link carries, profile 0 included (§7.1). */
+        const val MAX_PROFILES = 8
+
+        /** A numbered profile key: the field letter and its number, as written. */
+        private val PROFILE_KEY = Regex("^([hpwksm])([0-9]+)$")
 
         fun parse(raw: String): NodeUri? {
             val uri = runCatching { URI(raw.trim()) }.getOrNull() ?: return null
@@ -132,6 +150,10 @@ data class NodeUri(
                 val label = params["n"]?.let { decode(it) ?: return null }.orEmpty()
                 if (label.length > LABEL_MAX_CHARS) return null
 
+                val mark = params["m"]?.let { NetMark.of(decode(it) ?: return null) ?: return null }
+                val first = NodeProfile(host, port, wrapper, pin, sni, mark)
+                val profiles = listOf(first) + (numberedProfiles(params, first) ?: return null)
+
                 NodeUri(
                     host = host,
                     port = port,
@@ -140,8 +162,81 @@ data class NodeUri(
                     sni = sni,
                     id = id,
                     label = label,
+                    profiles = profiles,
                 )
             }.getOrNull()
+        }
+
+        /**
+         * Profiles 1… of [params] (§7.1), with `w`/`k`/`s` inherited from [first].
+         * `null` — the numbered keys break a rule, and the link is refused.
+         */
+        private fun numberedProfiles(params: Map<String, String>, first: NodeProfile): List<NodeProfile>? {
+            val numbers = mutableSetOf<Int>()
+            for (key in params.keys) {
+                val m = PROFILE_KEY.matchEntire(key) ?: continue
+                val digits = m.groupValues[2]
+                // `h01` is not `h1`, and `h0` is written `h`: either would let two
+                // parsers read one link two ways.
+                if (digits.startsWith("0")) return null
+                val n = digits.toIntOrNull() ?: return null
+                if (n !in 1 until MAX_PROFILES) return null
+                numbers += n
+            }
+            val count = numbers.size
+            if (numbers != (1..count).toSet()) return null
+            return (1..count).map { n ->
+                val host = decode(params["h$n"] ?: return null)?.takeIf { isValidHost(it) } ?: return null
+                val port = (decode(params["p$n"] ?: return null) ?: return null)
+                    .toIntOrNull()
+                    ?.takeIf { it in PORT_MIN..PORT_MAX }
+                    ?: return null
+                val wrapper = inherited(params["w$n"], first.wrapper) { it } ?: return null
+                // Wrapped all or none: a plain road in a wrapped link would carry
+                // in the clear what the link promises to wrap (§3.8.2).
+                if ((wrapper.value == null) != (first.wrapper == null)) return null
+                val pin = inherited(params["k$n"], first.pin) { v ->
+                    v.lowercase().takeIf { isHexOfLength(it, PIN_HEX_CHARS) }
+                } ?: return null
+                val sni = inherited(params["s$n"], first.sni) { v -> v.takeIf { isValidHost(it) } }
+                    ?: return null
+                val mark = params["m$n"]?.let { NetMark.of(decode(it) ?: return null) ?: return null }
+                val road = NodeProfile(host, port, wrapper.value, pin.value, sni.value, mark)
+                if (!roadAgrees(first, road)) return null
+                road
+            }
+        }
+
+        /**
+         * Whether [road] may stand next to [first] in one link: the consent dialog shows
+         * profile 0 alone, so every road must end at the same node key and keep the pin
+         * and SNI profile 0 has. The same rule as `road_agrees` in
+         * `crates/min-ffi/src/node_link.rs`; `crates/min-ffi/tests/node_links_corpus.txt`
+         * holds both parsers to one verdict.
+         */
+        private fun roadAgrees(first: NodeProfile, road: NodeProfile): Boolean {
+            // An unwrapped link has no node key to bind a road to: it carries none.
+            val k0 = first.wrapper?.let(::nodeKeyOfWrapper) ?: return false
+            if (road.wrapper?.let(::nodeKeyOfWrapper) != k0) return false
+            if (first.pin != null && road.pin == null) return false
+            if (first.sni != null && road.sni == null) return false
+            return true
+        }
+
+        private fun nodeKeyOfWrapper(wrapper: String): String? = wrapper.split('.').getOrNull(1)?.lowercase()
+
+        /** A field of a numbered profile; `null` — the value is invalid. */
+        private class Field(val value: String?)
+
+        /**
+         * A numbered field: absent is [inherit], empty is none, else [check]ed.
+         * `null` when [check] refuses it.
+         */
+        private fun inherited(raw: String?, inherit: String?, check: (String) -> String?): Field? {
+            if (raw == null) return Field(inherit)
+            val v = decode(raw) ?: return null
+            if (v.isEmpty()) return Field(null)
+            return Field(check(v) ?: return null)
         }
 
         private fun decode(v: String): String? =
@@ -200,6 +295,51 @@ data class NodeUri(
         }
     }
 }
+
+/**
+ * TASK-776: one road to a node — profile `i` of a node link (§7.1), with `w`/`k`/`s`
+ * already inherited from profile 0.
+ */
+data class NodeProfile(
+    val host: String,
+    val port: Int,
+    val wrapper: String?,
+    val pin: String?,
+    val sni: String?,
+    /** The network this road is meant for; `null` — any. */
+    val mark: NetMark?,
+) {
+    /** `host:port`, IPv6 in brackets, as [NodeUri.endpoint]. */
+    fun endpoint(): String = "$host:$port"
+}
+
+/** TASK-776: the network mark of a profile, `m<i>=` (§7.1). */
+enum class NetMark(val code: String) {
+    /** Only on Wi-Fi. */
+    WIFI("w"),
+
+    /** Only on a cellular network. */
+    CELL("c"),
+    ;
+
+    companion object {
+        /** The mark written as [code]; `null` for anything else. */
+        fun of(code: String): NetMark? = entries.firstOrNull { it.code == code }
+    }
+}
+
+/**
+ * TASK-776: the profiles of a saved node entry; a legacy `host:port` is one
+ * unwrapped profile. Empty when the entry does not parse.
+ */
+fun nodeProfilesOf(stored: String): List<NodeProfile> =
+    if (stored.startsWith("min://")) {
+        NodeUri.parse(stored)?.profiles.orEmpty()
+    } else {
+        endpointHostPort(stored)?.let { (host, port) ->
+            listOf(NodeProfile(if (':' in host) "[$host]" else host, port, null, null, null, null))
+        }.orEmpty()
+    }
 
 /**
  * The connection point in the form `host:port` that the transport expects.

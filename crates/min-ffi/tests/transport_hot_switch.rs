@@ -118,6 +118,8 @@ fn ble_switches_with_the_key_locked_and_tcp_stays_up() {
             wrapper: None,
             pin: None,
             sni: None,
+            alternates: Vec::new(),
+            try_order: Vec::new(),
         }];
         api.start_combined("alice".into(), tcp, false, true, None, "delivery".into())
             .await
@@ -331,6 +333,8 @@ fn tcp_peer(addr: std::net::SocketAddr) -> TcpPeer {
         wrapper: None,
         pin: None,
         sni: None,
+        alternates: Vec::new(),
+        try_order: Vec::new(),
     }
 }
 

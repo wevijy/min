@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use min_crypto::obfs::StaticKey;
 use min_ffi::{
-    install_platform_tls, NodeApi, PlatformTlsConnector, PlatformTlsEngine, TcpPeer, TlsEngineError,
+    install_platform_tls, NodeApi, PlatformTlsConnector, PlatformTlsEngine, TcpPeer, TcpProfile,
+    TlsEngineError,
 };
 use min_transport::obfs::{ObfsParams, ServerObfs};
 use min_transport::tls::{OpensslConnector, TlsIdentity};
@@ -111,6 +112,8 @@ async fn start(alice: &NodeApi, addr: String, w: String, pin: String) {
                 wrapper: Some(w),
                 pin: Some(pin),
                 sni: Some("example.org".to_string()),
+                alternates: Vec::new(),
+                try_order: Vec::new(),
             }],
             false,
             false,
@@ -158,6 +161,151 @@ fn a_wrong_pin_never_becomes_a_peer() {
         .await;
         if let Ok(event) = tokio::time::timeout(SILENCE, node.events.recv()).await {
             panic!("a wrong pin became visible to the node: {event:?}");
+        }
+        alice.stop().await.expect("alice stop");
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A node address that takes each connection and drops it at once — a TSPU
+/// reset after the ClientHello. Returns it and the count of connections.
+async fn blocked_road() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let taken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = taken.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            drop(stream);
+        }
+    });
+    (addr, taken)
+}
+
+/// TASK-776 AC#3: the link's first profile is blocked, the second is the
+/// `t1` node on another port; the node is reached by the second and Alice's
+/// traffic is delivered to it. Alice then names the second profile as the
+/// one that works, for the app to remember on this network.
+#[test]
+fn a_blocked_first_profile_reaches_the_t1_node_by_the_second() {
+    install();
+    let (alice, dir) = alice("second-profile");
+    runtime().block_on(async {
+        let (mut node, w, pin) = tls_node().await;
+        let (blocked, tried) = blocked_road().await;
+        let open = node.local_addr.to_string();
+        alice
+            .start_combined(
+                "alice".to_string(),
+                vec![TcpPeer {
+                    addr: blocked.clone(),
+                    expect_id_hex: None,
+                    wrapper: Some(w.clone()),
+                    pin: Some(pin.clone()),
+                    sni: None,
+                    alternates: vec![TcpProfile {
+                        addr: open.clone(),
+                        wrapper: Some(w),
+                        pin: Some(pin),
+                        sni: None,
+                    }],
+                    try_order: Vec::new(),
+                }],
+                false,
+                false,
+                None,
+                "delivery".to_string(),
+            )
+            .await
+            .expect("start_combined");
+        let connected = tokio::time::timeout(WINDOW, async {
+            loop {
+                match node.events.recv().await {
+                    Some(ServerEvent::PeerConnected { .. }) => return true,
+                    Some(_) => continue,
+                    None => return false,
+                }
+            }
+        })
+        .await;
+        assert_eq!(
+            connected,
+            Ok(true),
+            "the node was not reached by its second profile"
+        );
+        // Something of Alice's to deliver: a path request for any address.
+        alice
+            .resolve_contact("42".repeat(min_identity::ADDRESS_LEN))
+            .await
+            .expect("resolve_contact");
+        let delivered = tokio::time::timeout(WINDOW, async {
+            loop {
+                match node.events.recv().await {
+                    Some(ServerEvent::Packet { .. }) => return true,
+                    Some(_) => continue,
+                    None => return false,
+                }
+            }
+        })
+        .await;
+        assert_eq!(
+            delivered,
+            Ok(true),
+            "nothing of Alice's reached the node by its second profile"
+        );
+        assert!(
+            tried.load(std::sync::atomic::Ordering::Relaxed) >= 1,
+            "the blocked profile was tried first"
+        );
+        assert_eq!(
+            alice.tcp_working_endpoint(blocked.clone()).await,
+            Some(open),
+            "the working profile is named by its own address"
+        );
+        alice.stop().await.expect("alice stop");
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// TASK-776: a road to another node key is never connected — the person
+/// approved profile 0 alone. Here profile 0 names node A and the second
+/// road is node B with its own key and pin, a working node: before the
+/// rule B became a peer.
+#[test]
+fn a_road_to_another_node_key_is_never_connected() {
+    install();
+    let (alice, dir) = alice("other-key");
+    runtime().block_on(async {
+        let (_a, w_a, pin_a) = tls_node().await;
+        let (mut b, w_b, pin_b) = tls_node().await;
+        let (blocked, _) = blocked_road().await;
+        alice
+            .start_combined(
+                "alice".to_string(),
+                vec![TcpPeer {
+                    addr: blocked,
+                    expect_id_hex: None,
+                    wrapper: Some(w_a),
+                    pin: Some(pin_a),
+                    sni: None,
+                    alternates: vec![TcpProfile {
+                        addr: b.local_addr.to_string(),
+                        wrapper: Some(w_b),
+                        pin: Some(pin_b),
+                        sni: None,
+                    }],
+                    try_order: Vec::new(),
+                }],
+                false,
+                true,
+                None,
+                "delivery".to_string(),
+            )
+            .await
+            .expect("start_combined: BLE keeps the node running");
+        if let Ok(event) = tokio::time::timeout(SILENCE, b.events.recv()).await {
+            panic!("a road to another node key became a peer: {event:?}");
         }
         alice.stop().await.expect("alice stop");
     });

@@ -49,6 +49,8 @@ fn plain_peer(addr: String) -> TcpPeer {
         wrapper: None,
         pin: None,
         sni: None,
+        alternates: Vec::new(),
+        try_order: Vec::new(),
     }
 }
 
@@ -59,6 +61,8 @@ fn peer(addr: String, wrapper: &str) -> Vec<TcpPeer> {
         wrapper: Some(wrapper.to_string()),
         pin: None,
         sni: None,
+        alternates: Vec::new(),
+        try_order: Vec::new(),
     }]
 }
 

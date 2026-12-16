@@ -24,6 +24,8 @@ use min_node::config::{Config, ServiceRole};
 use min_node::propagation::peer::{DELIVERY_ASPECT, LXMF_APP_NAME, PROPAGATION_ASPECT};
 use min_node::{node_loop, CancellationToken, NodeContext};
 use min_transport::{Iface, MultiTransport, ServerObfs};
+
+use super::link_profiles::AlsoProfile;
 use tracing::info;
 
 /// `min serve`.
@@ -42,6 +44,14 @@ pub(crate) struct ServeArgs {
     /// high one: a common default would be a signature to block Min by.
     #[arg(long)]
     port: Option<u16>,
+    /// TASK-776: another road to the node in its link,
+    /// `[host:]port[/wifi|/cell]`; repeatable and remembered (given again,
+    /// the list is replaced). Without a host the node listens on that port
+    /// too; with one, the road is the operator's (a second address, a
+    /// forward). `--also 443/wifi` serves closed Wi-Fi that lets only 443
+    /// out, while the random high port stays first.
+    #[arg(long, value_parser = AlsoProfile::parse)]
+    also: Vec<AlsoProfile>,
     /// What the node does besides relaying; remembered. `relay` at first.
     #[arg(long, value_enum)]
     role: Option<RoleArg>,
@@ -137,6 +147,9 @@ impl NodeHome {
     fn port(&self) -> PathBuf {
         self.file("port")
     }
+    fn also(&self) -> PathBuf {
+        self.file("also")
+    }
     fn role(&self) -> PathBuf {
         self.file("role")
     }
@@ -155,6 +168,8 @@ impl NodeHome {
 struct Prepared {
     me: PrivateIdentity,
     port: u16,
+    /// TASK-776: the link's other roads.
+    also: Vec<AlsoProfile>,
     role: RoleArg,
     host: String,
     wrap: Option<ServerObfs>,
@@ -198,6 +213,8 @@ fn prepare(home: &NodeHome, args: &ServeArgs, detected: Option<IpAddr>) -> Resul
         anyhow::bail!("--port must be in the range 1..65535");
     }
     let role = remembered(home.role(), args.role, || RoleArg::Relay, RoleArg::parse)?;
+    let also = remembered_also(&home.also(), &args.also)?;
+    super::link_profiles::check_wrapped(&also, !args.plain).context("--plain")?;
 
     let (wrap, wrapper, pin) = if args.plain {
         (None, None, None)
@@ -219,6 +236,7 @@ fn prepare(home: &NodeHome, args: &ServeArgs, detected: Option<IpAddr>) -> Resul
         port,
         wrapper.as_deref(),
         pin.as_deref(),
+        &also,
         id_hex.as_deref(),
         args.label.as_deref(),
     );
@@ -239,6 +257,7 @@ fn prepare(home: &NodeHome, args: &ServeArgs, detected: Option<IpAddr>) -> Resul
     Ok(Prepared {
         me,
         port,
+        also,
         role,
         host,
         wrap,
@@ -294,6 +313,40 @@ fn node_host(home: &NodeHome, given: Option<&str>, detected: Option<IpAddr>) -> 
              container): pass --host with the address phones reach the node on"
         ),
     }
+}
+
+/// TASK-776: the `--also` roads: those given, else those an earlier start
+/// left, else none. Given ones are written back, one per line.
+fn remembered_also(path: &Path, given: &[AlsoProfile]) -> Result<Vec<AlsoProfile>> {
+    let also = if !given.is_empty() {
+        let text: String = given.iter().map(|p| format!("{p}\n")).collect();
+        std::fs::write(path, text).with_context(|| format!("write {}", path.display()))?;
+        given.to_vec()
+    } else if path.exists() {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        text.lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(AlsoProfile::parse)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?
+    } else {
+        Vec::new()
+    };
+    super::link_profiles::check_count(&also)?;
+    Ok(also)
+}
+
+/// The ports this node listens on: its own, then each `--also` without a
+/// host, once each.
+fn listen_ports(p: &Prepared) -> Vec<u16> {
+    let mut ports = vec![p.port];
+    for road in p.also.iter().filter(|r| r.host.is_none()) {
+        if !ports.contains(&road.port) {
+            ports.push(road.port);
+        }
+    }
+    ports
 }
 
 fn remembered<T: Copy + Remembered>(
@@ -413,10 +466,11 @@ fn announce_start(home: &NodeHome, p: &Prepared) -> Result<()> {
         "this server sees the IP addresses of the devices that connect to it and \
          when they are online; it cannot read their messages"
     );
+    let ports: Vec<String> = listen_ports(p).iter().map(u16::to_string).collect();
     eprintln!(
         "back up {} — it is the node; open TCP port {} in the firewall",
         home.dir.display(),
-        p.port
+        ports.join(", ")
     );
     if std::io::stderr().is_terminal() {
         eprintln!("{}", super::render_link_qr(&p.link)?);
@@ -427,15 +481,21 @@ fn announce_start(home: &NodeHome, p: &Prepared) -> Result<()> {
 
 /// Run the node until it is stopped.
 async fn run(home: &NodeHome, p: Prepared, shutdown: CancellationToken) -> Result<()> {
-    let listen = if p.host.contains(':') {
-        format!("[::]:{}", p.port)
-    } else {
-        format!("0.0.0.0:{}", p.port)
-    };
     let ifac = p.cfg.resolve_ifac().context("resolve IFAC segment")?;
-    let server = min_transport::serve_obfs(&listen, ifac, p.wrap)
-        .await
-        .with_context(|| format!("bind {listen} — is the port taken? pass --port"))?;
+    // TASK-776: one listener per port of the link's own roads, all with the
+    // node's one wrapper and certificate.
+    let mut servers = Vec::new();
+    for port in listen_ports(&p) {
+        let listen = if p.host.contains(':') {
+            format!("[::]:{port}")
+        } else {
+            format!("0.0.0.0:{port}")
+        };
+        let server = min_transport::serve_obfs(&listen, ifac.clone(), p.wrap.clone())
+            .await
+            .with_context(|| format!("bind {listen} — is the port taken? pass --port"))?;
+        servers.push(server);
+    }
     let key = super::load_or_create_db_key(&home.db_key())?;
     let store = min_node::node::open_store(&home.db(), key)?;
     let my_pub = p.me.public();
@@ -448,14 +508,16 @@ async fn run(home: &NodeHome, p: Prepared, shutdown: CancellationToken) -> Resul
         )?),
         RoleArg::Relay => None,
     };
-    info!(
-        identity = %my_pub.hex_hash(),
-        listen = %server.local_addr,
-        role = %p.role,
-        "TASK-627: serving"
-    );
+    for server in &servers {
+        info!(
+            identity = %my_pub.hex_hash(),
+            listen = %server.local_addr,
+            role = %p.role,
+            "TASK-627: serving"
+        );
+    }
     node_loop(
-        MultiTransport::new(vec![Iface::Server(server)]),
+        MultiTransport::new(servers.into_iter().map(Iface::Server).collect()),
         NodeContext {
             clock: Default::default(),
             identity_name: "node".to_owned(),

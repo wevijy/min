@@ -14,6 +14,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.IBinder
+import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -51,9 +52,7 @@ import org.min.android.MinApp
 import org.min.android.security.lockedAfterBackgroundStart
 import org.min.android.uri.nodeEndpointOf
 import org.min.android.uri.nodeExpectIdOf
-import org.min.android.uri.nodePinOf
-import org.min.android.uri.nodeSniOf
-import org.min.android.uri.nodeWrapperOf
+import org.min.android.uri.nodeProfilesOf
 import org.min.android.node.pickWifiInterface
 import org.min.android.security.PrefSealer
 import org.min.android.R
@@ -682,6 +681,57 @@ class MinService : Service() {
         }
     }
 
+    /** TASK-776: which road of each saved node worked last on each network. */
+    private val roadMemory by lazy {
+        val app = MinApp.from(this)
+        NodeRoadMemory({ app.nodeRoads }, { app.nodeRoads = it })
+    }
+
+    /** TASK-776: the network the phone is on — its kind, and the key a road is remembered under. */
+    private fun currentNetwork(): Pair<NetKind, String> {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val caps = runCatching { cm?.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
+        val kind = when {
+            caps == null -> NetKind.OTHER
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetKind.WIFI
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetKind.CELL
+            else -> NetKind.OTHER
+        }
+        val operator = if (kind == NetKind.CELL) {
+            runCatching { getSystemService(TelephonyManager::class.java)?.networkOperator }.getOrNull()
+        } else {
+            null
+        }
+        return kind to networkKey(kind, operator)
+    }
+
+    /**
+     * Saved node entries to the servers `start_combined` connects to, each
+     * node's roads ordered for the network the phone is on (TASK-776). An
+     * entry that no longer parses (corrupted prefs) is skipped, not fatal.
+     */
+    private fun tcpPeersOf(nodes: List<String>): List<TcpPeer> {
+        val (kind, network) = currentNetwork()
+        return nodes.mapNotNull { tcpPeerOf(it, kind, roadMemory.working(it, network)) }
+    }
+
+    /**
+     * TASK-776: a TCP node came up — remember, for this network, which road
+     * of each active node with more than one carries it.
+     */
+    private suspend fun rememberWorkingRoads() {
+        val nodes = applied?.set?.tcpNodes ?: return
+        val (_, network) = currentNetwork()
+        for (entry in nodes) {
+            if (nodeProfilesOf(entry).size < 2) continue
+            val addr = nodeEndpointOf(entry) ?: continue
+            val working = runCatching { nodeApi.tcpWorkingEndpoint(addr) }
+                .onFailure { Timber.w(it, "tcpWorkingEndpoint failed") }
+                .getOrNull() ?: continue
+            roadMemory.remember(entry, network, working)
+        }
+    }
+
     /**
      * TASK-435: a network switch (Wi-Fi to mobile data and back) changes
      * whether relay over a TCP node is allowed, so it pushes a fresh reading
@@ -825,6 +875,10 @@ class MinService : Service() {
                 continue
             }
             peers.onEvent(ev)
+            // TASK-776: the road that carried a TCP node, remembered for this network.
+            if (ev is NodeEvent.PeerConnected && ev.addr.startsWith("tcp://")) {
+                scope.launch { rememberWorkingRoads() }
+            }
             // TASK-581: a request for a conversation is quiet — no
             // notification, only the count on the Contacts tab.
             AppContainer.requests.onEvent(ev)
@@ -1514,22 +1568,11 @@ internal fun expendableWhenParked(event: NodeEvent): Boolean = when (event) {
 }
 
 /**
- * Saved node entries to the servers `start_combined` connects to.
- * An entry that no longer parses (corrupted prefs) is skipped, not fatal.
+ * TASK-517: the saved entries whose servers `start_combined` refused ([refusedPeers]).
+ * Compared without the order of the roads (TASK-776), which follows the network.
  */
-private fun tcpPeersOf(nodes: List<String>): List<TcpPeer> = nodes.mapNotNull(::tcpPeerOf)
-
-private fun tcpPeerOf(entry: String): TcpPeer? =
-    nodeEndpointOf(entry)?.let {
-        TcpPeer(
-            addr = it,
-            expectIdHex = nodeExpectIdOf(entry),
-            wrapper = nodeWrapperOf(entry),
-            pin = nodePinOf(entry),
-            sni = nodeSniOf(entry),
-        )
-    }
-
-/** TASK-517: the saved entries whose servers `start_combined` refused ([refusedPeers]). */
-private fun refusedNodes(nodes: List<String>, refusedPeers: List<TcpPeer>): List<String> =
-    nodes.filter { tcpPeerOf(it) in refusedPeers }
+private fun refusedNodes(nodes: List<String>, refusedPeers: List<TcpPeer>): List<String> {
+    fun TcpPeer.road() = copy(tryOrder = emptyList())
+    val refused = refusedPeers.map { it.road() }
+    return nodes.filter { tcpPeerOf(it)?.road() in refused }
+}

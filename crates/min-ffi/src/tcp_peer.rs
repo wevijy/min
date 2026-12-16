@@ -23,12 +23,53 @@ pub struct TcpPeer {
     /// `s=` from the link: SNI of a `t1` node.
     #[uniffi(default = None)]
     pub sni: Option<String>,
+    /// TASK-776: the link's other roads to the same node — profiles 1…
+    /// (`h1=&p1=…`), in the link's order, with `w`/`k`/`s` already
+    /// inherited. This peer's own fields are profile 0.
+    #[uniffi(default = [])]
+    pub alternates: Vec<TcpProfile>,
+    /// TASK-776: the profiles (0 is this peer's own, `i` is
+    /// `alternates[i - 1]`) in the order to try them: the one that worked
+    /// on this network first, then those whose network mark fits. Empty is
+    /// the link's order; a profile left out is tried after the listed ones.
+    #[uniffi(default = [])]
+    pub try_order: Vec<u32>,
+}
+
+/// TASK-776: one more road to the node of a [`TcpPeer`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TcpProfile {
+    /// `host:port`.
+    pub addr: String,
+    /// The wrapper of this road, as [`TcpPeer::wrapper`].
+    #[uniffi(default = None)]
+    pub wrapper: Option<String>,
+    /// The SPKI pin, as [`TcpPeer::pin`].
+    #[uniffi(default = None)]
+    pub pin: Option<String>,
+    /// The SNI, as [`TcpPeer::sni`].
+    #[uniffi(default = None)]
+    pub sni: Option<String>,
+}
+
+/// TASK-776: the roads of one connected node, to name the one that carries it.
+pub(super) struct PeerRoads {
+    /// `host:port` of each usable profile, by the index the transport knows it under.
+    addrs: Vec<String>,
+    working: min_transport::WorkingProfile,
+}
+
+impl PeerRoads {
+    /// `host:port` of the profile that carried the last connection.
+    pub(super) fn working_addr(&self) -> Option<String> {
+        self.working.get().and_then(|i| self.addrs.get(i)).cloned()
+    }
 }
 
 /// How one server of [`NodeApi::start_combined`] came out.
 pub(super) enum TcpPeerStart {
     /// Connected (or retried in the background by its supervisor).
-    Up(min_transport::TcpClientHandle),
+    Up(min_transport::TcpClientHandle, PeerRoads),
     /// Down or unusable this session; the others start.
     Skipped,
     /// TASK-517: it answered but did not confirm the `id=` of its link. It
@@ -53,35 +94,110 @@ pub(super) async fn connect_tcp_peer(
         .resolve_ifac()
         .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
     let addr = peer.addr.as_str();
-    let wrapper = match peer
-        .wrapper
-        .as_deref()
-        .map(|w| ClientObfs::parse(w)?.with_tls_fields(peer.pin.as_deref(), peer.sni.as_deref()))
-        .transpose()
-    {
-        Ok(wrapper) => wrapper,
-        Err(e) => {
-            // Fail-closed for this server only: no plain fallback, and the
-            // other servers still start.
-            tracing::warn!(%addr, error = %e, "TCP server wrapper unusable, skipped");
-            return Ok(TcpPeerStart::Skipped);
-        }
+    // TASK-776: profile 0 is the peer's own fields, then the alternates. A
+    // profile with an unusable wrapper is left out — fail-closed for that
+    // road only: no plain fallback, and the other roads still go.
+    let own = TcpProfile {
+        addr: peer.addr.clone(),
+        wrapper: peer.wrapper.clone(),
+        pin: peer.pin.clone(),
+        sni: peer.sni.clone(),
     };
+    // TASK-776: every road ends at the node profile 0 names, with its pin
+    // and SNI — the person approved profile 0 alone; an unwrapped peer has
+    // no node key to bind a road to and carries none. A peer that breaks it
+    // is not connected at all, as `NodeUri.kt` refuses the link.
+    let first_fields = (
+        own.wrapper.as_deref(),
+        own.pin.as_deref(),
+        own.sni.as_deref(),
+    );
+    if let Some(bad) = peer.alternates.iter().position(|road| {
+        !crate::node_link::road_agrees(
+            first_fields,
+            (
+                road.wrapper.as_deref(),
+                road.pin.as_deref(),
+                road.sni.as_deref(),
+            ),
+        )
+    }) {
+        tracing::warn!(%addr, profile = bad + 1, "TCP server road to another node, refused");
+        return Ok(TcpPeerStart::Skipped);
+    }
+    let mut usable: Vec<(usize, min_transport::ClientProfile)> = Vec::new();
+    for (index, profile) in std::iter::once(&own).chain(&peer.alternates).enumerate() {
+        let wrapper = profile
+            .wrapper
+            .as_deref()
+            .map(|w| {
+                ClientObfs::parse(w)?
+                    .with_tls_fields(profile.pin.as_deref(), profile.sni.as_deref())
+            })
+            .transpose();
+        match wrapper {
+            Ok(obfs) => usable.push((
+                index,
+                min_transport::ClientProfile {
+                    addr: profile.addr.clone(),
+                    obfs,
+                },
+            )),
+            Err(e) => {
+                tracing::warn!(%addr, profile = index, error = %e, "TCP server wrapper unusable, profile skipped");
+            }
+        }
+    }
+    if usable.is_empty() {
+        return Ok(TcpPeerStart::Skipped);
+    }
+    // The try order in the indices of `usable`.
+    let mut order: Vec<usize> = peer
+        .try_order
+        .iter()
+        .filter_map(|i| usable.iter().position(|(index, _)| *index == *i as usize))
+        .collect();
+    for pos in 0..usable.len() {
+        if !order.contains(&pos) {
+            order.push(pos);
+        }
+    }
+    let addrs: Vec<String> = usable.iter().map(|(_, p)| p.addr.clone()).collect();
+    let profiles: Vec<min_transport::ClientProfile> = usable.into_iter().map(|(_, p)| p).collect();
+
+    // TASK-778 AC#3: the `id=` check runs on the connection the node then
+    // keeps, not on a probe closed before the real one opens.
+    let mut first = None;
     if let Some(hex_id) = peer.expect_id_hex.as_deref() {
         let expect = parse_dest_hash(hex_id)?;
-        let mut probe =
-            match TcpAnnounceClient::connect_obfs(addr, ifac.clone(), wrapper.as_ref()).await {
-                Ok(probe) => probe,
-                Err(e) => {
-                    // Unverifiable while down: not connected this session.
-                    tracing::warn!(%addr, error = %e, "verified TCP server unreachable, skipped");
-                    return Ok(TcpPeerStart::Skipped);
+        let mut reached = None;
+        for &pos in &order {
+            let profile = &profiles[pos];
+            match TcpAnnounceClient::connect_obfs(
+                &profile.addr,
+                ifac.clone(),
+                profile.obfs.as_ref(),
+            )
+            .await
+            {
+                Ok(probe) => {
+                    reached = Some((pos, probe));
+                    break;
                 }
-            };
+                Err(e) => {
+                    tracing::warn!(%addr, via = %profile.addr, error = %e, "verified TCP server unreachable on this profile");
+                }
+            }
+        }
+        // Unverifiable while down: not connected this session.
+        let Some((pos, mut probe)) = reached else {
+            tracing::warn!(%addr, "verified TCP server unreachable, skipped");
+            return Ok(TcpPeerStart::Skipped);
+        };
         let verified =
             resolve_via_path_request_with_retries(&mut probe, expect, NODE_ID_VERIFY_TIMEOUT).await;
-        probe.close().await.ok();
         if let Err(e) = verified {
+            probe.close().await.ok();
             tracing::warn!(%addr, error = %e, "TCP node not confirmed, refused");
             return Ok(TcpPeerStart::Refused(FfiError::Transport(format!(
                 "node not confirmed: dest_hash {} from link did not reply within \
@@ -89,9 +205,19 @@ pub(super) async fn connect_tcp_peer(
                 hex::encode(expect)
             ))));
         }
+        first = Some(min_transport::OpenConnection {
+            profile: pos,
+            client: probe,
+        });
     }
-    match min_transport::connect_supervised_obfs(addr, ifac, wrapper).await {
-        Ok(client) => Ok(TcpPeerStart::Up(client)),
+    match min_transport::connect_supervised_profiles(profiles, &order, ifac, first).await {
+        Ok(client) => {
+            let roads = PeerRoads {
+                addrs,
+                working: client.working_profile(),
+            };
+            Ok(TcpPeerStart::Up(client, roads))
+        }
         Err(e) => {
             tracing::warn!(%addr, error = %e, "TCP server address unresolved, skipped");
             Ok(TcpPeerStart::Skipped)
