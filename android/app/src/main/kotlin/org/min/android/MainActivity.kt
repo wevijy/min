@@ -2,6 +2,7 @@
 package org.min.android
 
 import android.Manifest
+import org.min.android.ui.settings.AppLanguage
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
@@ -292,6 +293,13 @@ class MainActivity : FragmentActivity() {
                 else -> SystemBarStyle.dark(BUTTON_NAV_DARK_SCRIM)
             },
         )
+    }
+
+    // TASK-816: below Android 13 the language chosen in Min is laid over the
+    // activity here; from 13 the system applies it (`AppLanguage`).
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        AppLanguage.overrideFor(newBase)?.let(::applyOverrideConfiguration)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -124,6 +124,7 @@
     <!-- interface sub-screen (M4 design-first shell) -->
     <string name="iface_title">Appearance</string>
     <string name="iface_language">Language</string>
+    <string name="iface_language_system">As on the phone</string>
     <string name="iface_accent">Main color</string>
     <string name="iface_accent_option">Color %1$d of %2$d</string>
     <string name="iface_dark_theme">Theme</string>

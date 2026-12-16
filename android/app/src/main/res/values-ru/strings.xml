@@ -123,6 +123,7 @@
     <!-- interface sub-screen (M4 design-first shell) -->
     <string name="iface_title">Оформление</string>
     <string name="iface_language">Язык</string>
+    <string name="iface_language_system">Как в телефоне</string>
     <string name="iface_accent">Основной цвет</string>
     <string name="iface_accent_option">Цвет %1$d из %2$d</string>
     <string name="iface_dark_theme">Тема</string>
