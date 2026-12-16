@@ -862,6 +862,7 @@ fn node_link(
         anyhow::bail!("--port is required and must be in the range 1..65535 (§3.8.2 item 1)");
     }
     link_profiles::check_count(&also)?;
+    link_profiles::check_wrapped(&also, tls)?;
     if host.trim().is_empty() {
         anyhow::bail!("--host must not be empty");
     }

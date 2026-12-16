@@ -44,9 +44,13 @@ fn node_key(wrapper: &str) -> Option<String> {
     wrapper.split('.').nth(1).map(str::to_ascii_lowercase)
 }
 
-/// Whether a road may stand next to profile 0 in one link: wrapped as it
-/// is, to the same node key, and with a pin and an SNI wherever profile 0
+/// Whether a road may stand next to profile 0 in one link: wrapped, to the
+/// same node key as profile 0, and with a pin and an SNI wherever profile 0
 /// has them. Each field is `(wrapper, pin, sni)`.
+///
+/// An unwrapped link has no node key to bind a second road to the node the
+/// person approved, so it carries no second road at all: any host could
+/// stand there behind profile 0 in the dialog.
 pub(crate) fn road_agrees(
     first: (Option<&str>, Option<&str>, Option<&str>),
     road: (Option<&str>, Option<&str>, Option<&str>),
@@ -54,7 +58,6 @@ pub(crate) fn road_agrees(
     let (w0, k0, s0) = first;
     let (w, k, s) = road;
     match (w0, w) {
-        (None, None) => {}
         (Some(w0), Some(w)) if node_key(w0).is_some() && node_key(w0) == node_key(w) => {}
         _ => return false,
     }

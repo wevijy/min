@@ -104,7 +104,8 @@ pub(super) async fn connect_tcp_peer(
         sni: peer.sni.clone(),
     };
     // TASK-776: every road ends at the node profile 0 names, with its pin
-    // and SNI — the person approved profile 0 alone. A peer that breaks it
+    // and SNI — the person approved profile 0 alone; an unwrapped peer has
+    // no node key to bind a road to and carries none. A peer that breaks it
     // is not connected at all, as `NodeUri.kt` refuses the link.
     let first_fields = (
         own.wrapper.as_deref(),

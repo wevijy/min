@@ -9,7 +9,6 @@ ok min://node?h=203.0.113.7&p=24123&w=t1.abababababababababababababababababababa
 ok min://node?h=203.0.113.7&p=24123&w=t1.abababababababababababababababababababababababababababababababab.16-64.0-32.0-2.15-60&k=9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f&h1=198.51.100.9&p1=8443&k1=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 ok min://node?h=203.0.113.7&p=24123&w=t1.abababababababababababababababababababababababababababababababab.16-64.0-32.0-2.15-60&k=9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f&h1=198.51.100.9&p1=8443&w1=t1.abababababababababababababababababababababababababababababababab.16-64.0-32.0-2.15-60
 ok min://node?h=203.0.113.7&p=24123&w=t1.abababababababababababababababababababababababababababababababab.16-64.0-32.0-2.15-60&k=9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f&h1=198.51.100.1&p1=443&h2=198.51.100.2&p2=443&h3=198.51.100.3&p3=443&h4=198.51.100.4&p4=443&h5=198.51.100.5&p5=443&h6=198.51.100.6&p6=443&h7=198.51.100.7&p7=443
-ok min://node?h=203.0.113.7&p=4242&h1=198.51.100.9&p1=443
 no min://node?h=203.0.113.7&p=24123&w=t1.abababababababababababababababababababababababababababababababab.16-64.0-32.0-2.15-60&k=9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f&h1=198.51.100.9&p1=443&w1=t1.cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd.16-64.0-32.0-2.15-60
 no min://node?h=203.0.113.7&p=24123&w=t1.abababababababababababababababababababababababababababababababab.16-64.0-32.0-2.15-60&k=9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f&h1=198.51.100.9&p1=443&k1=
 no min://node?h=203.0.113.7&p=24123&w=t1.abababababababababababababababababababababababababababababababab.16-64.0-32.0-2.15-60&k=9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f&s=example.org&h1=198.51.100.9&p1=443&s1=
@@ -30,3 +29,5 @@ no min://node?h=203.0.113.7&p=24123&w=t1.abababababababababababababababababababa
 no min://node?h=203.0.113.7&p=443&h=198.51.100.9
 no min://node?h=203.0.113.7
 no min://node?h=010.0.0.1&p=443
+no min://node?h=203.0.113.7&p=4242&h1=198.51.100.9&p1=443
+no min://node?h=203.0.113.7&p=4242&h1=203.0.113.7&p1=443

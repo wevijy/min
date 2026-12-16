@@ -107,6 +107,16 @@ pub(crate) fn check_count(also: &[AlsoProfile]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Refuse roads on an unwrapped link: without a node key nothing binds a
+/// second road to the node the person approves, and a phone refuses such
+/// a link whole (`plans/transport-candidates-2026-12.md` §7.1).
+pub(crate) fn check_wrapped(also: &[AlsoProfile], wrapped: bool) -> anyhow::Result<()> {
+    if !also.is_empty() && !wrapped {
+        anyhow::bail!("--also needs the wrapper (`t1`): a plain link carries one road only");
+    }
+    Ok(())
+}
+
 /// The keys of profiles 1… for a link whose profile 0 is at `host`.
 pub(crate) fn link_suffix(
     host: &str,
@@ -178,5 +188,11 @@ mod tests {
         assert!(check_count(&seven).is_ok());
         let eight = vec![AlsoProfile::parse("443").unwrap(); MAX_NODE_PROFILES];
         assert!(check_count(&eight).is_err());
+        assert!(
+            check_wrapped(&seven, false).is_err(),
+            "a plain link has one road"
+        );
+        assert!(check_wrapped(&seven, true).is_ok());
+        assert!(check_wrapped(&[], false).is_ok());
     }
 }

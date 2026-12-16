@@ -214,6 +214,7 @@ fn prepare(home: &NodeHome, args: &ServeArgs, detected: Option<IpAddr>) -> Resul
     }
     let role = remembered(home.role(), args.role, || RoleArg::Relay, RoleArg::parse)?;
     let also = remembered_also(&home.also(), &args.also)?;
+    super::link_profiles::check_wrapped(&also, !args.plain).context("--plain")?;
 
     let (wrap, wrapper, pin) = if args.plain {
         (None, None, None)

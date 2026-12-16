@@ -124,14 +124,17 @@ class NodeLinkDialogTest {
     }
 
     /**
-     * TASK-776: a link with more roads opens the same dialog on its first
-     * road; a link whose numbered roads break the rules is refused as broken.
+     * TASK-776: a wrapped link with more roads opens the same dialog on its
+     * first road; a link whose numbered roads break the rules is refused as broken.
      */
     @Test
     fun a_link_with_more_roads_is_offered_on_its_first() {
-        val offer = offerOf("$mailLink&h1=198.51.100.9&p1=443&m1=w")
+        val wrapped = "$mailLink&w=t1.${"ab".repeat(32)}.16-64.0-32.0-2.15-60"
+        val offer = offerOf("$wrapped&h1=198.51.100.9&p1=443&m1=w")
         assertEquals("203.0.113.7:4242", offer.uri.endpoint())
         assertEquals(2, offer.uri.profiles.size)
-        assertEquals(NodeLinkOffer.Broken, nodeLinkOffer("$mailLink&h2=198.51.100.9&p2=443", emptyList()))
+        assertEquals(NodeLinkOffer.Broken, nodeLinkOffer("$wrapped&h2=198.51.100.9&p2=443", emptyList()))
+        // A plain link carries one road: a second one could lead anywhere.
+        assertEquals(NodeLinkOffer.Broken, nodeLinkOffer("$mailLink&h1=198.51.100.9&p1=443", emptyList()))
     }
 }

@@ -42,7 +42,8 @@ import org.min.android.identity.AddressWidth
  * **A list of profiles (TASK-776, `plans/transport-candidates-2026-12.md` §7).** The
  * fields above are profile 0; profile `i` (1…[MAX_PROFILES]−1) is written with the
  * same keys and its number — `h1=&p1=&w1=&k1=&s1=&m1=`. Every road ends at profile 0's
- * node key and keeps its pin and SNI: the person approves profile 0 alone. `h<i>`/`p<i>` are required;
+ * node key and keeps its pin and SNI: the person approves profile 0 alone; an unwrapped
+ * link carries no second road. `h<i>`/`p<i>` are required;
  * `w<i>`/`k<i>`/`s<i>` absent mean "as profile 0", empty mean "none"; `m<i>` is the
  * network mark ([NetMark]). Numbers run from 1 without a gap, every profile is wrapped
  * or none is, and any break of these rejects the whole link. An app that predates the
@@ -214,8 +215,9 @@ data class NodeUri(
          * holds both parsers to one verdict.
          */
         private fun roadAgrees(first: NodeProfile, road: NodeProfile): Boolean {
-            val k0 = first.wrapper?.let(::nodeKeyOfWrapper)
-            if (first.wrapper != null && (k0 == null || road.wrapper?.let(::nodeKeyOfWrapper) != k0)) return false
+            // An unwrapped link has no node key to bind a road to: it carries none.
+            val k0 = first.wrapper?.let(::nodeKeyOfWrapper) ?: return false
+            if (road.wrapper?.let(::nodeKeyOfWrapper) != k0) return false
             if (first.pin != null && road.pin == null) return false
             if (first.sni != null && road.sni == null) return false
             return true

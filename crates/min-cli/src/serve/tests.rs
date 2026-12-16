@@ -191,21 +191,25 @@ fn only_public_addresses_count_as_found() {
 
 /// TASK-776/778 AC#1: the port is a field of each road. `--also` adds
 /// roads to the link after the node's own, is remembered like `--port`, and
-/// the node listens on each one without a host of its own.
+/// the node listens on each one without a host of its own. A plain node
+/// takes no `--also`: without the wrapper's key nothing binds a second road
+/// to the node the person approves.
 #[test]
 fn also_roads_go_into_the_link_and_are_remembered() {
     let dir = scratch("also");
     let home = NodeHome::at(dir.clone()).unwrap();
     let mut a = args(Some(HOST), Some(24_123), None);
-    a.plain = true;
     a.also = ["443/wifi", "198.51.100.9:8443"]
         .iter()
         .map(|t| AlsoProfile::parse(t).unwrap())
         .collect();
     let first = prepare(&home, &a, None).unwrap();
-    assert_eq!(
-        first.link,
-        format!("min://node?h={HOST}&p=24123&h1={HOST}&p1=443&m1=w&h2=198.51.100.9&p2=8443")
+    assert!(
+        first
+            .link
+            .contains(&format!("&h1={HOST}&p1=443&m1=w&h2=198.51.100.9&p2=8443")),
+        "{}",
+        first.link
     );
     assert_eq!(
         listen_ports(&first),
@@ -213,9 +217,14 @@ fn also_roads_go_into_the_link_and_are_remembered() {
         "the operator's road is not ours to bind"
     );
 
-    let mut later = args(Some(HOST), None, None);
-    later.plain = true;
-    let again = prepare(&home, &later, None).unwrap();
+    let again = prepare(&home, &args(Some(HOST), None, None), None).unwrap();
     assert_eq!(again.link, first.link, "the roads are remembered");
+
+    let mut plain = args(Some(HOST), None, None);
+    plain.plain = true;
+    let refused = prepare(&home, &plain, None)
+        .err()
+        .expect("plain with roads");
+    assert!(format!("{refused:#}").contains("--also"), "{refused:#}");
     let _ = std::fs::remove_dir_all(dir);
 }

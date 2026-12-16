@@ -35,7 +35,7 @@ fn serve_listens_on_each_also_port_of_its_link() {
     let own = port::free_port();
     let also = port::free_port();
     let mut node = Command::new(env!("CARGO_BIN_EXE_min"))
-        .args(["serve", "--plain", "--host", "203.0.113.7"])
+        .args(["serve", "--host", "203.0.113.7"])
         .args([
             "--port",
             &own.to_string(),
