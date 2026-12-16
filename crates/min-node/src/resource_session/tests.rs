@@ -313,6 +313,44 @@ fn a_segment_starts_from_the_last_window_up_to_the_queue() {
     );
 }
 
+/// TASK-792, the review's case: the bound moves between two Resources of
+/// one live Link. The driver sets the hop's queue on every Resource packet
+/// from the hop it came by (`node/recv.rs`), so a Link whose route moved onto
+/// a shallower hop has a lower bound for the next segment than the window
+/// the last one grew to. The carried window starts at the new bound, not at
+/// the old window.
+#[test]
+fn a_carried_window_starts_under_a_bound_that_fell_since() {
+    use min_transport::interface_kind::TCP_LINK_MTU;
+    let dk = [0x3Bu8; 64];
+    let payload = incompressible(200_000, 0x5EED_0793);
+    let mut a = ResourceLinkState::new(dk);
+    let mut b = ResourceLinkState::new(dk).with_queue_floor_at(TCP_LINK_MTU);
+    send_one(&mut a, &mut b, &payload, 0x75, 1e-6);
+    let grown = b.last_incoming_window.expect("window remembered");
+
+    const SHALLOW: usize = 8;
+    assert!(
+        grown > SHALLOW,
+        "the first grew past the new bound: {grown}"
+    );
+    b.set_hop_tx_queue(SHALLOW);
+    let (_h, (ctx, plain)) = a
+        .start_send(&payload, &[0x76; 4], &[0x77; 4])
+        .expect("start_send");
+    b.route(ctx, &plain, 1.0);
+    let (start, ceiling) = b
+        .incoming
+        .values()
+        .next()
+        .expect("receiver created")
+        .window();
+    assert!(
+        start <= SHALLOW && ceiling <= SHALLOW,
+        "carried {grown} under a bound of {SHALLOW}: window {start}, ceiling {ceiling}"
+    );
+}
+
 #[test]
 fn coupling_roundtrip_100kb() {
     let dk = [0x5Au8; 64];

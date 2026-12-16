@@ -686,6 +686,19 @@ fn the_part_deadline_follows_the_measured_rate() {
     );
 }
 
+/// TASK-792: a carried window above the bound starts at the bound, and the
+/// ceiling it raises stays there too.
+#[test]
+fn a_carried_window_is_clamped_to_the_cap() {
+    let payload: Vec<u8> = (0..3000u32).map(|x| (x % 251) as u8).collect();
+    let sdu = 128;
+    let (adv, _parts) = make_plain(&payload, sdu);
+    let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+    rx.set_window_cap(8);
+    rx.set_start_window(30);
+    assert_eq!(rx.window(), (8, 8), "window and ceiling at the cap");
+}
+
 /// TASK-794 AC#1: a round that lost its last part asks again a tenth of a
 /// second past the time its outstanding part takes at the measured rate
 /// (twice, as RNS prices it), not a quarter: the grace is the wait a lost
