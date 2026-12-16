@@ -262,6 +262,18 @@ pub enum ScheduledAction {
         /// The node whose bundle is pulled.
         peer: NodeId,
     },
+    /// TASK-802: `a` and `b` exchange contact cards: from now on both hold
+    /// the pair's meeting secret (`NodeCommand::SetRendezvousSecret`, the
+    /// fixture bytes `known_peers` seeds), so mail between them lies on a
+    /// storage node under the pair's mailbox. A card carries no prekey
+    /// (`ANNOUNCE-A5`), and nothing else of the peer is seeded: the identity
+    /// and the prekey still come over the air ([`Self::MeetOverAir`]).
+    ExchangeCards {
+        /// One end.
+        a: NodeId,
+        /// The other end.
+        b: NodeId,
+    },
     /// `SIM-GROUP-SCENE`: node `owner` creates an MLS group and calls `members`.
     ///
     /// One `NodeCommand::CreateGroup` command starts the whole chain of
@@ -846,7 +858,8 @@ impl Scenario {
                 // the node already knows itself, and the pull would go to its own
                 // address. We catch it here, not in the node: the scene must not reach
                 // the run just to find this out.
-                ScheduledAction::MeetOverAir { who, peer } => {
+                ScheduledAction::MeetOverAir { who, peer }
+                | ScheduledAction::ExchangeCards { a: who, b: peer } => {
                     check(*who)?;
                     check(*peer)?;
                     if who == peer {

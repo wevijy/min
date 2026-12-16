@@ -718,6 +718,8 @@ fn peering_lever_sets_the_peers_of_each_node() {
 #[test]
 fn single_node_scenes_load_into_the_same_roles() {
     let single = PropagationRoles::single(NodeId(1), vec![NodeId(0)]);
+    // TASK-802: the recipient of both scenes is the node's client too.
+    let scenes = PropagationRoles::single(NodeId(1), vec![NodeId(0), NodeId(2)]);
     for (name, text) in [
         (
             "propagation_offline",
@@ -731,7 +733,7 @@ fn single_node_scenes_load_into_the_same_roles() {
         let loaded = load_scenario_str(text).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(
             loaded.scenario.propagation.as_ref(),
-            Some(&single),
+            Some(&scenes),
             "{name}"
         );
     }

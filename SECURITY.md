@@ -181,9 +181,8 @@ improving on the analysis is:
   address (a server, a node run from the library defaults) still collects
   by name. A contact who holds only the bare address shares no meeting
   secret, so it files no mail on a storage node at all: the message waits
-  for a direct path (`UNLINK-6B-STORAGE-NODE-REMAINDERS`); a sender whose
-  operator turns on `file_without_mailbox` (off by default, for contacts
-  that collect by name) files it under the permanent address as before. Mail filed under
+  for a direct path (`UNLINK-6B-STORAGE-NODE-REMAINDERS`), and no setting
+  files it under the permanent address (`DROP-FILE-WITHOUT-MAILBOX-LEVER`). Mail filed under
   the permanent address by an older client or another implementation is
   accepted by the node but is not collected by the app, which no longer
   asks for it. A contact of a pair can tell that

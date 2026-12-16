@@ -96,6 +96,17 @@ pub struct SimNodeHandle {
     wall_shift: Option<&'static AtomicI64>,
     /// The store file of a durable node ([`Scenario::durable_nodes`]).
     db: Option<std::path::PathBuf>,
+    /// TASK-802: the node's private identity, a copy of the one its loop runs.
+    identity: std::sync::Arc<PrivateIdentity>,
+}
+
+impl SimNodeHandle {
+    /// TASK-802: the node's private identity, for a fixture that stands in
+    /// for another implementation speaking as this node (mail an older
+    /// client of it would file, `min_node::propagation::file_under_permanent_address`).
+    pub fn identity(&self) -> &PrivateIdentity {
+        &self.identity
+    }
 }
 
 /// Running scenario: N nodes over one [`SimNet`] + an aggregated stream
@@ -245,6 +256,10 @@ fn spawn(
     for (i, (iface, me)) in ifaces.into_iter().zip(secrets).enumerate() {
         let id = NodeId(i as u32);
         let dest_hash = cards[i].lxmf_dest.hash;
+        // One read of the keys serves both the durable node's restarts and
+        // the handle's copy of the identity.
+        let secret = me.private_bytes();
+        let identity = std::sync::Arc::new(PrivateIdentity::from_private_bytes(&secret));
         tracing::info!(node = i, dest = %hex::encode(dest_hash), "sim node address");
         let propagation_dest_hash = cards[i].propagation_dest.as_ref().map(|d| d.hash);
         let db = durable_dir
@@ -313,7 +328,7 @@ fn spawn(
                 drop(store);
                 let node = DurableNode {
                     id,
-                    secret: *me.private_bytes(),
+                    secret: *secret,
                     lxmf_dest: cards[i].lxmf_dest.clone(),
                     propagation_dest: cards[i].propagation_dest.clone(),
                     config,
@@ -426,6 +441,7 @@ fn spawn(
             restart_tx,
             wall_shift,
             db,
+            identity,
         });
     }
 
@@ -774,20 +790,30 @@ fn seed_meeting_secrets(
         };
         let mine = cards[id.0 as usize].lxmf_dest.hash;
         let theirs = cards[other.0 as usize].lxmf_dest.hash;
-        let (low, high) = if mine <= theirs {
-            (mine, theirs)
-        } else {
-            (theirs, mine)
-        };
-        let mut secret = [MEETING_SECRET_FILL; 32];
-        for (i, byte) in low.iter().chain(high.iter()).take(32).enumerate() {
-            secret[i] ^= byte;
-        }
         store
-            .rendezvous_set(&theirs, &secret, SIM_WALL_EPOCH_MS as i64)
+            .rendezvous_set(
+                &theirs,
+                &meeting_secret(&mine, &theirs),
+                SIM_WALL_EPOCH_MS as i64,
+            )
             .map_err(|e| anyhow::anyhow!("meeting secret {id:?}↔{other:?}: {e:?}"))?;
     }
     Ok(())
+}
+
+/// The fixture meeting secret of the pair `mine`↔`theirs`, derived from the
+/// two addresses: the same whichever end names the other.
+fn meeting_secret(mine: &[u8; ADDRESS_LEN], theirs: &[u8; ADDRESS_LEN]) -> [u8; 32] {
+    let (low, high) = if mine <= theirs {
+        (mine, theirs)
+    } else {
+        (theirs, mine)
+    };
+    let mut secret = [MEETING_SECRET_FILL; 32];
+    for (i, byte) in low.iter().chain(high.iter()).take(32).enumerate() {
+        secret[i] ^= byte;
+    }
+    secret
 }
 
 /// Keeps a seeded meeting secret apart from the seed of the same pair
@@ -1051,6 +1077,20 @@ fn spawn_schedule_executor(
                             dest_hash: dest[peer.0 as usize],
                         })
                         .await;
+                }
+                ScheduledAction::ExchangeCards { a, b } => {
+                    for (who, peer) in [(a, b), (b, a)] {
+                        let _ = cmd[who.0 as usize]
+                            .send(NodeCommand::SetRendezvousSecret {
+                                peer_hash: dest[peer.0 as usize],
+                                secret: meeting_secret(
+                                    &dest[who.0 as usize],
+                                    &dest[peer.0 as usize],
+                                )
+                                .into(),
+                            })
+                            .await;
+                    }
                 }
                 ScheduledAction::SendFile { who, to, bytes } => {
                     // Every node this action names is durable.
