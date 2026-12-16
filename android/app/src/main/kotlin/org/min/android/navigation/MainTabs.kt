@@ -65,6 +65,12 @@ internal fun MainTabs(
             }
         },
     ) { backdrop ->
-        BottomTabBar(current = tabs[pager.currentPage].route, onTab = onTab, backdrop = backdrop)
+        // TASK-808: the bar's indicator stands where the pager is, between pages mid-swipe.
+        BottomTabBar(
+            current = tabs[pager.currentPage].route,
+            onTab = onTab,
+            backdrop = backdrop,
+            position = { pager.currentPage + pager.currentPageOffsetFraction },
+        )
     }
 }

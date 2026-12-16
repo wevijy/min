@@ -119,6 +119,7 @@
     <!-- interface sub-screen (M4 design-first shell) -->
     <string name="iface_title">Appearance</string>
     <string name="iface_language">Language</string>
+    <string name="iface_language_system">As on the phone</string>
     <string name="iface_accent">Main color</string>
     <string name="iface_accent_option">Color %1$d of %2$d</string>
     <string name="iface_dark_theme">Theme</string>
@@ -1124,12 +1125,14 @@
     <string name="nearby_add_contact">Add contact</string>
     <string name="card_tab_show">Show</string>
     <string name="card_tab_scan">Scan</string>
-    <string name="card_show_hint">Let your friend point the camera and hold it until all frames are collected. Then you appear in their contacts.</string>
+    <string name="card_show_hint">Your friend holds the camera here until all frames are in.</string>
     <string name="card_tap">Tap</string>
-    <string name="card_link">Link</string>
-    <string name="card_link_copied">Link copied</string>
+    <string name="card_link">One-time link</string>
+    <string name="card_link_detail">For one person</string>
+    <string name="card_link_copied">One-time link copied</string>
     <!-- TASK-595: the public link on "Show" — works for everyone who has it until revoked. -->
     <string name="card_public">Public link</string>
+    <string name="card_public_detail">For many people, until you revoke it</string>
     <string name="card_public_copy">Copy public link</string>
     <string name="card_public_copied">Public link copied</string>
     <string name="card_public_warn">A public link works for everyone who has it, any number of times. Until you revoke it, anyone holding it can write to you and can tell whether you are online. Old copies of the link stop working after 2–3 weeks: take a fresh one here.</string>
@@ -1140,14 +1143,14 @@
     <string name="card_public_revoke_failed">Could not revoke the link — it still works. Try again.</string>
     <!-- TASK-414: the field for a friend's card link on "Scan". -->
     <string name="card_link_placeholder" translatable="false">min://intro…</string>
-    <string name="card_link_label">Or paste your friend\'s contact card link</string>
+    <string name="card_link_label">Or paste your friend\'s link</string>
     <string name="card_link_paste">Paste</string>
     <string name="card_link_clear_cd">Clear the link</string>
     <string name="card_link_bad">That is not a Min contact card link. Ask your friend to copy it again.</string>
     <string name="card_link_paused">Camera paused</string>
     <string name="card_link_read_cd">Contact card read from the link</string>
     <string name="card_frames_cd">Frame %1$d of %2$d</string>
-    <string name="card_scan_hint">Hold the camera on your friend\'s QR until all frames are collected. The order does not matter.</string>
+    <string name="card_scan_hint">Hold the camera on your friend\'s code until all frames are in.</string>
     <string name="card_scan_checking">Checking the contact card…</string>
     <string name="card_scan_done_cd">Contact card collected</string>
     <string name="card_scan_in_contacts">%1$s · in contacts</string>

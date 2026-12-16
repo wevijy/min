@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.settings
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import androidx.compose.foundation.background
 
 import androidx.compose.foundation.border
@@ -93,6 +88,12 @@ import org.min.android.MinApp
 import org.min.android.R
 
 import org.min.android.store.InterfaceStore
+
+import org.min.android.ui.components.Choice
+
+import org.min.android.ui.components.ChoiceList
+
+import org.min.android.ui.components.ChoiceValueRow
 
 import org.min.android.ui.components.MinIcons
 
@@ -313,38 +314,28 @@ private val WallpaperSample = 56.dp
 private val SampleLine = 8.dp
 
 /**
- * Opens the language picker: on Android 13+ the per-app one (the app's
- * languages come from the generated locale config), below that the system
- * language settings, which the app follows. TASK-764: back in "Appearance"
- * (TASK-720 had put it on the first screen).
+ * TASK-816 (decided 2026-12-16): the language is chosen here, not in the
+ * phone's settings — "as on the phone" or one of the languages Min ships,
+ * each named in itself with its English name under it ([languageOptions]).
+ * The choice applies at once ([AppLanguage.choose] recreates the screen in
+ * it) and survives a restart. TASK-764: in "Appearance", the last row.
  */
 @Composable
 private fun LanguageRow() {
     val ctx = LocalContext.current
-    val locale = LocalConfiguration.current.locales[0]
-    val current = locale.getDisplayLanguage(locale).replaceFirstChar { it.titlecase(locale) }
-    SettingsRow(
+    val configuration = LocalConfiguration.current
+    val systemLabel = stringResource(R.string.iface_language_system)
+    val options = remember(configuration, systemLabel) {
+        languageOptions(systemLabel, android.content.res.Resources.getSystem().configuration.locales[0])
+    }
+    val selected = remember(configuration) { selectedLanguage(options, AppLanguage.chosen(ctx)) }
+    ChoiceValueRow(
         title = stringResource(R.string.iface_language),
         modifier = Modifier.settingTag(Setting.LANGUAGE),
         icon = MinIcons.Language,
-        trailing = Trailing.Value(current),
-        onClick = {
-            val system = Intent(Settings.ACTION_LOCALE_SETTINGS)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val perApp = Intent(
-                    Settings.ACTION_APP_LOCALE_SETTINGS,
-                    Uri.fromParts("package", ctx.packageName, null),
-                )
-                // Some vendor builds drop the per-app screen; the system one stays.
-                try {
-                    ctx.startActivity(perApp)
-                } catch (_: ActivityNotFoundException) {
-                    ctx.startActivity(system)
-                }
-            } else {
-                ctx.startActivity(system)
-            }
-        },
+        choices = options.map { Choice(it.name, it.english) },
+        selected = selected,
+        onSelect = { i -> if (i != selected) AppLanguage.choose(ctx, options[i].tag) },
     )
 }
 
@@ -639,5 +630,20 @@ private fun AppearancePreview() {
                 )
             }
         }
+    }
+}
+
+/** TASK-816: the language picker's list, as its sheet shows it (Russian chosen, a German phone). */
+@MinPreviews
+@Composable
+private fun LanguageListPreview() {
+    MinPreviewSurface {
+        val options = languageOptions(stringResource(R.string.iface_language_system), java.util.Locale.GERMAN)
+        ChoiceList(
+            title = stringResource(R.string.iface_language),
+            choices = options.map { Choice(it.name, it.english) },
+            selected = selectedLanguage(options, "ru"),
+            onSelect = {},
+        )
     }
 }

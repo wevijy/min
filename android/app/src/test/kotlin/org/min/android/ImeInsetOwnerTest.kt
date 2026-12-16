@@ -79,6 +79,10 @@ class ImeInsetOwnerTest {
         "ui/chat/MediaViewerChrome.kt",
         // TASK-691: the photo preview, its own edge-to-edge window with a caption field.
         "ui/chat/PhotoSendPreview.kt",
+        // TASK-806: every bottom sheet is a window of its own, which Material lays
+        // out edge to edge; MinSheet keeps it under the status bar and gives its
+        // content the bottom inset — the sheet window's one owner.
+        "ui/components/MinSheet.kt",
     )
 
     @Test

@@ -10,10 +10,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -144,14 +147,21 @@ internal fun CardShowPane(
             if (ready.public) publicFeedback.copied() else feedback.copied()
         }
     }
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12)) {
-        CardButton(MinIcons.Tap, stringResource(R.string.card_tap), onTap, Modifier.weight(1f).placeTag(ChatsPlace.CARD_TAP))
+    // TASK-806: the one-time link and the public one say whom they are for,
+    // so the first is not taken for a permanent address; both buttons keep
+    // the height of the taller.
+    Row(
+        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+    ) {
+        CardButton(MinIcons.Tap, stringResource(R.string.card_tap), onTap, Modifier.weight(1f).fillMaxHeight().placeTag(ChatsPlace.CARD_TAP))
         CardButton(
             MinIcons.Link,
             // TASK-719 (design audit №7): "Link copied" is the snackbar's; the label stays.
             stringResource(R.string.card_link),
             onLink,
-            Modifier.weight(1f).copyPulse(feedback).placeTag(ChatsPlace.CARD_LINK),
+            Modifier.weight(1f).fillMaxHeight().copyPulse(feedback).placeTag(ChatsPlace.CARD_LINK),
+            detail = stringResource(R.string.card_link_detail),
         )
     }
     PublicLinkBlock(
@@ -202,6 +212,7 @@ internal fun PublicLinkBlock(
                         .fillMaxWidth()
                         .copyPulse(copied)
                         .placeTag(ChatsPlace.CARD_PUBLIC_LINK),
+                    detail = stringResource(R.string.card_public_detail),
                 )
                 if (revokeFailed) {
                     Text(
@@ -267,9 +278,18 @@ private fun PublicQuestion(text: String, confirm: String, onConfirm: () -> Unit,
     }
 }
 
-/** A 48 dp secondary button of the card sheet (artboard `Card`). */
+/**
+ * A 48 dp secondary button of the card sheet (artboard `Card`); [detail], if
+ * given, is a muted line under the label (TASK-806: whom a link is for).
+ */
 @Composable
-internal fun CardButton(icon: ImageVector?, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun CardButton(
+    icon: ImageVector?,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    detail: String? = null,
+) {
     Row(
         modifier = modifier
             .heightIn(min = 48.dp)
@@ -284,14 +304,26 @@ internal fun CardButton(icon: ImageVector?, label: String, onClick: () -> Unit, 
         if (icon != null) {
             Icon(icon, contentDescription = null, tint = MaterialTheme.minColors.accent, modifier = Modifier.size(20.dp))
         }
-        Text(
-            label,
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                label,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+            if (detail != null) {
+                Text(
+                    detail,
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
     }
 }
 

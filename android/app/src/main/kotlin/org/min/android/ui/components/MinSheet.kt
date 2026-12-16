@@ -9,6 +9,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -103,6 +108,17 @@ fun MinSheet(
         shape = MinShapes.sheet,
         containerColor = MaterialTheme.colorScheme.surface,
         dragHandle = { SheetHandle() },
+        // TASK-806: the sheet stops under the status bar, and its content takes
+        // only the bottom inset (Material's default is bottom and top). With
+        // the default the content is padded by the part of the status bar the
+        // sheet covers, which Material works out from the sheet's offset: a
+        // sheet tall enough to reach the bar changed its height with every
+        // pixel it moved, its anchor moved with it, and a small drag slid the
+        // sheet behind its own content, then swung it back on settling
+        // (measured on the emulator: the edge went 133 px, the content under
+        // it 6). A fixed top keeps the anchors still.
+        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+        contentWindowInsets = { WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom) },
     ) {
         // Back in the sheet's window calls `hide()` directly, past
         // `confirmValueChange`: a sheet that refuses to hide catches it here.

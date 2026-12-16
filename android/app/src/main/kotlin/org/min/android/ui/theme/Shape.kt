@@ -99,6 +99,12 @@ object MinShapes {
     /** Text field inside the composer and the search bar. */
     val inputField = RoundedCornerShape(20.dp)
 
+    /**
+     * TASK-806: a button inside an [inputField], inset 4 dp from its edge —
+     * 20 − 4, so the two curves run side by side (the card link's "Paste").
+     */
+    val inputFieldButton = RoundedCornerShape(16.dp)
+
     /** Floating bottom tab bar (`.tab-bar`). */
     val tabBar = RoundedCornerShape(24.dp)
 
