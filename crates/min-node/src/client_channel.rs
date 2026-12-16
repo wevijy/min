@@ -67,6 +67,9 @@ pub enum ClientLeg {
         send_id: String,
         /// The outbox row the node's verdict settles.
         outbox_id: i64,
+        /// TASK-617: the envelope pays with a stamp, so the Link is raised
+        /// under a throwaway identity and the node is not told who wrote.
+        unnamed: bool,
     },
     /// `P2-A.2` on the PN: one stored envelope to its recipient, over the
     /// recipient's `lxmf.delivery` (§16.4). The stored row goes only on the
@@ -159,6 +162,16 @@ impl ClientLeg {
             Self::FilePull { .. } => "file-pull",
             Self::FilePut { .. } => "file-put",
         }
+    }
+
+    /// TASK-594, TASK-617: the Link of this leg is raised under an identity
+    /// made for it alone — a sync that shows no name, or an upload that pays
+    /// with a stamp rather than with its name.
+    pub fn unnamed(&self) -> bool {
+        matches!(
+            self,
+            Self::Sync { unnamed: true, .. } | Self::Upload { unnamed: true, .. }
+        )
     }
 
     /// The upgrade this action rides on: the storage node's
@@ -411,6 +424,7 @@ mod tests {
             envelope: vec![1, 2, 3],
             send_id: format!("s{outbox_id}"),
             outbox_id,
+            unnamed: false,
         }
     }
 

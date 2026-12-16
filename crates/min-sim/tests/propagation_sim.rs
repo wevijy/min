@@ -620,12 +620,14 @@ fn a_failed_start_of_session_sync_is_retried_while_the_path_lives() {
     );
 }
 
-/// TASK-349: A's upload rides the Link its sync raised to the node, rather
-/// than a Link of its own with an upgrade of its own (≈17 KB on this scene).
-/// The sync ends at t≈35 ms, the upload starts at t≈35 s: the sync's Link is
-/// idle and alive by then, kept so by its keepalive.
+/// TASK-349 and TASK-617 point 1: A's sync is named here (A answers on its
+/// permanent address), and its upload pays with a stamp, so the upload is
+/// raised under a throwaway identity and does not ride the sync's Link: a
+/// Link it rode would name it. The price is a Link and an upgrade of its own
+/// (≈17 KB on this scene). A named upload still rides an idle Link
+/// (`client_link_reused`, `file_pull_sim`).
 #[test]
-fn the_upload_rides_the_link_the_sync_raised() {
+fn a_stamped_upload_does_not_ride_the_named_sync_link() {
     let loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -642,8 +644,8 @@ fn the_upload_rides_the_link_the_sync_raised() {
     assert_eq!(e2e.delivery_ratio, 1.0, "the offline message arrives");
     let a = &out.summary.node_metrics[0];
     assert_eq!(
-        a.link_pq_upgrade_started, 1,
-        "A upgrades one Link to the node, for the sync and the upload both"
+        a.link_pq_upgrade_started, 2,
+        "A upgrades a Link for the sync and another for the upload"
     );
-    assert_eq!(a.client_link_reused, 1, "the upload rode the sync's Link");
+    assert_eq!(a.client_link_reused, 0, "the upload rode the sync's Link");
 }

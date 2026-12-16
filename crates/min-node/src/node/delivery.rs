@@ -209,6 +209,7 @@ pub(super) async fn delivery_tick<T: Transport>(
                 propagation_cfg,
                 events_tx,
                 clock.unix_secs(),
+                state.rendezvous.mailbox_to(&row.dest_hash).is_some(),
             );
             if let Err(why) = &target {
                 // `BUNDLE-B-LAZY-PULL`: the same discriminator as on the establish timeout.
@@ -520,6 +521,7 @@ async fn hand_off_signed_row<T: Transport>(
         propagation_cfg,
         events_tx,
         clock.unix_secs(),
+        state.rendezvous.mailbox_to(&row.dest_hash).is_some(),
     );
     let target = match target {
         Ok(target) => target,

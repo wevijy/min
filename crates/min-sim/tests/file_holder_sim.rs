@@ -26,9 +26,8 @@ use min_node::events::{FileTransferStatus, FileUploadStatus, SendStatus};
 use min_node::file_policy::{FileLimits, UploadMode};
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::{
-    spawn_scenario_by_bare_address, KnownPeer, LinkModel, LossModel, MtuPolicy, NodeId,
-    PropagationRoles, Scenario, ScheduledAction, ScheduledEvent, SimRun, SpawnArgs, Topology,
-    Workload,
+    spawn_scenario, KnownPeer, LinkModel, LossModel, MtuPolicy, NodeId, PropagationRoles, Scenario,
+    ScheduledAction, ScheduledEvent, SimRun, SpawnArgs, Topology, Workload,
 };
 use min_store::files::{TransferState, UploadState, FILE_READ_MAX};
 
@@ -92,7 +91,7 @@ fn scenario(bytes: u64) -> Scenario {
             ),
         ],
         medium: None,
-        propagation: Some(PropagationRoles::single(C, vec![A])),
+        propagation: Some(PropagationRoles::single(C, vec![A, B])),
         // The offline envelope needs B's pre-key at A, and B takes content
         // only from a sender it knows (see `propagation_offline.toml`).
         known_peers: vec![KnownPeer { who: A, peer: B }, KnownPeer { who: B, peer: A }],
@@ -129,17 +128,12 @@ async fn run_scene(mode: UploadMode, bytes: u64, uploads: bool) -> Outcome {
         scenario.durable_nodes().contains(&C),
         "the node keeps files on disk"
     );
-    // TASK-594: the node hands this mail over when the recipient announces,
-    // which it can do only for mail filed under the recipient's address:
-    // the contact is made by a bare address. Mail of a pair with a meeting
-    // secret lies in a mailbox and is collected (`propagation_sim`).
-    let mut run = spawn_scenario_by_bare_address(
-        SpawnArgs {
-            scenario: &scenario,
-            config_fn: &config,
-        },
-        0,
-    )
+    // TASK-617: mail goes onto the node only under a pair's mailbox, so the
+    // contact is made by a card; the recipient collects it on its return.
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config,
+    })
     .expect("spawn");
     run.nodes[A.0 as usize]
         .cmd_tx

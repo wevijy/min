@@ -56,8 +56,8 @@ pub(super) async fn open<T: Transport>(
     let name = leg.name();
     // TASK-594: a sync that shows no name rides no Link this node raised
     // under its own, and is raised under an identity made for it alone.
-    let mask = matches!(leg, ClientLeg::Sync { unnamed: true, .. })
-        .then(|| Arc::new(PrivateIdentity::generate()));
+    // TASK-617: so does an upload that pays with a stamp.
+    let mask = leg.unnamed().then(|| Arc::new(PrivateIdentity::generate()));
     let idle = match mask {
         Some(_) => None,
         None => idle_link(&node_dest, state),
@@ -208,6 +208,7 @@ pub(super) async fn on_upgraded<T: Transport>(
             envelope,
             send_id,
             outbox_id,
+            ..
         } => {
             send_upload(
                 link_id, envelope, send_id, outbox_id, transport, events_tx, state,

@@ -98,6 +98,12 @@ struct Outcome {
     at_b: usize,
     /// Rows left on C at the end.
     left_on_c: usize,
+    /// Uploads C refused as not admitted.
+    c_refused_admission: u64,
+    /// The status of A's queue row to B at the end.
+    a_row: Option<min_store::outbox::Status>,
+    /// Times A's offline leg was refused for want of a mailbox.
+    a_no_mailbox: u64,
 }
 
 impl Outcome {
@@ -158,6 +164,7 @@ async fn run_scene_with(
             // disk, which the instruments read.
             at(never_ms, ScheduledAction::NodeLock { id: C }),
             at(never_ms, ScheduledAction::NodeLock { id: B }),
+            at(never_ms, ScheduledAction::NodeLock { id: A }),
         ],
         medium: None,
         propagation: Some(PropagationRoles::single(C, vec![A, B])),
@@ -232,6 +239,22 @@ async fn run_scene_with(
     let store = run.open_store(C).expect("durable").expect("open");
     outcome.left_on_c = store.propagation_stats().expect("stats").rows as usize;
     drop(store);
+    outcome.c_refused_admission = run.nodes[C.0 as usize]
+        .metrics
+        .snapshot()
+        .prop_ingest_refused_admission;
+    outcome.a_no_mailbox = run.nodes[A.0 as usize]
+        .metrics
+        .snapshot()
+        .offline_seal_no_mailbox;
+    let store = run.open_store(A).expect("durable").expect("open");
+    outcome.a_row = store
+        .outbox_list(100)
+        .expect("outbox")
+        .into_iter()
+        .find(|row| row.dest_hash == outcome.b_addr)
+        .map(|row| row.status);
+    drop(store);
     run.shutdown().await;
     outcome
 }
@@ -258,39 +281,106 @@ async fn storage_node_sees_no_recipient_identity() {
     assert_eq!(o.at_b, 1, "B collected its mail");
     assert_eq!(o.left_on_c, 0, "the collected row is gone from C");
     assert!(
-        o.proved_to_c.contains(&o.a_addr),
-        "the instrument sees who proves itself to C: the uploader does"
-    );
-    assert!(
         !o.proved_to_c.contains(&o.b_addr),
         "B proved itself to C: {:?}",
         o.proved_to_c
     );
 }
 
-/// The control of AC#1: with the contact made by a bare address and B
-/// answering by name, the same instruments see B — the row names it, and it
-/// proves itself to C to collect.
+/// TASK-617 point 1: a sender that pays for its upload with a stamp (the
+/// default) raises the upload's Link under an identity made for it alone, so
+/// the storage node learns neither who wrote nor that the writer is the one
+/// it knew from before. The control arm pays with a name (`Identify`): the
+/// same instrument sees A prove itself to C, so it is shown to see it.
+#[tokio::test(start_paused = true)]
+async fn a_stamped_upload_proves_no_identity_to_the_storage_node() {
+    let o = run_scene(true, BACK_AT_MS, ANNOUNCE_SECS).await;
+    assert_eq!(o.mailbox_rows.len(), 1, "the one message lies in a mailbox");
+    assert_eq!(o.at_b, 1, "B collected its mail");
+    assert!(
+        !o.proved_to_c.contains(&o.a_addr),
+        "A proved itself to C: {:?}",
+        o.proved_to_c
+    );
+
+    let identify = |id| {
+        let mut c = hidden(id, ANNOUNCE_SECS);
+        if id == A {
+            c.propagation.upload_auth = min_node::config::UploadAuth::Identify;
+        }
+        c
+    };
+    let o = run_scene_with(true, BACK_AT_MS, &identify).await;
+    assert!(
+        o.proved_to_c.contains(&o.a_addr),
+        "an uploader paying with its name proves itself: {:?}",
+        o.proved_to_c
+    );
+}
+
+/// TASK-617 point 1, the review of `477b73b19`: a storage node that admits
+/// uploaders by a list refuses the unnamed upload. Its answer must not make
+/// the sender name itself — otherwise any node could strip the anonymity a
+/// stamp pays for with one refusal. The refusal is the upload's failure,
+/// and A proves itself to C at no point. The live control: C did refuse.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_of_an_unnamed_upload_does_not_make_the_sender_name_itself() {
+    let private_node = |id| {
+        let mut c = hidden(id, ANNOUNCE_SECS);
+        if id == C {
+            c.propagation.admission = min_node::config::PropagationAdmission::AllowList;
+        }
+        c
+    };
+    let o = run_scene_with(true, BACK_AT_MS, &private_node).await;
+    assert!(o.c_refused_admission >= 1, "C refused no upload: {o:?}");
+    assert!(o.mailbox_rows.is_empty(), "{o:?}");
+    assert!(
+        !o.proved_to_c.contains(&o.a_addr),
+        "A proved itself to C after the refusal: {:?}",
+        o.proved_to_c
+    );
+}
+
+/// The control of AC#1: B answering by name proves itself to C when it
+/// collects, and the same instrument sees it.
 #[tokio::test(start_paused = true)]
 async fn a_bare_address_contact_is_named_to_the_storage_node() {
     let o = run_scene(false, BACK_AT_MS, ANNOUNCE_SECS).await;
-    assert_eq!(o.mailbox_rows.len(), 0, "{o:?}");
-    assert_eq!(o.rows_naming_b, 1, "the row is filed under B's address");
-    assert!(o.held_bytes_contain(&o.b_addr));
-    assert_eq!(o.at_b, 1, "B got its mail");
     assert!(o.proved_to_c.contains(&o.b_addr), "{:?}", o.proved_to_c);
 }
 
-/// The price of collecting unnamed: mail filed under the permanent address
-/// of a node that hides is accepted by the storage node and stays there —
-/// the node that hides does not ask for it.
+/// TASK-617 point 6: a pair with no meeting secret has no mailbox, and an
+/// envelope under the recipient's permanent address would tell the storage
+/// node whose mail it holds — and a recipient that hides would never collect
+/// it. So none is filed: the message waits in A's queue for a direct path.
+/// The arms: B hidden (the app's default) and B answering by name.
 #[tokio::test(start_paused = true)]
-async fn mail_under_the_permanent_address_of_a_hidden_node_is_not_collected() {
-    let at = |id| hidden(id, ANNOUNCE_SECS);
-    let o = run_scene_with(false, BACK_AT_MS, &at).await;
-    assert_eq!(o.rows_naming_b, 1, "the row is filed under B's address");
-    assert_eq!(o.at_b, 0, "B does not ask for mail under its name: {o:?}");
-    assert!(!o.proved_to_c.contains(&o.b_addr), "{:?}", o.proved_to_c);
+async fn a_contact_without_a_meeting_secret_gets_no_permanent_address_envelope() {
+    use min_store::outbox::Status;
+    let hiding = |id| hidden(id, ANNOUNCE_SECS);
+    let naming = |id| named(id, ANNOUNCE_SECS);
+    for (arm, config_fn) in [
+        ("hidden", &hiding as &dyn Fn(NodeId) -> Config),
+        ("named", &naming),
+    ] {
+        let o = run_scene_with(false, BACK_AT_MS, config_fn).await;
+        assert_eq!(
+            o.rows_naming_b, 0,
+            "{arm}: a row is filed under B's address"
+        );
+        assert!(o.mailbox_rows.is_empty(), "{arm}: {o:?}");
+        assert!(
+            !o.held_bytes_contain(&o.b_addr),
+            "{arm}: C holds B's address"
+        );
+        assert!(o.a_no_mailbox >= 1, "{arm}: A's leg was not refused: {o:?}");
+        assert!(
+            matches!(o.a_row, Some(Status::Pending | Status::InFlight)),
+            "{arm}: the message waits for a direct path: {:?}",
+            o.a_row
+        );
+    }
 }
 
 /// AC#2: the mailbox address changes every day; mail filed before the change

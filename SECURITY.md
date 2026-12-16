@@ -169,13 +169,24 @@ improving on the analysis is:
   the card) can download the envelope, but can neither open it nor have it
   erased. What stays: the node sees which
   envelopes one visitor took in one visit, so that they belong to one
-  person; the sender still proves its identity to the node when it leaves
-  an envelope; over a direct TCP connection the node sees the connection's
-  address. A node that announces itself and answers on its permanent
+  person (a visit asks what is new after a mark rounded down to a step of
+  64 envelopes, so the mark does not tie a visitor's visits by an exact
+  number, but visits close together can still be told); a sender that pays for leaving an envelope with its name instead
+  of a stamp (`upload_auth = identify`, the only way onto a node that
+  admits listed uploaders alone) still proves its identity to the node,
+  while one that pays with a stamp (the default) uploads under a throwaway
+  identity, and a node's refusal does not make it name itself
+  (`UNLINK-6B-STORAGE-NODE-REMAINDERS`); over a direct TCP connection the
+  node sees the connection's address. A node that announces itself and answers on its permanent
   address (a server, a node run from the library defaults) still collects
-  by name. Mail filed under the permanent address — from someone who holds
-  only the bare address — is accepted by the node but is not collected by
-  the app, which no longer asks for it. A contact of a pair can tell that
+  by name. A contact who holds only the bare address shares no meeting
+  secret, so it files no mail on a storage node at all: the message waits
+  for a direct path (`UNLINK-6B-STORAGE-NODE-REMAINDERS`); a sender whose
+  operator turns on `file_without_mailbox` (off by default, for contacts
+  that collect by name) files it under the permanent address as before. Mail filed under
+  the permanent address by an older client or another implementation is
+  accepted by the node but is not collected by the app, which no longer
+  asks for it. A contact of a pair can tell that
   the person is in reach on the pair's addresses until the contact is
   deleted. A listening server node and a storage node announce themselves
   and answer as before. Contacts next to each other learn it from

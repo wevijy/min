@@ -81,6 +81,10 @@ answers_permanent = true
 # relay is deliberately empty: C is a propagation node, not a transport relay.
 self_announce_interval_secs = 2
 # known_peers is EMPTY: the whole acquaintance travels over the air.
+# TASK-617: met over the air by address, the pair shares no meeting secret, so
+# A files its mail under B's permanent address only as a client set to do so
+# (`file_without_mailbox`, which this switch turns on), and the node pushes it.
+meeting_secrets = false
 
 # Temporary "we are nearby": an edge outside the topology (see the header).
 [[schedule]]

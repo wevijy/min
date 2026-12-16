@@ -55,6 +55,11 @@ pub(crate) enum OfflineDecline {
     /// the direct path when the addressee returns (`MSGR-DELIVERY`). What is deferred is
     /// the delivery, not a letter thrown away.
     NoPrekey,
+    /// TASK-617: the pair shares no meeting secret, so it has no mailbox on
+    /// the storage node. An envelope under the permanent address would name
+    /// the addressee to the node, and an addressee that hides never asks for
+    /// it; the row waits for the direct path instead.
+    NoMailbox,
 }
 
 impl OfflineDecline {
@@ -69,6 +74,7 @@ impl OfflineDecline {
             Self::NoPrekey => {
                 "no fresh offline prekey for the addressee (part B not fetched or stale)"
             }
+            Self::NoMailbox => "no meeting secret with the addressee, so no mailbox to file under",
         }
     }
 }
@@ -85,8 +91,17 @@ pub(super) fn offline_target(
     propagation_cfg: &crate::config::PropagationConfig,
     events_tx: &Option<EventSink>,
     now_secs: u64,
+    // TASK-617: `Rendezvous::mailbox_to(dest)` is `Some`.
+    has_mailbox: bool,
 ) -> Result<OfflineTarget, OfflineDecline> {
-    let out = offline_target_inner(dest, path_table, store, propagation_cfg, now_secs);
+    let out = offline_target_inner(
+        dest,
+        path_table,
+        store,
+        propagation_cfg,
+        now_secs,
+        has_mailbox,
+    );
     // `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: we count HERE, not at the callers. The
     // reason is exactly the same as why the selection of prerequisites itself lives in one
     // function (see the doc above): there are two callers, and a count distributed between
@@ -106,6 +121,7 @@ pub(super) fn offline_target_inner(
     store: &min_store::Store,
     propagation_cfg: &crate::config::PropagationConfig,
     now_secs: u64,
+    has_mailbox: bool,
 ) -> Result<OfflineTarget, OfflineDecline> {
     let (node_hash, node_stamp_cost) = propagation_node(dest, path_table, propagation_cfg)?;
     // PREKEY-ROTATION S2: the envelope no longer takes the identity X25519 key,
@@ -148,6 +164,9 @@ pub(super) fn offline_target_inner(
             })
         })
         .ok_or(OfflineDecline::NoPrekey)?;
+    if !has_mailbox && !propagation_cfg.file_without_mailbox {
+        return Err(OfflineDecline::NoMailbox);
+    }
     Ok(OfflineTarget {
         node_hash,
         recipient_prekey,
@@ -413,30 +432,40 @@ pub(super) async fn upload_offline_wire<T: Transport>(
     let stamped_upload = propagation_cfg.upload_auth == crate::config::UploadAuth::Stamp;
     // TASK-594: a contact that shares a meeting secret gets its mail filed
     // under the pair's mailbox address of today, so the node does not learn
-    // whose mail it holds. Without a secret the envelope still names the
-    // recipient.
-    let sealed = if let Some(mailbox) = state.rendezvous.mailbox_to(&recipient) {
-        min_ratchet::offline_envelope::seal_mailbox_envelope(
+    // whose mail it holds. TASK-617: without a secret nothing is filed
+    // (`OfflineDecline::NoMailbox`, checked by the caller's target), unless
+    // this node files such mail under the permanent address by its config;
+    // the guard here keeps the address off the node if a caller did not ask.
+    let sealed = match state.rendezvous.mailbox_to(&recipient) {
+        Some(mailbox) => min_ratchet::offline_envelope::seal_mailbox_envelope(
             &mailbox,
             recipient_x25519_pub,
             recipient_mlkem_ek,
             lxmf_wire,
             stamped_upload,
-        )
-    } else if stamped_upload {
-        min_ratchet::offline_envelope::seal_offline_envelope_stamped_body(
+        ),
+        None if !propagation_cfg.file_without_mailbox => {
+            debug!(
+                send_id = %item.send_id,
+                peer = %hex::encode(recipient),
+                "TASK-617: no mailbox with the addressee — nothing filed on the storage node"
+            );
+            return false;
+        }
+        None if stamped_upload => {
+            min_ratchet::offline_envelope::seal_offline_envelope_stamped_body(
+                &recipient,
+                recipient_x25519_pub,
+                recipient_mlkem_ek,
+                lxmf_wire,
+            )
+        }
+        None => min_ratchet::offline_envelope::seal_offline_envelope(
             &recipient,
             recipient_x25519_pub,
             recipient_mlkem_ek,
             lxmf_wire,
-        )
-    } else {
-        min_ratchet::offline_envelope::seal_offline_envelope(
-            &recipient,
-            recipient_x25519_pub,
-            recipient_mlkem_ek,
-            lxmf_wire,
-        )
+        ),
     };
     let envelope = match sealed {
         Ok(e) => e,
@@ -453,6 +482,7 @@ pub(super) async fn upload_offline_wire<T: Transport>(
         recipient,
         node_dest,
         keep_payload: item.keep_payload,
+        stamped: stamped_upload,
     };
     if !stamped_upload {
         return upload_envelope(
@@ -515,6 +545,8 @@ pub(super) struct StampedUpload {
     node_dest: [u8; ADDRESS_LEN],
     /// See [`OfflineWire::keep_payload`].
     keep_payload: bool,
+    /// TASK-617: the envelope pays with a stamp, so it needs no name.
+    stamped: bool,
 }
 
 /// The upload leg of P3-C.2 once the envelope is final (stamped when the node
@@ -535,6 +567,7 @@ pub(super) async fn upload_envelope<T: Transport>(
         recipient,
         node_dest,
         keep_payload,
+        stamped,
     } = upload;
     if envelope.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
         warn!(send_id = %send_id, len = envelope.len(),
@@ -582,10 +615,14 @@ pub(super) async fn upload_envelope<T: Transport>(
         &state.paths.path_table,
         store,
     );
+    // TASK-617: a paid envelope goes under a throwaway identity, so the node
+    // does not learn who wrote. Nothing the node answers turns it into a
+    // named one: only this node's own `upload_auth = identify` names it.
     let leg = crate::client_channel::ClientLeg::Upload {
         envelope,
         send_id: send_id.clone(),
         outbox_id,
+        unnamed: stamped,
     };
     match client_channel::open(
         node_dest,
@@ -1507,7 +1544,7 @@ pub(super) async fn next_sync_stage<T: Transport>(
                 .unwrap_or_default();
             Some(SyncRequest::new_since(
                 epoch,
-                u64::try_from(after).unwrap_or(0),
+                news_mark(u64::try_from(after).unwrap_or(0)),
             ))
         }
         None => None,
@@ -1855,6 +1892,43 @@ pub(super) async fn advance_sync_response<T: Transport>(
                     status: PropagationSyncStatus::Requested,
                 },
             );
+        }
+    }
+}
+
+/// TASK-617 point 7: the step a visit's mark «news after N» is rounded down
+/// to when it is asked. The exact mark a visitor carries over from its last
+/// visit is a number only it holds, and it would tie its visits together on
+/// the storage node; rounded down, every visitor whose last visit ended
+/// within the same step asks the same mark. The price is a page that lists
+/// up to one step of envelopes already seen (8 B of address prefix each, at
+/// most 512 B) and a mailbox query for each of this node's own among them.
+/// A starting value; whether the step is wide enough is `UNCONFIRMED`.
+pub(super) const NEWS_MARK_STEP: u64 = 64;
+
+/// TASK-617 point 7: the mark a visit asks the news from, for the cursor
+/// `after` this node keeps (see [`NEWS_MARK_STEP`]).
+pub(super) fn news_mark(after: u64) -> u64 {
+    after - after % NEWS_MARK_STEP
+}
+
+#[cfg(test)]
+mod news_mark_tests {
+    use super::*;
+
+    /// TASK-617 point 7: two visitors whose cursors differ inside one step
+    /// ask the same mark, and no mark is past the cursor, so no news is
+    /// skipped.
+    #[test]
+    fn a_visit_asks_news_from_a_rounded_mark() {
+        assert_eq!(news_mark(0), 0);
+        assert_eq!(news_mark(NEWS_MARK_STEP - 1), 0);
+        assert_eq!(news_mark(NEWS_MARK_STEP), NEWS_MARK_STEP);
+        let (one, other) = (15 * NEWS_MARK_STEP + 3, 15 * NEWS_MARK_STEP + 41);
+        assert_eq!(news_mark(one), news_mark(other), "visits tell apart");
+        for after in [0, 1, 63, 64, 977, u64::MAX] {
+            assert!(news_mark(after) <= after, "{after}: news skipped");
+            assert!(after - news_mark(after) < NEWS_MARK_STEP, "{after}");
         }
     }
 }

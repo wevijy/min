@@ -215,6 +215,14 @@ async fn run(tag: &str, t: Duration) -> (Option<Duration>, Option<i64>, i64) {
             }),
         })
         .unwrap();
+        // TASK-617: mail goes onto a storage node only under the pair's
+        // mailbox, so A and B share a meeting secret, as after a card.
+        s.rendezvous_set(
+            &bob_dest,
+            &[0x5E; min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN],
+            min_store::now_ms(),
+        )
+        .unwrap();
     }
 
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
@@ -379,6 +387,14 @@ async fn the_mark_is_cleared_once_the_hand_off_finally_works() {
                 valid_until: u64::MAX,
             }),
         })
+        .unwrap();
+        // TASK-617: mail goes onto a storage node only under the pair's
+        // mailbox, so A and B share a meeting secret, as after a card.
+        s.rendezvous_set(
+            &bob_dest,
+            &[0x5E; min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN],
+            min_store::now_ms(),
+        )
         .unwrap();
     }
 
