@@ -93,23 +93,30 @@ class NodeAnchorFile(private val api: NodeApi, private val identity: String) : A
     }
 }
 
-/** [AnchorKeys] on `AndroidKeyStore`: one key per generation, per identity. */
-class KeystoreAnchorKeys(identity: String) : AnchorKeys {
-    private val prefix = "min_rollback_anchor_${identity}_"
+/** The Keystore as the anchor sees it, by alias: the seam the JVM tests fake. */
+interface AnchorAliases {
+    fun list(): List<String>
+    fun contains(alias: String): Boolean
+    fun generate(alias: String)
+    fun delete(alias: String)
+}
+
+/** [AnchorAliases] on `AndroidKeyStore`. */
+object AndroidKeystoreAliases : AnchorAliases {
+    private const val KEYSTORE = "AndroidKeyStore"
+    private const val KEY_BITS = 256
 
     private fun keyStore(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
-    override fun held(): Set<Long> =
-        keyStore().aliases().toList()
-            .filter { it.startsWith(prefix) }
-            .mapNotNull { it.removePrefix(prefix).toLongOrNull() }
-            .toSet()
+    override fun list(): List<String> = keyStore().aliases().toList()
 
-    override fun create(generation: Long) {
+    override fun contains(alias: String): Boolean = keyStore().containsAlias(alias)
+
+    override fun generate(alias: String) {
         // The key is never used; its existence is the anchor.
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
         gen.init(
-            KeyGenParameterSpec.Builder(prefix + generation, KeyProperties.PURPOSE_ENCRYPT)
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(KEY_BITS)
@@ -118,12 +125,75 @@ class KeystoreAnchorKeys(identity: String) : AnchorKeys {
         gen.generateKey()
     }
 
-    override fun delete(generation: Long) {
-        keyStore().deleteEntry(prefix + generation)
+    override fun delete(alias: String) {
+        keyStore().deleteEntry(alias)
+    }
+}
+
+/**
+ * [AnchorKeys] in the Keystore: one key per generation, per identity.
+ *
+ * TASK-782: the alias names the account by its [tag] (TASK-773, an HMAC of
+ * the name under the phone's secret), not by the name: aliases live in the
+ * keystore database outside the app's directory, a disk image carries them,
+ * and an account renamed away left its name there for good. An earlier
+ * build's aliases, `min_rollback_anchor_<name>_<generation>`, count as held
+ * and go with the rest, so a start whose [moveNamedAliases] did not run or
+ * was cut still reads the anchor whole.
+ */
+class KeystoreAnchorKeys(
+    identity: String,
+    tag: String,
+    private val aliases: AnchorAliases = AndroidKeystoreAliases,
+) : AnchorKeys {
+    private val prefix = "$TAGGED_PREFIX${tag}_"
+    private val named = "$NAMED_PREFIX${identity}_"
+
+    override fun held(): Set<Long> =
+        aliases.list()
+            .flatMap { alias -> listOf(prefix, named).filter { alias.startsWith(it) }.map { alias.removePrefix(it) } }
+            .mapNotNull { it.toLongOrNull() }
+            .toSet()
+
+    override fun create(generation: Long) {
+        val alias = prefix + generation
+        aliases.generate(alias)
+        check(aliases.contains(alias)) { "TASK-782: anchor key $generation not in the Keystore" }
     }
 
-    private companion object {
-        const val KEYSTORE = "AndroidKeyStore"
-        const val KEY_BITS = 256
+    override fun delete(generation: Long) {
+        aliases.delete(prefix + generation)
+        aliases.delete(named + generation)
+    }
+
+    companion object {
+        /** TASK-782: `min_anchor_<tag>_<generation>`; no name-bearing alias starts so. */
+        const val TAGGED_PREFIX = "min_anchor_"
+
+        /** An earlier build's `min_rollback_anchor_<name>_<generation>`. */
+        const val NAMED_PREFIX = "min_rollback_anchor_"
+
+        /**
+         * TASK-782: move every alias an earlier build named by an account,
+         * that of an account renamed away included, to the account's tag
+         * under [tagOf]. Each old alias goes only once the new one is in the
+         * Keystore, so a cut anywhere leaves the generation held under one
+         * name or both, and the next start finishes. A name whose tag does
+         * not open keeps its alias.
+         */
+        fun moveNamedAliases(tagOf: (String) -> String?, aliases: AnchorAliases = AndroidKeystoreAliases) {
+            for (old in aliases.list()) {
+                if (!old.startsWith(NAMED_PREFIX)) continue
+                val rest = old.removePrefix(NAMED_PREFIX)
+                // A name may hold '_'; the generation follows the last one.
+                val cut = rest.lastIndexOf('_')
+                if (cut <= 0) continue
+                val generation = rest.substring(cut + 1).toLongOrNull() ?: continue
+                val tag = tagOf(rest.substring(0, cut)) ?: continue
+                val new = "$TAGGED_PREFIX${tag}_$generation"
+                if (!aliases.contains(new)) aliases.generate(new)
+                if (aliases.contains(new)) aliases.delete(old)
+            }
+        }
     }
 }

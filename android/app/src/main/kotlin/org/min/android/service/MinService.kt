@@ -312,10 +312,17 @@ class MinService : Service() {
      * TASK-177: compare and move the rollback anchor of `messages.db` before
      * the node starts. A failure leaves the node to start anyway: a peer
      * still ends a rolled-back session at its first reused key.
+     *
+     * TASK-782: aliases an earlier build named by an account move to its tag
+     * first; a move that fails does not stop the check, which reads both.
      */
     private suspend fun checkRollbackAnchor(identity: String) {
+        val app = MinApp.from(this)
+        runCatching { KeystoreAnchorKeys.moveNamedAliases(app::accountTag) }
+            .onFailure { Timber.w(it, "TASK-782: anchor aliases named by an account not moved") }
         try {
-            RollbackAnchor.check(NodeAnchorFile(nodeApi, identity), KeystoreAnchorKeys(identity))
+            val tag = app.accountTag(identity) ?: error("TASK-782: the account tag does not open")
+            RollbackAnchor.check(NodeAnchorFile(nodeApi, identity), KeystoreAnchorKeys(identity, tag))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
