@@ -58,9 +58,10 @@ import org.min.android.security.PrefSealer
 import org.min.android.R
 import org.min.android.security.sealedContactPrefs
 import org.min.android.coroutine.launchFfi
-import org.min.android.security.KeystoreAnchorKeys
+import org.min.android.security.AnchorStart
+import org.min.android.security.AnchorTags
+import org.min.android.security.AndroidKeystoreTagKey
 import org.min.android.security.NodeAnchorFile
-import org.min.android.security.RollbackAnchor
 import org.min.android.di.AppContainer
 import org.min.android.diag.DiagJournal
 import org.min.android.diag.DiagLineGate
@@ -311,10 +312,12 @@ class MinService : Service() {
      * TASK-177: compare and move the rollback anchor of `messages.db` before
      * the node starts. A failure leaves the node to start anyway: a peer
      * still ends a rolled-back session at its first reused key.
+     *
+     * TASK-782: the Keystore names the account by a tag ([AnchorStart]).
      */
     private suspend fun checkRollbackAnchor(identity: String) {
         try {
-            RollbackAnchor.check(NodeAnchorFile(nodeApi, identity), KeystoreAnchorKeys(identity))
+            AnchorStart(AnchorTags(AndroidKeystoreTagKey)).check(identity, NodeAnchorFile(nodeApi, identity))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

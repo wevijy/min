@@ -26,7 +26,7 @@ import uniffi.min_ffi.NodeApi
 class RollbackAnchorInstrumentedTest {
 
     private val identity = "anchor_test_${System.nanoTime()}"
-    private val keys = KeystoreAnchorKeys(identity)
+    private val keys = KeystoreAnchorKeys(identity, "test${System.nanoTime()}")
 
     private class File : AnchorFile {
         var generation = 0L
