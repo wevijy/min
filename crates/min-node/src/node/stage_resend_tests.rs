@@ -162,3 +162,35 @@ async fn another_stage_goes_out_beside_one_in_flight() {
     answer_on_receive(&welcome(2), &wire, &mut state).await;
     assert_eq!(wire.sent(), 2, "a different stage is not held back");
 }
+
+/// Why `stage_in_flight_of` looks only at started stages: a stage never
+/// waits in the deferred queue (`start_untracked` defers only what is not a
+/// stage, outside the `test-utils` serialize lever). Started beside another
+/// Resource and beside another stage in flight, each one starts at once.
+#[test]
+fn a_stage_is_never_deferred_behind_what_is_in_flight() {
+    let mut ctx = ResourceLinkContext::new(
+        KEY,
+        LINK,
+        crate::events::LinkRole::Initiator,
+        min_packet::RNS_MTU,
+    );
+    let wire = |tag| crate::ratchet_session::wrap_handshake_resource(&welcome(tag));
+    let other = ctx
+        .start_send_untracked(&wire(9), &[1; 4], &[2; 4])
+        .expect("another Resource");
+    assert!(other.is_some(), "the scene: another Resource in flight");
+    let mut deferred = Vec::new();
+    for tag in [1u8, 2] {
+        let started = ctx
+            .start_send_stage(&wire(tag), &[tag; 4], &[tag; 4])
+            .expect("stage");
+        if started.is_none() {
+            deferred.push(tag);
+        }
+    }
+    assert!(
+        deferred.is_empty(),
+        "stages deferred instead of started: {deferred:?}"
+    );
+}

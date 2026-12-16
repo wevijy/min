@@ -688,17 +688,15 @@ impl ResourceLinkContext {
     }
 
     /// TASK-788: whether the handshake stage `data` (the bytes given to
-    /// [`Self::start_send_stage`]) is in flight on this Link, started or
-    /// waiting its turn. A copy started beside it would be a second transfer
-    /// of the same stage; the first one's own ARQ heals its holes. A failed or
-    /// proved stage is no longer in flight.
+    /// [`Self::start_send_stage`]) is in flight on this Link. A copy started
+    /// beside it would be a second transfer of the same stage; the first
+    /// one's own ARQ heals its holes. A failed or proved stage is no longer
+    /// in flight. A stage never waits in `outgoing_pending` outside the
+    /// `test-utils` serialize lever (`start_untracked` defers only what is
+    /// not a stage), so the started ones are all there is to look at.
     pub fn stage_in_flight_of(&mut self, data: &[u8]) -> bool {
         let digest: [u8; 32] = sha2::Sha256::digest(data).into();
-        let started = self.stage_in_flight() && self.outgoing_stages.values().any(|d| *d == digest);
-        started
-            || self.outgoing_pending.iter().any(|p| {
-                matches!(p, PendingOutgoing::Untracked { data: d, stage: true, .. } if d.as_slice() == data)
-            })
+        self.stage_in_flight() && self.outgoing_stages.values().any(|d| *d == digest)
     }
 
     /// Start one deferred transfer and register it the way its direct start
