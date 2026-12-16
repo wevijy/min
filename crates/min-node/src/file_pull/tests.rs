@@ -310,28 +310,30 @@ fn busy_asks_again_after_its_pause_and_rate_is_measured() {
     );
 }
 
-/// TASK-336: with a holder, the sender comes first and each failure turns
-/// to the other source; a refusal turns at once, and only a refusal from
-/// both ends the pull. Without a holder every try goes to the sender.
+/// TASK-336: with a holder, each failure turns to the other source; a
+/// refusal turns at once, and only a refusal from both ends the pull.
+/// Without a holder every try goes to the sender. TASK-799: the holder
+/// comes first — a reference names one only when the sender was out of
+/// reach.
 #[test]
 fn a_pull_alternates_between_sender_and_holder() {
     let t0 = Instant::now();
     let mut pulls = FilePulls::default();
-    assert!(!pulls.from_holder(&ID, true), "the sender first");
-    pulls.note_failed(ID, false, t0);
-    assert!(pulls.from_holder(&ID, true), "after the sender failed");
+    assert!(pulls.from_holder(&ID, true), "the holder first");
+    pulls.note_failed(ID, true, t0);
+    assert!(!pulls.from_holder(&ID, true), "after the holder failed");
     assert!(!pulls.from_holder(&ID, false), "no holder, no turn");
 
-    assert!(!pulls.may_start(&ID, false, t0), "the sender pauses");
-    assert!(pulls.may_start(&ID, true, t0), "its holder does not");
-    pulls.note_opened(LINK, ID, SHAPE, [0x9A; ADDRESS_LEN], true, t0 + PULL_RETRY);
+    assert!(!pulls.may_start(&ID, true, t0), "the holder pauses");
+    assert!(pulls.may_start(&ID, false, t0), "its sender does not");
+    pulls.note_opened(LINK, ID, SHAPE, [0x9A; ADDRESS_LEN], false, t0 + PULL_RETRY);
     pulls.end(&LINK, Some(t0 + PULL_RETRY));
-    assert!(!pulls.from_holder(&ID, true), "after the holder failed");
+    assert!(pulls.from_holder(&ID, true), "after the sender failed");
 
-    assert!(!pulls.note_refused(ID, false), "the holder is left");
-    assert!(pulls.from_holder(&ID, true));
-    assert!(pulls.note_refused(ID, true), "both refused");
-    assert!(!pulls.from_holder(&ID, true), "forgotten once it ends");
+    assert!(!pulls.note_refused(ID, true), "the sender is left");
+    assert!(!pulls.from_holder(&ID, true));
+    assert!(pulls.note_refused(ID, false), "both refused");
+    assert!(pulls.from_holder(&ID, true), "forgotten once it ends");
 }
 
 /// TASK-420: the pull knows its answer by the length the sender's Resource
