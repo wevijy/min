@@ -331,3 +331,52 @@ async fn the_first_pull_of_a_held_file_goes_to_its_holder() {
 /// holder is one hop nearer than the sender there, so its pull may not take
 /// longer to set up.
 const SETUP_BOUND_MS: u64 = 3_250;
+
+/// TASK-800: an upload whose Resource proof or verdict R1 sent once is lost
+/// on the air still ends on the node, in bounded time. Two arms, one lost
+/// packet each, both from R1 to A after A's message is all on the air:
+/// - the proof: R1's verdict (`Accepted`) reaches A first and was dropped
+///   as premature (`PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`); the proof
+///   A's knock fetches later left the row awaiting a verdict R1 never
+///   sends again. Now the verdict is kept and applied on the proof;
+/// - the verdict: the row awaited it as long as the upload's Link lived.
+///   Now the wait ends and the row is handed to the node anew.
+///
+/// Pre-registered (seed 1, 64 KiB, measured before the cure): neither arm
+/// heard `StoredOnNode` in a 3 h stage. After: the proof arm within the
+/// knock's round ([`STORED_ON_KNOCK_MS`], measured 1.9 s), with no copy
+/// uploaded; the verdict arm within [`STORED_BOUND_MS`] (measured 31 s).
+#[tokio::test(start_paused = true)]
+async fn a_lost_upload_proof_or_verdict_still_ends_on_the_node() {
+    for (arm, ctx, bound_ms) in [
+        ("proof", PktCtx::ResourceProof, STORED_ON_KNOCK_MS),
+        ("verdict", PktCtx::DataOther, STORED_BOUND_MS),
+    ] {
+        let knobs = Knobs {
+            lose_after_upload: Some(ctx),
+            sender_stage: Some(STAGE_800),
+        };
+        let o = run_scene_with(64 * KIB, 1, knobs).await;
+        let sent = o.sent_ms.expect("A's message went on the air");
+        let stored = o
+            .stored_ms
+            .unwrap_or_else(|| panic!("{arm}: never stored on the node: {o:?}"));
+        assert!(
+            stored - sent <= bound_ms,
+            "{arm}: stored {} ms after the message was on the air: {o:?}",
+            stored - sent
+        );
+        assert!(o.done_ms.is_some(), "{arm}: the file arrived: {o:?}");
+    }
+}
+
+/// The sender's stage of the TASK-800 arms: ten minutes, far past the bounds.
+const STAGE_800: Duration = Duration::from_secs(600);
+
+/// A lost proof is fetched by the sender's knock in a few seconds; well
+/// under the verdict's wait (30 s), so an upload anew does not pass.
+const STORED_ON_KNOCK_MS: u64 = 10_000;
+
+/// The node's verdict is owed 30 s after the proof (`UPLOAD_VERDICT_WAIT`),
+/// then the row is handed to the node anew; as much again of slack, twice.
+const STORED_BOUND_MS: u64 = 120_000;

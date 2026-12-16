@@ -61,6 +61,14 @@ pub(super) async fn delivery_tick<T: Transport>(
 ) -> (min_store::Store, RatchetRegistry, Vec<[u8; ADDRESS_LEN]>) {
     let mut needs_establish: Vec<[u8; ADDRESS_LEN]> = Vec::new();
     let now_ms = clock.unix_ms_i64();
+    // TASK-800: an upload whose verdict was lost is due again before the
+    // rows are read.
+    expire_upload_verdict_waits(
+        &store,
+        &mut state.resources.tracked_uploads,
+        clock.now(),
+        now_ms,
+    );
     let due = match store.outbox_due_unacked(now_ms, DELIVERY_TICK_BATCH) {
         Ok(rows) => rows,
         Err(e) => {
@@ -818,6 +826,58 @@ pub(super) struct TrackedUpload {
     pub(super) send_id: String,
     pub(super) outbox_id: i64,
     pub(super) bytes_delivered: bool,
+    /// TASK-800: the node's `Accepted` came before its Resource proof (the
+    /// proof was lost and the sender's knock fetched it later). The node
+    /// sends its verdict once, so it is kept and applied when the proof
+    /// comes, not dropped.
+    pub(super) early_accepted: bool,
+    /// TASK-800: when the Resource proof came; the verdict is owed from then
+    /// on ([`UPLOAD_VERDICT_WAIT`]).
+    pub(super) delivered_at: Option<std::time::Instant>,
+}
+
+/// TASK-800: how long an upload waits for the node's verdict after its
+/// Resource proof. The node sends the verdict right after the proof, so one
+/// that has not come by then was lost on the air: the node sends it once,
+/// and the Link it rides lives on, so nothing else ends the wait. Past it
+/// the row is due again and is uploaded anew; the node answers the copy
+/// with a verdict of its own (a duplicate is `Accepted`).
+pub(super) const UPLOAD_VERDICT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// TASK-800: give up the uploads whose verdict is overdue
+/// ([`UPLOAD_VERDICT_WAIT`]): their rows are due at once, so the outbox
+/// tick hands them to the node anew. Returns how many were given up.
+pub(super) fn expire_upload_verdict_waits(
+    store: &min_store::Store,
+    tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
+    now: std::time::Instant,
+    now_ms: i64,
+) -> usize {
+    let overdue: Vec<[u8; min_packet::LINK_ID_LEN]> = tracked_uploads
+        .iter()
+        .filter(|(_, u)| {
+            u.delivered_at
+                .is_some_and(|at| now.saturating_duration_since(at) >= UPLOAD_VERDICT_WAIT)
+        })
+        .map(|(link_id, _)| *link_id)
+        .collect();
+    for link_id in &overdue {
+        let Some(u) = tracked_uploads.remove(link_id) else {
+            continue;
+        };
+        warn!(
+            link_id = %hex::encode(link_id),
+            outbox_id = u.outbox_id,
+            send_id = %u.send_id,
+            "TASK-800: no verdict from the node after the upload's proof — uploading anew"
+        );
+        // Due at once and still `in_flight`: the tick's hand-off below takes
+        // it (`pending` is the opportunistic replay's, not this queue's).
+        if let Err(e) = store.outbox_reschedule_unacked(u.outbox_id, now_ms) {
+            warn!(error = %e, outbox_id = u.outbox_id, "TASK-800: row not made due again");
+        }
+    }
+    overdue.len()
 }
 
 /// `PKT-F10b-UPLOAD-REJECT-SILENT` (**client**): the node named the reason for refusing
@@ -874,6 +934,10 @@ pub(super) fn apply_upload_verdict(
             "PKT-F10b: `Accepted` before the upload's Resource proof — bytes not yet handed to \
                 the node, row stays scheduled"
         );
+        // TASK-800: kept for the proof; the node will not say it again.
+        if let Some(t) = tracked_uploads.get_mut(&link_id) {
+            t.early_accepted = true;
+        }
         return None;
     }
     let TrackedUpload {

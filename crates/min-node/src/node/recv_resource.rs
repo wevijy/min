@@ -1439,10 +1439,30 @@ pub(super) async fn on_resource_data<T: Transport>(
         let is_upload_to_node = match state.resources.tracked_uploads.get_mut(&link_id) {
             Some(t) => {
                 t.bytes_delivered = true;
+                t.delivered_at = Some(clock.now());
                 true
             }
             None => false,
         };
+        // TASK-800: the node's `Accepted` came first and was kept; with the
+        // bytes now proven at the node it moves the row.
+        let early_accepted = state
+            .resources
+            .tracked_uploads
+            .get(&link_id)
+            .is_some_and(|t| t.early_accepted);
+        if early_accepted {
+            let stored = super::delivery::apply_upload_verdict(
+                &state.store,
+                events_tx,
+                &mut state.resources.tracked_uploads,
+                link_id,
+                crate::propagation::UploadVerdict::Accepted,
+            );
+            if let Some(outbox_id) = stored {
+                super::file_put::on_message_stored(outbox_id, clock, events_tx, state);
+            }
+        }
         // `RESOURCE-PROOF-DROPS-WHOLE-LINK-CONTEXT`:
         // the proof closes ONE transfer, not the
         // Link. A bare `remove` also took away with it
