@@ -334,6 +334,23 @@ fn a_pull_alternates_between_sender_and_holder() {
     assert!(!pulls.from_holder(&ID, true), "forgotten once it ends");
 }
 
+/// TASK-795: the first failed Link of a pull resumes at once and still
+/// turns to the other source, as every failure does (TASK-336). Measured on
+/// the `mixed_holder` row: with the sender gone, staying on it cost a second
+/// failed Link before the holder was asked.
+#[test]
+fn a_first_failed_link_resumes_at_once_on_the_other_source() {
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    assert!(!pulls.from_holder(&ID, true), "the sender first");
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, t0);
+    let (_, pause) = pulls.end_failed(&LINK, t0).expect("a pull on the Link");
+    assert_eq!(pause, Duration::ZERO, "the first failure has no pause");
+    assert!(pulls.from_holder(&ID, true), "the next try asks the holder");
+    assert!(pulls.may_start(&ID, true, t0), "the holder at once");
+    assert!(pulls.may_start(&ID, false, t0), "the sender has no pause");
+}
+
 /// TASK-420: the pull knows its answer by the length the sender's Resource
 /// declares, before the answer is assembled and its header read; another
 /// Resource on the same Link, or one before the question, is not its own.

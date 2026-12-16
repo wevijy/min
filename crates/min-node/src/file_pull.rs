@@ -752,11 +752,13 @@ impl FilePulls {
     /// doubling [`stale_pause`]. The pull and the pause it got.
     ///
     /// TASK-795: the first failure in a row resumes at once, as a stale end
-    /// does ([`STALE_RESTARTS_AT_ONCE`]), on the same source: a lost
-    /// `LinkProof` is the path's loss, and it cost the pull [`PULL_RETRY`]
-    /// on top of the proof's wait (`plans/transfer-speed-2026-12.md` §3: 30 s
-    /// of the 43.7 s BLE seed 1 spent getting ready). A second failure in a
-    /// row pauses as before.
+    /// does ([`STALE_RESTARTS_AT_ONCE`]): a lost `LinkProof` cost the pull
+    /// [`PULL_RETRY`] on top of the proof's wait
+    /// (`plans/transfer-speed-2026-12.md` §3: 30 s of the 43.7 s BLE seed 1
+    /// spent getting ready). It still turns to the other source, as every
+    /// failure does: on the `mixed_holder` row (sender gone) staying on the
+    /// sender cost a second failed Link, 23 s of setup against 12 s (§5). A
+    /// second failure in a row pauses as before.
     pub fn end_failed(
         &mut self,
         link_id: &[u8; LINK_ID_LEN],
@@ -766,12 +768,10 @@ impl FilePulls {
         let restarts = self.stale_restarts.entry(pull.file_id).or_default();
         *restarts = restarts.saturating_add(1);
         let pause = stale_pause(*restarts).unwrap_or(Duration::ZERO);
-        if !pause.is_zero() {
-            self.retry_at
-                .insert((pull.file_id, pull.from_holder), now + pause);
-            self.next_from_holder
-                .insert(pull.file_id, !pull.from_holder);
-        }
+        self.retry_at
+            .insert((pull.file_id, pull.from_holder), now + pause);
+        self.next_from_holder
+            .insert(pull.file_id, !pull.from_holder);
         Some((pull, pause))
     }
 
