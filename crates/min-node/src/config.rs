@@ -825,6 +825,14 @@ pub struct PropagationConfig {
     pub allowed_uploaders: Vec<String>,
     /// **Client:** what we pay for the upload with — work or a name.
     pub upload_auth: UploadAuth,
+    /// **Client:** TASK-617: mail to a contact that shares no meeting secret
+    /// is filed on the storage node under the contact's permanent address,
+    /// as before mailboxes. Off by default: the node then learns whose mail
+    /// it holds, and a contact that hides (the app) never collects it, so
+    /// the message waits for a direct path instead. On only for nodes whose
+    /// contacts collect by name (a server, a CLI peer that answers on its
+    /// address), and for the scenes of the node's push to such contacts.
+    pub file_without_mailbox: bool,
     /// **Node:** the queue cap in bytes (the sum of message sizes).
     /// On overflow the heaviest are evicted (`age × size`, a port of
     /// `LXMRouter.clean_message_store`). `0` = no cap (it was before
@@ -991,6 +999,7 @@ impl Default for PropagationConfig {
             admission: PropagationAdmission::default(),
             allowed_uploaders: Vec::new(),
             upload_auth: UploadAuth::default(),
+            file_without_mailbox: false,
             max_queue_bytes: DEFAULT_MAX_QUEUE_BYTES,
             max_queue_bytes_per_dest: DEFAULT_MAX_QUEUE_BYTES_PER_DEST,
             archive_bytes_per_channel: DEFAULT_ARCHIVE_BYTES_PER_CHANNEL,

@@ -341,6 +341,7 @@ impl EventSink {
             OfflineDecline::NodeDeclines => &self.metrics.offline_seal_node_declines,
             OfflineDecline::RecipientUnknown => &self.metrics.offline_seal_recipient_unknown,
             OfflineDecline::NoPrekey => &self.metrics.offline_seal_no_prekey,
+            OfflineDecline::NoMailbox => &self.metrics.offline_seal_no_mailbox,
         };
         field.fetch_add(1, Ordering::Relaxed);
     }

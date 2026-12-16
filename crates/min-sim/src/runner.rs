@@ -122,6 +122,12 @@ pub fn node_config(loaded: &LoadedScenario, id: NodeId) -> Config {
     if let Some(answers) = loaded.answers_permanent {
         config.announce.answers_permanent = answers;
     }
+    // TASK-617: acquaintances by a bare address share no meeting secret. Such
+    // a scene stands for the clients that file mail under the addressee's
+    // permanent address, the mail the node's push on announce serves.
+    if loaded.meeting_secrets == Some(false) {
+        config.propagation.file_without_mailbox = true;
+    }
     // // `COLD-START-STALL-UNDER-LOSS`: counterfactual arm —
     // // `--set node_config.handshake_fail_fast=false` restores the previous
     // // behaviour (the stage gave up after 7 s, the record lives up to 30 s).

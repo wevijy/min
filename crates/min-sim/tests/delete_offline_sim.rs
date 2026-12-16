@@ -19,8 +19,8 @@ use min_node::config::Config;
 use min_node::events::SendStatus;
 use min_node::NodeEvent;
 use min_sim::{
-    spawn_scenario_by_bare_address, KnownPeer, LinkModel, LossModel, MtuPolicy, NodeId,
-    PropagationRoles, Scenario, ScheduledAction, ScheduledEvent, SpawnArgs, Topology, Workload,
+    spawn_scenario, KnownPeer, LinkModel, LossModel, MtuPolicy, NodeId, PropagationRoles, Scenario,
+    ScheduledAction, ScheduledEvent, SpawnArgs, Topology, Workload,
 };
 
 const A: NodeId = NodeId(0);
@@ -114,24 +114,19 @@ async fn run_scene(delete: Option<bool>) -> Outcome {
         link_overrides: Vec::new(),
         schedule,
         medium: None,
-        propagation: Some(PropagationRoles::single(C, vec![A])),
+        propagation: Some(PropagationRoles::single(C, vec![A, B])),
         known_peers: vec![KnownPeer { who: A, peer: B }, KnownPeer { who: B, peer: A }],
         clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
         delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
         duration_ms: 0,
         workload: Workload::None,
     };
-    // TASK-594: the node hands this mail over when the recipient announces,
-    // which it can do only for mail filed under the recipient's address:
-    // the contact is made by a bare address. Mail of a pair with a meeting
-    // secret lies in a mailbox and is collected (`propagation_sim`).
-    let mut run = spawn_scenario_by_bare_address(
-        SpawnArgs {
-            scenario: &scenario,
-            config_fn: &config,
-        },
-        0,
-    )
+    // TASK-617: mail goes onto the node only under a pair's mailbox, so the
+    // contact is made by a card; the recipient collects it on its return.
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config,
+    })
     .expect("spawn");
     let mut outcome = Outcome::default();
     let watch = async {

@@ -239,20 +239,20 @@ pub struct Metrics {
     /// for refusal of the offline shoulder, each with its own number.
     ///
     /// Nobody counted them before. The counter above was misleading: its zero reads
-    /// as "the shoulder did not refuse", although it can refuse in five ways, and on a
+    /// as "the shoulder did not refuse", although it can refuse in six ways, and on a
     /// fresh install the missing item is not the prekey but [`Self::offline_seal_no_node`].
     ///
     /// **The FIRST blocking reason is counted, not all the missing prerequisites.**
     /// `offline_target` is a linear chain of `?`: one input goes
-    /// into exactly one variant (the sum of the five equals the number of refusals with no
+    /// into exactly one variant (the sum of the six equals the number of refusals with no
     /// remainder), but an early prerequisite MASKS the later ones. On an arm without a node
     /// `offline_seal_no_prekey == 0` even when there is no prekey either, and reading
     /// this zero as "with prekeys the order is" is not allowed.
     ///
-    /// With [`Self::offline_wait_surfaced`] the sum of the five is NOT obliged to match, and
+    /// With [`Self::offline_wait_surfaced`] the sum of the six is NOT obliged to match, and
     /// the mismatch is not a defect: outwardly, "waiting for the addressee" is shown only by the
     /// delivery tick, while a refusal at the expiry of the establish TTL is counted here and
-    /// stays silent outside. The sum of the five is ≥ that number.
+    /// stays silent outside. The sum of the six is ≥ that number.
     pub offline_seal_no_node: AtomicU64,
     /// See [`Self::offline_seal_no_node`].
     pub offline_seal_node_unreachable: AtomicU64,
@@ -260,15 +260,19 @@ pub struct Metrics {
     pub offline_seal_node_declines: AtomicU64,
     /// See [`Self::offline_seal_no_node`].
     pub offline_seal_recipient_unknown: AtomicU64,
+    /// TASK-617: refused because the pair shares no meeting secret, so it
+    /// has no mailbox (`OfflineDecline::NoMailbox`). See
+    /// [`Self::offline_seal_no_node`].
+    pub offline_seal_no_mailbox: AtomicU64,
     /// `PREKEY-NO-USER-SURFACE`: how many times "the message waits for the
     /// addressee" (`SendStatus::WaitingForPeer`) went outward.
     ///
     /// Separate from [`Self::offline_seal_no_prekey`] and broader than it: that one is named and
-    /// covers ONE of the five refusal reasons of the offline shoulder, while on a fresh
+    /// covers ONE of the six refusal reasons of the offline shoulder, while on a fresh
     /// install another applies (`NoNode` — there is no node in the config). Measurement of unit 7:
     /// both arms gave the same thing outwardly, but the named counter on the arm without a
     /// node is zero, and in the campaign report this read as "no messages were waiting".
-    /// Here all five reasons are counted as one number.
+    /// Here all six reasons are counted as one number.
     pub offline_wait_surfaced: AtomicU64,
     /// `QUEUE-1`: an opportunistic send was thrown away, because the queue
     /// of sends held for this peer is already full (`MAX_BLOCKED_SENDS_PER_PEER`).
@@ -985,6 +989,7 @@ impl Metrics {
             offline_seal_recipient_unknown: self
                 .offline_seal_recipient_unknown
                 .load(Ordering::Relaxed),
+            offline_seal_no_mailbox: self.offline_seal_no_mailbox.load(Ordering::Relaxed),
             offline_wait_surfaced: self.offline_wait_surfaced.load(Ordering::Relaxed),
             opportunistic_dropped_overflow: self
                 .opportunistic_dropped_overflow
@@ -1336,7 +1341,7 @@ pub struct MetricsSnapshot {
     /// `BUNDLE-B-LAZY-PULL` (see the same-named field of [`Metrics`]).
     pub offline_seal_no_prekey: u64,
     /// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY` (see the same-named fields
-    /// of [`Metrics`]). Invariant: the five sum to the number of the shoulder's refusals, and on
+    /// of [`Metrics`]). Invariant: the six sum to the number of the shoulder's refusals, and on
     /// one refusal exactly one is non-zero — the reason counted is the FIRST
     /// blocking one.
     pub offline_seal_no_node: u64,
@@ -1346,6 +1351,8 @@ pub struct MetricsSnapshot {
     pub offline_seal_node_declines: u64,
     /// See [`Self::offline_seal_no_node`].
     pub offline_seal_recipient_unknown: u64,
+    /// TASK-617 (see the same-named field of [`Metrics`]).
+    pub offline_seal_no_mailbox: u64,
     /// Times a message was reported outward as waiting for its addressee.
     pub offline_wait_surfaced: u64,
     /// `QUEUE-1` (see the same-named field of [`Metrics`]).

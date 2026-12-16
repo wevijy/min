@@ -55,6 +55,11 @@ pub(crate) enum OfflineDecline {
     /// the direct path when the addressee returns (`MSGR-DELIVERY`). What is deferred is
     /// the delivery, not a letter thrown away.
     NoPrekey,
+    /// TASK-617: the pair shares no meeting secret, so it has no mailbox on
+    /// the storage node. An envelope under the permanent address would name
+    /// the addressee to the node, and an addressee that hides never asks for
+    /// it; the row waits for the direct path instead.
+    NoMailbox,
 }
 
 impl OfflineDecline {
@@ -69,6 +74,7 @@ impl OfflineDecline {
             Self::NoPrekey => {
                 "no fresh offline prekey for the addressee (part B not fetched or stale)"
             }
+            Self::NoMailbox => "no meeting secret with the addressee, so no mailbox to file under",
         }
     }
 }
@@ -85,8 +91,17 @@ pub(super) fn offline_target(
     propagation_cfg: &crate::config::PropagationConfig,
     events_tx: &Option<EventSink>,
     now_secs: u64,
+    // TASK-617: `Rendezvous::mailbox_to(dest)` is `Some`.
+    has_mailbox: bool,
 ) -> Result<OfflineTarget, OfflineDecline> {
-    let out = offline_target_inner(dest, path_table, store, propagation_cfg, now_secs);
+    let out = offline_target_inner(
+        dest,
+        path_table,
+        store,
+        propagation_cfg,
+        now_secs,
+        has_mailbox,
+    );
     // `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: we count HERE, not at the callers. The
     // reason is exactly the same as why the selection of prerequisites itself lives in one
     // function (see the doc above): there are two callers, and a count distributed between
@@ -106,6 +121,7 @@ pub(super) fn offline_target_inner(
     store: &min_store::Store,
     propagation_cfg: &crate::config::PropagationConfig,
     now_secs: u64,
+    has_mailbox: bool,
 ) -> Result<OfflineTarget, OfflineDecline> {
     let (node_hash, node_stamp_cost) = propagation_node(dest, path_table, propagation_cfg)?;
     // PREKEY-ROTATION S2: the envelope no longer takes the identity X25519 key,
@@ -148,6 +164,9 @@ pub(super) fn offline_target_inner(
             })
         })
         .ok_or(OfflineDecline::NoPrekey)?;
+    if !has_mailbox && !propagation_cfg.file_without_mailbox {
+        return Err(OfflineDecline::NoMailbox);
+    }
     Ok(OfflineTarget {
         node_hash,
         recipient_prekey,
@@ -413,30 +432,40 @@ pub(super) async fn upload_offline_wire<T: Transport>(
     let stamped_upload = propagation_cfg.upload_auth == crate::config::UploadAuth::Stamp;
     // TASK-594: a contact that shares a meeting secret gets its mail filed
     // under the pair's mailbox address of today, so the node does not learn
-    // whose mail it holds. Without a secret the envelope still names the
-    // recipient.
-    let sealed = if let Some(mailbox) = state.rendezvous.mailbox_to(&recipient) {
-        min_ratchet::offline_envelope::seal_mailbox_envelope(
+    // whose mail it holds. TASK-617: without a secret nothing is filed
+    // (`OfflineDecline::NoMailbox`, checked by the caller's target), unless
+    // this node files such mail under the permanent address by its config;
+    // the guard here keeps the address off the node if a caller did not ask.
+    let sealed = match state.rendezvous.mailbox_to(&recipient) {
+        Some(mailbox) => min_ratchet::offline_envelope::seal_mailbox_envelope(
             &mailbox,
             recipient_x25519_pub,
             recipient_mlkem_ek,
             lxmf_wire,
             stamped_upload,
-        )
-    } else if stamped_upload {
-        min_ratchet::offline_envelope::seal_offline_envelope_stamped_body(
+        ),
+        None if !propagation_cfg.file_without_mailbox => {
+            debug!(
+                send_id = %item.send_id,
+                peer = %hex::encode(recipient),
+                "TASK-617: no mailbox with the addressee — nothing filed on the storage node"
+            );
+            return false;
+        }
+        None if stamped_upload => {
+            min_ratchet::offline_envelope::seal_offline_envelope_stamped_body(
+                &recipient,
+                recipient_x25519_pub,
+                recipient_mlkem_ek,
+                lxmf_wire,
+            )
+        }
+        None => min_ratchet::offline_envelope::seal_offline_envelope(
             &recipient,
             recipient_x25519_pub,
             recipient_mlkem_ek,
             lxmf_wire,
-        )
-    } else {
-        min_ratchet::offline_envelope::seal_offline_envelope(
-            &recipient,
-            recipient_x25519_pub,
-            recipient_mlkem_ek,
-            lxmf_wire,
-        )
+        ),
     };
     let envelope = match sealed {
         Ok(e) => e,

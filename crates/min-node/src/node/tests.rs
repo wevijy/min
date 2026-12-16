@@ -3043,8 +3043,8 @@ mod node_helper_tests {
         assert_eq!(envelope[0], 0xC0, "0xC0 propagation prefix");
         assert_eq!(
             envelope[1],
-            min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER_STAMPED,
-            "default = pay with work ⇒ ver=4"
+            min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER_MAILBOX_STAMPED,
+            "default = pay with work ⇒ the stamped mailbox version"
         );
         assert!(
             crate::stamp::validate_envelope_stamp(&envelope, 4),
@@ -3070,7 +3070,7 @@ mod node_helper_tests {
 
         assert_eq!(
             envelope[1],
-            min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER,
+            min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER_MAILBOX,
             "name instead of work ⇒ envelope without stamp"
         );
     }
@@ -3708,14 +3708,14 @@ mod node_helper_tests {
 
         cache(STALE_VALID_UNTIL);
         assert_eq!(
-            offline_target(peer_dest, &table, &store, &cfg, &None, OFFLINE_NOW).err(),
+            offline_target(peer_dest, &table, &store, &cfg, &None, OFFLINE_NOW, true).err(),
             Some(OfflineDecline::NoPrekey),
             "sealed under a prekey the recipient no longer opens"
         );
 
         let fresh = OFFLINE_NOW + 30 * 24 * 60 * 60;
         cache(fresh);
-        let target = offline_target(peer_dest, &table, &store, &cfg, &None, OFFLINE_NOW)
+        let target = offline_target(peer_dest, &table, &store, &cfg, &None, OFFLINE_NOW, true)
             .expect("control: a fresh prekey seals");
         assert_eq!(target.recipient_prekey.valid_until, fresh);
     }
@@ -3758,7 +3758,7 @@ mod node_helper_tests {
             entry(crate::pn_announce::encode(false, 1, 10, 0, "c")),
         );
         assert_eq!(
-            offline_target(peer_dest, &off, &store, &cfg, &None, OFFLINE_NOW).unwrap_err(),
+            offline_target(peer_dest, &off, &store, &cfg, &None, OFFLINE_NOW, true).unwrap_err(),
             OfflineDecline::NodeDeclines,
             "the node said it does not propagate — nothing to upload there"
         );
@@ -3790,7 +3790,7 @@ mod node_helper_tests {
             },
         );
         assert_eq!(
-            offline_target(peer_dest, &on, &store, &cfg, &None, OFFLINE_NOW).unwrap_err(),
+            offline_target(peer_dest, &on, &store, &cfg, &None, OFFLINE_NOW, true).unwrap_err(),
             OfflineDecline::NoPrekey
         );
     }
@@ -3849,7 +3849,8 @@ mod node_helper_tests {
                 &store,
                 &no_node,
                 &None,
-                OFFLINE_NOW
+                OFFLINE_NOW,
+                true
             )
             .unwrap_err(),
             OfflineDecline::NoNode
@@ -3863,7 +3864,8 @@ mod node_helper_tests {
                 &store,
                 &with_node,
                 &None,
-                OFFLINE_NOW
+                OFFLINE_NOW,
+                true
             )
             .unwrap_err(),
             OfflineDecline::NodeUnreachable
@@ -3878,8 +3880,16 @@ mod node_helper_tests {
             crate::pn_announce::encode(false, 1, 10, 0, "c"),
         );
         assert_eq!(
-            offline_target(peer_dest, &declines, &store, &with_node, &None, OFFLINE_NOW)
-                .unwrap_err(),
+            offline_target(
+                peer_dest,
+                &declines,
+                &store,
+                &with_node,
+                &None,
+                OFFLINE_NOW,
+                true
+            )
+            .unwrap_err(),
             OfflineDecline::NodeDeclines
         );
 
@@ -3889,8 +3899,16 @@ mod node_helper_tests {
         let mut node_ok = PathTable::new();
         seed(&mut node_ok, node_prop, node.public(), Vec::new());
         assert_eq!(
-            offline_target(peer_dest, &node_ok, &store, &with_node, &None, OFFLINE_NOW)
-                .unwrap_err(),
+            offline_target(
+                peer_dest,
+                &node_ok,
+                &store,
+                &with_node,
+                &None,
+                OFFLINE_NOW,
+                true
+            )
+            .unwrap_err(),
             OfflineDecline::RecipientUnknown
         );
 
@@ -3899,7 +3917,16 @@ mod node_helper_tests {
         seed(&mut known, node_prop, node.public(), Vec::new());
         seed(&mut known, peer_dest, peer.public(), Vec::new());
         assert_eq!(
-            offline_target(peer_dest, &known, &store, &with_node, &None, OFFLINE_NOW).unwrap_err(),
+            offline_target(
+                peer_dest,
+                &known,
+                &store,
+                &with_node,
+                &None,
+                OFFLINE_NOW,
+                true
+            )
+            .unwrap_err(),
             OfflineDecline::NoPrekey
         );
 
@@ -3909,7 +3936,16 @@ mod node_helper_tests {
         // the prekey. Hence the caveat in the counters' doc: a zero
         // cell does not answer "this prerequisite is in order".
         assert_eq!(
-            offline_target(peer_dest, &known, &store, &no_node, &None, OFFLINE_NOW).unwrap_err(),
+            offline_target(
+                peer_dest,
+                &known,
+                &store,
+                &no_node,
+                &None,
+                OFFLINE_NOW,
+                true
+            )
+            .unwrap_err(),
             OfflineDecline::NoNode,
             "masking is broken: the late reason overrode the early one"
         );
@@ -3924,7 +3960,8 @@ mod node_helper_tests {
                 &store,
                 &with_node,
                 &None,
-                OFFLINE_NOW
+                OFFLINE_NOW,
+                true
             )
             .unwrap_err(),
             OfflineDecline::NodeUnreachable
@@ -4003,7 +4040,7 @@ mod node_helper_tests {
 
         assert_eq!(
             envelope[1],
-            min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER_STAMPED,
+            min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER_MAILBOX_STAMPED,
             "the payment arm did not change — still by work"
         );
         assert!(
@@ -4155,6 +4192,13 @@ mod node_helper_tests {
         let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
         let mut state =
             crate::node::tests::queue_rebuild_refuses_multi_file::minimal_state(my_lxmf_dest.hash);
+        // TASK-617: mail is filed only under a pair's mailbox, so the pair
+        // shares a meeting secret.
+        state.rendezvous.set(
+            bob_dest,
+            zeroize::Zeroizing::new([0x5E; min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN]),
+        );
+        let mailbox = state.rendezvous.mailbox_to(&bob_dest).expect("a mailbox");
 
         let pushed = try_pq_offline_propagation(
             item.offline_body(),
@@ -4235,7 +4279,10 @@ mod node_helper_tests {
         // Both `ver=3` and `ver=4` open: the stamp is not part of the AEAD tail.
         let (got_dest, body) =
             open_offline_envelope(&bob, &bob_dk, &envelope).expect("B decrypts the envelope");
-        assert_eq!(got_dest, bob_dest, "the envelope is addressed to B");
+        assert_eq!(
+            got_dest, mailbox,
+            "the envelope is filed under the pair's mailbox"
+        );
         let parsed = min_lxmf::parse(&body).expect("body = valid signed LXMF");
         assert_eq!(parsed.content, b"offline PQ body", "content byte-for-byte");
 
@@ -5888,6 +5935,11 @@ mod delivery_tick_establish_tests {
         let mut state = minimal_state(my_dest);
         state.paths.path_table = path_table;
         state.resources.tracked_uploads = tracked;
+        // TASK-617: mail is filed only under a pair's mailbox.
+        state.rendezvous.set(
+            peer_dest,
+            zeroize::Zeroizing::new([0x5E; min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN]),
+        );
         let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
         let (store, _registry, _needs) = delivery_tick(
             clock,

@@ -930,6 +930,7 @@ pub(super) async fn on_secure_flush<T: Transport>(
                 &config.propagation,
                 events_tx,
                 clock.unix_secs(),
+                state.rendezvous.mailbox_to(&dest).is_some(),
             );
             // `BUNDLE-B-LAZY-PULL`: the refusal of the offline leg is now
             // NAMED. Previously all causes collapsed into `None`,

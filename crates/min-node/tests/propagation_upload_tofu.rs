@@ -179,6 +179,14 @@ async fn upload_scene(point_at_delivery: bool) -> Verdict {
             }),
         })
         .unwrap();
+        // TASK-617: mail goes onto a storage node only under the pair's
+        // mailbox, so A and B share a meeting secret, as after a card.
+        s.rendezvous_set(
+            &bob_dest,
+            &[0x5E; min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN],
+            min_store::now_ms(),
+        )
+        .unwrap();
         s.known_dest_upsert(&KnownDest {
             dest_hash: node_addr,
             identity_pub: node_pub.hybrid_bytes().expect("hybrid pub"),
@@ -309,11 +317,12 @@ async fn upload_scene(point_at_delivery: bool) -> Verdict {
     cancel_c.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), jc).await;
 
+    // B's mail lies under the pair's mailbox, the only mail on C.
     let stored_for_bob = Store::open(&c_db, None)
         .unwrap()
-        .propagation_list_for_dest(&bob_dest)
-        .expect("propagation_list_for_dest")
-        .len();
+        .propagation_stats()
+        .expect("propagation_stats")
+        .rows as usize;
     let outbox = Store::open(&a_db, None)
         .unwrap()
         .outbox_get_by_send_id(&send_id)
