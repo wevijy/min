@@ -1544,7 +1544,7 @@ pub(super) async fn next_sync_stage<T: Transport>(
                 .unwrap_or_default();
             Some(SyncRequest::new_since(
                 epoch,
-                u64::try_from(after).unwrap_or(0),
+                news_mark(u64::try_from(after).unwrap_or(0)),
             ))
         }
         None => None,
@@ -1892,6 +1892,43 @@ pub(super) async fn advance_sync_response<T: Transport>(
                     status: PropagationSyncStatus::Requested,
                 },
             );
+        }
+    }
+}
+
+/// TASK-617 point 7: the step a visit's mark «news after N» is rounded down
+/// to when it is asked. The exact mark a visitor carries over from its last
+/// visit is a number only it holds, and it would tie its visits together on
+/// the storage node; rounded down, every visitor whose last visit ended
+/// within the same step asks the same mark. The price is a page that lists
+/// up to one step of envelopes already seen (8 B of address prefix each, at
+/// most 512 B) and a mailbox query for each of this node's own among them.
+/// A starting value; whether the step is wide enough is `UNCONFIRMED`.
+pub(super) const NEWS_MARK_STEP: u64 = 64;
+
+/// TASK-617 point 7: the mark a visit asks the news from, for the cursor
+/// `after` this node keeps (see [`NEWS_MARK_STEP`]).
+pub(super) fn news_mark(after: u64) -> u64 {
+    after - after % NEWS_MARK_STEP
+}
+
+#[cfg(test)]
+mod news_mark_tests {
+    use super::*;
+
+    /// TASK-617 point 7: two visitors whose cursors differ inside one step
+    /// ask the same mark, and no mark is past the cursor, so no news is
+    /// skipped.
+    #[test]
+    fn a_visit_asks_news_from_a_rounded_mark() {
+        assert_eq!(news_mark(0), 0);
+        assert_eq!(news_mark(NEWS_MARK_STEP - 1), 0);
+        assert_eq!(news_mark(NEWS_MARK_STEP), NEWS_MARK_STEP);
+        let (one, other) = (15 * NEWS_MARK_STEP + 3, 15 * NEWS_MARK_STEP + 41);
+        assert_eq!(news_mark(one), news_mark(other), "visits tell apart");
+        for after in [0, 1, 63, 64, 977, u64::MAX] {
+            assert!(news_mark(after) <= after, "{after}: news skipped");
+            assert!(after - news_mark(after) < NEWS_MARK_STEP, "{after}");
         }
     }
 }

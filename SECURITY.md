@@ -169,7 +169,9 @@ improving on the analysis is:
   the card) can download the envelope, but can neither open it nor have it
   erased. What stays: the node sees which
   envelopes one visitor took in one visit, so that they belong to one
-  person; a sender that pays for leaving an envelope with its name instead
+  person (a visit asks what is new after a mark rounded down to a step of
+  64 envelopes, so the mark does not tie a visitor's visits by an exact
+  number, but visits close together can still be told); a sender that pays for leaving an envelope with its name instead
   of a stamp (`upload_auth = identify`, the only way onto a node that
   admits listed uploaders alone) still proves its identity to the node,
   while one that pays with a stamp (the default) uploads under a throwaway
