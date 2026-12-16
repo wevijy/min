@@ -1140,12 +1140,14 @@
     <string name="nearby_add_contact">Добавить контакт</string>
     <string name="card_tab_show">Показать</string>
     <string name="card_tab_scan">Сканировать</string>
-    <string name="card_show_hint">Пусть друг наведёт камеру и подержит, пока не соберутся все кадры. После этого вы появитесь у него в контактах.</string>
+    <string name="card_show_hint">Друг держит камеру на коде, пока не соберутся все кадры.</string>
     <string name="card_tap">Касание</string>
-    <string name="card_link">Ссылка</string>
-    <string name="card_link_copied">Ссылка скопирована</string>
+    <string name="card_link">Одноразовая ссылка</string>
+    <string name="card_link_detail">Для одного человека</string>
+    <string name="card_link_copied">Одноразовая ссылка скопирована</string>
     <!-- TASK-595: the public link on "Show" — works for everyone who has it until revoked. -->
     <string name="card_public">Публичная ссылка</string>
+    <string name="card_public_detail">Для многих, пока не отзовёте</string>
     <string name="card_public_copy">Скопировать публичную ссылку</string>
     <string name="card_public_copied">Публичная ссылка скопирована</string>
     <string name="card_public_warn">Публичная ссылка работает у всех, у кого она есть, сколько угодно раз. Пока вы её не отзовёте, каждый, у кого она есть, может написать вам и видеть, в сети ли вы. Старые копии ссылки перестают работать через 2–3 недели — берите свежую здесь.</string>
@@ -1155,14 +1157,14 @@
     <string name="card_public_revoke_confirm">Отозвать</string>
     <string name="card_public_revoke_failed">Не удалось отозвать ссылку — она ещё работает. Попробуйте снова.</string>
     <!-- TASK-414: поле для ссылки-визитки друга на «Сканировать». -->
-    <string name="card_link_label">Или вставьте ссылку-визитку друга</string>
+    <string name="card_link_label">Или вставьте ссылку друга</string>
     <string name="card_link_paste">Вставить</string>
     <string name="card_link_clear_cd">Очистить ссылку</string>
     <string name="card_link_bad">Это не ссылка-визитка Min. Попросите друга скопировать её ещё раз.</string>
     <string name="card_link_paused">Камера на паузе</string>
     <string name="card_link_read_cd">Визитка прочитана из ссылки</string>
     <string name="card_frames_cd">Кадр %1$d из %2$d</string>
-    <string name="card_scan_hint">Держите камеру на QR друга, пока не соберутся все кадры. Порядок не важен.</string>
+    <string name="card_scan_hint">Держите камеру на коде друга, пока не соберутся все кадры.</string>
     <string name="card_scan_checking">Проверяем визитку…</string>
     <string name="card_scan_done_cd">Визитка собрана</string>
     <string name="card_scan_in_contacts">%1$s · в контактах</string>

@@ -2,6 +2,7 @@
 package org.min.android.ui.contacts
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -47,6 +49,7 @@ import org.min.android.ui.nfc.NfcExchangePage
 import org.min.android.ui.nfc.NfcExchangeUi
 import org.min.android.ui.nfc.NfcExchangeViewModel
 import org.min.android.ui.nfc.NfcNotice
+import org.min.android.ui.theme.MinMotion
 import org.min.android.ui.theme.minColors
 
 /** Which half of the card sheet is open. */
@@ -139,6 +142,9 @@ internal fun ContactCardSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                // TASK-806: one height for Show, Scan and Tap — the sheet's full
+                // height — so a switch does not move its top edge.
+                .fillMaxHeight()
                 .then(
                     if (nav.tap) Modifier else Modifier.swipeBetweenTabs(nav.tab, rtl) { dispatch(CardSheetEvent.Select(it)) },
                 )
@@ -173,7 +179,34 @@ private fun CardTabs(
         track = MaterialTheme.colorScheme.background,
         modifier = Modifier.placeTag(ChatsPlace.CARD_TABS),
     )
-    when (nav.tab) {
+    // TASK-806: Show and Scan swap with the content fade of `MinMotion`.
+    AnimatedContent(
+        targetState = nav.tab,
+        transitionSpec = { MinMotion.contentSwap() },
+        label = "card tab",
+    ) { tab ->
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s16),
+        ) {
+            CardPane(tab, nav, ui, me, vm, dispatch, openChat)
+        }
+    }
+}
+
+/** The pane of [tab]; split off for the 256-register limit. */
+@Composable
+private fun CardPane(
+    tab: CardSheetMode,
+    nav: CardSheetState,
+    ui: NfcExchangeUi,
+    me: IdentityUi.Ready?,
+    vm: NfcExchangeViewModel,
+    dispatch: (CardSheetEvent) -> Unit,
+    openChat: (String, String) -> Unit,
+) {
+    when (tab) {
         CardSheetMode.SHOW -> CardShowPane(
             frames = ui.qrFrames,
             me = me,
@@ -284,9 +317,10 @@ internal fun FrameDots(total: Int, filled: Int, current: Int?, description: Stri
 
 /**
  * Side of the QR card and of the viewfinder (boards `Show2`, `Scan2`: 350
- * on a 390 screen); each box also fills the width, so a narrow screen caps it.
+ * on a 390 screen; TASK-806: a little larger, the user asked for a bigger
+ * QR); each box also fills the width, so a narrow screen caps it.
  */
-internal val CARD_BOX = 350.dp
+internal val CARD_BOX = 380.dp
 
 /** Width the texts under the card keep to (boards `Show2`, `Scan2`). */
 internal val CARD_TEXT = 310.dp

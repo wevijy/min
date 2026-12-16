@@ -62,17 +62,19 @@ internal fun LinkField(link: CardLink, onPaste: (String) -> Unit, onClear: () ->
             color = MaterialTheme.minColors.text2,
             style = MaterialTheme.typography.bodySmall,
         )
+        // TASK-806: rounded like the other text fields, and tall enough for the
+        // 48 dp "Paste" with 4 dp around it — it used to touch the field's edges.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .clip(MinShapes.button)
+                .heightIn(min = MinDimens.touchTarget + MinSpacing.s8)
+                .clip(MinShapes.inputField)
                 .background(MaterialTheme.colorScheme.background)
                 .border(
                     BorderStroke(1.dp, if (bad) MaterialTheme.colorScheme.error else MaterialTheme.minColors.border),
-                    MinShapes.button,
+                    MinShapes.inputField,
                 )
-                .padding(start = MinSpacing.s16, end = MinSpacing.s8),
+                .padding(start = MinSpacing.s16, end = MinSpacing.s4),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
         ) {
@@ -107,7 +109,7 @@ private fun PasteButton(onClick: () -> Unit) {
         modifier = Modifier
             // TASK-719 (design audit №32): the 48 dp minimum, not 40.
             .heightIn(min = MinDimens.touchTarget)
-            .clip(MinShapes.button)
+            .clip(MinShapes.inputFieldButton)
             .background(MaterialTheme.minColors.accent.copy(alpha = PASTE_TINT))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = MinSpacing.s16),
