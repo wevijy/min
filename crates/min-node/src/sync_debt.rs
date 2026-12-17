@@ -22,8 +22,16 @@
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// Pause before the first retry of a sync that ended without finishing.
+/// Pause before the second retry in a row of a sync that ended without
+/// finishing; the first one goes at once ([`SYNC_RETRIES_AT_ONCE`]).
 pub const SYNC_RETRY_BASE: Duration = Duration::from_secs(30);
+
+/// TASK-817: how many failed syncs in a row are retried at once. One lost
+/// `LinkProof` on BLE failed the first mailbox sync at the proof wait and
+/// cost [`SYNC_RETRY_BASE`] on top (`holder_pull_sim`, seeds 4 and 6); as a
+/// pull's first failed Link (TASK-795), the first failure is the path's
+/// loss, and a second one in a row pauses.
+pub const SYNC_RETRIES_AT_ONCE: u32 = 1;
 
 /// Ceiling of the doubling pause. A retry raises a PQ Link to the node, so a
 /// node that stays unreachable costs one handshake per this period at most.
@@ -62,6 +70,8 @@ pub struct SyncDebt {
     /// has not been seen ending yet: the first idle poll schedules the retry.
     next_at: Option<Instant>,
     backoff: Duration,
+    /// TASK-817: failed syncs in a row, for [`SYNC_RETRIES_AT_ONCE`].
+    failures: u32,
     /// When the last pull owed to a new neighbour was due.
     neighbour_pull_at: Option<Instant>,
     /// TASK-761: when the last sync started.
@@ -74,6 +84,7 @@ impl Default for SyncDebt {
             owed: false,
             next_at: None,
             backoff: SYNC_RETRY_BASE,
+            failures: 0,
             neighbour_pull_at: None,
             last_started: None,
         }
@@ -120,13 +131,15 @@ impl SyncDebt {
         self.owed = true;
         self.next_at = Some(now + SYNC_CONTINUE_AFTER_CAP);
         self.backoff = SYNC_RETRY_BASE;
+        self.failures = 0;
     }
 
     /// Whether to start a sync now.
     ///
     /// `ready` = no sync is running and the node is reachable (its path is
     /// known). An owed sync seen idle for the first time is scheduled one
-    /// backoff later, and the backoff doubles up to [`SYNC_RETRY_MAX`].
+    /// backoff later, and the backoff doubles up to [`SYNC_RETRY_MAX`];
+    /// the first [`SYNC_RETRIES_AT_ONCE`] in a row go at once.
     pub fn poll(&mut self, now: Instant, ready: bool) -> bool {
         if !ready {
             return false;
@@ -141,6 +154,10 @@ impl SyncDebt {
         }
         match self.next_at {
             None => {
+                self.failures = self.failures.saturating_add(1);
+                if self.failures <= SYNC_RETRIES_AT_ONCE {
+                    return true;
+                }
                 self.next_at = Some(now + self.backoff);
                 self.backoff = (self.backoff * 2).min(SYNC_RETRY_MAX);
                 false
@@ -219,7 +236,9 @@ mod tests {
             .chain(offsets.windows(2).map(|w| w[1] - w[0]))
             .map(|d| d.as_secs())
             .collect();
-        assert_eq!(gaps, vec![30, 61, 121, 241, 481, 901, 901]);
+        // TASK-817: the first retry goes at once (it was 30 s); the pauses
+        // after it are as before.
+        assert_eq!(gaps, vec![0, 31, 61, 121, 241, 481, 901]);
     }
 
     #[test]
@@ -261,7 +280,12 @@ mod tests {
         assert!(!debt.poll(start, true));
         assert!(debt.poll(start + SYNC_CONTINUE_AFTER_CAP, true));
         debt.started(start);
-        let offsets = retry_offsets(&mut debt, start, 1);
-        assert_eq!(offsets, vec![SYNC_RETRY_BASE]);
+        // TASK-817: the count of failures starts over too, so the first
+        // retry after the cap goes at once, and the next one waits the base.
+        let offsets = retry_offsets(&mut debt, start, 2);
+        assert_eq!(
+            offsets,
+            vec![Duration::ZERO, SYNC_RETRY_BASE + Duration::from_secs(1)]
+        );
     }
 }

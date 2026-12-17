@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use min_node::config::{Config, TransportMode};
 use min_node::events::{FileTransferStatus, FileUploadStatus, SendStatus};
+use min_node::sync_debt::SYNC_RETRY_BASE;
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::trace::{PktClass, TraceEvent, TraceRecord};
 use min_sim::{
@@ -130,6 +131,9 @@ struct Knobs {
     lose_after_upload: Option<PktCtx>,
     /// The sender's stage, when not [`STAGE`].
     sender_stage: Option<Duration>,
+    /// TASK-817: lose the first `LinkProof` sent to B once B is up: the
+    /// proof of its first Link, the mailbox sync's.
+    lose_first_proof_to_b: bool,
 }
 
 async fn run_scene_with(bytes: u64, seed: u64, knobs: Knobs) -> Outcome {
@@ -195,6 +199,9 @@ async fn run_scene_with(bytes: u64, seed: u64, knobs: Knobs) -> Outcome {
     run.net
         .connect_via(R2, B, LinkModel::preset_ble(), InterfaceKind::Ble);
     o.up_ms = Some(run.net.now_ms());
+    if knobs.lose_first_proof_to_b {
+        run.net.drop_pkts_to_with_ctx(B, PktCtx::LinkProof, 1);
+    }
 
     let drive = async {
         loop {
@@ -293,6 +300,7 @@ async fn measure_holder_pull() {
                 _ => None,
             },
             sender_stage: None,
+            lose_first_proof_to_b: std::env::var("LOSE_B_PROOF").is_ok(),
         };
         let o = run_scene_with(kib * KIB, seed, knobs).await;
         println!(
@@ -355,6 +363,7 @@ async fn a_lost_upload_proof_or_verdict_still_ends_on_the_node() {
         let knobs = Knobs {
             lose_after_upload: Some(ctx),
             sender_stage: Some(STAGE_800),
+            ..Knobs::default()
         };
         let o = run_scene_with(64 * KIB, 1, knobs).await;
         let sent = o.sent_ms.expect("A's message went on the air");
@@ -380,3 +389,47 @@ const STORED_ON_KNOCK_MS: u64 = 10_000;
 /// The node's verdict is owed 30 s after the proof (`UPLOAD_VERDICT_WAIT`),
 /// then the row is handed to the node anew; as much again of slack, twice.
 const STORED_BOUND_MS: u64 = 120_000;
+
+/// TASK-817: B's first mailbox sync over BLE loses its Link's proof (seeds 4
+/// and 6 of this scene on `main` lose it to the BLE edge's draw; here a
+/// point drop, not a seed). The Link is not established, the sync leg ends
+/// "PQ upgrade did not happen: Timeout" at the Link's proof wait, and the
+/// owed sync is tried again. Pre-registered (seed 1, before the cure): the
+/// retry waited [`SYNC_RETRY_BASE`] (30 s) on top of the proof wait, the
+/// mailbox asked about 41 s after B came up. After: the first failed sync is
+/// retried at once, so the mailbox is asked within the proof wait and a
+/// round trip, under [`SYNC_RETRY_BASE`]. The control: without the drop
+/// the mailbox is asked in a few seconds, so the drop did cost a Link.
+#[tokio::test(start_paused = true)]
+async fn first_ble_mailbox_pull_upgrades_without_timeout() {
+    let clean = run_scene(64 * KIB, 1).await;
+    let knobs = Knobs {
+        lose_first_proof_to_b: true,
+        ..Knobs::default()
+    };
+    let lost = run_scene_with(64 * KIB, 1, knobs).await;
+    let asked = |o: &Outcome| {
+        let up = o.up_ms.expect("B came up");
+        o.b_syncs
+            .iter()
+            .find(|(_, s)| s == "Requested")
+            .map(|(at, _)| at - up)
+            .unwrap_or_else(|| panic!("B never asked its mailbox: {o:?}"))
+    };
+    let (clean_ms, lost_ms) = (asked(&clean), asked(&lost));
+    println!("mailbox asked after B came up: clean {clean_ms} ms, proof lost {lost_ms} ms");
+    assert!(
+        lost.b_syncs.iter().any(|(_, s)| s.contains("Timeout")),
+        "control: the drop failed the first sync Link: {lost:?}"
+    );
+    assert!(
+        lost_ms > clean_ms,
+        "control: the lost proof cost time: {lost_ms} ms against {clean_ms} ms"
+    );
+    let pause = u64::try_from(SYNC_RETRY_BASE.as_millis()).expect("ms");
+    assert!(
+        lost_ms < pause,
+        "the lost proof cost {lost_ms} ms, the retry pause alone is {pause} ms: {lost:?}"
+    );
+    assert!(lost.done_ms.is_some(), "the file arrived: {lost:?}");
+}

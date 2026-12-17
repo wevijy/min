@@ -34,6 +34,8 @@ pub(super) async fn release_bundle_wait<T: Transport>(
         dest: peer,
         identity: &identity,
         prekey: prekey.as_ref(),
+        // Only asks whether a seal is possible; the mailbox does not decide it.
+        mailbox: None,
     };
     let now_s = u64::try_from(now_ms).unwrap_or(0) / 1000;
     if !crate::pair::send::sealable(&target, &state.pairs.registry, now_s) {
@@ -265,6 +267,8 @@ pub(super) fn waits_for_bundle(
         dest: dest_hash,
         identity,
         prekey: prekey.as_ref(),
+        // Only asks whether a seal is possible; the mailbox does not decide it.
+        mailbox: None,
     };
     let now_s = u64::try_from(now_ms).unwrap_or(0) / 1000;
     !crate::pair::send::sealable(&target, &pairs.registry, now_s)

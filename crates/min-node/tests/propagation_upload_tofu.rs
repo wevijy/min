@@ -235,8 +235,12 @@ async fn upload_scene(point_at_delivery: bool) -> Verdict {
     // outcome. The auto-sync may name its outcome before the announce event
     // arrives, so both are awaited in one loop.
     let mut sync_upgraded = false;
+    // TASK-817: a sync that ends unfinished (`Failed`, or `NoNode` with the
+    // node's path known, as the refused upgrade here) is retried at once
+    // (`SYNC_RETRIES_AT_ONCE`), so it settles the leg only once those
+    // retries have ended too; the next one waits `SYNC_RETRY_BASE`.
     let settle = async {
-        let (mut announced, mut synced) = (false, false);
+        let (mut announced, mut synced, mut failed) = (false, false, 0u32);
         while !(announced && synced) {
             match eva_rx.recv().await {
                 Some(NodeEvent::AnnounceReceived {
@@ -244,6 +248,13 @@ async fn upload_scene(point_at_delivery: bool) -> Verdict {
                 }) if destination_hash == node_addr => announced = true,
                 Some(NodeEvent::LinkPqUpgraded { peer, .. }) if peer == node_addr => {
                     sync_upgraded = true
+                }
+                Some(NodeEvent::PropagationSyncState {
+                    status:
+                        PropagationSyncStatus::Failed { .. } | PropagationSyncStatus::NoNode { .. },
+                }) => {
+                    failed += 1;
+                    synced = failed > min_node::sync_debt::SYNC_RETRIES_AT_ONCE;
                 }
                 Some(NodeEvent::PropagationSyncState { status }) if is_terminal(&status) => {
                     synced = true

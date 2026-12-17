@@ -117,3 +117,66 @@ async fn a_revocation_that_did_not_fit_the_queue_is_done_by_the_next() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// TASK-807 (pins today's behaviour, not a decision): every
+/// `intro_card_export` — the "Link" button, one tap — mints a one-shot card
+/// and adds its secret to the store; nothing in the FFI revokes one. They
+/// pile up to `CARD_SECRETS_MAX`, where each new one retires the oldest,
+/// and revoking the public card leaves them all answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_time_cards_pile_up_to_the_cap_and_outlive_a_public_revoke() {
+    use min_store::rendezvous::CARD_SECRETS_MAX;
+    let dir = std::env::temp_dir().join(format!(
+        "min-ffi-one-time-cards-{}-{}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    std::fs::create_dir_all(&dir).expect("config dir");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x5Au8; 32]))
+        .expect("NodeApi::new");
+    api.identity_create("alice".into(), false)
+        .expect("identity_create");
+    let worker = api.clone();
+    let (minted, held_after, after_revoke) = tokio::task::spawn_blocking(move || {
+        let held = || {
+            worker
+                .open_store("alice")
+                .expect("store")
+                .card_secrets_all()
+                .expect("cards")
+                .into_iter()
+                .map(|s| *s)
+                .collect::<Vec<[u8; 32]>>()
+        };
+        let mut minted = Vec::new();
+        for n in 0..=CARD_SECRETS_MAX {
+            let card = worker
+                .intro_card_export("alice".into(), LABEL.into())
+                .expect("export");
+            minted.push(secret_of(&card));
+            if n == 0 {
+                assert_eq!(held(), vec![minted[0]], "control: one tap, one card");
+            }
+        }
+        let held_after = held();
+        worker
+            .public_card_export("alice".into(), LABEL.into())
+            .expect("public export");
+        assert!(worker.public_card_revoke("alice".into()).expect("revoke"));
+        (minted, held_after, held())
+    })
+    .await
+    .expect("join");
+
+    let distinct: std::collections::HashSet<_> = minted.iter().collect();
+    assert_eq!(
+        distinct.len(),
+        CARD_SECRETS_MAX + 1,
+        "every tap a new secret"
+    );
+    assert_eq!(held_after.len(), CARD_SECRETS_MAX, "the cap holds");
+    assert!(!held_after.contains(&minted[0]), "the oldest was retired");
+    assert_eq!(held_after, minted[1..], "the newest are held, in order");
+    assert_eq!(after_revoke, held_after, "the public revoke left them all");
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -225,9 +225,9 @@ pub(super) async fn on_upgraded<T: Transport>(
             state.delivery.delivery_retry.remove(&dest_hash);
             send_delivery(link_id, envelope, transient_id, dest_hash, transport, state).await
         }
-        ClientLeg::Carry { dest, envelopes } => {
-            send_carry(link_id, dest, envelopes, transport, events_tx, state).await
-        }
+        ClientLeg::Carry {
+            dest, envelopes, ..
+        } => send_carry(link_id, dest, envelopes, transport, events_tx, state).await,
         ClientLeg::Ratchet { peer_dest, restore } => {
             // TASK-349: the chat's Link goes to the peer's `lxmf.delivery`,
             // where a file pull from that peer goes too.
@@ -325,7 +325,9 @@ pub(super) fn note_failure(
                 .or_insert_with(DeliveryRetry::after_first_failure);
             state.delivery.delivery_backlog.insert(dest_hash);
         }
-        ClientLeg::Carry { dest, envelopes } => {
+        ClientLeg::Carry {
+            dest, envelopes, ..
+        } => {
             warn!(
                 link_id = %hex::encode(link_id),
                 ?reason,
