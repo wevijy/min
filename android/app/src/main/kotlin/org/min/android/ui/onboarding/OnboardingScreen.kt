@@ -2,6 +2,7 @@
 package org.min.android.ui.onboarding
 
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.MinTextField
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.material3.Icon
 import androidx.activity.compose.BackHandler
@@ -22,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -553,7 +553,7 @@ private fun Step0(
             modifier = Modifier.onboardingTag(OnboardingElement.PITCH),
         )
         Spacer(Modifier.height(MinSpacing.s24))
-        OutlinedTextField(
+        MinTextField(
             value = name,
             onValueChange = onName,
             modifier = Modifier.fillMaxWidth().onboardingTag(OnboardingElement.NAME_FIELD),

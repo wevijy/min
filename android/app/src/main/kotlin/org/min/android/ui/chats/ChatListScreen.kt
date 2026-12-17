@@ -2,6 +2,7 @@
 package org.min.android.ui.chats
 
 import androidx.compose.ui.semantics.Role
+import org.min.android.ui.components.MinTextField
 import androidx.activity.compose.BackHandler
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.animation.AnimatedContent
@@ -32,7 +33,6 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -1135,7 +1135,7 @@ internal fun RenameContactDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.chat_rename_dialog_title)) },
         text = {
-            OutlinedTextField(
+            MinTextField(
                 value = input,
                 onValueChange = { input = it.takeWithoutSplitting(64) },
                 singleLine = true,

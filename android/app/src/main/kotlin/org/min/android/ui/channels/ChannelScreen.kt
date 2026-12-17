@@ -2,6 +2,7 @@
 package org.min.android.ui.channels
 
 import org.min.android.ui.takeWithoutSplitting
+import org.min.android.ui.components.MinTextField
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.toggleable
@@ -23,7 +24,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -248,7 +248,7 @@ fun ChannelContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
             ) {
-                OutlinedTextField(
+                MinTextField(
                     value = draft,
                     onValueChange = { draft = it },
                     label = { Text(stringResource(R.string.channel_composer)) },
@@ -299,7 +299,7 @@ fun CreateChannelDialog(
         title = { Text(stringResource(R.string.channel_create_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(MinSpacing.s8)) {
-                OutlinedTextField(
+                MinTextField(
                     value = name,
                     // TASK-558: the cut keeps an emoji whole, as the group's does.
                     onValueChange = { name = it.takeWithoutSplitting(64) },
@@ -313,7 +313,7 @@ fun CreateChannelDialog(
                     },
                     modifier = Modifier.testTag(ChannelTags.CREATE_NAME),
                 )
-                OutlinedTextField(
+                MinTextField(
                     value = description,
                     onValueChange = { description = it.takeWithoutSplitting(256) },
                     label = { Text(stringResource(R.string.channel_description)) },

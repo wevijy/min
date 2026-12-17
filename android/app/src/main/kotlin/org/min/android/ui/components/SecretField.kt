@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,7 +41,7 @@ fun SecretField(
     enabled: Boolean = true,
 ) {
     var shown by remember { mutableStateOf(false) }
-    OutlinedTextField(
+    MinTextField(
         value = value,
         onValueChange = onValueChange,
         label = { Text(label) },

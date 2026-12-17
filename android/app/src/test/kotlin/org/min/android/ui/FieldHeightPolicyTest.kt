@@ -18,7 +18,7 @@ import org.min.android.MainSourceTree
  */
 class FieldHeightPolicyTest {
 
-    private val callHead = Regex("""\b(?:Outlined|Basic)?TextField\s*\(""")
+    private val callHead = Regex("""\b(?:Outlined|Basic|Min)?TextField\s*\(""")
 
     @Test
     fun every_text_field_has_a_line_limit() {

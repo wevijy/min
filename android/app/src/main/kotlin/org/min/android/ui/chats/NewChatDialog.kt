@@ -2,6 +2,7 @@
 package org.min.android.ui.chats
 
 import androidx.compose.foundation.rememberScrollState
+import org.min.android.ui.components.MinTextField
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.verticalScroll
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -121,7 +121,7 @@ fun NewChatDialog(
                 style = MaterialTheme.typography.titleLarge,
             )
             Spacer(Modifier.height(MinSpacing.s16))
-            OutlinedTextField(
+            MinTextField(
                 value = hashInput,
                 onValueChange = { typed ->
                     // UX-D: pasting a `min://contact?...` URI extracts the hash
@@ -182,7 +182,7 @@ fun NewChatDialog(
                 )
             }
             Spacer(Modifier.height(MinSpacing.s12))
-            OutlinedTextField(
+            MinTextField(
                 value = nameInput,
                 onValueChange = { nameInput = it },
                 modifier = Modifier.fillMaxWidth(),

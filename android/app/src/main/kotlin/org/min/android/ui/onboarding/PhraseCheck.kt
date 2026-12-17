@@ -2,13 +2,13 @@
 package org.min.android.ui.onboarding
 
 import android.content.SharedPreferences
+import org.min.android.ui.components.MinTextField
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -127,7 +127,7 @@ internal fun PhraseCheckStep(state: PhraseCheckState, modifier: Modifier = Modif
         )
         state.positions.forEachIndexed { i, at ->
             val wrong = state.wrongAt == at
-            OutlinedTextField(
+            MinTextField(
                 value = state.answers.getOrElse(i) { "" },
                 onValueChange = { state.answer(i, it) },
                 label = { Text(stringResource(R.string.onb_check_word, at + 1)) },

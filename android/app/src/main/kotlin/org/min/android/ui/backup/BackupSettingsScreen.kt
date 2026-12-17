@@ -2,6 +2,7 @@
 package org.min.android.ui.backup
 
 import androidx.compose.ui.semantics.Role
+import org.min.android.ui.components.MinTextField
 import androidx.compose.foundation.selection.toggleable
 import org.min.android.ui.components.FieldError
 import android.content.ContentResolver
@@ -37,7 +38,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -792,7 +792,7 @@ internal fun SecretDialog(
                     style = MaterialTheme.typography.bodySmall,
                 )
                 PassField(pass, { pass = it }, stringResource(R.string.recovery_pw_label))
-                OutlinedTextField(
+                MinTextField(
                     value = words,
                     onValueChange = { words = it.takeWithoutSplitting(256) },
                     label = { Text(stringResource(R.string.backup_mnem_label)) },
@@ -882,7 +882,7 @@ internal fun WipeConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
         text = {
             Column {
                 Text(stringResource(R.string.backup_wipe_body))
-                OutlinedTextField(
+                MinTextField(
                     value = typed,
                     onValueChange = { typed = it },
                     label = { Text(stringResource(R.string.backup_wipe_token_hint, token)) },

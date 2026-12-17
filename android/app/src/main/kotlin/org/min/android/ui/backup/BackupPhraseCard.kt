@@ -2,6 +2,7 @@
 package org.min.android.ui.backup
 
 import org.min.android.ui.components.FieldError
+import org.min.android.ui.components.MinTextField
 import org.min.android.ui.components.MinSheet
 import org.min.android.ui.theme.TabularFigures
 import androidx.biometric.BiometricManager
@@ -30,7 +31,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -416,7 +416,7 @@ private fun BackupGateDialog(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(MinSpacing.s12))
-                OutlinedTextField(
+                MinTextField(
                     value = pin,
                     onValueChange = { s ->
                         pin = s.filter { it.isDigit() }.take(12)

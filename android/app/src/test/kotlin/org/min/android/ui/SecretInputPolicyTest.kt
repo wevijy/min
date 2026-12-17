@@ -31,8 +31,8 @@ class SecretInputPolicyTest {
 
     private data class FieldCall(val where: String, val args: String)
 
-    /** The opening bracket of each `*TextField(` call in the main sources. */
-    private val callHead = Regex("""\b(?:Outlined|Basic)?TextField\s*\(""")
+    /** The opening bracket of each `*TextField(` call in the main sources (TASK-803: `MinTextField` too). */
+    private val callHead = Regex("""\b(?:Outlined|Basic|Min)?TextField\s*\(""")
 
     /**
      * Parse each text-field call into its balanced list of

@@ -2,6 +2,7 @@
 package org.min.android.ui.channels
 
 import androidx.compose.foundation.background
+import org.min.android.ui.components.MinTextField
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,7 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -133,7 +133,7 @@ fun ChannelDiscoveryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
                 ) {
-                    OutlinedTextField(
+                    MinTextField(
                         value = link,
                         onValueChange = {
                             link = it

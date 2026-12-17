@@ -2,6 +2,7 @@
 package org.min.android.ui.rosters
 
 import org.min.android.service.newerAppNotice
+import org.min.android.ui.components.MinTextField
 import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.rememberMinHaptics
 import androidx.compose.foundation.background
@@ -28,7 +29,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -522,7 +522,7 @@ private fun Composer(onSend: (String) -> Unit) {
             .padding(MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OutlinedTextField(
+        MinTextField(
             value = draft,
             onValueChange = { draft = it },
             modifier = Modifier.weight(1f),
