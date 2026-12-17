@@ -80,6 +80,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 
 import androidx.compose.ui.unit.dp
 
@@ -264,15 +265,14 @@ private fun WallpaperChoices(selected: Int, onSelect: (Int) -> Unit) {
         stringResource(R.string.iface_wallpaper_warm),
         stringResource(R.string.iface_wallpaper_cool),
     )
-    Row(
+    EqualColumns(
+        gap = MinSpacing.s8,
         modifier = Modifier.padding(top = MinSpacing.s8).fillMaxWidth().selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
     ) {
         labels.forEachIndexed { i, label ->
             val active = i == selected
             Column(
                 modifier = Modifier
-                    .weight(1f)
                     .clip(MinShapes.segment)
                     .selectable(selected = active, role = Role.RadioButton, onClick = { onSelect(i) })
                     .padding(MinSpacing.s2),
@@ -314,6 +314,42 @@ private val WallpaperSample = 56.dp
 private val SampleLine = 8.dp
 
 /**
+ * TASK-814: [content]'s items in equal columns, as many to a line as leave
+ * each its longest word ([columnsThatFit]); with three to a line «Прохладные»
+ * broke inside the word at font 1.3 on a 360 dp phone.
+ */
+@Composable
+private fun EqualColumns(gap: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Layout(content = content, modifier = modifier) { items, constraints ->
+        val width = constraints.maxWidth
+        val gapPx = gap.roundToPx()
+        val widest = items.maxOfOrNull { it.minIntrinsicWidth(Constraints.Infinity) } ?: 0
+        val perLine = columnsThatFit(items.size, widest, width, gapPx)
+        val column = (width - gapPx * (perLine - 1)) / perLine
+        val lines = items.chunked(perLine).map { line ->
+            val height = line.maxOf { it.minIntrinsicHeight(column) }
+            line.map { it.measure(Constraints.fixed(column, height)) }
+        }
+        val height = lines.sumOf { it.first().height } + gapPx * (lines.size - 1)
+        layout(width, height) {
+            var y = 0
+            lines.forEach { line ->
+                line.forEachIndexed { i, p -> p.place(i * (column + gapPx), y) }
+                y += line.first().height + gapPx
+            }
+        }
+    }
+}
+
+/**
+ * How many of [count] equal columns go to a line of [total] px with [gap]
+ * between them, so each is at least [widest] wide: the most that fit, at
+ * least one.
+ */
+internal fun columnsThatFit(count: Int, widest: Int, total: Int, gap: Int): Int =
+    (count downTo 1).firstOrNull { k -> (total - gap * (k - 1)) / k >= widest } ?: 1
+
+/**
  * TASK-816 (decided 2026-12-16): the language is chosen here, not in the
  * phone's settings — "as on the phone" or one of the languages Min ships,
  * each named in itself with its English name under it ([languageOptions]).
@@ -347,23 +383,31 @@ internal fun AccentRow(selected: Int, onSelect: (Int) -> Unit, modifier: Modifie
     val dark = LocalIsDarkTheme.current
     val swatches = if (dark) AccentChoicesDark else AccentChoicesLight
     val checkTint = if (dark) PalADarkPrimaryFg else PalALightPrimaryFg
-    Row(
+    // TASK-814: on a 360 dp phone the four 48 dp swatches left the weighted
+    // title less than its first word («Основно|й цвет»). The title (with its
+    // icon) stands beside the swatches while it fits on one line, else above
+    // them; the swatches keep to the end of the row either way.
+    TitleBesideOrAbove(
         modifier = modifier
             .fillMaxWidth()
             .padding(start = MinSpacing.s16, end = MinSpacing.s8, top = MinSpacing.s4, bottom = MinSpacing.s4),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16),
+            ) {
+                Icon(MinIcons.Drop, null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(SettingsIconSize))
+                Text(
+                    stringResource(R.string.iface_accent),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        },
     ) {
-        Icon(MinIcons.Drop, null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(SettingsIconSize))
-        Text(
-            stringResource(R.string.iface_accent),
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.weight(1f),
-        )
         // TASK-190: each swatch is a radio button with a 48 dp target around the
         // 24 dp circle; the check mark carries the selection besides the colour.
-        Row(modifier = Modifier.selectableGroup()) {
+        Row(modifier = Modifier.selectableGroup(), horizontalArrangement = Arrangement.End) {
             swatches.forEachIndexed { i, c ->
                 val label = stringResource(R.string.iface_accent_option, i + 1, swatches.size)
                 Box(
