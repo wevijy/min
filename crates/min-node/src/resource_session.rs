@@ -739,7 +739,9 @@ impl ResourceLinkContext {
     /// TASK-822: what a request for the file segment `ask` meets on this
     /// Link. Answers go out one at a time (TASK-638 item 1); an answer to
     /// `ask` already going out, or waiting behind a stage, means the request
-    /// was asked again, and that answer is its answer.
+    /// was asked again, and that answer is its answer. An answer to an
+    /// earlier segment of the same file that only awaits its proof is ended
+    /// as proved: the asker holds it.
     pub fn segment_ask(&mut self, ask: crate::file_pull::SegmentOf) -> SegmentAsk {
         let live = &self.state.outgoing;
         self.outgoing_segments.retain(|h, _| live.contains_key(h));
@@ -750,8 +752,23 @@ impl ResourceLinkContext {
             )
         });
         if waiting || self.outgoing_segments.values().any(|of| *of == ask) {
-            SegmentAsk::Answering
-        } else if self.has_outgoing() {
+            return SegmentAsk::Answering;
+        }
+        // A later segment of the file is asked only once the asker wrote the
+        // earlier one: the request proves that answer, whose own proof was
+        // lost or is behind it.
+        let proved: Vec<Vec<u8>> = self
+            .outgoing_segments
+            .iter()
+            .filter(|(_, of)| of.file_id == ask.file_id && of.segment < ask.segment)
+            .map(|(h, _)| h.clone())
+            .collect();
+        for h in proved {
+            if self.state.end_proved_otherwise(&h) {
+                self.outgoing_segments.remove(&h);
+            }
+        }
+        if self.has_outgoing() {
             SegmentAsk::Busy
         } else {
             SegmentAsk::Free

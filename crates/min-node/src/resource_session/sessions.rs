@@ -55,6 +55,21 @@ impl ResourceLinkState {
         self
     }
 
+    /// TASK-822: end the outgoing transfer `hash`, every part of which went
+    /// out, as its proof would: the caller holds other proof that the
+    /// receiver has it. `false`, and nothing changes, when `hash` is not out
+    /// or still has parts to send.
+    pub(super) fn end_proved_otherwise(&mut self, hash: &[u8]) -> bool {
+        let awaiting = self
+            .outgoing
+            .get(hash)
+            .is_some_and(|tx| tx.is_awaiting_proof());
+        if awaiting {
+            self.outgoing.remove(hash);
+        }
+        awaiting
+    }
+
     /// TASK-282: drop the TIME_WAIT trace of an assembled Resource whose
     /// proof was withheld, so a knock does not fetch it.
     pub fn forget_proof_echo(&mut self, rhash: &[u8]) {

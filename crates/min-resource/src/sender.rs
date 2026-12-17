@@ -495,6 +495,11 @@ impl ResourceSender {
         self.status == STATUS_FAILED
     }
 
+    /// TASK-822: whether every part went out and only the proof is awaited.
+    pub fn is_awaiting_proof(&self) -> bool {
+        self.status == STATUS_AWAITING_PROOF
+    }
+
     /// The driver's retry/timeout loop of the sender (faithful bounded port of the
     /// `Resource.py` watchdog). The driver calls it periodically.
     ///

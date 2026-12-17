@@ -66,7 +66,7 @@ use std::time::Duration;
 
 use min_node::config::{Config, TransportMode};
 use min_node::events::{FileTransferStatus, FileUploadStatus, SendStatus};
-use min_node::file_pull::PULL_RETRY;
+use min_node::file_pull::{BUSY_RETRY, PULL_RETRY};
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::trace::{TraceEvent, TraceRecord};
 use min_sim::{
@@ -455,6 +455,9 @@ struct Knobs {
     /// next request it is sent (`DataOther`): the ask for the second segment.
     lose_segment_ask: bool,
     /// TASK-822: once the sender heard the first segment request, lose the
+    /// next `ResourceProof` it is sent: the first segment's proof.
+    lose_segment_proof: bool,
+    /// TASK-822: once the sender heard the first segment request, lose the
     /// next `ResourceAdv` the recipient is sent: the second segment's.
     lose_segment_adv: bool,
 }
@@ -535,6 +538,9 @@ async fn measure_with(medium: Medium, bytes: u64, seed: u64, knobs: Knobs) -> Ro
             if node == A && matches!(ev, NodeEvent::FilePeerProgress { .. }) {
                 if anchor_ms.is_none() && knobs.lose_segment_ask {
                     run.net.drop_pkts_to_with_ctx(A, PktCtx::DataOther, 1);
+                }
+                if anchor_ms.is_none() && knobs.lose_segment_proof {
+                    run.net.drop_pkts_to_with_ctx(A, PktCtx::ResourceProof, 1);
                 }
                 if anchor_ms.is_none() && knobs.lose_segment_adv {
                     run.net.drop_pkts_to_with_ctx(B, PktCtx::ResourceAdv, 1);
@@ -934,6 +940,39 @@ async fn a_lost_segment_ask_costs_a_part_timeout_not_the_answer_budget() {
     assert!(
         lost_ms < clean_ms + budget,
         "a lost ask cost {} ms of segments, the budget is {budget} ms",
+        lost_ms.saturating_sub(clean_ms)
+    );
+}
+
+/// TASK-822 AC#1: the first segment's proof is lost, so the sender still
+/// holds that answer when the ask for the second one comes. The ask names
+/// a later segment of the same file, which the recipient asks only once it
+/// wrote the earlier one: it proves that answer, and the second segment is
+/// served at once. Before, the sender answered "busy" and the recipient
+/// asked again a [`BUSY_RETRY`] later, at the earliest: Wi-Fi seed 5,
+/// 8 MiB, lost two proofs and 6.7 s to it (19.52 s against 15.63). The row
+/// without the drop is the live control.
+#[tokio::test(start_paused = true)]
+async fn a_lost_segment_proof_costs_no_busy_pause() {
+    let clean = measure(Medium::TcpLan, MIB, ROW_SEED).await;
+    let knobs = Knobs {
+        lose_segment_proof: true,
+        ..Knobs::default()
+    };
+    let lost = measure_with(Medium::TcpLan, MIB, ROW_SEED, knobs).await;
+    println!("clean: {}\nlost proof: {}", clean.line(), lost.line());
+    assert!(
+        lost.died > clean.died,
+        "control: the drop hit a file packet of the pull: {lost:?}"
+    );
+    let clean_ms = clean.segments_ms().expect("the clean pull ended");
+    let lost_ms = lost
+        .segments_ms()
+        .expect("the pull ended after the lost proof");
+    let pause = u64::try_from(BUSY_RETRY.as_millis()).expect("ms");
+    assert!(
+        lost_ms < clean_ms + pause,
+        "a lost proof cost {} ms of segments, a busy pause is {pause} ms",
         lost_ms.saturating_sub(clean_ms)
     );
 }
