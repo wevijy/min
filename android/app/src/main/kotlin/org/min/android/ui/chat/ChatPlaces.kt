@@ -109,6 +109,9 @@ enum class ChatElement(val place: ChatPlace) {
     DETAILS_SENT_AT(ChatPlace.MESSAGE_DETAILS),
     DETAILS_NEXT(ChatPlace.MESSAGE_DETAILS),
 
+    /** TASK-812: how an incoming message came — the interface and the relays. */
+    DETAILS_ARRIVAL(ChatPlace.MESSAGE_DETAILS),
+
     ATTACH(ChatPlace.INPUT_BAR),
     FIELD(ChatPlace.INPUT_BAR),
     SEND(ChatPlace.INPUT_BAR),

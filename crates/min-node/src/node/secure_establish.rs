@@ -577,6 +577,8 @@ pub(super) fn drain_inbound_spool_sync(
                     received_at_ms: rec.received_at,
                     // TASK-751: the spool record keeps it (v6).
                     attachments_dropped: rec.attachments_dropped,
+                    // TASK-812: the spool record does not keep it.
+                    arrival: None,
                 });
                 // TASK-436: an edit that came before the message, as live.
                 events.extend(super::app_recv::applied_edit_event(

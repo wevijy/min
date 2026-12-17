@@ -1121,6 +1121,8 @@ pub(super) async fn on_resource_data<T: Transport>(
             // Otherwise it is an ordinary LXMF Resource (as-is).
             let offline_envelope = is_offline_envelope_to(&raw, &my_lxmf_dest_hash(me));
             let mut opened_envelope = None;
+            // TASK-812: a mailbox envelope lay on a storage node.
+            let mut mailbox_envelope = false;
             let (lxmf_owned, carried_pair) = if offline_envelope {
                 // PREKEY-ROTATION S2: trial-open by the live slots, then
                 // the seed-derived epoch 0 (decrypt-only).
@@ -1145,6 +1147,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                             .get(1)
                             .is_some_and(|v| min_ratchet::offline_envelope::is_mailbox_version(*v))
                         {
+                            mailbox_envelope = true;
                             mailbox_done = opened.delete_key.map(|key| (opened.dest_hash, key));
                             opened.dest_hash = my_lxmf_dest_hash(me);
                         }
@@ -1230,6 +1233,10 @@ pub(super) async fn on_resource_data<T: Transport>(
                 // TASK-245: a plain envelope (no pair) is one a propagation
                 // node kept; a group catch-up in it may be older than 49 h.
                 let from_storage_node = offline_envelope && carried_pair.is_none();
+                // TASK-812: a mail node handed it over — a mailbox envelope,
+                // or one a node kept. Its hops count to that node, not to
+                // the sender.
+                let via_mail_node = from_storage_node || mailbox_envelope;
                 if let Some(pair) = carried_pair.take_if(|_| !held_back) {
                     super::recv_pair::take_carried_pair(
                         pair,
@@ -1366,6 +1373,15 @@ pub(super) async fn on_resource_data<T: Transport>(
                                     NodeEvent::BackgroundMessageSpooled { source_hash: src },
                                 );
                             } else {
+                                // TASK-812: delivered by the packet being handled.
+                                let arrival = state.arrival.map(|a| {
+                                    if via_mail_node {
+                                        a.from_mail_node()
+                                    } else {
+                                        a
+                                    }
+                                });
+                                let lxmf = crate::events::LxmfOutcome { arrival, ..lxmf };
                                 emit_lxmf_or_apply_receipt(
                                     clock,
                                     events_tx,

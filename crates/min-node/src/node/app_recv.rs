@@ -354,6 +354,12 @@ pub(super) fn emit_lxmf_or_apply_receipt(
         }
         return;
     }
+    // TASK-812: the row keeps how this copy came, for "Message info".
+    if let (Some(id), Some(arrival)) = (lxmf.inbox_id, lxmf.arrival) {
+        if let Err(e) = store.inbox_set_arrival(id, arrival) {
+            debug!(error = %e, "TASK-812: arrival not recorded");
+        }
+    }
     let (reply_to, reply_quote) =
         crate::reply_ref::incoming_quote(store, lxmf.source_hash, lxmf.reply_to, lxmf.reply_quote);
     let held_edit = applied_edit_event(store, lxmf.source_hash, lxmf.timestamp);
@@ -377,6 +383,7 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             // TASK-511: the row's time; a path that wrote none takes now.
             received_at_ms: lxmf.received_at_ms.unwrap_or_else(|| clock.unix_ms_i64()),
             attachments_dropped: lxmf.attachments_dropped,
+            arrival: lxmf.arrival,
         },
     );
     if let Some(ev) = held_edit {
@@ -1121,6 +1128,11 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
                 NodeEvent::BackgroundMessageSpooled { source_hash: src },
             );
         } else {
+            // TASK-812: delivered by the packet being handled.
+            let lxmf = crate::events::LxmfOutcome {
+                arrival: state.arrival,
+                ..lxmf
+            };
             emit_lxmf_or_apply_receipt(clock, events_tx, store, me, lxmf);
         }
     }

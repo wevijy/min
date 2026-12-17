@@ -156,6 +156,7 @@ mod queue1_blocked_send_drops {
     ) -> super::NodeLoopState {
         let my_dest = test_me().public().hash();
         super::NodeLoopState {
+            arrival: None,
             paths: crate::node::PathState {
                 path_table,
                 pending_path: HashMap::new(),
@@ -1153,6 +1154,7 @@ mod node_helper_tests {
     /// fields after construction.
     fn sync_scene_state(my_dest: [u8; ADDRESS_LEN]) -> super::NodeLoopState {
         super::NodeLoopState {
+            arrival: None,
             paths: crate::node::PathState {
                 path_table: min_path::PathTable::new(),
                 pending_path: std::collections::HashMap::new(),
@@ -1307,6 +1309,7 @@ mod node_helper_tests {
             voice: false,
             received_at_ms: 1_000,
             attachments_dropped: 0,
+            arrival: None,
         };
 
         // tx + spooled go into the reliable lane (unbounded) — they are not dropped.
@@ -1525,6 +1528,8 @@ mod node_helper_tests {
         content: &[u8],
     ) -> LxmfOutcome {
         LxmfOutcome {
+            inbox_id: None,
+            arrival: None,
             source_hash,
             destination_hash: [0; ADDRESS_LEN],
             timestamp: 1.0,
@@ -1948,6 +1953,8 @@ mod node_helper_tests {
         verified: bool,
     ) -> LxmfOutcome {
         LxmfOutcome {
+            inbox_id: None,
+            arrival: None,
             source_hash,
             destination_hash: [0; ADDRESS_LEN],
             timestamp: 1.0,
@@ -2015,6 +2022,8 @@ mod node_helper_tests {
         member_identity_hex: &str,
     ) -> LxmfOutcome {
         LxmfOutcome {
+            inbox_id: None,
+            arrival: None,
             source_hash,
             destination_hash: [0; ADDRESS_LEN],
             timestamp: 1.0,
@@ -5555,6 +5564,7 @@ mod delivery_tick_establish_tests {
     /// after construction.
     pub(super) fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> super::NodeLoopState {
         super::NodeLoopState {
+            arrival: None,
             paths: crate::node::PathState {
                 path_table: min_path::PathTable::new(),
                 pending_path: std::collections::HashMap::new(),
@@ -6056,6 +6066,7 @@ mod prekey_rotation_tick_tests {
     /// the tick needs only `state.store`, the rest is the default.
     fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> super::NodeLoopState {
         super::NodeLoopState {
+            arrival: None,
             paths: crate::node::PathState {
                 path_table: min_path::PathTable::new(),
                 pending_path: std::collections::HashMap::new(),
@@ -6479,6 +6490,7 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
     /// empty everywhere except `ratchet_registry` (needed for `my_dest`).
     pub(in crate::node) fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> NodeLoopState {
         NodeLoopState {
+            arrival: None,
             paths: crate::node::PathState {
                 path_table: PathTable::new(),
                 pending_path: HashMap::new(),
@@ -11159,6 +11171,45 @@ mod pair_carry_direct_tests {
         assert_eq!(scene.state.pairs.proofs.unproven(&scene.bob_dest.hash), 1);
         assert_eq!(scene.state.pairs.proofs.bytes(), 2);
         assert_eq!(scene.metrics.snapshot().pair_unproven_bytes, 2);
+    }
+
+    /// TASK-812: a message that comes as a single packet keeps the arrival
+    /// of that packet — in its inbox row and in `LxmfReceived`. The receive
+    /// dispatch sets the arrival (`recv.rs`); here it is set as it would.
+    #[tokio::test]
+    async fn a_single_packet_message_records_its_arrival() {
+        let mut scene = Scene::new();
+        // A knows B's key, so B's signature verifies and the row is written.
+        scene.state.paths.path_table.seed(
+            scene.bob_dest.hash,
+            min_path::PathEntry {
+                public_identity: scene.bob.public(),
+                hops: 1,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+        let label = [7; ADDRESS_LEN];
+        let arrival = super::state::arrival_of(&TransportAddr::Ble(label), 2);
+        scene.state.arrival = Some(arrival);
+        scene.bob_says(b"over two relays").await;
+        let rows = scene.state.store.inbox_list(10).expect("inbox");
+        let row = rows
+            .iter()
+            .find(|r| r.content == b"over two relays")
+            .expect("the row of the message");
+        let expected = Some(min_store::inbox::Arrival {
+            link: min_store::inbox::ArrivalLink::Ble,
+            hops: 2,
+            mail_node: false,
+        });
+        assert_eq!(row.arrival, expected, "the row");
+        let event = std::iter::from_fn(|| scene._events.try_recv().ok()).find_map(|ev| match ev {
+            NodeEvent::LxmfReceived { arrival, .. } => Some(arrival),
+            _ => None,
+        });
+        assert_eq!(event, Some(expected), "the event");
     }
 
     /// §7.3, acceptance (b): B lost the pair and shows signs of life — the message

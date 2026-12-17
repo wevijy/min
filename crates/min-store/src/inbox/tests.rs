@@ -1282,3 +1282,92 @@ fn migration_0077_reads_old_rows_with_no_dropped_attachment() {
         "the old row is kept with nothing dropped, the new one keeps its count"
     );
 }
+
+/// TASK-812: the arrival a node records reads back with its row, in both
+/// list modes; a row it was not recorded for, and a code no build wrote,
+/// read as not known. Under a DEK the column holds no readable arrival, and
+/// a locked store writes none.
+#[test]
+fn an_arrival_reads_back_with_its_row() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.unlock([7; 32]);
+    let relayed = store
+        .inbox_insert([1; ADDRESS_LEN], None, b"relayed", 1000)
+        .unwrap();
+    let unknown = store
+        .inbox_insert([2; ADDRESS_LEN], None, b"unknown", 2000)
+        .unwrap();
+    let forged = store
+        .inbox_insert([3; ADDRESS_LEN], None, b"forged", 3000)
+        .unwrap();
+    let mailed = store
+        .inbox_insert([4; ADDRESS_LEN], None, b"mailed", 4000)
+        .unwrap();
+    let wifi_one_hop = Arrival {
+        link: ArrivalLink::Wifi,
+        hops: 1,
+        mail_node: false,
+    };
+    let from_mail_node = Arrival {
+        link: ArrivalLink::Tcp,
+        hops: 0,
+        mail_node: false,
+    }
+    .from_mail_node();
+    store.inbox_set_arrival(relayed, wifi_one_hop).unwrap();
+    store.inbox_set_arrival(mailed, from_mail_node).unwrap();
+    let bad = store.seal_col(cells::INBOX_ARRIVAL, &[99, 0, 0]).unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE inbox SET arrival = ?1 WHERE id = ?2",
+            rusqlite::params![bad, forged],
+        )
+        .unwrap();
+    for list in [
+        store.inbox_list(10).unwrap(),
+        store.inbox_list_lite(10).unwrap(),
+    ] {
+        let of = |id: i64| list.iter().find(|e| e.id == id).unwrap().arrival;
+        assert_eq!(of(relayed), Some(wifi_one_hop));
+        assert_eq!(of(mailed), Some(from_mail_node));
+        assert!(of(mailed).unwrap().mail_node);
+        assert_eq!(of(unknown), None, "not recorded is not known");
+        assert_eq!(of(forged), None, "an unknown code is not known");
+    }
+
+    // At rest: the column is a sealed value, not the three plain bytes.
+    let raw: Vec<u8> = store
+        .conn
+        .query_row("SELECT arrival FROM inbox WHERE id = ?1", [relayed], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let plain = wifi_one_hop.to_bytes();
+    assert_ne!(raw, plain.to_vec(), "sealed, not plain");
+    assert!(raw.len() > plain.len(), "the AEAD adds its nonce and tag");
+    assert_eq!(
+        store.open_col(cells::INBOX_ARRIVAL, &raw).unwrap(),
+        plain.to_vec(),
+        "the device DEK opens it"
+    );
+    assert!(
+        min_crypto::at_rest::unseal(
+            &raw,
+            &[8; 32],
+            cells::INBOX_ARRIVAL.domain,
+            cells::INBOX_ARRIVAL.place()
+        )
+        .is_err(),
+        "another key does not"
+    );
+
+    store.lock();
+    assert!(
+        matches!(
+            store.inbox_set_arrival(unknown, wifi_one_hop),
+            Err(StoreError::Locked)
+        ),
+        "a locked store writes no arrival"
+    );
+}

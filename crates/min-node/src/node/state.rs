@@ -53,6 +53,26 @@ pub(super) struct NodeLoopState {
     pub(super) profile_push: super::profile_push::ProfilePush,
     /// TASK-593: the "is a contact next to me" exchanges with neighbours.
     pub(super) nearby: super::nearby::Nearby,
+    /// TASK-812: how the data packet being handled reached the node — its
+    /// interface and header hops. Set by the dispatch of one inbound data
+    /// packet and cleared after it, so only a message that packet delivers
+    /// is stamped with it; `None` between packets.
+    pub(super) arrival: Option<min_store::inbox::Arrival>,
+}
+
+/// TASK-812: the arrival of a packet heard from `from` with `hops` in its header.
+pub(super) fn arrival_of(from: &TransportAddr, hops: u8) -> min_store::inbox::Arrival {
+    use min_store::inbox::ArrivalLink;
+    let link = match from {
+        TransportAddr::Ble(_) => ArrivalLink::Ble,
+        TransportAddr::Udp { .. } => ArrivalLink::Wifi,
+        TransportAddr::Tcp(_) => ArrivalLink::Tcp,
+    };
+    min_store::inbox::Arrival {
+        link,
+        hops,
+        mail_node: false,
+    }
 }
 
 /// Paths: the table, the resolves in flight, the answers we owe.

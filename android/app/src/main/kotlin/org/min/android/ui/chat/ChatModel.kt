@@ -137,6 +137,9 @@ data class ChatMsg(
     // (past the receive cap, or malformed). NodeEvent::LxmfReceived only:
     // the history does not keep it, so a reread row comes with 0.
     val attachmentsDropped: Int = 0,
+    // TASK-812: how an incoming message reached this phone, for «Сведения о
+    // сообщении»; null for one's own and when the core does not know it.
+    val arrival: MsgArrival? = null,
 )
 
 /**

@@ -128,6 +128,95 @@ pub struct InboxEntry {
     /// TASK-751 (v77): how many attachments the parse dropped
     /// (`LxmfMessage::attachments_dropped`); `0` on rows before v77.
     pub attachments_dropped: u32,
+    /// TASK-812 (v78): how this copy reached the phone; `None` when not
+    /// known (rows before v78, a message drained from the sealed spool).
+    pub arrival: Option<Arrival>,
+}
+
+/// TASK-812: the kind of interface an incoming message's last packet came
+/// over, as the receiving node saw it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrivalLink {
+    /// Bluetooth LE.
+    Ble,
+    /// AutoInterface over the local network (Wi-Fi).
+    Wifi,
+    /// A TCP connection to a node.
+    Tcp,
+}
+
+/// Codes of [`ArrivalLink`] inside the sealed `inbox.arrival` value:
+/// stored, so never renumbered.
+const ARRIVAL_LINK_BLE: u8 = 1;
+const ARRIVAL_LINK_WIFI: u8 = 2;
+const ARRIVAL_LINK_TCP: u8 = 3;
+
+/// Flag bit of the sealed value: a mail (storage) node handed the message over.
+const ARRIVAL_FLAG_MAIL_NODE: u8 = 0b1;
+
+/// Length of the value sealed into `inbox.arrival`: link code, hops, flags.
+const ARRIVAL_LEN: usize = 3;
+
+impl ArrivalLink {
+    fn code(self) -> u8 {
+        match self {
+            Self::Ble => ARRIVAL_LINK_BLE,
+            Self::Wifi => ARRIVAL_LINK_WIFI,
+            Self::Tcp => ARRIVAL_LINK_TCP,
+        }
+    }
+
+    fn of_code(code: u8) -> Option<Self> {
+        match code {
+            ARRIVAL_LINK_BLE => Some(Self::Ble),
+            ARRIVAL_LINK_WIFI => Some(Self::Wifi),
+            ARRIVAL_LINK_TCP => Some(Self::Tcp),
+            _ => None,
+        }
+    }
+}
+
+/// TASK-812: how an incoming message reached this phone — the interface and
+/// the Reticulum header hops of the packet that delivered it (`0` = straight
+/// from the sender). Local only: nothing of it goes on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arrival {
+    /// The interface kind.
+    pub link: ArrivalLink,
+    /// Header hops as received.
+    pub hops: u8,
+    /// A mail (storage) node handed it over: the hops then count to that
+    /// node, not to the sender, and "Message info" says so instead.
+    pub mail_node: bool,
+}
+
+impl Arrival {
+    /// The same arrival, handed over by a mail node.
+    pub fn from_mail_node(self) -> Self {
+        Self {
+            mail_node: true,
+            ..self
+        }
+    }
+
+    fn to_bytes(self) -> [u8; ARRIVAL_LEN] {
+        let flags = if self.mail_node {
+            ARRIVAL_FLAG_MAIL_NODE
+        } else {
+            0
+        };
+        [self.link.code(), self.hops, flags]
+    }
+
+    /// `None` for a value of another length or an unknown link code.
+    fn of_bytes(bytes: &[u8]) -> Option<Self> {
+        let [code, hops, flags] = <[u8; ARRIVAL_LEN]>::try_from(bytes).ok()?;
+        Some(Self {
+            link: ArrivalLink::of_code(code)?,
+            hops,
+            mail_node: flags & ARRIVAL_FLAG_MAIL_NODE != 0,
+        })
+    }
 }
 
 /// PROD-ANDROID-ATTACH-RAM: decrypted attachment bytes of one row,
@@ -213,6 +302,8 @@ struct RawInbox {
     voice: bool,
     heard_at_ms: Option<i64>,
     attachments_dropped: u32,
+    /// TASK-812: the sealed `inbox.arrival` value.
+    arrival: Option<Vec<u8>>,
 }
 
 /// PROD-STORE-TX: arguments of [`Store::inbox_insert_full`] (RORO — mirrors
@@ -559,7 +650,7 @@ impl Store {
                     edit_content, edit_at_ms, deleted_at_ms, \
                     CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), \
                     file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms, \
-                    attachments_dropped{blobs} \
+                    attachments_dropped, arrival{blobs} \
              FROM inbox WHERE ({filter}) AND {INBOX_NOT_ERASED} \
              ORDER BY received_at_ms DESC, id DESC LIMIT ?1"
         );
@@ -602,8 +693,9 @@ impl Store {
                         reply_to: ReplyTo::from_columns(row.get(21)?, row.get(22)?),
                         heard_at_ms: row.get(23)?,
                         attachments_dropped: row.get(24)?,
-                        image_bytes: if load_bytes { row.get(25)? } else { None },
-                        file_bytes: if load_bytes { row.get(26)? } else { None },
+                        arrival: row.get(25)?,
+                        image_bytes: if load_bytes { row.get(26)? } else { None },
+                        file_bytes: if load_bytes { row.get(27)? } else { None },
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -668,8 +760,26 @@ impl Store {
                 voice: r.voice,
                 heard_at_ms: r.heard_at_ms,
                 attachments_dropped: r.attachments_dropped,
+                // TASK-812: a label that does not open is not known; it
+                // must not take the message itself out of the list.
+                arrival: r.arrival.and_then(|sealed| {
+                    let plain = self.open_col(cells::INBOX_ARRIVAL, &sealed).ok()?;
+                    Arrival::of_bytes(&plain)
+                }),
             })
         })
+    }
+
+    /// TASK-812: record how the incoming row `id` reached the phone, sealed
+    /// under the device DEK. Called by the receiving node right after the
+    /// insert; a missing id is a no-op, a locked store is `Err(Locked)`.
+    pub fn inbox_set_arrival(&self, id: i64, arrival: Arrival) -> Result<()> {
+        let sealed = self.seal_col(cells::INBOX_ARRIVAL, &arrival.to_bytes())?;
+        self.conn.execute(
+            "UPDATE inbox SET arrival = ?1 WHERE id = ?2",
+            params![sealed, id],
+        )?;
+        Ok(())
     }
 
     /// PROD-ANDROID-ATTACH-RAM: lazily load the attachment bytes of ONE inbox
