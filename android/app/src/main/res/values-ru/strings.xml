@@ -1143,6 +1143,7 @@
     <string name="card_link">Одноразовая ссылка</string>
     <string name="card_link_detail">Для одного человека</string>
     <string name="card_link_copied">Одноразовая ссылка скопирована</string>
+    <string name="card_link_lifetime">Действует 7 дней</string>
     <!-- TASK-595: the public link on "Show" — works for everyone who has it until revoked. -->
     <string name="card_public">Публичная ссылка</string>
     <string name="card_public_detail">Для многих, пока не отзовёте</string>
