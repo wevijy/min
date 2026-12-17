@@ -4,7 +4,7 @@
 //! writes a row there. Only a contact becomes the chat's peer by writing
 //! first, and only a contact's files download without `/get`.
 //!
-//! One file next to the identity, `<name>.contacts`, one hex address per
+//! One file next to the identity, `account.contacts`, one hex address per
 //! line; read on every message, so a `card-add` in another terminal counts
 //! at once in a running `run`.
 
@@ -19,7 +19,7 @@ pub(crate) type Address = [u8; ADDRESS_LEN];
 
 /// The contacts file of the identity stored at `identity_path`.
 pub(crate) fn path_for(identity_path: &Path) -> PathBuf {
-    identity_path.with_extension("contacts")
+    identity_path.with_extension(crate::account::CONTACTS_EXT)
 }
 
 /// The contacts in `path`; none while the file does not exist. Blocking.

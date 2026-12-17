@@ -2,7 +2,8 @@
 //! `min` — CLI for Min (privacy-first mesh messenger).
 //!
 //! Subcommands:
-//! - `identity-create` — generate a persistent identity, save to `~/.config/min/<name>.identity`.
+//! - `identity-create` — generate a persistent identity, save it in a new account
+//!   `~/.config/min/<id>/` named by its nickname only (TASK-775, [`account`]).
 //! - `identity-show` — show the identity hash (by name from the file, or an ephemeral one).
 //! - `announce` — connect to a server, send an announce, close.
 //! - `listen` — connect to a server, print incoming announces.
@@ -16,6 +17,7 @@
 // print_stdout) does not apply to it, so it is lifted locally, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+mod account;
 mod card;
 mod chat;
 mod contacts;
@@ -116,9 +118,10 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Generate a new persistent identity and save it to `~/.config/min/<name>.identity`.
+    /// Generate a new persistent identity and save it in the account `<name>`
+    /// (`~/.config/min/<id>/`; the name is kept inside, in no file name).
     IdentityCreate {
-        /// Identity name (used as the file name).
+        /// Identity name (the account's nickname).
         #[arg(long)]
         name: String,
         /// Overwrite an existing file (by default the operation fails).
@@ -170,7 +173,7 @@ enum Command {
     /// multicast peer discovery + UDP data plane) or `--ble` (BLE through
     /// BlueZ, TASK-459) is required.
     Run {
-        /// Name of the persistent identity (`~/.config/min/<name>.identity`).
+        /// Name of the persistent identity (the account's nickname).
         #[arg(long)]
         identity: String,
         /// Connect as a client to a remote peer/rnsd. Mutually exclusive with `--listen`/`--auto`.
@@ -229,7 +232,7 @@ enum Command {
         #[arg(long, requires = "server", conflicts_with_all = ["listen", "auto"])]
         wrapper: Option<String>,
         /// Serve `t1` — the `n1` wrapper inside TLS, with the
-        /// certificate of `<identity>.tls` (created by `node-link --tls`).
+        /// certificate in the account (created by `node-link --tls`).
         #[arg(long, requires = "listen", conflicts_with_all = ["server", "auto", "wrap"])]
         tls: bool,
         /// The link's `k=` — pin of the node's TLS key (`t1` only).
@@ -253,7 +256,7 @@ enum Command {
     /// scans in "Add contact → Scan", in a loop until Ctrl-C, or the
     /// `min://intro` link with `--link`.
     CardShow {
-        /// Name of the persistent identity (`~/.config/min/<name>.identity`).
+        /// Name of the persistent identity (the account's nickname).
         #[arg(long)]
         identity: String,
         /// The name the card carries; the identity name by default. An
@@ -270,7 +273,7 @@ enum Command {
     /// TASK-458: take a phone's contact card in — the link its "Link" button
     /// copies (`min://intro?c=…`); `-` reads it from stdin.
     CardAdd {
-        /// Name of the persistent identity (`~/.config/min/<name>.identity`).
+        /// Name of the persistent identity (the account's nickname).
         #[arg(long)]
         identity: String,
         /// The card link, or `-` for stdin.
@@ -279,7 +282,7 @@ enum Command {
     /// NET-RENDEZVOUS item 1: prints a link `min://node?h=&p=&id=&n=` (§3.8)
     /// for the current node — to hand out to those who want to connect.
     NodeLink {
-        /// Name of the persistent identity (`~/.config/min/<name>.identity`).
+        /// Name of the persistent identity (the account's nickname).
         #[arg(long)]
         identity: String,
         /// Public host the node listens on: IPv4, IPv6 or DNS name.
@@ -304,7 +307,7 @@ enum Command {
         #[arg(long)]
         wrap: bool,
         /// `w=t1…&k=…` — the wrapper inside TLS. The certificate is
-        /// made once for `--host` and kept in `<identity>.tls`; serve it with
+        /// made once for `--host` and kept in the account; serve it with
         /// `run --listen --tls`.
         #[arg(long, conflicts_with = "wrap")]
         tls: bool,
@@ -356,7 +359,7 @@ enum Command {
     /// `propagation_queue` table does not store this metadata by construction.
     PropagationStats {
         /// Name of the persistent identity whose DB is read
-        /// (`~/.config/min/<name>/messages.db`).
+        /// (`messages.db` in the account's directory).
         #[arg(long)]
         identity: String,
     },
@@ -523,7 +526,8 @@ async fn main() -> Result<()> {
 }
 
 /// `card-add`: the phone becomes a known, PQ-bound address in this node's
-/// store and a contact (`<name>.contacts`); a running `run` finds both.
+/// store and a contact (the account's contacts file); a running `run`
+/// finds both.
 fn card_add(identity_name: &str, link: String) -> Result<()> {
     let link = if link == "-" {
         std::io::read_to_string(std::io::stdin()).context("read the link from stdin")?
@@ -587,17 +591,28 @@ const CHAT_EVENTS_BUFFER: usize = 1024;
 /// Commands queued from the chat to the node.
 const CHAT_COMMANDS_BUFFER: usize = 64;
 
-/// Path to the persistent identity file by name.
-fn identity_path(name: &str) -> Result<PathBuf> {
+/// TASK-775: the directory of the CLI's accounts, `$XDG_CONFIG_HOME/min`.
+fn accounts_dir() -> Result<PathBuf> {
     let base = dirs::config_dir()
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .context("failed to determine config directory")?;
-    Ok(base.join("min").join(format!("{name}.identity")))
+    Ok(base.join("min"))
+}
+
+/// TASK-775: the account `name`, found by its nickname under
+/// `~/.config/min/<id>/` ([`account::Account::open`]).
+fn account(name: &str) -> Result<account::Account> {
+    account::Account::open(&accounts_dir()?, name)
+}
+
+/// Path to the persistent identity file by name.
+fn identity_path(name: &str) -> Result<PathBuf> {
+    Ok(account(name)?.identity())
 }
 
 /// File of the node's `n1` wrapper state, next to its identity.
 fn wrap_state_path(name: &str) -> Result<PathBuf> {
-    Ok(identity_path(name)?.with_extension("wrap"))
+    Ok(identity_path(name)?.with_extension(account::WRAP_EXT))
 }
 
 /// Load the node's wrapper state; `run --listen --wrap` never makes one, so
@@ -715,7 +730,7 @@ fn load_or_create_wrap_state_at(path: &std::path::Path) -> Result<ServerObfs> {
 
 /// File of the node's TLS key and certificate, next to its identity.
 fn tls_state_path(name: &str) -> Result<PathBuf> {
-    Ok(identity_path(name)?.with_extension("tls"))
+    Ok(identity_path(name)?.with_extension(account::TLS_EXT))
 }
 
 /// Load the node's TLS key and certificate; `run --listen --tls` never
@@ -748,14 +763,10 @@ fn load_or_create_tls_identity_at(path: &std::path::Path, host: &str) -> Result<
     Ok(identity)
 }
 
-/// Path to the per-identity SQLite DB (`~/.config/min/<name>/messages.db`).
+/// Path to the per-identity SQLite DB (`messages.db` in the account's
+/// directory).
 fn store_path(name: &str) -> Result<PathBuf> {
-    let base = dirs::config_dir()
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .context("failed to determine config directory")?;
-    let dir = base.join("min").join(name);
-    create_private_dir(&dir)?;
-    Ok(dir.join("messages.db"))
+    Ok(account(name)?.store())
 }
 
 /// Make `dir` and its missing parents owner-only (TASK-270 NEW-9): the
@@ -786,7 +797,7 @@ fn check_mnemonic_sink(stdout_is_terminal: bool, allow_non_tty: bool) -> Result<
 
 fn identity_create(name: String, force: bool, allow_non_tty: bool) -> Result<()> {
     check_mnemonic_sink(std::io::stdout().is_terminal(), allow_non_tty)?;
-    let path = identity_path(&name)?;
+    let path = account::Account::open_or_create(&accounts_dir()?, &name)?.identity();
     let (id, phrase) = PrivateIdentity::generate_with_mnemonic();
     save_identity(&path, &id, force)
         .with_context(|| format!("saving identity to {}", path.display()))?;
