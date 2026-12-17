@@ -30,7 +30,8 @@ class AccentPropagationTest {
                 if (index != 0) {
                     assertEquals("dark=$dark accent=$index: same tone as primary", scheme.primary, palette.accent)
                 }
-                assertEquals("dark=$dark accent=$index: brand stays", base.accent, palette.brand)
+                // TASK-814: in light the brand (logo amber) is not swatch 1 (orange).
+                assertEquals("dark=$dark accent=$index: brand stays", base.brand, palette.brand)
             }
         }
         assertEquals("swatches considered", AccentChoicesDark.size + AccentChoicesLight.size, considered)

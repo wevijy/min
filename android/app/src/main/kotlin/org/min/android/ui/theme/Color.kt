@@ -14,6 +14,10 @@ import androidx.compose.ui.graphics.Color
 // so there is no reference for the light theme; the light palette was left as it was
 // (the former Telegram-warm teal/amber). This is an explicit assumption, not a verified
 // result.
+//
+// TASK-814 (decisions 2026-12-17): a swatch index is one hue in both themes,
+// so the light brand primary is the dark one's orange, deepened for white ink;
+// the former light teal stays the idle tone.
 
 // --- light (untouched: the prototype has no light variant to compare against) ---
 val PalALightBg = Color(0xFFF7F8FA)
@@ -23,7 +27,7 @@ val PalALightBorder = Color(0xFFE2E6EB)
 // TASK-190: control boundaries (unchecked Switch, text field). The border
 // tone read 1.1..1.25:1; this is 3:1 on the page, surface and surface2.
 val PalALightOutline = Color(0xFF808A95)
-val PalALightPrimary = Color(0xFF2D6B6B)
+val PalALightPrimary = Color(0xFFA25B13)
 val PalALightPrimaryFg = Color(0xFFFFFFFF)
 val PalALightAccent = Color(0xFFB88748)
 val PalALightOk = Color(0xFF3E9C58)
@@ -34,12 +38,11 @@ val PalALightText = Color(0xFF1A2129)
 val PalALightText2 = Color(0xFF5C6670)
 // TASK-190: was 0xFF8B95A0 (3.04:1 on white); now AA on surface and background.
 val PalALightText3 = Color(0xFF68727D)
-val PalALightBubbleMe = Color(0xFFC8E0DE)
 val PalALightBubbleThem = Color(0xFFEDF0F4)
-// Reuse of existing light constants for fields that Palette A did not know yet
-// (idle tone, "ink" on the mine bubble) — instead of inventing new values
-// without a reference.
-val PalALightIdle = PalALightPrimary
+// The idle tone was the light primary until TASK-814 moved swatch 1 to orange.
+val PalALightIdle = Color(0xFF2D6B6B)
+// Reuse of an existing light constant for a field Palette A did not know yet
+// ("ink" on the mine bubble) — instead of inventing a value without a reference.
 val PalALightBubbleMeInk = PalALightText
 // TASK-190: time and status on the mine bubble. text2 read 4.23:1 on it.
 val PalALightBubbleMeMeta = Color(0xFF4E5760)
@@ -66,7 +69,6 @@ val PalADarkErr = Color(0xFFD0675D) // --stop (AA on --surface, 4.92:1)
 val PalADarkText = Color(0xFFE8EBF2) // --text
 val PalADarkText2 = Color(0xFF8792A8) // --muted
 val PalADarkText3 = Color(0xFF7E88A9) // --dim
-val PalADarkBubbleMe = Color(0xFF2E241E) // --bubble-me
 val PalADarkBubbleThem = PalADarkSurface2 // --bubble-them: var(--surface-2)
 val PalADarkBubbleMeInk = Color(0xFFF6E4D2) // --bubble-me-ink
 // TASK-190: "not sent" on the mine bubble. err read 4.17:1 on it.
@@ -79,19 +81,26 @@ val PalADarkIdle = Color(0xFF6FA8B8)
 // the fixed status color of offline/error; in the prototype these are two different
 // values).
 // TASK-555: was 0xFFC4564E (4.08:1 on --surface as text); now AA on ground and surface.
-val PalADarkStopAccent = Color(0xFFCE6058)
+// TASK-814: was 0xFFCE6058, ΔE2000 23.4 from the orange; moved toward crimson.
+val PalADarkStopAccent = Color(0xFFD65C67)
+// TASK-814: swatch 2 — the idle tone (0xFF6FA8B8) bluer, ΔE2000 24.5 → 29 from the green.
+val PalADarkCalmAccent = Color(0xFF5EA7C3)
 
 // IFACE-BACKING: 4 accent variants (index 0..3) — the order matches the
 // swatches in AccentRow. Index 0 = brand primary (no remap). MinTheme
 // replaces colorScheme.primary with the chosen color.
 // Dark: order and values — the prototype's ACCENTS[] (signal/calm/ok/stop).
-// TASK-555: the amber and green swatches are text too (tabs, links, every
-// TextButton), and at 0xFFB88748 / 0xFF3E9C58 they read 3.0:1 / 3.24:1 on the
-// page. Their deeper tones read 5.11:1 / 5.66:1 and take white ink.
-val PalALightAmberAccent = Color(0xFF8A6230)
-val PalALightGreenAccent = Color(0xFF2B7040)
-val AccentChoicesLight = listOf(PalALightPrimary, PalALightAmberAccent, PalALightGreenAccent, PalALightErr)
-val AccentChoicesDark = listOf(PalADarkPrimary, PalADarkIdle, PalADarkOk, PalADarkStopAccent)
+// TASK-555: every light swatch is text too (tabs, links, every TextButton), so
+// it reads at AA on the page and takes white ink.
+// TASK-814 (decisions 2026-12-17): swatch N is one hue family in both
+// themes (orange, blue, green, red), and the swatches of a theme are at least
+// ΔE2000 25 apart — the light teal and green were 17.5 and read as one colour.
+// `AccentPaletteTest` holds both rules.
+val PalALightBlueAccent = Color(0xFF096C82)
+val PalALightGreenAccent = Color(0xFF2D7341)
+val PalALightRedAccent = Color(0xFFB73649)
+val AccentChoicesLight = listOf(PalALightPrimary, PalALightBlueAccent, PalALightGreenAccent, PalALightRedAccent)
+val AccentChoicesDark = listOf(PalADarkPrimary, PalADarkCalmAccent, PalADarkOk, PalADarkStopAccent)
 
 // TASK-190: ink on each accent swatch, same order. Since TASK-555 every light
 // swatch is deep enough for white ink; the dark "stop" swatch takes black.
@@ -101,8 +110,14 @@ val AccentInksDark = listOf(PalADarkPrimaryFg, PalADarkPrimaryFg, PalADarkPrimar
 
 // IFACE-BACKING: chat wallpaper (index 1..2; 0 = none, the theme background). A thin fill
 // of the message feed, not a photo — privacy-first, no resources in the APK.
-val ChatWallpaperLight = listOf(PalALightBubbleMe, PalALightSurface2)
-val ChatWallpaperDark = listOf(PalADarkBubbleMe, PalADarkSurface2)
+// TASK-814: the wallpapers were the two bubble colours, so one bubble merged
+// with the feed. Now both are mid tones (L* 51.5, warm and cool): the bubbles
+// sit lighter in the light theme and darker in the dark one, at 3:1 or more
+// either way (`AccentPaletteTest`); text laid on the feed takes [feedPill].
+val ChatWallpaperWarm = Color(0xFF8B7765)
+val ChatWallpaperCool = Color(0xFF667E8D)
+val ChatWallpaperLight = listOf(ChatWallpaperWarm, ChatWallpaperCool)
+val ChatWallpaperDark = ChatWallpaperLight
 
 // TASK-396/397: the contact-card QR (artboard `Card`). The same in both
 // themes on purpose: the reader's camera needs this contrast whatever theme

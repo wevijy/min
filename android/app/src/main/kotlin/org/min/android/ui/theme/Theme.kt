@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.lerp
 
 /**
@@ -67,8 +68,40 @@ private fun inkOf(tone: Color, dark: Boolean): Color =
 private const val INK_PULL_LIGHT = 0.45f
 private const val INK_PULL_DARK = 0.4f
 
+/**
+ * TASK-814 (decision 2026-12-17, "as in Telegram"): my bubble follows
+ * the picked accent. It is the accent's tonal container, not the accent: the
+ * accent's hue at a fraction of its chroma, at one lightness per theme (Oklab),
+ * so every swatch gives the same contrast to the text, the time and the
+ * wallpaper. The single owner of the derivation; call sites read
+ * `minColors.bubbleMe`.
+ */
+internal fun bubbleMeOf(accent: Color, dark: Boolean): Color {
+    val lab = accent.convert(ColorSpaces.Oklab)
+    val tone = if (dark) BUBBLE_ME_TONE_DARK else BUBBLE_ME_TONE_LIGHT
+    return Color(tone, lab.green * BUBBLE_ME_CHROMA, lab.blue * BUBBLE_ME_CHROMA, 1f, ColorSpaces.Oklab)
+        .convert(ColorSpaces.Srgb)
+}
+
+// Oklab lightness of my bubble: the dark one is the prototype's --bubble-me
+// (#2E241E); the light one leaves the time and "not sent" lines at AA.
+private const val BUBBLE_ME_TONE_LIGHT = 0.94f
+private const val BUBBLE_ME_TONE_DARK = 0.27f
+private const val BUBBLE_ME_CHROMA = 0.3f
+
+/**
+ * TASK-814: the backing of text laid straight on the chat feed — the date
+ * pill, a service line, the empty-chat hint. On a mid-tone wallpaper the
+ * page's text tones do not read bare; on this backing the second one reads
+ * at AA (it was 0.6 for the date alone: 3.4:1 there).
+ */
+fun feedPill(surface: Color): Color = surface.copy(alpha = FEED_PILL_ALPHA)
+
+private const val FEED_PILL_ALPHA = 0.85f
+
 private val LightMinColors = MinColors(
-    accent = PalALightAccent,
+    // TASK-814: the accent is swatch 1, as primary; the logo keeps the amber brand.
+    accent = PalALightPrimary,
     brand = PalALightAccent,
     ok = PalALightOk,
     warn = PalALightWarn,
@@ -76,14 +109,14 @@ private val LightMinColors = MinColors(
     border = PalALightBorder,
     text2 = PalALightText2,
     text3 = PalALightText3,
-    bubbleMe = PalALightBubbleMe,
+    bubbleMe = bubbleMeOf(PalALightPrimary, dark = false),
     bubbleThem = PalALightBubbleThem,
     idle = PalALightIdle,
     bubbleMeInk = PalALightBubbleMeInk,
     bubbleMeMeta = PalALightBubbleMeMeta,
     okInk = PalALightOkInk,
     bubbleMeErrInk = PalALightBubbleMeErrInk,
-    accentInk = inkOf(PalALightAccent, dark = false),
+    accentInk = inkOf(PalALightPrimary, dark = false),
     errorInk = inkOf(PalALightErr, dark = false),
 )
 
@@ -96,7 +129,7 @@ private val DarkMinColors = MinColors(
     border = PalADarkBorder,
     text2 = PalADarkText2,
     text3 = PalADarkText3,
-    bubbleMe = PalADarkBubbleMe,
+    bubbleMe = bubbleMeOf(PalADarkPrimary, dark = true),
     bubbleThem = PalADarkBubbleThem,
     idle = PalADarkIdle,
     bubbleMeInk = PalADarkBubbleMeInk,
@@ -232,7 +265,7 @@ internal fun minPalette(dark: Boolean, accentIndex: Int = 0): MinColors {
     val base = if (dark) DarkMinColors else LightMinColors
     val accents = if (dark) AccentChoicesDark else AccentChoicesLight
     val accent = accents.getOrNull(accentIndex)?.takeIf { accentIndex != 0 } ?: return base
-    return base.copy(accent = accent, accentInk = inkOf(accent, dark))
+    return base.copy(accent = accent, accentInk = inkOf(accent, dark), bubbleMe = bubbleMeOf(accent, dark))
 }
 
 /**
@@ -271,7 +304,7 @@ fun MinTheme(
 
 /**
  * TASK-415: the picked accent as the dark scheme draws it. The media viewer
- * is dark in both themes, and the light scheme's teal is too dim on black;
+ * is dark in both themes, and the light scheme's deep swatches are too dim on black;
  * swatches pair by index, as [minColorScheme] pairs them.
  */
 @Composable
