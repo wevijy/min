@@ -269,6 +269,26 @@ private fun MessageDetailsIncomingPreview() {
     }
 }
 
+/** TASK-812: an incoming message a mail node handed over. */
+@MinPreviews
+@Composable
+private fun MessageDetailsMailNodePreview() {
+    MinPreviewSurface {
+        MessageDetails(
+            ChatMsg(
+                "3",
+                mine = false,
+                text = "Пока тебя не было",
+                timeMs = PREVIEW_TIME_MS,
+                arrival = MsgArrival(ArrivalVia.INTERNET, hops = 0, mailNode = true),
+            ),
+            peerName = "Анна",
+            showRead = true,
+            nowMs = PREVIEW_TIME_MS + PREVIEW_WAIT_MS,
+        )
+    }
+}
+
 /** 5.2 without the sheet's window: a message waiting for its addressee for two hours. */
 @MinPreviews
 @Composable

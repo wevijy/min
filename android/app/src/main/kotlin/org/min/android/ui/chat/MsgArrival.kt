@@ -15,11 +15,13 @@ enum class ArrivalVia { BLUETOOTH, WIFI, INTERNET }
 /**
  * TASK-812 (decided 2026-12-16): how an incoming message reached this phone —
  * the interface and how many relays it went through ([hops] `0` = straight
- * from the sender's phone). Kept on the phone only; «Сведения о
- * сообщении» says it to everyone, not only in a debug build.
+ * from the sender's phone). Kept on the phone only, sealed at rest by the
+ * core; «Сведения о сообщении» says it to everyone, not only in a debug
+ * build. [mailNode]: a mail (storage) node handed it over, so [hops] count
+ * to that node and the line says «с почтового узла» instead.
  */
 @Immutable
-data class MsgArrival(val via: ArrivalVia, val hops: Int)
+data class MsgArrival(val via: ArrivalVia, val hops: Int, val mailNode: Boolean = false)
 
 /** The core's record of an arrival, as the chat keeps it. */
 internal fun MessageArrival.toUi(): MsgArrival = MsgArrival(
@@ -29,9 +31,10 @@ internal fun MessageArrival.toUi(): MsgArrival = MsgArrival(
         PeerLink.TCP -> ArrivalVia.INTERNET
     },
     hops = hops.toInt(),
+    mailNode = mailNode,
 )
 
-/** «Wi-Fi, через 1 узел», «Bluetooth, напрямую». */
+/** «Wi-Fi, через 1 узел», «Bluetooth, напрямую», «Интернет, с почтового узла». */
 @Composable
 internal fun arrivalText(arrival: MsgArrival): String {
     val via = stringResource(
@@ -41,10 +44,10 @@ internal fun arrivalText(arrival: MsgArrival): String {
             ArrivalVia.INTERNET -> R.string.msg_arrival_internet
         },
     )
-    val path = if (arrival.hops == 0) {
-        stringResource(R.string.msg_arrival_direct)
-    } else {
-        pluralStringResource(R.plurals.msg_arrival_hops, arrival.hops, arrival.hops)
+    val path = when {
+        arrival.mailNode -> stringResource(R.string.msg_arrival_mail_node)
+        arrival.hops == 0 -> stringResource(R.string.msg_arrival_direct)
+        else -> pluralStringResource(R.plurals.msg_arrival_hops, arrival.hops, arrival.hops)
     }
     return stringResource(R.string.msg_arrival_line, via, path)
 }

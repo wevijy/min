@@ -59,6 +59,12 @@ class MessageHowItCameTest {
         compose.waitForIdle()
         compose.onAllNodesWithText("Internet, via 3 nodes", useUnmergedTree = true).assertCountEquals(1)
 
+        // A mail node handed it over: no hop count to that node.
+        shown = incoming(MsgArrival(ArrivalVia.INTERNET, hops = 1, mailNode = true))
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Internet, from a mail node", useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodesWithText("via 1 node", substring = true, useUnmergedTree = true).assertCountEquals(0)
+
         // Not known (an old row, a message from the locked spool): no line, no guess.
         shown = incoming(null)
         compose.waitForIdle()
@@ -87,6 +93,9 @@ class MessageHowItCameTest {
         shown = incoming(MsgArrival(ArrivalVia.BLUETOOTH, hops = 0))
         compose.waitForIdle()
         compose.onAllNodesWithText("Bluetooth, напрямую", useUnmergedTree = true).assertCountEquals(1)
+        shown = incoming(MsgArrival(ArrivalVia.INTERNET, hops = 0, mailNode = true))
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Интернет, с почтового узла", useUnmergedTree = true).assertCountEquals(1)
     }
 
     /** The core's record reaches the bubble's model live and from the history. */
@@ -99,7 +108,11 @@ class MessageHowItCameTest {
 
         val msgMap = mutableMapOf<String, MutableList<ChatMsg>>()
         mergeHistory(
-            listOf(stored(MessageArrival(PeerLink.TCP, 2u), 1), stored(MessageArrival(PeerLink.BLE, 0u), 2)),
+            listOf(
+                stored(MessageArrival(PeerLink.TCP, 2u), 1),
+                stored(MessageArrival(PeerLink.BLE, 0u), 2),
+                stored(MessageArrival(PeerLink.TCP, 0u, mailNode = true), 3),
+            ),
             msgMap,
             mutableMapOf(),
             emptySet(),
@@ -107,7 +120,11 @@ class MessageHowItCameTest {
             PreviewLabels("Voice message", "Photo", "Needs a newer Min"),
         )
         assertEquals(
-            listOf(MsgArrival(ArrivalVia.INTERNET, 2), MsgArrival(ArrivalVia.BLUETOOTH, 0)),
+            listOf(
+                MsgArrival(ArrivalVia.INTERNET, 2),
+                MsgArrival(ArrivalVia.BLUETOOTH, 0),
+                MsgArrival(ArrivalVia.INTERNET, 0, mailNode = true),
+            ),
             msgMap.getValue(PEER).map { it.arrival },
         )
     }

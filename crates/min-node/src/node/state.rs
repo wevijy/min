@@ -68,7 +68,11 @@ pub(super) fn arrival_of(from: &TransportAddr, hops: u8) -> min_store::inbox::Ar
         TransportAddr::Udp { .. } => ArrivalLink::Wifi,
         TransportAddr::Tcp(_) => ArrivalLink::Tcp,
     };
-    min_store::inbox::Arrival { link, hops }
+    min_store::inbox::Arrival {
+        link,
+        hops,
+        mail_node: false,
+    }
 }
 
 /// Paths: the table, the resolves in flight, the answers we owe.

@@ -47,6 +47,10 @@ pub struct MessageArrival {
     pub link: PeerLink,
     /// Header hops as received.
     pub hops: u8,
+    /// A mail (storage) node handed it over: [`Self::hops`] count to that
+    /// node, not to the sender.
+    #[uniffi(default = false)]
+    pub mail_node: bool,
 }
 
 impl From<min_store::inbox::Arrival> for MessageArrival {
@@ -57,7 +61,11 @@ impl From<min_store::inbox::Arrival> for MessageArrival {
             ArrivalLink::Wifi => PeerLink::Wifi,
             ArrivalLink::Ble => PeerLink::Ble,
         };
-        Self { link, hops: a.hops }
+        Self {
+            link,
+            hops: a.hops,
+            mail_node: a.mail_node,
+        }
     }
 }
 

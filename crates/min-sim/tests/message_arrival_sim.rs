@@ -11,6 +11,9 @@
 //!   with the wrong interface or the hops of another packet.
 //! - **Direct.** A — B over Bluetooth. The row says Bluetooth, no hops: the
 //!   control that the instrument tells interfaces and hop counts apart.
+//! - **Mail node.** A — C — B, C a storage node and not a relay; B is away
+//!   when A writes and collects from C when back. The row says a mail node
+//!   handed it over: hops to C are not hops to the sender.
 //!
 //! Nothing of it goes on the wire: the stamp is the receiver's own reading
 //! of the packet it got.
@@ -20,8 +23,8 @@ use std::time::Duration;
 use min_node::config::{Config, TransportMode};
 use min_node::NodeEvent;
 use min_sim::{
-    spawn_scenario, EdgeKind, KnownPeer, LinkModel, MediumModel, NodeId, Scenario, ScheduledAction,
-    ScheduledEvent, SpawnArgs, Topology, Workload,
+    spawn_scenario, EdgeKind, KnownPeer, LinkModel, MediumModel, NodeId, PropagationRoles,
+    Scenario, ScheduledAction, ScheduledEvent, SpawnArgs, Topology, Workload,
 };
 use min_store::inbox::{Arrival, ArrivalLink};
 
@@ -89,9 +92,19 @@ struct Seen {
 /// Run the scene; `None` when the text never arrived.
 async fn arrival(scenario: Scenario, to: NodeId, relay: Option<NodeId>) -> Option<Seen> {
     let config_fn = |id: NodeId| config(relay, id);
+    arrival_with(scenario, to, &config_fn, WINDOW).await
+}
+
+/// [`arrival`] with the nodes' configs given and the time watched.
+async fn arrival_with(
+    scenario: Scenario,
+    to: NodeId,
+    config_fn: &dyn Fn(NodeId) -> Config,
+    window: Duration,
+) -> Option<Seen> {
     let mut run = spawn_scenario(SpawnArgs {
         scenario: &scenario,
-        config_fn: &config_fn,
+        config_fn,
     })
     .expect("spawn");
     let from = run.nodes[A.0 as usize].dest_hash;
@@ -104,7 +117,7 @@ async fn arrival(scenario: Scenario, to: NodeId, relay: Option<NodeId>) -> Optio
         }
         None
     };
-    if let Ok(Some(got)) = tokio::time::timeout(WINDOW, watch).await {
+    if let Ok(Some(got)) = tokio::time::timeout(window, watch).await {
         event = Some(got);
     }
     let rows = run
@@ -153,6 +166,7 @@ async fn a_relayed_message_records_one_hop_and_wifi() {
     let one_hop_wifi = Some(Arrival {
         link: ArrivalLink::Wifi,
         hops: 1,
+        mail_node: false,
     });
     assert_eq!(
         seen,
@@ -174,6 +188,7 @@ async fn a_direct_message_records_no_hops_and_bluetooth() {
     let direct_ble = Some(Arrival {
         link: ArrivalLink::Ble,
         hops: 0,
+        mail_node: false,
     });
     assert_eq!(
         seen,
@@ -181,5 +196,77 @@ async fn a_direct_message_records_no_hops_and_bluetooth() {
             event: direct_ble,
             row: direct_ble,
         }
+    );
+}
+
+/// B leaves after its start-of-session sync, so the path to C is known
+/// when it returns (as `mailbox_sim`).
+const MAIL_LEAVE_AT_MS: u64 = 4_000;
+/// A writes while B is away; the message waits out the establish window
+/// and goes to C.
+const MAIL_SEND_AT_MS: u64 = 10_000;
+/// B is back and collects.
+const MAIL_BACK_AT_MS: u64 = 300_000;
+/// Virtual time watched in all: B back, with room to collect.
+const MAIL_WINDOW: Duration = Duration::from_secs(600);
+
+/// The app's node: no name on the air, no answer on the permanent address;
+/// the storage node announces itself.
+fn mail_config(id: NodeId) -> Config {
+    let mut c = Config::default();
+    min_sim::met_by_announce(&mut c);
+    c.announce.self_interval_secs = 2;
+    if id == NodeId(1) {
+        c.propagation.file_disk_reserve_bytes = 0;
+    } else {
+        c.announce.personal = false;
+        c.announce.answers_permanent = false;
+    }
+    c
+}
+
+/// AC (maintainer 2026-12-16): a message a mail node handed over says so, instead
+/// of a hop count to that node. This scene runs the Resource receive path
+/// (`recv_resource`) that the live arms above do not.
+#[tokio::test(start_paused = true)]
+async fn a_message_from_a_mail_node_says_so() {
+    let (c, b) = (NodeId(1), NodeId(2));
+    let at = |at_ms, action| ScheduledEvent { at_ms, action };
+    let scenario = Scenario {
+        seed: 812,
+        nodes: 3,
+        topology: Topology::Line,
+        default_link: LinkModel::preset_tcp_lan(),
+        link_overrides: Vec::new(),
+        schedule: vec![
+            at(MAIL_LEAVE_AT_MS, ScheduledAction::NodeOffline { id: b }),
+            at(
+                MAIL_SEND_AT_MS,
+                ScheduledAction::Send {
+                    who: A,
+                    to: b,
+                    payload_bytes: 64,
+                },
+            ),
+            at(MAIL_BACK_AT_MS, ScheduledAction::NodeOnline { id: b }),
+            at(NEVER_MS, ScheduledAction::NodeLock { id: b }),
+        ],
+        medium: None,
+        propagation: Some(PropagationRoles::single(c, vec![A, b])),
+        known_peers: vec![KnownPeer { who: A, peer: b }, KnownPeer { who: b, peer: A }],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let seen = arrival_with(scenario, b, &mail_config, MAIL_WINDOW)
+        .await
+        .expect("the mailed text never arrived");
+    let kind = |a: Option<Arrival>| a.map(|a| (a.link, a.mail_node));
+    let from_mail_node = Some((ArrivalLink::Tcp, true));
+    assert_eq!(
+        (kind(seen.event), kind(seen.row)),
+        (from_mail_node, from_mail_node),
+        "{seen:?}"
     );
 }

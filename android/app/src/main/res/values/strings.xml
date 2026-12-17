@@ -1351,6 +1351,7 @@
     <string name="msg_arrival_wifi">Wi-Fi</string>
     <string name="msg_arrival_internet">Internet</string>
     <string name="msg_arrival_direct">directly</string>
+    <string name="msg_arrival_mail_node">from a mail node</string>
     <plurals name="msg_arrival_hops">
         <item quantity="one">via %d node</item>
         <item quantity="other">via %d nodes</item>

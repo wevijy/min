@@ -61,6 +61,7 @@ cells! {
     INBOX_FILE_BYTES = "inbox", "file_bytes", STORE_BLOB_DOMAIN;
     INBOX_REACTION_MINE = "inbox", "reaction_mine_emoji", STORE_BLOB_DOMAIN;
     INBOX_REACTION_THEIRS = "inbox", "reaction_theirs_emoji", STORE_BLOB_DOMAIN;
+    INBOX_ARRIVAL = "inbox", "arrival", STORE_BLOB_DOMAIN;
     OUTBOX_PAYLOAD = "outbox", "payload", STORE_BLOB_DOMAIN;
     OUTBOX_CONTENT = "outbox", "content", STORE_BLOB_DOMAIN;
     OUTBOX_TITLE = "outbox", "title", STORE_BLOB_DOMAIN;

@@ -11197,6 +11197,7 @@ mod pair_carry_direct_tests {
         let expected = Some(min_store::inbox::Arrival {
             link: min_store::inbox::ArrivalLink::Ble,
             hops: 2,
+            mail_node: false,
         });
         assert_eq!(row.arrival, expected, "the row");
         let event = std::iter::from_fn(|| scene._events.try_recv().ok()).find_map(|ev| match ev {
