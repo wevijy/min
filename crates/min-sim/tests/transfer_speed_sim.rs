@@ -977,6 +977,12 @@ async fn a_lost_segment_proof_costs_no_busy_pause() {
     );
 }
 
+/// TASK-822, maintainer acceptance: what a lost advertisement may add to the file's
+/// traffic — the repeated ask and the repeated advertisement, well under a
+/// KiB. A repeated ask that starts the answer again costs air and no time:
+/// the arm `SegmentAsk::Answering` → `Free` added 9 KiB at the same 1.73 s.
+const LOST_ADV_WIRE_SLACK: u64 = 2 * KIB;
+
 /// TASK-822: the second segment's advertisement is lost, so the ask is
 /// asked again (after a part timeout, [`LOST_ASK_BUDGET`]) while the sender
 /// still holds the answer and is about to repeat it. The repeated ask finds
@@ -1009,5 +1015,10 @@ async fn a_lost_segment_advertisement_costs_one_repeat() {
         lost_ms < clean_ms + budget,
         "a lost advertisement cost {} ms of segments, the budget is {budget} ms",
         lost_ms.saturating_sub(clean_ms)
+    );
+    assert!(
+        lost.wire_file <= clean.wire_file + LOST_ADV_WIRE_SLACK,
+        "a lost advertisement cost {} B of file traffic, the slack is {LOST_ADV_WIRE_SLACK} B",
+        lost.wire_file.saturating_sub(clean.wire_file)
     );
 }
