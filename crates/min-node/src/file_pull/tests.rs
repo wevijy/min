@@ -262,31 +262,25 @@ fn an_unanswered_request_is_asked_again_and_still_stalls() {
     );
 }
 
-/// TASK-437: the wait outlasts the sender's whole advertisement budget for
-/// the answer, a part timeout per advertisement, by the request grace.
+/// TASK-822: the wait is one part timeout from the Link RTT, the window the
+/// sender's own advertisement repeats on — not its whole advertisement
+/// budget and the request grace (15 s on a fast Link), which was the whole
+/// cost of one lost request.
 #[test]
-fn reask_waits_past_the_advertisement_budget() {
-    use min_resource::consts::{MAX_ADV_RETRIES, PART_RTX_TIMEOUT};
-    let adv_budget = |rtx: f64| Duration::from_secs_f64(f64::from(MAX_ADV_RETRIES + 1) * rtx);
+fn reask_waits_one_part_timeout() {
+    use min_resource::consts::PART_RTX_TIMEOUT;
     // The floor (`MIN_PART_RTX_TIMEOUT`) on a fast Link; 2 x RTT on a slow one.
     for (rtt, rtx) in [
         (Some(0.01), 1.0),
         (Some(3.0), 6.0),
         (None, PART_RTX_TIMEOUT),
     ] {
-        let wait = reask_after(rtt);
-        assert!(wait > adv_budget(rtx), "rtt {rtt:?}: {wait:?}");
         assert_eq!(
-            wait - adv_budget(rtx),
-            Duration::from_secs(10),
+            reask_after(rtt),
+            Duration::from_secs_f64(rtx),
             "rtt {rtt:?}"
         );
     }
-    assert_eq!(
-        reask_after(Some(0.01)),
-        Duration::from_secs(15),
-        "fast Link"
-    );
 }
 
 #[test]

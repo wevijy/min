@@ -25,6 +25,7 @@ use super::*;
 use crate::events::{FileRefusal, FileTransferStatus};
 use crate::file_policy::{file_policy, FileDecision, FileQuery};
 use crate::file_pull::{self as fp, Answer, Refusal};
+use crate::resource_session::SegmentAsk;
 use min_crypto::file_seal::{sealed_chunk_offset, FileOpener, FILE_ID_LEN};
 use min_store::files::{pulling_file_path, sealed_file_path, FileTransfer, TransferState};
 
@@ -59,7 +60,11 @@ pub(super) async fn serve<T: Transport>(
     let mut served_whole = None;
     let mut served = None;
     let (answer, peer_progress) = match serve_job(link_id, data, state) {
-        Ok(job) => {
+        Ok(Some(job)) => {
+            let of = fp::SegmentOf {
+                file_id: job.file_id,
+                segment: job.segment,
+            };
             let progress = match job.held_last {
                 // TASK-336: the recipient's progress is its sender's to see,
                 // not this node's.
@@ -85,12 +90,19 @@ pub(super) async fn serve<T: Transport>(
                     })
                 }
             };
-            (read_segment(job).await, progress)
+            (read_segment(job).await.map(|a| (a, of)), progress)
+        }
+        Ok(None) => {
+            info!(
+                link_id = %hex::encode(link_id),
+                "TASK-822: file request asked again — its answer is going out"
+            );
+            return;
         }
         Err(refusal) => (Err(refusal), None),
     };
     let refusal = match answer {
-        Ok(answer) if start_segment(link_id, &answer, served, transport, state).await => {
+        Ok((answer, of)) if start_segment(link_id, &answer, of, served, transport, state).await => {
             info!(
                 link_id = %hex::encode(link_id),
                 bytes = answer.len(),
@@ -138,12 +150,13 @@ pub(super) async fn serve<T: Transport>(
 }
 
 /// The rights to the request, in the order that tells an asker nothing
-/// before it is proved: the Link, the asker, the file sent to it.
+/// before it is proved: the Link, the asker, the file sent to it. `None`:
+/// the request was asked again and its answer is going out (TASK-822).
 fn serve_job(
     link_id: [u8; min_packet::LINK_ID_LEN],
     data: Option<&[u8]>,
-    state: &NodeLoopState,
-) -> Result<ServeJob, Refusal> {
+    state: &mut NodeLoopState,
+) -> Result<Option<ServeJob>, Refusal> {
     use crate::link::state::LinkTargetKind;
     let kind = state.link_registry.get(&link_id).map(|s| s.target_kind);
     let asker = state
@@ -162,16 +175,22 @@ fn serve_job(
         .ok_or(Refusal::NotServed)?;
     // TASK-638 item 1: one answer at a time on a Link, for the holder too;
     // before this a recipient could keep a holder starting Resources.
-    let busy = state
+    // TASK-822: a request asked again while its answer goes out (the first
+    // copy or the answer's advertisement was late or lost) gets no "busy":
+    // that would end the asker's wait for the answer on its way.
+    let ask = fp::SegmentOf { file_id, segment };
+    match state
         .resources
         .resource_links
-        .get(&link_id)
-        .is_some_and(|r| r.has_outgoing());
-    if busy {
-        return Err(Refusal::Busy);
+        .get_mut(&link_id)
+        .map_or(SegmentAsk::Free, |r| r.segment_ask(ask))
+    {
+        SegmentAsk::Free => {}
+        SegmentAsk::Answering => return Ok(None),
+        SegmentAsk::Busy => return Err(Refusal::Busy),
     }
     if kind == Some(LinkTargetKind::Propagation) {
-        return held_job(file_id, segment, asker, state);
+        return held_job(file_id, segment, asker, state).map(Some);
     }
     // TASK-582: a store error is no answer about the file — `Busy`, which
     // the asker retries, not `NotServed`, which ends its pull. And nothing
@@ -190,7 +209,7 @@ fn serve_job(
         .ok_or(Refusal::NotServed)?;
     let range = fp::segment_bytes(size, chunk_len, segment.into()).ok_or(Refusal::NotServed)?;
     let dir = state.store.files_dir().map_err(|_| Refusal::NotServed)?;
-    Ok(ServeJob {
+    Ok(Some(ServeJob {
         path: sealed_file_path(&dir, &file_id),
         range,
         file_id,
@@ -200,7 +219,7 @@ fn serve_job(
         size,
         chunk_len,
         held_last: None,
-    })
+    }))
 }
 
 /// TASK-336: a request on a Link to this node's propagation destination,
@@ -261,12 +280,13 @@ fn read_refusal(e: std::io::Error) -> Refusal {
     }
 }
 
-/// Start `answer` as a Resource on `link_id`; `false` when it did not start.
-/// TASK-669: a segment `served` to its file's recipient is followed, so its
-/// requests tell the recipient's progress.
+/// Start `answer`, segment `of`, as a Resource on `link_id`; `false` when it
+/// did not start. TASK-669: a segment `served` to its file's recipient is
+/// followed, so its requests tell the recipient's progress.
 async fn start_segment<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     answer: &[u8],
+    of: fp::SegmentOf,
     served: Option<fp::Served>,
     transport: &T,
     state: &mut NodeLoopState,
@@ -288,10 +308,7 @@ async fn start_segment<T: Transport>(
     // A start fails only on a resource-hash collision, which fresh
     // randomness resolves.
     for _ in 0..3 {
-        let started = match served {
-            Some(served) => rctx.start_send_served(answer, &random4(), &random4(), served),
-            None => rctx.start_send_raw(answer, &random4(), &random4()),
-        };
+        let started = rctx.start_send_segment(answer, &random4(), &random4(), of, served);
         match started {
             Ok(Some((ctx, payload))) => {
                 let pkt = DataPacket::new_for_link(link_id, payload, ctx);
@@ -1470,7 +1487,7 @@ mod serve_refusal_tests {
         let ask = fp::encode_request(&file_id, 0);
 
         assert!(
-            serve_job(LINK, Some(&ask), &state).is_ok(),
+            serve_job(LINK, Some(&ask), &mut state).is_ok(),
             "control: a quiet Link is served"
         );
         let mut rctx = ResourceLinkContext::new(DK, LINK, LinkRole::Responder, min_packet::RNS_MTU);
@@ -1478,7 +1495,7 @@ mod serve_refusal_tests {
             .unwrap();
         assert!(rctx.has_outgoing(), "scene: a Resource is going out");
         state.resources.resource_links.insert(LINK, rctx);
-        let refused = serve_job(LINK, Some(&ask), &state).err();
+        let refused = serve_job(LINK, Some(&ask), &mut state).err();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             refused,

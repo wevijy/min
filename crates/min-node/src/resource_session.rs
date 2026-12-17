@@ -361,7 +361,7 @@ pub struct ResourceRouteOutcome {
     /// the UI uses rhash_hex as the placeholder key.
     pub incoming_progress: Option<(String, f32)>,
     /// TASK-669: a request moved a served file segment
-    /// ([`ResourceLinkContext::start_send_served`]) on: the segment, and the
+    /// ([`ResourceLinkContext::start_send_segment`]) on: the segment, and the
     /// plaintext bytes its recipient holds by what it confirmed.
     pub served_progress: Option<(crate::file_pull::Served, u64)>,
     /// TASK-420: see [`RouterOut::incoming_data_len`].
@@ -461,10 +461,14 @@ pub struct ResourceLinkContext {
     /// `state.outgoing`, so a finished or failed stage needs no removal.
     outgoing_stages: HashMap<Vec<u8>, [u8; 32]>,
     /// TASK-669: file segments served on this Link
-    /// ([`Self::start_send_served`]), each with the most its recipient was
+    /// ([`Self::start_send_segment`]), each with the most its recipient was
     /// told to hold and when (`now`, s). Pruned against `state.outgoing`, as
     /// the stages are.
     outgoing_served: HashMap<Vec<u8>, ServedTold>,
+    /// TASK-822: file segments answering a request on this Link
+    /// ([`Self::start_send_segment`]), served or held: which segment each
+    /// one is. Pruned against `state.outgoing`, as the stages are.
+    outgoing_segments: HashMap<Vec<u8>, crate::file_pull::SegmentOf>,
     /// `LINK-PQ-UPGRADE`: set while the Link upgrades (§3.6 I2); `None` on
     /// every other Link, where the context behaves as before.
     upgrade_gate: Option<UpgradeGate>,
@@ -632,9 +636,20 @@ enum PendingOutgoing {
         watch: Option<[u8; WATCH_TOKEN_LEN]>,
         /// Sent by [`ResourceLinkContext::start_send_raw`].
         raw: bool,
-        /// Sent by [`ResourceLinkContext::start_send_served`].
-        served: Option<crate::file_pull::Served>,
+        /// Sent by [`ResourceLinkContext::start_send_segment`].
+        segment: Option<SegmentAnswer>,
     },
+}
+
+/// TASK-822: a file segment answering a request
+/// ([`ResourceLinkContext::start_send_segment`]).
+#[derive(Debug, Clone, Copy)]
+struct SegmentAnswer {
+    /// The segment.
+    of: crate::file_pull::SegmentOf,
+    /// TASK-669: served to its file's recipient, whose requests are
+    /// followed; `None` for a node serving what it holds.
+    served: Option<crate::file_pull::Served>,
 }
 
 /// TASK-669: a served file segment and what its sender was last told of it.
@@ -645,6 +660,18 @@ struct ServedTold {
     /// When that was told (the driver's `now`, s); `None` before the first
     /// figure inside the segment.
     at: Option<f64>,
+}
+
+/// TASK-822: what a request for a file segment meets on a Link
+/// ([`ResourceLinkContext::segment_ask`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentAsk {
+    /// Nothing goes out: the request is served.
+    Free,
+    /// Its answer is already going out: the request was asked again.
+    Answering,
+    /// Another answer goes out: "busy".
+    Busy,
 }
 
 /// Length of the token a watched send is proved by: the proof registry keys
@@ -683,6 +710,7 @@ impl ResourceLinkContext {
             outgoing_pending: VecDeque::new(),
             outgoing_stages: HashMap::new(),
             outgoing_served: HashMap::new(),
+            outgoing_segments: HashMap::new(),
             upgrade_gate: None,
             seen: SeenNonces::default(),
         }
@@ -706,6 +734,28 @@ impl ResourceLinkContext {
     pub fn stage_in_flight_of(&mut self, data: &[u8]) -> bool {
         let digest: [u8; 32] = sha2::Sha256::digest(data).into();
         self.stage_in_flight() && self.outgoing_stages.values().any(|d| *d == digest)
+    }
+
+    /// TASK-822: what a request for the file segment `ask` meets on this
+    /// Link. Answers go out one at a time (TASK-638 item 1); an answer to
+    /// `ask` already going out, or waiting behind a stage, means the request
+    /// was asked again, and that answer is its answer.
+    pub fn segment_ask(&mut self, ask: crate::file_pull::SegmentOf) -> SegmentAsk {
+        let live = &self.state.outgoing;
+        self.outgoing_segments.retain(|h, _| live.contains_key(h));
+        let waiting = self.outgoing_pending.iter().any(|p| {
+            matches!(
+                p,
+                PendingOutgoing::Untracked { segment: Some(a), .. } if a.of == ask
+            )
+        });
+        if waiting || self.outgoing_segments.values().any(|of| *of == ask) {
+            SegmentAsk::Answering
+        } else if self.has_outgoing() {
+            SegmentAsk::Busy
+        } else {
+            SegmentAsk::Free
+        }
     }
 
     /// Start one deferred transfer and register it the way its direct start
@@ -744,7 +794,7 @@ impl ResourceLinkContext {
                 stage,
                 watch,
                 raw,
-                served,
+                segment,
             } => if raw {
                 self.state
                     .start_send_uncompressed(&data, &prefix_random, &resource_random)
@@ -756,8 +806,8 @@ impl ResourceLinkContext {
                 if let Some(token) = watch {
                     self.outgoing_watched.insert(rhash.clone(), token);
                 }
-                if let Some(served) = served {
-                    self.follow_served(rhash.clone(), served);
+                if let Some(answer) = segment {
+                    self.note_segment(&rhash, answer);
                 }
                 if stage {
                     self.outgoing_stages
@@ -1153,16 +1203,19 @@ impl ResourceLinkContext {
         )
     }
 
-    /// TASK-669: [`Self::start_send_raw`] of a file segment served to its
-    /// recipient: each of its requests comes back as
+    /// TASK-333: [`Self::start_send_raw`] of a file segment, the answer to a
+    /// request for `of`. TASK-669: one `served` to its file's recipient
+    /// sends each of its requests back as
     /// [`ResourceRouteOutcome::served_progress`], so the sender sees the
-    /// recipient's progress while the segment crosses.
-    pub fn start_send_served(
+    /// recipient's progress while the segment crosses; a node serving what
+    /// it holds gives `None`. TASK-822: [`Self::segment_ask`] knows it.
+    pub fn start_send_segment(
         &mut self,
         data: &[u8],
         prefix_random: &[u8],
         resource_random: &[u8],
-        served: crate::file_pull::Served,
+        of: crate::file_pull::SegmentOf,
+        served: Option<crate::file_pull::Served>,
     ) -> Result<Option<OutPacket>, String> {
         self.start_untracked(
             data,
@@ -1171,7 +1224,7 @@ impl ResourceLinkContext {
             false,
             None,
             true,
-            Some(served),
+            Some(SegmentAnswer { of, served }),
         )
     }
 
@@ -1249,7 +1302,7 @@ impl ResourceLinkContext {
         stage: bool,
         watch: Option<[u8; WATCH_TOKEN_LEN]>,
         raw: bool,
-        served: Option<crate::file_pull::Served>,
+        segment: Option<SegmentAnswer>,
     ) -> Result<Option<OutPacket>, String> {
         let behind_stage = !stage && self.stage_in_flight();
         if behind_stage || (serialize_outgoing_measurement() && !self.state.outgoing.is_empty()) {
@@ -1266,7 +1319,7 @@ impl ResourceLinkContext {
                 stage,
                 watch,
                 raw,
-                served,
+                segment,
             });
             return Ok(None);
         }
@@ -1280,14 +1333,25 @@ impl ResourceLinkContext {
         if let Some(token) = watch {
             self.outgoing_watched.insert(rhash.clone(), token);
         }
-        if let Some(served) = served {
-            self.follow_served(rhash.clone(), served);
+        if let Some(answer) = segment {
+            self.note_segment(&rhash, answer);
         }
         if stage {
             self.outgoing_stages
                 .insert(rhash, sha2::Sha256::digest(data).into());
         }
         Ok(Some((ctx, self.outer_seal(ctx, &adv_plain))))
+    }
+
+    /// TASK-822: `rhash` answers a request for `answer.of`; TASK-669: one
+    /// served to its file's recipient is followed.
+    fn note_segment(&mut self, rhash: &[u8], answer: SegmentAnswer) {
+        let live = &self.state.outgoing;
+        self.outgoing_segments.retain(|h, _| live.contains_key(h));
+        self.outgoing_segments.insert(rhash.to_vec(), answer.of);
+        if let Some(served) = answer.served {
+            self.follow_served(rhash.to_vec(), served);
+        }
     }
 
     /// TASK-669: follow the served segment `rhash`. Its recipient holds the
