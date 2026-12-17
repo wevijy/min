@@ -111,13 +111,16 @@ val AccentInksDark = listOf(PalADarkPrimaryFg, PalADarkPrimaryFg, PalADarkPrimar
 // IFACE-BACKING: chat wallpaper (index 1..2; 0 = none, the theme background). A thin fill
 // of the message feed, not a photo — privacy-first, no resources in the APK.
 // TASK-814: the wallpapers were the two bubble colours, so one bubble merged
-// with the feed. Now both are mid tones (L* 51.5, warm and cool): the bubbles
-// sit lighter in the light theme and darker in the dark one, at 3:1 or more
-// either way (`AccentPaletteTest`); text laid on the feed takes [feedPill].
+// with the feed. Light: mid tones (L* 51.5, warm and cool) under the lighter
+// bubbles, 3:1 or more. Dark (decision 2026-12-17, "as in Telegram"):
+// near-black tints under the darker bubbles — below 3:1, accepted by the user;
+// the floor is in `AccentPaletteTest`. Text laid on the feed takes [feedPill].
 val ChatWallpaperWarm = Color(0xFF8B7765)
 val ChatWallpaperCool = Color(0xFF667E8D)
+val ChatWallpaperWarmDark = Color(0xFF0B0806)
+val ChatWallpaperCoolDark = Color(0xFF05080E)
 val ChatWallpaperLight = listOf(ChatWallpaperWarm, ChatWallpaperCool)
-val ChatWallpaperDark = ChatWallpaperLight
+val ChatWallpaperDark = listOf(ChatWallpaperWarmDark, ChatWallpaperCoolDark)
 
 // TASK-396/397: the contact-card QR (artboard `Card`). The same in both
 // themes on purpose: the reader's camera needs this contrast whatever theme
