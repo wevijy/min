@@ -1441,6 +1441,65 @@ mod tests {
         assert!(!alice.listens(&now_at(&clock, 2)), "read back expired");
     }
 
+    /// TASK-807: between a card's expiry and the next rebuild (up to a
+    /// period) its address is still in the listened set, so a first holder
+    /// may still be proved there. It is refused all the same: in memory
+    /// (`card_takes`, `adopt_card_locked` — the path of a locked store) and
+    /// by the store (`card_secret_adopt` — the unlocked one). The control
+    /// is a card minted a day later, on its sixth day, taken the same moment.
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_card_is_refused_before_the_next_rebuild() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let clock = clock();
+        let mut alice = Rendezvous::new(ALICE, clock);
+        store
+            .card_secret_add(&secret(1), clock.unix_ms_i64())
+            .unwrap();
+        alice.add_card(secret(1));
+        tokio::time::advance(DAY).await;
+        store
+            .card_secret_add(&secret(2), clock.unix_ms_i64())
+            .unwrap();
+        alice.add_card(secret(2));
+
+        // The last rebuild ten minutes before the first card's seventh day;
+        // twenty minutes on it has expired and nothing has rebuilt since.
+        tokio::time::advance(DAY * 6 - Duration::from_secs(600)).await;
+        alice.refresh();
+        tokio::time::advance(Duration::from_secs(1200)).await;
+        assert!(
+            alice.listens(&now_at(&clock, 1)),
+            "control: no rebuild since, the expired card's address is still listened on"
+        );
+
+        assert!(
+            !alice.card_takes(&secret(1), &BOB),
+            "the expired card lets a first holder in from memory"
+        );
+        assert!(
+            alice.card_takes(&secret(2), &CAROL),
+            "control: the six-day card lets one in"
+        );
+        alice.adopt_card_locked(&secret(1), BOB);
+        assert!(!alice.has(&BOB), "a pair was made on the expired card");
+        assert!(
+            !store
+                .card_secret_adopt(&secret(1), &BOB, clock.unix_ms_i64())
+                .unwrap(),
+            "the store let a first holder take the expired card"
+        );
+        assert!(store.rendezvous_get(&BOB).unwrap().is_none());
+
+        alice.adopt_card_locked(&secret(2), CAROL);
+        assert!(alice.has(&CAROL), "control: the six-day card made a pair");
+        assert!(
+            store
+                .card_secret_adopt(&secret(2), &CAROL, clock.unix_ms_i64())
+                .unwrap(),
+            "control: the store let the six-day card be taken"
+        );
+    }
+
     /// TASK-807: a card taken within its lifetime is the pair's secret and
     /// no card's: the card's end on the seventh day does not reach it.
     #[tokio::test(start_paused = true)]
