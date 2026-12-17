@@ -551,7 +551,7 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
 /// thread. Wall-clock axis, as `file_insert` writes it (see `prekey_wanted_gc`).
 ///
 /// TASK-338: then the keep-files period drops the content of unpinned files
-/// held longer than it.
+/// held longer than it; TASK-813: received ones only (`DropScope::HeldSince`).
 ///
 /// TASK-336: and a propagation node lets go of the files it held for
 /// recipients past their TTL or an hour after they were served, on the

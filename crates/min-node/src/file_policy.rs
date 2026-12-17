@@ -93,7 +93,8 @@ pub struct FileLimits {
     /// asks to continue.
     pub slow_eta_secs: u64,
     /// TASK-338, "Keep files": a file held this long is dropped on the GC
-    /// tick unless pinned; 0 keeps files forever.
+    /// tick unless pinned; 0 keeps files forever. TASK-813: received files
+    /// only; a file this device sent has nowhere to come back from.
     pub keep_files_secs: u64,
     /// TASK-338: a sent file stays pinned for a recipient that has not
     /// downloaded it at most this long after the message.

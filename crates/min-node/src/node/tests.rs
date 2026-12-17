@@ -4599,7 +4599,8 @@ mod node_helper_tests {
     /// TASK-492 (3): the keep-files period drops a held file's content on
     /// the GC tick. Before the fix it only logged, and a bubble that had
     /// shown "downloaded" from a live `FileTransfer(Done)` kept showing it
-    /// over a file that was gone. The tick now tells the UI.
+    /// over a file that was gone. The tick now tells the UI. TASK-813: the
+    /// period takes received files only, so the file is one pulled whole.
     #[tokio::test]
     async fn files_gc_by_age_tells_the_ui() {
         use min_store::files::{seal_into_dir, UNREFERENCED_GRACE_MS};
@@ -4618,9 +4619,12 @@ mod node_helper_tests {
         let held = seal_into_dir(&dir, &b"held a while"[..]).unwrap();
         let held_since = now - 120_000;
         assert!(now - held_since < UNREFERENCED_GRACE_MS, "scene");
-        state
-            .store
-            .file_insert(&held, "held", "text/plain", held_since)
+        let store = &state.store;
+        store
+            .file_record_reference(&held, "held", "text/plain", held_since)
+            .unwrap();
+        store
+            .file_transfer_record_done(&held.file_id, &[0x15; ADDRESS_LEN], None, 1, held_since)
             .unwrap();
         let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(8);
         let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
