@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -162,6 +163,21 @@ internal fun CardShowPane(
             onLink,
             Modifier.weight(1f).fillMaxHeight().copyPulse(feedback).placeTag(ChatsPlace.CARD_LINK),
             detail = stringResource(R.string.card_link_detail),
+        )
+    }
+    // TASK-807: an unused one-time link stops working after 7 days; the
+    // line sits in the Link column so it is not read as the public link's.
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+    ) {
+        Spacer(Modifier.weight(1f))
+        Text(
+            stringResource(R.string.card_link_lifetime),
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodySmall,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.weight(1f),
         )
     }
     PublicLinkBlock(

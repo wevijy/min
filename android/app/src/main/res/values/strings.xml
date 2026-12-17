@@ -1130,6 +1130,8 @@
     <string name="card_link">One-time link</string>
     <string name="card_link_detail">For one person</string>
     <string name="card_link_copied">One-time link copied</string>
+    <!-- TASK-807: an unused one-time link stops working 7 days after it is copied (ONE_TIME_CARD_LIFETIME_MS). -->
+    <string name="card_link_lifetime">Works for 7 days</string>
     <!-- TASK-595: the public link on "Show" — works for everyone who has it until revoked. -->
     <string name="card_public">Public link</string>
     <string name="card_public_detail">For many people, until you revoke it</string>
