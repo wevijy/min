@@ -5,25 +5,23 @@ All notable changes to Min are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 **There has been no release yet** (`git tag` carries no version tag).
-Everything below is unreleased work on `main`. The first tag will be `v0.1.0`,
-cut when the v0.1 milestone in
-`ROADMAP.md` is met — bench acceptance on two devices, not an empty backlog.
+The first tag will be `v0.1.0`, cut when the v0.1 milestone in `ROADMAP.md`
+is met — bench acceptance on two devices, not an empty backlog.
 
-History from before publication is summarised here. From the first public
-commit on, `git log` is authoritative; this file summarises what a user or a
-packager would care about.
+Until then, `0.0.N` are internal builds: the workspace version, and the
+APK's `versionCode` N. Each section collects what changed since the previous
+build version; work merged after the last bump waits under [Unreleased] and
+moves into the next version's section when the version is bumped. From the
+first public commit on, `git log` is authoritative; this file summarises what
+a user or a packager would care about.
 
 ## [Unreleased]
 
+## [0.0.20] — 2026-12-14
+
+Internal builds from 2026-12-14 on; changes since 0.0.19 (2026-10-26).
+
 ### Added
-- Avatars over the wire: a 16×16 PNG travels in the same packet as the rest of
-  the profile, within a 208-byte cap derived from the single-packet budget.
-- In-chat message search, chat pinning, and a Saved-messages chat.
-- Privacy toggles: typing indicators off (reciprocal), no-forward policy
-  (`min:nofwd`) carried alongside the screenshot policy.
-- A user-facing transport-mode toggle: relaying other people's traffic is
-  off by default.
-- `README`, `CONTRIBUTING`, `SECURITY`, and a bilingual `ROADMAP`.
 - Per-pair meeting addresses for contacts made through a contact card: the
   two sides look for each other on addresses derived from a shared secret
   that change hourly, not on the permanent address, and the secret is erased
@@ -44,6 +42,24 @@ packager would care about.
 - Contact card links are one-shot; a second holder of a used link is told to
   ask for a new one. The owner can also make one public link that works for
   every holder until it is revoked.
+- Message requests: a stranger who writes lands in "Want to add you", and a
+  card link adds a contact only after "Add" is pressed.
+- Message info for an incoming message says how it came: Bluetooth, Wi-Fi or
+  the Internet, through how many relays, or from a mail node. The label is
+  kept only on the phone, sealed like the message body.
+- Choosing Min's language inside Min, apart from the phone's language.
+- A media player on a messenger's level: playback speed and resume, seek
+  thumbnails, picture-in-picture, background audio with a mini player. GIFs
+  play in the chat; a voice message is recorded by holding the button.
+- Photos: send the original as it is, or with its location removed (JPEG and
+  other formats); a per-send "Remove metadata" for a photo sent as a file.
+- Chat search jumps to the found message; a reply quotes an image with its
+  thumbnail; a chat can be peeked into without sending a read receipt;
+  delivery ticks in the chat list.
+- Relaying for others has a daily mobile-data budget.
+- Server nodes: `min serve` quick start, a static server build, and "Add my
+  server" in the app. Links to server nodes over TCP use a TLS profile with
+  a post-quantum hybrid key exchange.
 - A copied contact link and copied message text leave the clipboard on a
   timer, as the recovery phrase does.
 - A network node added or removed in Settings joins or leaves the running
@@ -51,6 +67,89 @@ packager would care about.
 - RustSec advisories are checked against `Cargo.lock` in the Rust gate.
 - `.gitleaks.toml`, verified to distinguish a real secret from the project's
   golden-byte test vectors.
+
+### Changed
+- Redesigned onboarding, chat screen, chat list and contacts, and settings
+  (a Telegram-like header, grouped rows, second-level screens). The bottom
+  bar's indicator slides with the pages; every text field is rounded; the
+  system bars follow the app's theme.
+- Appearance: the four accent colours are clearly apart and keep their hue
+  in both themes, sent bubbles take the chosen colour, and the wallpapers are
+  mid-tone in the light theme and dark in the dark theme.
+- The service notification is one status line, without transport buttons.
+- The permanent address is no longer shown in the app; About keeps it behind
+  a reveal.
+- Relaying for others no longer waits for charging; it stops below a
+  battery threshold.
+- Faster transfers: the window follows the transport's queue and carries
+  across a file's segments, grows by doubling up to the first loss, a lost
+  part is asked for sooner, and a first failed link or mail sync is retried
+  at once. A file held by a storage node is pulled from the node first.
+- A bare `n1` node link is off by default.
+- Unknown, reserved and must-understand fields are refused strictly; a
+  message from a newer app says so instead of failing silently.
+- A link's packet size follows the narrowest hop on its path.
+
+### Fixed
+- A restore from backup no longer loses contacts, "verified" marks, blocks,
+  names from cards or account settings, and the app no longer shows the old
+  account's data after it.
+- Files download in the background and while the store is locked, resume
+  after a change of link size, and an erased message or file does not come
+  back on redelivery.
+- A chat opens at its newest messages; the keyboard no longer jumps the list;
+  the chat list shows the draft and the live name.
+- Notifications arrive while the app is open, including "file received".
+- Gaps in the app lock: history giving up behind the lock, a pause shown
+  after the next PIN, a zero-second wait.
+- Bluetooth: the reassembler no longer loses packets when a fragment is
+  lost, one slow peer no longer holds up the others, and radio failures are
+  shown in the notification shade and diagnostics; the first mail sync over
+  Bluetooth no longer loses 30 seconds to a lost link proof.
+- A message waiting for a contact who was away left up to an hour after the
+  contact came back behind a relay. A relay now remembers a search for ten
+  minutes and retells it to a node that connects, and the sender keeps its
+  search alive; in the simulator the message leaves a quarter of a second
+  after the return.
+- A direct neighbour no longer learns the permanent address and the display
+  name from the announce: the app and the command-line client do not
+  announce them (see Added).
+
+### Security
+- The profile name is no longer kept in clear in the app's preferences, and
+  the rollback anchor's key alias no longer names the account.
+- A link's AEAD binds the packet's context.
+- Mail carried for an absent contact and group copies parked on a storage
+  node lie under the pair's mailbox and are uploaded under a throwaway
+  identity: the node learns neither the sender nor the recipient.
+- Dependency advisories closed: Guava CVE-2026-102554 on the release
+  classpath, the OpenMLS 0.10 dalek advisory.
+
+### Removed
+- The `material-icons-core` dependency; the app draws its own icons.
+- The chat list's network chip and connection status.
+
+### Known issues
+- Contacts added by a bare address, without a card, have no per-pair
+  mailbox: mail for them is not left on a storage node, and they meet only
+  while both are reachable. Groups and channels are hidden until they move
+  to per-pair addresses.
+- Group traffic is distinguishable from one-to-one traffic by the frame class
+  in byte `[0]`, not by length (`GROUP-META-SIZE-CLASS-VISIBLE`).
+
+## 0.0.19 and earlier — up to 2026-10-26
+
+A summary of the internal builds before 0.0.20.
+
+### Added
+- Avatars over the wire: a 16×16 PNG travels in the same packet as the rest of
+  the profile, within a 208-byte cap derived from the single-packet budget.
+- In-chat message search, chat pinning, and a Saved-messages chat.
+- Privacy toggles: typing indicators off (reciprocal), no-forward policy
+  (`min:nofwd`) carried alongside the screenshot policy.
+- A user-facing transport-mode toggle: relaying other people's traffic is
+  off by default.
+- `README`, `CONTRIBUTING`, `SECURITY`, and a bilingual `ROADMAP`.
 
 ### Changed
 - **License changed from proprietary to Apache-2.0.**
@@ -76,16 +175,3 @@ packager would care about.
 - With no transport enabled, a sent message was not persisted anywhere while
   the UI said it would be delivered later; it is now queued as
   `awaiting_transport` and survives a restart.
-
-- A message waiting for a contact who was away left up to an hour after the
-  contact came back behind a relay. A relay now remembers a search for ten
-  minutes and retells it to a node that connects, and the sender keeps its
-  search alive; in the simulator the message leaves a quarter of a second
-  after the return.
-
-### Known issues
-- A direct neighbour learns the permanent address and the display name from
-  the announce, so a sensor in radio range can recognise a person at every
-  meeting. The fix is partly built (`ROADMAP.md`, update of 2026-11-16).
-- Group traffic is distinguishable from one-to-one traffic by the frame class
-  in byte `[0]`, not by length (`GROUP-META-SIZE-CLASS-VISIBLE`).
