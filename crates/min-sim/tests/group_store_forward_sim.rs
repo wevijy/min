@@ -30,11 +30,12 @@
 //! | node copy aged by 49 h, not `PROP_TTL_MS`    | no        | `Sent`, `OnNode` |
 //!
 //! B got it 30 ms after it was back (TASK-798: N pushed it then; now B
-//! pulls it by its next sync, up to `SYNC_RETRY_MAX` later). An arm costs about 85 s of wall time
+//! pulls it by its own sync, which its neighbours' return starts at once,
+//! TASK-818). An arm costs about 85 s of wall time
 //! (50 h of virtual time); the two run in parallel.
 
 use min_node::config::Config;
-use min_node::sync_debt::SYNC_RETRY_MAX;
+use min_node::sync_debt::{SYNC_RETRY_BASE, SYNC_RETRY_MAX};
 use min_node::{GroupCopy, NodeCommand, NodeEvent};
 use min_sim::{load_scenario_str, spawn_scenario, NodeId, SimRun, SpawnArgs};
 use std::time::Duration;
@@ -55,8 +56,10 @@ const BACK_AT_MS: u64 = LEAVE_AT_MS + AWAY_MS;
 /// Time for B's announce to reach N and N to deliver.
 const DELIVERY_SLACK_MS: u64 = 120_000;
 /// TASK-798: B pulls the copy by its own sync. Its syncs failed all the time
-/// it was away, so the next one comes at most `SYNC_RETRY_MAX` after it is
-/// back (measured: 703 s, seed 1).
+/// it was away, so their pause grew to `SYNC_RETRY_MAX`; before TASK-818 the
+/// next one came that much after it was back at most (measured: 703 s,
+/// seeds 1, 2, 3). The scene still waits that long, so a late pull reads as
+/// late, not as lost.
 const PULL_SLACK_MS: u64 = SYNC_RETRY_MAX.as_millis() as u64 + DELIVERY_SLACK_MS;
 
 const MESSAGE: &[u8] = b"while you were away";
@@ -64,7 +67,7 @@ const MESSAGE: &[u8] = b"while you were away";
 /// `by_announce`: the world before cards (`met_by_announce`), where B
 /// answers on its permanent address; otherwise A and B met by card only and
 /// B is hidden, its mail filed under the pair's mailbox (TASK-798).
-fn scene_toml(with_node: bool, by_announce: bool) -> String {
+fn scene_toml(with_node: bool, by_announce: bool, seed: u64) -> String {
     // TASK-798: B uses the node too. The parked copy lies under the pair's
     // mailbox, which only B can name, so B takes it by its own sync; the
     // node no longer pushes it to B's permanent address.
@@ -78,7 +81,7 @@ fn scene_toml(with_node: bool, by_announce: bool) -> String {
         r#"
 schema_version = 1
 name = "group_store_forward"
-seed = 1
+seed = {seed}
 nodes = 3
 duration_ms = {duration}
 
@@ -125,7 +128,12 @@ impl Scene {
     }
 
     fn spawn_with(with_node: bool, by_announce: bool) -> Self {
-        let loaded = load_scenario_str(&scene_toml(with_node, by_announce)).expect("scene parses");
+        Self::spawn_seeded(with_node, by_announce, 1)
+    }
+
+    fn spawn_seeded(with_node: bool, by_announce: bool, seed: u64) -> Self {
+        let loaded =
+            load_scenario_str(&scene_toml(with_node, by_announce, seed)).expect("scene parses");
         let config_fn = |_id: NodeId| {
             let mut c = Config::default();
             if by_announce {
@@ -339,6 +347,11 @@ fn node_named_owner(scene: &Scene) -> Vec<u64> {
 /// filed under B's permanent address, which hidden B does not pull. After:
 /// no upgrade at the node proves A after the send, and B gets the message
 /// after it is back.
+///
+/// TASK-818: and gets it within `SYNC_RETRY_BASE` of being back. Measured
+/// before the cure, seeds 1, 2 and 3 alike: 703.5 s, the pause its failed
+/// syncs had grown to while it was away; the neighbours that came back at
+/// +0 ms did not start the owed sync.
 #[test]
 fn a_hidden_member_pulls_the_parked_copy_from_its_mailbox() {
     let scene = block_on_paused(async { Scene::spawn_with(true, false).play().await });
@@ -359,4 +372,63 @@ fn a_hidden_member_pulls_the_parked_copy_from_its_mailbox() {
         got_at.is_some_and(|at| at >= BACK_AT_MS),
         "hidden B back at {BACK_AT_MS} ms did not get the parked copy: {seen}"
     );
+    assert!(
+        got_at.is_some_and(|at| at < BACK_AT_MS + SYNC_RETRY_BASE.as_millis() as u64),
+        "hidden B back at {BACK_AT_MS} ms waited out its pause for the copy: {seen}"
+    );
+}
+
+/// TASK-818 AC#1 probe (`SEEDS=1,2,3`): when hidden B gets the copy after it is back, and what B
+/// heard after it was back (neighbours, the node's announces, its syncs).
+#[test]
+#[ignore = "measurement, run by hand"]
+#[allow(clippy::print_stdout)]
+fn explore_return_delay() {
+    let seeds: Vec<u64> = std::env::var("SEEDS")
+        .unwrap_or_else(|_| "1,2,3".into())
+        .split(',')
+        .map(|s| s.parse().expect("seed"))
+        .collect();
+    let handles: Vec<_> = seeds
+        .into_iter()
+        .map(|seed| {
+            std::thread::spawn(move || {
+                let scene =
+                    block_on_paused(async { Scene::spawn_seeded(true, false, seed).play().await });
+                let node = scene.dest(NODE);
+                let mut lines = Vec::new();
+                for (who, at, ev) in &scene.log {
+                    if *who != MEMBER || *at < LEAVE_AT_MS {
+                        continue;
+                    }
+                    let what = match ev {
+                        NodeEvent::PeerConnected { addr } => format!("PeerConnected {addr:?}"),
+                        NodeEvent::PeerDisconnected { addr } => {
+                            format!("PeerDisconnected {addr:?}")
+                        }
+                        NodeEvent::AnnounceReceived {
+                            destination_hash, ..
+                        } if *destination_hash == node && *at >= BACK_AT_MS => {
+                            "node announce".to_string()
+                        }
+                        NodeEvent::PropagationSyncState { status } => format!("sync {status:?}"),
+                        _ => continue,
+                    };
+                    let rel = *at as i64 - BACK_AT_MS as i64;
+                    lines.push(format!("  B @ {rel:+} ms: {what}"));
+                }
+                let got = scene
+                    .member_got_at()
+                    .map(|at| at as i64 - BACK_AT_MS as i64);
+                (seed, got, lines)
+            })
+        })
+        .collect();
+    for h in handles {
+        let (seed, got, lines) = h.join().expect("scene thread");
+        println!("SEED {seed}: B got the copy {got:?} ms after it was back");
+        for l in lines {
+            println!("{l}");
+        }
+    }
 }

@@ -48,7 +48,8 @@ pub const NEIGHBOUR_PULL_DELAY: Duration = Duration::from_secs(2);
 
 /// TASK-594: the least pause between two pulls owed to a new neighbour. A
 /// pull is a PQ Link to the node, so a flapping connection must not buy one
-/// each time; the pull is put off, not dropped.
+/// each time; the pull is put off, not dropped. TASK-818: the same pace
+/// holds for a neighbour that cuts the pause of a failed sync short.
 pub const NEIGHBOUR_PULL_MIN_GAP: Duration = Duration::from_secs(60);
 
 /// TASK-761: how long after the last sync started an online client pulls
@@ -76,6 +77,9 @@ pub struct SyncDebt {
     neighbour_pull_at: Option<Instant>,
     /// TASK-761: when the last sync started.
     last_started: Option<Instant>,
+    /// TASK-818: a neighbour came while a sync was running; if that sync
+    /// fails, its retry goes no later than this.
+    neighbour_cue: Option<Instant>,
 }
 
 impl Default for SyncDebt {
@@ -87,6 +91,7 @@ impl Default for SyncDebt {
             failures: 0,
             neighbour_pull_at: None,
             last_started: None,
+            neighbour_cue: None,
         }
     }
 }
@@ -97,6 +102,7 @@ impl SyncDebt {
         self.owed = true;
         self.next_at = None;
         self.last_started = Some(now);
+        self.neighbour_cue = None;
     }
 
     /// The node said there is nothing more: nothing is owed.
@@ -111,15 +117,38 @@ impl SyncDebt {
     /// TASK-594: a neighbour connected while the path to the node is live,
     /// so no announce of the node will start a sync. The mailbox is owed a
     /// pull [`NEIGHBOUR_PULL_DELAY`] from `now`, and no sooner than
-    /// [`NEIGHBOUR_PULL_MIN_GAP`] after the previous such pull. A sync that
-    /// is running or already owed is left as it is.
+    /// [`NEIGHBOUR_PULL_MIN_GAP`] after the previous such pull.
+    ///
+    /// TASK-818: a sync already owed is a failed one waiting out its pause,
+    /// which grows to [`SYNC_RETRY_MAX`] while the node is out of reach, so
+    /// the node's return cost up to 15 minutes. A neighbour is the cue that
+    /// the node may be in reach again: the pause goes back to
+    /// [`SYNC_RETRY_BASE`] and the retry is moved to the same paced pull,
+    /// if that is sooner, and no sooner than [`SYNC_RETRY_BASE`] after the
+    /// last attempt started. A sync still running keeps the pull for its
+    /// retry.
     pub fn neighbour_came(&mut self, now: Instant) {
-        if self.owed {
-            return;
-        }
         let mut at = now + NEIGHBOUR_PULL_DELAY;
         if let Some(last) = self.neighbour_pull_at {
             at = at.max(last + NEIGHBOUR_PULL_MIN_GAP);
+        }
+        if self.owed {
+            // A retry the neighbour moves up keeps the base pause after the
+            // last attempt: the pace of the neighbours' pulls alone lets
+            // one follow a backoff retry seconds later.
+            if let Some(last) = self.last_started {
+                at = at.max(last + SYNC_RETRY_BASE);
+            }
+            self.backoff = SYNC_RETRY_BASE;
+            match self.next_at {
+                Some(due) if at < due => {
+                    self.next_at = Some(at);
+                    self.neighbour_pull_at = Some(at);
+                }
+                Some(_) => {}
+                None => self.neighbour_cue = Some(self.neighbour_cue.map_or(at, |c| c.min(at))),
+            }
+            return;
         }
         self.owed = true;
         self.next_at = Some(at);
@@ -158,7 +187,15 @@ impl SyncDebt {
                 if self.failures <= SYNC_RETRIES_AT_ONCE {
                     return true;
                 }
-                self.next_at = Some(now + self.backoff);
+                let mut at = now + self.backoff;
+                // TASK-818: a neighbour came while this attempt ran.
+                if let Some(cue) = self.neighbour_cue.take() {
+                    if cue < at {
+                        at = cue.max(now);
+                        self.neighbour_pull_at = Some(at);
+                    }
+                }
+                self.next_at = Some(at);
                 self.backoff = (self.backoff * 2).min(SYNC_RETRY_MAX);
                 false
             }
@@ -267,6 +304,143 @@ mod tests {
         debt.started(start);
         for s in 0..3600 {
             assert!(!debt.poll(start + Duration::from_secs(s), false));
+        }
+    }
+
+    /// A sync owed since long ago, its pause grown to the ceiling: the
+    /// last attempt has just ended and the next one waits [`SYNC_RETRY_MAX`].
+    fn at_the_ceiling(start: Instant) -> (SyncDebt, Instant) {
+        let mut debt = SyncDebt::default();
+        debt.started(start);
+        let offsets = retry_offsets(&mut debt, start, 7);
+        let now = start + *offsets.last().expect("seven retries") + Duration::from_secs(1);
+        assert!(!debt.poll(now, true), "the last retry ended: a pause");
+        (debt, now)
+    }
+
+    /// TASK-818: a neighbour connects while a sync owed since long ago
+    /// waits out its pause at the ceiling. The node is likely in reach
+    /// again: the sync goes after [`NEIGHBOUR_PULL_DELAY`], not up to
+    /// [`SYNC_RETRY_MAX`] later, and a failure of it waits the base pause.
+    #[test]
+    fn a_neighbour_back_in_reach_cuts_the_long_pause() {
+        let (mut debt, ended) = at_the_ceiling(Instant::now());
+        // Back a while into the pause, as in `group_store_forward_sim`
+        // (the last attempt there started 207 s before the return).
+        let back = ended + Duration::from_secs(200);
+        assert!(!debt.poll(back, true));
+        debt.neighbour_came(back);
+        assert!(!debt.poll(back + NEIGHBOUR_PULL_DELAY - Duration::from_secs(1), true));
+        let pulled = back + NEIGHBOUR_PULL_DELAY;
+        assert!(
+            debt.poll(pulled, true),
+            "the return of a neighbour did not start the owed sync"
+        );
+        debt.started(pulled);
+        let ended = pulled + Duration::from_secs(1);
+        assert!(!debt.poll(ended, true));
+        assert!(!debt.poll(ended + SYNC_RETRY_BASE - Duration::from_secs(1), true));
+        assert!(
+            debt.poll(ended + SYNC_RETRY_BASE, true),
+            "a failure after the return waited more than the base pause"
+        );
+    }
+
+    /// TASK-818: a neighbour connects while an attempt that went out before
+    /// the return is still running. If that attempt fails, its retry goes
+    /// the base pause after it started, not after the pause at the ceiling.
+    #[test]
+    fn a_neighbour_during_a_running_sync_is_kept_for_its_retry() {
+        let (mut debt, back) = at_the_ceiling(Instant::now());
+        let retry = back + SYNC_RETRY_MAX;
+        assert!(debt.poll(retry, true));
+        debt.started(retry);
+        let came = retry + Duration::from_secs(1);
+        debt.neighbour_came(came);
+        let ended = came + Duration::from_secs(5);
+        assert!(
+            !debt.poll(ended, true),
+            "the attempt ended: one tick to schedule"
+        );
+        assert!(!debt.poll(retry + SYNC_RETRY_BASE - Duration::from_secs(1), true));
+        assert!(
+            debt.poll(retry + SYNC_RETRY_BASE, true),
+            "the neighbour that came during the attempt was forgotten"
+        );
+    }
+
+    /// Sync starts over `secs` seconds with a neighbour connecting every
+    /// `flap` seconds; each sync takes a second and succeeds if `succeeds`
+    /// says so for its number.
+    fn starts_under_flapping(secs: u64, flap: u64, succeeds: impl Fn(usize) -> bool) -> Vec<u64> {
+        let start = Instant::now();
+        let mut debt = SyncDebt::default();
+        let mut starts = Vec::new();
+        let mut running_until: Option<Instant> = None;
+        for s in 0..secs {
+            let now = start + Duration::from_secs(s);
+            if s % flap == 0 {
+                debt.neighbour_came(now);
+            }
+            if running_until.is_some_and(|end| now >= end) {
+                running_until = None;
+                if succeeds(starts.len() - 1) {
+                    debt.finished();
+                }
+            }
+            if debt.poll(now, running_until.is_none()) {
+                starts.push(s);
+                debt.started(now);
+                running_until = Some(now + Duration::from_secs(1));
+            }
+        }
+        starts
+    }
+
+    /// TASK-818 AC#3: a connection that drops and returns every few seconds
+    /// buys no sync sooner than [`SYNC_RETRY_BASE`] after the previous one,
+    /// whether the syncs fail, succeed or take turns. The only exception
+    /// is the one retry at once after the first failure in a row
+    /// ([`SYNC_RETRIES_AT_ONCE`], TASK-817).
+    #[test]
+    fn a_flapping_neighbour_buys_no_sync_sooner_than_the_base_pause() {
+        let hour = 3_600;
+        let floor = SYNC_RETRY_BASE.as_secs();
+        for flap in [1, 5, 20] {
+            for (name, starts) in [
+                ("all fail", starts_under_flapping(hour, flap, |_| false)),
+                ("all succeed", starts_under_flapping(hour, flap, |_| true)),
+                (
+                    "take turns",
+                    starts_under_flapping(hour, flap, |n| n % 2 == 0),
+                ),
+            ] {
+                // A gap under the floor is allowed only right after a
+                // failure that follows a sync which did not fail.
+                let short: Vec<(u64, u64)> = starts
+                    .windows(2)
+                    .enumerate()
+                    .filter(|(i, w)| {
+                        let after_first_failure = match name {
+                            "all fail" => *i == 0,
+                            "take turns" => i % 2 == 1,
+                            _ => false,
+                        };
+                        w[1] - w[0] < floor && !after_first_failure
+                    })
+                    .map(|(_, w)| (w[0], w[1]))
+                    .collect();
+                assert!(
+                    short.is_empty(),
+                    "flap every {flap} s, {name}: syncs closer than {floor} s: {short:?} \
+                     (all starts {starts:?})"
+                );
+                assert!(
+                    starts.len() as u64 <= hour / floor + 2,
+                    "flap every {flap} s, {name}: {} syncs in an hour",
+                    starts.len()
+                );
+            }
         }
     }
 

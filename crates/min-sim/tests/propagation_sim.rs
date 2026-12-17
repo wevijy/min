@@ -574,9 +574,14 @@ fn autosync_runs_again_only_after_the_path_to_the_node_was_lost() {
 /// at once comes while C is still offline and fails too, at 22 s; the one
 /// after it waits [`SYNC_RETRY_BASE`] and completes. Three syncs, two
 /// failures, one completion.
+///
+/// TASK-818: C's return at 15 s is a new neighbour for A while the retry at
+/// once is running, so the third sync goes at the neighbour's pull, held
+/// [`SYNC_RETRY_BASE`] after the retry started (41.5 s), not a pause after
+/// its failure (52 s, measured before TASK-818).
 #[test]
 fn a_failed_start_of_session_sync_is_retried_while_the_path_lives() {
-    use min_node::sync_debt::SYNC_RETRY_BASE;
+    use min_node::sync_debt::{NEIGHBOUR_PULL_DELAY, SYNC_RETRY_BASE};
     use min_sim::{ScheduledAction, ScheduledEvent};
 
     const NODE_OFFLINE_MS: u64 = 6;
@@ -615,12 +620,13 @@ fn a_failed_start_of_session_sync_is_retried_while_the_path_lives() {
         at_once >= first_failed && at_once <= first_failed + 1_000,
         "retry at {at_once} ms, failure at {first_failed} ms: expected at once: {tally:?}"
     );
-    let failed = tally.failed_at_ms[1];
     let retry = tally.linking_at_ms[2];
     let base = SYNC_RETRY_BASE.as_millis() as u64;
+    let pull = (NODE_ONLINE_MS + NEIGHBOUR_PULL_DELAY.as_millis() as u64).max(at_once + base);
     assert!(
-        retry >= failed + base && retry <= failed + base + 1_000,
-        "retry at {retry} ms, failure at {failed} ms: expected one backoff later: {tally:?}"
+        retry >= pull && retry <= pull + 1_000,
+        "retry at {retry} ms, retry at once at {at_once} ms, C back at {NODE_ONLINE_MS} ms: \
+         expected the neighbour's pull at {pull} ms: {tally:?}"
     );
 }
 
