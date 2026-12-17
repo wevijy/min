@@ -116,14 +116,36 @@ class AccentPaletteTest {
      * one at [DARK_BUBBLE_ON_WALLPAPER], the user's choice of dark wallpapers.
      * "None" is the theme's own page, not a wallpaper; its numbers are in the
      * task notes.
+     *
+     * TASK-815 AC#2 (decided 2026-12-17): five colours besides "None" — warm,
+     * cool, green, lilac, pink — of one lightness and chroma per theme, the
+     * new ones the warm one turned in hue, so each gives the bubbles the same
+     * contrast; and their hues apart, or two names would be one colour.
      */
     @Test
-    fun bubbles_contrast_against_every_wallpaper() {
+    fun wallpaper_palette_keeps_bubble_contrast() {
         val failures = mutableListOf<String>()
         var considered = 0
         for (dark in listOf(false, true)) {
             val wallpapers = if (dark) ChatWallpaperDark else ChatWallpaperLight
+            assertEquals("wallpaper colours besides None, dark=$dark", WALLPAPER_COLOURS, wallpapers.size)
+            val lightness = wallpapers.map { lab(it)[0] }
+            val chromas = wallpapers.map { chroma(it) }
+            if (lightness.max() - lightness.min() > MAX_WALLPAPER_L_SPREAD) {
+                failures += "dark=$dark L* apart: ${lightness.joinToString { "%.2f".format(it) }}"
+            }
+            if (chromas.max() - chromas.min() > MAX_WALLPAPER_CHROMA_SPREAD) {
+                failures += "dark=$dark chroma apart: ${chromas.joinToString { "%.2f".format(it) }}"
+            }
+            for (i in wallpapers.indices) for (j in i + 1 until wallpapers.size) {
+                val d = hueDistance(wallpapers[i], wallpapers[j])
+                if (d < MIN_WALLPAPER_HUE_APART) failures += "dark=$dark wallpapers ${i + 1} and ${j + 1} hue %.1f° apart".format(d)
+            }
             for ((w, wallpaper) in wallpapers.withIndex()) {
+                // The task's record: the weakest pair of each wallpaper, mine and theirs.
+                val mine = swatches(dark).indices.minOf { contrast(minPalette(dark, it).bubbleMe, wallpaper) }
+                val theirs = contrast(minPalette(dark).bubbleThem, wallpaper)
+                println("dark=$dark wallpaper=${w + 1} L* %.2f chroma %.2f mine ≥ %.2f theirs %.2f".format(lightness[w], chromas[w], mine, theirs))
                 for (index in swatches(dark).indices) {
                     val palette = minPalette(dark, index)
                     val floor = if (dark) DARK_BUBBLE_ON_WALLPAPER else BUBBLE_ON_WALLPAPER
@@ -137,8 +159,54 @@ class AccentPaletteTest {
                 }
             }
         }
-        assertEquals("bubble × wallpaper × accent × theme", 2 * 2 * 4 * 2, considered)
-        assertTrue("bubble merges with the wallpaper: $failures", failures.isEmpty())
+        assertEquals("bubble × wallpaper × accent × theme", 2 * WALLPAPER_COLOURS * 4 * 2, considered)
+        assertTrue("wallpaper palette: $failures", failures.isEmpty())
+    }
+
+    /**
+     * TASK-815 AC#3 (decided 2026-12-17): the lines of a pattern show on their
+     * fill — darker by about L* 9 in the light theme, lighter by about L* 5
+     * in the dark — and never take a bubble's edge away: a bubble stands out
+     * from a line at 3:1 in the light theme, at [DARK_BUBBLE_ON_LINE] in the
+     * dark (a line 1–1.5 dp wide, the bubble's edge lies on the fill). The
+     * table it prints, the page ("None") included, is the task's record.
+     */
+    @Test
+    fun pattern_lines_keep_bubble_contrast() {
+        val failures = mutableListOf<String>()
+        var considered = 0
+        for (dark in listOf(false, true)) {
+            val page = minColorScheme(dark, 0).background
+            val fills = if (dark) ChatWallpaperDark else ChatWallpaperLight
+            for ((w, fill) in (listOf(page) + fills).withIndex()) {
+                val line = wallpaperLineOf(fill, dark)
+                val step = lab(line)[0] - lab(fill)[0]
+                val shows = contrast(line, fill)
+                val row = StringBuilder("dark=$dark fill=$w line L* step %+.2f, line on fill %.3f".format(step, shows))
+                var worst = Double.MAX_VALUE
+                for (index in swatches(dark).indices) {
+                    val palette = minPalette(dark, index)
+                    for (bubble in listOf(palette.bubbleMe, palette.bubbleThem)) worst = minOf(worst, contrast(bubble, line))
+                }
+                println("$row, weakest bubble on line %.3f".format(worst))
+                // The page is the theme's own, not a wallpaper (TASK-814): its row is printed, not held.
+                if (w == 0) continue
+                val wantStep = if (dark) LINE_STEP_DARK else LINE_STEP_LIGHT
+                if (abs(step - wantStep) > LINE_STEP_TOLERANCE) failures += "$row: step off $wantStep"
+                if (shows < MIN_LINE_ON_FILL) failures += "$row: the line does not show"
+                val floor = if (dark) DARK_BUBBLE_ON_LINE else BUBBLE_ON_WALLPAPER
+                for (index in swatches(dark).indices) {
+                    val palette = minPalette(dark, index)
+                    for ((name, bubble) in listOf("mine" to palette.bubbleMe, "theirs" to palette.bubbleThem)) {
+                        considered++
+                        val ratio = contrast(bubble, line)
+                        if (ratio < floor) failures += "dark=$dark fill=$w accent=${index + 1} $name on the line %.3f".format(ratio)
+                    }
+                }
+            }
+        }
+        assertEquals("bubble × line × accent × theme", 2 * WALLPAPER_COLOURS * 4 * 2, considered)
+        assertTrue("pattern lines: $failures", failures.isEmpty())
     }
 
     /**
@@ -161,7 +229,7 @@ class AccentPaletteTest {
                 if (ratio < AA) failures += "dark=$dark wallpaper=$w text2 on the feed pill %.2f".format(ratio)
             }
         }
-        assertEquals("ground × theme", 3 * 2, considered)
+        assertEquals("ground × theme", (1 + WALLPAPER_COLOURS) * 2, considered)
         assertTrue("feed text below AA: $failures", failures.isEmpty())
     }
 
@@ -174,6 +242,17 @@ class AccentPaletteTest {
         // Telegram, and the bubbles stand out from them below 3:1. Measured
         // minimum 1.19 (theirs on the warm one); the floor leaves 0.04.
         const val DARK_BUBBLE_ON_WALLPAPER = 1.15
+
+        // TASK-815 (decided 2026-12-17): the thin lines of a dark pattern.
+        const val DARK_BUBBLE_ON_LINE = 1.05
+        const val WALLPAPER_COLOURS = 5
+        const val MAX_WALLPAPER_L_SPREAD = 0.5
+        const val MAX_WALLPAPER_CHROMA_SPREAD = 2.0
+        const val MIN_WALLPAPER_HUE_APART = 25.0
+        const val LINE_STEP_LIGHT = -9.0
+        const val LINE_STEP_DARK = 5.0
+        const val LINE_STEP_TOLERANCE = 1.0
+        const val MIN_LINE_ON_FILL = 1.08
         const val MIN_SWATCH_DISTANCE = 25.0
         const val MAX_HUE_SHIFT = 15.0
         const val MAX_BUBBLE_HUE_SHIFT = 10.0

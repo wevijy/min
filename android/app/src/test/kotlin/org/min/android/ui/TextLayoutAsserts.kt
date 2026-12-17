@@ -6,6 +6,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.text.TextLayoutResult
@@ -30,16 +33,22 @@ fun WithFontScale(fontScale: Float, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale), content = content)
 }
 
-fun ComposeContentTestRule.layoutOf(text: String): TextLayoutResult {
-    val node = onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode()
+/** The layout of [text]; [within] picks the one inside a node when a screen shows the words twice. */
+fun ComposeContentTestRule.layoutOf(text: String, within: SemanticsMatcher? = null): TextLayoutResult {
+    val found = if (within == null) {
+        onNodeWithText(text, useUnmergedTree = true)
+    } else {
+        onNode(hasText(text) and hasAnyAncestor(within), useUnmergedTree = true)
+    }
+    val node = found.fetchSemanticsNode()
     val results = mutableListOf<TextLayoutResult>()
     node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
     return results.single()
 }
 
 /** All of [text] is laid out, none of it ellipsized, and no word is split across lines. */
-fun ComposeContentTestRule.assertWholeText(text: String) {
-    val layout = layoutOf(text)
+fun ComposeContentTestRule.assertWholeText(text: String, within: SemanticsMatcher? = null) {
+    val layout = layoutOf(text, within)
     val last = layout.lineCount - 1
     assertEquals("«$text» is cut", text.length, layout.getLineEnd(last))
     assertFalse("«$text» is ellipsized", layout.isLineEllipsized(last))

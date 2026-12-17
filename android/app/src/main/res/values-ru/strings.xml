@@ -119,12 +119,12 @@
     <string name="iface_title">Оформление</string>
     <string name="iface_language">Язык</string>
     <string name="iface_language_system">Как в телефоне</string>
-    <string name="iface_accent">Основной цвет</string>
+    <string name="iface_accent">Цвет</string>
     <string name="iface_accent_option">Цвет %1$d из %2$d</string>
     <string name="iface_dark_theme">Тема</string>
     <string name="iface_wallpaper">Обои чата</string>
     <string name="iface_wallpaper_sub">Фон ленты сообщений</string>
-    <string name="iface_text_size">Размер текста</string>
+    <string name="iface_text_size">Размер текста сообщений</string>
     <string name="iface_show_read">Показывать прочитано</string>
     <string name="iface_show_read_sub">Галочки в ваших чатах</string>
     <!-- IFACE-BACKING: режим темы + пресеты обоев -->
@@ -134,6 +134,21 @@
     <string name="iface_wallpaper_none">Нет</string>
     <string name="iface_wallpaper_warm">Тёплые</string>
     <string name="iface_wallpaper_cool">Прохладные</string>
+    <!-- TASK-815: ещё три цвета обоев, узор отдельно от цвета -->
+    <string name="iface_wallpaper_green">Зелёные</string>
+    <string name="iface_wallpaper_lilac">Сиреневые</string>
+    <string name="iface_wallpaper_rose">Розовые</string>
+    <string name="iface_wallpaper_value">%1$s, %2$s</string>
+    <string name="iface_wallpaper_color_label">Цвет · %1$s</string>
+    <string name="iface_wallpaper_dark_hint">В тёмной теме цвет едва заметен — узор виден лучше.</string>
+    <string name="iface_pattern">Узор</string>
+    <string name="iface_pattern_none">Без узора</string>
+    <string name="iface_pattern_mesh">Сеть</string>
+    <string name="iface_pattern_dots">Точки</string>
+    <string name="iface_pattern_waves">Волны</string>
+    <string name="iface_pattern_rhombs">Ромбы</string>
+    <string name="iface_pattern_rings">Круги</string>
+    <string name="iface_pattern_footer">Узор лёгкий, чтобы сообщения читались.</string>
     <!-- U6 FT-8: экран «О приложении» -->
     <string name="about_title">О приложении</string>
     <string name="about_version">Версия</string>
@@ -1328,11 +1343,8 @@
     <string name="data_upload_button_sub">Кнопкой у файла в чате</string>
     <string name="data_upload_never_sub">Файл получат, только пока вы в сети</string>
     <string name="data_slow_eta_sheet">На медленной связи оно ждёт «Продолжить»</string>
-    <string name="iface_text_size_sub">Вдобавок к размеру шрифта телефона</string>
     <string name="iface_text_size_letter">А</string>
-    <string name="iface_text_size_s">Мелкий</string>
-    <string name="iface_text_size_m">Средний</string>
-    <string name="iface_text_size_l">Крупный</string>
+    <string name="iface_text_size_footer">Остальной текст — по размеру шрифта телефона.</string>
     <string name="iface_preview_them">Привет! Ты уже дома?</string>
     <string name="iface_preview_me">Да, скоро позвоню</string>
     <string name="iface_preview_time_them">18:02</string>

@@ -57,7 +57,7 @@ class AccentWallpaperShotTest(private val dark: Boolean, private val accent: Int
         val store = (RuntimeEnvironment.getApplication() as MinApp).interfaceStore
         store.setAccentIndex(accent)
         store.setWallpaper(1)
-        render { InterfaceSettingsScreen(onBack = {}) }
+        render { InterfaceSettingsScreen(onBack = {}, onOpenWallpaper = {}) }
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/accent/appearance_$id.png")
     }
 

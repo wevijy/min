@@ -61,6 +61,7 @@ import org.min.android.ui.rosters.RosterViewScreen
 import org.min.android.ui.rosters.RostersScreen
 import org.min.android.ui.settings.DataStorageSettingsScreen
 import org.min.android.ui.settings.InterfaceSettingsScreen
+import org.min.android.ui.settings.WallpaperSettingsScreen
 import org.min.android.ui.settings.NetSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
 import androidx.compose.runtime.collectAsState
@@ -77,6 +78,7 @@ object Routes {
     const val APPLOCK = "applock"
     const val PRIVACY = "privacy" // U6 FT-9: hub (applock + blocked + scrsec)
     const val INTERFACE = "interface" // UI-REDESIGN M4: appearance (design-first shell)
+    const val WALLPAPER = "wallpaper" // TASK-815: the chat wallpaper's colour and pattern
     const val DATA = "data_storage" // TASK-334: file limits; TASK-338 adds storage
     const val RECOVERY = "recovery" // IDEXPORT #1: set/change pass + logout
     const val BACKUP = "backup" // IDEXPORT #3: encrypted backup export/import
@@ -319,7 +321,13 @@ fun MinNavGraph(
             RecoveryPhraseScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.INTERFACE) {
-            InterfaceSettingsScreen(onBack = { navController.popBackStack() })
+            InterfaceSettingsScreen(
+                onBack = { navController.popBackStack() },
+                onOpenWallpaper = { navController.navigate(Routes.WALLPAPER) },
+            )
+        }
+        composable(Routes.WALLPAPER) {
+            WallpaperSettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.DATA) {
             val activity = LocalActivity.current as ComponentActivity

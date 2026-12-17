@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.settings
 
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.R
+import org.min.android.store.InterfaceStore.ThemeMode
 import org.min.android.ui.WithFontScale
 import org.min.android.ui.assertWholeText
 import org.min.android.ui.theme.MinTheme
@@ -31,12 +33,36 @@ class AppearanceLabelsWholeTest(private val fontScale: Float) {
     @Test
     fun appearance_labels_break_between_words_only() {
         compose.setContent {
-            WithFontScale(fontScale) { MinTheme(useDarkTheme = false) { InterfaceSettingsScreen(onBack = {}) } }
+            WithFontScale(fontScale) { MinTheme(useDarkTheme = false) { InterfaceSettingsScreen(onBack = {}, onOpenWallpaper = {}) } }
         }
         val app = RuntimeEnvironment.getApplication()
-        listOf(R.string.iface_accent, R.string.iface_wallpaper_none, R.string.iface_wallpaper_warm, R.string.iface_wallpaper_cool)
-            .map { app.getString(it) }
-            .forEach { compose.assertWholeText(it) }
+        // TASK-815: the theme cards stand where the wallpaper strip stood; the wallpapers moved a step down.
+        listOf(R.string.iface_accent, R.string.iface_wallpaper).map { app.getString(it) }.forEach { compose.assertWholeText(it) }
+        // «Как в телефоне» is the language row's value too; each card's own label is the one read.
+        val themes = mapOf(
+            ThemeMode.SYSTEM to R.string.iface_theme_system,
+            ThemeMode.LIGHT to R.string.iface_theme_light,
+            ThemeMode.DARK to R.string.iface_theme_dark,
+        )
+        for ((mode, label) in themes) compose.assertWholeText(app.getString(label), within = hasTestTag(themeCardTag(mode)))
+    }
+
+    /** TASK-815: the pattern tiles, three to a line at 1.0, keep their names whole at every size. */
+    @Test
+    fun wallpaper_labels_break_between_words_only() {
+        compose.setContent {
+            WithFontScale(fontScale) { MinTheme(useDarkTheme = false) { WallpaperSettingsScreen(onBack = {}) } }
+        }
+        val app = RuntimeEnvironment.getApplication()
+        listOf(
+            R.string.iface_pattern_none,
+            R.string.iface_pattern_mesh,
+            R.string.iface_pattern_dots,
+            R.string.iface_pattern_waves,
+            R.string.iface_pattern_rhombs,
+            R.string.iface_pattern_rings,
+            R.string.iface_pattern_footer,
+        ).map { app.getString(it) }.forEach { compose.assertWholeText(it) }
     }
 
     companion object {

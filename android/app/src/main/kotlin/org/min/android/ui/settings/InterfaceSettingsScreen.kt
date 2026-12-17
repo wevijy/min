@@ -1,149 +1,109 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.settings
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-
 import androidx.compose.foundation.border
-
 import androidx.compose.foundation.layout.Arrangement
-
 import androidx.compose.foundation.layout.Box
-
 import androidx.compose.foundation.layout.Column
-
 import androidx.compose.foundation.layout.Row
-
-import androidx.compose.ui.text.style.TextAlign
-
 import androidx.compose.foundation.layout.Spacer
-
 import androidx.compose.foundation.layout.fillMaxSize
-
 import androidx.compose.foundation.layout.fillMaxWidth
-
 import androidx.compose.foundation.layout.height
-
 import androidx.compose.foundation.layout.heightIn
-
 import androidx.compose.foundation.layout.padding
-
 import androidx.compose.foundation.layout.size
-
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
-
 import androidx.compose.foundation.rememberScrollState
-
 import androidx.compose.foundation.selection.selectable
-
 import androidx.compose.foundation.selection.selectableGroup
-
 import androidx.compose.foundation.shape.CircleShape
-
 import androidx.compose.foundation.verticalScroll
-
 import androidx.compose.material3.Icon
-
 import androidx.compose.material3.MaterialTheme
-
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-
 import androidx.compose.runtime.Composable
-
 import androidx.compose.runtime.remember
-
 import androidx.compose.ui.Alignment
-
 import androidx.compose.ui.Modifier
-
 import androidx.compose.ui.draw.clip
-
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.vector.ImageVector
-
 import androidx.compose.ui.layout.Layout
-
 import androidx.compose.ui.platform.LocalConfiguration
-
 import androidx.compose.ui.platform.LocalContext
-
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-
 import androidx.compose.ui.semantics.Role
-
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-
 import androidx.compose.ui.semantics.semantics
-
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
-
 import androidx.compose.ui.text.font.FontWeight
-
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-
 import androidx.compose.ui.unit.dp
-
+import kotlin.math.roundToInt
 import org.min.android.MinApp
-
 import org.min.android.R
-
 import org.min.android.store.InterfaceStore
-
+import org.min.android.store.InterfaceStore.ThemeMode
 import org.min.android.ui.components.Choice
-
 import org.min.android.ui.components.ChoiceList
-
 import org.min.android.ui.components.ChoiceValueRow
-
 import org.min.android.ui.components.MinIcons
-
 import org.min.android.ui.components.ScreenHeader
-
 import org.min.android.ui.components.SettingsGroup
-
 import org.min.android.ui.components.SettingsIconSize
-
 import org.min.android.ui.components.SettingsRow
-
-import org.min.android.ui.components.SettingsStackRow
-
 import org.min.android.ui.components.Trailing
-
 import org.min.android.ui.theme.AccentChoicesDark
-
 import org.min.android.ui.theme.AccentChoicesLight
-
+import org.min.android.ui.theme.ChatWallpaper
 import org.min.android.ui.theme.LocalIsDarkTheme
-
+import org.min.android.ui.theme.MESSAGE_TEXT_SP_RANGE
 import org.min.android.ui.theme.MinDimens
-
 import org.min.android.ui.theme.MinPreviewSurface
-
 import org.min.android.ui.theme.MinPreviews
-
 import org.min.android.ui.theme.MinShapes
-
 import org.min.android.ui.theme.MinSpacing
-
 import org.min.android.ui.theme.PalADarkPrimaryFg
-
 import org.min.android.ui.theme.PalALightPrimaryFg
-
-import org.min.android.ui.theme.chatWallpaperColor
-
+import org.min.android.ui.theme.TabularFigures
+import org.min.android.ui.theme.chatWallpaper
+import org.min.android.ui.theme.feedPill
+import org.min.android.ui.theme.messageText
+import org.min.android.ui.theme.minColorScheme
 import org.min.android.ui.theme.minColors
-
+import org.min.android.ui.theme.minPalette
 
 /**
  * UI-REDESIGN M4 + IFACE-BACKING, TASK-674 (6.1): "Appearance" (was
- * "Interface"). A live sample of a chat on top changes with the theme, the
- * colour, the wallpaper and the text size; pictures stand where a picture
- * says more than a word (the wallpapers, the letters of the sizes). Each
- * write goes through the persistent [InterfaceStore] and survives a restart.
+ * "Interface"). Each write goes through the persistent [InterfaceStore] and
+ * survives a restart.
+ *
+ * TASK-815 (round 3, the mockup the user approved 2026-12-17): three blocks.
+ * How a chat looks — the message text size on a slider, a live sample of a
+ * chat at that size on the chosen wallpaper, and the way to the wallpaper
+ * ([onOpenWallpaper]); the theme as three cards with pictures, and the
+ * colour; the language.
  */
 @Composable
-fun InterfaceSettingsScreen(onBack: () -> Unit) {
+fun InterfaceSettingsScreen(onBack: () -> Unit, onOpenWallpaper: () -> Unit) {
     val ctx = LocalContext.current
     val store = remember(ctx) { MinApp.from(ctx).interfaceStore }
 
@@ -154,68 +114,146 @@ fun InterfaceSettingsScreen(onBack: () -> Unit) {
     ) {
         ScreenHeader(title = stringResource(R.string.iface_title), onBack = onBack)
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            SettingsGroup { ChatSample(wallpaper = store.wallpaper) }
-            SettingsGroup {
-                SegmentRow(
-                    title = stringResource(R.string.iface_dark_theme),
-                    modifier = Modifier.settingTag(Setting.THEME),
-                    icon = MinIcons.Contrast,
-                    options = listOf(
-                        stringResource(R.string.iface_theme_system),
-                        stringResource(R.string.iface_theme_light),
-                        stringResource(R.string.iface_theme_dark),
-                    ),
-                    selected = store.themeMode.ordinal,
-                    onSelect = { store.setThemeMode(InterfaceStore.ThemeMode.entries[it]) },
-                )
-                AccentRow(
-                    selected = store.accentIndex,
-                    onSelect = { store.setAccentIndex(it) },
-                    modifier = Modifier.settingTag(Setting.ACCENT),
-                )
-                SettingsStackRow(
-                    title = stringResource(R.string.iface_wallpaper),
-                    modifier = Modifier.settingTag(Setting.WALLPAPER),
-                    icon = MinIcons.Image,
-                ) {
-                    WallpaperChoices(selected = store.wallpaper, onSelect = { store.setWallpaper(it) })
+            MessageSizeGroup(store, onOpenWallpaper)
+            SettingsGroup(label = stringResource(R.string.iface_dark_theme)) {
+                // One child, so the card draws no rule between the cards and the colour.
+                Column {
+                    ThemeCards(
+                        selected = store.themeMode,
+                        accent = store.accentIndex,
+                        onSelect = { store.setThemeMode(it) },
+                        modifier = Modifier.settingTag(Setting.THEME),
+                    )
+                    AccentRow(
+                        selected = store.accentIndex,
+                        onSelect = { store.setAccentIndex(it) },
+                        modifier = Modifier.settingTag(Setting.ACCENT),
+                    )
                 }
-                SegmentRow(
-                    title = stringResource(R.string.iface_text_size),
-                    modifier = Modifier.settingTag(Setting.TEXT_SIZE),
-                    icon = MinIcons.TextSize,
-                    subtitle = stringResource(R.string.iface_text_size_sub),
-                    options = List(3) { stringResource(R.string.iface_text_size_letter) },
-                    descriptions = listOf(
-                        stringResource(R.string.iface_text_size_s),
-                        stringResource(R.string.iface_text_size_m),
-                        stringResource(R.string.iface_text_size_l),
-                    ),
-                    styles = listOf(
-                        MaterialTheme.typography.bodySmall,
-                        MaterialTheme.typography.bodyLarge,
-                        MaterialTheme.typography.headlineSmall,
-                    ),
-                    selected = store.textSize,
-                    onSelect = { store.setTextSize(it) },
-                )
-                LanguageRow()
             }
+            SettingsGroup { LanguageRow() }
             Spacer(modifier = Modifier.height(MinSpacing.s24))
         }
     }
 }
 
-/** Two bubbles on the chosen wallpaper: the theme, the colour and the text size at work. */
+/**
+ * TASK-815: the slider, the sample it sizes and the way to the wallpaper,
+ * on one card: the person sees what the size does to a chat while moving it.
+ */
 @Composable
-private fun ChatSample(wallpaper: Int) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(chatWallpaperColor(wallpaper, MaterialTheme.colorScheme.background))
-            .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s16),
-        verticalArrangement = Arrangement.spacedBy(MinSpacing.s8),
+private fun MessageSizeGroup(store: InterfaceStore, onOpenWallpaper: () -> Unit) {
+    val wallpaper = chatWallpaper(store.wallpaper, store.wallpaperPattern)
+    SettingsGroup(
+        label = stringResource(R.string.iface_text_size),
+        footer = stringResource(R.string.iface_text_size_footer),
     ) {
+        Column {
+            MessageSizeRow(
+                sizeSp = store.messageTextSp,
+                onChange = { store.setMessageTextSp(it) },
+                modifier = Modifier.settingTag(Setting.TEXT_SIZE),
+            )
+            ChatSample(wallpaper)
+        }
+        SettingsRow(
+            title = stringResource(R.string.iface_wallpaper),
+            modifier = Modifier.settingTag(Setting.WALLPAPER),
+            icon = MinIcons.Image,
+            end = { WallpaperSwatch(wallpaper) },
+            trailing = Trailing.Value(wallpaperName(store.wallpaper, store.wallpaperPattern)),
+            onClick = onOpenWallpaper,
+        )
+    }
+}
+
+/**
+ * TASK-815 AC#5: message text, 12–22 sp, a step at a time, the number
+ * beside it. Each step is written at once, so the sample under the slider
+ * (and every chat) follows the thumb. The two letters only picture small
+ * and large; the slider speaks for itself.
+ */
+@Composable
+internal fun MessageSizeRow(sizeSp: Int, onChange: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val label = stringResource(R.string.iface_text_size)
+    val letter = stringResource(R.string.iface_text_size_letter)
+    Row(
+        modifier = modifier.fillMaxWidth().padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s4),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
+    ) {
+        Text(
+            letter,
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+        Slider(
+            value = sizeSp.toFloat(),
+            onValueChange = { v -> v.roundToInt().takeIf { it != sizeSp }?.let(onChange) },
+            valueRange = MESSAGE_TEXT_SP_RANGE.first.toFloat()..MESSAGE_TEXT_SP_RANGE.last.toFloat(),
+            steps = MESSAGE_TEXT_SP_RANGE.last - MESSAGE_TEXT_SP_RANGE.first - 1,
+            // Eleven tick dots on the track read as clutter; the number beside it says the step.
+            colors = SliderDefaults.colors(activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent),
+            // A screen reader says the size, not a percentage of the track.
+            modifier = Modifier.weight(1f).semantics {
+                contentDescription = label
+                stateDescription = sizeSp.toString()
+            },
+        )
+        Text(
+            letter,
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.headlineSmall,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+        Box(
+            modifier = Modifier
+                .sizeIn(minWidth = SizeNumberWidth, minHeight = SizeNumberHeight)
+                .clip(MinShapes.segmentButton)
+                .background(MaterialTheme.minColors.surface2)
+                .padding(horizontal = MinSpacing.s4)
+                .clearAndSetSemantics {},
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                sizeSp.toString(),
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = TabularFigures),
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+private val SizeNumberWidth = 36.dp
+private val SizeNumberHeight = 28.dp
+
+/**
+ * A date and two bubbles on [wallpaper]: the theme, the colour, the
+ * wallpaper and the message size at work. [tall] gives the wallpaper
+ * screen's larger sample.
+ */
+@Composable
+internal fun ChatSample(wallpaper: ChatWallpaper, modifier: Modifier = Modifier, tall: Boolean = false) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (tall) Modifier.heightIn(min = TallSampleHeight) else Modifier)
+            .chatWallpaper(wallpaper)
+            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s16),
+        verticalArrangement = Arrangement.spacedBy(MinSpacing.s8, Alignment.CenterVertically),
+    ) {
+        Text(
+            stringResource(R.string.chat_date_today),
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .clip(MinShapes.datePill)
+                .background(feedPill(MaterialTheme.colorScheme.surface))
+                .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s4),
+        )
         SampleBubble(
             text = stringResource(R.string.iface_preview_them),
             time = stringResource(R.string.iface_preview_time_them),
@@ -230,6 +268,8 @@ private fun ChatSample(wallpaper: Int) {
     }
 }
 
+private val TallSampleHeight = 200.dp
+
 @Composable
 private fun SampleBubble(text: String, time: String, mine: Boolean, modifier: Modifier = Modifier) {
     val ink = if (mine) MaterialTheme.minColors.bubbleMeInk else MaterialTheme.colorScheme.onSurface
@@ -242,7 +282,7 @@ private fun SampleBubble(text: String, time: String, mine: Boolean, modifier: Mo
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8),
     ) {
-        Text(text, color = ink, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f, fill = false))
+        Text(text, color = ink, style = MaterialTheme.messageText, modifier = Modifier.weight(1f, fill = false))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 time,
@@ -257,74 +297,202 @@ private fun SampleBubble(text: String, time: String, mine: Boolean, modifier: Mo
 /** The widest a sample bubble grows, as a bubble in a chat. */
 private val SampleBubbleMax = 260.dp
 
-/** The three wallpapers as small samples of a chat, each a radio button. */
+/** The wallpaper in small, at the end of its row. */
 @Composable
-private fun WallpaperChoices(selected: Int, onSelect: (Int) -> Unit) {
-    val labels = listOf(
-        stringResource(R.string.iface_wallpaper_none),
-        stringResource(R.string.iface_wallpaper_warm),
-        stringResource(R.string.iface_wallpaper_cool),
+private fun WallpaperSwatch(wallpaper: ChatWallpaper) {
+    Box(
+        Modifier
+            .size(WallpaperSwatchSize)
+            .clip(MinShapes.mediaBadge)
+            .chatWallpaper(wallpaper)
+            .border(1.dp, MaterialTheme.minColors.border, MinShapes.mediaBadge),
     )
+}
+
+private val WallpaperSwatchSize = 22.dp
+
+/** «Тёплые, Сеть», «Тёплые», «Сеть» or «Нет»: what the wallpaper row says it is. */
+@Composable
+private fun wallpaperName(color: Int, pattern: Int): String {
+    val colorName = wallpaperColorNames().getOrNull(color).takeIf { color > 0 }
+    val patternName = wallpaperPatternNames().getOrNull(pattern).takeIf { pattern > 0 }
+    return when {
+        colorName != null && patternName != null -> stringResource(R.string.iface_wallpaper_value, colorName, patternName)
+        else -> colorName ?: patternName ?: stringResource(R.string.iface_wallpaper_none)
+    }
+}
+
+/**
+ * TASK-815 AC#4: the theme as three cards, each a picture of a chat in its
+ * theme (the phone's one split corner to corner), one choice among them. The
+ * pictures take the picked colour, as the app would.
+ */
+@Composable
+internal fun ThemeCards(selected: ThemeMode, accent: Int, onSelect: (ThemeMode) -> Unit, modifier: Modifier = Modifier) {
+    val labels = mapOf(
+        ThemeMode.SYSTEM to stringResource(R.string.iface_theme_system),
+        ThemeMode.LIGHT to stringResource(R.string.iface_theme_light),
+        ThemeMode.DARK to stringResource(R.string.iface_theme_dark),
+    )
+    val light = remember(accent) { ThemeSample.of(dark = false, accent) }
+    val dark = remember(accent) { ThemeSample.of(dark = true, accent) }
     EqualColumns(
         gap = MinSpacing.s8,
-        modifier = Modifier.padding(top = MinSpacing.s8).fillMaxWidth().selectableGroup(),
+        modifier = modifier
+            .padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s16, bottom = MinSpacing.s4)
+            .fillMaxWidth()
+            .selectableGroup(),
     ) {
-        labels.forEachIndexed { i, label ->
-            val active = i == selected
-            Column(
-                modifier = Modifier
-                    .clip(MinShapes.segment)
-                    .selectable(selected = active, role = Role.RadioButton, onClick = { onSelect(i) })
-                    .padding(MinSpacing.s2),
-                horizontalAlignment = Alignment.CenterHorizontally,
+        for (mode in ThemeMode.entries) {
+            PictureChoice(
+                label = labels.getValue(mode),
+                selected = mode == selected,
+                onClick = { onSelect(mode) },
+                modifier = Modifier.testTag(themeCardTag(mode)),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(WallpaperSample)
-                        .clip(MinShapes.segment)
-                        .background(chatWallpaperColor(i, MaterialTheme.colorScheme.background))
-                        .border(
-                            if (active) 2.dp else 1.dp,
-                            if (active) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.border,
-                            MinShapes.segment,
-                        )
-                        .padding(horizontal = MinSpacing.s8),
-                    verticalArrangement = Arrangement.spacedBy(MinSpacing.s4, Alignment.CenterVertically),
-                ) {
-                    Box(Modifier.fillMaxWidth(0.6f).height(SampleLine).clip(CircleShape).background(MaterialTheme.minColors.bubbleThem))
-                    Box(
-                        Modifier.align(Alignment.End).fillMaxWidth(0.5f).height(SampleLine).clip(CircleShape)
-                            .background(MaterialTheme.minColors.bubbleMe),
-                    )
+                Canvas(Modifier.fillMaxSize().testTag(THEME_CARD_PICTURE)) {
+                    when (mode) {
+                        ThemeMode.LIGHT -> drawThemeSample(light)
+                        ThemeMode.DARK -> drawThemeSample(dark)
+                        ThemeMode.SYSTEM -> {
+                            drawThemeSample(light)
+                            val corner = Path().apply {
+                                moveTo(size.width, 0f)
+                                lineTo(size.width, size.height)
+                                lineTo(0f, size.height)
+                                close()
+                            }
+                            clipPath(corner) { drawThemeSample(dark) }
+                        }
+                    }
                 }
-                Text(
-                    label,
-                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier.padding(top = MinSpacing.s4),
-                )
             }
         }
     }
 }
 
-private val WallpaperSample = 56.dp
-private val SampleLine = 8.dp
+/** Test tag of a theme card; the picture inside carries [THEME_CARD_PICTURE]. */
+internal fun themeCardTag(mode: ThemeMode) = "theme_card:${mode.name}"
+
+internal const val THEME_CARD_PICTURE = "theme_card_picture"
+
+/** The colours a theme card draws: its theme's page, bubbles and accent, from the theme's own owners. */
+private class ThemeSample(val page: Color, val them: Color, val rule: Color, val me: Color, val accent: Color) {
+    companion object {
+        fun of(dark: Boolean, accent: Int): ThemeSample {
+            val scheme = minColorScheme(dark, accent)
+            val palette = minPalette(dark, accent)
+            return ThemeSample(scheme.background, palette.bubbleThem, palette.border, palette.bubbleMe, scheme.primary)
+        }
+    }
+}
+
+/** A chat in miniature: two of theirs, one of mine between them, and the accent's dot. */
+private fun DrawScope.drawThemeSample(s: ThemeSample) {
+    drawRect(s.page)
+    val inset = MiniInset.toPx()
+    val h = MiniBubbleHeight.toPx()
+    val r = CornerRadius(h / 2)
+    val them = listOf(MiniFirstTop to MINI_FIRST_WIDTH, MiniThirdTop to MINI_THIRD_WIDTH)
+    for ((top, part) in them) {
+        val at = Offset(inset, top.toPx())
+        val sz = Size(size.width * part, h)
+        drawRoundRect(s.them, at, sz, r)
+        drawRoundRect(s.rule, at, sz, r, style = Stroke(1.dp.toPx()))
+    }
+    val mine = size.width * MINI_MINE_WIDTH
+    drawRoundRect(s.me, Offset(size.width - inset - mine, MiniSecondTop.toPx()), Size(mine, h), r)
+    val dot = MiniDot.toPx()
+    drawCircle(s.accent, dot / 2, Offset(size.width - inset - dot / 2, size.height - inset - dot / 2))
+}
+
+private val MiniInset = 10.dp
+private val MiniBubbleHeight = 11.dp
+private val MiniFirstTop = 18.dp
+private val MiniSecondTop = 36.dp
+private val MiniThirdTop = 54.dp
+private val MiniDot = 12.dp
+private const val MINI_FIRST_WIDTH = 0.44f
+private const val MINI_MINE_WIDTH = 0.5f
+private const val MINI_THIRD_WIDTH = 0.34f
+
+/**
+ * A choice drawn as a picture with its [label] under it — a theme card, a
+ * wallpaper pattern. A radio button as a whole; the picked one is ringed in
+ * the accent and carries a check, its label in the accent too.
+ */
+@Composable
+internal fun PictureChoice(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    picture: @Composable () -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .clip(MinShapes.media)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(PictureHeight)
+                .then(if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MinShapes.media) else Modifier)
+                .padding(PictureRing)
+                .clip(MinShapes.post)
+                .then(if (selected) Modifier else Modifier.border(1.dp, MaterialTheme.minColors.border, MinShapes.post)),
+        ) {
+            picture()
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(MinSpacing.s4)
+                        .size(PictureBadge)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(MinIcons.Check1, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(PictureBadgeGlyph))
+                }
+            }
+        }
+        Text(
+            label,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = MinSpacing.s8, bottom = MinSpacing.s4),
+        )
+    }
+}
+
+private val PictureHeight = 104.dp
+private val PictureRing = 4.dp
+private val PictureBadge = 20.dp
+private val PictureBadgeGlyph = 14.dp
 
 /**
  * TASK-814: [content]'s items in equal columns, as many to a line as leave
  * each its longest word ([columnsThatFit]); with three to a line «Прохладные»
- * broke inside the word at font 1.3 on a 360 dp phone.
+ * broke inside the word at font 1.3 on a 360 dp phone. TASK-815: never more
+ * than [maxPerLine] (the six wallpaper patterns stand three to a line).
  */
 @Composable
-private fun EqualColumns(gap: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun EqualColumns(
+    gap: Dp,
+    modifier: Modifier = Modifier,
+    maxPerLine: Int = Int.MAX_VALUE,
+    content: @Composable () -> Unit,
+) {
     Layout(content = content, modifier = modifier) { items, constraints ->
         val width = constraints.maxWidth
         val gapPx = gap.roundToPx()
         val widest = items.maxOfOrNull { it.minIntrinsicWidth(Constraints.Infinity) } ?: 0
-        val perLine = columnsThatFit(items.size, widest, width, gapPx)
+        val perLine = columnsThatFit(minOf(items.size, maxPerLine), widest, width, gapPx)
         val column = (width - gapPx * (perLine - 1)) / perLine
         val lines = items.chunked(perLine).map { line ->
             val height = line.maxOf { it.minIntrinsicHeight(column) }
@@ -642,36 +810,17 @@ private fun TitleBesideOrAbove(
 private fun AppearancePreview() {
     MinPreviewSurface {
         Column {
-            SettingsGroup { ChatSample(wallpaper = 1) }
-            SettingsGroup {
-                SegmentRow(
-                    title = stringResource(R.string.iface_dark_theme),
-                    icon = MinIcons.Contrast,
-                    options = listOf(
-                        stringResource(R.string.iface_theme_system),
-                        stringResource(R.string.iface_theme_light),
-                        stringResource(R.string.iface_theme_dark),
-                    ),
-                    selected = 0,
-                    onSelect = {},
-                )
-                AccentRow(selected = 0, onSelect = {})
-                SettingsStackRow(title = stringResource(R.string.iface_wallpaper), icon = MinIcons.Image) {
-                    WallpaperChoices(selected = 1, onSelect = {})
+            SettingsGroup(label = stringResource(R.string.iface_text_size)) {
+                Column {
+                    MessageSizeRow(sizeSp = 15, onChange = {})
+                    ChatSample(chatWallpaper(colorIndex = 1, patternIndex = 1))
                 }
-                SegmentRow(
-                    title = stringResource(R.string.iface_text_size),
-                    icon = MinIcons.TextSize,
-                    subtitle = stringResource(R.string.iface_text_size_sub),
-                    options = List(3) { stringResource(R.string.iface_text_size_letter) },
-                    styles = listOf(
-                        MaterialTheme.typography.bodySmall,
-                        MaterialTheme.typography.bodyLarge,
-                        MaterialTheme.typography.headlineSmall,
-                    ),
-                    selected = 1,
-                    onSelect = {},
-                )
+            }
+            SettingsGroup(label = stringResource(R.string.iface_dark_theme)) {
+                Column {
+                    ThemeCards(selected = ThemeMode.SYSTEM, accent = 0, onSelect = {})
+                    AccentRow(selected = 0, onSelect = {})
+                }
             }
         }
     }
