@@ -10,7 +10,7 @@
 
 use min_crypto::pair_envelope::{self, PAIR_SEED_LEN};
 use min_identity::{PrivateIdentity, PublicIdentity, ADDRESS_LEN};
-use min_ratchet::offline_envelope::seal_offline_envelope;
+use min_ratchet::offline_envelope::{seal_mailbox_envelope, seal_offline_envelope};
 use min_ratchet::pair_registry::{OutboundPair, PairRegistry};
 use min_ratchet::pair_secret::{
     encode_pair_body, pair_expires_at, prekey_accept_until, prekey_fits_pair,
@@ -42,6 +42,13 @@ pub(crate) struct SealTarget<'a> {
     pub(crate) identity: &'a PublicIdentity,
     /// The peer's signed prekey from its bundle, if held.
     pub(crate) prekey: Option<&'a PeerPrekey>,
+    /// TASK-798: the pair's mailbox address of today, when the two share a
+    /// meeting secret (`Rendezvous::mailbox_to`). A carrying envelope is
+    /// filed under it: when its direct Link gets no proof it goes to a
+    /// storage node, which must not learn whose it is, and a hidden peer
+    /// pulls only its mailboxes. The peer opens it over a direct Link as
+    /// well: only its prekey does.
+    pub(crate) mailbox: Option<Address>,
 }
 
 /// Seal `signed_lxmf` to `target` at `now` (unix seconds), starting an
@@ -125,7 +132,13 @@ fn carry_pair(
         }
     };
     let body = encode_pair_body(me, &target.dest, established_at, &seed, signed_lxmf);
-    let envelope = match seal_offline_envelope(&target.dest, &prekey.x25519_pub, mlkem_ek, &body) {
+    let sealed = match target.mailbox {
+        Some(mailbox) => {
+            seal_mailbox_envelope(&mailbox, &prekey.x25519_pub, mlkem_ek, &body, false)
+        }
+        None => seal_offline_envelope(&target.dest, &prekey.x25519_pub, mlkem_ek, &body),
+    };
+    let envelope = match sealed {
         Ok(envelope) => envelope,
         Err(e) => {
             warn!(
@@ -212,6 +225,7 @@ mod tests {
                 dest: DEST,
                 identity: &self.bob_pub,
                 prekey,
+                mailbox: None,
             };
             seal_for_peer(&self.alice, &target, &mut self.registry, &lxmf(), now)
         }
@@ -222,6 +236,7 @@ mod tests {
                 dest: DEST,
                 identity: &self.bob_pub,
                 prekey,
+                mailbox: None,
             };
             let predicted = sealable(&target, &self.registry, now);
             let sealed = !matches!(self.seal(prekey, now), PeerSeal::NeedsBundle);

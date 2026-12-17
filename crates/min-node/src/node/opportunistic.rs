@@ -132,6 +132,7 @@ pub(super) async fn send_opportunistic<T: Transport>(
         dest: dest_hash,
         identity: recipient_pub,
         prekey: prekey.as_ref(),
+        mailbox: push.rendezvous.mailbox_to(&dest_hash),
     };
     let now_s = u64::try_from(now_ms).unwrap_or(0) / 1000;
     let (envelope, pair_seed) = match crate::pair::send::seal_for_peer(

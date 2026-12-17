@@ -1634,8 +1634,13 @@ fn scene_bundle_at_the_node_only() -> String {
 }
 
 /// (n) B is offline past `T` and its current part B is held only by the
-/// storage node: A takes it from the node's cache, the message waits on the
-/// node, and B gets it on return.
+/// storage node: A takes it from the node's cache, and B gets the message
+/// on return.
+///
+/// TASK-798: the pair has no meeting secret (contacts by announce), so the
+/// carrying envelope would name B's permanent address and does not go onto
+/// the node (it counts lost); the dead pair's resend brings the message.
+/// Before 798 it waited on the node: `(1, 1)` carried there, no resend.
 #[test]
 fn a_bundle_held_only_by_the_node_reaches_a_peer_offline_past_t() {
     let toml = scene_bundle_at_the_node_only();
@@ -1665,15 +1670,20 @@ fn a_bundle_held_only_by_the_node_reaches_a_peer_offline_past_t() {
         };
         assert!(at >= 1_100_000, "seed {seed}: delivered when B is back");
         assert_eq!(
-            (a.bundle_cached_bound, a.pair_carry_sent_node),
-            (1, 1),
-            "seed {seed}: part B from the node's cache, the envelope onto the node"
+            (
+                a.bundle_cached_bound,
+                a.pair_carry_sent_node,
+                a.pair_carry_lost
+            ),
+            (1, 0, 1),
+            "seed {seed}: part B from the node's cache, no envelope under the \
+             permanent address onto the node"
         );
         assert_eq!(
             b.own_prekey_epoch, 2,
             "seed {seed}: B never served a part B of its own after the restart"
         );
-        assert_eq!(a.pair_dead, 0, "seed {seed}: no resend carried it");
+        assert_eq!(a.pair_dead, 1, "seed {seed}: the resend carried it");
     }
 }
 
@@ -1904,6 +1914,9 @@ fn scene_big_wait() -> String {
 
 /// (p) 240 KB wait for a peer whose part B only the storage node holds: all
 /// of it is delivered after the bind, none dropped by the byte ceiling.
+///
+/// TASK-798: as in (n), no meeting secret, so none of the four carrying
+/// envelopes goes onto the node (each counts lost; before 798, none was).
 #[test]
 fn a_big_wait_for_a_node_held_bundle_is_delivered_whole() {
     let toml = scene_big_wait();
@@ -1930,8 +1943,12 @@ fn a_big_wait_for_a_node_held_bundle_is_delivered_whole() {
         );
         assert_eq!(a.needs_bundle_dropped_cap, 0, "seed {seed}");
         assert_eq!(
-            (a.bundle_cached_bound, a.pair_carry_lost),
-            (1, 0),
+            (
+                a.bundle_cached_bound,
+                a.pair_carry_sent_node,
+                a.pair_carry_lost
+            ),
+            (1, 0, 4),
             "seed {seed}"
         );
     }

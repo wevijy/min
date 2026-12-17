@@ -90,6 +90,9 @@ pub enum ClientLeg {
         dest: [u8; ADDRESS_LEN],
         /// The envelopes to `dest`, each carried onto the storage node.
         envelopes: Vec<Vec<u8>>,
+        /// TASK-798: the envelopes pay with a stamp, so the Link is raised
+        /// under a throwaway identity and the node is not told who wrote.
+        unnamed: bool,
     },
     /// §16.5 D5 and §16.6 D6: a chat's secure session with `peer_dest`, over
     /// the peer's `lxmf.delivery`. `None` starts the PQXDH→MLS handshake
@@ -166,11 +169,13 @@ impl ClientLeg {
 
     /// TASK-594, TASK-617: the Link of this leg is raised under an identity
     /// made for it alone — a sync that shows no name, or an upload that pays
-    /// with a stamp rather than with its name.
+    /// with a stamp rather than with its name; TASK-798: a carry too.
     pub fn unnamed(&self) -> bool {
         matches!(
             self,
-            Self::Sync { unnamed: true, .. } | Self::Upload { unnamed: true, .. }
+            Self::Sync { unnamed: true, .. }
+                | Self::Upload { unnamed: true, .. }
+                | Self::Carry { unnamed: true, .. }
         )
     }
 

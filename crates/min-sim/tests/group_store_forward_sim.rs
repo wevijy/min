@@ -4,10 +4,12 @@
 //! by a propagation node and reaches the member when they come back.
 //!
 //! **Scene.** Three nodes, full mesh, lossless: owner A (0), propagation node
-//! N (1), member B (2). A uses N for offline copies; A and B know each other
-//! (`known_peers`). A forms the group with B, B answers once (so the pair
-//! A→B carries the next message), then B leaves, A sends one message, and B
-//! comes back after `AWAY_MS`.
+//! N (1), member B (2). A uses N for offline copies and B pulls its mail
+//! from N (TASK-798: before it, only A was N's client and N pushed the copy
+//! to B's permanent address); A and B know each other (`known_peers`). A
+//! forms the group with B, B answers once (so the pair A→B carries the next
+//! message), then B leaves, A sends one message, and B comes back after
+//! `AWAY_MS`.
 //!
 //! **Pre-registered reading.**
 //! * Main arm: A tells `GroupCopyStatus::OnNode` for B, and B gets the
@@ -27,15 +29,18 @@
 //! | parking off (`park_on_node` returns at once) | no        | `Sent`           |
 //! | node copy aged by 49 h, not `PROP_TTL_MS`    | no        | `Sent`, `OnNode` |
 //!
-//! B got it 30 ms after it was back. An arm costs about 85 s of wall time
+//! B got it 30 ms after it was back (TASK-798: N pushed it then; now B
+//! pulls it by its next sync, up to `SYNC_RETRY_MAX` later). An arm costs about 85 s of wall time
 //! (50 h of virtual time); the two run in parallel.
 
 use min_node::config::Config;
+use min_node::sync_debt::SYNC_RETRY_MAX;
 use min_node::{GroupCopy, NodeCommand, NodeEvent};
 use min_sim::{load_scenario_str, spawn_scenario, NodeId, SimRun, SpawnArgs};
 use std::time::Duration;
 
 const OWNER: u32 = 0;
+const NODE: u32 = 1;
 const MEMBER: u32 = 2;
 
 const FORM_AT_MS: u64 = 20_000;
@@ -49,11 +54,26 @@ const AWAY_MS: u64 = 50 * 60 * 60 * 1000;
 const BACK_AT_MS: u64 = LEAVE_AT_MS + AWAY_MS;
 /// Time for B's announce to reach N and N to deliver.
 const DELIVERY_SLACK_MS: u64 = 120_000;
+/// TASK-798: B pulls the copy by its own sync. Its syncs failed all the time
+/// it was away, so the next one comes at most `SYNC_RETRY_MAX` after it is
+/// back (measured: 703 s, seed 1).
+const PULL_SLACK_MS: u64 = SYNC_RETRY_MAX.as_millis() as u64 + DELIVERY_SLACK_MS;
 
 const MESSAGE: &[u8] = b"while you were away";
 
-fn scene_toml(with_node: bool) -> String {
-    let clients = if with_node { "[0]" } else { "[]" };
+/// `by_announce`: the world before cards (`met_by_announce`), where B
+/// answers on its permanent address; otherwise A and B met by card only and
+/// B is hidden, its mail filed under the pair's mailbox (TASK-798).
+fn scene_toml(with_node: bool, by_announce: bool) -> String {
+    // TASK-798: B uses the node too. The parked copy lies under the pair's
+    // mailbox, which only B can name, so B takes it by its own sync; the
+    // node no longer pushes it to B's permanent address.
+    let clients = if with_node { "[0, 2]" } else { "[]" };
+    let world = if by_announce {
+        "personal_announce = true\nanswers_permanent = true"
+    } else {
+        "personal_announce = false\nanswers_permanent = false"
+    };
     format!(
         r#"
 schema_version = 1
@@ -78,8 +98,7 @@ clients = {clients}
 
 [node_config]
 known_peers = [[0, 2], [2, 0]]
-personal_announce = true
-answers_permanent = true
+{world}
 
 [[schedule]]
 at_ms = {LEAVE_AT_MS}
@@ -91,7 +110,7 @@ at_ms = {BACK_AT_MS}
 action = "node_online"
 node = 2
 "#,
-        duration = BACK_AT_MS + 2 * DELIVERY_SLACK_MS,
+        duration = BACK_AT_MS + PULL_SLACK_MS + DELIVERY_SLACK_MS,
     )
 }
 
@@ -102,10 +121,16 @@ struct Scene {
 
 impl Scene {
     fn spawn(with_node: bool) -> Self {
-        let loaded = load_scenario_str(&scene_toml(with_node)).expect("scene parses");
+        Self::spawn_with(with_node, true)
+    }
+
+    fn spawn_with(with_node: bool, by_announce: bool) -> Self {
+        let loaded = load_scenario_str(&scene_toml(with_node, by_announce)).expect("scene parses");
         let config_fn = |_id: NodeId| {
             let mut c = Config::default();
-            min_sim::met_by_announce(&mut c);
+            if by_announce {
+                min_sim::met_by_announce(&mut c);
+            }
             c.announce.self_interval_secs = 5;
             c
         };
@@ -232,7 +257,7 @@ impl Scene {
             None,
             "precondition: B got the message while away"
         );
-        self.pump_until(BACK_AT_MS + DELIVERY_SLACK_MS).await;
+        self.pump_until(BACK_AT_MS + PULL_SLACK_MS).await;
         self
     }
 }
@@ -282,5 +307,56 @@ fn without_a_node_the_member_away_past_the_horizon_gets_nothing() {
         scene.member_got_at(),
         None,
         "B got the message with no node: the scene measures another path"
+    );
+}
+
+/// The storage node's upgrades that proved the owner's own address, after
+/// the owner's message went (virtual ms).
+fn node_named_owner(scene: &Scene) -> Vec<u64> {
+    let owner = scene.dest(OWNER);
+    scene
+        .log
+        .iter()
+        .filter_map(|(who, at, ev)| match ev {
+            NodeEvent::LinkPqUpgraded { peer, .. }
+                if *who == NODE && *at >= SEND_AT_MS && *peer == owner =>
+            {
+                Some(*at)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// TASK-798: the same scene in the world of cards. B is hidden: it answers
+/// only on the pair's addresses and pulls only the pair's mailbox. The copy
+/// parked for it goes to the node filed under the mailbox, on a Link that
+/// does not name A, and B takes it from the mailbox when it is back.
+///
+/// Pre-registered (seed 1, measured before the cure, `explore`): the copy
+/// went `OnNode` at 100 s on a Link whose upgrade proved A's address to the
+/// node (100.03 s), the node stored 1 envelope, and B never got it: it was
+/// filed under B's permanent address, which hidden B does not pull. After:
+/// no upgrade at the node proves A after the send, and B gets the message
+/// after it is back.
+#[test]
+fn a_hidden_member_pulls_the_parked_copy_from_its_mailbox() {
+    let scene = block_on_paused(async { Scene::spawn_with(true, false).play().await });
+    let statuses = scene.copy_statuses();
+    let got_at = scene.member_got_at();
+    let named = node_named_owner(&scene);
+    let seen =
+        format!("owner told {statuses:?}; B got it at {got_at:?}; node named A at {named:?}");
+    assert!(
+        statuses.contains(&GroupCopy::OnNode),
+        "control: the copy was not parked on the node: {seen}"
+    );
+    assert!(
+        named.is_empty(),
+        "the parking upload proved A to the node: {seen}"
+    );
+    assert!(
+        got_at.is_some_and(|at| at >= BACK_AT_MS),
+        "hidden B back at {BACK_AT_MS} ms did not get the parked copy: {seen}"
     );
 }

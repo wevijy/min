@@ -10302,10 +10302,15 @@ mod pair_carry_direct_tests {
                 me: &self.bob,
                 mlkem_dk: &legacy_dk,
             };
-            let opened = self
+            let mut opened = self
                 .bob_prekeys
                 .open_offline_envelope(legacy, envelope)
                 .expect("B opens the carrying envelope");
+            // TASK-798: a mailbox envelope names the mailbox; B reads it as
+            // its own, as `recv_resource` does.
+            if min_ratchet::offline_envelope::is_mailbox_version(envelope[1]) {
+                opened.dest_hash = self.bob_dest.hash;
+            }
             let (lxmf, pair) = split_opened(opened).expect("a pair body");
             (lxmf, pair.expect("carried").transfer.pair_id())
         }
@@ -10565,9 +10570,22 @@ mod pair_carry_direct_tests {
     /// A direct Link that got no proof hands its envelopes to the storage
     /// node: one post-quantum client leg to the node holds them, each the
     /// stamped body of the envelope sealed once, and B opens it.
+    ///
+    /// TASK-798: the pair has a meeting secret, so the envelopes are filed
+    /// under its mailbox (`ver=8` once stamped), and the leg pays with the
+    /// stamp under a throwaway identity.
     #[tokio::test(start_paused = true)]
     async fn without_a_proof_the_envelopes_go_to_the_storage_node() {
         let mut scene = Scene::new();
+        scene.state.rendezvous.set(
+            scene.bob_dest.hash,
+            zeroize::Zeroizing::new([0x5A; min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN]),
+        );
+        let mailbox = scene
+            .state
+            .rendezvous
+            .mailbox_to(&scene.bob_dest.hash)
+            .expect("the pair has a mailbox");
         let (config, node_dest) = storage_node(&mut scene);
         let first = scene.message(b"first");
         scene.send(&first).await;
@@ -10587,21 +10605,99 @@ mod pair_carry_direct_tests {
         let [link_id] = &scene.state.client_legs.link_ids()[..] else {
             panic!("one client leg")
         };
-        let Some(crate::client_channel::ClientLeg::Carry { dest, envelopes }) =
-            scene.state.client_legs.take(link_id)
+        let Some(crate::client_channel::ClientLeg::Carry {
+            dest,
+            envelopes,
+            unnamed,
+        }) = scene.state.client_legs.take(link_id)
         else {
             panic!("a carry leg")
         };
         assert_eq!(dest, scene.bob_dest.hash);
+        assert!(unnamed, "a stamped carry shows no name to the node");
         assert_eq!(envelopes.len(), 2);
         for (envelope, wire) in envelopes.iter().zip([&first, &second]) {
             assert_eq!(
                 envelope[1],
-                min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER_STAMPED
+                min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER_MAILBOX_STAMPED
             );
+            let outer = min_ratchet::offline_envelope::parse_offline_envelope(envelope)
+                .expect("an envelope");
+            assert_eq!(outer.dest_hash, mailbox, "filed under the mailbox");
             assert_eq!(&scene.open_at_b(envelope).0, wire);
         }
         assert_eq!(scene.metrics.snapshot().pair_carry_lost, 0);
+    }
+
+    /// TASK-798: with no meeting secret the envelopes name B's permanent
+    /// address, and they do not go to the storage node: it would learn
+    /// whose mail it holds. They are counted lost; no Link to the node.
+    #[tokio::test(start_paused = true)]
+    async fn without_a_mailbox_the_envelopes_do_not_go_to_the_storage_node() {
+        let mut scene = Scene::new();
+        let (config, _) = storage_node(&mut scene);
+        let first = scene.message(b"first");
+        scene.send(&first).await;
+        scene.out.take();
+        tokio::time::advance(crate::pair::carry::CARRY_LINK_PROOF_WAIT).await;
+        path_retry_with(&mut scene, &config).await;
+
+        assert!(
+            scene.out.take().is_empty(),
+            "nothing on the air to the node"
+        );
+        assert!(
+            scene.state.client_legs.link_ids().is_empty(),
+            "no client leg"
+        );
+        assert_eq!(scene.metrics.snapshot().pair_carry_lost, 1);
+    }
+
+    /// TASK-798 AC#2: a hidden B pulls only the mailboxes its own meeting
+    /// secrets give (`Rendezvous::own_mailboxes`, what its sync asks the
+    /// node for), never its permanent address. The envelope A carried to the
+    /// node lies under one of them, and B opens it with its prekey alone.
+    #[tokio::test(start_paused = true)]
+    async fn a_hidden_b_pulls_the_carried_envelope_by_its_mailbox() {
+        let secret = [0x5A; min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN];
+        let mut scene = Scene::new();
+        scene
+            .state
+            .rendezvous
+            .set(scene.bob_dest.hash, zeroize::Zeroizing::new(secret));
+        let mut bob_rendezvous =
+            crate::rendezvous::Rendezvous::new(scene.bob_dest.hash, Clock::real());
+        bob_rendezvous.set(scene.alice_dest.hash, zeroize::Zeroizing::new(secret));
+        let pulled = bob_rendezvous.own_mailboxes();
+        assert!(
+            !pulled.contains(&scene.bob_dest.hash),
+            "control: B's sync does not name its permanent address"
+        );
+        let (config, _) = storage_node(&mut scene);
+        let wire = scene.message(b"carried");
+        scene.send(&wire).await;
+        scene.out.take();
+        tokio::time::advance(crate::pair::carry::CARRY_LINK_PROOF_WAIT).await;
+        path_retry_with(&mut scene, &config).await;
+
+        let [link_id] = &scene.state.client_legs.link_ids()[..] else {
+            panic!("one client leg, to the node")
+        };
+        let Some(crate::client_channel::ClientLeg::Carry { envelopes, .. }) =
+            scene.state.client_legs.take(link_id)
+        else {
+            panic!("a carry leg")
+        };
+        let [envelope] = &envelopes[..] else {
+            panic!("one envelope carried")
+        };
+        let outer =
+            min_ratchet::offline_envelope::parse_offline_envelope(envelope).expect("an envelope");
+        assert!(
+            pulled.contains(&outer.dest_hash),
+            "the envelope lies under a mailbox B pulls"
+        );
+        assert_eq!(&scene.open_at_b(envelope).0, &wire);
     }
 
     /// Once the node's Link is up, the carry leg sends each envelope on it as
@@ -10628,6 +10724,7 @@ mod pair_carry_direct_tests {
                 dest: scene.bob_dest.hash,
                 identity: &scene.bob.public(),
                 prekey: prekey.as_ref(),
+                mailbox: None,
             };
             match crate::pair::send::seal_for_peer(
                 &scene.alice,
@@ -10645,6 +10742,7 @@ mod pair_carry_direct_tests {
             crate::client_channel::ClientLeg::Carry {
                 dest: scene.bob_dest.hash,
                 envelopes: vec![envelope],
+                unnamed: false,
             },
         );
         super::client_channel::on_upgraded(
@@ -10747,6 +10845,7 @@ mod pair_carry_direct_tests {
             crate::client_channel::ClientLeg::Carry {
                 dest: scene.bob_dest.hash,
                 envelopes: vec![vec![1], vec![2]],
+                unnamed: false,
             },
         );
         super::client_channel::note_failure(

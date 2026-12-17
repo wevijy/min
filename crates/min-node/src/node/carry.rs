@@ -139,6 +139,26 @@ pub(super) async fn carry_via_node<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    // TASK-798: only what is filed under a pair's mailbox goes to a node: an
+    // envelope under the peer's permanent address (no meeting secret when it
+    // was sealed) would tell the node whose mail it holds (TASK-617).
+    let (carried_envelopes, addressed): (Vec<Vec<u8>>, Vec<Vec<u8>>) =
+        carried_envelopes.into_iter().partition(|e| {
+            e.get(1)
+                .is_some_and(|v| min_ratchet::offline_envelope::is_mailbox_version(*v))
+        });
+    if !addressed.is_empty() {
+        debug!(
+            dest = %hex::encode(dest),
+            envelopes = addressed.len(),
+            "TASK-798: envelopes under the permanent address not carried to the node"
+        );
+        client_channel::note_carry_lost(events_tx, addressed.len());
+    }
+    if carried_envelopes.is_empty() {
+        note_direct_leg_lost(state, &dest, &report);
+        return report_parked(events_tx, dest, report, false);
+    }
     let held = carried_envelopes.len();
     let (node_hash, node_stamp_cost) =
         match propagation_node(dest, &state.paths.path_table, propagation_cfg) {
@@ -173,6 +193,7 @@ pub(super) async fn carry_via_node<T: Transport>(
             node_hash,
             bodies: carried_envelopes,
             report,
+            unnamed: false,
         };
         return open_carry(carry, clock, my_lxmf_dest, transport, events_tx, state).await;
     }
@@ -196,6 +217,7 @@ pub(super) async fn carry_via_node<T: Transport>(
         node_hash,
         bodies,
         report,
+        unnamed: true,
     };
     state
         .propagation
@@ -210,6 +232,10 @@ pub(super) struct StampedCarry {
     node_hash: [u8; ADDRESS_LEN],
     bodies: Vec<Vec<u8>>,
     report: Option<ParkReport>,
+    /// TASK-798: the envelopes pay with a stamp, so the Link is raised
+    /// under a throwaway identity and the node is not told who wrote
+    /// (as an upload, TASK-617).
+    unnamed: bool,
 }
 
 /// TASK-245: the group copies a parked carry stands for.
@@ -257,6 +283,7 @@ async fn open_carry<T: Transport>(
         node_hash,
         bodies: envelopes,
         report,
+        unnamed,
     } = carry;
     if envelopes.is_empty() {
         return report_parked(events_tx, dest, report, false);
@@ -268,7 +295,11 @@ async fn open_carry<T: Transport>(
         &state.paths.path_table,
         &state.store,
     );
-    let leg = crate::client_channel::ClientLeg::Carry { dest, envelopes };
+    let leg = crate::client_channel::ClientLeg::Carry {
+        dest,
+        envelopes,
+        unnamed,
+    };
     if let Err(reason) = client_channel::open(
         node_hash,
         leg,
@@ -396,6 +427,11 @@ fn report_parked(
 
 /// TASK-245: `waiting` to `peer` as catch-ups sealed to its prekey; empty
 /// when the peer has no bound identity or no prekey fit to seal to.
+///
+/// TASK-798: filed under the pair's mailbox, as pair mail is (TASK-594):
+/// they go only to a storage node, which must not learn whose they are, and
+/// a hidden peer pulls only its mailboxes. Empty with no meeting secret
+/// (TASK-617): nothing is filed under the permanent address.
 pub(super) fn park_envelopes(
     me: &PrivateIdentity,
     peer: [u8; ADDRESS_LEN],
@@ -404,6 +440,13 @@ pub(super) fn park_envelopes(
     now_ms: i64,
     state: &NodeLoopState,
 ) -> Vec<Vec<u8>> {
+    let Some(mailbox) = state.rendezvous.mailbox_to(&peer) else {
+        debug!(
+            peer = %hex::encode(peer),
+            "TASK-798: no mailbox with the member — parked copies not filed"
+        );
+        return Vec::new();
+    };
     let Some(identity) = crate::pq_bundle_session::bound_identity(
         &peer,
         &state.paths.path_table,
@@ -436,11 +479,12 @@ pub(super) fn park_envelopes(
     wires
         .iter()
         .filter_map(|wire| {
-            min_ratchet::offline_envelope::seal_offline_envelope(
-                &peer,
+            min_ratchet::offline_envelope::seal_mailbox_envelope(
+                &mailbox,
                 &prekey.x25519_pub,
                 mlkem_ek,
                 wire,
+                false,
             )
             .map_err(|e| warn!(error = %e, "TASK-245: parked copy not sealed"))
             .ok()
