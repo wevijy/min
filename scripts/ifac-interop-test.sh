@@ -34,7 +34,7 @@ PASSPHRASE="slice4-shared-secret"
 IFAC_BITS=128            # 16 bytes — RNS TCP DEFAULT_IFAC_SIZE; bits in both configs
 
 mkdir -p "$RNSD_CFG" "$MIN_CFG/min"
-export XDG_CONFIG_HOME="$MIN_CFG"   # min resolves config.toml + <id>.identity from here
+export XDG_CONFIG_HOME="$MIN_CFG"   # min resolves config.toml + its accounts from here
 
 RNSD_PID=""
 cleanup() {

@@ -114,6 +114,10 @@ pub struct ChatFilesUsage {
     pub held: FilesTally,
     /// Of those, the ones waiting for the peer to download them.
     pub pinned: FilesTally,
+    /// TASK-813: of those, what [`FilesClearScope::Received`] takes here.
+    pub received: FilesTally,
+    /// TASK-813: of those, what [`FilesClearScope::Sent`] takes here.
+    pub sent: FilesTally,
 }
 
 /// TASK-338: the space files take on this device.
@@ -123,18 +127,33 @@ pub struct FilesUsage {
     pub held: FilesTally,
     /// Of those, the ones waiting for recipients.
     pub pinned: FilesTally,
+    /// TASK-813: of those, the ones notes in Saved keep (not waiting).
+    pub noted: FilesTally,
+    /// TASK-813: of those, what [`FilesClearScope::Received`] takes.
+    pub received: FilesTally,
+    /// TASK-813: of those, what [`FilesClearScope::Sent`] takes.
+    pub sent: FilesTally,
+    /// TASK-813: downloads stopped half-way, what
+    /// [`FilesClearScope::Cache`] frees; bytes on disk.
+    pub partial: FilesTally,
     /// Per chat, largest first.
     pub chats: Vec<ChatFilesUsage>,
 }
 
-/// TASK-338: what a clear on the storage screen takes.
+/// TASK-338: what a clear on the storage screen takes. TASK-813: the files
+/// of chats are data, not a cache; a file waiting for a recipient or kept
+/// by a note is not deleted here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FilesClearScope {
-    /// "Clear cache": every file not waiting for a recipient.
+    /// "Clear cache": downloads stopped half-way, which start over.
     Cache,
-    /// "Free anyway": the waiting ones too; their recipients will not get
-    /// them.
-    Everything,
+    /// The files of chats a peer sent: they can be downloaded again while
+    /// the sender keeps them.
+    Received,
+    /// The files of chats this device sent: gone for good.
+    Sent,
+    /// [`FilesClearScope::Received`] and [`FilesClearScope::Sent`] at once.
+    ChatFiles,
 }
 
 /// TASK-334: a download as the store keeps it, for a bubble drawn after a
@@ -607,6 +626,10 @@ impl NodeApi {
             Ok(FilesUsage {
                 held: usage.held.into(),
                 pinned: usage.pinned.into(),
+                noted: usage.noted.into(),
+                received: usage.received.into(),
+                sent: usage.sent.into(),
+                partial: usage.partial.into(),
                 chats: usage
                     .chats
                     .into_iter()
@@ -614,6 +637,8 @@ impl NodeApi {
                         peer_hash_hex: hex::encode(c.peer),
                         held: c.held.into(),
                         pinned: c.pinned.into(),
+                        received: c.received.into(),
+                        sent: c.sent.into(),
                     })
                     .collect(),
             })
@@ -624,7 +649,8 @@ impl NodeApi {
 
     /// TASK-338: clear files to free space, in the chat with
     /// `peer_hash_hex` or in every chat. The messages stay; a file a peer
-    /// sent shows "download again". Returns what was freed.
+    /// sent shows "download again". Returns what was freed: for
+    /// [`FilesClearScope::Cache`], as [`FilesUsage::partial`] counts it.
     pub async fn files_clear(
         &self,
         identity: String,
@@ -637,14 +663,19 @@ impl NodeApi {
         let dek = self.dek_unlocked()?;
         let limits = min_node::file_policy::FileLimits::from(limits);
         let scope = match scope {
-            FilesClearScope::Cache => min_store::files::DropScope::Unpinned,
-            FilesClearScope::Everything => min_store::files::DropScope::All,
+            FilesClearScope::Cache => None,
+            FilesClearScope::Received => Some(min_store::files::DropScope::Received),
+            FilesClearScope::Sent => Some(min_store::files::DropScope::Sent),
+            FilesClearScope::ChatFiles => Some(min_store::files::DropScope::Unpinned),
         };
         tokio::task::spawn_blocking(move || {
             let now = min_store::now_ms();
             min_store::Store::open(&store_path, dek)
-                .and_then(|store| {
-                    store.files_drop(scope, peer.as_ref(), limits.hold_cutoff_ms(now), now)
+                .and_then(|store| match scope {
+                    None => store.files_drop_partial(peer.as_ref(), now),
+                    Some(scope) => {
+                        store.files_drop(scope, peer.as_ref(), limits.hold_cutoff_ms(now), now)
+                    }
                 })
                 .map(FilesTally::from)
                 .map_err(file_error)

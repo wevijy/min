@@ -69,6 +69,9 @@ internal class OutgoingCopy(private val dir: File, private val bytes: ByteArray)
          * many went.
          */
         fun sweep(dir: File): Int = dir.listFiles().orEmpty().count { it.name !in live && it.delete() }
+
+        /** TASK-813: whether a send of this process still reads [file]. */
+        fun isLive(file: File): Boolean = file.name in live
     }
 }
 

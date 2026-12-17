@@ -11,7 +11,7 @@
 #
 # Closes the known limit of Step 2: without a path-request Bob had to know the pub key in advance.
 #
-# Requires: alice.identity and bob.identity in ~/.config/min/.
+# Requires: accounts alice and bob in ~/.config/min/ (`min identity-create --name alice`).
 
 set -euo pipefail
 

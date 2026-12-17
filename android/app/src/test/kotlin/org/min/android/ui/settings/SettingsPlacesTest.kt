@@ -105,16 +105,16 @@ class SettingsPlacesTest {
         kept(DATA, "Files on the device / used", "STORAGE_SUMMARY", SettingsPage.DATA),
         kept(DATA, "Waiting for recipients", "STORAGE_SUMMARY", SettingsPage.DATA),
         kept(DATA, "Clear cache", "CLEAR_CACHE", SettingsPage.DATA),
-        kept(DATA, "Free anyway", "CLEAR_CACHE", SettingsPage.DATA),
+        Old(DATA, "Free anyway", null, null, dropped = "TASK-813 (decided 2026-12-17, design round 3): files waiting for recipients are not deleted here"),
         kept(DATA, "By chat", "CHATS_USAGE", SettingsPage.DATA),
         kept(DATA, "Keep files", "KEEP_FILES", SettingsPage.DATA),
         kept(DATA, "Wait for a recipient", "SENDER_HOLD", SettingsPage.DATA),
-        kept(DATA, "Upload files to the node (Auto / Not BLE / By tap / Never)", "UPLOAD_MODE", SettingsPage.DATA_MORE),
+        kept(DATA, "Upload files to the node (Auto / Not BLE / By tap / Never)", "UPLOAD_MODE", SettingsPage.NETWORK),
         kept(DATA, "Download files automatically", "AUTO_DOWNLOAD", SettingsPage.DATA),
         kept(DATA, "Up to (1–256 MB)", "AUTO_DOWNLOAD_UP_TO", SettingsPage.DATA),
-        kept(DATA, "Largest file to send", "MAX_SEND", SettingsPage.DATA_MORE),
-        kept(DATA, "Largest file to download", "MAX_DOWNLOAD", SettingsPage.DATA_MORE),
-        kept(DATA, "Ask when a download would take longer", "SLOW_ETA", SettingsPage.DATA_MORE),
+        kept(DATA, "Largest file to send", "MAX_SEND", SettingsPage.DATA),
+        kept(DATA, "Largest file to download", "MAX_DOWNLOAD", SettingsPage.DATA),
+        kept(DATA, "Ask when a download would take longer", "SLOW_ETA", SettingsPage.DATA),
         kept(ABOUT, "tagline", "VERSION", SettingsPage.ABOUT),
         kept(ABOUT, "Version, Build", "VERSION", SettingsPage.ABOUT),
         kept(ABOUT, "the five counters", "COUNTERS", SettingsPage.ABOUT),
@@ -127,12 +127,14 @@ class SettingsPlacesTest {
 
     /**
      * Rows of the registry that are not a row of the table: the phrase's own
-     * screen shows what the card inside Backup showed, and "More" is the way
-     * to the rarely changed limits of Data and storage (5.1 → 5.2).
+     * screen shows what the card inside Backup showed; TASK-813 deletes the
+     * files of chats on their own and names what Data and storage does not
+     * delete.
      */
     private val INSIDE = setOf(
         "SHOW_PHRASE",
-        "DATA_MORE_ENTRY",
+        "DELETE_CHAT_FILES",
+        "KEPT_FILES",
     )
 
     /** The screens that draw each page; a setting of the page must be placed in one of them. */
@@ -151,7 +153,6 @@ class SettingsPlacesTest {
         SettingsPage.PRIVACY to listOf("ui/privacy/PrivacySettingsScreen.kt"),
         SettingsPage.NOTIFICATIONS to listOf("ui/settings/NotificationsSettingsScreen.kt"),
         SettingsPage.DATA to listOf("ui/settings/DataStorageSettingsScreen.kt"),
-        SettingsPage.DATA_MORE to listOf("ui/settings/DataMoreSettingsScreen.kt"),
         SettingsPage.APPEARANCE to listOf("ui/settings/InterfaceSettingsScreen.kt"),
         SettingsPage.ABOUT to listOf("ui/about/AboutScreen.kt"),
     )
@@ -172,7 +173,7 @@ class SettingsPlacesTest {
         assertEquals("rows on another page than agreed", emptyList<String>(), moved)
 
         val dropped = BEFORE.filter { it.dropped != null }
-        assertEquals("rows dropped on purpose, each by a named decision", 3, dropped.size)
+        assertEquals("rows dropped on purpose, each by a named decision", 4, dropped.size)
 
         val root = MainSourceTree.root()
         val unplaced = Setting.entries.filter { s ->
