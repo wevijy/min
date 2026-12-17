@@ -2,6 +2,7 @@
 package org.min.android.ui.settings
 
 import android.content.res.Configuration
+import org.min.android.ui.components.MinTextField
 
 import org.min.android.ui.theme.MinSpacing
 
@@ -43,7 +44,6 @@ import androidx.compose.material3.IconButton
 
 import androidx.compose.material3.MaterialTheme
 
-import androidx.compose.material3.OutlinedTextField
 
 import androidx.compose.material3.Text
 
@@ -556,7 +556,7 @@ private fun AddDialog(
         title = { Text(title) },
         text = {
             Column {
-                OutlinedTextField(
+                MinTextField(
                     value = value,
                     onValueChange = { value = it },
                     singleLine = true,

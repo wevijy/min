@@ -2,7 +2,7 @@
 package org.min.android.ui.chat
 
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.OutlinedTextField
+import org.min.android.ui.components.MinTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -36,7 +36,7 @@ internal fun EditMessageDialog(
         discardGuard = changed,
         title = { Text(stringResource(R.string.chat_edit_title)) },
         text = {
-            OutlinedTextField(
+            MinTextField(
                 value = text,
                 onValueChange = { v: String -> onText(v.takeWithoutSplitting(EDIT_MAX_CHARS)) },
                 maxLines = 8,

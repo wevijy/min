@@ -2,6 +2,7 @@
 package org.min.android.ui.groups
 
 import androidx.compose.ui.semantics.Role
+import org.min.android.ui.components.MinTextField
 import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.rememberMinHaptics
 import org.min.android.ui.components.rememberClockTime
@@ -27,7 +28,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -491,7 +491,7 @@ private fun GroupComposer(groupIdHex: String, onSend: (String) -> Unit) {
             .padding(MinSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OutlinedTextField(
+        MinTextField(
             value = draft,
             onValueChange = { draft = it.takeWithoutSplitting(4096) },
             modifier = Modifier.weight(1f),

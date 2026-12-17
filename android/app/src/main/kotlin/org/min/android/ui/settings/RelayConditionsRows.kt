@@ -2,12 +2,12 @@
 package org.min.android.ui.settings
 
 import androidx.compose.foundation.layout.Column
+import org.min.android.ui.components.MinTextField
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -107,7 +107,7 @@ private fun MeteredBudgetDialog(budgetMb: Int, onDismiss: () -> Unit, onSave: (I
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.bodySmall,
                 )
-                OutlinedTextField(
+                MinTextField(
                     value = text,
                     onValueChange = { v -> text = v.filter { it.isDigit() }.take(RelayConditions.MAX_BUDGET_MB.toString().length) },
                     label = { Text(stringResource(R.string.net_relay_metered_field)) },

@@ -93,6 +93,7 @@ import org.min.android.ui.components.rememberSearch
 import uniffi.min_ffi.SearchCursor
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.chatWallpaperColor
+import org.min.android.ui.theme.feedPill
 import org.min.android.ui.theme.minColors
 
 @Composable
@@ -1067,12 +1068,17 @@ private fun EmptyChatHint(presence: org.min.android.ui.nearby.Presence?, peerNam
         is org.min.android.ui.nearby.Presence.Away -> stringResource(R.string.chat_empty_away, peerName)
     }
     Box(modifier = modifier.fillMaxSize().padding(horizontal = MinSpacing.s32), contentAlignment = Alignment.Center) {
+        // TASK-814: on the feed, so on the wallpaper — it takes the feed pill.
         Text(
             text,
             color = MaterialTheme.minColors.text2,
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
-            modifier = Modifier.chatTag(ChatElement.EMPTY_HINT),
+            modifier = Modifier
+                .chatTag(ChatElement.EMPTY_HINT)
+                .clip(MinShapes.datePill)
+                .background(feedPill(MaterialTheme.colorScheme.surface))
+                .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s4),
         )
     }
 }
@@ -1139,7 +1145,7 @@ private fun UnverifiedSendDialog(
 
 /**
  * SCRSEC-2 M3: a service row in the chat (e.g. "N took a screenshot") — centered
- * small grey text without a bubble. Rendered for [ChatMsg.system].
+ * small grey text without a bubble, on the feed pill (TASK-814). Rendered for [ChatMsg.system].
  */
 @Composable
 private fun SystemLine(text: String) {
@@ -1150,11 +1156,17 @@ private fun SystemLine(text: String) {
             .padding(vertical = MinSpacing.s8, horizontal = MinSpacing.s24),
         contentAlignment = Alignment.Center,
     ) {
+        // TASK-814: on the wallpaper, so on the feed pill as the date is, in
+        // the date's tone (the third one would need an all but opaque pill).
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.minColors.text3,
+            color = MaterialTheme.minColors.text2,
             textAlign = TextAlign.Center,
+            modifier = Modifier
+                .clip(MinShapes.datePill)
+                .background(feedPill(MaterialTheme.colorScheme.surface))
+                .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s4),
         )
     }
 }
@@ -1171,7 +1183,7 @@ private fun DatePill(label: String) {
         Box(
             modifier = Modifier
                 .clip(MinShapes.datePill)
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
+                .background(feedPill(MaterialTheme.colorScheme.surface))
                 .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s4),
         ) {
             Text(

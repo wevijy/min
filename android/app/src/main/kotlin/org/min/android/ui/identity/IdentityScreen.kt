@@ -2,6 +2,7 @@
 package org.min.android.ui.identity
 
 import android.content.Context
+import org.min.android.ui.components.MinTextField
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,7 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -433,7 +433,7 @@ private fun StatusDialog(saved: String, onSave: (String) -> Unit, onDismiss: () 
         discardGuard = draft.trim() != saved,
         title = { Text(stringResource(R.string.profile_status)) },
         text = {
-            OutlinedTextField(
+            MinTextField(
                 value = draft,
                 onValueChange = { draft = it },
                 modifier = Modifier.fillMaxWidth(),
@@ -496,7 +496,7 @@ internal fun EditNameDialog(
         title = { Text(stringResource(R.string.id_change_name)) },
         text = {
             Column {
-                OutlinedTextField(
+                MinTextField(
                     value = draft,
                     onValueChange = { draft = it.takeWithoutSplitting(64) },
                     modifier = Modifier.fillMaxWidth(),

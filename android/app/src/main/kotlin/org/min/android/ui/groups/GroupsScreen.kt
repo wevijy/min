@@ -2,6 +2,7 @@
 package org.min.android.ui.groups
 
 import androidx.compose.ui.semantics.Role
+import org.min.android.ui.components.MinTextField
 import androidx.compose.foundation.background
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.clickable
@@ -19,7 +20,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -146,7 +146,7 @@ private fun CreateGroupDialog(
         title = { Text(stringResource(R.string.groups_create_title)) },
         text = {
             Column {
-                OutlinedTextField(
+                MinTextField(
                     value = name,
                     onValueChange = { name = it.takeWithoutSplitting(64) },
                     label = { Text(stringResource(R.string.groups_name_label)) },
