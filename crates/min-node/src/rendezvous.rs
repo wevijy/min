@@ -27,7 +27,7 @@ use min_crypto::rendezvous::{
     rendezvous_link_psk, rendezvous_period, RendezvousLinkPsk, RendezvousSecret,
 };
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
-use min_store::rendezvous::{RendezvousSecrets, CARD_SECRETS_MAX};
+use min_store::rendezvous::{one_time_card_expired, RendezvousSecrets, CARD_SECRETS_MAX};
 use tokio::time::Instant;
 
 use crate::clock::Clock;
@@ -183,7 +183,9 @@ pub struct Rendezvous {
     /// TASK-595: the secrets of own cards nobody has used yet. The node
     /// answers on their addresses as on a pair's; the first contact proved
     /// there takes the secret as the pair's ([`Rendezvous::adopt_card`]).
-    cards: Vec<RendezvousSecret>,
+    /// TASK-807: each one only until its lifetime runs out
+    /// (`min_store::rendezvous::ONE_TIME_CARD_LIFETIME_MS`).
+    cards: Vec<Card>,
     /// TASK-595: the secret of the public card, one every holder may use
     /// until it is revoked: its addresses stay the card's whatever pairs
     /// were born on them.
@@ -209,6 +211,15 @@ pub struct Rendezvous {
     beside_next: HashSet<[u8; ADDRESS_LEN]>,
     /// TASK-600: the addresses derived so far, see [`memo_addr`].
     memo: AddrMemo,
+}
+
+/// TASK-595: an own one-shot card nobody has used yet.
+#[derive(Debug, PartialEq, Eq)]
+struct Card {
+    secret: RendezvousSecret,
+    /// TASK-807: when it was minted, by the store's column
+    /// (`card_secrets.created_at_ms`).
+    created_at_ms: i64,
 }
 
 /// TASK-600: rendezvous addresses already derived, by [`memo_key`], with
@@ -271,6 +282,11 @@ impl Rendezvous {
         if let Err(e) = store.rendezvous_expire_replaced(self.clock.unix_ms_i64()) {
             tracing::debug!(error = %e, "rendezvous: replaced secrets not expired");
         }
+        // TASK-807: a one-shot card past its lifetime is erased; a locked
+        // store says so again at the read below.
+        if let Err(e) = store.card_secrets_expire(self.clock.unix_ms_i64()) {
+            tracing::debug!(error = %e, "rendezvous: expired cards not erased");
+        }
         // A card revoked while the store refused: its secret dies at the
         // first read the store allows, and is not listened on in between.
         // Before the pairs are read: revoking the public card changes what
@@ -299,12 +315,16 @@ impl Rendezvous {
                         )
                         .is_err()
                 });
-                match store.card_secrets_all() {
+                match store.card_secrets_dated() {
                     Ok(cards) => {
                         let revoked = &self.revoked_cards;
                         self.cards = cards
                             .into_iter()
-                            .filter(|secret| !revoked.contains(secret))
+                            .filter(|(secret, _)| !revoked.contains(secret))
+                            .map(|(secret, created_at_ms)| Card {
+                                secret,
+                                created_at_ms,
+                            })
                             .collect();
                     }
                     Err(e) => tracing::warn!(error = %e, "rendezvous: card secrets unreadable"),
@@ -352,11 +372,15 @@ impl Rendezvous {
     }
 
     /// TASK-595: an own card with `secret` was handed out: listen for its
-    /// first holder.
+    /// first holder. Minted now by the node's clock, as the store stamps
+    /// it (`contact::add_card_secret`).
     pub fn add_card(&mut self, secret: RendezvousSecret) {
         self.revoked_cards.retain(|held| *held != secret);
-        if !self.cards.contains(&secret) {
-            self.cards.push(secret);
+        if !self.holds_card(&secret) {
+            self.cards.push(Card {
+                secret,
+                created_at_ms: self.clock.unix_ms_i64(),
+            });
             // The store keeps the newest only; so does the listened set.
             let over = self.cards.len().saturating_sub(CARD_SECRETS_MAX);
             self.cards.drain(..over);
@@ -368,7 +392,7 @@ impl Rendezvous {
     /// every holder of it. The caller revokes the public card held before.
     pub fn set_public_card(&mut self, secret: RendezvousSecret) {
         self.revoked_cards.retain(|held| *held != secret);
-        self.cards.retain(|held| *held != secret);
+        self.cards.retain(|held| held.secret != secret);
         self.public_card = Some(secret);
         self.rebuild();
     }
@@ -379,7 +403,7 @@ impl Rendezvous {
     /// [`Rendezvous::card_erased`]; until then the revocation is remembered
     /// here.
     pub fn revoke_card(&mut self, secret: RendezvousSecret) {
-        self.cards.retain(|held| *held != secret);
+        self.cards.retain(|held| held.secret != secret);
         if self.public_card.as_ref() == Some(&secret) {
             self.public_card = None;
             // What its pairs kept of it is no longer heard either; the
@@ -415,7 +439,7 @@ impl Rendezvous {
         peer: [u8; ADDRESS_LEN],
         held: RendezvousSecrets,
     ) {
-        self.cards.retain(|card| card != secret);
+        self.cards.retain(|card| card.secret != *secret);
         self.forgotten.remove(&peer);
         self.secrets.insert(peer, held);
         self.rebuild();
@@ -436,7 +460,7 @@ impl Rendezvous {
     pub fn card_takes(&self, secret: &RendezvousSecret, peer: &[u8; ADDRESS_LEN]) -> bool {
         !self.forgot(peer)
             && (self.public_card.as_ref() == Some(secret)
-                || self.cards.contains(secret)
+                || self.holds_live_card(secret)
                 || self.secrets.get(peer).is_some_and(|held| {
                     held.current == *secret || held.candidate.as_ref() == Some(secret)
                 }))
@@ -456,10 +480,10 @@ impl Rendezvous {
             }
             return;
         }
-        if !self.cards.contains(secret) {
+        if !self.holds_live_card(secret) {
             return;
         }
-        self.cards.retain(|card| card != secret);
+        self.cards.retain(|card| card.secret != *secret);
         match self.secrets.get_mut(&peer) {
             Some(held) if held.current != *secret => {
                 held.candidate = Some(secret.clone());
@@ -467,6 +491,20 @@ impl Rendezvous {
             }
             _ => self.insert(peer, secret.clone(), true),
         }
+    }
+
+    /// Whether an own one-shot card holds `secret`, live or not.
+    fn holds_card(&self, secret: &RendezvousSecret) -> bool {
+        self.cards.iter().any(|card| card.secret == *secret)
+    }
+
+    /// TASK-807: whether an own one-shot card holds `secret` and is within
+    /// its lifetime by the node's clock now.
+    fn holds_live_card(&self, secret: &RendezvousSecret) -> bool {
+        let now_ms = self.clock.unix_ms_i64();
+        self.cards.iter().any(|card| {
+            card.secret == *secret && !one_time_card_expired(card.created_at_ms, now_ms)
+        })
     }
 
     /// `peer` is deleted or blocked: its addresses are no longer ours and no
@@ -649,6 +687,7 @@ impl Rendezvous {
         });
         self.cards
             .iter()
+            .map(|card| &card.secret)
             .chain(pairs)
             .chain(self.public_card.as_ref())
             .flat_map(|secret| {
@@ -875,8 +914,13 @@ impl Rendezvous {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|_, (_, period)| *period >= oldest);
+        // TASK-807: a one-shot card past its lifetime is heard no more; the
+        // store's row goes at the next `load`.
+        let now_ms = self.clock.unix_ms_i64();
+        self.cards
+            .retain(|card| !one_time_card_expired(card.created_at_ms, now_ms));
         // Cards first: a pair that took a card's secret owns its addresses.
-        for secret in &self.cards {
+        for Card { secret, .. } in &self.cards {
             for period in listened_periods(unix_secs) {
                 self.listened.insert(
                     memo_addr(&self.memo, secret, &self.me, period),
@@ -942,6 +986,8 @@ mod tests {
     const BOB: [u8; ADDRESS_LEN] = [0xB2; ADDRESS_LEN];
     const CAROL: [u8; ADDRESS_LEN] = [0xC3; ADDRESS_LEN];
     const T0: u64 = RENDEZVOUS_PERIOD_SECS * 1000 + 17;
+    /// [`T0`] in the store's milliseconds: a card minted at the tests' clock.
+    const T0_MS: i64 = (T0 * 1000) as i64;
 
     fn clock() -> Clock {
         Clock::virtual_paused(T0 * 1000)
@@ -1132,8 +1178,8 @@ mod tests {
         let mut store = min_store::Store::open_in_memory().unwrap();
         store.unlock([7; 32]);
         store.rendezvous_set(&DAVE, &[7; 32], 1).unwrap();
-        store.card_secret_add(&[0x31; 32], 2).unwrap();
-        store.card_secret_add(&[0x33; 32], 3).unwrap();
+        store.card_secret_add(&[0x31; 32], T0_MS + 2).unwrap();
+        store.card_secret_add(&[0x33; 32], T0_MS + 3).unwrap();
         store.public_card_set(&[0x32; 32], 4).unwrap();
         let mut locked = Rendezvous::new(ALICE, clock());
         locked.load(&store);
@@ -1151,7 +1197,9 @@ mod tests {
             if in_memory {
                 locked.adopt_card_locked(&secret(card), peer);
             }
-            let written = store.card_secret_adopt(&[card; 32], &peer, 5).unwrap();
+            let written = store
+                .card_secret_adopt(&[card; 32], &peer, T0_MS + 5)
+                .unwrap();
             assert_eq!(
                 (in_memory, written),
                 (admitted, admitted),
@@ -1180,7 +1228,7 @@ mod tests {
         let mut store = min_store::Store::open_in_memory().unwrap();
         store.unlock([7; 32]);
         store.rendezvous_set(&BOB, &[7; 32], 1).unwrap();
-        store.card_secret_add(&[0x31; 32], 2).unwrap();
+        store.card_secret_add(&[0x31; 32], T0_MS + 2).unwrap();
         let mut alice = Rendezvous::new(ALICE, clock());
         alice.load(&store);
         assert!(
@@ -1199,7 +1247,9 @@ mod tests {
         store.unlock([7; 32]);
         alice.load(&store);
         assert!(!alice.forgot(&BOB), "the unlock wiped the old pair");
-        assert!(store.card_secret_adopt(&[0x31; 32], &BOB, 3).unwrap());
+        assert!(store
+            .card_secret_adopt(&[0x31; 32], &BOB, T0_MS + 3)
+            .unwrap());
         assert!(
             store.is_contact_request(&BOB).unwrap(),
             "after the unlock the card makes it a request"
@@ -1292,7 +1342,7 @@ mod tests {
         let side = |me, other, own: u8, taken: u8| {
             let store = min_store::Store::open_in_memory().unwrap();
             store.rendezvous_set(&other, &secret(taken), 1).unwrap();
-            store.card_secret_add(&secret(own), 1).unwrap();
+            store.card_secret_add(&secret(own), T0_MS + 1).unwrap();
             let mut node = Rendezvous::new(me, clock());
             node.load(&store);
             (node, store)
@@ -1314,7 +1364,9 @@ mod tests {
             (&mut bob, &mut bob_store, ALICE, 2),
             (&mut alice, &mut alice_store, BOB, 1),
         ] {
-            assert!(store.card_secret_adopt(&secret(own), &peer, 2).unwrap());
+            assert!(store
+                .card_secret_adopt(&secret(own), &peer, T0_MS + 2)
+                .unwrap());
             let held = store.rendezvous_get(&peer).unwrap().expect("paired");
             node.adopt_card(&secret(own), peer, held);
         }
@@ -1328,42 +1380,182 @@ mod tests {
         }
     }
 
-    /// TASK-807 (pins today's behaviour, not a decision): an own one-shot
-    /// card nobody has used has no lifetime. Minted at the store's time 0,
-    /// it is still listened on ten years later, both when read from the
-    /// store and after the clock has moved on in memory. Its only ends are
-    /// its first holder, a revocation, and being the oldest past
-    /// `CARD_SECRETS_MAX`.
+    const DAY: Duration = Duration::from_secs(24 * 3600);
+
+    /// The address Alice answers on now for the card `secret(byte)`.
+    fn now_at(clock: &Clock, byte: u8) -> [u8; ADDRESS_LEN] {
+        rendezvous_addr(&secret(byte), &ALICE, rendezvous_period(clock.unix_secs()))
+    }
+
+    /// TASK-807 (decision 2026-12-17): an own one-shot card nobody
+    /// has used stops being listened on `ONE_TIME_CARD_LIFETIME_MS` after
+    /// its mint, by the node's clock: in memory at the next rebuild, no
+    /// first holder is let in on it, and the store's row goes at the next
+    /// read. The control is the same instrument the day before.
     #[tokio::test(start_paused = true)]
-    async fn an_unused_one_time_card_has_no_lifetime_today() {
-        const TEN_YEARS_SECS: u64 = 10 * 365 * 24 * 3600;
+    async fn unused_one_time_card_expires() {
         let store = min_store::Store::open_in_memory().unwrap();
-        store.card_secret_add(&secret(1), 0).unwrap();
-        let clock = Clock::virtual_paused(TEN_YEARS_SECS * 1000);
+        let clock = clock();
+        store
+            .card_secret_add(&secret(1), clock.unix_ms_i64())
+            .unwrap();
         let mut alice = Rendezvous::new(ALICE, clock);
         alice.load(&store);
-        let at = |c: &Clock| rendezvous_addr(&secret(1), &ALICE, rendezvous_period(c.unix_secs()));
-        assert!(alice.listens(&at(&clock)), "read ten years after its mint");
+        let card_mailbox = mailbox_addr(&secret(1), &ALICE, mailbox_period(clock.unix_secs()));
 
-        tokio::time::advance(Duration::from_secs(TEN_YEARS_SECS)).await;
+        tokio::time::advance(DAY * 7 - Duration::from_secs(3600)).await;
         alice.refresh();
         assert!(
-            alice.listens(&at(&clock)),
-            "ten more years in memory: the card is still answered"
+            alice.listens(&now_at(&clock, 1)),
+            "control: an hour before its seventh day the card is answered"
         );
-        assert_eq!(store.card_secrets_all().unwrap().len(), 1, "the row stays");
+        assert!(alice.card_takes(&secret(1), &BOB), "control: and taken");
 
-        // Live control: the same instrument says "not answered" for a card
-        // that did end, here by a revocation.
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        alice.refresh();
+        assert!(
+            !alice.listens(&now_at(&clock, 1)),
+            "seven days on, the unused card is still answered"
+        );
+        assert!(
+            !alice.card_takes(&secret(1), &BOB),
+            "seven days on, a first holder is still let in from memory"
+        );
+        assert!(
+            !alice.own_mailboxes().contains(&card_mailbox),
+            "seven days on, the card's mailbox is still collected"
+        );
+        assert!(
+            !store
+                .card_secret_adopt(&secret(1), &BOB, clock.unix_ms_i64())
+                .unwrap(),
+            "seven days on, the store lets a first holder take the card"
+        );
+
         store.card_secret_add(&secret(2), 0).unwrap();
         alice.load(&store);
-        let other = rendezvous_addr(&secret(2), &ALICE, rendezvous_period(clock.unix_secs()));
         assert!(
-            alice.listens(&other),
-            "control: the second card is answered"
+            store.card_secrets_all().unwrap().is_empty(),
+            "the read left an expired card's row"
         );
-        alice.revoke_card(secret(2));
-        assert!(!alice.listens(&other), "control: a revoked card is not");
+        assert!(!alice.listens(&now_at(&clock, 2)), "read back expired");
+    }
+
+    /// TASK-807: a card taken within its lifetime is the pair's secret and
+    /// no card's: the card's end on the seventh day does not reach it.
+    #[tokio::test(start_paused = true)]
+    async fn a_card_used_on_day_six_keeps_the_pair() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let clock = clock();
+        store
+            .card_secret_add(&secret(1), clock.unix_ms_i64())
+            .unwrap();
+        let mut alice = Rendezvous::new(ALICE, clock);
+        alice.load(&store);
+
+        tokio::time::advance(DAY * 6).await;
+        alice.refresh();
+        assert!(alice.card_takes(&secret(1), &BOB));
+        assert!(
+            store
+                .card_secret_adopt(&secret(1), &BOB, clock.unix_ms_i64())
+                .unwrap(),
+            "the store refused a card taken on its sixth day"
+        );
+        let held = store.rendezvous_get(&BOB).unwrap().expect("paired");
+        alice.adopt_card(&secret(1), BOB, held);
+
+        tokio::time::advance(DAY * 30).await;
+        alice.refresh();
+        alice.load(&store);
+        let pair = alice
+            .pair_listening(&now_at(&clock, 1))
+            .expect("the pair born on the card is not answered a month on");
+        assert_eq!(pair.peer, Some(BOB), "the address is the pair's");
+        assert!(alice.dial(&BOB).is_some(), "the pair is not sought");
+    }
+
+    /// TASK-807: the public card has no lifetime: a month after it was
+    /// set it is answered and its row stays. The control is a one-shot
+    /// card minted the same moment, gone by then.
+    #[tokio::test(start_paused = true)]
+    async fn a_public_card_older_than_seven_days_still_listens() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let clock = clock();
+        store
+            .public_card_set(&secret(1), clock.unix_ms_i64())
+            .unwrap();
+        store
+            .card_secret_add(&secret(2), clock.unix_ms_i64())
+            .unwrap();
+        let mut alice = Rendezvous::new(ALICE, clock);
+        alice.load(&store);
+
+        tokio::time::advance(DAY * 30).await;
+        alice.refresh();
+        alice.load(&store);
+        assert!(
+            !alice.listens(&now_at(&clock, 2)),
+            "control: the one-shot card of the same age is not answered"
+        );
+        assert!(
+            alice.listens(&now_at(&clock, 1)),
+            "the public card is silent a month on"
+        );
+        assert!(
+            store.public_card_secret().unwrap().is_some(),
+            "the public card's row went"
+        );
+        assert!(store
+            .card_secret_adopt(&secret(1), &BOB, clock.unix_ms_i64())
+            .unwrap());
+    }
+
+    /// TASK-807: the lifetime counts from the mint the store keeps, not
+    /// from the node's start: a node restarted on the same database (a
+    /// backup restore is this file verbatim) finds a card from before the
+    /// lifetime gone, and erases its row. The control is a restart within
+    /// the lifetime.
+    #[tokio::test(start_paused = true)]
+    async fn card_expiry_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("min-node-card-expiry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("messages.db");
+        let _ = std::fs::remove_file(&path);
+        let clock = clock();
+        {
+            let store = min_store::Store::open(&path, Some([7; 32])).unwrap();
+            store
+                .card_secret_add(&secret(1), clock.unix_ms_i64())
+                .unwrap();
+        }
+
+        tokio::time::advance(DAY * 6).await;
+        {
+            let store = min_store::Store::open(&path, Some([7; 32])).unwrap();
+            let mut alice = Rendezvous::new(ALICE, clock);
+            alice.load(&store);
+            assert!(
+                alice.listens(&now_at(&clock, 1)),
+                "control: restarted on day six the card is answered"
+            );
+        }
+
+        tokio::time::advance(DAY * 2).await;
+        {
+            let store = min_store::Store::open(&path, Some([7; 32])).unwrap();
+            let mut alice = Rendezvous::new(ALICE, clock);
+            alice.load(&store);
+            assert!(
+                !alice.listens(&now_at(&clock, 1)),
+                "restarted on day eight the card is answered: its lifetime began at the start"
+            );
+            assert!(
+                store.card_secrets_all().unwrap().is_empty(),
+                "restarted on day eight the card's row stays"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// TASK-595: a card revoked while the store refuses the erase stays
@@ -1373,7 +1565,7 @@ mod tests {
         let dek = [7u8; 32];
         let mut store = min_store::Store::open_in_memory().unwrap();
         store.unlock(dek);
-        store.card_secret_add(&secret(1), 1).unwrap();
+        store.card_secret_add(&secret(1), T0_MS + 1).unwrap();
         let mut alice = Rendezvous::new(ALICE, clock());
         alice.load(&store);
         let addr = rendezvous_addr(&secret(1), &ALICE, rendezvous_period(clock().unix_secs()));
