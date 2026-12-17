@@ -52,7 +52,7 @@ case "${1:-}" in
     ;;
   host)
     ID="${2:-alice}"
-    [ -f "$HOME/.config/min/$ID.identity" ] || \
+    "$ROOT/target/debug/min" identity-show --name "$ID" >/dev/null 2>&1 || \
       "$ROOT/target/debug/min" identity-create --name "$ID"
     echo ">>> node '$ID' listens on 0.0.0.0:4242 (Ctrl-C to stop)"
     RUST_LOG=info "$ROOT/target/debug/min" run --identity "$ID" --listen 0.0.0.0:4242 --seconds 0
