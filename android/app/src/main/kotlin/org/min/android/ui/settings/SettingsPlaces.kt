@@ -33,11 +33,8 @@ enum class SettingsPage {
     /** 2.1 — the transports, the help to the network, the one list of nodes (TASK-720, TASK-764). */
     NETWORK,
 
-    /** 5.1. */
+    /** 5.1; TASK-813: with what "More" (5.2) held but the mail node. */
     DATA,
-
-    /** 5.2 — "More" under Data and storage. */
-    DATA_MORE,
 
     /** 6.1 — was "Interface". */
     APPEARANCE,
@@ -99,6 +96,9 @@ enum class Setting(val page: SettingsPage) {
     // TASK-720: one list of internet and mail nodes; TASK-764: inside Network
     NODES(SettingsPage.NETWORK),
 
+    // TASK-813: from 5.2, under the nodes
+    UPLOAD_MODE(SettingsPage.NETWORK),
+
     // 3.1
     APP_LOCK(SettingsPage.PRIVACY),
     HIDE_SCREEN(SettingsPage.PRIVACY),
@@ -124,14 +124,16 @@ enum class Setting(val page: SettingsPage) {
     AUTO_DOWNLOAD_UP_TO(SettingsPage.DATA),
     KEEP_FILES(SettingsPage.DATA),
     SENDER_HOLD(SettingsPage.DATA),
-    DATA_MORE_ENTRY(SettingsPage.DATA),
     CHATS_USAGE(SettingsPage.DATA),
 
-    // 5.2
-    UPLOAD_MODE(SettingsPage.DATA_MORE),
-    MAX_SEND(SettingsPage.DATA_MORE),
-    MAX_DOWNLOAD(SettingsPage.DATA_MORE),
-    SLOW_ETA(SettingsPage.DATA_MORE),
+    // TASK-813: the files of chats are deleted on their own, and what is not deleted here
+    DELETE_CHAT_FILES(SettingsPage.DATA),
+    KEPT_FILES(SettingsPage.DATA),
+
+    // TASK-813: from 5.2
+    MAX_SEND(SettingsPage.DATA),
+    MAX_DOWNLOAD(SettingsPage.DATA),
+    SLOW_ETA(SettingsPage.DATA),
 
     // 6.1
     THEME(SettingsPage.APPEARANCE),

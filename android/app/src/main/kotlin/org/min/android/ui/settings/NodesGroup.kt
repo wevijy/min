@@ -147,6 +147,16 @@ import org.min.android.ui.chat.rememberMinuteClock
 
 import org.min.android.ui.components.Trailing
 
+import org.min.android.ui.components.Choice
+
+import org.min.android.ui.components.ChoiceSheet
+
+import org.min.android.store.FileLimitsStore
+
+import uniffi.min_ffi.FileUploadMode
+
+import timber.log.Timber
+
 import org.min.android.ui.theme.MinDimens
 
 import org.min.android.ui.theme.MinPreviewSurface
@@ -275,6 +285,19 @@ internal fun NodesGroup(
             )
         }
         AddRow(stringResource(R.string.net_node_add)) { addNode.open = true }
+        // TASK-813: how sent files go to the mail node, moved here from
+        // "Data and storage → More". The store takes its defaults from the
+        // core (`fileLimitsDefault`); where the core is not loaded (JVM
+        // tests of this screen) the row is left out, not the screen.
+        val store = remember(app) {
+            runCatching { app.fileLimitsStore }.onFailure { Timber.w(it, "file limits unavailable") }.getOrNull()
+        }
+        if (store != null) {
+            UploadModeRow(store.limits.upload) { mode ->
+                store.setUpload(mode)
+                app.pushFileLimitsAsync()
+            }
+        }
     }
 
     // TASK-718: an opened link — its fields and the explicit mail choice,
@@ -618,6 +641,7 @@ private fun AddDialog(
 @MinPreviews
 @Preview(name = "ru-light", widthDp = 360, locale = "ru", uiMode = Configuration.UI_MODE_NIGHT_NO)
 @Preview(name = "ru-dark", widthDp = 360, locale = "ru", uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Preview(name = "ru-light-font1.3", widthDp = 360, heightDp = 1200, locale = "ru", fontScale = 1.3f, uiMode = Configuration.UI_MODE_NIGHT_NO)
 @Composable
 private fun ServerRowsPreview() {
     MinPreviewSurface {
@@ -648,8 +672,51 @@ private fun ServerRowsPreview() {
                 seen = Age(12, org.min.android.ui.chat.AgeUnit.MIN),
                 onMailHere = {},
             )
+            // TASK-813: the mail node's row, moved from "Data and storage → More".
+            UploadModeRow(FileUploadMode.NOT_OVER_BLE) {}
         }
     }
+}
+
+/**
+ * TASK-813: when a file you send goes up to the mail node, so it can be
+ * downloaded while you are offline (was "Data and storage → More", 5.2).
+ * The choice stands in the line under the title, as the design draws it:
+ * at the row's end it left the title too narrow at a large font.
+ */
+@Composable
+private fun UploadModeRow(mode: FileUploadMode, onSelect: (FileUploadMode) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val title = stringResource(R.string.data_upload_mode)
+    val choices = FileLimitsStore.UPLOAD_CHOICES.map { uploadChoice(it) }
+    val selected = FileLimitsStore.UPLOAD_CHOICES.indexOf(mode)
+    SettingsRow(
+        title = title,
+        modifier = Modifier.settingTag(Setting.UPLOAD_MODE),
+        subtitle = stringResource(R.string.nodes_upload_sub, choices.getOrNull(selected)?.label.orEmpty()),
+        icon = MinIcons.Mail,
+        trailing = Trailing.Chevron,
+        onClick = { open = true },
+    )
+    if (open) {
+        ChoiceSheet(
+            title = title,
+            subtitle = stringResource(R.string.data_upload_sheet),
+            choices = choices,
+            selected = selected,
+            onSelect = { onSelect(FileLimitsStore.UPLOAD_CHOICES[it]) },
+            onDismiss = { open = false },
+        )
+    }
+}
+
+/** The way a file goes to the mail node, with what it means in one line (5.3). */
+@Composable
+private fun uploadChoice(mode: FileUploadMode): Choice = when (mode) {
+    FileUploadMode.AUTO -> Choice(stringResource(R.string.data_upload_auto), stringResource(R.string.data_upload_auto_sub))
+    FileUploadMode.NOT_OVER_BLE -> Choice(stringResource(R.string.data_upload_not_ble), stringResource(R.string.data_upload_not_ble_sub))
+    FileUploadMode.BUTTON_ONLY -> Choice(stringResource(R.string.data_upload_button), stringResource(R.string.data_upload_button_sub))
+    FileUploadMode.NEVER -> Choice(stringResource(R.string.data_upload_never), stringResource(R.string.data_upload_never_sub))
 }
 
 /**

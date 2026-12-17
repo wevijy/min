@@ -126,26 +126,31 @@ class FileActions internal constructor(
 
     /**
      * TASK-338: the space files take; `null` without an identity. TASK-518
-     * (6): a failed read is [StorageRead.Failed], not "no files".
+     * (6): a failed read is [StorageRead.Failed], not "no files". TASK-813:
+     * with the app's temporary files ([TempFiles]), the other half of the
+     * cache.
      */
     suspend fun usage(): StorageRead? {
         val identity = app.activeIdentity ?: return null
         return withContext(Dispatchers.IO) {
             runCatching { app.nodeRepository.filesUsage(identity, app.fileLimitsStore.limits) }
                 .onFailure { Timber.w(it, "filesUsage failed") }
-                .fold({ StorageRead.Read(it) }, { StorageRead.Failed })
+                .fold({ StorageRead.Read(it, TempFiles.size(app.cacheDir)) }, { StorageRead.Failed })
         }
     }
 
     /**
      * TASK-338: free the files [scope] takes, in the chat with [peerHashHex]
      * or in every chat. The bubbles read the store again. `null` on failure.
+     * TASK-813: [FilesClearScope.CACHE] takes the app's temporary files too,
+     * once the core's part has gone.
      */
     suspend fun clear(scope: FilesClearScope, peerHashHex: String? = null): FilesTally? {
         val identity = app.activeIdentity ?: return null
         val freed = withContext(Dispatchers.IO) {
             runCatching {
-                app.nodeRepository.filesClear(identity, scope, peerHashHex, app.fileLimitsStore.limits)
+                val core = app.nodeRepository.filesClear(identity, scope, peerHashHex, app.fileLimitsStore.limits)
+                if (scope == FilesClearScope.CACHE) core + TempFiles.clear(app.cacheDir) else core
             }
                 .onFailure { Timber.w(it, "filesClear failed") }
                 .getOrNull()
@@ -349,23 +354,26 @@ class FileActions internal constructor(
     }
 }
 
-/** TASK-518 (6): what reading the space files take gave. */
+/**
+ * TASK-518 (6): what reading the space files take gave. TASK-813: [temp]
+ * is the app's temporary files, counted beside the core's [usage].
+ */
 sealed interface StorageRead {
-    data class Read(val usage: FilesUsage) : StorageRead
+    data class Read(val usage: FilesUsage, val temp: FilesTally = FilesTally(0uL, 0uL)) : StorageRead
 
     data object Failed : StorageRead
 }
 
 /**
  * TASK-518 (6): the storage section's headline when it is not a size: a
- * read that failed, or nothing held. `null` when files are held (the
- * screen names their size) or before the first read.
+ * read still running (TASK-813), a read that failed, or nothing on the
+ * phone. `null` when the screen names a size.
  */
 @androidx.annotation.StringRes
 internal fun storageNotice(read: StorageRead?): Int? = when (read) {
-    null -> null
+    null -> R.string.data_counting
     StorageRead.Failed -> R.string.data_usage_failed
-    is StorageRead.Read -> if (read.usage.held.files == 0uL) R.string.data_nothing else null
+    is StorageRead.Read -> if (storageParts(read.usage, read.temp).total.bytes == 0uL) R.string.data_nothing else null
 }
 
 /**

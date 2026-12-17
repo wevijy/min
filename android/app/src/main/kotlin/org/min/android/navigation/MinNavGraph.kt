@@ -64,7 +64,6 @@ import org.min.android.ui.settings.InterfaceSettingsScreen
 import org.min.android.ui.settings.NetSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
 import androidx.compose.runtime.collectAsState
-import org.min.android.ui.settings.DataMoreSettingsScreen
 import org.min.android.ui.settings.NotificationsSettingsScreen
 import org.min.android.ui.theme.MinMotion
 import org.min.android.ui.verify.VerifyScreen
@@ -82,7 +81,6 @@ object Routes {
     const val BACKUP = "backup" // IDEXPORT #3: encrypted backup export/import
     const val PHRASE = "phrase" // TASK-674: the recovery phrase on its own screen
     const val NOTIFICATIONS = "notifications" // TASK-674: what notifications show, background work
-    const val DATA_MORE = "data_more" // TASK-674: upload mode and file size limits
     const val ABOUT = "about" // U6 FT-8: version/licence
     const val LICENSES = "licenses" // licence texts of the bundled components
     const val ROSTERS = "rosters" // MSGR-CHANNEL/GROUP UI-1: channels/groups
@@ -327,11 +325,7 @@ fun MinNavGraph(
             DataStorageSettingsScreen(
                 nodeVm = nodeVm,
                 onBack = { navController.popBackStack() },
-                onOpenMore = { navController.navigate(Routes.DATA_MORE) },
             )
-        }
-        composable(Routes.DATA_MORE) {
-            DataMoreSettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(
             "${Routes.RECOVERY}?${Routes.RECOVERY_LOGOUT_ARG}={${Routes.RECOVERY_LOGOUT_ARG}}",
