@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.theme
 
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -30,37 +33,13 @@ private fun s(
     line: Int,
     weight: FontWeight = FontWeight.Normal,
     tracking: Double = 0.0,
-    scale: Float = 1f,
 ) = TextStyle(
     fontFamily = AppFontFamily,
     fontWeight = weight,
-    fontSize = (size * scale).sp,
-    lineHeight = (line * scale).sp,
+    fontSize = size.sp,
+    lineHeight = line.sp,
     letterSpacing = tracking.sp,
 )
-
-/**
- * IFACE-BACKING: typography with the user size multiplier (S=0.85, M=1.0,
- * L=1.15 from [org.min.android.store.InterfaceStore.textScale]). All sizes/
- * line-heights scale by one coefficient — centrally, without
- * touching the screens. `scale == 1f` returns an identical [MinTypography].
- */
-fun scaledTypography(scale: Float): Typography {
-    if (scale == 1f) return MinTypography
-    return Typography(
-        displaySmall = s(26, 32, FontWeight.SemiBold, -0.4, scale),
-        headlineSmall = s(22, 28, FontWeight.SemiBold, -0.2, scale),
-        titleLarge = s(17, 22, FontWeight.SemiBold, scale = scale),
-        titleMedium = s(15, 20, FontWeight.SemiBold, scale = scale),
-        titleSmall = s(14, 20, FontWeight.SemiBold, scale = scale),
-        bodyLarge = s(15, 21, FontWeight.Normal, scale = scale),
-        bodyMedium = s(14, 20, FontWeight.Normal, scale = scale),
-        bodySmall = s(13, 18, FontWeight.Normal, scale = scale),
-        labelLarge = s(15, 20, FontWeight.Medium, scale = scale),
-        labelMedium = s(12, 16, FontWeight.Medium, scale = scale),
-        labelSmall = s(11, 14, FontWeight.Medium, scale = scale),
-    )
-}
 
 val MinTypography = Typography(
     // Large screen titles ("Chats", the onboarding tag).
@@ -94,3 +73,27 @@ val MinTypography = Typography(
  * monospace). `TextStyle.copy(fontFeatureSettings = TabularFigures)`.
  */
 const val TabularFigures = "tnum"
+
+/**
+ * TASK-815 (decided 2026-12-17): the size of message text — the body of a
+ * bubble — is the one size the person sets in the app (a slider in
+ * Appearance); every other text follows the phone's font size. The range
+ * and the default are the slider's; the default is [MinTypography]'s
+ * bodyLarge, the size messages had before.
+ */
+val MESSAGE_TEXT_SP_RANGE = 12..22
+const val MESSAGE_TEXT_DEFAULT_SP = 15
+
+/** Message text at [sizeSp]: bodyLarge's face, its line height in the same proportion. */
+fun messageTextStyle(sizeSp: Int): TextStyle =
+    MinTypography.bodyLarge.copy(fontSize = sizeSp.sp, lineHeight = (sizeSp * MESSAGE_LINE_RATIO).sp)
+
+// bodyLarge's 21 sp line over its 15 sp size.
+private const val MESSAGE_LINE_RATIO = 21f / 15f
+
+/** The message text style [MinTheme] provides; read through [messageText]. */
+val LocalMessageTextStyle = compositionLocalOf { messageTextStyle(MESSAGE_TEXT_DEFAULT_SP) }
+
+/** TASK-815: the style of message text in a bubble, at the size the person picked. */
+val MaterialTheme.messageText: TextStyle
+    @Composable get() = LocalMessageTextStyle.current

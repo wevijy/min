@@ -120,12 +120,12 @@
     <string name="iface_title">Appearance</string>
     <string name="iface_language">Language</string>
     <string name="iface_language_system">As on the phone</string>
-    <string name="iface_accent">Main color</string>
+    <string name="iface_accent">Color</string>
     <string name="iface_accent_option">Color %1$d of %2$d</string>
     <string name="iface_dark_theme">Theme</string>
     <string name="iface_wallpaper">Chat wallpaper</string>
     <string name="iface_wallpaper_sub">Message feed background</string>
-    <string name="iface_text_size">Text size</string>
+    <string name="iface_text_size">Message text size</string>
     <string name="iface_show_read">Show read receipts</string>
     <string name="iface_show_read_sub">Ticks in your chats</string>
     <!-- IFACE-BACKING: theme mode + wallpaper presets -->
@@ -135,6 +135,21 @@
     <string name="iface_wallpaper_none">None</string>
     <string name="iface_wallpaper_warm">Warm</string>
     <string name="iface_wallpaper_cool">Cool</string>
+    <!-- TASK-815: three more wallpaper colours, a pattern apart from the colour -->
+    <string name="iface_wallpaper_green">Green</string>
+    <string name="iface_wallpaper_lilac">Lilac</string>
+    <string name="iface_wallpaper_rose">Pink</string>
+    <string name="iface_wallpaper_value">%1$s, %2$s</string>
+    <string name="iface_wallpaper_color_label">Color · %1$s</string>
+    <string name="iface_wallpaper_dark_hint">In the dark theme the color barely shows — a pattern shows better.</string>
+    <string name="iface_pattern">Pattern</string>
+    <string name="iface_pattern_none">No pattern</string>
+    <string name="iface_pattern_mesh">Mesh</string>
+    <string name="iface_pattern_dots">Dots</string>
+    <string name="iface_pattern_waves">Waves</string>
+    <string name="iface_pattern_rhombs">Diamonds</string>
+    <string name="iface_pattern_rings">Rings</string>
+    <string name="iface_pattern_footer">The pattern is light, so messages stay easy to read.</string>
     <!-- U6 FT-8: About screen -->
     <string name="about_title">About</string>
     <string name="about_version">Version</string>
@@ -1313,11 +1328,8 @@
     <string name="data_upload_button_sub">With the button at the file in the chat</string>
     <string name="data_upload_never_sub">The file is received only while you are online</string>
     <string name="data_slow_eta_sheet">Over a slow link the download then waits for “Continue”</string>
-    <string name="iface_text_size_sub">On top of the phone\'s font size</string>
     <string name="iface_text_size_letter">A</string>
-    <string name="iface_text_size_s">Small</string>
-    <string name="iface_text_size_m">Medium</string>
-    <string name="iface_text_size_l">Large</string>
+    <string name="iface_text_size_footer">Other text follows the phone\'s font size.</string>
     <string name="iface_preview_them">Hi! Are you home yet?</string>
     <string name="iface_preview_me">Yes, I\'ll call soon</string>
     <string name="iface_preview_time_them">18:02</string>

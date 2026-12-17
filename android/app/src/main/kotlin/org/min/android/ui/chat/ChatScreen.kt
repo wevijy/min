@@ -92,7 +92,8 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.rememberSearch
 import uniffi.min_ffi.SearchCursor
 import org.min.android.ui.theme.MinShapes
-import org.min.android.ui.theme.chatWallpaperColor
+import org.min.android.ui.theme.chatWallpaper
+import org.min.android.ui.theme.wallpaperPattern
 import org.min.android.ui.theme.feedPill
 import org.min.android.ui.theme.minColors
 
@@ -444,10 +445,12 @@ fun ChatScreen(
         place = rememberFeedPlace(AppContainer.feedPositions, peerHashHex.lowercase(), messages) { it.id },
     )
 
+    // TASK-815: the fill under the whole screen; its pattern under the feed.
+    val wallpaper = chatWallpaper(iface.wallpaper, iface.wallpaperPattern)
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(chatWallpaperColor(iface.wallpaper, MaterialTheme.colorScheme.background))
+            .background(wallpaper.fill)
             .spotlightHost(spotlight),
     ) {
         // header — extracted into ChatHeader (FT-QR-STARTCHAT-CRASH: the monolithic
@@ -537,7 +540,8 @@ fun ChatScreen(
         // TASK-564: the list area also holds the "N new" pill and the Undo snackbar.
         // TASK-644: the feed runs under the input bar, whose glass blurs it.
         UnderGlassBar(
-            ground = chatWallpaperColor(iface.wallpaper, MaterialTheme.colorScheme.background),
+            ground = wallpaper.fill,
+            groundPattern = Modifier.wallpaperPattern(wallpaper),
             modifier = Modifier.weight(1f).fillMaxWidth(),
             content = { barHeight ->
         val mode = when {

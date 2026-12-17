@@ -63,6 +63,7 @@ import org.min.android.ui.theme.HapticOnTurn
 import org.min.android.ui.theme.MinHaptic
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.rememberMinHaptics
+import org.min.android.ui.theme.messageText
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.MinColors
 import androidx.compose.material3.ColorScheme
@@ -675,8 +676,9 @@ private fun BubbleText(
 ) {
     val ink = if (mine) MaterialTheme.minColors.bubbleMeInk else MaterialTheme.colorScheme.onSurface
     val invite = remember(text) { ChannelUri.parse(text)?.takeIf { it.inviteHex != null } }
+    // TASK-815: message text takes the size the person picked in Appearance.
     if (invite == null) {
-        Text(text = text, color = ink, style = MaterialTheme.typography.bodyLarge)
+        Text(text = text, color = ink, style = MaterialTheme.messageText)
         return
     }
     val channelJoin = channelJoins[invite.channelHex]
@@ -684,7 +686,7 @@ private fun BubbleText(
         Text(
             text = stringResource(R.string.channel_invite_msg),
             color = ink,
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.messageText,
         )
         Text(
             text = invite.channelHex.take(16),

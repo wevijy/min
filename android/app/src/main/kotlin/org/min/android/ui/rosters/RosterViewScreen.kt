@@ -67,6 +67,7 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.theme.messageText
 import org.min.android.ui.theme.minColors
 import timber.log.Timber
 import uniffi.min_ffi.FfiRosterRole
@@ -488,10 +489,11 @@ internal fun PostBubble(post: ChannelPost, mine: Boolean, authorLabel: String?) 
                     style = MaterialTheme.typography.bodyMedium,
                 )
             } else {
+                // TASK-815: a post's text takes the message size picked in Appearance.
                 Text(
                     text = post.content,
                     color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.messageText,
                 )
             }
             // HUNT-C5-residual: a total failure of the fan-out is about our own node
