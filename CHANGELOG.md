@@ -17,6 +17,28 @@ a user or a packager would care about.
 
 ## [Unreleased]
 
+### Changed
+- Appearance: message text size is a slider (12–22) that changes only the
+  text of messages; the app-wide S/M/L scale is gone, and the old choice
+  carries over. The theme is picked from three picture cards, and chat
+  wallpapers come in six colours with optional patterns, chosen on their own
+  screen.
+- Data and storage: "Clear cache" frees only temporary files and unfinished
+  downloads; files in chats are deleted separately, per chat or for all
+  chats, with files sent to you and files you sent shown and deleted apart.
+  The "keep files" age limit removes only files sent to you. The "More" page
+  is gone: its settings are on the page itself, and the mail node is under
+  Network → Nodes.
+- An unused one-time contact link expires after 7 days, and the card says so.
+- The `min` command line keeps each account in a directory with a random
+  name; the account name is no longer part of any file name. Accounts made
+  by earlier versions move on first use.
+
+### Fixed
+- A file download no longer stands still for about 15 seconds when a single
+  request on the way is lost, and no longer pauses when the confirmation of
+  a received part is lost.
+
 ## [0.0.20] — 2026-12-14
 
 Internal builds from 2026-12-14 on; changes since 0.0.19 (2026-10-26).
