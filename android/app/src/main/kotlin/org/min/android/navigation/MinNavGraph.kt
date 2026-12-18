@@ -64,6 +64,7 @@ import org.min.android.ui.settings.InterfaceSettingsScreen
 import org.min.android.ui.settings.WallpaperSettingsScreen
 import org.min.android.ui.settings.NetSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
+import org.min.android.ui.settings.SettingsSearchScreen
 import androidx.compose.runtime.collectAsState
 import org.min.android.ui.settings.NotificationsSettingsScreen
 import org.min.android.ui.theme.MinMotion
@@ -85,6 +86,7 @@ object Routes {
     const val NOTIFICATIONS = "notifications" // TASK-674: what notifications show, background work
     const val ABOUT = "about" // U6 FT-8: version/licence
     const val LICENSES = "licenses" // licence texts of the bundled components
+    const val SETTINGS_SEARCH = "settings_search" // TASK-726: search in Settings
     const val ROSTERS = "rosters" // MSGR-CHANNEL/GROUP UI-1: channels/groups
     const val ROSTER_VIEW = "roster_view" // UI-3: roster_view/{id}/{name}
     const val BLOCKED = "blocked" // MSGR-BLOCK-unblock-ui: the list of blocked contacts
@@ -284,6 +286,7 @@ fun MinNavGraph(
                         onCheckPhrase = { navController.navigate(Routes.PHRASE) },
                         onOpenNotifications = { navController.navigate(Routes.NOTIFICATIONS) },
                         onOpenAbout = { navController.navigate(Routes.ABOUT) },
+                        onOpenSearch = { navController.navigate(Routes.SETTINGS_SEARCH) },
                         barHeight = barHeight,
                     )
                 }
@@ -360,6 +363,12 @@ fun MinNavGraph(
         }
         composable(Routes.LICENSES) {
             LicensesScreen(onBack = { navController.popBackStack() })
+        }
+        composable(Routes.SETTINGS_SEARCH) {
+            SettingsSearchScreen(
+                onBack = { navController.popBackStack() },
+                onOpen = { setting -> openFromSearch(navController, setting) },
+            )
         }
         composable(Routes.BLOCKED) {
             BlockedContactsScreen(onBack = { navController.popBackStack() })

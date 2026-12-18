@@ -154,5 +154,8 @@ enum class Setting(val page: SettingsPage) {
     OWN_ID(SettingsPage.ABOUT),
 }
 
-/** Marks a row as the place of [setting] (a test tag, so a test finds it too). */
-fun Modifier.settingTag(setting: Setting): Modifier = testTag("setting:${setting.name}")
+/**
+ * Marks a row as the place of [setting] (a test tag, so a test finds it too).
+ * TASK-726: the row a settings search opens lights up here ([SettingJump]).
+ */
+fun Modifier.settingTag(setting: Setting): Modifier = testTag("setting:${setting.name}").settingFlash(setting)

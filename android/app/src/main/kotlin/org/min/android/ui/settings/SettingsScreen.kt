@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -77,6 +78,8 @@ fun SettingsScreen(
     onCheckPhrase: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenNotifications: () -> Unit = {},
+    /** TASK-726: the magnifier in the title row opens the search in Settings. */
+    onOpenSearch: () -> Unit = {},
     /** TASK-656: the height of the tab bar the pager floats over this screen. */
     barHeight: Dp = 0.dp,
 ) {
@@ -95,12 +98,7 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        Text(
-            stringResource(R.string.settings_title),
-            color = MaterialTheme.colorScheme.onBackground,
-            style = MaterialTheme.typography.displaySmall,
-            modifier = Modifier.padding(start = MinSpacing.s20, end = MinSpacing.s16, top = MinSpacing.s8, bottom = MinSpacing.s12),
-        )
+        HubTitle(onOpenSearch)
         // TASK-453: wrapped subtitles make the hub taller than a 360 dp screen
         // at font 1.3; it scrolls, so the last rows stay reachable.
         Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -157,6 +155,30 @@ fun SettingsScreen(
         Spacer(Modifier.height(barHeight))
     }
 }
+
+/**
+ * The title, and TASK-726's magnifier at its end (48 dp, as Telegram has it
+ * on Android): the row is as tall as the title was, so the hub moves nothing.
+ */
+@Composable
+private fun HubTitle(onOpenSearch: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = MinSpacing.s20, end = MinSpacing.s8, top = MinSpacing.s8, bottom = MinSpacing.s12),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.settings_title),
+            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.displaySmall,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onOpenSearch, modifier = Modifier.testTag(SETTINGS_SEARCH_BUTTON_TAG)) {
+            Icon(MinIcons.Search, contentDescription = stringResource(R.string.settings_search_open), tint = MaterialTheme.colorScheme.onBackground)
+        }
+    }
+}
+
+internal const val SETTINGS_SEARCH_BUTTON_TAG = "settings_search_button"
 
 /**
  * What the hub's attention card needs, re-read on every resume — the phrase
