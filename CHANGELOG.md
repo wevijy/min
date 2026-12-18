@@ -49,6 +49,8 @@ a user or a packager would care about.
   slower links send more of a file per round trip.
 
 ### Added
+- Tapping a contact's photo on their card, or your own on your profile, opens it
+  full screen; a sharper version is fetched from the contact on that tap.
 - Search in Settings: find any setting by its name or by a familiar word, in
   English or Russian, even if it was typed in the wrong keyboard layout.
 
