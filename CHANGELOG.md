@@ -26,8 +26,10 @@ a user or a packager would care about.
   wallpapers come in six colours with optional patterns, chosen on their own
   screen.
 - Data and storage: "Clear cache" frees only temporary files and unfinished
-  downloads; files in chats are deleted separately, per chat or for all
-  chats, with files sent to you and files you sent shown and deleted apart.
+  downloads; files in chats are deleted separately, per chat, by type
+  (photos, videos, voice messages, documents) or for all chats, with files
+  sent to you and files you sent shown and deleted apart, and a warning that
+  they cannot be downloaded again.
   The "keep files" age limit removes only files sent to you. The "More" page
   is gone: its settings are on the page itself, and the mail node is under
   Network → Nodes.
@@ -35,8 +37,24 @@ a user or a packager would care about.
 - The `min` command line keeps each account in a directory with a random
   name; the account name is no longer part of any file name. Accounts made
   by earlier versions move on first use.
+- The app no longer keeps asking a storage node that refuses it: it waits
+  until the node changes, or for as long as a busy node asks, saving data
+  and battery.
+- Adding someone to a private storage node's access list lets them in on
+  their own after the node restarts, without restarting their app.
+- The app no longer re-sends its encryption keys (about 7 KB) to the mail
+  node on every start or to a node that refuses it, and sends them again
+  when the node has lost its data.
+
+### Added
+- Search in Settings: find any setting by its name or by a familiar word, in
+  English or Russian, even if it was typed in the wrong keyboard layout.
 
 ### Fixed
+- Mail waiting on the mail node arrives within seconds after the phone comes
+  back in range, instead of up to 15 minutes later, without extra radio
+  traffic when the connection flaps.
+- The cache size shown in Data and storage now equals what clearing frees.
 - A file download no longer stands still for about 15 seconds when a single
   request on the way is lost, and no longer pauses when the confirmation of
   a received part is lost.
