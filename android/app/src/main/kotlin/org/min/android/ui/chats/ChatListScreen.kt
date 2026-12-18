@@ -148,7 +148,7 @@ fun ChatListScreen(
     val appCtx = LocalContext.current.applicationContext
     LaunchedEffect(Unit) { (appCtx as? MinApp)?.let { DirectDrafts.refresh(it) } }
     // TASK-677: the row's ✓✓ follows the bubble's switch (ChatScreen's `showRead`).
-    val showRead = (appCtx as? MinApp)?.let { it.interfaceStore.showRead && it.sendReadReceipts } ?: true
+    val showRead = (appCtx as? MinApp)?.sendReadReceipts ?: true
     // rememberSaveable: the scan-QR hands off to an external CaptureActivity → under
     // "Don't keep activities" / memory pressure MainActivity is recreated;
     // the dialog must reopen so that the re-registered launcher accepts the

@@ -74,6 +74,9 @@ class SettingsSearchTest {
             Triple("ru", "шрифт", Setting.TEXT_SIZE),
             Triple("en", "dark", Setting.THEME),
             Triple("en", "fingerprint", Setting.APP_LOCK),
+            // TASK-834: the retired "Show read receipts" row's title finds the one read setting.
+            Triple("ru", "Показывать прочитано", Setting.READ_RECEIPTS),
+            Triple("en", "Show read receipts", Setting.READ_RECEIPTS),
         )
         for ((language, query, setting) in cases) {
             val hit = find(query, language).hits.firstOrNull { it.entry.setting == setting }

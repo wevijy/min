@@ -823,6 +823,10 @@ class MinApp : Application() {
      * read receipts, so the contact does not see ✓✓ on its messages.
      * The gate sits on the send in [org.min.android.service.NodeViewModel];
      * incoming receipts are always accepted (their sender has already decided for itself).
+     *
+     * TASK-834 (decided 2026-12-18): the one read setting, as in Telegram — OFF
+     * also hides the ✓✓ on ours. "Show read receipts" is merged into it
+     * ([migrateRenamedKeys]).
      */
     var sendReadReceipts: Boolean
         get() = prefs.getBoolean(KEY_SEND_READ_RECEIPTS, true)
@@ -1072,6 +1076,12 @@ class MinApp : Application() {
         const val KEY_RELAY_METERED_BYTES = "relay_metered_bytes" // TASK-666: the node's last count
         const val KEY_BACKGROUND_RESEND = "background_resend" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_READ_RECEIPTS = "send_read_receipts" // MSGR-DELIVERY (default ON)
+
+        /**
+         * TASK-834: "Show read receipts" (`InterfaceStore`, default ON), merged
+         * into [KEY_SEND_READ_RECEIPTS]; read once by [migrateRenamedKeys], then removed.
+         */
+        const val KEY_SHOW_READ_RETIRED = "iface_show_read"
         const val KEY_SEND_TYPING = "send_typing_markers" // MSGR-TYPING (default ON)
         const val KEY_ASK_NO_FORWARD = "ask_no_forward" // FWD-POLICY (default OFF)
         /**
@@ -1093,7 +1103,8 @@ class MinApp : Application() {
         fun migrateRenamedKeys(prefs: SharedPreferences) {
             val photoSwitch = prefs.contains(KEY_REMOVE_FILE_LOCATION_OLD) || prefs.contains(KEY_STRIP_PHOTO_METADATA)
             val chargingOnly = prefs.contains(KEY_RELAY_ONLY_CHARGING_RETIRED)
-            if (!photoSwitch && !chargingOnly) return
+            val showRead = prefs.contains(KEY_SHOW_READ_RETIRED)
+            if (!photoSwitch && !chargingOnly && !showRead) return
             val edit = prefs.edit()
             // TASK-810 (decided 2026-12-16): the photo switch left Privacy; each send asks.
             if (photoSwitch) edit.remove(KEY_REMOVE_FILE_LOCATION_OLD).remove(KEY_STRIP_PHOTO_METADATA)
@@ -1104,6 +1115,12 @@ class MinApp : Application() {
                     edit.putInt(KEY_RELAY_MIN_BATTERY, RelayConditions.DEFAULT_THRESHOLD)
                 }
                 edit.remove(KEY_RELAY_ONLY_CHARGING_RETIRED)
+            }
+            // TASK-834 (decided 2026-12-18): one read setting. Off in either of
+            // the two means the person asked out, so the one left starts off.
+            if (showRead) {
+                if (!prefs.getBoolean(KEY_SHOW_READ_RETIRED, true)) edit.putBoolean(KEY_SEND_READ_RECEIPTS, false)
+                edit.remove(KEY_SHOW_READ_RETIRED)
             }
             edit.commit()
         }

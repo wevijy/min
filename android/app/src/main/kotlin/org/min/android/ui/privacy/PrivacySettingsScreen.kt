@@ -148,8 +148,8 @@ private fun ThisPhoneGroup(onOpenAppLock: () -> Unit) {
 }
 
 /**
- * What the people you talk to see: read receipts with "Show read" under
- * them (it depends on them: the marks show only while both are on), typing,
+ * What the people you talk to see: read receipts (TASK-834: one setting,
+ * both ways — off, you neither send them nor see theirs), typing,
  * and the two requests to their Min (SCRSEC-2 A, FWD-POLICY). TASK-674
  * (decision 7): "Ask not to…" names a request, apart from "Hide the screen".
  */
@@ -157,7 +157,6 @@ private fun ThisPhoneGroup(onOpenAppLock: () -> Unit) {
 private fun PeersGroup() {
     val ctx = LocalContext.current
     val app = remember { MinApp.from(ctx) }
-    val ifaceStore = remember(ctx) { app.interfaceStore }
     var readReceipts by remember { mutableStateOf(app.sendReadReceipts) }
     var typingMarkers by remember { mutableStateOf(app.sendTypingMarkers) }
     var askNoss by remember { mutableStateOf(app.askNoScreenshot) }
@@ -181,14 +180,6 @@ private fun PeersGroup() {
                 app.sendReadReceipts = on
                 readReceipts = on
             },
-        )
-        SettingsRow(
-            title = stringResource(R.string.iface_show_read),
-            modifier = Modifier.settingTag(Setting.SHOW_READ),
-            subtitle = stringResource(R.string.iface_show_read_sub),
-            trailing = Trailing.Switch(ifaceStore.showRead),
-            dependent = true,
-            onToggle = { ifaceStore.setShowRead(it) },
         )
         SettingsRow(
             title = stringResource(R.string.s_typing),

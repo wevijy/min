@@ -47,11 +47,6 @@ class InterfaceStore(private val prefs: SharedPreferences) {
      */
     val messageTextSp: Int get() = _messageTextSp
 
-    private var _showRead by mutableStateOf(prefs.getBoolean(KEY_SHOW_READ, true))
-
-    /** Whether to show the read ticks in bubbles (MSGR-READ). */
-    val showRead: Boolean get() = _showRead
-
     private var _wallpaper by mutableIntStateOf(prefs.getInt(KEY_WALLPAPER, 0))
 
     /** Chat wallpaper colour index `[0..5]` (0 = none; see `chatWallpaperColor`). */
@@ -76,11 +71,6 @@ class InterfaceStore(private val prefs: SharedPreferences) {
         val size = sp.coerceIn(MESSAGE_TEXT_SP_RANGE)
         _messageTextSp = size
         prefs.edit().putInt(KEY_MESSAGE_TEXT_SP, size).apply()
-    }
-
-    fun setShowRead(value: Boolean) {
-        _showRead = value
-        prefs.edit().putBoolean(KEY_SHOW_READ, value).apply()
     }
 
     fun setWallpaper(index: Int) {
@@ -121,7 +111,6 @@ class InterfaceStore(private val prefs: SharedPreferences) {
 
         // Message text sizes of the old S/M/L indexes, in sp.
         private val SML_SIZES = listOf(13, 15, 17)
-        const val KEY_SHOW_READ = "iface_show_read"
         const val KEY_WALLPAPER = "iface_wallpaper"
         const val KEY_WALLPAPER_PATTERN = "iface_wallpaper_pattern"
     }
