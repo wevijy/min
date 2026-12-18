@@ -178,6 +178,10 @@ val ViewerInk2 = Color(0xFFB4BCCC)
 val ViewerTrack = Color(0x40FFFFFF) // the unplayed part of the seek bar
 val ViewerPlayGround = Color(0x9E0A0E16) // the big play button, --ground at .62
 val ViewerPlayRim = Color(0x2EFFFFFF)
+// TASK-402: the crop screen of the profile photo — the picture outside the
+// circle under a black veil, and the circle's rim (design round 3, `.crop .mask`).
+val ViewerCropVeil = Color(0x9E000000) // rgba(0,0,0,.62)
+val ViewerCropRim = Color(0xD9FFFFFF) // rgba(255,255,255,.85)
 
 // The avatar colour sheet's "auto" swatch: the prototype's `.swatch--auto` gradient.
 val AutoSwatchStart = Color(0xFF35566B)

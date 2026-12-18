@@ -83,11 +83,20 @@ class ImeInsetOwnerTest {
         // out edge to edge; MinSheet keeps it under the status bar and gives its
         // content the bottom inset — the sheet window's one owner.
         "ui/components/MinSheet.kt",
+        // TASK-402: the crop screen of the profile photo, an edge-to-edge dialog.
+        "ui/identity/PhotoCropScreen.kt",
     )
 
     @Test
     fun the_exception_holds_only_for_edge_to_edge_dialogs() {
-        for (path in listOf("ui/chat/ImageViewerDialog.kt", "ui/chat/VideoPlayerDialog.kt", "ui/chat/PhotoSendPreview.kt")) {
+        for (
+            path in listOf(
+                "ui/chat/ImageViewerDialog.kt",
+                "ui/chat/VideoPlayerDialog.kt",
+                "ui/chat/PhotoSendPreview.kt",
+                "ui/identity/PhotoCropScreen.kt",
+            )
+        ) {
             val masked = MainSourceTree.masked(MainSourceTree.file(path).readText())
             assertTrue(
                 "$path no longer opens an edge-to-edge dialog — its insets are the root's again",

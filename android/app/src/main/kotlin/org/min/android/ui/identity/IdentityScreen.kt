@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.identity
 
+import android.graphics.Bitmap
+import timber.log.Timber
 import android.content.Context
 import org.min.android.ui.components.MinTextField
 import android.net.Uri
@@ -55,8 +57,12 @@ import org.min.android.ui.recovery.WipeAllDialog
 import uniffi.min_ffi.NameRefusal
 import uniffi.min_ffi.identityNameRefusal
 import org.min.android.media.AvatarEncoding
-import org.min.android.media.encodeAvatar
+import org.min.android.media.cutSquare
+import org.min.android.media.decodeForCrop
+import org.min.android.media.encodeAvatarSquare
+import org.min.android.media.encodeFullPhoto
 import org.min.android.security.sealedContactPrefs
+import org.min.android.store.ProfilePhotoStore
 import org.min.android.store.ProfileStore
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.AvatarColor
@@ -172,28 +178,50 @@ private fun ProfileSection(
     // are different troubles and get different words.
     var avatarError by remember(name) { mutableStateOf<Int?>(null) }
     val photoScope = rememberCoroutineScope()
+    // TASK-402: the picked picture on the crop screen; not saveable — a
+    // bitmap, and the grant to re-read it dies with the process.
+    var cropping by remember(name) { mutableStateOf<Bitmap?>(null) }
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) photoScope.launch {
-            // Read the BYTES RIGHT AWAY, while the grant is alive, and compress them under the
-            // wire cap: the same avatar goes to the peer (`min:avatar`).
-            // TASK-190: read and re-encode off the main thread.
-            val encoded = withContext(Dispatchers.IO) {
-                // TASK-213: the ceiling is an FFI call — here, not in composition.
-                val avatarCap = MinApp.from(appContext).nodeRepository.avatarMaxBytes().toInt()
-                runCatching {
-                    appContext.contentResolver.openInputStream(uri)?.use { encodeAvatar(it, avatarCap) }
-                }.getOrNull() ?: AvatarEncoding.Unreadable
+            // Read the picture RIGHT AWAY, while the grant is alive.
+            // TASK-190: read and decode off the main thread.
+            val picture = withContext(Dispatchers.IO) {
+                runCatching { appContext.contentResolver.openInputStream(uri)?.use { decodeForCrop(it) } }.getOrNull()
             }
             // An honest refusal instead of a silent "nothing happened".
-            avatarError = when (encoded) {
+            if (picture == null) avatarError = R.string.profile_photo_unreadable else cropping = picture
+        }
+    }
+
+    /**
+     * TASK-402: «Готово» on the crop screen. One square, two encodings: the
+     * micro-avatar under the wire cap (the same avatar goes to the peer,
+     * `min:avatar`) and the full photo, kept on this phone for now.
+     */
+    fun framed(picture: Bitmap, framing: PhotoFraming) {
+        cropping = null
+        photoScope.launch {
+            val (micro, full) = withContext(Dispatchers.IO) {
+                // TASK-213: the ceiling is an FFI call — here, not in composition.
+                val avatarCap = MinApp.from(appContext).nodeRepository.avatarMaxBytes().toInt()
+                val square = framing.square
+                val cut = cutSquare(picture, framing.quarterTurns, square.left, square.top, square.side)
+                val micro = encodeAvatarSquare(cut, avatarCap)
+                val full = if (micro is AvatarEncoding.Fits) encodeFullPhoto(cut) else null
+                val photos = ProfilePhotoStore.of(appContext, profileStore)
+                if (full != null) photos.setPhoto(name, full.bytes) else photos.remove(name)
+                micro to full
+            }
+            avatarError = when (micro) {
                 is AvatarEncoding.Fits -> {
-                    avatarPhoto = encoded.bytes
-                    profileStore.setAvatarPhoto(name, encoded.bytes)
+                    avatarPhoto = micro.bytes
+                    profileStore.setAvatarPhoto(name, micro.bytes)
                     null
                 }
                 AvatarEncoding.Unreadable -> R.string.profile_photo_unreadable
                 AvatarEncoding.TooBig -> R.string.profile_photo_too_big
             }
+            if (micro is AvatarEncoding.Fits && full == null) Timber.w("TASK-402: no full photo under the ceiling")
         }
     }
     // No photo yet: straight to the picker; with one, the choice of two.
@@ -296,9 +324,14 @@ private fun ProfileSection(
                 showPhoto = false
                 avatarPhoto = null
                 profileStore.setAvatarPhoto(name, null)
+                // TASK-402: the full photo goes with the micro one.
+                photoScope.launch { withContext(Dispatchers.IO) { ProfilePhotoStore.of(appContext, profileStore).remove(name) } }
             },
             onDismiss = { showPhoto = false },
         )
+    }
+    cropping?.let { picture ->
+        PhotoCropDialog(picture, onDone = { framed(picture, it) }, onCancel = { cropping = null })
     }
     if (showColorSheet) {
         AvatarColorSheet(

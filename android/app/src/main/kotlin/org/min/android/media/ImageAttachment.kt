@@ -289,7 +289,7 @@ object ImageAttachment {
      * minSdk = 29, so on 29 we take the old constant, from 30 the new one.
      */
     @Suppress("DEPRECATION")
-    private fun webpFormat(): Bitmap.CompressFormat =
+    internal fun webpFormat(): Bitmap.CompressFormat =
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
             Bitmap.CompressFormat.WEBP_LOSSY
         } else {

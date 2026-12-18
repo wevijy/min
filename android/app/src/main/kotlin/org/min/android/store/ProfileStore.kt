@@ -67,6 +67,9 @@ class ProfileStore(private val prefs: ContactPrefs) {
     /** The value under [key], or `null` when there is none or no key. */
     private fun read(key: String?): String? = key?.let(prefs::getString)
 
+    /** TASK-402: [name]'s tag as a file name ([ProfilePhotoStore]); `null` while the secret does not open. */
+    fun fileTag(name: String): String? = tag(name)
+
     /** TASK-773: the tag of [name] in key names: an HMAC under the phone's secret. */
     private fun tag(name: String): String? {
         val secret = tagSecret() ?: return null

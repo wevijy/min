@@ -1318,6 +1318,9 @@
     <string name="account_photo">Profile photo</string>
     <string name="account_photo_none">No photo</string>
     <string name="account_photo_set">Chosen</string>
+    <string name="photo_crop_hint">Move and zoom</string>
+    <string name="photo_crop_rotate">Rotate</string>
+    <string name="photo_crop_done">Done</string>
     <string name="account_recovery">Recovery</string>
     <string name="account_phrase_checked">Checked</string>
     <string name="account_phrase_unchecked">Not checked</string>

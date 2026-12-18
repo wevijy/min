@@ -54,6 +54,7 @@ import org.min.android.service.PlatformInstallSessions
 import org.min.android.store.ContactPrefs
 import org.min.android.store.FileLimitsStore
 import org.min.android.store.InterfaceStore
+import org.min.android.store.ProfilePhotoStore
 import org.min.android.store.ProfileStore
 import org.min.android.ui.applock.ExternalResultHold
 import org.min.android.ui.backup.BackupSaveWatch
@@ -898,6 +899,8 @@ class MinApp : Application() {
      */
     fun migrateProfile(oldId: String, newId: String) {
         profileStore.migrate(oldId, newId)
+        // TASK-402: the full photo is a file named by the profile's tag.
+        ProfilePhotoStore.of(this, profileStore).move(oldId, newId)
     }
 
     /**

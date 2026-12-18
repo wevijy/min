@@ -81,7 +81,17 @@ private fun encodePng(source: ByteArray, capBytes: Int): AvatarEncoding {
     // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: a gallery snapshot can be 108 MP,
     // but a 24×24 frame is needed — decoding the full sheet is pointless and dangerous.
     val decoded = ImageAttachment.decodeInbound(source) ?: return AvatarEncoding.Unreadable
-    val square = centerCrop(decoded)
+    return encodeSquarePng(centerCrop(decoded), capBytes)
+}
+
+/**
+ * TASK-402: the micro-avatar of a [square] the crop screen cut, by the same
+ * ladder as [encodeAvatar]: the bytes on the wire keep their form, only the
+ * framing is the person's instead of the centre.
+ */
+fun encodeAvatarSquare(square: Bitmap, capBytes: Int): AvatarEncoding = encodeSquarePng(square, capBytes)
+
+private fun encodeSquarePng(square: Bitmap, capBytes: Int): AvatarEncoding {
     for (side in TRUECOLOR_SIDES) {
         val out = ByteArrayOutputStream()
         // PNG ignores quality — only the side length controls the size.

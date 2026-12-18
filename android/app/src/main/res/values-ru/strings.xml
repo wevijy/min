@@ -1331,6 +1331,9 @@
     <string name="account_photo">Фото профиля</string>
     <string name="account_photo_none">Нет фото</string>
     <string name="account_photo_set">Выбрано</string>
+    <string name="photo_crop_hint">Сдвиньте и увеличьте</string>
+    <string name="photo_crop_rotate">Повернуть</string>
+    <string name="photo_crop_done">Готово</string>
     <string name="account_recovery">Восстановление</string>
     <string name="account_phrase_checked">Проверена</string>
     <string name="account_phrase_unchecked">Не проверена</string>

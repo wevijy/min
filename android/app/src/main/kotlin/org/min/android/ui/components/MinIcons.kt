@@ -384,6 +384,13 @@ object MinIcons {
         moveTo(17f, 12f); horizontalLineTo(8f)
     }
 
+    /** TASK-402: turn the picture a quarter counter-clockwise (crop screen). */
+    val Rotate: ImageVector = stroke("rotate") {
+        moveTo(5f, 12f)
+        arcToRelative(7f, 7f, 0f, true, false, 2.1f, -5f)
+        moveTo(5f, 4f); verticalLineToRelative(4f); horizontalLineToRelative(4f)
+    }
+
     val X: ImageVector = stroke("x") {
         moveTo(6f, 6f); lineToRelative(12f, 12f)
         moveTo(18f, 6f); lineTo(6f, 18f)

@@ -44,7 +44,12 @@ class BlockingKdfPolicyTest {
         "verifyPin",
         "openInputStream",
         "recompress",
-        "encodeAvatar",
+        // TASK-402: the picker no longer calls `encodeAvatar` (its only caller in
+        // main); the crop screen decodes, turns, cuts and encodes the picked photo.
+        "decodeForCrop",
+        "cutSquare",
+        "encodeAvatarSquare",
+        "encodeFullPhoto",
         // TASK-713: cutting the location copies the picked photo, up to 32 MiB.
         "strip",
     )
