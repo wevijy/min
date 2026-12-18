@@ -3425,6 +3425,149 @@ mod node_helper_tests {
         }
     }
 
+    /// TASK-824 (AC#2, the node's half): the reply `serve_sync_request` puts
+    /// on the wire says when to come back. A throttled identity is told the
+    /// seconds left of the throttle's window (`0x02 ‖ u16 BE`); a client the
+    /// node does not admit is told not to come back until something changes
+    /// (`0x01`). Read from the sealed frame itself, as the client reads it.
+    #[tokio::test]
+    async fn a_refusal_on_the_wire_says_when_to_come_back() {
+        use super::serve_sync_request;
+        use crate::config::{PropagationAdmission, PropagationConfig};
+        use crate::link::state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
+        use crate::propagation::sync::SyncRequest;
+        use crate::propagation::{PropagationGate, PropagationThrottle};
+        use min_identity::{Destination, PrivateIdentity};
+        use min_store::known_dest::KnownDest;
+        use min_transport::{Transport, TransportAddr, TransportEvent};
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+        use zeroize::Zeroizing;
+
+        struct CaptureTransport(Arc<Mutex<Vec<Vec<u8>>>>);
+        impl Transport for CaptureTransport {
+            async fn broadcast(&self, b: Vec<u8>) -> usize {
+                self.0.lock().unwrap().push(b);
+                1
+            }
+            async fn broadcast_except(&self, _e: TransportAddr, _b: Vec<u8>) -> usize {
+                1
+            }
+            async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+                Ok(())
+            }
+            async fn recv(&mut self) -> Option<TransportEvent> {
+                None
+            }
+        }
+
+        const LINK_ID: [u8; min_packet::LINK_ID_LEN] = [0x72; min_packet::LINK_ID_LEN];
+        const REQUEST_ID: [u8; min_packet::request::TRUNCATED_HASH_LEN] =
+            [0x03; min_packet::request::TRUNCATED_HASH_LEN];
+        const DK: [u8; 64] = [0x2C; 64];
+        const THROTTLE_SECS: u64 = 600;
+
+        let bob = PrivateIdentity::generate();
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let vi = Some(bob.public_bytes());
+        let list = min_packet::request::Request {
+            time_s: 1.0,
+            path_hash: [0x01; min_packet::request::TRUNCATED_HASH_LEN],
+            data: Some(SyncRequest::list(bob_dest).encode()),
+        };
+
+        // The reply body to Bob's list at `now`, from a node with `gate` and
+        // `throttle`.
+        let reply = |gate: PropagationGate, throttle: PropagationThrottle, now: f64| {
+            let store = min_store::Store::open_in_memory().unwrap();
+            store
+                .known_dest_upsert(&KnownDest {
+                    dest_hash: bob_dest,
+                    identity_pub: bob.public().hybrid_bytes().unwrap(),
+                    next_hop: None,
+                    hops: 0,
+                    last_seen_ms: 1_000,
+                    prekey: None,
+                })
+                .unwrap();
+            let at = Instant::now();
+            let mut link_registry = LinkRegistry::new();
+            let _ = link_registry.insert(LinkSession {
+                established_hops: None,
+                link_id: LINK_ID,
+                derived_key: Zeroizing::new(DK),
+                role: LinkRole::Responder,
+                target_kind: LinkTargetKind::Propagation,
+                state: LinkState::Active,
+                activated_at: at,
+                last_inbound: at,
+                last_keepalive_sent: None,
+                awaiting_reply_since: None,
+                verified_identity: vi,
+                rtt: None,
+                responder_lp_wire: None,
+                source: None,
+                pq: Default::default(),
+                mtu: min_packet::RNS_MTU,
+            });
+            let mut state = sync_scene_state(bob_dest);
+            state.store = store;
+            state.link_registry = link_registry;
+            state.propagation.propagation_throttle = throttle;
+            let frames = Arc::new(Mutex::new(Vec::new()));
+            let transport = CaptureTransport(Arc::clone(&frames));
+            let list = list.clone();
+            async move {
+                serve_sync_request(
+                    LINK_ID, REQUEST_ID, &list, &transport, &gate, now, &mut state,
+                )
+                .await;
+                let frames = frames.lock().unwrap().clone();
+                assert_eq!(frames.len(), 1, "one frame answers one request");
+                let pkt = min_packet::DataPacket::from_bytes(&frames[0]).expect("a data packet");
+                let (_flags, plain) = min_crypto::open_link(
+                    &DK,
+                    &LINK_ID,
+                    LinkRole::Responder.tx_dir(),
+                    pkt.context,
+                    &pkt.encrypted_token,
+                )
+                .expect("the session's key opens it");
+                let resp = min_packet::request::Response::unpack(&plain).expect("a RESPONSE");
+                assert_eq!(resp.request_id, REQUEST_ID);
+                resp.response.expect("a response body")
+            }
+        };
+
+        // Throttled: one refusal at 100 s opened a 600 s window; asked at
+        // 160 s, 540 s of it are left.
+        let mut throttle = PropagationThrottle::new(1, THROTTLE_SECS as f64);
+        throttle.record_reject(vi, 100.0);
+        let open = PropagationGate::from_config(&PropagationConfig::default());
+        let left = u16::try_from(100 + THROTTLE_SECS - 160).unwrap();
+        let mut throttled = vec![0x01, 0x01, 0xF6, 0x02];
+        throttled.extend_from_slice(&left.to_be_bytes());
+        assert_eq!(
+            reply(open, throttle, 160.0).await,
+            throttled,
+            "a throttled refusal names the seconds left of the window"
+        );
+
+        // Not admitted: not until something changes.
+        let closed = PropagationGate::from_config(&PropagationConfig {
+            admission: PropagationAdmission::AllowList,
+            allowed_uploaders: Vec::new(),
+            ..PropagationConfig::default()
+        });
+        assert_eq!(
+            reply(closed, PropagationThrottle::new(0, 1.0), 160.0).await,
+            vec![0x01, 0x01, 0xF1, 0x01],
+            "a client the node does not admit is told not to come back"
+        );
+    }
+
     /// `PKT-F10d-G1-SYNC-CAP`: a node that answers the list NOT with a list must not
     /// lead the client around in circles.
     ///
