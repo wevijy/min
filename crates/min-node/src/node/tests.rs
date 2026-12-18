@@ -10873,7 +10873,12 @@ mod pair_carry_direct_tests {
             &mut scene.state
         ));
         assert_eq!(
-            scene.state.store.own_bundle_pushed(&node).unwrap(),
+            scene
+                .state
+                .store
+                .own_bundle_pushed(&node)
+                .unwrap()
+                .map(|mark| mark.spk),
             Some(own.spk())
         );
 

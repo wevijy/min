@@ -749,7 +749,8 @@ pub(super) async fn push_owed_bundle<T: Transport>(
         .own_bundle_pushed(&node)
         .inspect_err(|e| warn!(error = %e, "TASK-827: pushed mark unreadable — pushing"))
         .ok()
-        .flatten();
+        .flatten()
+        .map(|mark| mark.spk);
     let Some(own) = state.bundles.bundle_relay.push_for(held).cloned() else {
         return;
     };
@@ -807,7 +808,11 @@ pub(super) fn on_own_bundle_proved(
     let Some((node, spk)) = state.bundles.bundle_relay.on_push_proved(token) else {
         return false;
     };
-    match state.store.own_bundle_pushed_set(&node, &spk) {
+    let mark = min_store::bundle_cache::OwnBundlePushed {
+        spk,
+        epoch: state.bundles.bundle_relay.epoch_of(&node),
+    };
+    match state.store.own_bundle_pushed_set(&node, &mark) {
         Ok(()) => info!(
             node = %hex::encode(node),
             "TASK-827: the storage node proved the own bundle"
@@ -815,6 +820,66 @@ pub(super) fn on_own_bundle_proved(
         Err(e) => warn!(error = %e, "TASK-827: pushed mark not written — next sync pushes again"),
     }
     true
+}
+
+/// TASK-827: the storage node of sync Link `link_id` told its numbering
+/// epoch in its news. A node that lost its database numbers afresh under a
+/// new epoch and holds no bundle of this client any more: against the
+/// epoch the push was stored with, a new one voids the mark, and on a named
+/// sync (the node already said yes on it) the push goes at once. A mark
+/// stored before any epoch was heard takes this one.
+pub(super) async fn on_node_epoch<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    epoch: [u8; min_store::propagation::MAILBOX_EPOCH_LEN],
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some(node) = state
+        .propagation
+        .sync_links
+        .get(&link_id)
+        .map(|s| s.walk.node)
+    else {
+        return;
+    };
+    state.bundles.bundle_relay.heard_epoch(node, epoch);
+    let mark = match state.store.own_bundle_pushed(&node) {
+        Ok(Some(mark)) => mark,
+        Ok(None) => return,
+        Err(e) => {
+            warn!(error = %e, "TASK-827: pushed mark unreadable");
+            return;
+        }
+    };
+    match mark.epoch {
+        Some(held) if held == epoch => {}
+        None => {
+            let mark = min_store::bundle_cache::OwnBundlePushed {
+                epoch: Some(epoch),
+                ..mark
+            };
+            if let Err(e) = state.store.own_bundle_pushed_set(&node, &mark) {
+                warn!(error = %e, "TASK-827: epoch of the pushed mark not written");
+            }
+        }
+        Some(_) => {
+            info!(
+                node = %hex::encode(node),
+                "TASK-827: the storage node numbers afresh — its copy of the own bundle is gone"
+            );
+            if let Err(e) = state.store.own_bundle_pushed_forget(&node) {
+                warn!(error = %e, "TASK-827: void pushed mark not forgotten");
+            }
+            // Only the named leg carries the bundle: on an unnamed one it
+            // would name this client. That leg is `sync_link`.
+            if state.bundles.bundle_relay.sync_link == Some(link_id) {
+                state.bundles.bundle_relay.owe_push(link_id, node);
+                state.bundles.bundle_relay.heard_epoch(node, epoch);
+                push_owed_bundle(link_id, transport, events_tx, state).await;
+            }
+        }
+    }
 }
 
 /// `P2-A.2` after the upgrade: the stored envelope goes to the recipient as

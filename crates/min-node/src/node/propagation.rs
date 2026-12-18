@@ -1708,6 +1708,9 @@ pub(super) async fn advance_sync_response<T: Transport>(
                 (news.more && moved && walk.rounds < MAX_NEW_ROUNDS)
                     .then(|| SyncRequest::new_since(walk.epoch, walk.through))
             };
+            // TASK-827: a new numbering voids the own bundle's pushed mark.
+            super::client_channel::on_node_epoch(link_id, news.epoch, transport, events_tx, state)
+                .await;
             if let Some(req) = next_page {
                 if !send_sync_request(link_id, &req, transport, clock, state).await {
                     state.propagation.sync_links.remove(&link_id);

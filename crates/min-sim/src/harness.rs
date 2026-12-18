@@ -533,6 +533,8 @@ impl std::io::Read for FileContent {
 /// A `node_restart` request: which sidecars go before the start.
 #[derive(Clone, Copy)]
 struct Restart {
+    /// TASK-827: the database file goes too.
+    forget_store: bool,
     forget_pairs: bool,
     forget_prekeys: bool,
     backup_prekeys: bool,
@@ -625,6 +627,19 @@ async fn run_durable_node(
                 min_store::own_prekeys::own_prekeys_path_for(&node.db),
             ),
         ];
+        if restart.forget_store {
+            // The database with its SQLite companions; the next start
+            // creates it afresh.
+            for suffix in ["", "-journal", "-wal", "-shm"] {
+                let mut path = node.db.clone().into_os_string();
+                path.push(suffix);
+                match std::fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
         for (_, sidecar) in sidecars.into_iter().filter(|(forget, _)| *forget) {
             match std::fs::remove_file(sidecar) {
                 Ok(()) => {}
@@ -1145,10 +1160,23 @@ fn spawn_schedule_executor(
                     // Every node these actions name is durable.
                     if let Some(tx) = &restart[id.0 as usize] {
                         let _ = tx.send(Restart {
+                            forget_store: false,
                             forget_pairs,
                             forget_prekeys,
                             backup_prekeys,
                             restore_prekeys,
+                        });
+                    }
+                }
+                ScheduledAction::NodeRestartEmpty { id } => {
+                    // Every node this action names is durable.
+                    if let Some(tx) = &restart[id.0 as usize] {
+                        let _ = tx.send(Restart {
+                            forget_store: true,
+                            forget_pairs: false,
+                            forget_prekeys: false,
+                            backup_prekeys: false,
+                            restore_prekeys: false,
                         });
                     }
                 }

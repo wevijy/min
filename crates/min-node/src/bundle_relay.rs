@@ -22,6 +22,7 @@ use min_ratchet::pq_bundle::{
 };
 use min_ratchet::prekey_rotation::{OfflinePrekeyStore, PREKEY_ROTATION_PERIOD_SECS};
 use min_store::bundle_cache::{BundleCacheLimits, BundleCachePut, BundleSource, CachedBundle};
+use min_store::propagation::MAILBOX_EPOCH_LEN;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::time::Instant;
@@ -246,6 +247,10 @@ pub struct RelayState {
     /// (`Store::own_bundle_pushed`): a push lost on the way goes again at
     /// the next sync instead of waiting out the epoch.
     proving: HashMap<[u8; WATCH_TOKEN_LEN], ([u8; ADDRESS_LEN], [u8; 32])>,
+    /// TASK-827: per storage node, the numbering epoch heard in its news
+    /// since the sync that owed the push began; what a proved push is
+    /// stored with.
+    node_epoch: HashMap<[u8; ADDRESS_LEN], [u8; MAILBOX_EPOCH_LEN]>,
     /// The storage node's sync Link, the leg the node is asked on.
     pub sync_link: Option<[u8; 16]>,
     /// Questions to the storage node, by the address asked about.
@@ -270,6 +275,19 @@ impl RelayState {
     /// the node answers yes; an earlier debt on another Link is dropped.
     pub fn owe_push(&mut self, link_id: [u8; 16], node: [u8; ADDRESS_LEN]) {
         self.owed = Some((link_id, node));
+        // An epoch heard before this sync is not this sync's: a proof that
+        // comes before the news is stored without one.
+        self.node_epoch.remove(&node);
+    }
+
+    /// TASK-827: `node` told its numbering epoch in its news.
+    pub fn heard_epoch(&mut self, node: [u8; ADDRESS_LEN], epoch: [u8; MAILBOX_EPOCH_LEN]) {
+        self.node_epoch.insert(node, epoch);
+    }
+
+    /// TASK-827: the epoch `node` told since the sync that owed the push.
+    pub fn epoch_of(&self, node: &[u8; ADDRESS_LEN]) -> Option<[u8; MAILBOX_EPOCH_LEN]> {
+        self.node_epoch.get(node).copied()
     }
 
     /// TASK-827: the node the push is owed to on `link_id`, once: the debt

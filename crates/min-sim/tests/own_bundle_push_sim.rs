@@ -126,3 +126,156 @@ fn own_bundle_not_pushed_to_a_refusing_node() {
     assert!(accepted.answered >= 1, "control: {accepted:?}");
     assert_eq!(accepted.pushed, 1, "control: one push: {accepted:?}");
 }
+
+/// TASK-827: A(0) and B(2) are clients of storage node 1; B syncs at start
+/// and pushes its bundle; at 20 s the node restarts, on an empty store when
+/// `wipe`. B's pair with 3 gives it a mailbox, so B asks the node's news,
+/// where the node's epoch is told; without one B asks none and hears no
+/// epoch. B's Link from before the restart answers nothing, and B syncs
+/// again on a new one at about 800 s; it goes offline at 900 s, and A sends
+/// B its first 1-1 at 960 s, so A asks the node for B's bundle (as
+/// `pair_acceptance_sim`'s
+/// `a_first_send_to_an_offline_peer_asks_the_storage_node`).
+const SCENE_NODE_RESTART: &str = r#"
+schema_version = 1
+name = "storage_node_restarts"
+seed = 1
+nodes = 4
+duration_ms = 1430000
+
+[topology]
+kind = "line"
+
+[link]
+preset = "tcp_lan"
+
+[workload]
+kind = "none"
+
+[propagation]
+enabled = true
+node = 1
+clients = [0, 2]
+
+[[schedule]]
+at_ms = 900000
+action = "node_offline"
+node = 2
+
+[[schedule]]
+at_ms = 960000
+action = "send"
+node = 0
+peer = 2
+payload_bytes = 64
+
+[node_config]
+self_announce_interval_secs = 5
+relay = [1]
+personal_announce = true
+answers_permanent = true
+known_peers = [[2, 3], [3, 2]]
+"#;
+
+/// What B pushed, what A got of B's bundle from the node, and the syncs
+/// the node answered B, before and after its restart.
+#[derive(Debug, Default)]
+struct NodeRestartSeen {
+    b_pushed: u64,
+    a_cached_asked: u64,
+    a_cached_bound: u64,
+    b_answered_before: usize,
+    b_answered_after: usize,
+}
+
+const NODE_RESTART_AT_MS: u64 = 20_000;
+
+fn run_node_restart(wipe: bool) -> NodeRestartSeen {
+    use min_node::{NodeEvent, PropagationSyncStatus as Sync};
+    use std::time::Duration;
+
+    let mut loaded = load_scenario_str(SCENE_NODE_RESTART).expect("scene parses");
+    let action = if wipe {
+        ScheduledAction::NodeRestartEmpty { id: NodeId(1) }
+    } else {
+        ScheduledAction::NodeRestart {
+            id: NodeId(1),
+            forget_pairs: false,
+            forget_prekeys: false,
+            backup_prekeys: false,
+            restore_prekeys: false,
+        }
+    };
+    loaded.scenario.schedule.push(ScheduledEvent {
+        at_ms: NODE_RESTART_AT_MS,
+        action,
+    });
+    let window_ms = loaded.scenario.duration_ms;
+    let loaded = &loaded;
+    let config_fn = |id: NodeId| min_sim::runner::node_config(loaded, id);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("paused runtime")
+        .block_on(async {
+            let mut run = min_sim::spawn_scenario(min_sim::SpawnArgs {
+                scenario: &loaded.scenario,
+                config_fn: &config_fn,
+            })
+            .expect("scene spawn");
+            let mut seen = NodeRestartSeen::default();
+            let _ = tokio::time::timeout(Duration::from_millis(window_ms), async {
+                while let Some((who, at_ms, event)) = run.next_event().await {
+                    if who != NodeId(2) {
+                        continue;
+                    }
+                    if let NodeEvent::PropagationSyncState {
+                        status: Sync::Offered { .. },
+                    } = event
+                    {
+                        if at_ms < NODE_RESTART_AT_MS {
+                            seen.b_answered_before += 1;
+                        } else {
+                            seen.b_answered_after += 1;
+                        }
+                    }
+                }
+            })
+            .await;
+            let a = run.nodes[0].metrics.snapshot();
+            seen.a_cached_asked = a.bundle_cached_asked;
+            seen.a_cached_bound = a.bundle_cached_bound;
+            seen.b_pushed = run.nodes[2].metrics.snapshot().bundle_own_pushed;
+            let _ = run.shutdown().await;
+            seen
+        })
+}
+
+/// A storage node that lost its database numbers its mail afresh under a
+/// new epoch, and B, hearing it in the node's news, pushes its bundle
+/// again: A's question about B is answered and binds. Before, the mark
+/// stood until B's next prekey epoch, and the node had nothing to answer.
+/// The control is the same restart with the store kept: no second push,
+/// and A binds all the same.
+#[test]
+fn own_bundle_pushed_again_to_a_node_that_lost_its_store() {
+    let wiped = run_node_restart(true);
+    assert!(
+        wiped.b_answered_before >= 1 && wiped.b_answered_after >= 1,
+        "B synced before the restart and after it: {wiped:?}"
+    );
+    assert_eq!(wiped.b_pushed, 2, "pushed again after the wipe: {wiped:?}");
+    assert!(
+        wiped.a_cached_asked >= 1 && wiped.a_cached_bound >= 1,
+        "A got B's bundle from the node: {wiped:?}"
+    );
+
+    let kept = run_node_restart(false);
+    assert!(
+        kept.b_answered_before >= 1 && kept.b_answered_after >= 1,
+        "control: {kept:?}"
+    );
+    assert_eq!(kept.b_pushed, 1, "control: the node kept it: {kept:?}");
+    assert!(kept.a_cached_bound >= 1, "control: {kept:?}");
+}

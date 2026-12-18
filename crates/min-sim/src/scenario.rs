@@ -417,6 +417,13 @@ pub enum ScheduledAction {
         /// Put the copy made by `backup_prekeys` back before the start.
         restore_prekeys: bool,
     },
+    /// TASK-827: the node restarts on an empty store, as a storage node
+    /// whose database was lost: the database file goes before the start,
+    /// the identity and the sidecars stay. The node is durable.
+    NodeRestartEmpty {
+        /// The node that restarts.
+        id: NodeId,
+    },
     /// TASK-170 (m″): the node's wall clock reads `wall_shift_ms` off the
     /// scene's from now on (negative — behind), as a phone's clock set wrong
     /// or put right; its monotonic time is untouched. A shift at 0 is the
@@ -767,7 +774,8 @@ impl Scenario {
             .flat_map(|ev| match ev.action {
                 ScheduledAction::NodeLock { id }
                 | ScheduledAction::NodeUnlock { id }
-                | ScheduledAction::NodeRestart { id, .. } => vec![id],
+                | ScheduledAction::NodeRestart { id, .. }
+                | ScheduledAction::NodeRestartEmpty { id } => vec![id],
                 ScheduledAction::SendFile { who, to, .. } => vec![who, to],
                 ScheduledAction::DeleteLastSent { who, to, .. }
                 | ScheduledAction::ReplyToLastSent { who, to, .. }
@@ -853,6 +861,7 @@ impl Scenario {
                 | ScheduledAction::NodeLock { id }
                 | ScheduledAction::NodeUnlock { id }
                 | ScheduledAction::NodeRestart { id, .. }
+                | ScheduledAction::NodeRestartEmpty { id }
                 | ScheduledAction::ClockShift { id, .. } => check(*id)?,
                 // Acquaintance with oneself: the same shape error as the edge loop:
                 // the node already knows itself, and the pull would go to its own

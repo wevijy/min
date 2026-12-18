@@ -12,6 +12,7 @@
 use min_identity::{ADDRESS_LEN, CORE_PUBLIC_LEN};
 use rusqlite::{params, OptionalExtension};
 
+use crate::propagation::MAILBOX_EPOCH_LEN;
 use crate::{Result, Store};
 
 /// A bundle as the caller verified it.
@@ -53,6 +54,16 @@ pub enum BundleCachePut {
     Rollback,
     /// The table is full of rows that may not be evicted: refused.
     Full,
+}
+
+/// TASK-827: what a client remembers of the own bundle a storage node took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnBundlePushed {
+    /// The signed prekey (X25519 half) of the bundle the node proved.
+    pub spk: [u8; 32],
+    /// The node's numbering epoch as the client knew it; `None` until it
+    /// hears one.
+    pub epoch: Option<[u8; MAILBOX_EPOCH_LEN]>,
 }
 
 /// Bounds of one put.
@@ -228,29 +239,54 @@ impl Store {
         Ok(usize::try_from(rows).unwrap_or(usize::MAX))
     }
 
-    /// TASK-827, client side: the signed prekey (X25519 half) of the own
-    /// bundle storage node `node` proved it took; `None` for a node never
-    /// pushed to.
-    pub fn own_bundle_pushed(&self, node: &[u8; ADDRESS_LEN]) -> Result<Option<[u8; 32]>> {
-        let spk: Option<Vec<u8>> = self
+    /// TASK-827, client side: what storage node `node` proved it took of
+    /// the own bundle; `None` for a node never pushed to, or whose mark was
+    /// voided. A row of the wrong width reads as none: the push goes again.
+    pub fn own_bundle_pushed(&self, node: &[u8; ADDRESS_LEN]) -> Result<Option<OwnBundlePushed>> {
+        let row: Option<(Vec<u8>, Option<Vec<u8>>)> = self
             .conn
             .query_row(
-                "SELECT spk FROM own_bundle_pushed WHERE node = ?1",
+                "SELECT spk, epoch FROM own_bundle_pushed WHERE node = ?1",
                 params![&node[..]],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        Ok(spk.and_then(|spk| spk.as_slice().try_into().ok()))
+        Ok(row.and_then(|(spk, epoch)| {
+            Some(OwnBundlePushed {
+                spk: spk.as_slice().try_into().ok()?,
+                epoch: match epoch {
+                    Some(epoch) => Some(epoch.as_slice().try_into().ok()?),
+                    None => None,
+                },
+            })
+        }))
     }
 
     /// TASK-827, client side: remember [`Self::own_bundle_pushed`] of `node`.
-    pub fn own_bundle_pushed_set(&self, node: &[u8; ADDRESS_LEN], spk: &[u8; 32]) -> Result<()> {
+    pub fn own_bundle_pushed_set(
+        &self,
+        node: &[u8; ADDRESS_LEN],
+        mark: &OwnBundlePushed,
+    ) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO own_bundle_pushed (node, spk) VALUES (?1, ?2) \
-             ON CONFLICT(node) DO UPDATE SET spk = excluded.spk",
-            params![&node[..], &spk[..]],
+            "INSERT INTO own_bundle_pushed (node, spk, epoch) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(node) DO UPDATE SET spk = excluded.spk, epoch = excluded.epoch",
+            params![
+                &node[..],
+                &mark.spk[..],
+                mark.epoch.as_ref().map(|e| &e[..])
+            ],
         )?;
         Ok(())
+    }
+
+    /// TASK-827, client side: forget the mark of `node`; `true` when there
+    /// was one.
+    pub fn own_bundle_pushed_forget(&self, node: &[u8; ADDRESS_LEN]) -> Result<bool> {
+        Ok(self.conn.execute(
+            "DELETE FROM own_bundle_pushed WHERE node = ?1",
+            params![&node[..]],
+        )? > 0)
     }
 }
 
@@ -278,17 +314,29 @@ mod tests {
         Store::open_in_memory().unwrap()
     }
 
-    /// TASK-827: the pushed mark is per node, and a later prekey replaces it.
+    /// TASK-827: the pushed mark is per node, a later mark replaces it, and
+    /// a forgotten one is gone.
     #[test]
     fn own_bundle_pushed_is_kept_per_node() {
         let s = store();
         let (node, other) = ([0x11; ADDRESS_LEN], [0x22; ADDRESS_LEN]);
+        let first = OwnBundlePushed {
+            spk: [1; 32],
+            epoch: None,
+        };
+        let second = OwnBundlePushed {
+            spk: [2; 32],
+            epoch: Some([7; MAILBOX_EPOCH_LEN]),
+        };
         assert_eq!(s.own_bundle_pushed(&node).unwrap(), None);
-        s.own_bundle_pushed_set(&node, &[1; 32]).unwrap();
-        assert_eq!(s.own_bundle_pushed(&node).unwrap(), Some([1; 32]));
+        s.own_bundle_pushed_set(&node, &first).unwrap();
+        assert_eq!(s.own_bundle_pushed(&node).unwrap(), Some(first));
         assert_eq!(s.own_bundle_pushed(&other).unwrap(), None);
-        s.own_bundle_pushed_set(&node, &[2; 32]).unwrap();
-        assert_eq!(s.own_bundle_pushed(&node).unwrap(), Some([2; 32]));
+        s.own_bundle_pushed_set(&node, &second).unwrap();
+        assert_eq!(s.own_bundle_pushed(&node).unwrap(), Some(second));
+        assert!(s.own_bundle_pushed_forget(&node).unwrap());
+        assert!(!s.own_bundle_pushed_forget(&node).unwrap());
+        assert_eq!(s.own_bundle_pushed(&node).unwrap(), None);
     }
 
     fn last_used(store: &Store, n: u8) -> i64 {
