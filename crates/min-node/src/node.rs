@@ -1597,6 +1597,7 @@ pub async fn node_loop<T: Transport>(
                     // pushed its mail, so a neighbour is its cue to pull.
                     // Only with a live path: without one the node's
                     // announce opens it and starts the sync by itself.
+                    // TASK-818: it also ends the pause of a failed sync.
                     if env.config.propagation.node_dest().is_some_and(|node| {
                         state
                             .paths
