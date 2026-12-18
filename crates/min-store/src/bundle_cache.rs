@@ -227,6 +227,31 @@ impl Store {
             .query_row("SELECT count(*) FROM pq_bundle_cache", [], |row| row.get(0))?;
         Ok(usize::try_from(rows).unwrap_or(usize::MAX))
     }
+
+    /// TASK-827, client side: the signed prekey (X25519 half) of the own
+    /// bundle storage node `node` proved it took; `None` for a node never
+    /// pushed to.
+    pub fn own_bundle_pushed(&self, node: &[u8; ADDRESS_LEN]) -> Result<Option<[u8; 32]>> {
+        let spk: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT spk FROM own_bundle_pushed WHERE node = ?1",
+                params![&node[..]],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(spk.and_then(|spk| spk.as_slice().try_into().ok()))
+    }
+
+    /// TASK-827, client side: remember [`Self::own_bundle_pushed`] of `node`.
+    pub fn own_bundle_pushed_set(&self, node: &[u8; ADDRESS_LEN], spk: &[u8; 32]) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO own_bundle_pushed (node, spk) VALUES (?1, ?2) \
+             ON CONFLICT(node) DO UPDATE SET spk = excluded.spk",
+            params![&node[..], &spk[..]],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -251,6 +276,19 @@ mod tests {
 
     fn store() -> Store {
         Store::open_in_memory().unwrap()
+    }
+
+    /// TASK-827: the pushed mark is per node, and a later prekey replaces it.
+    #[test]
+    fn own_bundle_pushed_is_kept_per_node() {
+        let s = store();
+        let (node, other) = ([0x11; ADDRESS_LEN], [0x22; ADDRESS_LEN]);
+        assert_eq!(s.own_bundle_pushed(&node).unwrap(), None);
+        s.own_bundle_pushed_set(&node, &[1; 32]).unwrap();
+        assert_eq!(s.own_bundle_pushed(&node).unwrap(), Some([1; 32]));
+        assert_eq!(s.own_bundle_pushed(&other).unwrap(), None);
+        s.own_bundle_pushed_set(&node, &[2; 32]).unwrap();
+        assert_eq!(s.own_bundle_pushed(&node).unwrap(), Some([2; 32]));
     }
 
     fn last_used(store: &Store, n: u8) -> i64 {

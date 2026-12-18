@@ -472,6 +472,7 @@ impl EventSink {
             C::BusySent => &m.bundle_busy_sent,
             C::BusyHeard => &m.bundle_busy_heard,
             C::MemberAsked => &m.bundle_member_asked,
+            C::OwnPushed => &m.bundle_own_pushed,
         };
         field.fetch_add(1, Ordering::Relaxed);
     }

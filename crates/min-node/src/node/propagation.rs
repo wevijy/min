@@ -1674,6 +1674,8 @@ pub(super) async fn advance_sync_response<T: Transport>(
         emit(events_tx, fail(parsed.status.reason().to_string()));
         return;
     }
+    // TASK-827: the node said yes; the own bundle owed on this Link goes now.
+    super::client_channel::push_owed_bundle(link_id, transport, events_tx, state).await;
 
     match parsed.op {
         // TASK-618: never awaited (`send_mailbox_done`), so never here.

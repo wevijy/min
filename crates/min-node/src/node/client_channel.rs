@@ -705,7 +705,8 @@ pub(super) async fn start_sync<T: Transport>(
                 status: crate::events::PropagationSyncStatus::Requested,
             },
         );
-        push_own_bundle(link_id, node, transport, state).await;
+        // TASK-827: the own bundle waits for the node's answer.
+        state.bundles.bundle_relay.owe_push(link_id, node);
         state.bundles.bundle_relay.sync_link = Some(link_id);
         super::bundle_relay::ask_storage_node(
             tokio::time::Instant::now(),
@@ -728,17 +729,28 @@ pub(super) async fn start_sync<T: Transport>(
 }
 
 /// TASK-170 §3.0: this node's own bundle onto its storage node over the sync
-/// Link, unless the node holds this part B already. Untracked: the node
-/// gives no verdict on it. A push lost in transit is not pushed again until
-/// the next part B or a restart; the node serves its previous row meanwhile,
-/// while a sender would still take it.
-async fn push_own_bundle<T: Transport>(
+/// Link, unless the node holds its prekey already. TASK-827: only once the
+/// node answered the list request yes (`advance_sync_response`), so a node
+/// that refuses this client gets no bundle; and the node's proof of the
+/// Resource is what is remembered, on disk, so a restart does not push it
+/// again. The node gives no verdict beyond the proof; a push lost in transit
+/// goes again at the next sync.
+pub(super) async fn push_owed_bundle<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
-    node: [u8; ADDRESS_LEN],
     transport: &T,
+    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    let Some(own) = state.bundles.bundle_relay.push_for(&node).cloned() else {
+    let Some(node) = state.bundles.bundle_relay.take_owed(&link_id) else {
+        return;
+    };
+    let held = state
+        .store
+        .own_bundle_pushed(&node)
+        .inspect_err(|e| warn!(error = %e, "TASK-827: pushed mark unreadable — pushing"))
+        .ok()
+        .flatten();
+    let Some(own) = state.bundles.bundle_relay.push_for(held).cloned() else {
         return;
     };
     let (Some(role), Some(key)) = (
@@ -755,14 +767,21 @@ async fn push_own_bundle<T: Transport>(
             ResourceLinkContext::new(key, link_id, role, state.link_registry.mtu(&link_id))
         });
     rctx.set_rtt(state.link_registry.rtt(&link_id));
+    let token = own.push_token(&node);
     for attempt in 0..CLIENT_SEND_ATTEMPTS {
-        match rctx.start_send_untracked(&own.wire, &random4(), &random4()) {
+        match rctx.start_send_watched(&own.wire, &random4(), &random4(), token) {
             Ok(adv) => {
                 if let Some((ctx, payload)) = adv {
                     let pkt = DataPacket::new_for_link(link_id, payload, ctx);
                     transport.broadcast(pkt.to_bytes()).await;
                 }
-                state.bundles.bundle_relay.note_pushed(node, own.digest);
+                state
+                    .bundles
+                    .bundle_relay
+                    .note_pushed(node, token, own.spk());
+                if let Some(sink) = events_tx {
+                    sink.note_bundle_relay(crate::bundle_relay::RelayCounter::OwnPushed);
+                }
                 info!(
                     node = %hex::encode(node),
                     link_id = %hex::encode(link_id),
@@ -776,6 +795,26 @@ async fn push_own_bundle<T: Transport>(
             Err(e) => warn!(error = %e, "TASK-170: bundle push start_send failed"),
         }
     }
+}
+
+/// TASK-827: the storage node proved the own bundle watched under `token`:
+/// remember on disk that it holds this prekey. `false` for a token of
+/// another send.
+pub(super) fn on_own_bundle_proved(
+    token: &[u8; crate::resource_session::WATCH_TOKEN_LEN],
+    state: &mut NodeLoopState,
+) -> bool {
+    let Some((node, spk)) = state.bundles.bundle_relay.on_push_proved(token) else {
+        return false;
+    };
+    match state.store.own_bundle_pushed_set(&node, &spk) {
+        Ok(()) => info!(
+            node = %hex::encode(node),
+            "TASK-827: the storage node proved the own bundle"
+        ),
+        Err(e) => warn!(error = %e, "TASK-827: pushed mark not written — next sync pushes again"),
+    }
+    true
 }
 
 /// `P2-A.2` after the upgrade: the stored envelope goes to the recipient as

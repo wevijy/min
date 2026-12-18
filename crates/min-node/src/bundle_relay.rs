@@ -27,6 +27,7 @@ use thiserror::Error;
 use tokio::time::Instant;
 
 use crate::pq_bundle_session::PQ_BUNDLE_PULL_TTL;
+use crate::resource_session::WATCH_TOKEN_LEN;
 
 /// Rows of the bundle cache on a phone (about 7 MB).
 pub const BUNDLE_CACHE_MAX_PHONE: usize = 1024;
@@ -179,7 +180,7 @@ pub fn keep_bound(
 #[derive(Debug, Clone)]
 pub struct OwnCached {
     pub wire: Vec<u8>,
-    /// SHA-256 of part B: what a node was last pushed is told by it.
+    /// SHA-256 of part B: names this build, whose freshness is random.
     pub digest: [u8; 32],
     /// The SPK it carries; a new current epoch makes it stale.
     spk_x25519: [u8; 32],
@@ -210,6 +211,25 @@ impl OwnCached {
     pub fn is_stale(&self, own: &OfflinePrekeyStore) -> bool {
         self.spk_x25519 != own.current().x25519_pub
     }
+
+    /// TASK-827: the signed prekey this answer carries (its X25519 half),
+    /// what a storage node is remembered to hold: every build of the same
+    /// epoch carries it, whatever its freshness.
+    pub fn spk(&self) -> [u8; 32] {
+        self.spk_x25519
+    }
+
+    /// TASK-827: the token the push of this build onto `node` is watched
+    /// under, so the node's proof names the node and the build.
+    pub fn push_token(&self, node: &[u8; ADDRESS_LEN]) -> [u8; WATCH_TOKEN_LEN] {
+        let mut token = [0u8; WATCH_TOKEN_LEN];
+        let hash = Sha256::new()
+            .chain_update(self.digest)
+            .chain_update(node)
+            .finalize();
+        token.copy_from_slice(&hash[..WATCH_TOKEN_LEN]);
+        token
+    }
 }
 
 /// The node's state of step 4c.
@@ -217,9 +237,15 @@ impl OwnCached {
 pub struct RelayState {
     /// This node's own answer, rebuilt when its epoch moves.
     pub own: Option<OwnCached>,
-    /// Per storage node, the digest of part B last pushed onto it. In
-    /// memory: after a restart the client pushes again.
-    pushed: HashMap<[u8; ADDRESS_LEN], [u8; 32]>,
+    /// TASK-827: the push owed to a storage node, by the sync Link it is
+    /// owed on: it goes once the node answers the list request yes, so a
+    /// node that refuses this client is not handed the bundle.
+    owed: Option<([u8; 16], [u8; ADDRESS_LEN])>,
+    /// TASK-827: pushes waiting for the node's proof, by watch token: the
+    /// node and the prekey. Only a proved push is remembered, on disk
+    /// (`Store::own_bundle_pushed`): a push lost on the way goes again at
+    /// the next sync instead of waiting out the epoch.
+    proving: HashMap<[u8; WATCH_TOKEN_LEN], ([u8; ADDRESS_LEN], [u8; 32])>,
     /// The storage node's sync Link, the leg the node is asked on.
     pub sync_link: Option<[u8; 16]>,
     /// Questions to the storage node, by the address asked about.
@@ -234,17 +260,47 @@ pub struct RelayState {
 }
 
 impl RelayState {
-    /// The push owed to `node`: this node's answer, unless `node` already
-    /// holds its part B.
-    pub fn push_for(&self, node: &[u8; ADDRESS_LEN]) -> Option<&OwnCached> {
-        self.own
-            .as_ref()
-            .filter(|own| self.pushed.get(node) != Some(&own.digest))
+    /// The push owed to a node that holds the bundle with the prekey
+    /// `held`: this node's answer, unless it carries that prekey.
+    pub fn push_for(&self, held: Option<[u8; 32]>) -> Option<&OwnCached> {
+        self.own.as_ref().filter(|own| held != Some(own.spk_x25519))
     }
 
-    /// `node` took the push of part B with `digest`.
-    pub fn note_pushed(&mut self, node: [u8; ADDRESS_LEN], digest: [u8; 32]) {
-        self.pushed.insert(node, digest);
+    /// TASK-827: the push to `node` is owed on its sync Link `link_id`, once
+    /// the node answers yes; an earlier debt on another Link is dropped.
+    pub fn owe_push(&mut self, link_id: [u8; 16], node: [u8; ADDRESS_LEN]) {
+        self.owed = Some((link_id, node));
+    }
+
+    /// TASK-827: the node the push is owed to on `link_id`, once: the debt
+    /// is paid by taking it.
+    pub fn take_owed(&mut self, link_id: &[u8; 16]) -> Option<[u8; ADDRESS_LEN]> {
+        let (owed_on, node) = self.owed?;
+        (owed_on == *link_id).then(|| {
+            self.owed = None;
+            node
+        })
+    }
+
+    /// TASK-827: the push of the bundle with prekey `spk` onto `node` went
+    /// out under `token`; an earlier unproved push to `node` is given up.
+    pub fn note_pushed(
+        &mut self,
+        node: [u8; ADDRESS_LEN],
+        token: [u8; WATCH_TOKEN_LEN],
+        spk: [u8; 32],
+    ) {
+        self.proving.retain(|_, (to, _)| *to != node);
+        self.proving.insert(token, (node, spk));
+    }
+
+    /// TASK-827: the node and the prekey of the push `token` watched, once
+    /// its node proved it; `None` for a token of another send.
+    pub fn on_push_proved(
+        &mut self,
+        token: &[u8; WATCH_TOKEN_LEN],
+    ) -> Option<([u8; ADDRESS_LEN], [u8; 32])> {
+        self.proving.remove(token)
     }
 
     /// A 1-1 send to `peer` waits for its bundle from `now`; an earlier
@@ -415,6 +471,8 @@ pub enum RelayCounter {
     BusyHeard,
     /// A member of a shared group asked about a waiting peer.
     MemberAsked,
+    /// TASK-827: this node's own bundle pushed onto its storage node.
+    OwnPushed,
 }
 
 #[cfg(test)]
@@ -574,14 +632,19 @@ mod tests {
     fn a_node_is_pushed_once_per_part_b_and_again_after_rotation() {
         let mut c = client();
         let mut relay = RelayState::default();
-        assert!(relay.push_for(&NODE).is_none(), "nothing built yet");
+        assert!(relay.push_for(None).is_none(), "nothing built yet");
         relay.own = Some(OwnCached::build(&c.me, &c.dest, &c.own));
-        let digest = relay.push_for(&NODE).expect("first push").digest;
-        relay.note_pushed(NODE, digest);
-        assert!(relay.push_for(&NODE).is_none(), "the node holds it");
+        let own = relay.push_for(None).expect("first push").clone();
+        let token = own.push_token(&NODE);
+        relay.note_pushed(NODE, token, own.spk());
+        assert_eq!(relay.on_push_proved(&token), Some((NODE, own.spk())));
+        assert_eq!(relay.on_push_proved(&token), None, "proved once");
+        let held = Some(own.spk());
+        assert!(relay.push_for(held).is_none(), "the node holds it");
+        relay.own = Some(OwnCached::build(&c.me, &c.dest, &c.own));
         assert!(
-            relay.push_for(&[0x78; ADDRESS_LEN]).is_some(),
-            "another node"
+            relay.push_for(held).is_none(),
+            "a rebuild of the same epoch, as after a restart"
         );
 
         let own = relay.own.as_ref().unwrap();
@@ -589,7 +652,23 @@ mod tests {
         c.own.rotate_if_due(NOW + PREKEY_ROTATION_PERIOD_SECS);
         assert!(own.is_stale(&c.own), "a new epoch");
         relay.own = Some(OwnCached::build(&c.me, &c.dest, &c.own));
-        assert!(relay.push_for(&NODE).is_some(), "a new part B is pushed");
+        assert!(relay.push_for(held).is_some(), "a new part B is pushed");
+    }
+
+    /// TASK-827: the push is owed on the sync Link it was owed on, once.
+    #[test]
+    fn a_push_is_owed_once_on_its_own_link() {
+        let mut relay = RelayState::default();
+        let (link, other) = ([1; 16], [2; 16]);
+        assert_eq!(relay.take_owed(&link), None, "nothing owed");
+        relay.owe_push(link, NODE);
+        assert_eq!(relay.take_owed(&other), None, "another Link");
+        assert_eq!(relay.take_owed(&link), Some(NODE));
+        assert_eq!(relay.take_owed(&link), None, "paid");
+        relay.owe_push(link, NODE);
+        relay.owe_push(other, NODE);
+        assert_eq!(relay.take_owed(&link), None, "a later Link took it over");
+        assert_eq!(relay.take_owed(&other), Some(NODE));
     }
 
     #[test]

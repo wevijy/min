@@ -439,6 +439,8 @@ pub struct Metrics {
     pub bundle_busy_heard: AtomicU64,
     /// TASK-170 §3.0 order item 3: a member of a shared group asked about a waiting peer.
     pub bundle_member_asked: AtomicU64,
+    /// TASK-827 at the client: its own bundle pushed onto its storage node.
+    pub bundle_own_pushed: AtomicU64,
     /// TASK-209: a roster invite pushed again while its question is open.
     pub roster_invite_repeat: AtomicU64,
     /// TASK-209: a roster invite refused, its owner or all owners at their open questions.
@@ -1073,6 +1075,7 @@ impl Metrics {
             bundle_busy_sent: self.bundle_busy_sent.load(Ordering::Relaxed),
             bundle_busy_heard: self.bundle_busy_heard.load(Ordering::Relaxed),
             bundle_member_asked: self.bundle_member_asked.load(Ordering::Relaxed),
+            bundle_own_pushed: self.bundle_own_pushed.load(Ordering::Relaxed),
             roster_invite_repeat: self.roster_invite_repeat.load(Ordering::Relaxed),
             roster_invite_refused: self.roster_invite_refused.load(Ordering::Relaxed),
             needs_bundle_queued: self.needs_bundle_queued.load(Ordering::Relaxed),
@@ -1480,6 +1483,8 @@ pub struct MetricsSnapshot {
     pub bundle_busy_heard: u64,
     /// Times a member of a shared group was asked about a waiting peer's bundle.
     pub bundle_member_asked: u64,
+    /// Pushes of this node's own bundle onto its storage node.
+    pub bundle_own_pushed: u64,
     /// Roster invites pushed again while their question is still open.
     pub roster_invite_repeat: u64,
     /// Roster invites refused because their owners are at their limit of open questions.

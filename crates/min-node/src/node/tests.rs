@@ -10789,8 +10789,11 @@ mod pair_carry_direct_tests {
     }
 
     /// TASK-170 §3.0: the sync leg pushes this node's own bundle onto the
-    /// storage node once per part B; the next sync to the same node pushes
-    /// nothing, a new part B goes again. B's end stands in for the node's.
+    /// storage node once per prekey; the next sync to the same node pushes
+    /// nothing, a new prekey goes again. B's end stands in for the node's.
+    /// TASK-827: the push waits for the node's yes to the list request, and
+    /// only the node's proof marks it held, on disk, so a rebuild of the
+    /// same epoch (an app start) pushes nothing either.
     #[tokio::test]
     async fn a_sync_leg_pushes_the_own_bundle_once_per_part_b() {
         let mut scene = Scene::new();
@@ -10805,7 +10808,9 @@ mod pair_carry_direct_tests {
             crate::bundle_relay::OwnCached::build(&scene.alice, &scene.alice_dest, &own_prekeys);
         scene.state.bundles.bundle_relay.own = Some(own.clone());
         let node = scene.bob_dest.hash;
-        let sync = |scene: &mut Scene| {
+        // A sync leg up to the node's yes: the list request, then what the
+        // yes does with the push (`advance_sync_response`).
+        async fn sync_and_yes(scene: &mut Scene, link_id: [u8; 16], node: [u8; ADDRESS_LEN]) {
             scene.state.propagation.sync_links.clear();
             scene.state.client_legs.hold(
                 link_id,
@@ -10816,24 +10821,33 @@ mod pair_carry_direct_tests {
                     unnamed: false,
                 },
             );
-        };
-        sync(&mut scene);
-        super::client_channel::on_upgraded(
-            link_id,
-            Clock::real(),
-            &scene.out,
-            &scene.sink,
-            &mut scene.state,
-        )
-        .await;
-        assert_eq!(scene.assemble_at_b(link_id, b_key), vec![own.wire.clone()]);
-        assert_eq!(
-            scene.state.bundles.bundle_relay.sync_link,
-            Some(link_id),
-            "the node is asked on this Link"
-        );
+            super::client_channel::on_upgraded(
+                link_id,
+                Clock::real(),
+                &scene.out,
+                &scene.sink,
+                &mut scene.state,
+            )
+            .await;
+            super::client_channel::push_owed_bundle(
+                link_id,
+                &scene.out,
+                &scene.sink,
+                &mut scene.state,
+            )
+            .await;
+        }
 
-        sync(&mut scene);
+        scene.state.propagation.sync_links.clear();
+        scene.state.client_legs.hold(
+            link_id,
+            crate::client_channel::ClientLeg::Sync {
+                my_dest: scene.alice_dest.hash,
+                node,
+                response_wait: std::time::Duration::from_secs(30),
+                unnamed: false,
+            },
+        );
         super::client_channel::on_upgraded(
             link_id,
             Clock::real(),
@@ -10844,22 +10858,47 @@ mod pair_carry_direct_tests {
         .await;
         assert!(
             scene.assemble_at_b(link_id, b_key).is_empty(),
-            "the node holds this part B"
+            "the push waits for the node's yes"
+        );
+        assert_eq!(
+            scene.state.bundles.bundle_relay.sync_link,
+            Some(link_id),
+            "the node is asked on this Link"
+        );
+        super::client_channel::push_owed_bundle(link_id, &scene.out, &scene.sink, &mut scene.state)
+            .await;
+        assert_eq!(scene.assemble_at_b(link_id, b_key), vec![own.wire.clone()]);
+        assert!(super::client_channel::on_own_bundle_proved(
+            &own.push_token(&node),
+            &mut scene.state
+        ));
+        assert_eq!(
+            scene.state.store.own_bundle_pushed(&node).unwrap(),
+            Some(own.spk())
+        );
+
+        sync_and_yes(&mut scene, link_id, node).await;
+        assert!(
+            scene.assemble_at_b(link_id, b_key).is_empty(),
+            "the node holds this prekey"
+        );
+
+        scene.state.bundles.bundle_relay.own = Some(crate::bundle_relay::OwnCached::build(
+            &scene.alice,
+            &scene.alice_dest,
+            &own_prekeys,
+        ));
+        sync_and_yes(&mut scene, link_id, node).await;
+        assert!(
+            scene.assemble_at_b(link_id, b_key).is_empty(),
+            "a rebuild of the same epoch, as at an app start"
         );
 
         own_prekeys.rotate_if_due(Clock::real().unix_secs() + PREKEY_ROTATION_PERIOD_SECS);
         let rotated =
             crate::bundle_relay::OwnCached::build(&scene.alice, &scene.alice_dest, &own_prekeys);
         scene.state.bundles.bundle_relay.own = Some(rotated.clone());
-        sync(&mut scene);
-        super::client_channel::on_upgraded(
-            link_id,
-            Clock::real(),
-            &scene.out,
-            &scene.sink,
-            &mut scene.state,
-        )
-        .await;
+        sync_and_yes(&mut scene, link_id, node).await;
         assert_eq!(scene.assemble_at_b(link_id, b_key), vec![rotated.wire]);
     }
 
