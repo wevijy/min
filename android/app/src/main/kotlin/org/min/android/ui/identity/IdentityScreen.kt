@@ -81,6 +81,8 @@ import org.min.android.ui.settings.settingTag
 import org.min.android.ui.takeWithoutSplitting
 import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
+import org.min.android.media.encodeLargePhoto
+import org.min.android.ui.chat.ProfilePhotoViewerDialog
 
 /**
  * TASK-674 (1.1, decision 4), TASK-764: "Account" — the profile and all a
@@ -178,6 +180,16 @@ private fun ProfileSection(
     // are different troubles and get different words.
     var avatarError by remember(name) { mutableStateOf<Int?>(null) }
     val photoScope = rememberCoroutineScope()
+    // TASK-830: the full photo and the large one, read from their sealed
+    // files off the main thread; with them the avatar opens full screen.
+    var ownPhoto by remember(name) { mutableStateOf<Pair<ByteArray, ByteArray?>?>(null) }
+    var viewingOwn by rememberSaveable(name) { mutableStateOf(false) }
+    LaunchedEffect(name) {
+        ownPhoto = withContext(Dispatchers.IO) {
+            val photos = ProfilePhotoStore.of(appContext, profileStore)
+            photos.photo(name)?.let { it to photos.large(name) }
+        }
+    }
     // TASK-402: the picked picture on the crop screen; not saveable — a
     // bitmap, and the grant to re-read it dies with the process.
     var cropping by remember(name) { mutableStateOf<Bitmap?>(null) }
@@ -201,19 +213,27 @@ private fun ProfileSection(
     fun framed(picture: Bitmap, framing: PhotoFraming) {
         cropping = null
         photoScope.launch {
-            val (micro, full) = withContext(Dispatchers.IO) {
+            val (micro, full, large) = withContext(Dispatchers.IO) {
                 // TASK-213: the ceiling is an FFI call — here, not in composition.
                 val avatarCap = MinApp.from(appContext).nodeRepository.avatarMaxBytes().toInt()
                 val square = framing.square
                 val cut = cutSquare(picture, framing.quarterTurns, square.left, square.top, square.side)
                 val micro = encodeAvatarSquare(cut, avatarCap)
                 val full = if (micro is AvatarEncoding.Fits) encodeFullPhoto(cut) else null
+                // TASK-830: the large photo, of the same square, opened full screen.
+                val large = if (full != null) encodeLargePhoto(cut) else null
                 val photos = ProfilePhotoStore.of(appContext, profileStore)
-                if (full != null) photos.setPhoto(name, full.bytes) else photos.remove(name)
+                if (full != null) {
+                    photos.setPhoto(name, full.bytes)
+                    photos.setLarge(name, large?.bytes)
+                } else {
+                    photos.remove(name)
+                }
                 // TASK-402: contacts of a pair pull it from the node.
-                MinApp.from(appContext).setProfilePhotoAsync(name, full?.bytes)
-                micro to full
+                MinApp.from(appContext).setProfilePhotoAsync(name, full?.bytes, large?.bytes)
+                Triple(micro, full, large)
             }
+            ownPhoto = full?.let { it.bytes to large?.bytes }
             avatarError = when (micro) {
                 is AvatarEncoding.Fits -> {
                     avatarPhoto = micro.bytes
@@ -239,6 +259,7 @@ private fun ProfileSection(
         photo = avatarPhoto,
         color = avatarColor,
         onPhoto = onPhoto,
+        onOpen = ownPhoto?.let { { viewingOwn = true } },
     )
     SettingsGroup(label = stringResource(R.string.account_profile)) {
         SettingsRow(
@@ -328,13 +349,27 @@ private fun ProfileSection(
                 profileStore.setAvatarPhoto(name, null)
                 // TASK-402: the full photo goes with the micro one.
                 photoScope.launch { withContext(Dispatchers.IO) { ProfilePhotoStore.of(appContext, profileStore).remove(name) } }
-                MinApp.from(appContext).setProfilePhotoAsync(name, null)
+                ownPhoto = null
+                MinApp.from(appContext).setProfilePhotoAsync(name, null, null)
             },
             onDismiss = { showPhoto = false },
         )
     }
     cropping?.let { picture ->
         PhotoCropDialog(picture, onDone = { framed(picture, it) }, onCancel = { cropping = null })
+    }
+    val own = ownPhoto
+    if (viewingOwn && own != null) {
+        ProfilePhotoViewerDialog(
+            name,
+            photo = own.first,
+            large = own.second,
+            onClose = { viewingOwn = false },
+            onChange = {
+                viewingOwn = false
+                showPhoto = true
+            },
+        )
     }
     if (showColorSheet) {
         AvatarColorSheet(
@@ -360,6 +395,7 @@ private fun ProfileHeader(
     photo: ByteArray?,
     color: AvatarColor?,
     onPhoto: () -> Unit,
+    onOpen: (() -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -367,13 +403,15 @@ private fun ProfileHeader(
             .padding(horizontal = MinSpacing.s16, vertical = MinSpacing.s8),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        val photoLabel = stringResource(R.string.account_photo)
+        // TASK-830: with a full photo the avatar opens it, as in Telegram;
+        // changing it is the viewer's camera, and the «Фото профиля» row.
+        val photoLabel = stringResource(if (onOpen != null) R.string.profile_photo_open else R.string.account_photo)
         // The camera mark sits on the avatar's lower right edge, inside its box.
         Box(modifier = Modifier.size(HeaderAvatar + CameraOverhang)) {
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .clickable(role = Role.Button, onClickLabel = photoLabel, onClick = onPhoto),
+                    .clickable(role = Role.Button, onClickLabel = photoLabel, onClick = onOpen ?: onPhoto),
             ) {
                 Avatar(name = name, size = HeaderAvatar, hueOverride = hueOverride, photo = photo, color = color)
             }

@@ -64,4 +64,25 @@ class ProfilePhotoStoreTest {
         assertNull(photos.photo("Alicia"))
         assertEquals("nothing left behind", 0, tmp.root.listFiles()!!.size)
     }
+
+    /** TASK-830: the large photo lives beside the full one, sealed, and moves and goes with it. */
+    @Test
+    fun the_large_photo_follows_the_full_one() {
+        val photos = store()
+        val large = ByteArray(90_000) { (it * 17).toByte() }
+        photos.setPhoto("Alice", photo)
+        assertTrue(photos.setLarge("Alice", large))
+        assertArrayEquals(large, photos.large("Alice"))
+        assertArrayEquals("the full photo is untouched", photo, photos.photo("Alice"))
+        assertFalse("no name in the file names", tmp.root.listFiles()!!.any { it.name.contains("Alice") })
+        photos.move("Alice", "Alicia")
+        assertNull(photos.large("Alice"))
+        assertArrayEquals("the large one moved too", large, photos.large("Alicia"))
+        assertTrue(photos.setLarge("Alicia", null))
+        assertNull("set to none", photos.large("Alicia"))
+        photos.setLarge("Alicia", large)
+        photos.remove("Alicia")
+        assertNull(photos.large("Alicia"))
+        assertEquals("nothing left behind", 0, tmp.root.listFiles()!!.size)
+    }
 }

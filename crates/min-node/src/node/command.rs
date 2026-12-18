@@ -802,11 +802,16 @@ pub(super) async fn handle_command<T: Transport>(
             super::visible::start(minutes, clock, transport, events_tx, state).await
         }
         NodeCommand::StopVisible => super::visible::stop(transport, events_tx, state).await,
-        NodeCommand::SetProfilePhoto { photo } => {
+        NodeCommand::SetProfilePhoto { photo, large } => {
             // TASK-402: contacts told the old version are told the new one.
-            if state.photos.set_mine(photo) {
+            if state.photos.set_mine(photo, large) {
                 state.profile_push.changed();
             }
+        }
+        NodeCommand::WantContactPhotoLarge { peer_hash } => {
+            // TASK-830: asked now, not at the next outbox tick: a person waits.
+            state.photos.want_large(peer_hash);
+            super::photo::pull_due(clock, transport, state).await;
         }
         NodeCommand::ContactPhotoHeld { peer_hash, hash } => state.photos.held(peer_hash, hash),
         NodeCommand::SetPublicCardSecret { secret } => {

@@ -64,6 +64,9 @@
     <string name="profile_avatar_lightness">Светлота</string>
     <string name="profile_set_photo">Выбрать фото</string>
     <string name="profile_clear_photo">Убрать фото</string>
+    <!-- TASK-830: one's own photo full screen, and the avatar that opens it. -->
+    <string name="profile_photo_change">Изменить фото</string>
+    <string name="profile_photo_open">Открыть фото</string>
     <string name="profile_photo_too_big">Фото слишком большое даже после сжатия. Выберите другое.</string>
     <string name="profile_photo_unreadable">Не удалось открыть это изображение: его формат не читается. Выберите другое фото</string>
 

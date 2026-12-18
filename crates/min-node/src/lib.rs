@@ -14,8 +14,9 @@
 /// not a copy of the number: `min-ffi` (and through it Kotlin) must compress the picture
 /// to THE SAME boundary from which the packet budget in `min-lxmf` was computed.
 pub use min_lxmf::MAX_AVATAR_BYTES;
-/// TASK-402: the full profile photo's ceiling and the length of its version hash.
-pub use min_lxmf::{MAX_PHOTO_BYTES, PHOTO_HASH_LEN};
+/// TASK-402: the full profile photo's ceiling and the length of its version
+/// hash; TASK-830: the large photo's ceiling.
+pub use min_lxmf::{MAX_LARGE_PHOTO_BYTES, MAX_PHOTO_BYTES, PHOTO_HASH_LEN};
 // TASK-361: the FFI draws the pair-report code at this length.
 /// TASK-384: the cleartext flag of a delivery-ACK frame, so `min-sim` scenes
 /// tell an ACK from other ratchet frames on the wire.

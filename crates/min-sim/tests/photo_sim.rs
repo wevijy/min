@@ -12,6 +12,13 @@
 //!   Link itself is alive (control: the keepalive is echoed).
 //! - `explore_photo_bytes` (`--run-ignored only`): the bytes one pull costs
 //!   on the air, and what the version beside the profile costs.
+//! - `large_photo_pulled_only_on_request_once_per_version` (TASK-830): the
+//!   large photo (opened full screen) leaves A only when B asks for it,
+//!   once per version, and a new version's large photo again only on a tap.
+//! - `large_photo_only_to_paired_contacts` (TASK-830): a stranger asking for
+//!   the large photo gets nothing; the contact gets it (control).
+//! - `explore_large_photo_bytes` (`--run-ignored only`): what one tap costs
+//!   on the air.
 //!
 //! AC#4 (not over a LoRa-only path) has no test: the node cannot tell such
 //! a path (`node::photo` module docs).
@@ -140,6 +147,7 @@ async fn photo_pulled_once_per_version() {
         A,
         NodeCommand::SetProfilePhoto {
             photo: Some(p1.clone()),
+            large: None,
         },
     )
     .await;
@@ -166,6 +174,7 @@ async fn photo_pulled_once_per_version() {
         A,
         NodeCommand::SetProfilePhoto {
             photo: Some(p2.clone()),
+            large: None,
         },
     )
     .await;
@@ -242,11 +251,40 @@ async fn photo_only_to_paired_contacts() {
         A,
         NodeCommand::SetProfilePhoto {
             photo: Some(p1.clone()),
+            large: None,
         },
     )
     .await;
     let mut seen = Vec::new();
     pump(&mut run, STEP, &mut seen).await;
+    let (echoes, resources) = stranger_asks(&mut run, a, a_key, version_hash(&p1).to_vec()).await;
+    pump(&mut run, Duration::from_secs(1), &mut seen).await;
+    let b_got = photos_at_b(&seen, a);
+    run.shutdown().await;
+    assert_eq!(
+        echoes, 1,
+        "the stranger's Link must be alive, or the scene tests nothing"
+    );
+    assert_eq!(b_got, vec![p1], "the contact must get the photo (control)");
+    assert_eq!(resources, 0, "A served its photo to a stranger");
+}
+
+/// The version hash of `photo`, as `min:photo` names it.
+fn version_hash(photo: &[u8]) -> [u8; 16] {
+    let mut hash = [0u8; 16];
+    hash.copy_from_slice(&min_identity::full_hash(photo)[..16]);
+    hash
+}
+
+/// A raw neighbour, no contact of A, raises a Link to A's permanent
+/// address and asks `min:photo` with `data`. The keepalives A echoes on
+/// that Link and the Resources it offers there.
+async fn stranger_asks(
+    run: &mut SimRun,
+    a: [u8; ADDRESS_LEN],
+    a_key: [u8; 64],
+    data: Vec<u8>,
+) -> (usize, usize) {
     let (probe_id, mut probe) = run.net.add_node();
     run.net
         .connect_via(A, probe_id, radio(), InterfaceKind::Ble);
@@ -259,15 +297,13 @@ async fn photo_only_to_paired_contacts() {
     let (link_id, link_key) = raw_link(&mut probe, a_addr, a, a_key).await;
     let ping = min_node::link::state::build_keepalive_packet(link_id, &link_key);
     probe.send_to(a_addr, ping.to_bytes()).await.expect("ping");
-    let mut hash = [0u8; 16];
-    hash.copy_from_slice(&min_identity::full_hash(&p1)[..16]);
     let (ask, _) = min_node::link::state::build_request_packet(
         link_id,
         &link_key,
         min_node::link::state::LinkRole::Initiator.tx_dir(),
         1.0,
         min_packet::request::truncated_hash(b"min:photo"),
-        Some(hash.to_vec()),
+        Some(data),
     );
     probe.send_to(a_addr, ask.to_bytes()).await.expect("ask");
     let (mut echoes, mut resources) = (0, 0);
@@ -290,15 +326,176 @@ async fn photo_only_to_paired_contacts() {
         }
     })
     .await;
+    (echoes, resources)
+}
+
+/// The large photos B was told of A, with the version each belongs to.
+fn large_at_b(seen: &[(NodeId, NodeEvent)], a: [u8; ADDRESS_LEN]) -> Vec<([u8; 16], Vec<u8>)> {
+    seen.iter()
+        .filter_map(|(node, ev)| match ev {
+            NodeEvent::ContactPhotoLarge {
+                peer_hash,
+                version,
+                photo,
+            } if *node == B && *peer_hash == a => Some((*version, photo.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Bytes `who` put on the air from the tap's `from`-th transmission on.
+fn sent_by(run: &SimRun, who: NodeId, from: usize) -> usize {
+    run.net
+        .tapped_wire_from()
+        .iter()
+        .skip(from)
+        .filter(|(n, _, _)| *n == who)
+        .map(|(_, _, w)| w.len())
+        .sum()
+}
+
+/// The large photo of the scenes: incompressible, as a JPEG or WebP is.
+const LARGE_LEN: usize = 60_000;
+
+/// TASK-830: the large photo is pulled only when B asks for it (a tap), and
+/// once per version: a second tap while the first is out and a third after
+/// it arrived pull nothing. A new photo brings its full photo by itself and
+/// its large one again only on a tap.
+#[tokio::test(start_paused = true)]
+async fn large_photo_pulled_only_on_request_once_per_version() {
+    let scenario = pair_scene();
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config,
+    })
+    .expect("spawn");
+    run.net.tap_wire();
+    let a = run.nodes[A.0 as usize].dest_hash;
+    let (p1, l1) = (photo(1, 12_000), photo(11, LARGE_LEN));
+    let (p2, l2) = (photo(2, 9_000), photo(12, LARGE_LEN));
+    let want = NodeCommand::WantContactPhotoLarge { peer_hash: a };
+    command(
+        &run,
+        A,
+        NodeCommand::SetProfilePhoto {
+            photo: Some(p1.clone()),
+            large: Some(l1.clone()),
+        },
+    )
+    .await;
+    let mut seen = Vec::new();
+    pump(&mut run, STEP, &mut seen).await;
+    let a_sent_untapped = sent_by(&run, A, 0);
+    let full_first = photos_at_b(&seen, a);
+    let large_untapped = large_at_b(&seen, a).len();
+    // Two taps, the second while the first is out.
+    command(&run, B, want.clone()).await;
+    command(&run, B, want.clone()).await;
+    pump(&mut run, STEP, &mut seen).await;
+    let after_taps = large_at_b(&seen, a);
+    let mark = run.net.tapped_wire_from().len();
+    command(&run, B, want.clone()).await;
+    pump(&mut run, STEP, &mut seen).await;
+    let a_sent_third = sent_by(&run, A, mark);
+    let after_third = large_at_b(&seen, a).len();
+    command(
+        &run,
+        A,
+        NodeCommand::SetProfilePhoto {
+            photo: Some(p2.clone()),
+            large: Some(l2.clone()),
+        },
+    )
+    .await;
+    pump(&mut run, STEP, &mut seen).await;
+    let full_second = photos_at_b(&seen, a);
+    let large_untapped_second = large_at_b(&seen, a).len();
+    command(&run, B, want).await;
+    pump(&mut run, STEP, &mut seen).await;
+    let all = large_at_b(&seen, a);
+    run.shutdown().await;
+    assert_eq!(
+        full_first,
+        vec![p1.clone()],
+        "the full photo must come by itself (control)"
+    );
+    assert_eq!(large_untapped, 0, "B got the large photo with no tap");
+    assert!(
+        a_sent_untapped < LARGE_LEN,
+        "A put {a_sent_untapped} B on the air with no tap: the large photo went out unasked"
+    );
+    assert_eq!(
+        after_taps,
+        vec![(version_hash(&p1), l1.clone())],
+        "two taps must bring the large photo once"
+    );
+    assert_eq!(after_third, 1, "a tap after it arrived pulled it again");
+    assert!(
+        a_sent_third < LARGE_LEN,
+        "A put {a_sent_third} B on the air for a tap on a large photo B holds"
+    );
+    assert_eq!(
+        full_second,
+        vec![p1.clone(), p2.clone()],
+        "the new full photo must come by itself (control)"
+    );
+    assert_eq!(
+        large_untapped_second, 1,
+        "the new large photo came with no tap"
+    );
+    assert_eq!(
+        all,
+        vec![(version_hash(&p1), l1), (version_hash(&p2), l2)],
+        "the new large photo must come on a tap, once"
+    );
+}
+
+/// TASK-830: the large photo goes to contacts of a pair only, as the full
+/// one: a stranger asking for it by the exact version gets nothing, while
+/// the contact B gets it on a tap (control).
+#[tokio::test(start_paused = true)]
+async fn large_photo_only_to_paired_contacts() {
+    let scenario = pair_scene();
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &|id| {
+            let mut c = config(id);
+            c.announce.answers_permanent = true;
+            c
+        },
+    })
+    .expect("spawn");
+    let a = run.nodes[A.0 as usize].dest_hash;
+    let a_key = run.nodes[A.0 as usize].identity().public_bytes();
+    let (p1, l1) = (photo(1, 12_000), photo(11, LARGE_LEN));
+    command(
+        &run,
+        A,
+        NodeCommand::SetProfilePhoto {
+            photo: Some(p1.clone()),
+            large: Some(l1.clone()),
+        },
+    )
+    .await;
+    let mut seen = Vec::new();
+    pump(&mut run, STEP, &mut seen).await;
+    command(&run, B, NodeCommand::WantContactPhotoLarge { peer_hash: a }).await;
+    let mut ask = version_hash(&p1).to_vec();
+    ask.push(0x01);
+    let (echoes, resources) = stranger_asks(&mut run, a, a_key, ask).await;
     pump(&mut run, Duration::from_secs(1), &mut seen).await;
-    let b_got = photos_at_b(&seen, a);
+    let b_large = large_at_b(&seen, a);
     run.shutdown().await;
     assert_eq!(
         echoes, 1,
         "the stranger's Link must be alive, or the scene tests nothing"
     );
-    assert_eq!(b_got, vec![p1], "the contact must get the photo (control)");
-    assert_eq!(resources, 0, "A served its photo to a stranger");
+    assert_eq!(
+        b_large,
+        vec![(version_hash(&p1), l1)],
+        "the contact must get the large photo (control)"
+    );
+    assert_eq!(resources, 0, "A served its large photo to a stranger");
 }
 
 /// TASK-402: what the photo costs on the air — the pull of one version,
@@ -321,6 +518,7 @@ async fn explore_photo_bytes() {
                 A,
                 NodeCommand::SetProfilePhoto {
                     photo: Some(photo(1, 13_698)),
+                    large: None,
                 },
             )
             .await;
@@ -346,5 +544,56 @@ async fn explore_photo_bytes() {
             println!("  {ctx}: {n} packets, {b} B");
         }
         let _ = PktCtx::Nearby;
+    }
+}
+
+/// TASK-830: what one tap on the avatar costs on the air — the pull of the
+/// large photo — after the full photo is in place.
+#[tokio::test(start_paused = true)]
+#[ignore = "measurement, run by hand"]
+#[allow(clippy::print_stdout)]
+async fn explore_large_photo_bytes() {
+    let large_len: usize = std::env::var("LARGE_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(LARGE_LEN);
+    let scenario = pair_scene();
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config,
+    })
+    .expect("spawn");
+    run.net.tap_wire();
+    let a = run.nodes[A.0 as usize].dest_hash;
+    command(
+        &run,
+        A,
+        NodeCommand::SetProfilePhoto {
+            photo: Some(photo(1, 13_698)),
+            large: Some(photo(11, large_len)),
+        },
+    )
+    .await;
+    let mut seen = Vec::new();
+    pump(&mut run, STEP, &mut seen).await;
+    let mark = run.net.tapped_wire_from().len();
+    command(&run, B, NodeCommand::WantContactPhotoLarge { peer_hash: a }).await;
+    pump(&mut run, STEP, &mut seen).await;
+    let wire = run.net.tapped_wire_from();
+    let got = large_at_b(&seen, a).len();
+    run.shutdown().await;
+    let mut by_ctx = std::collections::BTreeMap::<String, (usize, usize)>::new();
+    for (who, ctx, w) in wire.iter().skip(mark) {
+        let e = by_ctx.entry(format!("{who:?} {ctx:?}")).or_default();
+        e.0 += 1;
+        e.1 += w.len();
+    }
+    let total: usize = wire.iter().skip(mark).map(|(_, _, w)| w.len()).sum();
+    println!(
+        "LARGE {large_len} B: tap costs {total} B in {} packets, large photos at B {got}",
+        wire.len() - mark
+    );
+    for (ctx, (n, b)) in by_ctx {
+        println!("  {ctx}: {n} packets, {b} B");
     }
 }

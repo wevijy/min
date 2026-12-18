@@ -155,12 +155,15 @@ internal fun ViewerTopBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                rememberViewerStamp(origin.timeMs),
-                color = ViewerInk2,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-            )
+            // TASK-830: a profile photo has no time of its own.
+            if (origin.timeMs != MediaOrigin.NO_TIME) {
+                Text(
+                    rememberViewerStamp(origin.timeMs),
+                    color = ViewerInk2,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                )
+            }
         }
         actions()
     }

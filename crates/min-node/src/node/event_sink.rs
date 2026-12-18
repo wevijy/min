@@ -1320,6 +1320,8 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         // Reliable (TASK-402): once per version; lost, the version is held
         // and not pulled again in this run.
         NodeEvent::ContactPhoto { .. } => (Band::Reliable, "ContactPhoto"),
+        // TASK-830: asked by a person, once per version in a run.
+        NodeEvent::ContactPhotoLarge { .. } => (Band::Reliable, "ContactPhotoLarge"),
         // TASK-619: sent once per change and Link, not repeated — a dropped
         // one would leave the old name until the next change.
         NodeEvent::ProfileReceived { .. } => (Band::Reliable, "ProfileReceived"),

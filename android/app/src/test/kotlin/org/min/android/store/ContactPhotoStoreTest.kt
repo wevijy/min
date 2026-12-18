@@ -45,4 +45,32 @@ class ContactPhotoStoreTest {
         photos.remove(peer)
         assertNull(photos.photo(peer))
     }
+
+    /**
+     * TASK-830: the large photo is kept with the version of the full photo
+     * it was cut with and read only for that version; it goes with the
+     * contact's photo.
+     */
+    @Test
+    fun a_large_photo_reads_back_only_for_its_version() {
+        val photos = ContactPhotoStore(tmp.root, Reverser)
+        val large = ByteArray(90_000) { (it * 13).toByte() }
+        val version = fullPhotoHash(photo)
+        assertTrue(photos.setPhoto(peer, photo))
+        assertTrue(photos.setLarge(peer, version, large))
+        assertArrayEquals(large, photos.large(peer, version))
+        assertNull("another version", photos.large(peer, fullPhotoHash(ByteArray(10))))
+        assertArrayEquals("the full photo is untouched", photo, photos.photo(peer))
+        assertFalse(
+            "no address in the file names",
+            tmp.root.listFiles()!!.any { it.name.contains(peer) },
+        )
+        photos.removeLarge(peer)
+        assertNull(photos.large(peer, version))
+        assertArrayEquals("only the large one went", photo, photos.photo(peer))
+        assertTrue(photos.setLarge(peer, version, large))
+        photos.remove(peer)
+        assertNull("the large one goes with the contact", photos.large(peer, version))
+        assertEquals(0, tmp.root.listFiles()!!.size)
+    }
 }

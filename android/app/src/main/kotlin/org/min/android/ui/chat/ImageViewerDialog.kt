@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +28,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -113,7 +115,12 @@ fun ImageViewerDialog(
     }
 }
 
-/** The viewer inside its dialog window. */
+/**
+ * The viewer inside its dialog window. TASK-830: [topActions], when given,
+ * stand in the top panel in place of Share, Save and Open (a profile photo
+ * is no file to take out); the zoom lives as long as [zoomKey], so a sharper
+ * picture of the same frame swaps in under the finger without a jump.
+ */
 @Composable
 internal fun ImageViewerContent(
     image: ViewerImage,
@@ -121,9 +128,11 @@ internal fun ImageViewerContent(
     onShare: () -> Unit,
     onSave: () -> Unit,
     onOpenOutside: (() -> Unit)? = null,
+    topActions: (@Composable RowScope.() -> Unit)? = null,
+    zoomKey: Any? = image,
 ) {
     var chrome by rememberSaveable { mutableStateOf(true) }
-    val zoom = remember(image) { ZoomState() }
+    val zoom = remember(zoomKey) { ZoomState() }
     val dismissPx = with(LocalDensity.current) { DISMISS_DISTANCE.toPx() }
     // The ground fades as the swipe carries the picture away.
     val ground = (1f - abs(zoom.dismissDrag) / (dismissPx * 4)).coerceIn(0.4f, 1f)
@@ -152,6 +161,7 @@ internal fun ImageViewerContent(
             onShare = onShare,
             onSave = onSave,
             onOpenOutside = onOpenOutside,
+            topActions = topActions,
         )
     }
 }
@@ -165,18 +175,23 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerPanels(
     onShare: () -> Unit,
     onSave: () -> Unit,
     onOpenOutside: (() -> Unit)?,
+    topActions: (@Composable RowScope.() -> Unit)?,
 ) {
     val enter = fadeIn(MinMotion.state())
     val exit = fadeOut(MinMotion.state())
     AnimatedVisibility(visible, enter = enter, exit = exit, modifier = Modifier.align(Alignment.TopCenter)) {
         ViewerTopBar(image.origin, stringResource(R.string.viewer_close), onClose) {
-            if (onOpenOutside != null) {
-                Box(Modifier.chatTag(ChatElement.VIEWER_OPEN_OUTSIDE)) {
-                    ViewerIconButton(MinIcons.OpenOutside, stringResource(R.string.viewer_open_outside), onOpenOutside)
+            if (topActions != null) {
+                topActions()
+            } else {
+                if (onOpenOutside != null) {
+                    Box(Modifier.chatTag(ChatElement.VIEWER_OPEN_OUTSIDE)) {
+                        ViewerIconButton(MinIcons.OpenOutside, stringResource(R.string.viewer_open_outside), onOpenOutside)
+                    }
                 }
+                ViewerIconButton(MinIcons.Share, stringResource(R.string.file_share), onShare)
+                ViewerIconButton(MinIcons.Download, stringResource(R.string.file_save), onSave)
             }
-            ViewerIconButton(MinIcons.Share, stringResource(R.string.file_share), onShare)
-            ViewerIconButton(MinIcons.Download, stringResource(R.string.file_save), onSave)
         }
     }
     AnimatedVisibility(visible, enter = enter, exit = exit, modifier = Modifier.align(Alignment.BottomCenter)) {
@@ -235,6 +250,8 @@ private fun ZoomableImage(
     val content = painter.intrinsicSize
     val scope = rememberCoroutineScope()
     var viewport by remember { mutableStateOf(Size.Zero) }
+    // TASK-830: a sharper picture of the same frame keeps the zoom; its own size re-clamps the pan.
+    LaunchedEffect(content) { if (viewport != Size.Zero) zoom.layout(viewport, content) }
     fun animateTo(target: ZoomTarget) {
         scope.launch {
             val from = ZoomTarget(zoom.scale, zoom.offset)
