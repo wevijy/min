@@ -66,8 +66,16 @@
 //! [2]      status            0x00 OK, otherwise a refusal code
 //! LIST-OK: [3..5] u16 BE count, then count × (16B transient_id ‖ u32 BE size)
 //! WANT-OK: [3..5] u16 BE     how many envelopes the node will send as a Resource
-//! refusal: body is empty
+//! refusal: body is empty, or (TASK-824) says when to come back:
+//!          [3] 0x01              not until something changes
+//!          [3] 0x02, [4..6] u16 BE  not before this many seconds
 //! ```
+//!
+//! TASK-824: the "when to come back" of a refusal rides under the same
+//! Link encryption as the rest of the answer. A node from before it sends
+//! the empty body, and its client keeps the pauses it had. A client from
+//! before it reads the two forms as trailing bytes, a decode failure — the
+//! same `Failed` and the same pauses a refusal gave it.
 
 use min_identity::ADDRESS_LEN;
 use thiserror::Error;
@@ -312,6 +320,49 @@ impl SyncStatus {
     }
 }
 
+/// TASK-824: when a refused client may come back, as the node says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comeback {
+    /// Not until something changes: the node's announce, the node chosen in
+    /// the settings, or the app's start.
+    Never,
+    /// Not before this many seconds from the answer.
+    AfterSecs(u16),
+}
+
+impl Comeback {
+    const NEVER: u8 = 0x01;
+    const AFTER: u8 = 0x02;
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+thread_local! {
+    /// TASK-824 measurement lever: the nodes run on this thread answer their
+    /// refusals with the empty body, as a node from before TASK-824 does, so
+    /// a scene can show what its clients do. Per thread, not per process: a
+    /// scene's nodes run on the thread of its single-threaded runtime, and
+    /// tests that share a binary under `cargo test` run on threads of their
+    /// own. Behind `test-utils`: without it the lever does not exist and a
+    /// node says when to come back.
+    static REFUSALS_NAME_NO_COMEBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// See [`REFUSALS_NAME_NO_COMEBACK`].
+#[cfg(any(test, feature = "test-utils"))]
+pub fn set_refusals_name_no_comeback_measurement(on: bool) {
+    REFUSALS_NAME_NO_COMEBACK.with(|lever| lever.set(on));
+}
+
+/// What a node puts on the wire for `comeback`: the measurement lever may
+/// drop it.
+pub(crate) fn comeback_on_the_wire(comeback: Option<Comeback>) -> Option<Comeback> {
+    #[cfg(any(test, feature = "test-utils"))]
+    if REFUSALS_NAME_NO_COMEBACK.with(std::cell::Cell::get) {
+        return None;
+    }
+    comeback
+}
+
 /// Failure to decode a propagation-sync request or response.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SyncCodecError {
@@ -529,6 +580,9 @@ pub struct SyncResponse {
     pub accepted: u16,
     /// [`SyncOp::New`]: the page of mailbox prefixes; `None` otherwise.
     pub news: Option<MailboxNews>,
+    /// TASK-824: a refusal's word on when to come back; `None` from a node
+    /// that says nothing, and always on a served request.
+    pub comeback: Option<Comeback>,
 }
 
 /// TASK-594: the node's answer to [`SyncOp::New`].
@@ -553,6 +607,15 @@ impl SyncResponse {
             entries: Vec::new(),
             accepted: 0,
             news: None,
+            comeback: None,
+        }
+    }
+
+    /// TASK-824: a refusal that says when to come back.
+    pub fn refusal(op: SyncOp, status: SyncStatus, comeback: Option<Comeback>) -> Self {
+        Self {
+            comeback,
+            ..Self::error(op, status)
         }
     }
 
@@ -594,6 +657,7 @@ impl SyncResponse {
             entries,
             accepted: 0,
             news: None,
+            comeback: None,
         }
     }
 
@@ -605,16 +669,26 @@ impl SyncResponse {
             entries: Vec::new(),
             accepted: n,
             news: None,
+            comeback: None,
         }
     }
 
-    /// Serialize to the wire payload; a non-`Ok` status is written without a body.
+    /// Serialize to the wire payload; a non-`Ok` status is written with no
+    /// body but its [`Comeback`], if any.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(5 + self.entries.len() * (TRANSIENT_ID_LEN + 4));
         out.push(PROP_SYNC_V1);
         out.push(self.op.to_byte());
         out.push(self.status.to_byte());
         if self.status != SyncStatus::Ok {
+            match self.comeback {
+                None => {}
+                Some(Comeback::Never) => out.push(Comeback::NEVER),
+                Some(Comeback::AfterSecs(secs)) => {
+                    out.push(Comeback::AFTER);
+                    out.extend_from_slice(&secs.to_be_bytes());
+                }
+            }
             return out;
         }
         match self.op {
@@ -659,8 +733,17 @@ impl SyncResponse {
         let status = SyncStatus::from_byte(cur.byte()?)
             .ok_or_else(|| SyncCodecError::Decode("unknown status".into()))?;
         if status != SyncStatus::Ok {
+            let comeback = if cur.pos == cur.buf.len() {
+                None
+            } else {
+                match cur.byte()? {
+                    Comeback::NEVER => Some(Comeback::Never),
+                    Comeback::AFTER => Some(Comeback::AfterSecs(cur.u16()?)),
+                    b => return Err(SyncCodecError::Decode(format!("comeback 0x{b:02X}"))),
+                }
+            };
             cur.expect_eof()?;
-            return Ok(Self::error(op, status));
+            return Ok(Self::refusal(op, status, comeback));
         }
         let mut entries = Vec::new();
         let mut accepted = 0u16;
@@ -713,6 +796,7 @@ impl SyncResponse {
             entries,
             accepted,
             news,
+            comeback: None,
         })
     }
 }
@@ -912,6 +996,30 @@ mod tests {
             let resp = SyncResponse::error(SyncOp::List, status);
             assert_eq!(resp.encode(), vec![0x01, 0x01, byte], "status {status:?}");
             assert_eq!(SyncResponse::decode(&resp.encode()).unwrap(), resp);
+        }
+    }
+
+    /// TASK-824: a refusal says when to come back after its status, and a
+    /// refusal with an empty body — a node from before — says nothing.
+    #[test]
+    fn a_refusal_carries_when_to_come_back() {
+        for (comeback, tail) in [
+            (None, vec![]),
+            (Some(Comeback::Never), vec![0x01]),
+            (Some(Comeback::AfterSecs(600)), vec![0x02, 0x02, 0x58]),
+        ] {
+            let resp = SyncResponse::refusal(SyncOp::List, SyncStatus::Throttled, comeback);
+            let mut wire = vec![0x01, 0x01, 0xF6];
+            wire.extend_from_slice(&tail);
+            assert_eq!(resp.encode(), wire, "{comeback:?}");
+            assert_eq!(SyncResponse::decode(&wire).unwrap(), resp, "{comeback:?}");
+        }
+        for bad in [
+            &[0x01, 0x01, 0xF6, 0x03][..],
+            &[0x01, 0x01, 0xF6, 0x02, 0x00][..],
+            &[0x01, 0x01, 0xF6, 0x01, 0x00][..],
+        ] {
+            assert!(SyncResponse::decode(bad).is_err(), "{bad:02X?}");
         }
     }
 

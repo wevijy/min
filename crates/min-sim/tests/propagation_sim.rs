@@ -1036,3 +1036,118 @@ fn the_node_bundle_is_not_fetched_twice() {
          from the node, {first} B the first time"
     );
 }
+
+/// TASK-824: the paces the link between client 0 and node 1 flaps at in
+/// the refusing node's hour, `(period, down)` in ms: steady; down for
+/// seconds, the sync Link surviving; and down for ten minutes in fifteen,
+/// past the Link's keepalive, so each return needs a new Link.
+const FLAPS: [Option<(u64, u64)>; 5] = [
+    None,
+    Some((60_000, 10_000)),
+    Some((300_000, 10_000)),
+    Some((924_000, 10_000)),
+    Some((900_000, 600_000)),
+];
+
+/// TASK-824: the link between client 0 and node 1 drops every `period_ms`
+/// for `down_ms` (`flap`), through `window_ms`; `None` keeps it up.
+fn flapping(flap: Option<(u64, u64)>, window_ms: u64) -> Vec<min_sim::ScheduledEvent> {
+    use min_sim::{LinkModel, ScheduledAction, ScheduledEvent};
+
+    let Some((period_ms, down_ms)) = flap else {
+        return Vec::new();
+    };
+    (1..)
+        .map(|k| k * period_ms)
+        .take_while(|at| at + down_ms < window_ms)
+        .flat_map(|at| {
+            [
+                ScheduledEvent {
+                    at_ms: at,
+                    action: ScheduledAction::LinkDown {
+                        a: NodeId(0),
+                        b: NodeId(1),
+                    },
+                },
+                ScheduledEvent {
+                    at_ms: at + down_ms,
+                    action: ScheduledAction::LinkUp {
+                        a: NodeId(0),
+                        b: NodeId(1),
+                        link: LinkModel::preset_tcp_lan(),
+                    },
+                },
+            ]
+        })
+        .collect()
+}
+
+/// TASK-824 (AC#4), the scene of TASK-818's storm: a node that refuses
+/// every sync, for two hours, with the link to it steady or flapping at
+/// several paces. Prints the attempts and the bytes between client and
+/// node, the first hour (the first contact in it) and the second apart.
+/// `NO_COMEBACK=1` plays a node from before TASK-824.
+#[test]
+#[ignore = "measurement, run by hand"]
+#[allow(clippy::print_stdout)]
+fn explore_refusing_node_hour_bytes() {
+    const HOUR_MS: u64 = 3_600_000;
+    if std::env::var("NO_COMEBACK").is_ok_and(|v| v == "1") {
+        min_node::propagation::sync::set_refusals_name_no_comeback_measurement(true);
+    }
+    for flap in FLAPS {
+        let (outcomes, attempts) =
+            measure_sync_attempts(2 * HOUR_MS, true, flapping(flap, 2 * HOUR_MS));
+        let hour = |h: u64| {
+            let of: Vec<&SyncAttempt> =
+                attempts.iter().filter(|a| a.at_ms / HOUR_MS == h).collect();
+            (of.len(), of.iter().map(|a| a.total()).sum::<u64>())
+        };
+        let (first, second) = (hour(0), hour(1));
+        println!(
+            "FLAP {flap:?}: hour 1 {} attempts {} B; hour 2 {} attempts {} B; {} outcomes",
+            first.0,
+            first.1,
+            second.0,
+            second.1,
+            outcomes.len()
+        );
+        for a in &attempts {
+            println!("  attempt at {} ms: {} B", a.at_ms, a.total());
+        }
+    }
+}
+
+/// TASK-824 (AC#3): a node from before TASK-824 refuses with no word on
+/// when to come back, and its client retries as it did: the attempts of
+/// the steady hour fall where they fell before (measured on `fb8903cbf`,
+/// `explore_refusing_node_hour_bytes`).
+#[test]
+fn a_refusal_without_a_reason_keeps_the_ladder() {
+    const HOUR_MS: u64 = 3_600_000;
+    min_node::propagation::sync::set_refusals_name_no_comeback_measurement(true);
+    let (outcomes, attempts) = measure_sync_attempts(HOUR_MS, true, Vec::new());
+    let at: Vec<u64> = attempts.iter().map(|a| a.at_ms).collect();
+    assert_eq!(
+        at,
+        vec![4, 500, 31_000, 91_500, 212_000, 452_500, 933_000, 1_833_500, 2_734_000],
+        "outcomes {outcomes:?}"
+    );
+}
+
+/// TASK-824 (AC#1): a node that refuses this client for good is not asked
+/// again within the hour, however the link to it flaps: one attempt, the
+/// one that was refused.
+#[test]
+fn a_permanent_refusal_stops_the_retries() {
+    const HOUR_MS: u64 = 3_600_000;
+    for flap in FLAPS {
+        let (outcomes, attempts) = measure_sync_attempts(HOUR_MS, true, flapping(flap, HOUR_MS));
+        let at: Vec<u64> = attempts.iter().map(|a| a.at_ms).collect();
+        assert_eq!(
+            attempts.len(),
+            1,
+            "link flapping (period, down) {flap:?} ms: attempts at {at:?} ms, outcomes {outcomes:?}"
+        );
+    }
+}

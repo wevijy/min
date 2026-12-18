@@ -973,6 +973,15 @@ pub(super) async fn begin_propagation_sync<T: Transport>(
         no_node("node announced it does not store mail (PN app_data enabled=false)");
         return;
     }
+    // TASK-824: a node that refused this client said when to come back;
+    // every start (the retry, the node's announce, the command) waits.
+    if sync_held(&node_dest, state) {
+        info!(
+            node = %hex::encode(node_dest),
+            "TASK-824: sync not started — the node's refusal still holds"
+        );
+        return;
+    }
     // `LINK-PQ-ALL-LEGS` (decision 2026-09-19): fail-closed. Collecting mail is the
     // `LINKIDENTIFY` key to the mailbox, plus the list and the bodies, that is, the content
     // and the metadata at once, and this leg no longer relies on a classic Link. The node's
@@ -1031,6 +1040,75 @@ pub(super) async fn begin_propagation_sync<T: Transport>(
         // A node whose address is not bound to its ML-DSA key does not hand over its mail at
         // all: `PROP-NODE-KEY-TOFU` is a refusal here, not a bundle fetch.
         Err(reason) => no_node(&format!("PQ upgrade to the node impossible: {reason:?}")),
+    }
+}
+
+/// TASK-824: name `node`'s announce as this client knows it now, for a
+/// refusal that holds until it changes: the node's core keys and what its
+/// card says — not the card's clock, which every announce moves, and not the
+/// ML-DSA key, which the first upgrade adds to what the client knows.
+/// `None` without a path to the node.
+pub(super) fn node_mark(
+    path_table: &min_path::PathTable,
+    node: &[u8; ADDRESS_LEN],
+) -> Option<crate::sync_debt::NodeMark> {
+    use sha2::{Digest, Sha256};
+    let entry = path_table.get(node)?;
+    let mut hasher = Sha256::new();
+    hasher.update(node);
+    hasher.update(entry.public_identity.to_bytes());
+    match crate::pn_announce::decode(&entry.app_data) {
+        Some(pn) => {
+            hasher.update([u8::from(pn.enabled)]);
+            hasher.update(pn.stamp_cost.to_be_bytes());
+            hasher.update(pn.max_file_bytes.to_be_bytes());
+            hasher.update(pn.name.as_bytes());
+        }
+        None => hasher.update(&entry.app_data),
+    }
+    Some(hasher.finalize().into())
+}
+
+/// TASK-824: whether the node's last refusal still bars a sync with it.
+pub(super) fn sync_held(node: &[u8; ADDRESS_LEN], state: &mut NodeLoopState) -> bool {
+    let mark = node_mark(&state.paths.path_table, node);
+    state
+        .propagation
+        .sync_debt
+        .held(tokio::time::Instant::now(), mark.as_ref())
+}
+
+/// TASK-824: a refusal said when to come back; the debt keeps it.
+fn note_comeback(
+    node: &[u8; ADDRESS_LEN],
+    comeback: Option<crate::propagation::sync::Comeback>,
+    state: &mut NodeLoopState,
+) {
+    use crate::propagation::sync::Comeback;
+    match comeback {
+        None => {}
+        Some(Comeback::Never) => {
+            // Without a path there is no announce to wait for a change of;
+            // the pauses go on as before.
+            if let Some(mark) = node_mark(&state.paths.path_table, node) {
+                info!(
+                    node = %hex::encode(node),
+                    "TASK-824: the node refused this client for good — no sync until it changes"
+                );
+                state.propagation.sync_debt.refused_for_good(mark);
+            }
+        }
+        Some(Comeback::AfterSecs(secs)) => {
+            info!(
+                node = %hex::encode(node),
+                secs,
+                "TASK-824: the node is busy — no sync before its time"
+            );
+            state.propagation.sync_debt.refused_until(
+                tokio::time::Instant::now(),
+                std::time::Duration::from_secs(secs.into()),
+            );
+        }
     }
 }
 
@@ -1161,8 +1239,8 @@ pub(super) async fn serve_sync_request<T: Transport>(
     // act at all.
     let throttle = &mut state.propagation.propagation_throttle;
     use crate::propagation::sync::{
-        MailboxNews, SyncEntry, SyncOp, SyncRequest, SyncResponse, SyncStatus,
-        MAX_MAILBOX_PREFIXES, MAX_SYNC_IDS, PREFIX_LEN, TRANSIENT_ID_LEN,
+        comeback_on_the_wire, Comeback, MailboxNews, SyncEntry, SyncOp, SyncRequest, SyncResponse,
+        SyncStatus, MAX_MAILBOX_PREFIXES, MAX_SYNC_IDS, PREFIX_LEN, TRANSIENT_ID_LEN,
     };
 
     let (Some(dk), Some(session)) = (
@@ -1212,9 +1290,16 @@ pub(super) async fn serve_sync_request<T: Transport>(
             link_id = %hex::encode(link_id),
             "PROP throttle: /get rejected — identity temporarily limited"
         );
-        transport
-            .broadcast(respond(SyncResponse::error(parsed.op, SyncStatus::Throttled)).to_bytes())
-            .await;
+        // TASK-824: and told when the throttle lifts.
+        let comeback = throttle.throttled_for(vi, now).map(|secs| {
+            Comeback::AfterSecs(u16::try_from(secs.ceil() as u64).unwrap_or(u16::MAX).max(1))
+        });
+        let refusal = SyncResponse::refusal(
+            parsed.op,
+            SyncStatus::Throttled,
+            comeback_on_the_wire(comeback),
+        );
+        transport.broadcast(respond(refusal).to_bytes()).await;
         return;
     }
 
@@ -1236,9 +1321,11 @@ pub(super) async fn serve_sync_request<T: Transport>(
             "PKT-F10d G1: /get rejected — address ownership not proven"
         );
         throttle.record_reject(vi, now);
-        transport
-            .broadcast(respond(SyncResponse::error(parsed.op, auth)).to_bytes())
-            .await;
+        // TASK-824: "not served here" does not change by asking again; the
+        // other refusals of this gate are mended by the client itself.
+        let comeback = (auth == SyncStatus::NoAccess).then_some(Comeback::Never);
+        let refusal = SyncResponse::refusal(parsed.op, auth, comeback_on_the_wire(comeback));
+        transport.broadcast(respond(refusal).to_bytes()).await;
         return;
     }
 
@@ -1604,6 +1691,7 @@ pub(super) async fn advance_sync_response<T: Transport>(
         return;
     }
     let my_dest = sync_state.my_dest;
+    let node = sync_state.walk.node;
     // `SYNC-IDENTIFY-RETRY`: taken BEFORE any `&mut state` below, the same idiom as `my_dest`
     // above.
     let identify_retried = sync_state.identify_retried;
@@ -1671,6 +1759,7 @@ pub(super) async fn advance_sync_response<T: Transport>(
             "PKT-F10d G1: node refused the sync"
         );
         state.propagation.sync_links.remove(&link_id);
+        note_comeback(&node, parsed.comeback, state);
         emit(events_tx, fail(parsed.status.reason().to_string()));
         return;
     }

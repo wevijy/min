@@ -433,6 +433,23 @@ fn throttle_after_n_rejects_then_clears_after_window() {
     );
 }
 
+/// TASK-824: a throttled identity is told how long the throttle lasts: to
+/// the end of the window its first counted refusal opened.
+#[test]
+fn a_throttle_names_when_it_lifts() {
+    let vi = Some(PrivateIdentity::generate().public_bytes());
+    let mut throttle = PropagationThrottle::new(2, 60.0);
+    throttle.record_reject(vi, 10.0);
+    assert_eq!(
+        throttle.throttled_for(vi, 10.0),
+        None,
+        "under the threshold"
+    );
+    throttle.record_reject(vi, 20.0);
+    assert_eq!(throttle.throttled_for(vi, 25.0), Some(45.0));
+    assert_eq!(throttle.throttled_for(vi, 71.0), None, "the window ran out");
+}
+
 /// A disabled throttle and the anonymous path are no-ops: `after = 0` never throttles,
 /// and without a proven identity there is nothing to throttle (the anonymous one is held back
 /// by stamps and the budget).
