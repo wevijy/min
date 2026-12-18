@@ -1151,3 +1151,133 @@ fn a_permanent_refusal_stops_the_retries() {
         );
     }
 }
+
+/// TASK-824, decision of 2026-12-18 (variant 1): an operator who adds a
+/// client to a private node's access list and restarts the node changes the
+/// node's card, so the client that was refused for good comes back by
+/// itself and gets the mail the node holds for it — no restart of the
+/// client, no new path, no command.
+///
+/// Node 1 starts admitting nobody; recipient 2 syncs at its start and is
+/// refused for good. Node 1 restarts with 0 and 2 on its list; 2 goes out
+/// of reach, 0 writes to it, the letter waits on the node; 2 returns.
+#[test]
+fn a_client_added_to_the_access_list_comes_back_by_itself() {
+    use min_node::NodeEvent;
+    use min_sim::{ScheduledAction, ScheduledEvent};
+    use std::time::Duration;
+
+    const RESTART_MS: u64 = 20_000;
+    const AWAY_MS: u64 = 30_000;
+    const SEND_MS: u64 = 40_000;
+    const BACK_MS: u64 = 60_000;
+    const WINDOW_MS: u64 = 1_800_000;
+
+    let mut loaded = load_scenario_str(SCENARIO).expect("scenario parses");
+    loaded.scenario.workload = min_sim::Workload::None;
+    loaded.scenario.duration_ms = WINDOW_MS;
+    loaded.scenario.schedule = vec![
+        ScheduledEvent {
+            at_ms: RESTART_MS,
+            action: ScheduledAction::NodeRestart {
+                id: NodeId(1),
+                forget_pairs: false,
+                forget_prekeys: false,
+                backup_prekeys: false,
+                restore_prekeys: false,
+            },
+        },
+        ScheduledEvent {
+            at_ms: AWAY_MS,
+            action: ScheduledAction::NodeOffline { id: NodeId(2) },
+        },
+        ScheduledEvent {
+            at_ms: SEND_MS,
+            action: ScheduledAction::Send {
+                who: NodeId(0),
+                to: NodeId(2),
+                payload_bytes: 64,
+            },
+        },
+        ScheduledEvent {
+            at_ms: BACK_MS,
+            action: ScheduledAction::NodeOnline { id: NodeId(2) },
+        },
+    ];
+    let loaded = &loaded;
+    let private = |id: NodeId| {
+        let mut config = min_sim::runner::node_config(loaded, id);
+        if id == NodeId(1) {
+            config.propagation.admission = min_node::config::PropagationAdmission::AllowList;
+            config.propagation.allowed_uploaders.clear();
+        }
+        // A private node admits by name: the writer uploads under its own.
+        if id == NodeId(0) {
+            config.propagation.upload_auth = min_node::config::UploadAuth::Identify;
+        }
+        config
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("paused runtime");
+    runtime.block_on(async {
+        let mut run = min_sim::spawn_scenario(min_sim::SpawnArgs {
+            scenario: &loaded.scenario,
+            config_fn: &private,
+        })
+        .expect("scene spawn");
+        let core_hex = |id: NodeId| {
+            let core = run.nodes[id.0 as usize].identity().public_bytes();
+            hex::encode(
+                min_identity::PublicIdentity::from_bytes(&core)
+                    .expect("core keys")
+                    .hash(),
+            )
+        };
+        let listed = vec![core_hex(NodeId(0)), core_hex(NodeId(2))];
+        let unstamped = vec![core_hex(NodeId(0))];
+        run.nodes[1].edit_config_on_restart(move |config| {
+            config.propagation.allowed_uploaders = listed;
+            config.propagation.allow_unstamped_from = unstamped;
+        });
+
+        let mut refused_before_restart = false;
+        let mut got_at: Option<u64> = None;
+        let window = tokio::time::sleep(Duration::from_millis(WINDOW_MS));
+        tokio::pin!(window);
+        loop {
+            tokio::select! {
+                _ = &mut window => break,
+                ev = run.next_event() => {
+                    let Some((node, at_ms, event)) = ev else { break };
+                    match event {
+                        NodeEvent::PropagationSyncState {
+                            status: min_node::PropagationSyncStatus::Failed { .. },
+                        } if node == NodeId(2) && at_ms < RESTART_MS => {
+                            refused_before_restart = true;
+                        }
+                        NodeEvent::LxmfReceived { .. } if node == NodeId(2) => {
+                            got_at.get_or_insert(at_ms);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let _ = run.shutdown().await;
+        assert!(
+            refused_before_restart,
+            "scene precondition: the private node refused 2 before it was listed"
+        );
+        let got_at = got_at.expect(
+            "2 was added to the node's list and the node restarted, yet 2 never came back \
+             for the letter the node holds for it",
+        );
+        assert!(
+            got_at >= BACK_MS,
+            "the letter came while 2 was away: {got_at} ms"
+        );
+    });
+}

@@ -83,6 +83,21 @@ pub struct PnAnnounce {
     pub max_file_bytes: u64,
     /// Node name for the UI. May be empty.
     pub name: String,
+    /// TASK-824: the mark of the node's access policy
+    /// ([`min_crypto::propagation::admission_mark`]); `None` from a node
+    /// that does not carry one.
+    pub admission_mark: Option<[u8; ADMISSION_MARK_LEN]>,
+}
+
+/// TASK-824: width of [`PnAnnounce::admission_mark`].
+pub const ADMISSION_MARK_LEN: usize = min_crypto::propagation::ADMISSION_MARK_LEN;
+
+/// TASK-824: a card from [`encode`] with the access mark after the name —
+/// the first of the "newer build's fields" an older decoder skips
+/// (TASK-685).
+pub fn with_admission_mark(mut card: Vec<u8>, mark: [u8; ADMISSION_MARK_LEN]) -> Vec<u8> {
+    card.extend_from_slice(&mark);
+    card
 }
 
 /// Truncate at a char boundary (a copy of the approach from [`crate::profile`] — both
@@ -137,12 +152,16 @@ pub fn decode(app_data: &[u8]) -> Option<PnAnnounce> {
     if end > app_data.len() {
         return None;
     }
+    let admission_mark = app_data
+        .get(end..end + ADMISSION_MARK_LEN)
+        .and_then(|b| <[u8; ADMISSION_MARK_LEN]>::try_from(b).ok());
     Some(PnAnnounce {
         enabled: flags & FLAG_PROPAGATION_ENABLED != 0,
         timebase,
         stamp_cost,
         max_file_bytes,
         name: String::from_utf8_lossy(&app_data[PN_MIN_LEN..end]).into_owned(),
+        admission_mark,
     })
 }
 
@@ -191,6 +210,7 @@ mod tests {
             stamp_cost: 13,
             max_file_bytes: 1 << 30,
             name: "узел Ω".to_string(),
+            admission_mark: None,
         };
         let dec = decode(&encode(
             src.enabled,
@@ -201,6 +221,42 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(dec, src);
+    }
+
+    /// TASK-824: the access mark rides after the name, where a decoder of
+    /// TASK-685 skips a newer build's fields: a card with the mark reads the
+    /// same as without it, the mark aside, and is still a PN card and not a
+    /// profile. The bytes are written out, not built by the same encoder.
+    #[test]
+    fn a_card_with_the_access_mark_reads_the_same_to_an_older_decoder() {
+        let without = encode(true, 0x6800_0000, 10, 0, "min");
+        let with = with_admission_mark(without.clone(), [0xA1; ADMISSION_MARK_LEN]);
+        let mut golden = vec![
+            0x03, 0x01, 0, 0, 0, 0, 0x68, 0, 0, 0, 0, 0, 0, 0x0A, 0, 0, 0, 0, 0, 0, 0, 0, 0x00,
+            0x03, b'm', b'i', b'n',
+        ];
+        assert_eq!(without, golden);
+        golden.extend_from_slice(&[0xA1; ADMISSION_MARK_LEN]);
+        assert_eq!(with, golden);
+        let (old, new) = (decode(&without).unwrap(), decode(&with).unwrap());
+        assert_eq!(new.admission_mark, Some([0xA1; ADMISSION_MARK_LEN]));
+        assert_eq!(old.admission_mark, None);
+        assert_eq!(
+            PnAnnounce {
+                admission_mark: None,
+                ..new
+            },
+            old
+        );
+        assert!(is_pn_app_data(&with));
+        assert_eq!(crate::profile::decode(&with).name, "", "not a contact name");
+        // A newer field after the mark is skipped too.
+        let mut later = with.clone();
+        later.push(0x77);
+        assert_eq!(
+            decode(&later).unwrap().admission_mark,
+            Some([0xA1; ADMISSION_MARK_LEN])
+        );
     }
 
     /// A user profile must not be read as a PN card — otherwise a client would

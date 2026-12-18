@@ -1071,7 +1071,7 @@ pub(super) async fn on_announce_tick<T: Transport>(
     // `PKT-F10d` G6: `app_data` here is the NODE's card, not a user profile
     // (the stamp cost, the work flag, the name).
     if let Some(prop_dest) = &my_propagation_dest {
-        let pn_app_data = propagation_app_data(&config.propagation, identity_name, clock);
+        let pn_app_data = propagation_app_data(&config.propagation, identity_name, clock, me);
         let praw = crate::handlers::announce_wire_observed(
             &build_self_announce(me, &pn_app_data, prop_dest, clock),
             "propagation-tick",

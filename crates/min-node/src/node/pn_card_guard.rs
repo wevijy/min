@@ -37,7 +37,9 @@ async fn pn_card_does_not_depend_on_the_peer_list() {
         "guard baseline — a node without peers"
     );
 
-    let card_alone = propagation_app_data(&base, "pn-a", clock);
+    // TASK-824: the card carries the node's access mark, keyed by its identity.
+    let me = PrivateIdentity::from_private_bytes(&[5; 64]);
+    let card_alone = propagation_app_data(&base, "pn-a", clock, &me);
 
     // Execution proof: the card was assembled and carries what it should. An empty or
     // unparseable buffer would match itself under any peers.
@@ -59,7 +61,7 @@ async fn pn_card_does_not_depend_on_the_peer_list() {
         ..base.clone()
     };
     assert_ne!(
-        propagation_app_data(&pricier, "pn-a", clock),
+        propagation_app_data(&pricier, "pn-a", clock, &me),
         card_alone,
         "the guard is blind: the card did not change even from the stamp price"
     );
@@ -71,7 +73,7 @@ async fn pn_card_does_not_depend_on_the_peer_list() {
             ..base.clone()
         };
         assert_eq!(
-            propagation_app_data(&with_peers, "pn-a", clock),
+            propagation_app_data(&with_peers, "pn-a", clock, &me),
             card_alone,
             "F8(a): the peer list ({} items) leaked into the PN card — peering became visible on \
                 air",

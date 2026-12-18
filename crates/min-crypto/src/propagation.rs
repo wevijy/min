@@ -63,6 +63,30 @@ const MAILBOX_DELETE_KEY_INFO: &[u8] = b"min-mailbox-delete-key-v1";
 /// HKDF info of [`mailbox_delete_commit`].
 const MAILBOX_DELETE_COMMIT_INFO: &[u8] = b"min-mailbox-delete-commit-v1";
 
+/// TASK-824: width of the access mark a storage node's card carries.
+pub const ADMISSION_MARK_LEN: usize = 8;
+/// HKDF info of the key of [`admission_mark`]: a MAC key of its own, never
+/// the identity's signing or encryption key itself.
+const ADMISSION_MARK_KEY_INFO: &[u8] = b"min-pn-admission-mark-key-v1";
+
+/// TASK-824 (decided 2026-12-18): a mark of a storage node's access policy
+/// for its card. It changes exactly when `policy` (the access mode and the
+/// sorted list of admitted key-core hashes) changes, so a client the node
+/// refused for good learns that the list was edited and comes back; and it
+/// tells nothing of who is on the list: it is an HMAC under a key derived
+/// from `identity_secret`, the node's private identity bytes, which no
+/// one else holds, so nobody can try a guessed list against it.
+pub fn admission_mark(identity_secret: &[u8], policy: &[u8]) -> [u8; ADMISSION_MARK_LEN] {
+    use hmac::{Hmac, KeyInit, Mac};
+    let key = crate::hkdf_kdf::derive_array::<32>(identity_secret, None, ADMISSION_MARK_KEY_INFO);
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&key[..]).expect("HMAC key of any length");
+    mac.update(policy);
+    let full = mac.finalize().into_bytes();
+    let mut out = [0u8; ADMISSION_MARK_LEN];
+    out.copy_from_slice(&full[..ADMISSION_MARK_LEN]);
+    out
+}
+
 /// TASK-618: the delete key of a mailbox envelope sealed under `envelope_key`
 /// (the envelope's hybrid KEM secret). A storage node that sees the key
 /// learns nothing of `envelope_key`: the derivation is one-way.
@@ -236,6 +260,17 @@ fn stamp_len(stamped: bool) -> usize {
 mod tests {
     use super::*;
     use min_identity::ADDRESS_LEN;
+
+    /// TASK-824: the mark follows the policy and the node's secret, and
+    /// nothing else: the same pair gives the same mark, another policy or
+    /// another node another one.
+    #[test]
+    fn the_admission_mark_follows_the_policy_and_the_node() {
+        let mark = admission_mark(&[1; 64], b"policy");
+        assert_eq!(mark, admission_mark(&[1; 64], b"policy"));
+        assert_ne!(mark, admission_mark(&[1; 64], b"policz"));
+        assert_ne!(mark, admission_mark(&[2; 64], b"policy"));
+    }
 
     fn dest_hash(b: u8) -> [u8; ADDRESS_LEN] {
         [b; ADDRESS_LEN]

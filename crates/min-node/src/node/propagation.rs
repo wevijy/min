@@ -895,18 +895,55 @@ pub(super) async fn deliver_propagation_queue<T: Transport>(
 /// that had raised the price silently rejected its uploads), nor whether the node stores mail
 /// at all. A prekey on the propagation address is moreover pointless: envelopes are sealed
 /// not to the node but to the recipient.
+///
+/// TASK-824 (decided 2026-12-18): the card ends with the mark of the node's
+/// access policy, so a client it refused for good comes back by itself once
+/// the operator edits the list (see [`admission_policy`]). Both senders of
+/// the card — the periodic announce and the answer to a path request — call
+/// this, so they carry the same mark.
 pub(super) fn propagation_app_data(
     cfg: &crate::config::PropagationConfig,
     node_name: &str,
     clock: Clock,
+    me: &PrivateIdentity,
 ) -> Vec<u8> {
-    crate::pn_announce::encode(
+    let card = crate::pn_announce::encode(
         cfg.enabled,
         clock.unix_secs_f64().max(0.0) as u64,
         cfg.stamp_cost,
         cfg.announced_max_file_bytes(),
         node_name,
-    )
+    );
+    let mark =
+        min_crypto::propagation::admission_mark(&me.private_bytes()[..], &admission_policy(cfg));
+    crate::pn_announce::with_admission_mark(card, mark)
+}
+
+/// TASK-824: [`admission_policy`]'s byte for an open node.
+const ADMISSION_OPEN: u8 = 0x00;
+/// TASK-824: [`admission_policy`]'s byte for a node with an access list.
+const ADMISSION_ALLOW_LIST: u8 = 0x01;
+
+/// TASK-824: what the access mark of the card covers: the mode, and for a
+/// private node the admitted key-core hashes, sorted and without repeats,
+/// so the order the operator wrote them in does not move the mark. The mark
+/// is an HMAC under the node's own key: the card shows that the list
+/// changed, never who is on it — a plain hash would let anyone who knows
+/// the candidates' public keys try lists against it.
+fn admission_policy(cfg: &crate::config::PropagationConfig) -> Vec<u8> {
+    match cfg.admission {
+        crate::config::PropagationAdmission::Open => vec![ADMISSION_OPEN],
+        crate::config::PropagationAdmission::AllowList => {
+            let mut admitted = cfg.allowed_uploader_hashes();
+            admitted.sort_unstable();
+            admitted.dedup();
+            let mut out = vec![ADMISSION_ALLOW_LIST];
+            for hash in admitted {
+                out.extend_from_slice(&hash);
+            }
+            out
+        }
+    }
 }
 
 // ─────────────────────── `PKT-F10d` G1: client sync ───────────────────────
@@ -1045,7 +1082,8 @@ pub(super) async fn begin_propagation_sync<T: Transport>(
 
 /// TASK-824: name `node`'s announce as this client knows it now, for a
 /// refusal that holds until it changes: the node's core keys and what its
-/// card says — not the card's clock, which every announce moves, and not the
+/// card says, its access mark included (an edit of the node's list moves
+/// it) — not the card's clock, which every announce moves, and not the
 /// ML-DSA key, which the first upgrade adds to what the client knows.
 /// `None` without a path to the node.
 pub(super) fn node_mark(
@@ -1063,6 +1101,10 @@ pub(super) fn node_mark(
             hasher.update(pn.stamp_cost.to_be_bytes());
             hasher.update(pn.max_file_bytes.to_be_bytes());
             hasher.update(pn.name.as_bytes());
+            // The access mark: an edit of the node's list moves it.
+            if let Some(mark) = pn.admission_mark {
+                hasher.update(mark);
+            }
         }
         None => hasher.update(&entry.app_data),
     }
@@ -2005,5 +2047,61 @@ mod news_mark_tests {
             assert!(news_mark(after) <= after, "{after}: news skipped");
             assert!(after - news_mark(after) < NEWS_MARK_STEP, "{after}");
         }
+    }
+}
+
+#[cfg(test)]
+mod admission_mark_tests {
+    use super::*;
+    use crate::config::{PropagationAdmission, PropagationConfig};
+
+    /// The access mark of the card `me` sends with `cfg` at `at_ms`.
+    fn mark_of(cfg: &PropagationConfig, me: &PrivateIdentity, at_ms: u64) -> [u8; 8] {
+        let card = propagation_app_data(cfg, "node", Clock::virtual_paused(at_ms), me);
+        crate::pn_announce::decode(&card)
+            .expect("a PN card")
+            .admission_mark
+            .expect("the card carries the access mark")
+    }
+
+    fn private(list: &[&str]) -> PropagationConfig {
+        PropagationConfig {
+            admission: PropagationAdmission::AllowList,
+            allowed_uploaders: list.iter().map(|s| (*s).to_string()).collect(),
+            ..PropagationConfig::default()
+        }
+    }
+
+    /// TASK-824 (decided 2026-12-18): the mark moves exactly when the access
+    /// policy does. A restart — the same identity and config, later — and
+    /// the order of the list keep it; a client added, the mode changed, or
+    /// another node move it.
+    #[tokio::test(start_paused = true)]
+    async fn the_access_mark_changes_only_with_the_list_or_the_mode() {
+        let me = PrivateIdentity::from_private_bytes(&[7; 64]);
+        let (a, b) = ("aa".repeat(24), "bb".repeat(24));
+        let one = private(&[&a]);
+        let mark = mark_of(&one, &me, 1_000);
+        assert_eq!(mark, mark_of(&one, &me, 9_000_000), "a restart, later");
+        let again = PrivateIdentity::from_private_bytes(&[7; 64]);
+        assert_eq!(mark, mark_of(&one, &again, 1_000), "the identity reloaded");
+        assert_eq!(
+            mark_of(&private(&[&a, &b]), &me, 1_000),
+            mark_of(&private(&[&b, &a, &b]), &me, 1_000),
+            "order and repeats of the list"
+        );
+        assert_ne!(
+            mark,
+            mark_of(&private(&[&a, &b]), &me, 1_000),
+            "a client added"
+        );
+        assert_ne!(mark, mark_of(&private(&[]), &me, 1_000), "a client removed");
+        assert_ne!(
+            mark_of(&private(&[]), &me, 1_000),
+            mark_of(&PropagationConfig::default(), &me, 1_000),
+            "the mode"
+        );
+        let other = PrivateIdentity::from_private_bytes(&[8; 64]);
+        assert_ne!(mark, mark_of(&one, &other, 1_000), "another node");
     }
 }
