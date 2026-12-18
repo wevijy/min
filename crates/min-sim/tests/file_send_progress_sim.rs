@@ -45,8 +45,9 @@ const WINDOW_BYTES: u64 = WINDOW_PARTS * min_packet::mtu::LINK_MDU as u64;
 /// than two `PROGRESS_EVERY`. With the Link negotiated at the TCP MTU (4096)
 /// a 10 ms wire crossed a segment in 471 ms and the cadence test examined
 /// nothing; at 50 ms one way (a phone reaching its peer over the internet)
-/// a segment takes about 2.1 s.
-const LATENCY_MS: u64 = 50;
+/// a segment takes about 2.1 s. TASK-796 (the fast tier at 2 fast rounds,
+/// not 4) took it to about 1.4 s, below two cadences again: 100 ms one way.
+const LATENCY_MS: u64 = 100;
 const BANDWIDTH_BPS: u64 = 10_000_000;
 
 /// The recipient's cadence (`min_node::file_pull::PROGRESS_EVERY`), which

@@ -500,6 +500,40 @@ fn a_peer_supplied_part_timeout_is_clamped_above() {
     );
 }
 
+/// TASK-796: two fast rounds in a row open the fast tier; RNS waits for
+/// four. On the speed bench a 1 MiB file on a wire is ~9 % faster
+/// (tcp_lan, tcp_wan; segments median over 5 seeds), nothing slower.
+#[test]
+fn two_fast_rounds_open_the_fast_tier() {
+    use min_packet::resource::unpack_resource_req;
+    const FAST_ROUNDS: usize = 2;
+    /// One 128-byte part a millisecond: 128 kB/s, far past `RATE_FAST`.
+    const GAP: f64 = 0.001;
+    let payload: Vec<u8> = (0..3000u32).map(|x| (x % 251) as u8).collect();
+    let sdu = 128;
+    let (adv, parts) = make_plain(&payload, sdu);
+    let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+    let mut now = 0.0;
+    let mut next = 0;
+    for round in 0..FAST_ROUNDS {
+        assert_eq!(
+            rx.window().1,
+            WINDOW_MAX_SLOW,
+            "round {round}: still the slow tier"
+        );
+        let req = unpack_resource_req(&rx.take_request_at(now).unwrap()).unwrap();
+        let asked = req.requested_hashes.len() / MAPHASH_LEN;
+        for p in &parts[next..next + asked] {
+            now += GAP;
+            rx.on_part_at(p, now);
+        }
+        next += asked;
+    }
+    assert!(next < parts.len(), "scene: the file outlasts the rounds");
+    assert_eq!(rx.rate_rounds(), (FAST_ROUNDS, 0));
+    assert_eq!(rx.window().1, WINDOW_MAX_FAST, "the fast tier is open");
+}
+
 /// RESOURCE-RETRY: a loss of a part leaves `outstanding>0` and
 /// the normal path gets stuck; `tick` after a part timeout without
 /// progress must re-request (RxTick::Request).

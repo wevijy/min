@@ -135,8 +135,12 @@ pub const WINDOW_MAX_VERY_SLOW: usize = 4;
 pub const WINDOW_MAX_FAST: usize = 75;
 /// `WINDOW_MAX = WINDOW_MAX_FAST` — the global maximum (for maps/guards).
 pub const WINDOW_MAX: usize = WINDOW_MAX_FAST;
-/// `FAST_RATE_THRESHOLD = WINDOW_MAX_SLOW - WINDOW - 2` = `10-4-2 = 4`.
-pub const FAST_RATE_THRESHOLD: usize = WINDOW_MAX_SLOW - WINDOW - 2;
+/// `FAST_RATE_THRESHOLD` — fast rounds in a row before the fast tier. RNS
+/// derives it as `WINDOW_MAX_SLOW - WINDOW - 2` = `10-4-2 = 4`; TASK-796
+/// takes 2: on the speed bench (`transfer_speed_sim`, plan
+/// `transfer-speed-2026-12.md` §1) 1 MiB on a wire is ~9 % faster and no
+/// cell is slower.
+pub const FAST_RATE_THRESHOLD: usize = 2;
 /// `VERY_SLOW_RATE_THRESHOLD`.
 pub const VERY_SLOW_RATE_THRESHOLD: usize = 2;
 /// `WINDOW_FLEXIBILITY` — the minimum window flexibility.

@@ -473,10 +473,14 @@ async fn a_link_moved_to_a_narrow_hop_slices_for_it() {
 /// TASK-793 (the window doubles until the first loss): seed 1 of the two
 /// shapes no longer comes to one number: 535 216 → 534 913 direct and
 /// → 534 652 over the relay.
+///
+/// TASK-796 (the fast tier at 2 fast rounds, not 4): both shapes come to
+/// one number again, 534 913 → 534 464 direct and 534 652 → 534 464 over
+/// the relay.
 fn kept_pull_wire_bytes(shape: Shape) -> u64 {
     match shape {
-        Shape::Direct => 534_913,
-        Shape::Relay => 534_652,
+        Shape::Direct => 534_464,
+        Shape::Relay => 534_464,
     }
 }
 

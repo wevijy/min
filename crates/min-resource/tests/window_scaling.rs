@@ -193,7 +193,8 @@ fn the_ceiling_binds_only_past_fifty_parts() {
     // until the first loss): the ramp to the ceiling is shorter, 45 → 44.
     assert_eq!((before.rounds, before.parts_sent), (44, 400));
     // TASK-793: the "after" arm doubles up to the raised ceiling, 27 → 12.
-    assert_eq!((after.rounds, after.parts_sent), (12, 400));
+    // TASK-796: the tier fires at 2 fast rounds, not 4, 12 → 10.
+    assert_eq!((after.rounds, after.parts_sent), (10, 400));
 }
 
 /// `PKT-F3`, second half of the acceptance: the safeguard is not removed.
@@ -547,9 +548,10 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
     );
 
     // Consequence for the ceiling: 2 (one loss shrink) against the real tier.
+    // TASK-796 (the tier at 2 fast rounds): the after arm's 45 → 41.
     assert_eq!(
         (fast_before.window_max, fast_after.window_max),
-        (WINDOW_MIN, 45)
+        (WINDOW_MIN, 41)
     );
     assert_eq!(
         (slow_before.window_max, slow_after.window_max),
@@ -651,7 +653,8 @@ fn a_lossy_fast_link_turns_the_restored_tier_into_air() {
         (58, 58),
         "rounds are equal — the saving goes into transmissions, not REQs"
     );
-    assert_eq!((before.window_max, after.window_max), (WINDOW_MIN, 37));
+    // TASK-796 (the tier at 2 fast rounds): the after arm's 37 → 33.
+    assert_eq!((before.window_max, after.window_max), (WINDOW_MIN, 33));
 }
 
 /// `RES-TICK-UNPRICED-ROUND`, the reverse side and a **valid negative
@@ -747,9 +750,13 @@ const RELAY_ROUND_TRIP: f64 = 0.15;
 
 /// The rounds that lose their first part, counted from 1. Found by trying
 /// schedules: this one brings the window and its ceiling to the floor with
-/// two fast rounds counted, as the BLE relay trace had them (`fast=2`);
-/// sparser ones leave the ceiling at 3 or let the tier fire first.
-const LOSSY_ROUNDS: [usize; 7] = [1, 2, 6, 8, 9, 10, 11];
+/// fast rounds counted short of the tier, as the BLE relay trace had them
+/// (`fast=2` of 4); sparser ones leave the ceiling at 3 or let the tier fire
+/// first. TASK-796 (the tier at 2 fast rounds): `[1, 2, 6, 8, 9, 10, 11]`
+/// let the tier fire, so the schedule was searched again over the subsets
+/// of rounds 1–12 (69 of 4095 floor the ceiling short of the tier); this one
+/// keeps seven losses and one fast round counted.
+const LOSSY_ROUNDS: [usize; 7] = [1, 2, 4, 6, 9, 10, 11];
 
 /// What a transfer whose early losses floored the ceiling cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -767,6 +774,11 @@ struct Recovery {
 /// A transfer over a link of [`RATE_LINK_FAST`] and [`RELAY_ROUND_TRIP`] that
 /// loses the first part of each of [`LOSSY_ROUNDS`] and nothing else.
 fn floored_then_clean() -> Recovery {
+    floored_then_clean_by(&LOSSY_ROUNDS)
+}
+
+/// [`floored_then_clean`] with `lossy` for the rounds that lose.
+fn floored_then_clean_by(lossy: &[usize]) -> Recovery {
     let (payload, mut sender, mut rx) = scene(LOSSY_PARTS);
     let mut now = 0.0f64;
     let mut pending = rx.take_request_at(now);
@@ -775,7 +787,7 @@ fn floored_then_clean() -> Recovery {
     let mut lowest_ceiling = rx.window().1;
     let mut fast_rounds_at_last_loss = 0;
     let mut clean_rounds = 0;
-    let last_lossy = LOSSY_ROUNDS[LOSSY_ROUNDS.len() - 1];
+    let last_lossy = lossy[lossy.len() - 1];
     for _ in 0..100_000 {
         let Some(req) = pending.take() else { break };
         rounds += 1;
@@ -787,7 +799,7 @@ fn floored_then_clean() -> Recovery {
         let (mut ready, mut need_request) = (false, false);
         for (i, p) in act.parts.iter().enumerate() {
             now += p.len() as f64 / RATE_LINK_FAST;
-            if i == 0 && LOSSY_ROUNDS.contains(&rounds) {
+            if i == 0 && lossy.contains(&rounds) {
                 fast_rounds_at_last_loss = rx.rate_rounds().0;
                 continue;
             }
@@ -855,8 +867,9 @@ fn a_floored_ceiling_climbs_back_on_whole_rounds() {
         "the ceiling left the floor once the losses stopped: {r:?}"
     );
     // Measured: the rest of the transfer took 8 rounds; with the ceiling
-    // held at the floor it took 22, two parts a round.
-    assert_eq!(r.clean_rounds, 8, "rounds after the last loss: {r:?}");
+    // held at the floor it took 22, two parts a round. TASK-796 (the tier
+    // at 2 fast rounds, the new loss schedule): 9.
+    assert_eq!(r.clean_rounds, 9, "rounds after the last loss: {r:?}");
 }
 
 // The scene is the knife edge the regression sat on: a floor-sized round is
@@ -1009,8 +1022,9 @@ fn a_ceiling_lowered_after_the_fast_tier_climbs_past_the_slow_one() {
         r.window_max > WINDOW_MAX_SLOW,
         "the ceiling climbed past the slow tier's: {r:?}"
     );
-    // Measured: from 8 back to 55 by assembly.
-    assert_eq!((r.lowest_ceiling, r.window_max), (8, 55), "{r:?}");
+    // Measured: from 8 back to 55 by assembly. TASK-796 (the tier at 2 fast
+    // rounds): from 7 back to 57.
+    assert_eq!((r.lowest_ceiling, r.window_max), (7, 57), "{r:?}");
 }
 
 /// TASK-791: a fast 400-part transfer, the receiver's window capped at `cap`
