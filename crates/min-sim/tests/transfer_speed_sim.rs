@@ -66,7 +66,7 @@ use std::time::Duration;
 
 use min_node::config::{Config, TransportMode};
 use min_node::events::{FileTransferStatus, FileUploadStatus, SendStatus};
-use min_node::file_pull::PULL_RETRY;
+use min_node::file_pull::{BUSY_RETRY, PULL_RETRY};
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::trace::{TraceEvent, TraceRecord};
 use min_sim::{
@@ -451,6 +451,15 @@ struct Knobs {
     /// TASK-795: lose the first `LinkProof` the recipient is sent after
     /// its first word of the file: the pull's own Link loses its proof.
     lose_pull_link_proof: bool,
+    /// TASK-822: once the sender heard the first segment request, lose the
+    /// next request it is sent (`DataOther`): the ask for the second segment.
+    lose_segment_ask: bool,
+    /// TASK-822: once the sender heard the first segment request, lose the
+    /// next `ResourceProof` it is sent: the first segment's proof.
+    lose_segment_proof: bool,
+    /// TASK-822: once the sender heard the first segment request, lose the
+    /// next `ResourceAdv` the recipient is sent: the second segment's.
+    lose_segment_adv: bool,
 }
 
 /// [`measure`] with `knobs` over the row's scene.
@@ -527,6 +536,15 @@ async fn measure_with(medium: Medium, bytes: u64, seed: u64, knobs: Knobs) -> Ro
                 return;
             };
             if node == A && matches!(ev, NodeEvent::FilePeerProgress { .. }) {
+                if anchor_ms.is_none() && knobs.lose_segment_ask {
+                    run.net.drop_pkts_to_with_ctx(A, PktCtx::DataOther, 1);
+                }
+                if anchor_ms.is_none() && knobs.lose_segment_proof {
+                    run.net.drop_pkts_to_with_ctx(A, PktCtx::ResourceProof, 1);
+                }
+                if anchor_ms.is_none() && knobs.lose_segment_adv {
+                    run.net.drop_pkts_to_with_ctx(B, PktCtx::ResourceAdv, 1);
+                }
                 anchor_ms.get_or_insert(at_ms);
             }
             let NodeEvent::FileTransfer { file_id, status } = ev else {
@@ -884,5 +902,123 @@ async fn a_lost_link_proof_costs_one_retry_not_the_pull_pause() {
     assert!(
         lost_setup < pause,
         "a lost LinkProof cost {lost_setup} ms of setup, the pause alone is {pause} ms"
+    );
+}
+
+/// TASK-822: what a lost ask for the next segment may cost: one part
+/// timeout at its floor (`min_resource::consts::MIN_PART_RTX_TIMEOUT`, 1 s,
+/// the window the sender's own advertisement repeats on) rounded up to the
+/// 1 s tick the pull's requests are driven on, and the second segment's
+/// own crossing on top.
+const LOST_ASK_BUDGET: Duration = Duration::from_millis(2_500);
+
+/// TASK-822 AC#1: the recipient's ask for the second segment is lost (a
+/// point drop on the wire's preset, not a seed that happens to lose it).
+/// Nothing answers a lost ask, so the pull asks again; before, it waited
+/// out the sender's whole advertisement budget and the request grace
+/// (`file_pull::reask_after`: 5 part timeouts and 10 s, 15 s), which was
+/// the Wi-Fi tail of seed 3 (`segments_s` 17.57 against 1.72 s). The row
+/// without the drop is the live control.
+#[tokio::test(start_paused = true)]
+async fn a_lost_segment_ask_costs_a_part_timeout_not_the_answer_budget() {
+    let clean = measure(Medium::TcpLan, MIB, ROW_SEED).await;
+    let knobs = Knobs {
+        lose_segment_ask: true,
+        ..Knobs::default()
+    };
+    let lost = measure_with(Medium::TcpLan, MIB, ROW_SEED, knobs).await;
+    println!("clean: {}\nlost ask: {}", clean.line(), lost.line());
+    assert!(
+        lost.died > clean.died,
+        "control: the drop hit a file packet of the pull: {lost:?}"
+    );
+    let clean_ms = clean.segments_ms().expect("the clean pull ended");
+    let lost_ms = lost
+        .segments_ms()
+        .expect("the pull ended after the lost ask");
+    let budget = u64::try_from(LOST_ASK_BUDGET.as_millis()).expect("ms");
+    assert!(
+        lost_ms < clean_ms + budget,
+        "a lost ask cost {} ms of segments, the budget is {budget} ms",
+        lost_ms.saturating_sub(clean_ms)
+    );
+}
+
+/// TASK-822 AC#1: the first segment's proof is lost, so the sender still
+/// holds that answer when the ask for the second one comes. The ask names
+/// a later segment of the same file, which the recipient asks only once it
+/// wrote the earlier one: it proves that answer, and the second segment is
+/// served at once. Before, the sender answered "busy" and the recipient
+/// asked again a [`BUSY_RETRY`] later, at the earliest: Wi-Fi seed 5,
+/// 8 MiB, lost two proofs and 6.7 s to it (19.52 s against 15.63). The row
+/// without the drop is the live control.
+#[tokio::test(start_paused = true)]
+async fn a_lost_segment_proof_costs_no_busy_pause() {
+    let clean = measure(Medium::TcpLan, MIB, ROW_SEED).await;
+    let knobs = Knobs {
+        lose_segment_proof: true,
+        ..Knobs::default()
+    };
+    let lost = measure_with(Medium::TcpLan, MIB, ROW_SEED, knobs).await;
+    println!("clean: {}\nlost proof: {}", clean.line(), lost.line());
+    assert!(
+        lost.died > clean.died,
+        "control: the drop hit a file packet of the pull: {lost:?}"
+    );
+    let clean_ms = clean.segments_ms().expect("the clean pull ended");
+    let lost_ms = lost
+        .segments_ms()
+        .expect("the pull ended after the lost proof");
+    let pause = u64::try_from(BUSY_RETRY.as_millis()).expect("ms");
+    assert!(
+        lost_ms < clean_ms + pause,
+        "a lost proof cost {} ms of segments, a busy pause is {pause} ms",
+        lost_ms.saturating_sub(clean_ms)
+    );
+}
+
+/// TASK-822, maintainer acceptance: what a lost advertisement may add to the file's
+/// traffic — the repeated ask and the repeated advertisement, well under a
+/// KiB. A repeated ask that starts the answer again costs air and no time:
+/// the arm `SegmentAsk::Answering` → `Free` added 9 KiB at the same 1.73 s.
+const LOST_ADV_WIRE_SLACK: u64 = 2 * KIB;
+
+/// TASK-822: the second segment's advertisement is lost, so the ask is
+/// asked again (after a part timeout, [`LOST_ASK_BUDGET`]) while the sender
+/// still holds the answer and is about to repeat it. The repeated ask finds
+/// its answer going out and gets no "busy", which would have left the pull
+/// asking nothing when the repeated advertisement came, and the segment
+/// refused as unasked. The row without the drop is the live control.
+#[tokio::test(start_paused = true)]
+async fn a_lost_segment_advertisement_costs_one_repeat() {
+    let clean = measure(Medium::TcpLan, MIB, ROW_SEED).await;
+    let knobs = Knobs {
+        lose_segment_adv: true,
+        ..Knobs::default()
+    };
+    let lost = measure_with(Medium::TcpLan, MIB, ROW_SEED, knobs).await;
+    println!(
+        "clean: {}\nlost advertisement: {}",
+        clean.line(),
+        lost.line()
+    );
+    assert!(
+        lost.died > clean.died,
+        "control: the drop hit a file packet of the pull: {lost:?}"
+    );
+    let clean_ms = clean.segments_ms().expect("the clean pull ended");
+    let lost_ms = lost
+        .segments_ms()
+        .expect("the pull ended after the lost advertisement");
+    let budget = u64::try_from(LOST_ASK_BUDGET.as_millis()).expect("ms");
+    assert!(
+        lost_ms < clean_ms + budget,
+        "a lost advertisement cost {} ms of segments, the budget is {budget} ms",
+        lost_ms.saturating_sub(clean_ms)
+    );
+    assert!(
+        lost.wire_file <= clean.wire_file + LOST_ADV_WIRE_SLACK,
+        "a lost advertisement cost {} B of file traffic, the slack is {LOST_ADV_WIRE_SLACK} B",
+        lost.wire_file.saturating_sub(clean.wire_file)
     );
 }

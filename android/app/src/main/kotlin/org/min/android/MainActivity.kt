@@ -332,7 +332,7 @@ class MainActivity : FragmentActivity() {
         // A fresh start asks for the BLE grant anyway (above).
         consumeBleFix(ask = false)
         setContent {
-            // IFACE-BACKING: theme / accent / text size from InterfaceStore
+            // IFACE-BACKING: theme / accent / message text size from InterfaceStore
             // (snapshot-state) → the whole UI recomposes when the setting changes.
             val iface = MinApp.from(this).interfaceStore
             val phoneDark = isSystemInDarkTheme()
@@ -348,7 +348,7 @@ class MainActivity : FragmentActivity() {
             MinTheme(
                 useDarkTheme = useDark,
                 accentIndex = iface.accentIndex,
-                textScale = iface.textScale,
+                messageTextSp = iface.messageTextSp,
             ) {
                 // TASK-415: the app-scoped voice player for every bubble and the bar.
                 androidx.compose.runtime.CompositionLocalProvider(

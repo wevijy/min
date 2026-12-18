@@ -120,12 +120,12 @@
     <string name="iface_title">Appearance</string>
     <string name="iface_language">Language</string>
     <string name="iface_language_system">As on the phone</string>
-    <string name="iface_accent">Main color</string>
+    <string name="iface_accent">Color</string>
     <string name="iface_accent_option">Color %1$d of %2$d</string>
     <string name="iface_dark_theme">Theme</string>
     <string name="iface_wallpaper">Chat wallpaper</string>
     <string name="iface_wallpaper_sub">Message feed background</string>
-    <string name="iface_text_size">Text size</string>
+    <string name="iface_text_size">Message text size</string>
     <string name="iface_show_read">Show read receipts</string>
     <string name="iface_show_read_sub">Ticks in your chats</string>
     <!-- IFACE-BACKING: theme mode + wallpaper presets -->
@@ -135,6 +135,21 @@
     <string name="iface_wallpaper_none">None</string>
     <string name="iface_wallpaper_warm">Warm</string>
     <string name="iface_wallpaper_cool">Cool</string>
+    <!-- TASK-815: three more wallpaper colours, a pattern apart from the colour -->
+    <string name="iface_wallpaper_green">Green</string>
+    <string name="iface_wallpaper_lilac">Lilac</string>
+    <string name="iface_wallpaper_rose">Pink</string>
+    <string name="iface_wallpaper_value">%1$s, %2$s</string>
+    <string name="iface_wallpaper_color_label">Color · %1$s</string>
+    <string name="iface_wallpaper_dark_hint">In the dark theme the color barely shows — a pattern shows better.</string>
+    <string name="iface_pattern">Pattern</string>
+    <string name="iface_pattern_none">No pattern</string>
+    <string name="iface_pattern_mesh">Mesh</string>
+    <string name="iface_pattern_dots">Dots</string>
+    <string name="iface_pattern_waves">Waves</string>
+    <string name="iface_pattern_rhombs">Diamonds</string>
+    <string name="iface_pattern_rings">Rings</string>
+    <string name="iface_pattern_footer">The pattern is light, so messages stay easy to read.</string>
     <!-- U6 FT-8: About screen -->
     <string name="about_title">About</string>
     <string name="about_version">Version</string>
@@ -966,19 +981,8 @@
     <string name="data_nothing">No files on this device</string>
     <string name="data_usage_failed">Could not count the space files take</string>
     <string name="data_clear_failed">Nothing was freed: the files could not be cleared.</string>
-    <string name="data_used">%1$s · files: %2$d</string>
     <string name="data_pinned_sub">Sent files a recipient has not downloaded yet. Kept until they do or the wait ends</string>
-    <string name="data_clear_cache">Clear cache</string>
-    <string name="data_clear_chat">Clear</string>
-    <string name="data_clear_cache_title">Clear the cache?</string>
-    <string name="data_clear_cache_sub">Frees every file except those waiting for recipients. A file someone sent you can be downloaded again while they are online</string>
-    <string name="data_clear_chat_title">Clear the files of %1$s?</string>
-    <string name="data_free_anyway">Free anyway</string>
-    <string name="data_free_anyway_sub">Also frees the files waiting for recipients</string>
-    <string name="data_free_anyway_title">Free the files waiting for recipients?</string>
-    <string name="data_free_anyway_warn">Recipients who have not downloaded them yet will not get them: this device holds the only copy.</string>
     <string name="data_freed">Freed %1$s</string>
-    <string name="data_chats">By chat</string>
     <!-- TASK-748: the copies "Share" and "Save to Downloads" leave in Download/Min. -->
     <string name="download_copies_title">Copies in Downloads</string>
     <string name="download_copies_none">No copies in Downloads/Min</string>
@@ -1006,12 +1010,11 @@
     <string name="data_chat_pinned">%1$s · waiting: %2$s</string>
     <string name="data_keep">Keeping</string>
     <string name="data_keep_files">Keep files</string>
-    <string name="data_keep_files_sub">Older files are freed. A file someone sent you can be downloaded again</string>
+    <string name="data_keep_files_sub">Files sent to you that are older are deleted; they can be downloaded again only while the sender keeps them. Files you sent stay.</string>
     <string name="data_keep_forever">Forever</string>
     <string name="data_hold">Wait for a recipient</string>
     <string name="data_hold_sub">How long a file you sent is kept for a recipient who has not downloaded it</string>
-    <string name="data_upload">Sending files</string>
-    <string name="data_upload_mode">Through a mail node</string>
+    <string name="data_upload_mode">Files through a mail node</string>
     <string name="data_upload_auto">Always</string>
     <string name="data_upload_not_ble">Except Bluetooth</string>
     <string name="data_upload_button">Manually</string>
@@ -1130,6 +1133,8 @@
     <string name="card_link">One-time link</string>
     <string name="card_link_detail">For one person</string>
     <string name="card_link_copied">One-time link copied</string>
+    <!-- TASK-807: an unused one-time link stops working 7 days after it is copied (ONE_TIME_CARD_LIFETIME_MS). -->
+    <string name="card_link_lifetime">Works for 7 days</string>
     <!-- TASK-595: the public link on "Show" — works for everyone who has it until revoked. -->
     <string name="card_public">Public link</string>
     <string name="card_public_detail">For many people, until you revoke it</string>
@@ -1302,22 +1307,47 @@
     <string name="net_relay_metered_wifi_only">Wi-Fi only</string>
     <string name="data_summary_files">on this phone · files: %1$d</string>
     <string name="data_cache_part">Cache · %1$s</string>
-    <string name="data_waiting_part">Waiting for recipients · %1$s</string>
     <string name="data_hold_row_sub">If your file was not downloaded</string>
-    <string name="data_more">More</string>
-    <string name="data_more_sub">Mail node, size limits</string>
-    <string name="data_upload_footer">So a file can be downloaded while you are offline.</string>
     <string name="data_upload_sheet">A mail node keeps a file until it is downloaded.</string>
     <string name="data_upload_auto_sub">Over Bluetooth too — a big file holds it for hours</string>
     <string name="data_upload_not_ble_sub">Over Wi-Fi and the internet</string>
     <string name="data_upload_button_sub">With the button at the file in the chat</string>
     <string name="data_upload_never_sub">The file is received only while you are online</string>
     <string name="data_slow_eta_sheet">Over a slow link the download then waits for “Continue”</string>
-    <string name="iface_text_size_sub">On top of the phone\'s font size</string>
+    <!-- TASK-813: data and storage, round 3 of the design. -->
+    <string name="data_counting">Counting…</string>
+    <string name="data_chat_files_part">Files in chats · %1$s</string>
+    <string name="data_kept_part">Waiting for recipients and notes · %1$s</string>
+    <string name="data_cache">Cache</string>
+    <string name="data_cache_footer">Clearing the cache leaves the files in chats.</string>
+    <string name="data_temp">Temporary files</string>
+    <string name="data_temp_sub">Voice takes, copies for sending, backup export</string>
+    <string name="data_partial">Unfinished downloads</string>
+    <string name="data_partial_sub">Started downloads; they start over</string>
+    <string name="data_clear_cache_size">Clear cache · %1$s</string>
+    <string name="data_cache_empty">Cache is empty</string>
+    <string name="data_chat_files">Files in chats</string>
+    <string name="data_chat_files_footer">These are your files. Ones sent to you can be downloaded again while the sender keeps them and is online; ones you sent cannot be brought back.</string>
+    <string name="data_files_count">files: %1$d</string>
+    <string name="data_delete_all_chats">Delete files of all chats · %1$s…</string>
+    <string name="data_kept">Not deleted here</string>
+    <string name="data_waiting_sub">files: %1$d · until downloaded or for %2$s</string>
+    <string name="data_notes_title">Notes in Saved</string>
+    <string name="data_notes_sub">files: %1$d · deleted with their note</string>
+    <string name="data_delete_all_title">Delete files of all chats?</string>
+    <string name="data_delete_chat_title">Delete the files of %1$s?</string>
+    <string name="data_delete_more_chats">%1$d more chats</string>
+    <string name="data_delete_total">To be deleted</string>
+    <string name="data_received_part">Sent to you · %1$s</string>
+    <string name="data_received_warn">Can be downloaded again while the sender keeps the file and is online. If they deleted it, the file is gone.</string>
+    <string name="data_sent_part">Sent by you · %1$s</string>
+    <string name="data_sent_warn">Deleted for good: the chat will show “%1$s”.</string>
+    <string name="data_delete_spared">Messages stay. Files waiting for recipients and notes in Saved are not touched.</string>
+    <string name="data_delete_confirm">Delete · %1$s</string>
+    <string name="data_keep_files_row_sub">Older ones are deleted for good</string>
+    <string name="nodes_upload_sub">%1$s · the node keeps a file until it is downloaded</string>
     <string name="iface_text_size_letter">A</string>
-    <string name="iface_text_size_s">Small</string>
-    <string name="iface_text_size_m">Medium</string>
-    <string name="iface_text_size_l">Large</string>
+    <string name="iface_text_size_footer">Other text follows the phone\'s font size.</string>
     <string name="iface_preview_them">Hi! Are you home yet?</string>
     <string name="iface_preview_me">Yes, I\'ll call soon</string>
     <string name="iface_preview_time_them">18:02</string>

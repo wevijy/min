@@ -914,11 +914,15 @@ fn usage_counts_held_files_and_pins_unacknowledged_sends() {
                 peer: SENT_BY,
                 held: tally(got.size, 1),
                 pinned: tally(0, 0),
+                received: tally(got.size, 1),
+                sent: tally(0, 0),
             },
             ChatFilesUsage {
                 peer: SENT_TO,
                 held: tally(1000, 1),
                 pinned: tally(1000, 1),
+                received: tally(0, 0),
+                sent: tally(0, 0),
             },
         ]
     );
@@ -1047,8 +1051,9 @@ fn clearing_spares_pinned_files_and_free_anyway_takes_them() {
     );
 }
 
-/// The keep-files period takes unpinned files held since its cutoff; a
-/// chat's clear takes that chat's files only.
+/// The keep-files period takes unpinned received files held since its
+/// cutoff, and TASK-813 no sent one; a chat's clear takes that chat's
+/// files only.
 #[test]
 fn the_keep_period_and_a_chat_clear_take_only_their_files() {
     let scene = Scene::new("keep");
@@ -1075,8 +1080,8 @@ fn the_keep_period_and_a_chat_clear_take_only_their_files() {
         store
             .files_drop(DropScope::HeldSince(NOW), None, HOLD_CUTOFF, NOW)
             .unwrap(),
-        tally(1000, 1),
-        "acknowledged, so no longer pinned"
+        tally(0, 0),
+        "TASK-813: sent, so kept though acknowledged"
     );
 }
 
@@ -1341,12 +1346,12 @@ fn kept_by_a_drop(named_by: NamedBy, scope: DropScope, peer: Option<&[u8; ADDRES
     sealed_on_disk(&scene.dir(), &file.file_id)
 }
 
-/// The keep-files period and "clear cache" spare a note's file: a note
-/// cannot pull its file again. COUNTERFACTUAL: the same file, named by a
-/// send its recipient acknowledged, is dropped by the same calls.
+/// Deleting the files of chats spares a note's file: a note cannot pull
+/// its file again. COUNTERFACTUAL: the same file, named by a send its
+/// recipient acknowledged, is dropped by the same calls.
 #[test]
-fn the_keep_period_and_clear_cache_spare_a_notes_file() {
-    for scope in [DropScope::HeldSince(NOW), DropScope::Unpinned] {
+fn deleting_chat_files_spares_a_notes_file() {
+    for scope in [DropScope::Unpinned, DropScope::Sent] {
         assert!(kept_by_a_drop(NamedBy::Note, scope, None), "{scope:?}");
         assert!(
             !kept_by_a_drop(NamedBy::AcknowledgedSend, scope, None),
@@ -1355,8 +1360,28 @@ fn the_keep_period_and_clear_cache_spare_a_notes_file() {
     }
     assert!(
         kept_by_a_drop(NamedBy::Note, DropScope::Unpinned, Some(&SAVED)),
-        "clearing the Saved chat's cache"
+        "deleting the Saved chat's files"
     );
+}
+
+/// The keep-files period spares a received file a note names.
+/// COUNTERFACTUAL: the same file with no note goes.
+#[test]
+fn the_keep_period_spares_a_received_file_a_note_names() {
+    let kept = |with_note: bool| {
+        let scene = Scene::new("note-keep-rx");
+        let got = pulled(&scene, 0xE6, 1.0);
+        if with_note {
+            note(&scene, &got.file_id, "note-rx");
+        }
+        scene
+            .store
+            .files_drop(DropScope::HeldSince(NOW), None, NOW, NOW)
+            .unwrap();
+        sealed_on_disk(&scene.dir(), &got.file_id)
+    };
+    assert!(kept(true));
+    assert!(!kept(false), "counterfactual");
 }
 
 /// "Free anyway" takes a note's file too: the user asked for everything.
@@ -1586,4 +1611,196 @@ fn a_pull_done_under_the_lock_is_recorded_done_once() {
         (TransferState::Done, 6, PEER)
     );
     assert!(store.file_held(&held.file_id).unwrap());
+}
+
+// TASK-813: the files of chats are data; "Clear cache" is downloads stopped
+// half-way.
+
+/// A download from `SENT_BY` stopped at `next_segment` in `state`, with
+/// `on_disk` bytes in its partial file (none when 0).
+fn half_pulled(scene: &Scene, id: u8, state: TransferState, on_disk: usize) -> [u8; FILE_ID_LEN] {
+    let store = &scene.store;
+    let file = reference(id, 0x02);
+    store
+        .file_record_reference(&file, "half.bin", "application/octet-stream", NOW)
+        .unwrap();
+    store
+        .file_transfer_offer(&file.file_id, &SENT_BY, None, NOW)
+        .unwrap();
+    store.file_transfer_advance(&file.file_id, 2, NOW).unwrap();
+    store.file_transfer_set(&file.file_id, state, NOW).unwrap();
+    store
+        .inbox_insert_full(inbox_row(&file.file_id, f64::from(id)))
+        .unwrap()
+        .unwrap();
+    std::fs::create_dir_all(scene.dir()).unwrap();
+    std::fs::write(
+        pulling_file_path(&scene.dir(), &file.file_id),
+        vec![0x5A; on_disk],
+    )
+    .unwrap();
+    file.file_id
+}
+
+/// A store with a file of each kind the storage screen names: received,
+/// sent and acknowledged, sent and waiting, in a note, and two downloads
+/// stopped half-way (one running, one paused) beside an empty partial file.
+struct EveryKind {
+    scene: Scene,
+    got: SealedFile,
+    out: SealedFile,
+    waiting: SealedFile,
+    noted: SealedFile,
+    running: [u8; FILE_ID_LEN],
+    paused: [u8; FILE_ID_LEN],
+}
+
+fn every_kind(tag: &str) -> EveryKind {
+    let scene = Scene::new(tag);
+    let got = pulled(&scene, 0xB1, 1.0);
+    let out = sent(&scene, 1000, "sid-ek-1", 2.0);
+    assert!(scene
+        .store
+        .file_ack_record(&out.file_id, &SENT_TO, NOW)
+        .unwrap());
+    let waiting = sent(&scene, 3000, "sid-ek-2", 3.0);
+    let noted = scene.import(&plaintext(700), "n.bin");
+    note(&scene, &noted.file_id, "note-ek");
+    let running = half_pulled(&scene, 0xB2, TransferState::Downloading, 4321);
+    let paused = half_pulled(&scene, 0xB3, TransferState::AskToDownload, 1234);
+    half_pulled(&scene, 0xB4, TransferState::AskToDownload, 0);
+    EveryKind {
+        scene,
+        got,
+        out,
+        waiting,
+        noted,
+        running,
+        paused,
+    }
+}
+
+/// AC #3, the store's half: "Clear cache" takes the partial files of the
+/// downloads stopped half-way and nothing of the chats. Each download keeps
+/// its state and starts over.
+#[test]
+fn dropping_partials_keeps_chat_files() {
+    let ek = every_kind("cache-keeps");
+    let store = &ek.scene.store;
+    let dir = ek.scene.dir();
+    let before = store.files_usage(HOLD_CUTOFF).unwrap();
+
+    store.files_drop_partial(None, LATER).unwrap();
+
+    for (what, id) in [
+        ("received", &ek.got.file_id),
+        ("sent", &ek.out.file_id),
+        ("waiting", &ek.waiting.file_id),
+        ("noted", &ek.noted.file_id),
+    ] {
+        assert!(sealed_on_disk(&dir, id), "{what} stays");
+    }
+    let after = store.files_usage(HOLD_CUTOFF).unwrap();
+    assert_eq!(
+        (after.held, after.received, after.sent, after.chats),
+        (before.held, before.received, before.sent, before.chats),
+        "the files of chats are as they were"
+    );
+    for (id, state) in [
+        (ek.running, TransferState::Downloading),
+        (ek.paused, TransferState::AskToDownload),
+    ] {
+        assert!(!pulling_file_path(&dir, &id).exists());
+        let pull = store.file_transfer(&id).unwrap().unwrap();
+        assert_eq!((pull.state, pull.next_segment), (state, 0));
+    }
+}
+
+/// AC #4, the store's half: what usage counts as downloads stopped
+/// half-way is what clearing them frees, file for file and byte for byte;
+/// afterwards nothing is counted. An empty partial file counts for
+/// nothing, and a clear of one chat takes only that chat's.
+#[test]
+fn partial_usage_matches_what_its_drop_frees() {
+    let ek = every_kind("cache-size");
+    let store = &ek.scene.store;
+    let shown = store.files_usage(HOLD_CUTOFF).unwrap().partial;
+    assert_eq!(shown, tally(4321 + 1234, 2), "scene");
+
+    assert_eq!(
+        store.files_drop_partial(Some(&SENT_TO), LATER).unwrap(),
+        tally(0, 0),
+        "no download from that chat"
+    );
+    let freed = store.files_drop_partial(None, LATER).unwrap();
+
+    assert_eq!(freed, shown);
+    assert_eq!(store.files_usage(HOLD_CUTOFF).unwrap().partial, tally(0, 0));
+}
+
+/// AC #5: the keep-files period takes a received file and keeps a sent
+/// one, acknowledged and past every hold: nothing serves it back.
+#[test]
+fn retention_keeps_sent_files() {
+    let scene = Scene::new("keep-sent");
+    let store = &scene.store;
+    let got = pulled(&scene, 0xB5, 1.0);
+    let out = sent(&scene, 1000, "sid-ks", 2.0);
+    assert!(store.file_ack_record(&out.file_id, &SENT_TO, NOW).unwrap());
+
+    let freed = store
+        .files_drop(DropScope::HeldSince(NOW), None, NOW, NOW)
+        .unwrap();
+
+    assert_eq!(freed, tally(got.size, 1));
+    assert!(!sealed_on_disk(&scene.dir(), &got.file_id), "received goes");
+    assert!(sealed_on_disk(&scene.dir(), &out.file_id), "sent stays");
+}
+
+/// AC #6, the store's half: the files of chats count and go by origin,
+/// in total and per chat. Waiting and noted files are in neither.
+#[test]
+fn delete_chat_files_by_direction() {
+    let ek = every_kind("by-direction");
+    let store = &ek.scene.store;
+    let dir = ek.scene.dir();
+    let usage = store.files_usage(HOLD_CUTOFF).unwrap();
+    assert_eq!(usage.received, tally(ek.got.size, 1));
+    assert_eq!(usage.sent, tally(1000, 1));
+    assert_eq!(usage.pinned, tally(3000, 1));
+    assert_eq!(usage.noted, tally(700, 1));
+    let chat = |peer: [u8; ADDRESS_LEN]| {
+        let c = usage.chats.iter().find(|c| c.peer == peer).unwrap();
+        (c.received, c.sent)
+    };
+    assert_eq!(chat(SENT_BY), (tally(ek.got.size, 1), tally(0, 0)));
+    assert_eq!(chat(SENT_TO), (tally(0, 0), tally(1000, 1)));
+    assert_eq!(chat(SAVED), (tally(0, 0), tally(0, 0)));
+
+    assert_eq!(
+        store
+            .files_drop(DropScope::Sent, Some(&SENT_BY), HOLD_CUTOFF, NOW)
+            .unwrap(),
+        tally(0, 0),
+        "nothing sent in that chat"
+    );
+    assert_eq!(
+        store
+            .files_drop(DropScope::Received, None, HOLD_CUTOFF, NOW)
+            .unwrap(),
+        tally(ek.got.size, 1)
+    );
+    assert!(!sealed_on_disk(&dir, &ek.got.file_id));
+    assert!(sealed_on_disk(&dir, &ek.out.file_id), "sent: not received");
+    assert_eq!(
+        store
+            .files_drop(DropScope::Sent, Some(&SENT_TO), HOLD_CUTOFF, NOW)
+            .unwrap(),
+        tally(1000, 1)
+    );
+    assert!(!sealed_on_disk(&dir, &ek.out.file_id));
+    assert!(sealed_on_disk(&dir, &ek.waiting.file_id), "waiting stays");
+    assert!(sealed_on_disk(&dir, &ek.noted.file_id), "noted stays");
+    let after = store.files_usage(HOLD_CUTOFF).unwrap();
+    assert_eq!((after.received, after.sent), (tally(0, 0), tally(0, 0)));
 }

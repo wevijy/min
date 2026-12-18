@@ -36,7 +36,7 @@ use min_crypto::file_seal::{
 use min_identity::ADDRESS_LEN;
 use min_packet::request::TRUNCATED_HASH_LEN;
 use min_packet::LINK_ID_LEN;
-use min_resource::consts::{part_rtx_timeout_for_rtt, MAX_ADV_RETRIES, RESPONSE_MAX_GRACE_TIME};
+use min_resource::consts::part_rtx_timeout_for_rtt;
 use tokio::time::Instant;
 
 /// The link request path of a pull.
@@ -120,15 +120,17 @@ pub const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// asked again on the same Link. A lost request has no ARQ of its own, and
 /// before this the pull waited out [`PULL_STALL`] and [`PULL_RETRY`].
 ///
-/// The wait outlasts the sender's whole advertisement budget for the
-/// answer (its first window and [`MAX_ADV_RETRIES`] repeats, a part timeout
-/// each, from the same Link RTT), so a request that did arrive and whose
-/// advertisements were all lost finds the sender done with that answer, not
-/// busy with it. [`RESPONSE_MAX_GRACE_TIME`] on top is the grace a request
-/// gets in `Link.py`.
+/// TASK-822: one part timeout from the Link RTT, the window the sender's
+/// own advertisement repeats on: the answer to a request that arrived is on
+/// its way by then. The wait used to outlast the sender's whole
+/// advertisement budget and the request grace of `Link.py` (5 part
+/// timeouts and 10 s, 15 s on a fast Link), so that a repeat would not find
+/// the sender busy with that very answer; the sender now knows a request
+/// asked again (`ResourceLinkContext::segment_ask`), and the 15 s were the
+/// whole cost of one lost request (the Wi-Fi bench's tail, seed 3: 17.57 s
+/// of segments against 1.72).
 pub fn reask_after(rtt: Option<f64>) -> Duration {
-    let windows = f64::from(MAX_ADV_RETRIES) + 1.0;
-    Duration::from_secs_f64(windows * part_rtx_timeout_for_rtt(rtt) + RESPONSE_MAX_GRACE_TIME)
+    Duration::from_secs_f64(part_rtx_timeout_for_rtt(rtt))
 }
 
 /// Segments of a file of `size` plaintext bytes in `chunk_len` chunks.
@@ -179,6 +181,16 @@ impl Served {
     pub fn received(&self, fraction: f64) -> u64 {
         received_at(self.size, self.chunk_len, self.segment.into(), fraction)
     }
+}
+
+/// TASK-822: one segment of one file — what a request asks and its answer
+/// carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentOf {
+    /// The file.
+    pub file_id: [u8; FILE_ID_LEN],
+    /// The segment.
+    pub segment: u32,
 }
 
 /// The chunk indices of `segment`; `None` past the last.

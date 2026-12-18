@@ -15,6 +15,14 @@
 //! pinned file; only "free anyway" ([`DropScope::All`]) takes it. A file a
 //! propagation node holds for that peer (TASK-336) has somewhere else to be
 //! pulled from, and is not pinned for it.
+//!
+//! TASK-813: the files of chats are the person's data, not a cache. A file
+//! is **received** when this device pulled it from a peer, so it can be
+//! pulled again while that peer keeps it; one sealed here (sent) has
+//! nowhere to come back from. "Clear cache" takes only downloads stopped
+//! half-way ([`Store::files_drop_partial`]); deleting the files of chats is
+//! its own act, by origin ([`DropScope::Received`], [`DropScope::Sent`]);
+//! the keep-files period takes received files only.
 
 use min_crypto::file_seal::{self, FILE_ID_LEN};
 use min_identity::ADDRESS_LEN;
@@ -29,12 +37,17 @@ use crate::{Result, Store};
 /// Which held files a drop takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropScope {
-    /// The keep-files period: unpinned files held since at or before this
-    /// wall-clock instant: sealed here then, or pulled whole then. A file
-    /// pulled again after a drop starts its period over.
+    /// The keep-files period: unpinned received files pulled whole at or
+    /// before this wall-clock instant. A file pulled again after a drop
+    /// starts its period over. TASK-813: never a file sealed here.
     HeldSince(i64),
-    /// "Clear cache": every unpinned file.
+    /// "Delete the files of chats": the unpinned files of chats, received
+    /// and sent, that no note in Saved names.
     Unpinned,
+    /// TASK-813: of [`DropScope::Unpinned`], the received files.
+    Received,
+    /// TASK-813: of [`DropScope::Unpinned`], the files sealed here.
+    Sent,
     /// "Free anyway": pinned files too; their recipients will not get them.
     All,
 }
@@ -57,6 +70,10 @@ pub struct ChatFilesUsage {
     pub held: FilesTally,
     /// Of those, the ones waiting for the peer to download them.
     pub pinned: FilesTally,
+    /// TASK-813: of those, what [`DropScope::Received`] takes in this chat.
+    pub received: FilesTally,
+    /// TASK-813: of those, what [`DropScope::Sent`] takes in this chat.
+    pub sent: FilesTally,
 }
 
 /// The space files take on this device.
@@ -66,6 +83,17 @@ pub struct FilesUsage {
     pub held: FilesTally,
     /// Of those, the pinned ones.
     pub pinned: FilesTally,
+    /// TASK-813: of those, the ones a note in Saved names and that are not
+    /// pinned: kept until the note goes.
+    pub noted: FilesTally,
+    /// TASK-813: of those, what [`DropScope::Received`] takes.
+    pub received: FilesTally,
+    /// TASK-813: of those, what [`DropScope::Sent`] takes.
+    pub sent: FilesTally,
+    /// TASK-813: downloads stopped half-way, which
+    /// [`Store::files_drop_partial`] takes; `bytes` are what their partial
+    /// files take on disk, not plaintext.
+    pub partial: FilesTally,
     /// Per chat, largest first. A file in two chats counts in both.
     pub chats: Vec<ChatFilesUsage>,
 }
@@ -123,17 +151,35 @@ fn noted() -> String {
     )
 }
 
+/// TASK-813: SQL condition: this device pulled `files` from a peer, so it
+/// can be pulled again while that peer keeps it. A file with no pull was
+/// sealed here, and nothing serves it back.
+const RECEIVED: &str = "EXISTS (SELECT 1 FROM file_transfers r WHERE r.file_id = files.file_id)";
+
+/// TASK-813: SQL condition: "delete the files of chats" may take `files`:
+/// a live message of a chat names it, it waits for no recipient, and no
+/// note keeps it. A file sealed for a message not yet written is in no chat.
+fn deletable() -> String {
+    format!(
+        "files.file_id IN (SELECT file_id FROM ({CHATS_OF_FILES})) AND NOT {} AND NOT {}",
+        pinned(),
+        noted()
+    )
+}
+
 /// The scopes' SQL condition, with `?1` the hold cutoff and `?2` the
 /// keep-files cutoff.
 fn scope_condition(scope: DropScope) -> String {
     match scope {
         DropScope::HeldSince(_) => format!(
-            "NOT {} AND NOT {} AND COALESCE((SELECT t.updated_at_ms FROM file_transfers t \
-             WHERE t.file_id = files.file_id), files.created_at_ms) <= ?2",
+            "NOT {} AND NOT {} AND {RECEIVED} AND COALESCE((SELECT t.updated_at_ms \
+             FROM file_transfers t WHERE t.file_id = files.file_id), files.created_at_ms) <= ?2",
             pinned(),
             noted()
         ),
-        DropScope::Unpinned => format!("NOT {} AND NOT {}", pinned(), noted()),
+        DropScope::Unpinned => deletable(),
+        DropScope::Received => format!("{} AND {RECEIVED}", deletable()),
+        DropScope::Sent => format!("{} AND NOT {RECEIVED}", deletable()),
         DropScope::All => "1".into(),
     }
 }
@@ -193,50 +239,139 @@ impl Store {
         };
         let held_total = total("?1 = ?1")?;
         let pinned_total = total(&pinned())?;
+        let noted_total = total(&format!("{} AND NOT {}", noted(), pinned()))?;
+        let received = scope_condition(DropScope::Received);
+        let sent = scope_condition(DropScope::Sent);
+        let received_total = total(&received)?;
+        let sent_total = total(&sent)?;
         let mut stmt = self.conn.prepare(&format!(
             "SELECT c.peer, SUM(files.size), COUNT(*), \
-             SUM(CASE WHEN p THEN files.size ELSE 0 END), SUM(p) \
-             FROM (SELECT files.file_id, {} AS p FROM files WHERE {held}) h \
+             SUM(CASE WHEN p THEN files.size ELSE 0 END), SUM(p), \
+             SUM(CASE WHEN rx THEN files.size ELSE 0 END), SUM(rx), \
+             SUM(CASE WHEN tx THEN files.size ELSE 0 END), SUM(tx) \
+             FROM (SELECT files.file_id, {} AS p, {received} AS rx, {sent} AS tx \
+             FROM files WHERE {held}) h \
              JOIN files ON files.file_id = h.file_id \
              JOIN ({CHATS_OF_FILES}) c ON c.file_id = h.file_id \
              GROUP BY c.peer ORDER BY SUM(files.size) DESC, c.peer",
             pinned()
         ))?;
+        let tally = |bytes: i64, files: i64| FilesTally {
+            bytes: bytes as u64,
+            files: files as u64,
+        };
         let rows = stmt
             .query_map(params![hold_cutoff_ms], |r| {
                 Ok((
                     r.get::<_, Vec<u8>>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
+                    tally(r.get(1)?, r.get(2)?),
+                    tally(r.get(3)?, r.get(4)?),
+                    tally(r.get(5)?, r.get(6)?),
+                    tally(r.get(7)?, r.get(8)?),
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let chats = rows
             .into_iter()
-            .map(|(peer, bytes, files, pinned_bytes, pinned_files)| {
+            .map(|(peer, held, pinned, received, sent)| {
                 Ok(ChatFilesUsage {
                     peer: peer
                         .as_slice()
                         .try_into()
                         .map_err(|_| corrupt("chat peer width"))?,
-                    held: FilesTally {
-                        bytes: bytes as u64,
-                        files: files as u64,
-                    },
-                    pinned: FilesTally {
-                        bytes: pinned_bytes as u64,
-                        files: pinned_files as u64,
-                    },
+                    held,
+                    pinned,
+                    received,
+                    sent,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let partial =
+            self.partial_pulls(None)?
+                .iter()
+                .fold(FilesTally::default(), |sum, (_, bytes)| FilesTally {
+                    bytes: sum.bytes + bytes,
+                    files: sum.files + 1,
+                });
         Ok(FilesUsage {
             held: held_total,
             pinned: pinned_total,
+            noted: noted_total,
+            received: received_total,
+            sent: sent_total,
+            partial,
             chats,
         })
+    }
+
+    /// TASK-813: the downloads stopped half-way, from `peer` or from
+    /// anyone: each pull not done whose partial file holds bytes, with
+    /// those bytes. An in-memory store has none.
+    fn partial_pulls(
+        &self,
+        peer: Option<&[u8; ADDRESS_LEN]>,
+    ) -> Result<Vec<([u8; FILE_ID_LEN], u64)>> {
+        let Ok(dir) = self.files_dir() else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self.conn.prepare(
+            "SELECT file_id FROM file_transfers WHERE state != ?1 AND (?2 IS NULL OR peer = ?2)",
+        )?;
+        let ids = stmt
+            .query_map(
+                params![TransferState::Done.code(), peer.map(|p| &p[..])],
+                |r| r.get::<_, Vec<u8>>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut partial = Vec::new();
+        for id in ids {
+            let id: [u8; FILE_ID_LEN] = id
+                .as_slice()
+                .try_into()
+                .map_err(|_| corrupt("file_id width"))?;
+            let bytes = match std::fs::metadata(pulling_file_path(&dir, &id)) {
+                Ok(meta) => meta.len(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(e) => return Err(e.into()),
+            };
+            if bytes > 0 {
+                partial.push((id, bytes));
+            }
+        }
+        Ok(partial)
+    }
+
+    /// TASK-813, "Clear cache": remove the partial files of the downloads
+    /// stopped half-way, from `peer` or from anyone. Each pull keeps its
+    /// state and starts over from its first segment. Returns what was
+    /// freed, as [`FilesUsage::partial`] counts it. `now_ms` is wall-clock.
+    pub fn files_drop_partial(
+        &self,
+        peer: Option<&[u8; ADDRESS_LEN]>,
+        now_ms: i64,
+    ) -> Result<FilesTally> {
+        let Ok(dir) = self.files_dir() else {
+            return Ok(FilesTally::default());
+        };
+        let partial = self.partial_pulls(peer)?;
+        let tx = self.conn.unchecked_transaction()?;
+        for (id, _) in &partial {
+            tx.execute(
+                "UPDATE file_transfers SET next_segment = 0, updated_at_ms = ?2 \
+                 WHERE file_id = ?1 AND state != ?3",
+                params![&id[..], now_ms, TransferState::Done.code()],
+            )?;
+        }
+        tx.commit()?;
+        // The rows start over before the content goes: a crash in between
+        // leaves a partial file that segment 0 overwrites.
+        let mut freed = FilesTally::default();
+        for (id, bytes) in partial {
+            remove_if_present(&pulling_file_path(&dir, &id))?;
+            freed.bytes += bytes;
+            freed.files += 1;
+        }
+        Ok(freed)
     }
 
     /// Drop the content of the held files `scope` takes, in the chat with

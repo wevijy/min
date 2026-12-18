@@ -108,7 +108,7 @@ val PalADarkStopAccentInk = Color(0xFF000000)
 val AccentInksLight = listOf(PalALightPrimaryFg, PalALightPrimaryFg, PalALightPrimaryFg, PalALightPrimaryFg)
 val AccentInksDark = listOf(PalADarkPrimaryFg, PalADarkPrimaryFg, PalADarkPrimaryFg, PalADarkStopAccentInk)
 
-// IFACE-BACKING: chat wallpaper (index 1..2; 0 = none, the theme background). A thin fill
+// IFACE-BACKING: chat wallpaper (index 1..5; 0 = none, the theme background). A thin fill
 // of the message feed, not a photo — privacy-first, no resources in the APK.
 // TASK-814: the wallpapers were the two bubble colours, so one bubble merged
 // with the feed. Light: mid tones (L* 51.5, warm and cool) under the lighter
@@ -119,8 +119,23 @@ val ChatWallpaperWarm = Color(0xFF8B7765)
 val ChatWallpaperCool = Color(0xFF667E8D)
 val ChatWallpaperWarmDark = Color(0xFF0B0806)
 val ChatWallpaperCoolDark = Color(0xFF05080E)
-val ChatWallpaperLight = listOf(ChatWallpaperWarm, ChatWallpaperCool)
-val ChatWallpaperDark = listOf(ChatWallpaperWarmDark, ChatWallpaperCoolDark)
+// TASK-815 (decided 2026-12-17): green, lilac and pink — the same lightness
+// (L* 51.5 light, 2.2 dark) and chroma, the hue turned, so each gives the
+// bubbles the contrast of the warm one. `AccentPaletteTest` holds it.
+val ChatWallpaperGreen = Color(0xFF6B806F)
+val ChatWallpaperLilac = Color(0xFF7F778D)
+val ChatWallpaperRose = Color(0xFF927377)
+val ChatWallpaperGreenDark = Color(0xFF040A05)
+val ChatWallpaperLilacDark = Color(0xFF09070D)
+val ChatWallpaperRoseDark = Color(0xFF0E0607)
+val ChatWallpaperLight = listOf(ChatWallpaperWarm, ChatWallpaperCool, ChatWallpaperGreen, ChatWallpaperLilac, ChatWallpaperRose)
+val ChatWallpaperDark = listOf(
+    ChatWallpaperWarmDark,
+    ChatWallpaperCoolDark,
+    ChatWallpaperGreenDark,
+    ChatWallpaperLilacDark,
+    ChatWallpaperRoseDark,
+)
 
 // TASK-396/397: the contact-card QR (artboard `Card`). The same in both
 // themes on purpose: the reader's camera needs this contrast whatever theme

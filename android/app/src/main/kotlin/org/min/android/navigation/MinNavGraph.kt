@@ -61,10 +61,10 @@ import org.min.android.ui.rosters.RosterViewScreen
 import org.min.android.ui.rosters.RostersScreen
 import org.min.android.ui.settings.DataStorageSettingsScreen
 import org.min.android.ui.settings.InterfaceSettingsScreen
+import org.min.android.ui.settings.WallpaperSettingsScreen
 import org.min.android.ui.settings.NetSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
 import androidx.compose.runtime.collectAsState
-import org.min.android.ui.settings.DataMoreSettingsScreen
 import org.min.android.ui.settings.NotificationsSettingsScreen
 import org.min.android.ui.theme.MinMotion
 import org.min.android.ui.verify.VerifyScreen
@@ -77,12 +77,12 @@ object Routes {
     const val APPLOCK = "applock"
     const val PRIVACY = "privacy" // U6 FT-9: hub (applock + blocked + scrsec)
     const val INTERFACE = "interface" // UI-REDESIGN M4: appearance (design-first shell)
+    const val WALLPAPER = "wallpaper" // TASK-815: the chat wallpaper's colour and pattern
     const val DATA = "data_storage" // TASK-334: file limits; TASK-338 adds storage
     const val RECOVERY = "recovery" // IDEXPORT #1: set/change pass + logout
     const val BACKUP = "backup" // IDEXPORT #3: encrypted backup export/import
     const val PHRASE = "phrase" // TASK-674: the recovery phrase on its own screen
     const val NOTIFICATIONS = "notifications" // TASK-674: what notifications show, background work
-    const val DATA_MORE = "data_more" // TASK-674: upload mode and file size limits
     const val ABOUT = "about" // U6 FT-8: version/licence
     const val LICENSES = "licenses" // licence texts of the bundled components
     const val ROSTERS = "rosters" // MSGR-CHANNEL/GROUP UI-1: channels/groups
@@ -319,7 +319,13 @@ fun MinNavGraph(
             RecoveryPhraseScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.INTERFACE) {
-            InterfaceSettingsScreen(onBack = { navController.popBackStack() })
+            InterfaceSettingsScreen(
+                onBack = { navController.popBackStack() },
+                onOpenWallpaper = { navController.navigate(Routes.WALLPAPER) },
+            )
+        }
+        composable(Routes.WALLPAPER) {
+            WallpaperSettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.DATA) {
             val activity = LocalActivity.current as ComponentActivity
@@ -327,11 +333,7 @@ fun MinNavGraph(
             DataStorageSettingsScreen(
                 nodeVm = nodeVm,
                 onBack = { navController.popBackStack() },
-                onOpenMore = { navController.navigate(Routes.DATA_MORE) },
             )
-        }
-        composable(Routes.DATA_MORE) {
-            DataMoreSettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(
             "${Routes.RECOVERY}?${Routes.RECOVERY_LOGOUT_ARG}={${Routes.RECOVERY_LOGOUT_ARG}}",

@@ -150,7 +150,7 @@ class ScreenShotTest(private val screen: Screen, private val variant: Variant) {
             NetSettingsScreen(nodeVm = vm, onBack = {})
         }),
         APPEARANCE("appearance", { it.getString(R.string.iface_accent) }, content = {
-            InterfaceSettingsScreen(onBack = {})
+            InterfaceSettingsScreen(onBack = {}, onOpenWallpaper = {})
         }),
         ABOUT("about", { it.getString(R.string.about_tagline) }, content = {
             AboutScreen(onBack = {}, onOpenLicenses = {})

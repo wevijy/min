@@ -60,6 +60,7 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.theme.messageText
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.takeWithoutSplitting
 
@@ -843,11 +844,12 @@ internal fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?, onRetry: (
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
+            // TASK-815: message text takes the size the person picked in Appearance.
             Text(
                 msg.text,
                 color = if (msg.mine) MaterialTheme.minColors.bubbleMeInk
                         else MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.messageText,
             )
             if (msg.failed) {
                 Text(

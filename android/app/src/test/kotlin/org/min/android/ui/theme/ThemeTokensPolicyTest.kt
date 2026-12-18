@@ -46,8 +46,8 @@ class ThemeTokensPolicyTest {
 
     /**
      * TASK-559: text sizes come from the type scale in `ui/theme/Typography.kt`
-     * — only it follows the S/M/L text-size setting. A `14.sp` at a call site
-     * stays 14 whatever the user picked, and starts a second scale.
+     * — only it follows the message size setting (TASK-815). A `14.sp` at a
+     * call site starts a second scale.
      */
     @Test
     fun noFontSizeLiteralsOutsideTheme() {

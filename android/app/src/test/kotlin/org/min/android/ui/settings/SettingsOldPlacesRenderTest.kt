@@ -103,7 +103,7 @@ class SettingsOldPlacesRenderTest {
 
     @Test
     fun appearance_holds_the_language() {
-        val places = placesOf { InterfaceSettingsScreen(onBack = {}) }
+        val places = placesOf { InterfaceSettingsScreen(onBack = {}, onOpenWallpaper = {}) }
         assertEquals("the language is the last row of Appearance", "LANGUAGE", places.last())
         // Control: an Appearance row that never moved is found as well.
         assertEquals(true, "THEME" in places)

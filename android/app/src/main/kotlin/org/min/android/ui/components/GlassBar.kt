@@ -78,7 +78,9 @@ import timber.log.Timber
  *
  * [ground] is painted under the content inside the captured layer: without
  * it the blurred layer is see-through where no row is, and the sharp rows
- * under the bar show through the tint.
+ * under the bar show through the tint. [groundPattern] draws over the ground
+ * in the same layer (TASK-815: the chat wallpaper's pattern), so the glass
+ * blurs it as well.
  *
  * No insets here: the root of MainActivity owns them, the keyboard included.
  */
@@ -86,6 +88,7 @@ import timber.log.Timber
 fun UnderGlassBar(
     ground: Color,
     modifier: Modifier = Modifier,
+    groundPattern: Modifier = Modifier,
     content: @Composable BoxScope.(barHeight: Dp) -> Unit,
     bar: @Composable ColumnScope.(backdrop: Backdrop?) -> Unit,
 ) {
@@ -93,7 +96,7 @@ fun UnderGlassBar(
     val density = LocalDensity.current
     var barPx by remember { mutableIntStateOf(0) }
     Box(modifier) {
-        Box(Modifier.fillMaxSize().glassSource(backdrop).background(ground)) {
+        Box(Modifier.fillMaxSize().glassSource(backdrop).background(ground).then(groundPattern)) {
             content(with(density) { barPx.toDp() })
         }
         Column(

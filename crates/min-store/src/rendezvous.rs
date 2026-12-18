@@ -56,6 +56,18 @@ pub const REPLACED_SECRET_GRACE_MS: i64 = 30 * 24 * 3600 * 1000;
 /// every unused card is an address the node answers on.
 pub const CARD_SECRETS_MAX: usize = 64;
 
+/// TASK-807: how long an own one-shot card nobody has used is listened on,
+/// from its mint (decision 2026-12-17). A card taken before then is
+/// the pair's secret and no card's; the public card has no lifetime.
+pub const ONE_TIME_CARD_LIFETIME_MS: i64 = 7 * 24 * 3600 * 1000;
+
+/// TASK-807: whether a one-shot card minted at `created_at_ms` is past
+/// [`ONE_TIME_CARD_LIFETIME_MS`] at `now_ms`. The one rule for the store
+/// and for a node's memory.
+pub fn one_time_card_expired(created_at_ms: i64, now_ms: i64) -> bool {
+    now_ms.saturating_sub(created_at_ms) >= ONE_TIME_CARD_LIFETIME_MS
+}
+
 impl Store {
     /// Set the secret of `peer`, replacing any previous one and dropping a
     /// pending candidate.
@@ -455,19 +467,42 @@ impl Store {
         Ok(self
             .card_secret_rows()?
             .into_iter()
-            .find(|(_, _, public)| *public)
-            .map(|(_, secret, _)| secret))
+            .find(|row| row.public)
+            .map(|row| row.secret))
     }
 
     /// The secrets of every own one-shot card nobody has used yet, oldest
     /// first. The public card is [`Self::public_card_secret`].
     pub fn card_secrets_all(&self) -> Result<Vec<RendezvousSecret>> {
         Ok(self
+            .card_secrets_dated()?
+            .into_iter()
+            .map(|(secret, _)| secret)
+            .collect())
+    }
+
+    /// TASK-807: [`Self::card_secrets_all`] with the time each card was
+    /// minted at, the start of its [`ONE_TIME_CARD_LIFETIME_MS`].
+    pub fn card_secrets_dated(&self) -> Result<Vec<(RendezvousSecret, i64)>> {
+        Ok(self
             .card_secret_rows()?
             .into_iter()
-            .filter(|(_, _, public)| !*public)
-            .map(|(_, secret, _)| secret)
+            .filter(|row| !row.public)
+            .map(|row| (row.secret, row.created_at_ms))
             .collect())
+    }
+
+    /// TASK-807: erase every own one-shot card past
+    /// [`ONE_TIME_CARD_LIFETIME_MS`] at `now_ms`; the count erased. The
+    /// public card stays. A locked store refuses it like every write.
+    pub fn card_secrets_expire(&self, now_ms: i64) -> Result<usize> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        Ok(self.conn.execute(
+            "DELETE FROM card_secrets WHERE public = 0 AND created_at_ms <= ?1",
+            params![now_ms.saturating_sub(ONE_TIME_CARD_LIFETIME_MS)],
+        )?)
     }
 
     /// The first verified contact on a card: its secret becomes the secret
@@ -493,7 +528,17 @@ impl Store {
         peer: &[u8; ADDRESS_LEN],
         now_ms: i64,
     ) -> Result<bool> {
-        let Some((id, public)) = self.card_secret_row(secret)? else {
+        // TASK-807: a one-shot card past its lifetime is no card: nobody
+        // takes it, and its row goes.
+        let row = match self.card_secret_row(secret)? {
+            Some((id, false, created_at_ms)) if one_time_card_expired(created_at_ms, now_ms) => {
+                self.conn
+                    .execute("DELETE FROM card_secrets WHERE id = ?1", params![id])?;
+                None
+            }
+            row => row,
+        };
+        let Some((id, public, _)) = row else {
             return Ok(self.rendezvous_get(peer)?.is_some_and(|held| {
                 *held.current == *secret || held.candidate.is_some_and(|c| *c == *secret)
             }));
@@ -552,7 +597,7 @@ impl Store {
     /// that never moved keeps it to seek its contact with and is muted —
     /// this node answers nobody on it.
     pub fn card_secret_revoke(&self, secret: &[u8; RENDEZVOUS_SECRET_LEN]) -> Result<bool> {
-        let Some((id, public)) = self.card_secret_row(secret)? else {
+        let Some((id, public, _)) = self.card_secret_row(secret)? else {
             return Ok(false);
         };
         let pairs = if public {
@@ -581,35 +626,42 @@ impl Store {
         Ok(true)
     }
 
-    fn card_secret_rows(&self) -> Result<Vec<(i64, RendezvousSecret, bool)>> {
+    fn card_secret_rows(&self) -> Result<Vec<CardRow>> {
         if self.locked {
             return Err(StoreError::Locked);
         }
         let mut stmt = self
             .conn
-            .prepare("SELECT id, secret, public FROM card_secrets ORDER BY id")?;
+            .prepare("SELECT id, secret, public, created_at_ms FROM card_secrets ORDER BY id")?;
         let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect::<rusqlite::Result<Vec<(i64, Vec<u8>, bool)>>>()?;
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<rusqlite::Result<Vec<(i64, Vec<u8>, bool, i64)>>>()?;
         rows.into_iter()
-            .map(|(id, sealed, public)| {
-                Ok((
+            .map(|(id, sealed, public, created_at_ms)| {
+                Ok(CardRow {
                     id,
-                    fixed(self.open_col(cells::CARD_SECRET, &sealed)?)?,
+                    secret: fixed(self.open_col(cells::CARD_SECRET, &sealed)?)?,
                     public,
-                ))
+                    created_at_ms,
+                })
             })
             .collect()
     }
 
-    /// The row holding `secret`. The cells are sealed with a random nonce,
-    /// so the match is on the opened value; the table is a handful of rows.
-    fn card_secret_row(&self, secret: &[u8; RENDEZVOUS_SECRET_LEN]) -> Result<Option<(i64, bool)>> {
+    /// The row holding `secret`: its id, whether it is the public card, and
+    /// its mint time. The cells are sealed with a random nonce, so the
+    /// match is on the opened value; the table is a handful of rows.
+    fn card_secret_row(
+        &self,
+        secret: &[u8; RENDEZVOUS_SECRET_LEN],
+    ) -> Result<Option<(i64, bool, i64)>> {
         Ok(self
             .card_secret_rows()?
             .into_iter()
-            .find(|(_, held, _)| **held == *secret)
-            .map(|(id, _, public)| (id, public)))
+            .find(|row| *row.secret == *secret)
+            .map(|row| (row.id, row.public, row.created_at_ms)))
     }
 
     fn rendezvous_open(
@@ -634,6 +686,14 @@ impl Store {
             muted,
         })
     }
+}
+
+/// One row of `card_secrets`, opened.
+struct CardRow {
+    id: i64,
+    secret: RendezvousSecret,
+    public: bool,
+    created_at_ms: i64,
 }
 
 /// A stored secret of the wrong width is a corrupt row, not a short key.

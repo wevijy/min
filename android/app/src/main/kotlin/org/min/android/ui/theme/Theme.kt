@@ -90,6 +90,26 @@ private const val BUBBLE_ME_TONE_DARK = 0.27f
 private const val BUBBLE_ME_CHROMA = 0.3f
 
 /**
+ * TASK-815 (decided 2026-12-17): the tone of a wallpaper pattern's lines over
+ * [fill] — darker by [LINE_STEP_LIGHT] of L* in the light theme, where the
+ * bubbles are lighter than the fill and gain from it; lighter by
+ * [LINE_STEP_DARK] in the dark one, with more of the fill's own chroma, or
+ * the pattern does not show on a near-black fill. The single owner of the
+ * derivation; the feed and the pickers draw with it.
+ */
+internal fun wallpaperLineOf(fill: Color, dark: Boolean): Color {
+    val lab = fill.convert(ColorSpaces.CieLab)
+    val step = if (dark) LINE_STEP_DARK else LINE_STEP_LIGHT
+    val chroma = if (dark) LINE_CHROMA_DARK else 1f
+    return Color(lab.red + step, lab.green * chroma, lab.blue * chroma, 1f, ColorSpaces.CieLab)
+        .convert(ColorSpaces.Srgb)
+}
+
+private const val LINE_STEP_LIGHT = -9f
+private const val LINE_STEP_DARK = 5f
+private const val LINE_CHROMA_DARK = 1.5f
+
+/**
  * TASK-814: the backing of text laid straight on the chat feed — the date
  * pill, a service line, the empty-chat hint. On a mid-tone wallpaper the
  * page's text tones do not read bare; on this backing the second one reads
@@ -271,31 +291,30 @@ internal fun minPalette(dark: Boolean, accentIndex: Int = 0): MinColors {
 /**
  * Min theme. Dynamic color is deliberately OFF — the brand color is fixed.
  *
- * IFACE-BACKING: `useDarkTheme`/`accentIndex`/`textScale` come from
+ * IFACE-BACKING: `useDarkTheme`/`accentIndex`/`messageTextSp` come from
  * [org.min.android.store.InterfaceStore] (via MainActivity). The defaults keep
- * the former behaviour (system light/dark, brand primary, 1.0 scale), so that
- * existing calls (previews/tests) do not break. The accent replaces
- * `colorScheme.primary`; the text size scales the typography.
+ * the former behaviour (system light/dark, brand primary, messages at
+ * bodyLarge), so that existing calls (previews/tests) do not break. The accent
+ * replaces `colorScheme.primary`. TASK-815: the size sets message text only
+ * ([messageText]); the rest of the type scale follows the phone's font size.
  */
 @Composable
 fun MinTheme(
     useDarkTheme: Boolean = isSystemInDarkTheme(),
     accentIndex: Int = 0,
-    textScale: Float = 1f,
+    messageTextSp: Int = MESSAGE_TEXT_DEFAULT_SP,
     content: @Composable () -> Unit,
 ) {
     val colorScheme = minColorScheme(useDarkTheme, accentIndex)
-    // Memoize the scaled Typography by scale: otherwise a non-default size (S/L)
-    // would allocate a new Typography on every root recompose (theme/
-    // accent) → an extra deep recomposition of MaterialTheme.
-    val typography = remember(textScale) { scaledTypography(textScale) }
+    val messageText = remember(messageTextSp) { messageTextStyle(messageTextSp) }
     CompositionLocalProvider(
         LocalMinColors provides minPalette(useDarkTheme, accentIndex),
         LocalIsDarkTheme provides useDarkTheme,
+        LocalMessageTextStyle provides messageText,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = typography,
+            typography = MinTypography,
             shapes = MinMaterialShapes,
             content = content,
         )

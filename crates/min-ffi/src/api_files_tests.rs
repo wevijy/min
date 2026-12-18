@@ -546,8 +546,9 @@ fn file_info_tells_where_a_pull_stands() {
     );
 }
 
-/// TASK-338: a file pulled whole counts in its chat; "clear cache" frees it
-/// and the bubble then reads it as cleared, its pull back at the tap.
+/// TASK-338: a file pulled whole counts in its chat; TASK-813: deleting the
+/// files peers sent frees it and the bubble then reads it as cleared, its
+/// pull back at the tap.
 #[test]
 fn storage_counts_a_chats_files_and_clears_them() {
     let (dir, api) = scene("storage");
@@ -594,7 +595,7 @@ fn storage_counts_a_chats_files_and_clears_them() {
     let other_chat = rt
         .block_on(api.files_clear(
             "alice".into(),
-            FilesClearScope::Cache,
+            FilesClearScope::Received,
             Some(hex::encode([0x01u8; min_identity::ADDRESS_LEN])),
             file_limits_default(),
         ))
@@ -602,7 +603,7 @@ fn storage_counts_a_chats_files_and_clears_them() {
     let freed = rt
         .block_on(api.files_clear(
             "alice".into(),
-            FilesClearScope::Cache,
+            FilesClearScope::Received,
             Some(peer_hex.clone()),
             file_limits_default(),
         ))
@@ -613,7 +614,7 @@ fn storage_counts_a_chats_files_and_clears_them() {
         .expect("row kept");
     let bad_peer = rt.block_on(api.files_clear(
         "alice".into(),
-        FilesClearScope::Everything,
+        FilesClearScope::ChatFiles,
         Some("zz".into()),
         file_limits_default(),
     ));
@@ -623,15 +624,22 @@ fn storage_counts_a_chats_files_and_clears_them() {
         bytes: 12,
         files: 1,
     };
+    let none = FilesTally { bytes: 0, files: 0 };
     assert_eq!(
         usage,
         FilesUsage {
             held: twelve,
-            pinned: FilesTally { bytes: 0, files: 0 },
+            pinned: none,
+            noted: none,
+            received: twelve,
+            sent: none,
+            partial: none,
             chats: vec![ChatFilesUsage {
                 peer_hash_hex: peer_hex,
                 held: twelve,
-                pinned: FilesTally { bytes: 0, files: 0 },
+                pinned: none,
+                received: twelve,
+                sent: none,
             }],
         }
     );
@@ -646,4 +654,245 @@ fn storage_counts_a_chats_files_and_clears_them() {
         matches!(bad_peer, Err(FfiError::InvalidArgument(_))),
         "{bad_peer:?}"
     );
+}
+
+/// TASK-813: what "Clear cache" may take, on a store holding one of each:
+/// a file a peer sent, pulled whole; a file this device sent, its recipient
+/// done with it; and a download stopped half-way.
+struct CacheScene {
+    dir: std::path::PathBuf,
+    api: Arc<NodeApi>,
+    received: [u8; min_crypto::file_seal::FILE_ID_LEN],
+    sent: [u8; min_crypto::file_seal::FILE_ID_LEN],
+    partial: [u8; min_crypto::file_seal::FILE_ID_LEN],
+    partial_path: std::path::PathBuf,
+}
+
+/// Bytes of the half-downloaded file the [`CacheScene`] leaves on disk.
+const PARTIAL_ON_DISK: usize = 4321;
+
+fn cache_scene(tag: &str) -> CacheScene {
+    let (dir, api) = scene(tag);
+    let peer = [0x7Cu8; min_identity::ADDRESS_LEN];
+    let bob = [0xB1u8; min_identity::ADDRESS_LEN];
+    let store = api.open_store("alice").expect("store");
+    let files = store.files_dir().expect("files dir");
+    let now = min_store::now_ms();
+    let elsewhere = dir.join("sender-files");
+
+    let received =
+        min_store::files::seal_into_dir(&elsewhere, &b"received bytes"[..]).expect("seal");
+    store
+        .file_record_reference(&received, "got.jpg", "image/jpeg", now)
+        .expect("reference");
+    store
+        .file_transfer_offer(&received.file_id, &peer, None, now)
+        .expect("offer");
+    store
+        .file_transfer_set(
+            &received.file_id,
+            min_store::files::TransferState::Done,
+            now,
+        )
+        .expect("done");
+    store
+        .inbox_insert_full(min_store::inbox::InboxInsertFull {
+            from_hash: peer,
+            title: None,
+            content: b"",
+            received_at_ms: now,
+            expires_at_ms: None,
+            reply_to: None,
+            reply_quote: None,
+            lxmf_timestamp_f64: Some(1.0),
+            image_bytes: None,
+            image_type: None,
+            file_name: None,
+            file_bytes: None,
+            msg_hash: None,
+            file_id: Some(&received.file_id),
+            voice: false,
+            attachments_dropped: 0,
+        })
+        .expect("inbox");
+
+    let sent = min_store::files::seal_into_dir(&files, &b"sent bytes, mine"[..]).expect("seal");
+    store
+        .file_insert(&sent, "mine.pdf", "application/pdf", now)
+        .expect("insert");
+    store
+        .outbox_insert_full(min_store::outbox::OutboxInsertFull {
+            send_id: "sid-813",
+            dest_hash: bob,
+            payload: b"wire",
+            payload_kind: min_store::outbox::PayloadKind::RawLxmf,
+            title: None,
+            content: b"",
+            now_ms: now,
+            expires_at_ms: None,
+            reply_to: None,
+            reply_quote: None,
+            lxmf_timestamp_f64: Some(2.0),
+            image_bytes: None,
+            image_type: None,
+            file_name: None,
+            file_bytes: None,
+            file_id: Some(&sent.file_id),
+            voice: false,
+        })
+        .expect("outbox");
+    assert!(store
+        .file_ack_record(&sent.file_id, &bob, now)
+        .expect("ack"));
+
+    let size = 8 * min_crypto::file_seal::FILE_CHUNK_LEN as usize;
+    let partial =
+        min_store::files::seal_into_dir(&elsewhere, plaintext(size).as_slice()).expect("seal");
+    store
+        .file_record_reference(&partial, "film.mkv", "video/x-matroska", now)
+        .expect("reference");
+    store
+        .file_transfer_offer(&partial.file_id, &peer, None, now)
+        .expect("offer");
+    store
+        .file_transfer_accept(&partial.file_id, false, now)
+        .expect("accept");
+    store
+        .file_transfer_advance(&partial.file_id, 1, now)
+        .expect("advance");
+    let partial_path = min_store::files::pulling_file_path(&files, &partial.file_id);
+    std::fs::write(&partial_path, vec![0x5A; PARTIAL_ON_DISK]).expect("partial");
+    drop(store);
+    CacheScene {
+        dir,
+        api,
+        received: received.file_id,
+        sent: sent.file_id,
+        partial: partial.file_id,
+        partial_path,
+    }
+}
+
+impl CacheScene {
+    fn dropped(
+        &self,
+        rt: &tokio::runtime::Runtime,
+        id: &[u8; min_crypto::file_seal::FILE_ID_LEN],
+    ) -> bool {
+        rt.block_on(self.api.file_info("alice".into(), hex::encode(id)))
+            .expect("info")
+            .expect("known")
+            .dropped
+    }
+}
+
+impl Drop for CacheScene {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// TASK-813 AC #3: "Clear cache" takes the download stopped half-way, which
+/// starts over, and leaves the files of chats: a file a peer sent may be
+/// gone at its sender, and one this device sent has nowhere to come back
+/// from (the user's objection, 2026-12-16).
+#[test]
+fn clear_cache_keeps_chat_files() {
+    let scene = cache_scene("cache-keeps");
+    let rt = runtime();
+    rt.block_on(scene.api.files_clear(
+        "alice".into(),
+        FilesClearScope::Cache,
+        None,
+        file_limits_default(),
+    ))
+    .expect("clear");
+    let pull = scene
+        .api
+        .open_store("alice")
+        .expect("store")
+        .file_transfer(&scene.partial)
+        .expect("pull")
+        .expect("row");
+
+    assert!(
+        !scene.dropped(&rt, &scene.received),
+        "a file a peer sent stays"
+    );
+    assert!(
+        !scene.dropped(&rt, &scene.sent),
+        "a file this device sent stays"
+    );
+    assert!(
+        !scene.partial_path.exists(),
+        "the half-downloaded file goes"
+    );
+    assert_eq!(
+        (pull.state, pull.next_segment),
+        (min_store::files::TransferState::Downloading, 0),
+        "the download starts over, as it stood"
+    );
+}
+
+/// TASK-813 AC #4: the cache the storage screen shows from the core is what
+/// "Clear cache" frees: the downloads stopped half-way, byte for byte.
+#[test]
+fn cache_size_matches_what_clear_frees() {
+    let scene = cache_scene("cache-size");
+    let rt = runtime();
+    let usage = |rt: &tokio::runtime::Runtime| {
+        rt.block_on(scene.api.files_usage("alice".into(), file_limits_default()))
+            .expect("usage")
+    };
+    let shown = usage(&rt).partial;
+    let freed = rt
+        .block_on(scene.api.files_clear(
+            "alice".into(),
+            FilesClearScope::Cache,
+            None,
+            file_limits_default(),
+        ))
+        .expect("clear");
+    let after = usage(&rt).partial;
+
+    assert_eq!(
+        shown,
+        FilesTally {
+            bytes: PARTIAL_ON_DISK as u64,
+            files: 1
+        },
+        "scene"
+    );
+    assert_eq!(freed, shown);
+    assert_eq!(after, FilesTally { bytes: 0, files: 0 });
+}
+
+/// TASK-813 AC #6, the boundary: the files of chats count and go by
+/// origin; each scope takes its own and leaves the other.
+#[test]
+fn chat_files_clear_by_direction() {
+    let scene = cache_scene("by-direction");
+    let rt = runtime();
+    let clear = |scope| {
+        rt.block_on(
+            scene
+                .api
+                .files_clear("alice".into(), scope, None, file_limits_default()),
+        )
+        .expect("clear")
+    };
+    let usage = rt
+        .block_on(scene.api.files_usage("alice".into(), file_limits_default()))
+        .expect("usage");
+    let received = clear(FilesClearScope::Received);
+    let sent_after_received = scene.dropped(&rt, &scene.sent);
+    let sent = clear(FilesClearScope::Sent);
+
+    assert_eq!(received, usage.received);
+    assert_eq!(sent, usage.sent);
+    assert_eq!((received.files, sent.files), (1, 1), "scene: one of each");
+    assert!(!sent_after_received, "deleting received leaves sent");
+    assert!(scene.dropped(&rt, &scene.received));
+    assert!(scene.dropped(&rt, &scene.sent));
+    assert!(scene.partial_path.exists(), "the cache is not theirs");
 }

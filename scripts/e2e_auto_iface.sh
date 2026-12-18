@@ -83,7 +83,7 @@ fi
 export RUST_LOG
 
 # Under `sudo bash` the whole script already runs as root, so `$HOME` = `/root`. We need
-# the real user's home so that min finds `~/.config/min/*.identity`.
+# the real user's home so that min finds its accounts in `~/.config/min/`.
 ORIG_USER="${SUDO_USER:-${USER:-}}"
 if [[ -z "$ORIG_USER" || "$ORIG_USER" == "root" ]]; then
     echo "ERROR: cannot determine original (non-root) user (SUDO_USER/USER unset)" >&2

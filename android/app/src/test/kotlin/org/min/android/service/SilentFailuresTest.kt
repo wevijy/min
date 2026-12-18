@@ -66,7 +66,10 @@ class SilentFailuresTest {
      */
     @Test
     fun a_failed_count_or_clear_is_not_no_files() {
-        val none = FilesUsage(FilesTally(0uL, 0uL), FilesTally(0uL, 0uL), emptyList())
+        val zero = FilesTally(0uL, 0uL)
+        val none = FilesUsage(
+            held = zero, pinned = zero, noted = zero, received = zero, sent = zero, partial = zero, chats = emptyList(),
+        )
         assertEquals(R.string.data_usage_failed, storageNotice(StorageRead.Failed))
         assertEquals("control: really nothing held", R.string.data_nothing, storageNotice(StorageRead.Read(none)))
 
