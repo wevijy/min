@@ -83,6 +83,8 @@ import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
 import org.min.android.media.encodeLargePhoto
 import org.min.android.ui.chat.ProfilePhotoViewerDialog
+import androidx.compose.ui.platform.LocalDensity
+import org.min.android.store.OwnAvatarLook
 
 /**
  * TASK-674 (1.1, decision 4), TASK-764: "Account" — the profile and all a
@@ -252,11 +254,16 @@ private fun ProfileSection(
     }
     val onPhoto: () -> Unit = ::openPhoto
 
+    // TASK-833: the header is 88 dp; drawn from a version no smaller than that.
+    val headerPx = with(LocalDensity.current) { HeaderAvatar.roundToPx() }
+    val headerPhoto = remember(avatarPhoto, ownPhoto, headerPx) {
+        OwnAvatarLook(avatarPhoto, null, null, ownPhoto?.first, ownPhoto?.second).photoFor(headerPx)
+    }
     ProfileHeader(
         name = name,
         status = savedStatus,
         hueOverride = hueOverride,
-        photo = avatarPhoto,
+        photo = headerPhoto,
         color = avatarColor,
         onPhoto = onPhoto,
         onOpen = ownPhoto?.let { { viewingOwn = true } },

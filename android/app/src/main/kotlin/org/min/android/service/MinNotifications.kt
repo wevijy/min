@@ -3,8 +3,11 @@ package org.min.android.service
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.net.Uri
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -32,10 +35,16 @@ import timber.log.Timber
  */
 internal object MinNotifications {
     const val SERVICE_CHANNEL = "min_service"
-    const val MESSAGES_CHANNEL = "min_messages"
+    /**
+     * TASK-831: a channel's sound is fixed when it is created, so the channel
+     * with Min's motif has a new id; `min_messages` (TASK-428, no sound of
+     * its own) is retired. A person's own settings of the old channel (muted,
+     * say) do not carry over.
+     */
+    const val MESSAGES_CHANNEL = "min_messages_motif"
 
-    /** The ids before TASK-428; deleted on every start. */
-    val RETIRED_CHANNELS = listOf("min_fg", "min_msgs")
+    /** The ids before TASK-428 and TASK-831; deleted on every start. */
+    val RETIRED_CHANNELS = listOf("min_fg", "min_msgs", "min_messages")
 
     const val SERVICE_GROUP = "org.min.android.SERVICE"
     const val MESSAGES_GROUP = "org.min.android.MESSAGES"
@@ -60,6 +69,16 @@ internal object MinNotifications {
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
                 lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
+                // TASK-831: the final motif of the promo, A4 → E5 → A5 (`res/raw/min_notify.ogg`).
+                // USAGE_NOTIFICATION: the COMMUNICATION_* usages are deprecated since
+                // API 33, and the builder turns them into this one anyway.
+                setSound(
+                    Uri.parse("${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/${R.raw.min_notify}"),
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
             },
         )
         for (id in RETIRED_CHANNELS) {

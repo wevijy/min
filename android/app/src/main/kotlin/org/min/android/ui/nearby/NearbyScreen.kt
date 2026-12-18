@@ -107,24 +107,28 @@ fun NearbyScreen(
                     onFixBle = { bleBlocker?.let(bleFix) },
                     onAddContact = addContact,
                     requests = {
-                        Column {
+                        NearbyTopSections(
                             // TASK-657: «Быть видимым» above the requests a window may bring.
-                            VisibleSection(
-                                own = ui.visible,
-                                neighbours = ui.visibleNearby,
-                                onStart = { nodeVm.beVisible() },
-                                onStop = nodeVm::stopVisible,
-                                modifier = Modifier.padding(top = MinSpacing.s8),
-                            )
-                            RequestsSection(
-                                rows = ui.requests,
-                                onAccept = nodeVm.contacts::acceptRequest,
-                                onDecline = nodeVm.contacts::declineRequest,
-                                onBlock = nodeVm.contacts::blockRequest,
-                                undoHost = requestsUndo,
-                                modifier = Modifier.padding(top = MinSpacing.s8),
-                            )
-                        }
+                            visible = {
+                                VisibleSection(
+                                    own = ui.visible,
+                                    neighbours = ui.visibleNearby,
+                                    onStart = { nodeVm.beVisible() },
+                                    onStop = nodeVm::stopVisible,
+                                    modifier = Modifier.padding(top = MinSpacing.s8),
+                                )
+                            },
+                            requests = {
+                                RequestsSection(
+                                    rows = ui.requests,
+                                    onAccept = nodeVm.contacts::acceptRequest,
+                                    onDecline = nodeVm.contacts::declineRequest,
+                                    onBlock = nodeVm.contacts::blockRequest,
+                                    undoHost = requestsUndo,
+                                    modifier = Modifier.padding(top = MinSpacing.s8),
+                                )
+                            },
+                        )
                     },
                 )
             }
@@ -149,5 +153,25 @@ fun NearbyScreen(
                 knownAs = nodeVm.contacts::knownAs,
             )
         }
+    }
+}
+
+/**
+ * TASK-657, decision 2026-12-18: «Быть видимым» is frozen until after
+ * the release and hidden from Nearby; its code and tests stay. Flip to bring
+ * the card back.
+ */
+internal const val VISIBLE_ON_NEARBY = false
+
+/** The sections above the contact list on Nearby: «Быть видимым» (while [showVisible]), then the requests. */
+@Composable
+internal fun NearbyTopSections(
+    visible: @Composable () -> Unit,
+    requests: @Composable () -> Unit,
+    showVisible: Boolean = VISIBLE_ON_NEARBY,
+) {
+    Column {
+        if (showVisible) visible()
+        requests()
     }
 }

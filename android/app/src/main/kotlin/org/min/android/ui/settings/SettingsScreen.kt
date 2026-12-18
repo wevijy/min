@@ -57,6 +57,7 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
 import timber.log.Timber
+import androidx.compose.ui.platform.LocalDensity
 
 /**
  * TASK-674 (0.1/0.2), TASK-764: the Settings tab as it was before TASK-720
@@ -276,6 +277,9 @@ internal fun PhraseCheckCard(pending: Boolean, onOpen: () -> Unit) {
 /** Test tag of the own avatar in [SettingsProfileHeader]. */
 internal const val OWN_AVATAR_TAG = "settings-own-avatar"
 
+/** The own avatar's size in the Settings header. */
+private val OWN_AVATAR_SIZE = 56.dp
+
 /**
  * The profile card on top of Settings: own avatar, name, what is behind it,
  * chevron. The only way into Account (decided 2026-12-07: a second "Account &
@@ -296,8 +300,11 @@ internal fun SettingsProfileHeader(name: String, own: OwnAvatarLook?, onClick: (
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s16),
     ) {
+        // TASK-833: drawn from a version at least as large as the avatar on screen.
+        val shownPx = with(LocalDensity.current) { OWN_AVATAR_SIZE.roundToPx() }
+        val photo = remember(own, shownPx) { own?.photoFor(shownPx) }
         Box(modifier = Modifier.testTag(OWN_AVATAR_TAG)) {
-            Avatar(name = name, size = 56.dp, hueOverride = own?.hueOverride, photo = own?.photo, color = own?.color)
+            Avatar(name = name, size = OWN_AVATAR_SIZE, hueOverride = own?.hueOverride, photo = photo, color = own?.color)
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(

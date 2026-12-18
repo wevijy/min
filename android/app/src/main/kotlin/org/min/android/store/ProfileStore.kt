@@ -8,6 +8,7 @@ import javax.crypto.spec.SecretKeySpec
 import org.min.android.MinApp
 import org.min.android.ui.components.AvatarColor
 import timber.log.Timber
+import org.min.android.media.ImageAttachment
 
 /**
  * MSGR-PROFILE: the persistent **local** user profile — status
@@ -45,7 +46,28 @@ import timber.log.Timber
  * took the photo alone drew the name-derived colour and ignored the pick from
  * Account (field report 2026-10-18, Settings header).
  */
-class OwnAvatarLook(val photo: ByteArray?, val hueOverride: Int?, val color: AvatarColor?)
+class OwnAvatarLook(
+    val photo: ByteArray?,
+    val hueOverride: Int?,
+    val color: AvatarColor?,
+    /** TASK-833: the full photo (256 px), from [ProfilePhotoStore]; `null` without one. */
+    val full: ByteArray? = null,
+    /** TASK-833: the large photo (up to 1024 px), from [ProfilePhotoStore]; `null` without one. */
+    val large: ByteArray? = null,
+) {
+    /**
+     * TASK-833: the version of the photo to draw an avatar [shownPx] pixels
+     * wide from — the smallest whose side reaches it, the largest when none
+     * does. The micro-avatar (24 px at most) stretched to the 56 dp of
+     * Settings read as pixels on a Pixel 6a. Sides come from the headers.
+     */
+    fun photoFor(shownPx: Int): ByteArray? {
+        val sized = listOfNotNull(photo, full, large)
+            .mapNotNull { bytes -> ImageAttachment.inboundSize(bytes, Int.MAX_VALUE)?.let { bytes to minOf(it.width, it.height) } }
+            .sortedBy { it.second }
+        return (sized.firstOrNull { it.second >= shownPx } ?: sized.lastOrNull())?.first
+    }
+}
 
 class ProfileStore(private val prefs: ContactPrefs) {
 

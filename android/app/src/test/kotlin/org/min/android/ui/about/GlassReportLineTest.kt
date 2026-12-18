@@ -28,17 +28,18 @@ class GlassReportLineTest {
     @Test
     fun the_shared_report_carries_the_glass_line() {
         val app = RuntimeEnvironment.getApplication() as MinApp
-        shadowOf(app.getSystemService(UiModeManager::class.java)).setContrast(HALF)
+        shadowOf(app.getSystemService(UiModeManager::class.java)).setContrast(HIGH)
         val text = load(app, null).text
         val lines = text.lines().filter { it.startsWith("glass: ") }
         assertEquals(text, 1, lines.size)
         val line = lines.single()
-        for (part in listOf("sdk 35", "effects true", "solid contrast", "contrast 0.50", "lens-refused false", "specular-refused false", "device ")) {
+        for (part in listOf("sdk 35", "effects true", "solid contrast", "contrast 1.00", "lens-refused false", "specular-refused false", "device ")) {
             assertTrue("«$part» in «$line»", line.contains(part))
         }
     }
 
     private companion object {
-        const val HALF = 0.5f
+        /** The system's «High» contrast: the glass turns solid (TASK-644, 2026-12-18). */
+        const val HIGH = 1f
     }
 }
