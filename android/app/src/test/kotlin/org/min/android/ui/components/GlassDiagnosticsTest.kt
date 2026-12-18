@@ -51,15 +51,26 @@ class GlassDiagnosticsTest {
         assertTrue(old, old.contains("effects false solid no contrast - outline-text - "))
         assertTrue(old, old.endsWith(" soc -"))
         // The contrast is a float, in dots whatever the phone's language.
-        assertTrue(GlassDiagnostics.format(pixel.copy(contrast = 0.5f)).contains("solid contrast contrast 0.50 "))
+        assertTrue(GlassDiagnostics.format(pixel.copy(contrast = 1f)).contains("solid contrast contrast 1.00 "))
+        // TASK-644, 2026-12-18: medium contrast keeps the glass.
+        assertTrue(GlassDiagnostics.format(pixel.copy(contrast = 0.5f)).contains("solid no contrast 0.50 "))
         assertTrue(GlassDiagnostics.format(pixel.copy(outlineText = true)).contains("solid outline-text "))
     }
 
+    /**
+     * TASK-644, maintainer decision 2026-12-18 (Pixel 6a reported contrast 0.50 with
+     * no contrast setting the user could find): medium contrast (0.5, the
+     * system's «Medium») keeps the glass; only «High» (1.0) or outline text
+     * make it solid.
+     */
     @Test
-    fun either_contrast_wish_makes_the_glass_solid() {
+    fun only_high_contrast_or_outline_text_makes_the_glass_solid() {
         assertNull(glassSolidReason(contrast = 0f, outlineText = false))
         assertNull(glassSolidReason(contrast = null, outlineText = null))
-        assertEquals(GlassSolidReason.CONTRAST, glassSolidReason(contrast = 0.5f, outlineText = false))
+        assertNull("medium contrast keeps the glass", glassSolidReason(contrast = 0.5f, outlineText = false))
+        assertNull("just under high", glassSolidReason(contrast = 0.99f, outlineText = false))
+        assertEquals(GlassSolidReason.CONTRAST, glassSolidReason(contrast = 1f, outlineText = false))
+        assertEquals(GlassSolidReason.OUTLINE_TEXT, glassSolidReason(contrast = 0.5f, outlineText = true))
         assertEquals(GlassSolidReason.OUTLINE_TEXT, glassSolidReason(contrast = 0f, outlineText = true))
         assertEquals(GlassSolidReason.CONTRAST, glassSolidReason(contrast = 1f, outlineText = true))
     }

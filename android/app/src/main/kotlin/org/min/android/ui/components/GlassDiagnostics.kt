@@ -20,9 +20,17 @@ import org.min.android.BuildConfig
  */
 enum class GlassSolidReason { CONTRAST, OUTLINE_TEXT }
 
+/**
+ * TASK-644, maintainer decision 2026-12-18 (named to the user): the contrast level
+ * that makes the glass solid — the system's «High» (`UiModeManager.contrast`
+ * 1.0). «Medium» (0.5) keeps the glass: a Pixel 6a reported 0.50 with no
+ * contrast setting its owner could find.
+ */
+internal const val GLASS_SOLID_CONTRAST = 1f
+
 /** The reason for [contrast] (null below API 34) and [outlineText] (null below API 36); contrast first. */
 internal fun glassSolidReason(contrast: Float?, outlineText: Boolean?): GlassSolidReason? = when {
-    (contrast ?: 0f) > 0f -> GlassSolidReason.CONTRAST
+    (contrast ?: 0f) >= GLASS_SOLID_CONTRAST -> GlassSolidReason.CONTRAST
     outlineText == true -> GlassSolidReason.OUTLINE_TEXT
     else -> null
 }

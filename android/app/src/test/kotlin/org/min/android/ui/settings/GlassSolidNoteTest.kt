@@ -53,7 +53,13 @@ class GlassSolidNoteTest {
 
     @Test
     fun appearance_says_why_the_glass_is_solid() {
-        assertEquals("the wallpaper row (control) and the line", 1 to 1, appearanceAt(HALF))
+        assertEquals("the wallpaper row (control) and the line", 1 to 1, appearanceAt(HIGH))
+    }
+
+    /** TASK-644, 2026-12-18: medium contrast keeps the glass, so there is nothing to explain. */
+    @Test
+    fun appearance_is_quiet_at_medium_contrast() {
+        assertEquals("the wallpaper row (control) and no line", 1 to 0, appearanceAt(MEDIUM))
     }
 
     @Test
@@ -75,6 +81,7 @@ class GlassSolidNoteTest {
     }
 
     private companion object {
-        const val HALF = 0.5f
+        const val HIGH = 1f
+        const val MEDIUM = 0.5f
     }
 }
