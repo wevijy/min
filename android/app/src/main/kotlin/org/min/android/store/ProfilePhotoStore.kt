@@ -29,9 +29,17 @@ class ProfilePhotoStore(
 ) {
     private fun file(id: String): File? = tagOf(id)?.let { File(dir, it) }
 
+    /** TASK-830: the file of [id]'s large photo, beside the full one. */
+    private fun largeFile(id: String): File? = tagOf(id)?.let { File(dir, it + LARGE_SUFFIX) }
+
     /** The full photo of [id] (JPEG or WebP bytes), or `null` when there is none or it does not open. */
-    fun photo(id: String): ByteArray? {
-        val file = file(id)?.takeIf { it.isFile } ?: return null
+    fun photo(id: String): ByteArray? = read(file(id))
+
+    /** TASK-830: the large photo of [id], cut from the same square as [photo]; `null` without one. */
+    fun large(id: String): ByteArray? = read(largeFile(id))
+
+    private fun read(at: File?): ByteArray? {
+        val file = at?.takeIf { it.isFile } ?: return null
         val opened = runCatching { sealer.unseal(file.readText()) }.getOrNull()
         if (opened == null) {
             Timber.w("TASK-402: the full profile photo does not open; read as none")
@@ -44,8 +52,22 @@ class ProfilePhotoStore(
     fun hash(id: String): ByteArray? = photo(id)?.let(::fullPhotoHash)
 
     /** Keep [bytes] as [id]'s photo, replacing the old one whole; `false` when it could not be written. */
-    fun setPhoto(id: String, bytes: ByteArray): Boolean {
-        val file = file(id) ?: return false
+    fun setPhoto(id: String, bytes: ByteArray): Boolean = write(file(id), bytes)
+
+    /**
+     * TASK-830: keep [bytes] as [id]'s large photo (`null` forgets it). Set
+     * with every [setPhoto], so it never belongs to another square.
+     */
+    fun setLarge(id: String, bytes: ByteArray?): Boolean {
+        if (bytes == null) {
+            largeFile(id)?.delete()
+            return true
+        }
+        return write(largeFile(id), bytes)
+    }
+
+    private fun write(at: File?, bytes: ByteArray): Boolean {
+        val file = at ?: return false
         return runCatching {
             dir.mkdirs()
             val part = File(dir, "${file.name}.part")
@@ -54,21 +76,26 @@ class ProfilePhotoStore(
         }.onFailure { Timber.w(it, "TASK-402: full profile photo not written") }.isSuccess
     }
 
-    /** Forget [id]'s photo. */
+    /** Forget [id]'s photo and its large one. */
     fun remove(id: String) {
         file(id)?.delete()
+        largeFile(id)?.delete()
     }
 
     /** After a rename the photo follows the profile to [newId], as [ProfileStore.migrate] does. */
     fun move(oldId: String, newId: String) {
         if (oldId == newId) return
         val bytes = photo(oldId) ?: return
-        if (setPhoto(newId, bytes)) remove(oldId)
+        val large = large(oldId)
+        if (setPhoto(newId, bytes) && setLarge(newId, large)) remove(oldId)
     }
 
     companion object {
         /** The directory in the app's private files. */
         const val DIR = "profile_photo"
+
+        /** TASK-830: the large photo's file is the full one's name with this. */
+        const val LARGE_SUFFIX = ".large"
 
         /** The store of this app, sealed by the Keystore, named by [profiles]' tags. */
         fun of(context: Context, profiles: ProfileStore): ProfilePhotoStore =

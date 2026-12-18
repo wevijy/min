@@ -1675,6 +1675,16 @@ pub enum NodeEventMore {
         /// The photo's bytes (JPEG or WebP, at most 16 KiB); empty: removed.
         photo: Vec<u8>,
     },
+    /// TASK-830: a contact's large photo, asked for by
+    /// `request_contact_photo_large`, cut with the full photo of `version`.
+    ContactPhotoLarge {
+        /// The contact, LXMF address hex.
+        peer_hash_hex: String,
+        /// The full photo's version hash (16 bytes) it belongs to.
+        version: Vec<u8>,
+        /// The photo's bytes (JPEG or WebP).
+        photo: Vec<u8>,
+    },
 }
 
 /// MSGR-REACT: which of the two reaction slots in the row. A mirror of

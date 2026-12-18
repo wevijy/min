@@ -202,6 +202,12 @@ pub const PHOTO_VERSION_LEN: usize = PHOTO_HASH_LEN + 4;
 /// 2026-12-17: 256 px, at most 16 KB).
 pub const MAX_PHOTO_BYTES: usize = 16 * 1024;
 
+/// TASK-830: the largest large profile photo, in bytes — the one opened
+/// full screen, 1024 px at most, pulled over the pair's Link only when a
+/// person taps the avatar (the device measurement is in the task file).
+/// It never rides an LXMF; it lives here beside [`MAX_PHOTO_BYTES`].
+pub const MAX_LARGE_PHOTO_BYTES: usize = 128 * 1024; // PROVISIONAL-830
+
 /// `META-PADDING-POLICY`: the carrier of padding up to the packet boundary.
 ///
 /// Decision 2026-08-23: **the bucket = a whole packet** (`ENCRYPTED_MDU` under a

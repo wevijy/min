@@ -24,12 +24,24 @@
 //!   the node which versions it holds ([`NodeCommand::ContactPhotoHeld`]),
 //!   so a restart pulls nothing again.
 //!
+//! - **Large (TASK-830).** The photo opened full screen, at most
+//!   [`MAX_LARGE_PHOTO_BYTES`], cut by the app from the same square as the
+//!   full photo and named by the full photo's version: nobody is told it
+//!   exists, so it costs nothing until a person taps the avatar. The tap
+//!   ([`NodeCommand::WantContactPhotoLarge`]) asks on the pair's Link the
+//!   same way, the request data being the hash and [`ASK_LARGE`]; the
+//!   answer is a Resource of [`LARGE_ANSWER_TAG`] ‖ hash ‖ photo. Once per
+//!   version in a run; the app keeps it and does not ask again. An owner
+//!   that has no large photo (a photo set before TASK-830, or an older
+//!   build, whose `serve` takes only a bare hash) answers nothing, and the
+//!   asker keeps the full photo.
+//!
 //! What is not here: a path through LoRa only. The node has no LoRa
 //! interface of its own (`min-transport/src/interface_kind.rs`: TCP, Auto,
 //! BLE), and a LoRa hop behind a TCP tunnel is invisible to the socket.
 
 use super::*;
-use min_lxmf::{PhotoVersion, MAX_PHOTO_BYTES, PHOTO_HASH_LEN};
+use min_lxmf::{PhotoVersion, MAX_LARGE_PHOTO_BYTES, MAX_PHOTO_BYTES, PHOTO_HASH_LEN};
 
 /// The link request path of a photo pull.
 pub const PHOTO_PATH: &[u8] = b"min:photo";
@@ -41,8 +53,64 @@ pub fn photo_path_hash() -> [u8; min_packet::request::TRUNCATED_HASH_LEN] {
 
 /// What an answer starts with, before the hash it answers.
 const ANSWER_TAG: &[u8; 4] = b"MPH1";
+/// TASK-830: what an answer with the large photo starts with.
+const LARGE_ANSWER_TAG: &[u8; 4] = b"MPL1";
 /// The answer's header: the tag and the hash.
 const ANSWER_HEADER_LEN: usize = ANSWER_TAG.len() + PHOTO_HASH_LEN;
+
+/// TASK-830: the byte after the hash in a request for the large photo. A
+/// request of the bare hash asks for the full photo, as before.
+const ASK_LARGE: u8 = 0x01;
+
+/// Which photo a request asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Size {
+    /// The full photo, pulled by itself once a version is told.
+    Full,
+    /// The large one, pulled when a person taps the avatar.
+    Large,
+}
+
+impl Size {
+    /// The tag its answer starts with.
+    fn tag(self) -> &'static [u8; 4] {
+        match self {
+            Size::Full => ANSWER_TAG,
+            Size::Large => LARGE_ANSWER_TAG,
+        }
+    }
+
+    /// Its ceiling in bytes.
+    fn ceiling(self) -> usize {
+        match self {
+            Size::Full => MAX_PHOTO_BYTES,
+            Size::Large => MAX_LARGE_PHOTO_BYTES,
+        }
+    }
+}
+
+/// The data of a request for `size` of the version `hash`.
+pub(super) fn ask_data(hash: [u8; PHOTO_HASH_LEN], size: Size) -> Vec<u8> {
+    let mut data = hash.to_vec();
+    if size == Size::Large {
+        data.push(ASK_LARGE);
+    }
+    data
+}
+
+/// What a request's data asks for: the version and the size; `None` for
+/// anything else.
+pub(super) fn parse_ask(data: Option<&[u8]>) -> Option<([u8; PHOTO_HASH_LEN], Size)> {
+    let data = data?;
+    let size = match data.len() {
+        PHOTO_HASH_LEN => Size::Full,
+        n if n == PHOTO_HASH_LEN + 1 && data[PHOTO_HASH_LEN] == ASK_LARGE => Size::Large,
+        _ => return None,
+    };
+    let mut hash = [0u8; PHOTO_HASH_LEN];
+    hash.copy_from_slice(&data[..PHOTO_HASH_LEN]);
+    Some((hash, size))
+}
 
 /// How long an asked photo waits for its answer before it may be asked
 /// again: a Resource of [`MAX_PHOTO_BYTES`] crosses Bluetooth in seconds.
@@ -68,6 +136,7 @@ const GONE: PhotoVersion = PhotoVersion {
 struct Asked {
     peer: [u8; ADDRESS_LEN],
     hash: [u8; PHOTO_HASH_LEN],
+    size: Size,
     at: tokio::time::Instant,
 }
 
@@ -76,20 +145,30 @@ struct Asked {
 pub(super) struct Photos {
     /// This node's photo and its version.
     mine: Option<(Vec<u8>, PhotoVersion)>,
+    /// TASK-830: this node's large photo, of the same square as `mine`.
+    mine_large: Option<Vec<u8>>,
     /// The photo was removed in this run: contacts are told it is gone.
     gone: bool,
     /// The version of each contact's photo the app holds.
     held: HashMap<[u8; ADDRESS_LEN], [u8; PHOTO_HASH_LEN]>,
     /// Versions told by contacts and not held yet.
     wanted: HashMap<[u8; ADDRESS_LEN], PhotoVersion>,
-    /// Questions out, by Link.
+    /// Questions out, by Link: one at a time on a Link.
     asked: HashMap<[u8; min_packet::LINK_ID_LEN], Asked>,
+    /// TASK-830: contacts whose large photo a person asked for.
+    large_wanted: HashSet<[u8; ADDRESS_LEN]>,
+    /// TASK-830: the version of each contact's large photo pulled in this run.
+    large_held: HashMap<[u8; ADDRESS_LEN], [u8; PHOTO_HASH_LEN]>,
 }
 
 impl Photos {
-    /// Set this node's photo (`None` removes it). Whether it changed.
-    pub(super) fn set_mine(&mut self, photo: Option<Vec<u8>>) -> bool {
+    /// Set this node's photo (`None` removes it) and its large one (TASK-830;
+    /// kept only beside a photo). Whether the photo changed.
+    pub(super) fn set_mine(&mut self, photo: Option<Vec<u8>>, large: Option<Vec<u8>>) -> bool {
         let photo = photo.filter(|p| !p.is_empty() && p.len() <= MAX_PHOTO_BYTES);
+        self.mine_large = large
+            .filter(|l| !l.is_empty() && l.len() <= MAX_LARGE_PHOTO_BYTES)
+            .filter(|_| photo.is_some());
         let next = photo.map(|p| {
             let v = photo_version(&p);
             (p, v)
@@ -146,6 +225,8 @@ impl Photos {
             self.wanted.remove(&peer);
             return;
         }
+        // TASK-830: a large photo asked for the old version is not pulled.
+        self.large_wanted.remove(&peer);
         if version.size as usize > MAX_PHOTO_BYTES {
             debug!(peer = %hex::encode(peer), size = version.size, "TASK-402: photo over the ceiling, not pulled");
             return;
@@ -153,31 +234,54 @@ impl Photos {
         self.wanted.insert(peer, version);
     }
 
+    /// TASK-830: a person asked for `peer`'s large photo — of the version
+    /// whose full photo the app holds, once in a run.
+    pub(super) fn want_large(&mut self, peer: [u8; ADDRESS_LEN]) {
+        let Some(hash) = self.held.get(&peer) else {
+            debug!(peer = %hex::encode(peer), "TASK-830: no photo held, the large one is not asked");
+            return;
+        };
+        if self.large_held.get(&peer) == Some(hash) {
+            return;
+        }
+        self.large_wanted.insert(peer);
+    }
+
     /// Whether `raw`, completed on `link_id`, answers the question out on it.
     pub(super) fn claims(&self, link_id: &[u8; min_packet::LINK_ID_LEN], raw: &[u8]) -> bool {
         self.asked.get(link_id).is_some_and(|asked| {
+            let tag = asked.size.tag();
             raw.len() >= ANSWER_HEADER_LEN
-                && raw[..ANSWER_TAG.len()] == ANSWER_TAG[..]
-                && raw[ANSWER_TAG.len()..ANSWER_HEADER_LEN] == asked.hash
+                && raw[..tag.len()] == tag[..]
+                && raw[tag.len()..ANSWER_HEADER_LEN] == asked.hash
         })
+    }
+
+    /// What to ask now: the full photos wanted, then the large ones of the
+    /// versions held (a full photo still coming goes first).
+    fn due(&self) -> Vec<([u8; ADDRESS_LEN], [u8; PHOTO_HASH_LEN], Size)> {
+        let full = self
+            .wanted
+            .iter()
+            .map(|(peer, v)| (*peer, v.hash, Size::Full));
+        let large = self
+            .large_wanted
+            .iter()
+            .filter(|peer| !self.wanted.contains_key(*peer))
+            .filter_map(|peer| self.held.get(peer).map(|hash| (*peer, *hash, Size::Large)));
+        full.chain(large).collect()
     }
 }
 
-/// Ask every contact whose photo is wanted, on its pair's Link, if that
-/// Link is up and no question is out to it.
+/// Ask every contact whose photo (or large photo, TASK-830) is wanted, on
+/// its pair's Link, if that Link is up and no question is out to it.
 pub(super) async fn pull_due<T: Transport>(clock: Clock, transport: &T, state: &mut NodeLoopState) {
     let now = tokio::time::Instant::now();
     state
         .photos
         .asked
         .retain(|_, asked| now.duration_since(asked.at) < ASK_WAIT);
-    let wanted: Vec<_> = state
-        .photos
-        .wanted
-        .iter()
-        .map(|(peer, v)| (*peer, v.hash))
-        .collect();
-    for (peer, hash) in wanted {
+    for (peer, hash, size) in state.photos.due() {
         if state.photos.asked.values().any(|a| a.peer == peer) {
             continue;
         }
@@ -189,6 +293,9 @@ pub(super) async fn pull_due<T: Transport>(clock: Clock, transport: &T, state: &
         let Some(link_id) = state.ratchet_registry.established_link_id(&peer) else {
             continue;
         };
+        if state.photos.asked.contains_key(&link_id) {
+            continue;
+        }
         let (Some(role), Some(key)) = (
             state.link_registry.get(&link_id).map(|s| s.role),
             state.link_registry.derived_key(&link_id),
@@ -214,7 +321,7 @@ pub(super) async fn pull_due<T: Transport>(clock: Clock, transport: &T, state: &
             role.tx_dir(),
             clock.unix_secs_f64(),
             photo_path_hash(),
-            Some(hash.to_vec()),
+            Some(ask_data(hash, size)),
         );
         transport.broadcast(pkt.to_bytes()).await;
         state.photos.asked.insert(
@@ -222,10 +329,11 @@ pub(super) async fn pull_due<T: Transport>(clock: Clock, transport: &T, state: &
             Asked {
                 peer,
                 hash,
+                size,
                 at: now,
             },
         );
-        info!(peer = %hex::encode(peer), "TASK-402: contact photo asked");
+        info!(peer = %hex::encode(peer), ?size, "TASK-402: contact photo asked");
     }
 }
 
@@ -246,16 +354,26 @@ pub(super) async fn serve<T: Transport>(
         debug!(link_id = %hex::encode(link_id), "TASK-402: photo asked on no contact's pair Link — silence");
         return;
     };
-    let Some((photo, version)) = state.photos.mine.as_ref() else {
+    let Some((full, version)) = state.photos.mine.as_ref() else {
         return;
     };
-    if data != Some(&version.hash[..]) {
+    let Some((hash, size)) = parse_ask(data).filter(|(hash, _)| *hash == version.hash) else {
         debug!(peer = %hex::encode(peer), "TASK-402: photo asked for another version — silence");
         return;
-    }
+    };
+    let photo = match size {
+        Size::Full => full,
+        Size::Large => match state.photos.mine_large.as_ref() {
+            Some(large) => large,
+            None => {
+                debug!(peer = %hex::encode(peer), "TASK-830: no large photo — silence");
+                return;
+            }
+        },
+    };
     let mut wire = Vec::with_capacity(ANSWER_HEADER_LEN + photo.len());
-    wire.extend_from_slice(ANSWER_TAG);
-    wire.extend_from_slice(&version.hash);
+    wire.extend_from_slice(size.tag());
+    wire.extend_from_slice(&hash);
     wire.extend_from_slice(photo);
     let (Some(role), Some(key)) = (
         state.link_registry.get(&link_id).map(|s| s.role),
@@ -276,7 +394,7 @@ pub(super) async fn serve<T: Transport>(
             Ok(Some((ctx, payload))) => {
                 let pkt = DataPacket::new_for_link(link_id, payload, ctx);
                 transport.broadcast(pkt.to_bytes()).await;
-                info!(peer = %hex::encode(peer), bytes = wire.len(), "TASK-402: photo served");
+                info!(peer = %hex::encode(peer), ?size, bytes = wire.len(), "TASK-402: photo served");
                 return;
             }
             Ok(None) => return,
@@ -297,6 +415,10 @@ pub(super) fn on_answer(
         return;
     };
     let photo = &raw[ANSWER_HEADER_LEN..];
+    if asked.size == Size::Large {
+        on_large(asked, photo, events_tx, state);
+        return;
+    }
     if photo.is_empty() || photo.len() > MAX_PHOTO_BYTES || photo_version(photo).hash != asked.hash
     {
         warn!(peer = %hex::encode(asked.peer), "TASK-402: photo does not match its version — dropped");
@@ -321,6 +443,30 @@ pub(super) fn on_answer(
     );
 }
 
+/// TASK-830: the large photo asked: kept only while the full photo of the
+/// same version is the one held, so it never stands beside another face.
+fn on_large(asked: Asked, photo: &[u8], events_tx: &Option<EventSink>, state: &mut NodeLoopState) {
+    let photos = &mut state.photos;
+    if photo.is_empty()
+        || photo.len() > asked.size.ceiling()
+        || photos.held.get(&asked.peer) != Some(&asked.hash)
+    {
+        warn!(peer = %hex::encode(asked.peer), "TASK-830: large photo of no held version — dropped");
+        return;
+    }
+    photos.large_held.insert(asked.peer, asked.hash);
+    photos.large_wanted.remove(&asked.peer);
+    info!(peer = %hex::encode(asked.peer), bytes = photo.len(), "TASK-830: contact large photo arrived");
+    emit(
+        events_tx,
+        NodeEvent::ContactPhotoLarge {
+            peer_hash: asked.peer,
+            version: asked.hash,
+            photo: photo.to_vec(),
+        },
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,6 +484,7 @@ mod tests {
             Asked {
                 peer: [2; ADDRESS_LEN],
                 hash: v.hash,
+                size: Size::Full,
                 at: tokio::time::Instant::now(),
             },
         );
@@ -364,5 +511,60 @@ mod tests {
         let next = photo_version(&[2u8; 100]);
         photos.offered(peer, next, &None);
         assert_eq!(photos.wanted.get(&peer), Some(&next));
+    }
+
+    /// TASK-830: the bare hash asks for the full photo, as an older build
+    /// asks; the hash and [`ASK_LARGE`] for the large one; nothing else
+    /// reads as a question.
+    #[test]
+    fn a_request_names_the_size_it_wants() {
+        let hash = [5u8; PHOTO_HASH_LEN];
+        assert_eq!(parse_ask(Some(&hash)), Some((hash, Size::Full)));
+        assert_eq!(ask_data(hash, Size::Full), hash.to_vec());
+        let large = ask_data(hash, Size::Large);
+        assert_eq!(large.len(), PHOTO_HASH_LEN + 1);
+        assert_eq!(parse_ask(Some(&large)), Some((hash, Size::Large)));
+        let mut odd = large.clone();
+        odd[PHOTO_HASH_LEN] = 0x02;
+        assert_eq!(parse_ask(Some(&odd)), None, "an unknown size");
+        assert_eq!(parse_ask(Some(&hash[..15])), None, "a short hash");
+        assert_eq!(parse_ask(None), None);
+    }
+
+    /// TASK-830: the large photo is wanted only for a version held, once,
+    /// and its answer is claimed only by its own tag.
+    #[test]
+    fn the_large_photo_is_wanted_for_a_held_version_only() {
+        let peer = [4u8; ADDRESS_LEN];
+        let v = photo_version(&[1u8; 100]);
+        let mut photos = Photos::default();
+        photos.want_large(peer);
+        assert!(photos.large_wanted.is_empty(), "no full photo held");
+        photos.held(peer, v.hash);
+        photos.want_large(peer);
+        assert_eq!(photos.due(), vec![(peer, v.hash, Size::Large)]);
+        photos.large_held.insert(peer, v.hash);
+        photos.large_wanted.clear();
+        photos.want_large(peer);
+        assert!(photos.large_wanted.is_empty(), "pulled once in a run");
+        let link = [6u8; 16];
+        photos.asked.insert(
+            link,
+            Asked {
+                peer,
+                hash: v.hash,
+                size: Size::Large,
+                at: tokio::time::Instant::now(),
+            },
+        );
+        let mut full = ANSWER_TAG.to_vec();
+        full.extend_from_slice(&v.hash);
+        assert!(
+            !photos.claims(&link, &full),
+            "a full answer to a large question"
+        );
+        let mut large = LARGE_ANSWER_TAG.to_vec();
+        large.extend_from_slice(&v.hash);
+        assert!(photos.claims(&link, &large));
     }
 }

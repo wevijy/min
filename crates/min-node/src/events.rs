@@ -623,6 +623,19 @@ pub enum NodeEvent {
         /// `min_lxmf::MAX_PHOTO_BYTES`); empty: removed.
         photo: Vec<u8>,
     },
+    /// TASK-830: a contact's large profile photo, asked for by
+    /// `NodeCommand::WantContactPhotoLarge`, of the full photo's `version`
+    /// the app holds. The app keeps it beside that photo and opens it full
+    /// screen in its place.
+    ContactPhotoLarge {
+        /// The contact the photo belongs to.
+        peer_hash: [u8; ADDRESS_LEN],
+        /// The version of the full photo it was cut with.
+        version: [u8; min_lxmf::PHOTO_HASH_LEN],
+        /// The photo's bytes (JPEG or WebP, at most
+        /// `min_lxmf::MAX_LARGE_PHOTO_BYTES`).
+        photo: Vec<u8>,
+    },
     /// TASK-619: the peer sent its profile over the pair (`min:profile`) —
     /// the name and status it calls itself by, in place of the announce
     /// that carried them before (TASK-592). Verified-only (SEC-5 strip).

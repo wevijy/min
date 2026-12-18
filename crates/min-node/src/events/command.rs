@@ -414,6 +414,18 @@ pub enum NodeCommand {
     SetProfilePhoto {
         /// The photo's bytes.
         photo: Option<Vec<u8>>,
+        /// TASK-830: the large photo of the same square (at most
+        /// `min_lxmf::MAX_LARGE_PHOTO_BYTES`), served only when a contact
+        /// asks for it; `None` when there is none.
+        large: Option<Vec<u8>>,
+    },
+    /// TASK-830: a person tapped `peer_hash`'s avatar: pull its large photo,
+    /// of the version whose full photo the app holds, over the pair's Link.
+    /// It arrives as `NodeEvent::ContactPhotoLarge`; without an answer the
+    /// app keeps the full photo.
+    WantContactPhotoLarge {
+        /// The contact.
+        peer_hash: [u8; ADDRESS_LEN],
     },
     /// TASK-402: the app holds the version `hash` of `peer_hash`'s photo,
     /// so the node does not pull it again. Pushed at start per contact.

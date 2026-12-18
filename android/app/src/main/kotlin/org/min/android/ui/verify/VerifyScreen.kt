@@ -80,6 +80,11 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.QrPaper
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.softFill
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.LaunchedEffect
+import org.min.android.ui.chat.ProfilePhotoViewerDialog
 
 /**
  * MSGR-VERIFY, TASK-676 (design page `chats-v1` §4): the contact card,
@@ -151,6 +156,9 @@ fun VerifyScreen(
             peerHashHex = peerHashHex,
             peerName = peerName,
             photo = ui.photoOf(peerHashHex),
+            fullPhoto = ui.peerPhotos[peerHashHex],
+            largePhoto = ui.peerLargePhotos[peerHashHex],
+            onPhotoOpened = { nodeVm.openContactPhoto(peerHashHex) },
             where = where,
             verified = verified,
             muted = muted,
@@ -227,14 +235,24 @@ internal fun PeerCard(
     onDelete: () -> Unit,
     checks: @Composable () -> Unit,
     link: @Composable () -> Unit,
+    fullPhoto: ByteArray? = null,
+    largePhoto: ByteArray? = null,
+    onPhotoOpened: () -> Unit = {},
 ) {
+    // TASK-830: the avatar opens the full photo full screen, as in Telegram;
+    // the micro-avatar alone is a blur and opens nothing.
+    var photoOpen by rememberSaveable(peerHashHex) { mutableStateOf(false) }
+    if (photoOpen && fullPhoto != null) {
+        LaunchedEffect(peerHashHex) { onPhotoOpened() }
+        ProfilePhotoViewerDialog(peerName, fullPhoto, largePhoto, onClose = { photoOpen = false })
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(bottom = MinSpacing.s24),
     ) {
-        PeerHead(peerHashHex, peerName, photo, where, verified)
+        PeerHead(peerHashHex, peerName, photo, where, verified, onOpenPhoto = fullPhoto?.let { { photoOpen = true } })
         PeerActions(peerName, muted, onMuted, ttlSeconds, onTtl, onRename)
         checks()
         link()
@@ -400,12 +418,25 @@ private fun PeerLinkGroup(
  * whether it is verified (П15: before, only the switch at the bottom said so).
  */
 @Composable
-private fun PeerHead(peerHashHex: String, peerName: String, photo: ByteArray?, where: String, verified: Boolean) {
+private fun PeerHead(
+    peerHashHex: String,
+    peerName: String,
+    photo: ByteArray?,
+    where: String,
+    verified: Boolean,
+    onOpenPhoto: (() -> Unit)? = null,
+) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = MinSpacing.s24),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SharedAvatar(sharedAvatarKey(peerHashHex), Modifier.placeTag(ChatsPlace.PEER_AVATAR)) {
+        val openLabel = stringResource(R.string.profile_photo_open)
+        val open = if (onOpenPhoto != null) {
+            Modifier.clip(CircleShape).clickable(onClickLabel = openLabel, role = Role.Button, onClick = onOpenPhoto)
+        } else {
+            Modifier
+        }
+        SharedAvatar(sharedAvatarKey(peerHashHex), Modifier.placeTag(ChatsPlace.PEER_AVATAR).then(open)) {
             Avatar(name = peerName, size = PROFILE_AVATAR, photo = photo)
         }
         Text(

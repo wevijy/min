@@ -196,7 +196,14 @@ impl NodeApi {
     /// 16 KiB). Contacts of a pair are told its version with the profile
     /// and pull it themselves over the pair's Link. Push after node start
     /// and when the photo changes. An empty or oversized photo is refused.
-    pub async fn set_profile_photo(&self, photo: Vec<u8>) -> Result<(), FfiError> {
+    /// TASK-830: `large` is the photo opened full screen, cut from the same
+    /// square (at most `MAX_LARGE_PHOTO_BYTES`); contacts pull it only when
+    /// a person taps the avatar. `None` when there is none.
+    pub async fn set_profile_photo(
+        &self,
+        photo: Vec<u8>,
+        large: Option<Vec<u8>>,
+    ) -> Result<(), FfiError> {
         if photo.is_empty() || photo.len() > min_node::MAX_PHOTO_BYTES {
             return Err(FfiError::InvalidArgument(format!(
                 "photo of {} bytes, the ceiling is 1..={}",
@@ -204,15 +211,40 @@ impl NodeApi {
                 min_node::MAX_PHOTO_BYTES
             )));
         }
-        self.dispatch_command(CoreCommand::SetProfilePhoto { photo: Some(photo) })
+        if let Some(l) = large.as_ref() {
+            if l.is_empty() || l.len() > min_node::MAX_LARGE_PHOTO_BYTES {
+                return Err(FfiError::InvalidArgument(format!(
+                    "large photo of {} bytes, the ceiling is 1..={}",
+                    l.len(),
+                    min_node::MAX_LARGE_PHOTO_BYTES
+                )));
+            }
+        }
+        self.dispatch_command(CoreCommand::SetProfilePhoto {
+            photo: Some(photo),
+            large,
+        })
+        .await
+    }
+
+    /// TASK-830: a person tapped the avatar of `peer_hash_hex`: pull its
+    /// large photo over the pair's Link. It arrives as
+    /// `NodeEventMore::ContactPhotoLarge`; with no answer nothing arrives
+    /// and the app keeps showing the full photo.
+    pub async fn request_contact_photo_large(&self, peer_hash_hex: String) -> Result<(), FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        self.dispatch_command(CoreCommand::WantContactPhotoLarge { peer_hash })
             .await
     }
 
     /// TASK-402: the person removed the full profile photo; contacts are
     /// told it is gone.
     pub async fn clear_profile_photo(&self) -> Result<(), FfiError> {
-        self.dispatch_command(CoreCommand::SetProfilePhoto { photo: None })
-            .await
+        self.dispatch_command(CoreCommand::SetProfilePhoto {
+            photo: None,
+            large: None,
+        })
+        .await
     }
 
     /// TASK-402: the app holds the photo of `peer_hash_hex` whose version

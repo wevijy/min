@@ -30,6 +30,7 @@ import org.min.android.uri.ChannelUri
 import org.min.android.store.ChatMuteStore
 import org.min.android.store.ChatPinStore
 import org.min.android.store.ContactPrefs
+import org.min.android.media.fullPhotoHash
 import org.min.android.store.ContactPhotoStore
 import org.min.android.store.ContactStore
 import org.min.android.group.GroupReducer
@@ -96,11 +97,51 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<MinApp>()
         viewModelScope.launch(Dispatchers.IO) {
             val store = ContactPhotoStore.of(app)
+            // TASK-830: a new version is a new square; its large photo is asked anew.
+            store.removeLarge(peer)
             if (photo.isEmpty()) store.remove(peer) else store.setPhoto(peer, photo)
         }
         _state.update { st ->
-            st.copy(peerPhotos = if (photo.isEmpty()) st.peerPhotos - peer else st.peerPhotos + (peer to photo))
+            st.copy(
+                peerPhotos = if (photo.isEmpty()) st.peerPhotos - peer else st.peerPhotos + (peer to photo),
+                peerLargePhotos = st.peerLargePhotos - peer,
+            )
         }
+    }
+
+    /**
+     * TASK-830: a person opened [peer]'s photo full screen. The full photo
+     * shows at once; the large one comes from its sealed file, or else the
+     * node pulls it over the pair and [onContactPhotoLarge] swaps it in.
+     * Nothing comes without an answer, and the full photo stays.
+     */
+    fun openContactPhoto(peer: String) {
+        val full = _state.value.peerPhotos[peer] ?: return
+        if (peer in _state.value.peerLargePhotos) return
+        val app = getApplication<MinApp>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val held = ContactPhotoStore.of(app).large(peer, fullPhotoHash(full))
+            if (held != null) {
+                _state.update { st ->
+                    if (st.peerPhotos[peer] === full) st.copy(peerLargePhotos = st.peerLargePhotos + (peer to held)) else st
+                }
+                return@launch
+            }
+            runCatching { app.nodeRepository.requestContactPhotoLarge(peer) }
+                .onFailure { Timber.w(it, "TASK-830: requestContactPhotoLarge failed") }
+        }
+    }
+
+    /** TASK-830: [peer]'s large photo arrived, cut with the full photo of [version]. */
+    private fun onContactPhotoLarge(peer: String, version: ByteArray, photo: ByteArray) {
+        val full = _state.value.peerPhotos[peer]
+        if (full == null || !fullPhotoHash(full).contentEquals(version)) {
+            Timber.w("TASK-830: a large photo of another version; dropped")
+            return
+        }
+        val app = getApplication<MinApp>()
+        viewModelScope.launch(Dispatchers.IO) { ContactPhotoStore.of(app).setLarge(peer, version, photo) }
+        _state.update { it.copy(peerLargePhotos = it.peerLargePhotos + (peer to photo)) }
     }
 
     /**
@@ -898,6 +939,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             is NodeEvent.VisibleWindowEnded -> _state.update { it.copy(visible = null) }
             is NodeEvent.More -> when (val more = ev.event) {
                 is NodeEventMore.ContactPhoto -> onContactPhoto(more.peerHashHex, more.photo)
+                is NodeEventMore.ContactPhotoLarge -> onContactPhotoLarge(more.peerHashHex, more.version, more.photo)
             }
             is NodeEvent.VisibleNearby -> _state.update {
                 it.copy(

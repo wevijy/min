@@ -333,6 +333,13 @@ data class NodeUiState(
      */
     val peerPhotos: Map<String, ByteArray> = emptyMap(),
     /**
+     * TASK-830: contacts' large photos, the ones opened full screen, of the
+     * version in [peerPhotos]. Only those opened in this run: read from
+     * [org.min.android.store.ContactPhotoStore] or pulled when a person taps
+     * the avatar ([NodeViewModel.openContactPhoto]).
+     */
+    val peerLargePhotos: Map<String, ByteArray> = emptyMap(),
+    /**
      * GROUP-leave-wire/GROUP-remove-wire S3: monotonic counter of increments
      * on any incoming roster-membership-change event. RosterViewScreen /
      * MembersDialog subscribe to this tick to re-read

@@ -11,7 +11,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /** Who sent a picture or a video, when, and its caption: the viewer's panels. */
-data class MediaOrigin(val sender: String, val timeMs: Long, val caption: String)
+data class MediaOrigin(val sender: String, val timeMs: Long, val caption: String) {
+    companion object {
+        /** TASK-830: a picture with no time of its own (a profile photo); the panel prints none. */
+        const val NO_TIME = Long.MIN_VALUE
+    }
+}
 
 /** A decoded picture the viewer shows; [erase] zeroes its pixels in place. */
 interface ViewerPicture {
