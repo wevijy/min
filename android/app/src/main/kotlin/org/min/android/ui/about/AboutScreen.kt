@@ -40,6 +40,7 @@ import org.min.android.diag.DiagJournal
 import org.min.android.service.notice
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.GlassProbe
 import org.min.android.ui.components.InfoCard
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
@@ -202,6 +203,8 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                     }
                 }
             }
+            // TASK-644: debug builds only — tells "the shaders break the glass on this GPU" from "no blur".
+            if (BuildConfig.DEBUG) GlassProbeGroup()
             address?.let { PermanentAddressGroup(it) }
             Spacer(Modifier.height(MinSpacing.s24))
         }
@@ -264,6 +267,26 @@ private fun PermanentAddressGroup(hex: String) {
                 }
             }
         }
+    }
+}
+
+/**
+ * TASK-644, debug builds only: the glass of the bars without the lens and the
+ * highlight (the two runtime shaders), blur and tint kept. Off by default and
+ * kept across restarts; a release build neither shows nor reads it.
+ */
+@Composable
+private fun GlassProbeGroup() {
+    val app = LocalContext.current.applicationContext as org.min.android.MinApp
+    val on = GlassProbe.isOn(app.prefs)
+    SettingsGroup {
+        SettingsRow(
+            title = stringResource(R.string.about_glass_probe),
+            subtitle = stringResource(R.string.about_glass_probe_sub),
+            icon = MinIcons.Palette,
+            trailing = Trailing.Switch(on),
+            onToggle = { GlassProbe.set(app.prefs, it) },
+        )
     }
 }
 

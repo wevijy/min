@@ -57,9 +57,10 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.RuntimeShader
 import com.kyant.backdrop.RuntimeShaderCache
 import com.kyant.backdrop.highlight.Highlight
-import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.isRenderEffectSupported
+import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.Shadow
+import org.min.android.MinApp
 import org.min.android.ui.theme.GLASS_ENABLED
 import org.min.android.ui.theme.MinGlass
 import org.min.android.ui.theme.MinPreviewSurface
@@ -113,15 +114,21 @@ fun UnderGlassBar(
 /** The layer the glass blurs; none where this device draws no glass. */
 @Composable
 private fun rememberGlassBackdrop(): LayerBackdrop? {
-    val effects = GLASS_ENABLED && isRenderEffectSupported()
+    val effects = glassEffectsSupported()
+    // TASK-644: the debug probe is read from prefs before any panel asks for it.
+    val prefs = (LocalContext.current.applicationContext as? MinApp)?.prefs
+    remember(prefs) { GlassProbe.isOn(prefs) }
     NoteGlassChoiceOnce(effects)
     return if (effects) rememberLayerBackdrop() else null
 }
 
 /**
  * TASK-644: a phone that shows no glass (decided 2026-12-07, Android 16) says
- * why in its bug report: the release, whether render effects run, and the
- * two system wishes that make the glass solid. Once per process.
+ * why in its journal: the release, whether render effects run, the two
+ * system wishes that make the glass solid and the debug probe. Once per
+ * process; numbers only, as the journal keeps them (`DiagTree`). The report
+ * header carries the full line, device and SoC included
+ * ([GlassDiagnostics.line]), read when the report is built.
  */
 @Composable
 private fun NoteGlassChoiceOnce(effects: Boolean) {
@@ -129,17 +136,21 @@ private fun NoteGlassChoiceOnce(effects: Boolean) {
     LaunchedEffect(Unit) {
         if (glassChoiceNoted.compareAndSet(false, true)) {
             Timber.i(
-                "glass: sdk %d effects %b contrast %b contrast text %b",
+                "glass: sdk %d effects %b contrast %.2f outline text %b probe %b",
                 Build.VERSION.SDK_INT,
                 effects,
-                asksMoreContrast(context),
-                asksHighContrastText(context),
+                systemContrast(context) ?: Float.NaN,
+                systemOutlineText(context) == true,
+                GlassProbe.current,
             )
         }
     }
 }
 
 private val glassChoiceNoted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+/** Whether this build and release draw glass at all (render effects, API 31+). */
+internal fun glassEffectsSupported(): Boolean = GLASS_ENABLED && isRenderEffectSupported()
 
 private fun Modifier.glassSource(backdrop: LayerBackdrop?): Modifier =
     if (backdrop == null) this else layerBackdrop(backdrop)
@@ -151,7 +162,7 @@ private fun Modifier.glassSource(backdrop: LayerBackdrop?): Modifier =
 @Composable
 fun currentGlass(): MinGlass {
     val glass = MaterialTheme.minGlass
-    return if (systemAsksForContrast()) glass.opaqueGlass() else glass
+    return if (systemGlassSolidReason() != null) glass.opaqueGlass() else glass
 }
 
 /**
@@ -160,9 +171,13 @@ fun currentGlass(): MinGlass {
  * highlight along the edge and a soft shadow; the backing and its rim where
  * there is no backdrop or the glass has no blur. Put [glassInk] right after
  * it, before the padding, so the captions get their halo.
+ *
+ * TASK-644: in a debug build [GlassProbe] drops the lens and the highlight
+ * (the two runtime shaders) and keeps blur and tint.
  */
 fun Modifier.glassPanel(glass: MinGlass, backdrop: Backdrop?, shape: Shape): Modifier =
     if (backdrop != null && glass.blurs()) {
+        val layers = glassLayers(GlassProbe.current)
         drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
@@ -174,13 +189,22 @@ fun Modifier.glassPanel(glass: MinGlass, backdrop: Backdrop?, shape: Shape): Mod
                 // blur alone instead of taking the screen down; lens() trims the
                 // padding before it builds the shader, so that is put back.
                 val blurPadding = padding
-                runCatching { lens(glass.lensHeight.toPx(), glass.lensAmount.toPx(), /* depthEffect = */ true) }
-                    .onFailure {
-                        padding = blurPadding
-                        Timber.w(it, "glass: lens shader refused, blur only")
-                    }
+                if (GlassLayer.LENS in layers) {
+                    runCatching { lens(glass.lensHeight.toPx(), glass.lensAmount.toPx(), /* depthEffect = */ true) }
+                        .onFailure {
+                            padding = blurPadding
+                            GlassDiagnostics.noteLensRefused()
+                            Timber.w(it, "glass: lens shader refused, blur only")
+                        }
+                }
             },
-            highlight = { Highlight(width = glass.specularWidth, alpha = glass.specularAlpha, style = GuardedSpecular) },
+            highlight = {
+                if (GlassLayer.SPECULAR in layers) {
+                    Highlight(width = glass.specularWidth, alpha = glass.specularAlpha, style = GuardedSpecular)
+                } else {
+                    null
+                }
+            },
             shadow = { Shadow() },
             onDrawSurface = { drawRect(glass.tint) },
         )
@@ -204,6 +228,7 @@ private object GuardedSpecular : HighlightStyle by HighlightStyle.Default {
         return runCatching { with(HighlightStyle.Default) { createShader(shape, runtimeShaderCache) } }
             .onFailure {
                 refused = true
+                GlassDiagnostics.noteSpecularRefused()
                 Timber.w(it, "glass: specular shader refused, plain rim")
             }
             .getOrNull()
@@ -254,10 +279,11 @@ private const val CHANNEL_MAX = 255f
 /**
  * Android names no "reduce transparency" setting (none in SDK 37). The two
  * nearest the system exposes stand in: the contrast level (API 34) and
- * high-contrast text (API 36). Either makes the glass solid.
+ * high-contrast text (API 36). Either makes the glass solid; the reason is
+ * null when neither is on. TASK-644: the Appearance screen names it.
  */
 @Composable
-private fun systemAsksForContrast(): Boolean {
+fun systemGlassSolidReason(): GlassSolidReason? {
     val context = LocalContext.current
     var asks by remember(context) { mutableStateOf(readContrastWish(context)) }
     DisposableEffect(context) {
@@ -288,16 +314,8 @@ private fun systemAsksForContrast(): Boolean {
     return asks
 }
 
-private fun readContrastWish(context: Context): Boolean =
-    asksMoreContrast(context) || asksHighContrastText(context)
-
-private fun asksMoreContrast(context: Context): Boolean =
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-        (context.getSystemService(UiModeManager::class.java)?.contrast ?: 0f) > 0f
-
-private fun asksHighContrastText(context: Context): Boolean =
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
-        context.getSystemService(AccessibilityManager::class.java)?.isHighContrastTextEnabled == true
+private fun readContrastWish(context: Context): GlassSolidReason? =
+    glassSolidReason(systemContrast(context), systemOutlineText(context))
 
 /**
  * Rows, a white block (a photo at its worst) and an accent block run under

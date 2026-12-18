@@ -193,6 +193,10 @@ object DiagJournal {
      * stands on that scale, so a reader sees how much time the lines cover
      * and how stale the last one is; and the process uptime, since the node
      * counters count from the process start, not from the journal's.
+     *
+     * TASK-644: [glass] — what the glass of this phone does and why, read
+     * when the report is built (the journal's own line is once per process
+     * and goes with a rotation).
      */
     fun header(
         prefs: SharedPreferences,
@@ -200,6 +204,7 @@ object DiagJournal {
         paired: Boolean = false,
         journal: String = "",
         uptimeMs: Long? = null,
+        glass: String? = null,
     ): String {
         val epochMs = prefs.getLong(KEY_EPOCH, 0L)
         val since = if (epochMs > 0L) utcDate(epochMs) else "-"
@@ -210,6 +215,7 @@ object DiagJournal {
             append("app: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) build ${BuildConfig.GIT_SHA}\n")
             append("android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n")
             append("device: ${Build.MANUFACTURER} ${Build.MODEL}\n")
+            if (glass != null) append(glass).append('\n')
             append("journal since: $since UTC; a line starts with ms since then\n")
             val span = if (offsets.isEmpty()) "no lines" else "${offsets.first()}..${offsets.last()} ms, ${offsets.size} lines"
             append("journal span: $span; report at ${nowMs ?: "-"} ms\n")

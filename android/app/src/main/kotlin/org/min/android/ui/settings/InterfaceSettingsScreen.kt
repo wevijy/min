@@ -65,7 +65,9 @@ import org.min.android.store.InterfaceStore.ThemeMode
 import org.min.android.ui.components.Choice
 import org.min.android.ui.components.ChoiceList
 import org.min.android.ui.components.ChoiceValueRow
+import org.min.android.ui.components.GlassSolidReason
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.systemGlassSolidReason
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.SettingsGroup
 import org.min.android.ui.components.SettingsIconSize
@@ -115,7 +117,8 @@ fun InterfaceSettingsScreen(onBack: () -> Unit, onOpenWallpaper: () -> Unit) {
         ScreenHeader(title = stringResource(R.string.iface_title), onBack = onBack)
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
             MessageSizeGroup(store, onOpenWallpaper)
-            SettingsGroup(label = stringResource(R.string.iface_dark_theme)) {
+            // TASK-644: a contrast wish of the system makes the glass solid; say so here.
+            SettingsGroup(label = stringResource(R.string.iface_dark_theme), footer = glassSolidNote()) {
                 // One child, so the card draws no rule between the cards and the colour.
                 Column {
                     ThemeCards(
@@ -135,6 +138,14 @@ fun InterfaceSettingsScreen(onBack: () -> Unit, onOpenWallpaper: () -> Unit) {
             Spacer(modifier = Modifier.height(MinSpacing.s24))
         }
     }
+}
+
+/** TASK-644: why the bars' glass is solid, or null when the system asks for nothing. */
+@Composable
+private fun glassSolidNote(): String? = when (systemGlassSolidReason()) {
+    GlassSolidReason.CONTRAST -> stringResource(R.string.iface_glass_solid_contrast)
+    GlassSolidReason.OUTLINE_TEXT -> stringResource(R.string.iface_glass_solid_outline)
+    null -> null
 }
 
 /**

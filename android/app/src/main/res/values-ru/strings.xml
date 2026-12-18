@@ -1361,6 +1361,9 @@
     <string name="nodes_upload_sub">%1$s · узел хранит файл, пока его не скачают</string>
     <string name="iface_text_size_letter">А</string>
     <string name="iface_text_size_footer">Остальной текст — по размеру шрифта телефона.</string>
+    <!-- TASK-644 -->
+    <string name="iface_glass_solid_contrast">Стекло выключено: в системе включена повышенная контрастность</string>
+    <string name="iface_glass_solid_outline">Стекло выключено: в системе включена обводка текста</string>
     <string name="iface_preview_them">Привет! Ты уже дома?</string>
     <string name="iface_preview_me">Да, скоро позвоню</string>
     <string name="iface_preview_time_them">18:02</string>
@@ -1373,6 +1376,9 @@
     <string name="about_address_show">Показать адрес</string>
     <string name="about_address_hide">Скрыть</string>
     <string name="about_journal_info">Ошибки и счётчики, без имён, адресов и текстов сообщений. Остаётся на телефоне, пока вы им не поделитесь, и начинается заново, когда вы его очистите.</string>
+    <!-- TASK-644: только отладочная сборка -->
+    <string name="about_glass_probe">Стекло без линзы и блика (проверка)</string>
+    <string name="about_glass_probe_sub">Отладочная сборка: у панелей остаются размытие и тонировка</string>
     <!-- TASK-691: редизайн экрана переписки -->
     <string name="chat_peer_near">рядом</string>
     <string name="chat_peer_near_via">рядом · %1$s</string>

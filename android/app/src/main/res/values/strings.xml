@@ -1348,6 +1348,9 @@
     <string name="nodes_upload_sub">%1$s · the node keeps a file until it is downloaded</string>
     <string name="iface_text_size_letter">A</string>
     <string name="iface_text_size_footer">Other text follows the phone\'s font size.</string>
+    <!-- TASK-644: the system's contrast wish makes the bars' glass solid -->
+    <string name="iface_glass_solid_contrast">Glass is off: the phone has increased contrast on</string>
+    <string name="iface_glass_solid_outline">Glass is off: the phone has outline text on</string>
     <string name="iface_preview_them">Hi! Are you home yet?</string>
     <string name="iface_preview_me">Yes, I\'ll call soon</string>
     <string name="iface_preview_time_them">18:02</string>
@@ -1360,6 +1363,9 @@
     <string name="about_address_show">Show address</string>
     <string name="about_address_hide">Hide</string>
     <string name="about_journal_info">Errors and counters, without names, addresses or message texts. Stays on the phone until you share it, and starts afresh when you clear it.</string>
+    <!-- TASK-644: debug builds only -->
+    <string name="about_glass_probe">Glass without lens and highlight (check)</string>
+    <string name="about_glass_probe_sub">Debug build: the bars keep blur and tint</string>
     <!-- TASK-691: the chat screen redesign -->
     <string name="chat_peer_near">nearby</string>
     <string name="chat_peer_near_via">nearby · %1$s</string>

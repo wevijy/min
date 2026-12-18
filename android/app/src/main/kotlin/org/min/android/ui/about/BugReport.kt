@@ -18,6 +18,7 @@ import org.min.android.service.notice
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.diag.DiagJournal
+import org.min.android.ui.components.GlassDiagnostics
 
 /**
  * TASK-361: the code of a pair request (`min:diag_pair`), sent by the asker
@@ -59,12 +60,14 @@ internal fun BugReportHost(request: BugReportRequest?, onDone: () -> Unit) {
     )
 }
 
-private fun load(app: MinApp, pair: PairCode?): Diagnostics {
+/** The report as it will leave; internal for the test that reads its header (TASK-644). */
+internal fun load(app: MinApp, pair: PairCode?): Diagnostics {
     val metrics = runCatching { app.nodeRepository.metrics() }.getOrNull()
     val journal = runCatching { DiagJournal.journal(app, app.prefs, pair?.code, pair?.peerHashHex) }.getOrDefault("")
     val counters = metrics?.let { DiagJournal.metricsLine(it) + "\n" + DiagJournal.txCtxLine(it) }
     val uptimeMs = SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()
-    val header = DiagJournal.header(app.prefs, counters, pair != null, journal, uptimeMs)
+    val glass = runCatching { GlassDiagnostics.line(app) }.getOrNull()
+    val header = DiagJournal.header(app.prefs, counters, pair != null, journal, uptimeMs, glass)
     return Diagnostics(header = header, journal = journal)
 }
 
