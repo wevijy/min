@@ -17,6 +17,8 @@ a user or a packager would care about.
 
 ## [Unreleased]
 
+## [0.0.21] — 2026-12-18
+
 ### Changed
 - Appearance: message text size is a slider (12–22) that changes only the
   text of messages; the app-wide S/M/L scale is gone, and the old choice
