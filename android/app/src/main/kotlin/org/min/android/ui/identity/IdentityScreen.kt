@@ -210,6 +210,8 @@ private fun ProfileSection(
                 val full = if (micro is AvatarEncoding.Fits) encodeFullPhoto(cut) else null
                 val photos = ProfilePhotoStore.of(appContext, profileStore)
                 if (full != null) photos.setPhoto(name, full.bytes) else photos.remove(name)
+                // TASK-402: contacts of a pair pull it from the node.
+                MinApp.from(appContext).setProfilePhotoAsync(name, full?.bytes)
                 micro to full
             }
             avatarError = when (micro) {
@@ -326,6 +328,7 @@ private fun ProfileSection(
                 profileStore.setAvatarPhoto(name, null)
                 // TASK-402: the full photo goes with the micro one.
                 photoScope.launch { withContext(Dispatchers.IO) { ProfilePhotoStore.of(appContext, profileStore).remove(name) } }
+                MinApp.from(appContext).setProfilePhotoAsync(name, null)
             },
             onDismiss = { showPhoto = false },
         )

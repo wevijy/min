@@ -802,6 +802,13 @@ pub(super) async fn handle_command<T: Transport>(
             super::visible::start(minutes, clock, transport, events_tx, state).await
         }
         NodeCommand::StopVisible => super::visible::stop(transport, events_tx, state).await,
+        NodeCommand::SetProfilePhoto { photo } => {
+            // TASK-402: contacts told the old version are told the new one.
+            if state.photos.set_mine(photo) {
+                state.profile_push.changed();
+            }
+        }
+        NodeCommand::ContactPhotoHeld { peer_hash, hash } => state.photos.held(peer_hash, hash),
         NodeCommand::SetPublicCardSecret { secret } => {
             contact::set_public_card_secret(state, clock, secret)
         }

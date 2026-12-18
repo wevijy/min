@@ -445,6 +445,8 @@ class MinService : Service() {
         // MSGR-PROFILE: re-push the self status of the active identity after the (re)start
         // of the node (otherwise the announce would carry an empty status until a manual edit).
         MinApp.from(this).pushProfileStatusAsync()
+        // TASK-402: the full photo and the contacts' photo versions held here.
+        MinApp.from(this).pushProfilePhotoAsync(contacts.contacts())
         // `TRANSPORT-BATTERY-AWARE`: the same reason as for the neighbouring re-pushes —
         // the (re)start of the node zeroes the loop-local `power_state` (fail-closed, no
         // reading), and [pushPowerStateLoop] would reach it only with the

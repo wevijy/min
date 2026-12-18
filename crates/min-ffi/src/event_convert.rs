@@ -83,6 +83,7 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::TypingReceived { .. }
         | CoreEvent::ScreenPolicyReceived { .. }
         | CoreEvent::AvatarReceived { .. }
+        | CoreEvent::ContactPhoto { .. }
         | CoreEvent::ProfileReceived { .. }
         | CoreEvent::DiagPairRequested { .. }
         | CoreEvent::ScreenshotTaken { .. }
@@ -546,6 +547,12 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
         CoreEvent::AvatarReceived { peer_hash, avatar } => NodeEvent::AvatarReceived {
             peer_hash_hex: hex::encode(peer_hash),
             avatar,
+        },
+        CoreEvent::ContactPhoto { peer_hash, photo } => NodeEvent::More {
+            event: NodeEventMore::ContactPhoto {
+                peer_hash_hex: hex::encode(peer_hash),
+                photo,
+            },
         },
         CoreEvent::ProfileReceived {
             peer_hash,

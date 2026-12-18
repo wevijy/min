@@ -54,6 +54,7 @@ import org.min.android.service.PlatformInstallSessions
 import org.min.android.store.ContactPrefs
 import org.min.android.store.FileLimitsStore
 import org.min.android.store.InterfaceStore
+import org.min.android.store.ContactPhotoStore
 import org.min.android.store.ProfilePhotoStore
 import org.min.android.store.ProfileStore
 import org.min.android.ui.applock.ExternalResultHold
@@ -890,6 +891,43 @@ class MinApp : Application() {
     fun pushProfileStatusAsync() {
         val id = activeIdentity ?: return
         setProfileStatusAsync(profileStore.statusText(id) ?: "")
+    }
+
+    /**
+     * TASK-402: hand the node the full photo of [id] (`null`: removed), when
+     * [id] is the identity the node runs. Contacts of a pair are told its
+     * version with the profile and pull it themselves. NotRunning =
+     * best-effort ([pushProfilePhotoAsync] at the next start).
+     */
+    fun setProfilePhotoAsync(id: String, photo: ByteArray?) {
+        if (id != activeIdentity) return
+        val api = _nodeApi ?: return
+        sec9Scope.launch {
+            runCatching { if (photo != null) api.setProfilePhoto(photo) else api.clearProfilePhoto() }
+                .onFailure { Timber.w(it, "TASK-402: setProfilePhoto failed") }
+        }
+    }
+
+    /**
+     * TASK-402: after the node (re)starts, hand it the active identity's full
+     * photo and the versions of [peers]' photos this phone holds, so it
+     * pulls none of them again.
+     */
+    fun pushProfilePhotoAsync(peers: Set<String>) {
+        val id = activeIdentity ?: return
+        val api = _nodeApi ?: return
+        sec9Scope.launch(Dispatchers.IO) {
+            val mine = ProfilePhotoStore.of(this@MinApp, profileStore).photo(id)
+            if (mine != null) {
+                runCatching { api.setProfilePhoto(mine) }.onFailure { Timber.w(it, "TASK-402: setProfilePhoto failed") }
+            }
+            val held = ContactPhotoStore.of(this@MinApp)
+            for (peer in peers) {
+                val hash = held.hash(peer) ?: continue
+                runCatching { api.contactPhotoHeld(peer, hash) }
+                    .onFailure { Timber.w(it, "TASK-402: contactPhotoHeld failed") }
+            }
+        }
     }
 
     /**

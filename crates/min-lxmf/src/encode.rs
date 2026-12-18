@@ -70,6 +70,8 @@ pub(crate) struct EncodePayloadArgs<'a> {
     pub(crate) avatar: Option<&'a [u8]>,
     /// TASK-619: the profile blob (≤ [`MAX_PROFILE_BYTES`]).
     pub(crate) profile: Option<&'a [u8]>,
+    /// TASK-402: the full photo's version (`min:photo`).
+    pub(crate) photo: Option<crate::PhotoVersion>,
     pub(crate) ss_taken: bool,
     /// GROUP-ROLES S6c: `(group_id, target_dest_hash, blocked)`.
     pub(crate) member_block: Option<(&'a [u8], &'a [u8; DESTINATION_LEN], bool)>,
@@ -179,6 +181,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         nofwd,
         avatar,
         profile,
+        photo,
         ss_taken,
         member_block,
         delivery_ack,
@@ -297,6 +300,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // in the counter and in the write block. Folded into a local, like the others.
     let av: Option<&[u8]> = avatar.filter(|a| a.len() <= MAX_AVATAR_BYTES);
     let prof: Option<&[u8]> = profile.filter(|p| p.len() <= MAX_PROFILE_BYTES);
+    let photo_wire = photo.map(crate::PhotoVersion::to_bytes);
     // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: chunk cap at encode
     // (mirror of the cap at decode) + structural validity (index<total,
     // total>=1, chunk non-empty) — the mirror of the decode-side gate.
@@ -440,6 +444,9 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     }
     if let Some(p) = prof {
         meta.push((MIN_PROFILE_KEY, MetaVal::Bin(p)));
+    }
+    if let Some(v) = photo_wire.as_ref() {
+        meta.push((MIN_PHOTO_KEY, MetaVal::Bin(v)));
     }
     if let Some((blob_id, index, total, chunk)) = frag {
         meta.push((

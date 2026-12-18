@@ -1316,6 +1316,9 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::TypingReceived { .. } => (Band::Droppable, "TypingReceived"),
         NodeEvent::ScreenshotTaken { .. } => (Band::Droppable, "ScreenshotTaken"),
         NodeEvent::AvatarReceived { .. } => (Band::Droppable, "AvatarReceived"),
+        // Reliable (TASK-402): once per version; lost, the version is held
+        // and not pulled again in this run.
+        NodeEvent::ContactPhoto { .. } => (Band::Reliable, "ContactPhoto"),
         // TASK-619: sent once per change and Link, not repeated — a dropped
         // one would leave the old name until the next change.
         NodeEvent::ProfileReceived { .. } => (Band::Reliable, "ProfileReceived"),

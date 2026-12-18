@@ -326,6 +326,13 @@ data class NodeUiState(
      */
     val peerAvatars: Map<String, ByteArray> = emptyMap(),
     /**
+     * TASK-402: contacts' full profile photos (JPEG or WebP), pulled by the
+     * node over the pair. Key — peer_hash_hex. Drawn over the micro-avatar
+     * ([photoOf]); hydrated from [org.min.android.store.ContactPhotoStore],
+     * updated by the `ContactPhoto` reducer.
+     */
+    val peerPhotos: Map<String, ByteArray> = emptyMap(),
+    /**
      * GROUP-leave-wire/GROUP-remove-wire S3: monotonic counter of increments
      * on any incoming roster-membership-change event. RosterViewScreen /
      * MembersDialog subscribe to this tick to re-read
@@ -553,3 +560,9 @@ data class DesyncInfo(
     val ownEpoch: Long,
     val peerEpoch: Long,
 )
+
+/**
+ * TASK-402: the picture of [peer]'s avatar: the full photo once it arrived,
+ * else the micro-avatar, else none.
+ */
+fun NodeUiState.photoOf(peer: String): ByteArray? = peerPhotos[peer] ?: peerAvatars[peer]

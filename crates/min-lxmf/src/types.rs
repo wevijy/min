@@ -250,6 +250,9 @@ pub struct LxmfMessage {
     /// not longer than [`MAX_PROFILE_BYTES`]; longer ⇒ `None`). Empty
     /// content/title; the node decodes the bytes.
     pub profile: Option<Vec<u8>>,
+    /// TASK-402: `Some(version)` ⇒ the peer told the version of its full
+    /// profile photo (`min:photo`); size `0` ⇒ it has none any more.
+    pub photo: Option<PhotoVersion>,
     /// SCRSEC-2 notification: `true` ⇒ the peer took a screenshot of our chat
     /// (a boolean marker, mirror of `typing`). Empty content/title. The receiver emits
     /// `ScreenshotTaken`, NOT inbox_insert. Forward-compat: absent / not a bool ⇒ `false`.
@@ -491,4 +494,35 @@ pub enum LxmfError {
     /// carries the count.
     #[error("batch contains too many messages: {0} > u32::MAX")]
     BatchTooLarge(usize),
+}
+
+/// TASK-402: the version of a full profile photo, as `min:photo` carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhotoVersion {
+    /// The first [`crate::PHOTO_HASH_LEN`] bytes of the photo's SHA-256.
+    pub hash: [u8; crate::PHOTO_HASH_LEN],
+    /// The photo's size in bytes; `0` ⇒ no photo.
+    pub size: u32,
+}
+
+impl PhotoVersion {
+    /// The wire form: hash, then size big-endian.
+    pub fn to_bytes(self) -> [u8; crate::PHOTO_VERSION_LEN] {
+        let mut out = [0u8; crate::PHOTO_VERSION_LEN];
+        out[..crate::PHOTO_HASH_LEN].copy_from_slice(&self.hash);
+        out[crate::PHOTO_HASH_LEN..].copy_from_slice(&self.size.to_be_bytes());
+        out
+    }
+
+    /// From the wire form.
+    pub fn from_bytes(raw: &[u8; crate::PHOTO_VERSION_LEN]) -> Self {
+        let mut hash = [0u8; crate::PHOTO_HASH_LEN];
+        hash.copy_from_slice(&raw[..crate::PHOTO_HASH_LEN]);
+        let mut size = [0u8; 4];
+        size.copy_from_slice(&raw[crate::PHOTO_HASH_LEN..]);
+        Self {
+            hash,
+            size: u32::from_be_bytes(size),
+        }
+    }
 }

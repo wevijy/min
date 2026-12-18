@@ -35,6 +35,15 @@ const REQUEST_SENDERS: &[(&str, usize, &str)] = &[
         "the pull's own request (`ask_next`) — the live control of this census",
     ),
     (
+        "crates/min-node/src/node/photo.rs",
+        1,
+        "TASK-402: a contact's photo is asked on the pair's session Link, which \
+         a pull may ride too (TASK-421). Harmless to the pull: the owner never \
+         answers it with a link response, only with a Resource tagged `MPH1` \
+         and claimed by `Photos::claims` before the pull's own claim, or with \
+         silence — so no response of it can reach `file_pull::on_response`",
+    ),
+    (
         "crates/min-node/src/node/channel.rs",
         1,
         "a channel fetch raises its own Link to the channel's destination \

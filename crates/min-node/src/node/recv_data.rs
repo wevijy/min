@@ -403,6 +403,10 @@ pub(super) async fn on_link_data<T: Transport>(
                 state,
             )
             .await;
+        } else if req.path_hash == super::photo::photo_path_hash() {
+            // TASK-402: a contact pulls this node's photo; the rights are
+            // checked inside.
+            super::photo::serve(*link_id, req.data.as_deref(), transport, state).await;
         } else if req.path_hash == crate::file_pull::file_path_hash() {
             // TASK-333: a file this node sent, pulled by its recipient. The
             // rights are checked inside: the Link, the proved asker, the

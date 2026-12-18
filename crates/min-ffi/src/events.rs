@@ -1654,6 +1654,27 @@ pub enum NodeEvent {
         /// Why the count failed.
         reason: String,
     },
+    // TASK-402: the events past this enum's metadata ceiling, in their own
+    // enum. UniFFI codes each type's metadata in its own fixed buffer
+    // (`uniffi_core::metadata`, 32 KiB), and this one is full; a variant
+    // holding another enum costs only that enum's name here.
+    #[allow(missing_docs)]
+    More { event: NodeEventMore },
+}
+
+/// TASK-402: the node's events that do not fit [`NodeEvent`]'s metadata;
+/// they arrive as [`NodeEvent::More`]. New events go here.
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum NodeEventMore {
+    /// A contact's full profile photo arrived over the pair; empty when the
+    /// contact removed it. The app keeps it in its sealed files and shows
+    /// it over the micro-avatar.
+    ContactPhoto {
+        /// The contact, LXMF address hex.
+        peer_hash_hex: String,
+        /// The photo's bytes (JPEG or WebP, at most 16 KiB); empty: removed.
+        photo: Vec<u8>,
+    },
 }
 
 /// MSGR-REACT: which of the two reaction slots in the row. A mirror of

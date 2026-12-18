@@ -77,6 +77,7 @@ import org.min.android.policy.peerTypingVisible
 import org.min.android.media.readAtMost
 import org.min.android.service.MessageActions
 import org.min.android.service.MsgSearchResult
+import org.min.android.service.photoOf
 import org.min.android.service.pictureExport
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.DialogGhostButton
@@ -460,7 +461,7 @@ fun ChatScreen(
         ChatHeader(
             peerName = peerName,
             // Unit 16: the counterpart's photo, if they sent one.
-            peerPhoto = ui.peerAvatars[peerHashHex],
+            peerPhoto = ui.photoOf(peerHashHex),
             avatarKey = sharedAvatarKey(peerHashHex),
             isSaved = isSaved,
             peerStatus = peerStatus,

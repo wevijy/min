@@ -76,6 +76,7 @@ import org.min.android.ui.chat.deliveryIcon
 import org.min.android.ui.chat.statusWords
 import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeUiState
+import org.min.android.service.photoOf
 import org.min.android.service.NodeViewModel
 import org.min.android.service.PendingGroupInvite
 import org.min.android.ui.components.Avatar
@@ -373,7 +374,7 @@ fun ChatListScreen(
                                         showRead = showRead,
                                         // Unit 16: a micro avatar of the counterpart, if
                                         // it sent one (`min:avatar`).
-                                        photo = ui.peerAvatars[item.peerHashHex],
+                                        photo = ui.photoOf(item.peerHashHex),
                                         onOpen = { onOpenChat(item.peerHashHex, item.title) },
                                         // TASK-673: the peek reads the chat's loaded messages, never its read state.
                                         peek = peekSource(item.peerHashHex),

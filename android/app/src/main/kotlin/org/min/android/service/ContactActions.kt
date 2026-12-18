@@ -14,6 +14,7 @@ import org.min.android.R
 import org.min.android.di.AppContainer
 import org.min.android.store.ChatMuteStore
 import org.min.android.store.ChatPinStore
+import org.min.android.store.ContactPhotoStore
 import org.min.android.store.ContactStore
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
@@ -320,6 +321,9 @@ class ContactActions internal constructor(
             }
         }
         contactStore.forget(hash)
+        // TASK-402: the contact's full photo goes with it.
+        scope.launch(Dispatchers.IO) { ContactPhotoStore.of(app).remove(hash) }
+        state.update { it.copy(peerPhotos = it.peerPhotos - hash) }
         // Unit 11: pinning lives in its own store (the feed key, not the
         // dest-hash) — `ContactStore.forget` does not see it. Without this line a
         // re-added contact would come back already pinned.

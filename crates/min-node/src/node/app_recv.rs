@@ -142,6 +142,11 @@ pub(super) fn emit_lxmf_or_apply_receipt(
         // MSGR-PROFILE (unit 16): the peer sent a micro-avatar (min:avatar).
         // Like the policy, it is an event, not an inbox row: the contact's photo lives
         // in their card, not in the correspondence.
+        // TASK-402: the version of a contact's photo was taken by the secure
+        // receive (`ingest_secure_app_body`); nothing to show here.
+        if lxmf.photo.is_some() {
+            return;
+        }
         if let Some(avatar) = lxmf.avatar.clone() {
             emit(
                 tx,
@@ -1093,6 +1098,10 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
     // ACK itself (otherwise an acknowledgement loop).
     if awaits_delivery_ack(&lxmf) && lxmf.verified && lxmf.delivery_ack.is_none() {
         pending_acks.push((peer_dest, msg_hash));
+    }
+    // TASK-402: a contact's photo version, from the pair's session only.
+    if let (Some(version), true) = (lxmf.photo, lxmf.verified && lxmf.source_hash == peer_dest) {
+        state.photos.offered(peer_dest, version, events_tx);
     }
     let relay_copies = prepare_relay_copies(&lxmf, store, me);
     let mut push = MetaResourcePush::new(

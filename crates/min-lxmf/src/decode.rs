@@ -73,6 +73,7 @@ pub(crate) struct MinFields {
     pub(crate) nofwd: Option<bool>,
     pub(crate) avatar: Option<Vec<u8>>,
     pub(crate) profile: Option<Vec<u8>>,
+    pub(crate) photo: Option<crate::PhotoVersion>,
     pub(crate) ss_taken: bool,
     pub(crate) member_block: Option<MemberBlockRef>,
     /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: one fragment of a split
@@ -447,6 +448,10 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
         } else if key == MIN_PROFILE_KEY.as_bytes() {
             // TASK-619: whole or absent, as the avatar.
             out.profile = parse_profile_slice(val);
+        } else if key == MIN_PHOTO_KEY.as_bytes() {
+            // TASK-402: exactly the version's length, or absent.
+            out.photo = parse_fixed_bin::<PHOTO_VERSION_LEN>(val)
+                .map(|raw| crate::PhotoVersion::from_bytes(&raw));
         } else if key == MIN_SS_TAKEN_KEY.as_bytes() {
             // SCRSEC-2 notification: we expect bool true (mirror of min:typing).
             out.ss_taken = parse_bool_slice(val).unwrap_or(false);

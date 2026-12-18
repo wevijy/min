@@ -612,6 +612,17 @@ pub enum NodeEvent {
         /// The avatar image bytes.
         avatar: Vec<u8>,
     },
+    /// TASK-402: a contact's full profile photo arrived over the pair, the
+    /// version it told (`min:photo`); empty when the contact removed it.
+    /// The app keeps it in its sealed files and shows it over the
+    /// micro-avatar.
+    ContactPhoto {
+        /// The contact the photo belongs to.
+        peer_hash: [u8; ADDRESS_LEN],
+        /// The photo's bytes (JPEG or WebP, at most
+        /// `min_lxmf::MAX_PHOTO_BYTES`); empty: removed.
+        photo: Vec<u8>,
+    },
     /// TASK-619: the peer sent its profile over the pair (`min:profile`) —
     /// the name and status it calls itself by, in place of the announce
     /// that carried them before (TASK-592). Verified-only (SEC-5 strip).

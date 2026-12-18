@@ -114,6 +114,7 @@ pub(super) fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.nofwd.is_some()
         || lxmf.avatar.is_some()
         || lxmf.profile.is_some()
+        || lxmf.photo.is_some()
         || lxmf.ss_taken
         || lxmf.diag_pair.is_some()
         // Roster: membership and moderation.

@@ -58,7 +58,7 @@ impl ProfilePush {
 /// Whether `peer` is told: `Some(true)` a contact of a pair, `Some(false)`
 /// none — no pair, or an open request — and `None` when the store cannot
 /// say yet (locked).
-fn is_told(state: &NodeLoopState, peer: &[u8; ADDRESS_LEN]) -> Option<bool> {
+pub(super) fn is_told(state: &NodeLoopState, peer: &[u8; ADDRESS_LEN]) -> Option<bool> {
     if !state.rendezvous.has(peer) {
         return Some(false);
     }
@@ -72,7 +72,7 @@ fn is_told(state: &NodeLoopState, peer: &[u8; ADDRESS_LEN]) -> Option<bool> {
 /// Whether the pair's secure session with `peer` rides a live Link.
 /// SIM-FIND-8: a dead Link is found before `encrypt_app` advances the
 /// ratchet, as for any untracked secure send.
-fn session_ready(state: &NodeLoopState, peer: &[u8; ADDRESS_LEN]) -> bool {
+pub(super) fn session_ready(state: &NodeLoopState, peer: &[u8; ADDRESS_LEN]) -> bool {
     state.ratchet_registry.is_established(peer)
         && state
             .ratchet_registry
@@ -140,6 +140,12 @@ pub(super) async fn send_due<T: Transport>(
             let wire = min_lxmf::build_profile(me, peer, clock.unix_secs_f64(), &profile);
             let send_id = format!("{PROFILE_SEND_ID}{}", hex::encode(peer));
             transmit(clock, send_id, peer, wire, transport, events_tx, state).await;
+            // TASK-402: the version of the full photo beside the profile.
+            if let Some(version) = state.photos.to_tell() {
+                let wire = min_lxmf::build_photo(me, peer, clock.unix_secs_f64(), version);
+                let send_id = format!("{PHOTO_SEND_ID}{}", hex::encode(peer));
+                transmit(clock, send_id, peer, wire, transport, events_tx, state).await;
+            }
             state.profile_push.told.insert(peer);
             debug!(peer = %hex::encode(peer), "TASK-619: profile sent");
         }
@@ -172,3 +178,6 @@ const PROFILE_SEND_ID: &str = "profile-";
 
 /// The send id of an avatar send, likewise.
 const AVATAR_SEND_ID: &str = "avatar-";
+
+/// The send id of a photo-version send, likewise (TASK-402).
+const PHOTO_SEND_ID: &str = "photo-";

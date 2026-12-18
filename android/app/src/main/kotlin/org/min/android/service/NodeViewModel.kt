@@ -30,6 +30,7 @@ import org.min.android.uri.ChannelUri
 import org.min.android.store.ChatMuteStore
 import org.min.android.store.ChatPinStore
 import org.min.android.store.ContactPrefs
+import org.min.android.store.ContactPhotoStore
 import org.min.android.store.ContactStore
 import org.min.android.group.GroupReducer
 import org.min.android.store.GroupRole
@@ -54,6 +55,7 @@ import timber.log.Timber
 import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeEvent
+import uniffi.min_ffi.NodeEventMore
 import uniffi.min_ffi.RefusedCommand
 import uniffi.min_ffi.SendStatus
 
@@ -85,6 +87,21 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     // (Keystore AES-256-GCM, [PrefSealer]); legacy plaintext migrates
     // transparently on first read.
     private val contactStore = ContactStore(sealedPrefs())
+
+    /**
+     * TASK-402: a contact's full photo arrived over the pair (empty: the
+     * contact removed it). Kept in its sealed file, shown over the micro.
+     */
+    private fun onContactPhoto(peer: String, photo: ByteArray) {
+        val app = getApplication<MinApp>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val store = ContactPhotoStore.of(app)
+            if (photo.isEmpty()) store.remove(peer) else store.setPhoto(peer, photo)
+        }
+        _state.update { st ->
+            st.copy(peerPhotos = if (photo.isEmpty()) st.peerPhotos - peer else st.peerPhotos + (peer to photo))
+        }
+    }
 
     /**
      * GROUP-FS F11-S2: UI metadata of MLS groups (name/role/members) on top of
@@ -744,6 +761,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             if (avatars.isNotEmpty()) {
                 _state.update { it.copy(peerAvatars = it.peerAvatars + avatars) }
             }
+            // TASK-402: the full photos pulled before, from their sealed files.
+            val photos = ContactPhotoStore.of(getApplication())
+                .all(items.asSequence().map { it.peerHashHex }.distinct().toList())
+            if (photos.isNotEmpty()) {
+                _state.update { it.copy(peerPhotos = it.peerPhotos + photos) }
+            }
             // items are already sorted by timestamp ASC (FFI).
             // PROD-ANDROID-CONC: mutations of msgMap/chatMap/nearbyRoster (and reads of them
             // in nameFor) must run on Main — otherwise a race with reduce(), which
@@ -873,6 +896,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             is NodeEvent.VisibleWindow ->
                 _state.update { it.copy(visible = VisibleWindowUi(ev.code, ev.untilUnixMs.toLong())) }
             is NodeEvent.VisibleWindowEnded -> _state.update { it.copy(visible = null) }
+            is NodeEvent.More -> when (val more = ev.event) {
+                is NodeEventMore.ContactPhoto -> onContactPhoto(more.peerHashHex, more.photo)
+            }
             is NodeEvent.VisibleNearby -> _state.update {
                 it.copy(
                     visibleNearby = it.visibleNearby.withVisible(

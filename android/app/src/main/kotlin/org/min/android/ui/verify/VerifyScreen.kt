@@ -52,6 +52,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
 import org.min.android.identity.SafetyNumber
 import org.min.android.service.NodeViewModel
+import org.min.android.service.photoOf
 import org.min.android.ui.chats.ChatsPlace
 import org.min.android.ui.chats.placeTag
 import org.min.android.ui.components.AnimatedQr
@@ -149,7 +150,7 @@ fun VerifyScreen(
         PeerCard(
             peerHashHex = peerHashHex,
             peerName = peerName,
-            photo = ui.peerAvatars[peerHashHex],
+            photo = ui.photoOf(peerHashHex),
             where = where,
             verified = verified,
             muted = muted,

@@ -192,6 +192,45 @@ impl NodeApi {
         Ok(())
     }
 
+    /// TASK-402: this node's full profile photo (JPEG or WebP, at most
+    /// 16 KiB). Contacts of a pair are told its version with the profile
+    /// and pull it themselves over the pair's Link. Push after node start
+    /// and when the photo changes. An empty or oversized photo is refused.
+    pub async fn set_profile_photo(&self, photo: Vec<u8>) -> Result<(), FfiError> {
+        if photo.is_empty() || photo.len() > min_node::MAX_PHOTO_BYTES {
+            return Err(FfiError::InvalidArgument(format!(
+                "photo of {} bytes, the ceiling is 1..={}",
+                photo.len(),
+                min_node::MAX_PHOTO_BYTES
+            )));
+        }
+        self.dispatch_command(CoreCommand::SetProfilePhoto { photo: Some(photo) })
+            .await
+    }
+
+    /// TASK-402: the person removed the full profile photo; contacts are
+    /// told it is gone.
+    pub async fn clear_profile_photo(&self) -> Result<(), FfiError> {
+        self.dispatch_command(CoreCommand::SetProfilePhoto { photo: None })
+            .await
+    }
+
+    /// TASK-402: the app holds the photo of `peer_hash_hex` whose version
+    /// is `hash` (the first 16 bytes of its SHA-256), so the node does not
+    /// pull it again. Push after node start, per contact with a photo.
+    pub async fn contact_photo_held(
+        &self,
+        peer_hash_hex: String,
+        hash: Vec<u8>,
+    ) -> Result<(), FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let hash: [u8; min_node::PHOTO_HASH_LEN] = hash.try_into().map_err(|h: Vec<u8>| {
+            FfiError::InvalidArgument(format!("photo hash of {} bytes", h.len()))
+        })?;
+        self.dispatch_command(CoreCommand::ContactPhotoHeld { peer_hash, hash })
+            .await
+    }
+
     /// `TRANSPORT-BATTERY-AWARE`: push a fresh `BatteryManager` +
     /// `ConnectivityManager` reading into the gentle-relay gate
     /// (`min_node::power::PowerState`). Fire-and-forget by the same pattern

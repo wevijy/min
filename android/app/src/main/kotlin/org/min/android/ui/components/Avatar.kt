@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -11,7 +12,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.min.android.media.ImageAttachment
+import org.min.android.ui.theme.MinMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -50,12 +55,13 @@ fun Avatar(
     photo: ByteArray? = null,
     color: AvatarColor? = null,
 ) {
-    // See LINT-APP-GATE-8-ERRORS: `ProduceStateDoesNotAssignValue` does not understand
-    // the `produceState` overload with keys (worked around by hand, five times). The key is
-    // the bytes themselves: without it the photo would not redraw when the avatar changes.
-    @Suppress("ProduceStateDoesNotAssignValue")
-    val bitmap: ImageBitmap? by produceState<ImageBitmap?>(initialValue = null, photo) {
-        value = photo?.takeIf { it.isNotEmpty() }?.let { bytes ->
+    // The key is the bytes themselves: without it the photo would not redraw when the
+    // avatar changes. TASK-402: the picture shown stays until the next one is decoded,
+    // so the micro-avatar gives way to the full photo by [MinMotion.contentSwap], with
+    // no initial flashing between them.
+    var bitmap: ImageBitmap? by remember { mutableStateOf(null) }
+    LaunchedEffect(photo) {
+        bitmap = photo?.takeIf { it.isNotEmpty() }?.let { bytes ->
             withContext(Dispatchers.IO) {
                 runCatching {
                     // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: a peer's avatar is
@@ -87,23 +93,32 @@ fun Avatar(
             .background(Brush.linearGradient(listOf(c1, c2))),
         contentAlignment = Alignment.Center,
     ) {
-        val bmp = bitmap
-        if (bmp != null) {
-            Image(
-                bitmap = bmp,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Text(
-                text = initial,
-                color = ink,
-                fontWeight = FontWeight.SemiBold,
-                // TASK-719 (design audit №55): sized from the circle in dp, so a
-                // larger system font does not push the letter out of it.
-                fontSize = with(LocalDensity.current) { (size * 0.42f).toSp() },
-            )
+        AnimatedContent(
+            bitmap,
+            Modifier.fillMaxSize(),
+            transitionSpec = { MinMotion.contentSwap() },
+            contentAlignment = Alignment.Center,
+            label = "avatar-photo",
+        ) { bmp ->
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = initial,
+                        color = ink,
+                        fontWeight = FontWeight.SemiBold,
+                        // TASK-719 (design audit №55): sized from the circle in dp, so a
+                        // larger system font does not push the letter out of it.
+                        fontSize = with(LocalDensity.current) { (size * 0.42f).toSp() },
+                    )
+                }
+            }
         }
     }
 }

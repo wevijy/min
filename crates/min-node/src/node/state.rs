@@ -51,6 +51,8 @@ pub(super) struct NodeLoopState {
     pub(super) rendezvous: crate::rendezvous::Rendezvous,
     /// TASK-619: the own profile to contacts over the pair.
     pub(super) profile_push: super::profile_push::ProfilePush,
+    /// TASK-402: this node's full profile photo and its contacts'.
+    pub(super) photos: super::photo::Photos,
     /// TASK-593: the "is a contact next to me" exchanges with neighbours.
     pub(super) nearby: super::nearby::Nearby,
     /// TASK-657: this node's visible window, if one is open.

@@ -406,6 +406,23 @@ pub enum NodeCommand {
     },
     /// TASK-657: close the window now («Выключить раньше»).
     StopVisible,
+    /// TASK-402: this node's full profile photo (JPEG or WebP, at most
+    /// `min_lxmf::MAX_PHOTO_BYTES`), or `None` when the person removed it.
+    /// Contacts of a pair are told its version with the profile and pull
+    /// it themselves (`node::photo`). The app pushes it at start and when
+    /// the photo changes.
+    SetProfilePhoto {
+        /// The photo's bytes.
+        photo: Option<Vec<u8>>,
+    },
+    /// TASK-402: the app holds the version `hash` of `peer_hash`'s photo,
+    /// so the node does not pull it again. Pushed at start per contact.
+    ContactPhotoHeld {
+        /// The contact.
+        peer_hash: [u8; ADDRESS_LEN],
+        /// The first 16 bytes of the held photo's SHA-256.
+        hash: [u8; min_lxmf::PHOTO_HASH_LEN],
+    },
     /// TASK-595: `secret` is the secret of the public contact card from now
     /// on: every holder proved on its addresses becomes a contact, until
     /// the card is revoked ([`NodeCommand::RevokeCardSecret`]). A public

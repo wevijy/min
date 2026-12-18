@@ -256,6 +256,7 @@ mod queue1_blocked_send_drops {
             channels: Default::default(),
             pairs: Default::default(),
             profile_push: Default::default(),
+            photos: Default::default(),
             rendezvous: crate::rendezvous::Rendezvous::new(
                 [0; ADDRESS_LEN],
                 crate::clock::Clock::real(),
@@ -1255,6 +1256,7 @@ mod node_helper_tests {
             channels: Default::default(),
             pairs: Default::default(),
             profile_push: Default::default(),
+            photos: Default::default(),
             rendezvous: crate::rendezvous::Rendezvous::new(
                 [0; ADDRESS_LEN],
                 crate::clock::Clock::real(),
@@ -1572,6 +1574,7 @@ mod node_helper_tests {
             nofwd: None,
             avatar: None,
             profile: None,
+            photo: None,
             ss_taken: false,
             member_block: None,
             group_meta_frag: None,
@@ -1997,6 +2000,7 @@ mod node_helper_tests {
             nofwd: None,
             avatar: None,
             profile: None,
+            photo: None,
             ss_taken: false,
             member_block: None,
             group_meta_frag: None,
@@ -2069,6 +2073,7 @@ mod node_helper_tests {
             nofwd: None,
             avatar: None,
             profile: None,
+            photo: None,
             ss_taken: false,
             member_block: None,
             group_meta_frag: None,
@@ -5670,6 +5675,7 @@ mod delivery_tick_establish_tests {
             channels: Default::default(),
             pairs: Default::default(),
             profile_push: Default::default(),
+            photos: Default::default(),
             rendezvous: crate::rendezvous::Rendezvous::new(
                 [0; ADDRESS_LEN],
                 crate::clock::Clock::real(),
@@ -6173,6 +6179,7 @@ mod prekey_rotation_tick_tests {
             channels: Default::default(),
             pairs: Default::default(),
             profile_push: Default::default(),
+            photos: Default::default(),
             rendezvous: crate::rendezvous::Rendezvous::new(
                 [0; ADDRESS_LEN],
                 crate::clock::Clock::real(),
@@ -6598,6 +6605,7 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
             channels: Default::default(),
             pairs: Default::default(),
             profile_push: Default::default(),
+            photos: Default::default(),
             rendezvous: crate::rendezvous::Rendezvous::new(
                 [0; ADDRESS_LEN],
                 crate::clock::Clock::real(),

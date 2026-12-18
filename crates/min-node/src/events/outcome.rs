@@ -297,6 +297,10 @@ pub struct LxmfOutcome {
     /// node.rs emits `ProfileReceived`, NOT inbox_insert. SEC-5 strip:
     /// unverified ⇒ `None` (a forgery must not rename a contact).
     pub profile: Option<Vec<u8>>,
+    /// TASK-402: `Some(version)` ⇒ the peer told the version of its full
+    /// photo (`min:photo`), taken by the secure receive (`node::photo`), NOT
+    /// inbox_insert. SEC-5 strip: unverified ⇒ `None`.
+    pub photo: Option<min_lxmf::PhotoVersion>,
     /// SCRSEC-2 notification: `true` ⇒ the peer took a screenshot (`min:ss_taken`).
     /// node.rs emits `ScreenshotTaken`, NOT inbox_insert. SEC-5 strip:
     /// unverified ⇒ `false` (a forgery must not attribute a screenshot to the peer).
@@ -441,6 +445,7 @@ impl LxmfOutcome {
                 nofwd: lxmf.nofwd,
                 avatar: lxmf.avatar,
                 profile: lxmf.profile,
+                photo: lxmf.photo,
                 ss_taken: lxmf.ss_taken,
                 member_block: lxmf.member_block,
                 group_meta_frag: lxmf.group_meta_frag,
@@ -503,6 +508,7 @@ impl LxmfOutcome {
                 nofwd: None,
                 avatar: None,
                 profile: None,
+                photo: None,
                 ss_taken: false,
                 member_block: None,
                 group_meta_frag: None,

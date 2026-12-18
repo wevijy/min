@@ -572,6 +572,23 @@ pub fn build_profile(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// TASK-402: an "empty" LXMF with the version of the sender's full profile
+/// photo, `fields[0xFD]={"min:photo": hash ‖ size}`; size `0` tells the
+/// photo is gone. Sent to a contact over the pair beside its profile.
+pub fn build_photo(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    photo: crate::PhotoVersion,
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        photo: Some(photo),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
 /// SCRSEC-2 notification: an "empty" LXMF with the marker
 /// `fields[0xFD]={"min:ss_taken": true}` (mirror of [`build_typing`]).
 /// Title/content are empty. Sent when the sender took a screenshot of the chat

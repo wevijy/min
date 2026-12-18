@@ -186,6 +186,22 @@ pub(crate) const MIN_AVATAR_KEY: &str = "min:avatar";
 /// being gone (TASK-592).
 pub(crate) const MIN_PROFILE_KEY: &str = "min:profile";
 
+/// TASK-402: the version of the sender's full profile photo — its hash and
+/// size ([`PHOTO_VERSION_LEN`] bytes, [`PhotoVersion`]). Sent to a contact
+/// over the pair beside `min:profile`; the contact pulls the photo itself
+/// over the pair's Link when the hash is new to it.
+pub(crate) const MIN_PHOTO_KEY: &str = "min:photo";
+
+/// TASK-402: bytes of a full photo's hash: the first 16 of its SHA-256.
+pub const PHOTO_HASH_LEN: usize = 16;
+
+/// TASK-402: bytes of `min:photo`: the hash and the size, `u32` big-endian.
+pub const PHOTO_VERSION_LEN: usize = PHOTO_HASH_LEN + 4;
+
+/// TASK-402: the largest full profile photo, in bytes (decision
+/// 2026-12-17: 256 px, at most 16 KB).
+pub const MAX_PHOTO_BYTES: usize = 16 * 1024;
+
 /// `META-PADDING-POLICY`: the carrier of padding up to the packet boundary.
 ///
 /// Decision 2026-08-23: **the bucket = a whole packet** (`ENCRYPTED_MDU` under a

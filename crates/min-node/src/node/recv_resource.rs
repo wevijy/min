@@ -303,6 +303,12 @@ pub(super) async fn on_resource_data<T: Transport>(
             super::pn_files::on_segment(link_id, raw, clock, state).await;
             None
         }
+        // TASK-402: the photo this node asked a contact for.
+        Some(raw) if state.photos.claims(&link_id, &raw) => {
+            send_completion_proof(link_id, completion_proof.take(), transport).await;
+            super::photo::on_answer(link_id, &raw, events_tx, state);
+            None
+        }
         Some(raw) if state.file_pulls.claims(&link_id, &raw) => {
             send_completion_proof(link_id, completion_proof.take(), transport).await;
             super::file_pull::on_answer(link_id, raw, me, clock, transport, events_tx, state).await;

@@ -73,6 +73,7 @@ mod outgoing_rows;
 mod path_retry;
 mod peer_channel;
 mod peer_sync;
+mod photo;
 #[cfg(test)]
 mod pn_card_guard;
 mod pn_files;
@@ -1239,6 +1240,7 @@ pub async fn node_loop<T: Transport>(
         channels: Default::default(),
         pairs,
         profile_push: Default::default(),
+        photos: Default::default(),
         rendezvous: crate::rendezvous::Rendezvous::new(my_lxmf_dest.hash, clock),
     };
     state.rendezvous.load(&state.store);
@@ -1450,6 +1452,7 @@ pub async fn node_loop<T: Transport>(
         _ = outbox_tick.tick() => {
             profile_push::send_due(clock, &me, &identity_name, &transport, &events_tx, &mut state)
                 .await;
+            photo::pull_due(clock, &transport, &mut state).await;
             on_outbox_tick(
                 clock,
                 &config,
