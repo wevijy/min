@@ -45,6 +45,8 @@ a user or a packager would care about.
 - The app no longer re-sends its encryption keys (about 7 KB) to the mail
   node on every start or to a node that refuses it, and sends them again
   when the node has lost its data.
+- Files transfer faster: a fast connection reaches full speed sooner, and
+  slower links send more of a file per round trip.
 
 ### Added
 - Search in Settings: find any setting by its name or by a familiar word, in
