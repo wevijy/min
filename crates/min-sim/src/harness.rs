@@ -98,9 +98,31 @@ pub struct SimNodeHandle {
     db: Option<std::path::PathBuf>,
     /// TASK-802: the node's private identity, a copy of the one its loop runs.
     identity: std::sync::Arc<PrivateIdentity>,
+    /// TASK-824: the edit of a durable node's config its next restart
+    /// applies; `None` for a node that is not durable.
+    next_config: Option<NextConfig>,
 }
 
+/// TASK-824: an edit of a durable node's config for its next start, set by
+/// the scene.
+type ConfigEdit = Box<dyn FnOnce(&mut Config) + Send>;
+type NextConfig = std::sync::Arc<std::sync::Mutex<Option<ConfigEdit>>>;
+
 impl SimNodeHandle {
+    /// TASK-824: the node's next `node_restart` starts it with its config
+    /// edited by `edit`, as an operator edits the config file and restarts
+    /// the app; what the harness wired into the config stays. Panics on a
+    /// node no restart, lock or unlock names: only a durable node restarts.
+    pub fn edit_config_on_restart(&self, edit: impl FnOnce(&mut Config) + Send + 'static) {
+        let slot = self
+            .next_config
+            .as_ref()
+            .expect("only a durable node restarts: schedule a node_restart for it");
+        *slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(edit));
+    }
+
     /// TASK-802: the node's private identity, for a fixture that stands in
     /// for another implementation speaking as this node (mail an older
     /// client of it would file, `min_node::propagation::file_under_permanent_address`).
@@ -322,10 +344,11 @@ fn spawn(
             None => clock,
         };
 
-        let (join, restart_tx) = match db.clone() {
+        let (join, restart_tx, next_config) = match db.clone() {
             Some(db) => {
                 // The loop opens the file itself, on every start.
                 drop(store);
+                let next_config = NextConfig::default();
                 let node = DurableNode {
                     id,
                     secret: *secret,
@@ -336,6 +359,7 @@ fn spawn(
                     clock,
                     ev_tx,
                     metrics: metrics.clone(),
+                    next_config: next_config.clone(),
                 };
                 let (restart_tx, restart_rx) = mpsc::unbounded_channel();
                 let net = net.clone();
@@ -349,7 +373,7 @@ fn spawn(
                     }
                     .instrument(tracing::info_span!("node", id = i)),
                 );
-                (join, Some(restart_tx))
+                (join, Some(restart_tx), Some(next_config))
             }
             None => {
                 let ctx = NodeContext {
@@ -375,6 +399,7 @@ fn spawn(
                         }
                         .instrument(tracing::info_span!("node", id = i)),
                     ),
+                    None,
                     None,
                 )
             }
@@ -442,6 +467,7 @@ fn spawn(
             wall_shift,
             db,
             identity,
+            next_config,
         });
     }
 
@@ -553,6 +579,8 @@ struct DurableNode {
     clock: Clock,
     ev_tx: mpsc::Sender<NodeEvent>,
     metrics: std::sync::Arc<min_node::Metrics>,
+    /// TASK-824: edits `config` on the next restart, when set.
+    next_config: NextConfig,
 }
 
 impl DurableNode {
@@ -583,7 +611,7 @@ impl DurableNode {
 /// through here, so the sender the scene holds outlives every loop; the
 /// metrics are one `Arc` across the starts and count all of them.
 async fn run_durable_node(
-    node: DurableNode,
+    mut node: DurableNode,
     mut iface: SimInterface,
     net: SimNet,
     mut commands: mpsc::Receiver<NodeCommand>,
@@ -609,6 +637,14 @@ async fn run_durable_node(
         };
         instance.cancel();
         join.await??;
+        let edit = node
+            .next_config
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(edit) = edit {
+            edit(&mut node.config);
+        }
         let prekeys = min_store::own_prekeys::own_prekeys_path_for(&node.db);
         let backup = prekeys.with_extension("sim-backup");
         if restart.backup_prekeys {

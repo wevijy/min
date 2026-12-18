@@ -765,3 +765,519 @@ fn explore_sync_attempt_bytes() {
         });
     }
 }
+
+/// TASK-825: one sync attempt of client 0 with node 1 as the air carried
+/// it: bytes by direction and message type, and the Resources each side
+/// sent (an advertisement opens one, the sender's parts after it belong to
+/// it). Announces and path traffic are left out.
+#[derive(Default)]
+struct SyncAttempt {
+    at_ms: u64,
+    by: std::collections::BTreeMap<(&'static str, String), (u64, u64)>,
+    resources: std::collections::BTreeMap<&'static str, Vec<(u64, u64)>>,
+}
+
+impl SyncAttempt {
+    fn total(&self) -> u64 {
+        self.by.values().map(|v| v.1).sum()
+    }
+
+    fn bytes(&self, dir: &str, ctx: &str) -> u64 {
+        self.by
+            .iter()
+            .filter(|((d, c), _)| *d == dir && c == ctx)
+            .map(|(_, v)| v.1)
+            .sum()
+    }
+}
+
+const CLIENT_TO_NODE: &str = "client->node";
+const NODE_TO_CLIENT: &str = "node->client";
+
+/// TASK-825: run the scene with client 0 alone on node 1 for `window_ms`,
+/// `schedule` added, node 1 refusing every sync when `refuses`; return the
+/// client's sync outcomes and its attempts, split at its `Linking` events.
+fn measure_sync_attempts(
+    window_ms: u64,
+    refuses: bool,
+    schedule: Vec<min_sim::ScheduledEvent>,
+) -> (Vec<String>, Vec<SyncAttempt>) {
+    use min_node::{NodeEvent, PropagationSyncStatus as Sync};
+    use min_sim::PktCtx;
+    use std::time::Duration;
+
+    let mut loaded = load_scenario_str(SCENARIO).expect("scenario parses");
+    loaded.scenario.schedule = schedule;
+    loaded.scenario.duration_ms = window_ms;
+    loaded
+        .scenario
+        .propagation
+        .as_mut()
+        .expect("scene with a node")
+        .nodes[0]
+        .clients
+        .retain(|id| *id == NodeId(0));
+    let loaded = &loaded;
+    let config_fn = |id: NodeId| {
+        let mut config = min_sim::runner::node_config(loaded, id);
+        if refuses && id == NodeId(1) {
+            config.propagation.admission = min_node::config::PropagationAdmission::AllowList;
+            config.propagation.allowed_uploaders.clear();
+        }
+        config
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("paused runtime");
+    runtime.block_on(async {
+        let mut run = min_sim::spawn_scenario(min_sim::SpawnArgs {
+            scenario: &loaded.scenario,
+            config_fn: &config_fn,
+        })
+        .expect("scene spawn");
+        run.net.tap_wire();
+        let mut cuts: Vec<(u64, usize)> = Vec::new();
+        let mut outcomes: Vec<String> = Vec::new();
+        let window = tokio::time::sleep(Duration::from_millis(window_ms));
+        tokio::pin!(window);
+        loop {
+            tokio::select! {
+                _ = &mut window => break,
+                ev = run.next_event() => {
+                    let Some((node, at_ms, event)) = ev else { break };
+                    if node != NodeId(0) {
+                        continue;
+                    }
+                    if let NodeEvent::PropagationSyncState { status } = event {
+                        match status {
+                            Sync::Linking => cuts.push((at_ms, run.net.tapped_wire_from().len())),
+                            Sync::Requested => {}
+                            other => outcomes.push(format!("{at_ms} ms {other:?}")),
+                        }
+                    }
+                }
+            }
+        }
+        let wire = run.net.tapped_wire_from();
+        let _ = run.shutdown().await;
+        // `Linking` is emitted after the attempt's `LinkRequest` left: the
+        // cut moves back to it, so each attempt owns its request.
+        let mut floor = 0;
+        for cut in cuts.iter_mut() {
+            let emitted_at = cut.1;
+            if let Some(lr) = (floor..emitted_at)
+                .rev()
+                .find(|&i| wire[i].0 == NodeId(0) && wire[i].1 == PktCtx::LinkRequest)
+            {
+                cut.1 = lr;
+            }
+            floor = emitted_at;
+        }
+        let counted = |ctx: &PktCtx| {
+            !matches!(
+                ctx,
+                PktCtx::Announce | PktCtx::PathRequest | PktCtx::PathResponse
+            )
+        };
+        let side = |from: NodeId| match from {
+            NodeId(0) => CLIENT_TO_NODE,
+            NodeId(1) => NODE_TO_CLIENT,
+            _ => "other",
+        };
+        let mut attempts = Vec::new();
+        for (i, (at_ms, from)) in cuts.iter().enumerate() {
+            let to = cuts.get(i + 1).map_or(wire.len(), |c| c.1);
+            let mut attempt = SyncAttempt {
+                at_ms: *at_ms,
+                ..SyncAttempt::default()
+            };
+            for (node, ctx, bytes) in wire[*from..to].iter().filter(|(_, c, _)| counted(c)) {
+                let dir = side(*node);
+                let len = bytes.len() as u64;
+                let e = attempt.by.entry((dir, format!("{ctx:?}"))).or_default();
+                e.0 += 1;
+                e.1 += len;
+                let list = attempt.resources.entry(dir).or_default();
+                match ctx {
+                    PktCtx::ResourceAdv => list.push((1, len)),
+                    PktCtx::ResourcePart => {
+                        if let Some(last) = list.last_mut() {
+                            last.0 += 1;
+                            last.1 += len;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            attempts.push(attempt);
+        }
+        (outcomes, attempts)
+    })
+}
+
+/// TASK-825: what a sync attempt's bytes are. Five cases: the node
+/// unreachable; the node refusing, on a fresh Link and on the live one; the
+/// node refusing again on a fresh Link after the first one was lost; a sync
+/// that succeeds with nothing to fetch; and the same after the client
+/// restarts (does a restart fetch the node's part A, or push the client's
+/// own bundle again?).
+#[test]
+#[ignore = "measurement, run by hand"]
+#[allow(clippy::print_stdout)]
+fn explore_sync_attempt_breakdown() {
+    use min_sim::{ScheduledAction, ScheduledEvent};
+
+    // Past the Link's stale time, so the attempt after the gap opens a new one.
+    const GAP_MS: u64 = 1_800_000;
+    let restart = ScheduledAction::NodeRestart {
+        id: NodeId(0),
+        forget_pairs: false,
+        forget_prekeys: false,
+        backup_prekeys: false,
+        restore_prekeys: false,
+    };
+    let at = |at_ms: u64, action: ScheduledAction| ScheduledEvent { at_ms, action };
+    let arms: Vec<(&str, u64, bool, Vec<ScheduledEvent>)> = vec![
+        (
+            "unreachable",
+            300_000,
+            false,
+            vec![at(6, ScheduledAction::NodeOffline { id: NodeId(1) })],
+        ),
+        ("refuses", 300_000, true, vec![]),
+        (
+            "refuses, Link lost between",
+            GAP_MS + 300_000,
+            true,
+            vec![
+                at(2_000, ScheduledAction::NodeOffline { id: NodeId(1) }),
+                at(GAP_MS, ScheduledAction::NodeOnline { id: NodeId(1) }),
+            ],
+        ),
+        ("succeeds, nothing to fetch", 300_000, false, vec![]),
+        (
+            "succeeds, client restarted between",
+            300_000,
+            false,
+            vec![at(60_000, restart)],
+        ),
+    ];
+    for (arm, window_ms, refuses, schedule) in arms {
+        let (outcomes, attempts) = measure_sync_attempts(window_ms, refuses, schedule);
+        println!("ARM {arm}: {} attempts in {window_ms} ms", attempts.len());
+        for o in &outcomes {
+            println!("  outcome {o}");
+        }
+        for (i, attempt) in attempts.iter().enumerate() {
+            println!(
+                "  attempt {i} at {} ms: {} B",
+                attempt.at_ms,
+                attempt.total()
+            );
+            for ((dir, ctx), (n, b)) in &attempt.by {
+                println!("    {dir:13} {ctx:14} {n:3} pkts {b:6} B");
+            }
+            for (dir, list) in &attempt.resources {
+                let sizes: Vec<String> = list
+                    .iter()
+                    .map(|(n, b)| format!("{b} B in {n} pkts"))
+                    .collect();
+                println!("    resources {dir}: [{}]", sizes.join(", "));
+            }
+        }
+    }
+    println!(
+        "SIZES M1 {} (+claim {}), M2 {} (with part A {}), M3 {}, part A {}",
+        min_ratchet::link_upgrade::M1_LEN,
+        min_ratchet::link_upgrade::M1_WITH_CLAIM_LEN,
+        min_ratchet::link_upgrade::M2_V1_LEN,
+        min_ratchet::link_upgrade::M2_V1_WITH_PART_A_LEN,
+        min_ratchet::link_upgrade::M3_V1_LEN,
+        min_ratchet::pq_bundle::PQ_BUNDLE_PART_A_WIRE_LEN,
+    );
+}
+
+/// TASK-825: the node's part A (its ML-DSA-65 key, 1964 B) rides M2 of the
+/// first upgrade only. The client keeps the identity it proved, on disk, so
+/// the upgrade after a restart, with nothing left in memory, asks for none:
+/// the node's Resources to the client are smaller by part A at least.
+#[test]
+fn the_node_bundle_is_not_fetched_twice() {
+    use min_sim::{ScheduledAction, ScheduledEvent};
+
+    let restart = ScheduledEvent {
+        at_ms: 60_000,
+        action: ScheduledAction::NodeRestart {
+            id: NodeId(0),
+            forget_pairs: false,
+            forget_prekeys: false,
+            backup_prekeys: false,
+            restore_prekeys: false,
+        },
+    };
+    let (outcomes, attempts) = measure_sync_attempts(120_000, false, vec![restart]);
+    assert_eq!(
+        attempts.len(),
+        2,
+        "one sync before the restart and one after it: {outcomes:?}"
+    );
+    let parts = |a: &SyncAttempt| a.bytes(NODE_TO_CLIENT, "ResourcePart");
+    let (first, second) = (parts(&attempts[0]), parts(&attempts[1]));
+    let part_a = min_ratchet::pq_bundle::PQ_BUNDLE_PART_A_WIRE_LEN as u64;
+    assert!(
+        first >= part_a,
+        "the first upgrade carries the node's part A: {first} B"
+    );
+    assert!(
+        second + part_a <= first,
+        "the node's part A came again after the restart: {second} B of Resource parts \
+         from the node, {first} B the first time"
+    );
+}
+
+/// TASK-824: the paces the link between client 0 and node 1 flaps at in
+/// the refusing node's hour, `(period, down)` in ms: steady; down for
+/// seconds, the sync Link surviving; and down for ten minutes in fifteen,
+/// past the Link's keepalive, so each return needs a new Link.
+const FLAPS: [Option<(u64, u64)>; 5] = [
+    None,
+    Some((60_000, 10_000)),
+    Some((300_000, 10_000)),
+    Some((924_000, 10_000)),
+    Some((900_000, 600_000)),
+];
+
+/// TASK-824: the link between client 0 and node 1 drops every `period_ms`
+/// for `down_ms` (`flap`), through `window_ms`; `None` keeps it up.
+fn flapping(flap: Option<(u64, u64)>, window_ms: u64) -> Vec<min_sim::ScheduledEvent> {
+    use min_sim::{LinkModel, ScheduledAction, ScheduledEvent};
+
+    let Some((period_ms, down_ms)) = flap else {
+        return Vec::new();
+    };
+    (1..)
+        .map(|k| k * period_ms)
+        .take_while(|at| at + down_ms < window_ms)
+        .flat_map(|at| {
+            [
+                ScheduledEvent {
+                    at_ms: at,
+                    action: ScheduledAction::LinkDown {
+                        a: NodeId(0),
+                        b: NodeId(1),
+                    },
+                },
+                ScheduledEvent {
+                    at_ms: at + down_ms,
+                    action: ScheduledAction::LinkUp {
+                        a: NodeId(0),
+                        b: NodeId(1),
+                        link: LinkModel::preset_tcp_lan(),
+                    },
+                },
+            ]
+        })
+        .collect()
+}
+
+/// TASK-824 (AC#4), the scene of TASK-818's storm: a node that refuses
+/// every sync, for two hours, with the link to it steady or flapping at
+/// several paces. Prints the attempts and the bytes between client and
+/// node, the first hour (the first contact in it) and the second apart.
+/// `NO_COMEBACK=1` plays a node from before TASK-824.
+#[test]
+#[ignore = "measurement, run by hand"]
+#[allow(clippy::print_stdout)]
+fn explore_refusing_node_hour_bytes() {
+    const HOUR_MS: u64 = 3_600_000;
+    if std::env::var("NO_COMEBACK").is_ok_and(|v| v == "1") {
+        min_node::propagation::sync::set_refusals_name_no_comeback_measurement(true);
+    }
+    for flap in FLAPS {
+        let (outcomes, attempts) =
+            measure_sync_attempts(2 * HOUR_MS, true, flapping(flap, 2 * HOUR_MS));
+        let hour = |h: u64| {
+            let of: Vec<&SyncAttempt> =
+                attempts.iter().filter(|a| a.at_ms / HOUR_MS == h).collect();
+            (of.len(), of.iter().map(|a| a.total()).sum::<u64>())
+        };
+        let (first, second) = (hour(0), hour(1));
+        println!(
+            "FLAP {flap:?}: hour 1 {} attempts {} B; hour 2 {} attempts {} B; {} outcomes",
+            first.0,
+            first.1,
+            second.0,
+            second.1,
+            outcomes.len()
+        );
+        for a in &attempts {
+            println!("  attempt at {} ms: {} B", a.at_ms, a.total());
+        }
+    }
+}
+
+/// TASK-824 (AC#3): a node from before TASK-824 refuses with no word on
+/// when to come back, and its client retries as it did: the attempts of
+/// the steady hour fall where they fell before (measured on `fb8903cbf`,
+/// `explore_refusing_node_hour_bytes`).
+#[test]
+fn a_refusal_without_a_reason_keeps_the_ladder() {
+    const HOUR_MS: u64 = 3_600_000;
+    min_node::propagation::sync::set_refusals_name_no_comeback_measurement(true);
+    let (outcomes, attempts) = measure_sync_attempts(HOUR_MS, true, Vec::new());
+    let at: Vec<u64> = attempts.iter().map(|a| a.at_ms).collect();
+    assert_eq!(
+        at,
+        vec![4, 500, 31_000, 91_500, 212_000, 452_500, 933_000, 1_833_500, 2_734_000],
+        "outcomes {outcomes:?}"
+    );
+}
+
+/// TASK-824 (AC#1): a node that refuses this client for good is not asked
+/// again within the hour, however the link to it flaps: one attempt, the
+/// one that was refused.
+#[test]
+fn a_permanent_refusal_stops_the_retries() {
+    const HOUR_MS: u64 = 3_600_000;
+    for flap in FLAPS {
+        let (outcomes, attempts) = measure_sync_attempts(HOUR_MS, true, flapping(flap, HOUR_MS));
+        let at: Vec<u64> = attempts.iter().map(|a| a.at_ms).collect();
+        assert_eq!(
+            attempts.len(),
+            1,
+            "link flapping (period, down) {flap:?} ms: attempts at {at:?} ms, outcomes {outcomes:?}"
+        );
+    }
+}
+
+/// TASK-824, decision of 2026-12-18 (variant 1): an operator who adds a
+/// client to a private node's access list and restarts the node changes the
+/// node's card, so the client that was refused for good comes back by
+/// itself and gets the mail the node holds for it — no restart of the
+/// client, no new path, no command.
+///
+/// Node 1 starts admitting nobody; recipient 2 syncs at its start and is
+/// refused for good. Node 1 restarts with 0 and 2 on its list; 2 goes out
+/// of reach, 0 writes to it, the letter waits on the node; 2 returns.
+#[test]
+fn a_client_added_to_the_access_list_comes_back_by_itself() {
+    use min_node::NodeEvent;
+    use min_sim::{ScheduledAction, ScheduledEvent};
+    use std::time::Duration;
+
+    const RESTART_MS: u64 = 20_000;
+    const AWAY_MS: u64 = 30_000;
+    const SEND_MS: u64 = 40_000;
+    const BACK_MS: u64 = 60_000;
+    const WINDOW_MS: u64 = 1_800_000;
+
+    let mut loaded = load_scenario_str(SCENARIO).expect("scenario parses");
+    loaded.scenario.workload = min_sim::Workload::None;
+    loaded.scenario.duration_ms = WINDOW_MS;
+    loaded.scenario.schedule = vec![
+        ScheduledEvent {
+            at_ms: RESTART_MS,
+            action: ScheduledAction::NodeRestart {
+                id: NodeId(1),
+                forget_pairs: false,
+                forget_prekeys: false,
+                backup_prekeys: false,
+                restore_prekeys: false,
+            },
+        },
+        ScheduledEvent {
+            at_ms: AWAY_MS,
+            action: ScheduledAction::NodeOffline { id: NodeId(2) },
+        },
+        ScheduledEvent {
+            at_ms: SEND_MS,
+            action: ScheduledAction::Send {
+                who: NodeId(0),
+                to: NodeId(2),
+                payload_bytes: 64,
+            },
+        },
+        ScheduledEvent {
+            at_ms: BACK_MS,
+            action: ScheduledAction::NodeOnline { id: NodeId(2) },
+        },
+    ];
+    let loaded = &loaded;
+    let private = |id: NodeId| {
+        let mut config = min_sim::runner::node_config(loaded, id);
+        if id == NodeId(1) {
+            config.propagation.admission = min_node::config::PropagationAdmission::AllowList;
+            config.propagation.allowed_uploaders.clear();
+        }
+        // A private node admits by name: the writer uploads under its own.
+        if id == NodeId(0) {
+            config.propagation.upload_auth = min_node::config::UploadAuth::Identify;
+        }
+        config
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("paused runtime");
+    runtime.block_on(async {
+        let mut run = min_sim::spawn_scenario(min_sim::SpawnArgs {
+            scenario: &loaded.scenario,
+            config_fn: &private,
+        })
+        .expect("scene spawn");
+        let core_hex = |id: NodeId| {
+            let core = run.nodes[id.0 as usize].identity().public_bytes();
+            hex::encode(
+                min_identity::PublicIdentity::from_bytes(&core)
+                    .expect("core keys")
+                    .hash(),
+            )
+        };
+        let listed = vec![core_hex(NodeId(0)), core_hex(NodeId(2))];
+        let unstamped = vec![core_hex(NodeId(0))];
+        run.nodes[1].edit_config_on_restart(move |config| {
+            config.propagation.allowed_uploaders = listed;
+            config.propagation.allow_unstamped_from = unstamped;
+        });
+
+        let mut refused_before_restart = false;
+        let mut got_at: Option<u64> = None;
+        let window = tokio::time::sleep(Duration::from_millis(WINDOW_MS));
+        tokio::pin!(window);
+        loop {
+            tokio::select! {
+                _ = &mut window => break,
+                ev = run.next_event() => {
+                    let Some((node, at_ms, event)) = ev else { break };
+                    match event {
+                        NodeEvent::PropagationSyncState {
+                            status: min_node::PropagationSyncStatus::Failed { .. },
+                        } if node == NodeId(2) && at_ms < RESTART_MS => {
+                            refused_before_restart = true;
+                        }
+                        NodeEvent::LxmfReceived { .. } if node == NodeId(2) => {
+                            got_at.get_or_insert(at_ms);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let _ = run.shutdown().await;
+        assert!(
+            refused_before_restart,
+            "scene precondition: the private node refused 2 before it was listed"
+        );
+        let got_at = got_at.expect(
+            "2 was added to the node's list and the node restarted, yet 2 never came back \
+             for the letter the node holds for it",
+        );
+        assert!(
+            got_at >= BACK_MS,
+            "the letter came while 2 was away: {got_at} ms"
+        );
+    });
+}

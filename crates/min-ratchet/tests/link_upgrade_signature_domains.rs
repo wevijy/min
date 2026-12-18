@@ -417,6 +417,14 @@ const SITES: &[Site] = &[
         "not a format: HKDF input of the channel reader secret (CHANNEL-S8), info-separated",
     ),
     site(
+        "min-node/src/node/propagation.rs",
+        PrivateBytes,
+        "propagation_app_data",
+        None,
+        "not a format: HKDF input of the storage node's access-mark MAC key (TASK-824), \
+         info-separated",
+    ),
+    site(
         "min-node/src/node/channel.rs",
         PrivateBytes,
         "store_hosted",

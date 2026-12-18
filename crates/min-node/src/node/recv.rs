@@ -212,7 +212,7 @@ pub(super) async fn on_path_request<T: Transport>(
         let pr_app_data = if for_delivery {
             state.announce.announce_app_data.clone()
         } else {
-            propagation_app_data(&config.propagation, identity_name, clock)
+            propagation_app_data(&config.propagation, identity_name, clock, me)
         };
         // `PATH-RESPONSE-CONTEXT`: the reply is marked
         // with context `0x0B` (RNS
