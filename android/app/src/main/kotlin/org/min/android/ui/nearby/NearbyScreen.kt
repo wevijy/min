@@ -107,14 +107,24 @@ fun NearbyScreen(
                     onFixBle = { bleBlocker?.let(bleFix) },
                     onAddContact = addContact,
                     requests = {
-                        RequestsSection(
-                            rows = ui.requests,
-                            onAccept = nodeVm.contacts::acceptRequest,
-                            onDecline = nodeVm.contacts::declineRequest,
-                            onBlock = nodeVm.contacts::blockRequest,
-                            undoHost = requestsUndo,
-                            modifier = Modifier.padding(top = MinSpacing.s8),
-                        )
+                        Column {
+                            // TASK-657: «Быть видимым» above the requests a window may bring.
+                            VisibleSection(
+                                own = ui.visible,
+                                neighbours = ui.visibleNearby,
+                                onStart = { nodeVm.beVisible() },
+                                onStop = nodeVm::stopVisible,
+                                modifier = Modifier.padding(top = MinSpacing.s8),
+                            )
+                            RequestsSection(
+                                rows = ui.requests,
+                                onAccept = nodeVm.contacts::acceptRequest,
+                                onDecline = nodeVm.contacts::declineRequest,
+                                onBlock = nodeVm.contacts::blockRequest,
+                                undoHost = requestsUndo,
+                                modifier = Modifier.padding(top = MinSpacing.s8),
+                            )
+                        }
                     },
                 )
             }

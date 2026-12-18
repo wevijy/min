@@ -773,11 +773,11 @@ pub enum NodeEvent {
         /// The peer's transport address: `tcp://host:port`, `udp://[addr%scope]` or `ble://<hex>`.
         addr: String,
     },
-    /// TASK-593: the direct neighbour at `addr` is the contact
-    /// `peer_hash_hex`, as their exchange of tags showed. Once per
-    /// connection and contact; the `PeerDisconnected` of `addr` ends it.
-    /// Contacts shows the "nearby" mark from it; a neighbour no such event
-    /// names is a stranger, counted and not listed.
+    /// TASK-593: the direct neighbour at `addr` is the contact `peer_hash_hex`.
+    // As their exchange of tags showed. Once per connection and contact; the
+    // `PeerDisconnected` of `addr` ends it. Contacts shows the "nearby" mark
+    // from it; a neighbour no such event names is a stranger, counted and
+    // not listed. (TASK-657: detail in `//`, the metadata buffer is full.)
     ContactNearby {
         /// The contact's address, hex.
         peer_hash_hex: String,
@@ -785,6 +785,22 @@ pub enum NodeEvent {
         addr: String,
         /// The kind of link `addr` names.
         link: PeerLink,
+    },
+    // TASK-657: the metadata buffer above has no room left for `///`, so
+    // these three are told in `//` (see the note on this enum).
+    // This device's visible window is open: its `code`, its end in wall ms.
+    #[allow(missing_docs)]
+    VisibleWindow { code: String, until_unix_ms: u64 },
+    // The visible window ended; its temporary identity is gone.
+    #[allow(missing_docs)]
+    VisibleWindowEnded,
+    // The direct neighbour at `addr` is visible under `code` for
+    // `minutes_left`; its `PeerDisconnected` ends it.
+    #[allow(missing_docs)]
+    VisibleNearby {
+        addr: String,
+        code: String,
+        minutes_left: u8,
     },
     /// A transport-level peer disconnected.
     PeerDisconnected {

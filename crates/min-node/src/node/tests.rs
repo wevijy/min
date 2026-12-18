@@ -190,6 +190,7 @@ mod queue1_blocked_send_drops {
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
             relay: super::RelayState::<TransportAddr>::new(),
             nearby: Default::default(),
+            visible: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: super::AnnounceRateLimiter::new(
                     9_600,
@@ -1188,6 +1189,7 @@ mod node_helper_tests {
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
             relay: super::RelayState::<min_transport::TransportAddr>::new(),
             nearby: Default::default(),
+            visible: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: super::AnnounceRateLimiter::new(
                     9_600,
@@ -5602,6 +5604,7 @@ mod delivery_tick_establish_tests {
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
             relay: super::RelayState::<TransportAddr>::new(),
             nearby: Default::default(),
+            visible: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: super::AnnounceRateLimiter::new(
                     9_600,
@@ -6104,6 +6107,7 @@ mod prekey_rotation_tick_tests {
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
             relay: super::RelayState::<TransportAddr>::new(),
             nearby: Default::default(),
+            visible: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: super::AnnounceRateLimiter::new(
                     9_600,
@@ -6528,6 +6532,7 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
             relay: RelayState::<TransportAddr>::new(),
             nearby: Default::default(),
+            visible: Default::default(),
             announce: crate::node::AnnounceState {
                 announce_limiter: AnnounceRateLimiter::new(
                     9_600,

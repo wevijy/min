@@ -131,6 +131,19 @@ fun ChannelPost.needsNewerApp(): Boolean = content.isBlank()
 internal fun channelPostLine(post: ChannelPost, stub: String): String =
     if (post.needsNewerApp()) stub else post.content
 
+/** TASK-657: this phone's visible window: the [code] its neighbours see, until [untilMs]. */
+data class VisibleWindowUi(val code: String, val untilMs: Long)
+
+/** TASK-657: a direct neighbour at [addr] that is visible under [code] until [untilMs]. */
+data class VisibleNeighbour(val addr: String, val code: String, val untilMs: Long)
+
+/** TASK-657: [this] neighbour list with the one at [addr] put in, or refreshed, at [nowMs]. */
+internal fun List<VisibleNeighbour>.withVisible(addr: String, code: String, minutesLeft: Int, nowMs: Long) =
+    filterNot { it.addr == addr } + VisibleNeighbour(addr, code, nowMs + minutesLeft * MINUTE_MS)
+
+/** One minute in milliseconds. */
+internal const val MINUTE_MS = 60_000L
+
 data class NodeUiState(
     /**
      * `FFI-CONFIG-ERRORS-SWALLOWED`: the node IS RUNNING, but not with the settings
@@ -287,6 +300,10 @@ data class NodeUiState(
     val cardTakenPeers: Set<String> = emptySet(),
     /** TASK-581: the open requests for a conversation, oldest first; their chats are not in [chats]. */
     val requests: List<RequestRow> = emptyList(),
+    /** TASK-657: this phone's open visible window, or `null`. */
+    val visible: VisibleWindowUi? = null,
+    /** TASK-657: direct neighbours that are visible now, by their transport address. */
+    val visibleNearby: List<VisibleNeighbour> = emptyList(),
     /**
      * SCRSEC-2 A: peer_hash_hex values of counterparts who asked not to screenshot our
      * chat (their toggle A, `min:noss`). ChatScreen sets FLAG_SECURE on the screen of

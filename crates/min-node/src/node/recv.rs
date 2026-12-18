@@ -80,6 +80,47 @@ pub(super) async fn on_path_request<T: Transport>(
         tracing::debug!(?from, "PathRequest for the permanent address → silent");
         return;
     }
+    // TASK-657: the temporary address of an open visible window answers a
+    // direct Wi-Fi or Bluetooth neighbour, and nobody once the window ends.
+    if let Some(key) = state
+        .visible
+        .answers(&pr.target_hash, tokio::time::Instant::now())
+    {
+        if !super::nearby::takes(&from)
+            || !state
+                .announce
+                .path_answer_rl
+                .allow(from, pr.target_hash, now_pr)
+        {
+            tracing::debug!(?from, "TASK-657: visible path answer skipped");
+            return;
+        }
+        let raw = crate::handlers::announce_wire_observed(
+            &crate::handlers::build_rendezvous_path_response(
+                key,
+                pr.target_hash,
+                my_lxmf_dest.name_hash,
+                clock,
+            ),
+            "path-response",
+        );
+        let bytes = raw.len() as u64;
+        if state.announce.announce_limiter.can_send(now_pr, bytes) {
+            match transport.send_to(from, raw).await {
+                Ok(()) => {
+                    state.announce.announce_limiter.record_sent(now_pr, bytes);
+                    tracing::info!(
+                        ?from,
+                        "TASK-657: PathRequest for the visible address → answered"
+                    );
+                }
+                Err(e) => {
+                    tracing::debug!(?from, error = %e, "TASK-657: visible path answer send failed")
+                }
+            }
+        }
+        return;
+    }
     let for_delivery = own == Some(OwnKind::Delivery);
     let for_propagation = own == Some(OwnKind::Propagation);
     // TASK-598: a contact looks for us on the address of our pair. The

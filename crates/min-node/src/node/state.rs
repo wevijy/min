@@ -53,6 +53,8 @@ pub(super) struct NodeLoopState {
     pub(super) profile_push: super::profile_push::ProfilePush,
     /// TASK-593: the "is a contact next to me" exchanges with neighbours.
     pub(super) nearby: super::nearby::Nearby,
+    /// TASK-657: this node's visible window, if one is open.
+    pub(super) visible: super::visible::Visible,
     /// TASK-812: how the data packet being handled reached the node — its
     /// interface and header hops. Set by the dispatch of one inbound data
     /// packet and cleared after it, so only a message that packet delivers

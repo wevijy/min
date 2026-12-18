@@ -1246,6 +1246,13 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         // Reliable (TASK-593): once per connection and contact; lost, the
         // mark would not come back until the next connection.
         NodeEvent::ContactNearby { .. } => (Band::Reliable, "ContactNearby"),
+        // Reliable (TASK-657): the window's state on screen; lost, the
+        // screen would show a window that is not open, or none that is.
+        NodeEvent::VisibleWindow { .. } => (Band::Reliable, "VisibleWindow"),
+        NodeEvent::VisibleWindowEnded => (Band::Reliable, "VisibleWindowEnded"),
+        // Reliable (TASK-657): once per beacon, and a beacon comes once
+        // per connection and window.
+        NodeEvent::VisibleNearby { .. } => (Band::Reliable, "VisibleNearby"),
         NodeEvent::LinkEstablished { .. } => (Band::Droppable, "LinkEstablished"),
         NodeEvent::LinkIdentified { .. } => (Band::Droppable, "LinkIdentified"),
         // Droppable (`LINK-PQ-UPGRADE` §9): success repeats the counter

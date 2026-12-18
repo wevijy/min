@@ -396,6 +396,16 @@ pub enum NodeCommand {
         /// The secret the card carries.
         secret: SecretBytes,
     },
+    /// TASK-657: «Быть видимым»: open a window of `minutes` (up to 60; `0`
+    /// for the default, 10) in
+    /// which the direct neighbours see a short code under a temporary
+    /// address (`node::visible`). An open window is replaced by a new one.
+    BeVisible {
+        /// How long the window lasts.
+        minutes: u32,
+    },
+    /// TASK-657: close the window now («Выключить раньше»).
+    StopVisible,
     /// TASK-595: `secret` is the secret of the public contact card from now
     /// on: every holder proved on its addresses becomes a contact, until
     /// the card is revoked ([`NodeCommand::RevokeCardSecret`]). A public

@@ -798,6 +798,10 @@ pub(super) async fn handle_command<T: Transport>(
             contact::set_rendezvous_secret(state, clock, peer_hash, secret, true)
         }
         NodeCommand::AddCardSecret { secret } => contact::add_card_secret(state, clock, secret),
+        NodeCommand::BeVisible { minutes } => {
+            super::visible::start(minutes, clock, transport, events_tx, state).await
+        }
+        NodeCommand::StopVisible => super::visible::stop(events_tx, state),
         NodeCommand::SetPublicCardSecret { secret } => {
             contact::set_public_card_secret(state, clock, secret)
         }

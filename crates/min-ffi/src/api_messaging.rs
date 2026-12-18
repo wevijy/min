@@ -526,6 +526,25 @@ impl NodeApi {
         Ok(())
     }
 
+    /// TASK-657: «Быть видимым»: open a window of `minutes` (1 to 60) in
+    /// which the direct neighbours see a short code; the core answers with
+    /// `NodeEvent::VisibleWindow`. Needs the running node.
+    pub async fn be_visible(&self, minutes: u32) -> Result<(), FfiError> {
+        let guard = self.state.lock().await;
+        let running = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        running.send_command(CoreCommand::BeVisible { minutes })
+    }
+
+    /// TASK-657: close the visible window now; `NodeEvent::VisibleWindowEnded`
+    /// follows. Nothing to do without a running node.
+    pub async fn stop_visible(&self) -> Result<(), FfiError> {
+        let guard = self.state.lock().await;
+        match guard.as_ref() {
+            Some(running) => running.send_command(CoreCommand::StopVisible),
+            None => Ok(()),
+        }
+    }
+
     /// TASK-593: block the contact `peer_hash_hex`: its meeting secret is
     /// erased, so it no longer finds this device on the pair's addresses, in
     /// the pair's mailbox or next to it. Hiding its messages stays with the

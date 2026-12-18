@@ -150,6 +150,14 @@ pub enum LinkTargetKind {
         /// The channel address the Link is bound to.
         dest: [u8; min_identity::ADDRESS_LEN],
     },
+    /// TASK-657: a Link to the temporary address of this node's visible
+    /// window, answered with the window's key. Its upgrade is refused
+    /// until the request it will carry is built: the node's own identity
+    /// must not sign on it.
+    Visible {
+        /// The temporary address.
+        dest: [u8; min_identity::ADDRESS_LEN],
+    },
 }
 
 /// `LINK-PQ-UPGRADE` §3.6: the stage of an upgrade in flight. The I stages

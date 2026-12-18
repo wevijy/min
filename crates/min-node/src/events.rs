@@ -261,6 +261,32 @@ pub enum NodeEvent {
         /// Transport address of the neighbour.
         addr: PeerAddr,
     },
+    /// TASK-657: this node's visible window is open: its temporary address
+    /// and the code the screen shows, until `until_unix_ms`.
+    VisibleWindow {
+        /// The temporary address.
+        dest: [u8; ADDRESS_LEN],
+        /// The code its neighbours see.
+        code: String,
+        /// When the window ends, wall clock.
+        until_unix_ms: u64,
+    },
+    /// TASK-657: the visible window ended — its time was over, or it was
+    /// turned off; the temporary identity is gone.
+    VisibleWindowEnded,
+    /// TASK-657: the direct neighbour at `addr` is visible: someone next to
+    /// this node can be met, under a temporary address and a code, for
+    /// `minutes_left` more. Its `PeerDisconnected` ends it.
+    VisibleNearby {
+        /// Transport address of the neighbour.
+        addr: PeerAddr,
+        /// Its temporary address.
+        dest: [u8; ADDRESS_LEN],
+        /// The code its screen shows.
+        code: String,
+        /// Minutes its window has left, as it said.
+        minutes_left: u8,
+    },
     /// A peer dropped off.
     PeerDisconnected {
         /// Transport address of the peer that dropped off.

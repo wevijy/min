@@ -1539,4 +1539,21 @@
     <string name="nodes_mail_here">Keep my mail here</string>
     <string name="nodes_heard">Heard on the network</string>
     <string name="nodes_not_heard">Not heard</string>
+    <!-- TASK-657: «Быть видимым» on Nearby. -->
+    <string name="visible_title">Be visible</string>
+    <string name="visible_hint">For 10 minutes, people next to you over Bluetooth and Wi-Fi see a code. Not your name.</string>
+    <string name="visible_start">Be visible · 10 min</string>
+    <plurals name="visible_on_title">
+        <item quantity="one">You are visible · %1$d min left</item>
+        <item quantity="other">You are visible · %1$d min left</item>
+    </plurals>
+    <string name="visible_code_label">Your code: %1$s</string>
+    <string name="visible_on_hint">Show this code to the person next to you: the same code on their screen is you.</string>
+    <string name="visible_stop">Turn off now</string>
+    <string name="visible_someone">Someone nearby · %1$s</string>
+    <plurals name="visible_someone_left">
+        <item quantity="one">visible for %1$d more min</item>
+        <item quantity="other">visible for %1$d more min</item>
+    </plurals>
+    <string name="visible_failed">Could not become visible: the network is off.</string>
 </resources>
