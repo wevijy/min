@@ -191,6 +191,8 @@ pub(super) async fn on_announce<T: Transport>(
                     .await;
             }
             send_owed_receipts(found.peer, clock, me, transport, events_tx, state).await;
+            // TASK-835: the rendezvous answer opened the path too.
+            super::command::send_owed_diag_pairs(clock, me, transport, events_tx, state).await;
             return;
         }
         state.pairs.proofs.note_announce(
@@ -425,6 +427,8 @@ pub(super) async fn on_announce<T: Transport>(
                 .await;
             }
         }
+        // TASK-835: a pair bug-report request that waited for this path.
+        super::command::send_owed_diag_pairs(clock, me, transport, events_tx, state).await;
         // MSGR-DELIVERY (SIM-FIND-8): the peer is back on
         // the network ⇒ its queue rows become
         // ready immediately, without waiting for the

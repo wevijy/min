@@ -87,6 +87,8 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::ContactPhotoLarge { .. }
         | CoreEvent::ProfileReceived { .. }
         | CoreEvent::DiagPairRequested { .. }
+        | CoreEvent::DiagPairWaiting { .. }
+        | CoreEvent::DiagPairSent { .. }
         | CoreEvent::ScreenshotTaken { .. }
         | CoreEvent::BackgroundMessageSpooled { .. }) => return convert_message_event(e),
         e @ (CoreEvent::RosterMemberLeft { .. }
@@ -580,6 +582,12 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
         CoreEvent::DiagPairRequested { peer_hash, code } => NodeEvent::DiagPairRequested {
             peer_hash_hex: hex::encode(peer_hash),
             code: code.to_vec(),
+        },
+        CoreEvent::DiagPairWaiting { peer_hash } => NodeEvent::DiagPairWaiting {
+            peer_hash_hex: hex::encode(peer_hash),
+        },
+        CoreEvent::DiagPairSent { peer_hash } => NodeEvent::DiagPairSent {
+            peer_hash_hex: hex::encode(peer_hash),
         },
         CoreEvent::ScreenshotTaken { peer_hash } => NodeEvent::ScreenshotTaken {
             peer_hash_hex: hex::encode(peer_hash),

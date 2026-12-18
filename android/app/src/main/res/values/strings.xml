@@ -240,6 +240,8 @@
     <string name="diag_pair_body">%1$s asks for a report on a bug you both saw. You will see the report before anything leaves the phone.</string>
     <string name="diag_pair_review">Review report</string>
     <string name="diag_pair_later">Not now</string>
+    <string name="diag_pair_waiting">%1$s is out of reach: the report request goes once they are back</string>
+    <string name="diag_pair_sent">Report request sent to %1$s</string>
     <string name="about_journal_title">Journal for reports</string>
     <string name="about_journal_sub">No names or texts, only on this phone</string>
     <!-- PROD-OBS-CRASH Part 2: node lifetime counters -->
