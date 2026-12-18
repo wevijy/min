@@ -51,6 +51,10 @@ data class MinColors(
     val accentInk: Color,
     // TASK-454: text and glyphs in the error's tone on its soft fill.
     val errorInk: Color,
+    // TASK-813 step 2: one tone per kind of file, photo to other.
+    val fileKinds: List<Color> = FileKindTonesLight,
+    // TASK-813 step 2: a check mark on a [fileKinds] tone.
+    val fileKindInk: Color = Color.White,
 )
 
 /** TASK-454: the soft fill of a tone — an "on" pill, an error pill — under its ink. */
@@ -158,6 +162,8 @@ private val DarkMinColors = MinColors(
     bubbleMeErrInk = PalADarkBubbleMeErrInk,
     accentInk = inkOf(PalADarkAccent, dark = true),
     errorInk = inkOf(PalADarkErr, dark = true),
+    fileKinds = FileKindTonesDark,
+    fileKindInk = PalADarkBg,
 )
 
 val LocalMinColors = staticCompositionLocalOf { LightMinColors }

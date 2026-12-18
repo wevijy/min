@@ -102,6 +102,24 @@ val PalALightRedAccent = Color(0xFFB73649)
 val AccentChoicesLight = listOf(PalALightPrimary, PalALightBlueAccent, PalALightGreenAccent, PalALightRedAccent)
 val AccentChoicesDark = listOf(PalADarkPrimary, PalADarkCalmAccent, PalADarkOk, PalADarkStopAccent)
 
+// TASK-813 step 2 (design round 3, TYPE_TONES): the kinds of file on the
+// storage screen — photo, video, voice, document, other — on its bar and
+// its check boxes. Light ones take white ink, dark ones near-black.
+val FileKindTonesLight = listOf(
+    Color(0xFFA25B13),
+    PalALightBlueAccent,
+    PalALightGreenAccent,
+    Color(0xFF5C6670),
+    Color(0xFF808A95),
+)
+val FileKindTonesDark = listOf(
+    Color(0xFFE8944A),
+    Color(0xFF5EA7C3),
+    PalADarkOk,
+    Color(0xFF8792A8),
+    Color(0xFF5C6884),
+)
+
 // TASK-190: ink on each accent swatch, same order. Since TASK-555 every light
 // swatch is deep enough for white ink; the dark "stop" swatch takes black.
 val PalADarkStopAccentInk = Color(0xFF000000)

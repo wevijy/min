@@ -26,6 +26,7 @@ import org.min.android.media.isVideoFile
 import org.min.android.media.localFrameOf
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
+import uniffi.min_ffi.FileKind
 import uniffi.min_ffi.FileMeta
 import uniffi.min_ffi.FileTransferStatus
 import uniffi.min_ffi.FileUploadMode
@@ -143,13 +144,20 @@ class FileActions internal constructor(
      * TASK-338: free the files [scope] takes, in the chat with [peerHashHex]
      * or in every chat. The bubbles read the store again. `null` on failure.
      * TASK-813: [FilesClearScope.CACHE] takes the app's temporary files too,
-     * once the core's part has gone.
+     * once the core's part has gone. Step 2: with [kinds], only the files
+     * of chats of those kinds.
      */
-    suspend fun clear(scope: FilesClearScope, peerHashHex: String? = null): FilesTally? {
+    suspend fun clear(scope: FilesClearScope, peerHashHex: String? = null, kinds: List<FileKind>? = null): FilesTally? {
         val identity = app.activeIdentity ?: return null
         val freed = withContext(Dispatchers.IO) {
             runCatching {
-                val core = app.nodeRepository.filesClear(identity, scope, peerHashHex, app.fileLimitsStore.limits)
+                val limits = app.fileLimitsStore.limits
+                // TASK-813 step 2: the files of chats of some kinds only.
+                val core = if (kinds != null) {
+                    app.nodeRepository.filesClearKinds(identity, scope, kinds, peerHashHex, limits)
+                } else {
+                    app.nodeRepository.filesClear(identity, scope, peerHashHex, limits)
+                }
                 if (scope == FilesClearScope.CACHE) core + TempFiles.clear(app.cacheDir) else core
             }
                 .onFailure { Timber.w(it, "filesClear failed") }

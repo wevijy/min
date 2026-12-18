@@ -7,9 +7,11 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import uniffi.min_ffi.ChatFilesUsage
+import uniffi.min_ffi.FileKind
 import uniffi.min_ffi.FilesClearScope
 import uniffi.min_ffi.FilesTally
 import uniffi.min_ffi.FilesUsage
+import uniffi.min_ffi.KindFilesUsage
 import java.io.File
 
 /**
@@ -29,7 +31,10 @@ class StoragePartsTest {
     private val zero = t(0, 0)
 
     private fun chat(peer: String, received: FilesTally, sent: FilesTally, pinned: FilesTally = zero) =
-        ChatFilesUsage(peerHashHex = peer, held = received + sent + pinned, pinned = pinned, received = received, sent = sent)
+        ChatFilesUsage(
+            peerHashHex = peer, held = received + sent + pinned, pinned = pinned, received = received, sent = sent,
+            kinds = emptyList(),
+        )
 
     /** One of each the core counts, every size distinct so a mix-up shows. */
     private val usage = FilesUsage(
@@ -44,6 +49,7 @@ class StoragePartsTest {
             chat("bb", received = t(1_000, 1), sent = zero),
             chat("cc", received = zero, sent = zero),
         ),
+        kinds = emptyList(),
     )
 
     /**
@@ -94,6 +100,40 @@ class StoragePartsTest {
         assertEquals(FilesClearScope.RECEIVED, chatFilesScope(received = true, sent = false))
         assertEquals(FilesClearScope.SENT, chatFilesScope(received = false, sent = true))
         assertEquals(null, chatFilesScope(received = false, sent = false))
+    }
+
+    /**
+     * TASK-813 step 2: the sheet's clear names the kinds ticked, in the
+     * core's order, with the sides ticked and the chat; nothing ticked, no
+     * clear.
+     */
+    @Test
+    fun the_sheet_request_names_the_kinds_ticked() {
+        assertEquals(
+            ClearRequest(FilesClearScope.SENT, listOf(FileKind.PHOTO, FileKind.OTHER), "aa"),
+            chatFilesRequest(setOf(FileKind.OTHER, FileKind.PHOTO), received = false, sent = true, peerHashHex = "aa"),
+        )
+        assertEquals(
+            ClearRequest(FilesClearScope.CHAT_FILES, listOf(FileKind.VOICE), null),
+            chatFilesRequest(setOf(FileKind.VOICE), received = true, sent = true, peerHashHex = null),
+        )
+        assertEquals(null, chatFilesRequest(emptySet(), received = true, sent = true, peerHashHex = null))
+        assertEquals(null, chatFilesRequest(setOf(FileKind.PHOTO), received = false, sent = false, peerHashHex = null))
+    }
+
+    /** TASK-813 step 2: what the sheet says it deletes is the sides ticked of the kinds ticked. */
+    @Test
+    fun kinds_total_is_the_sides_ticked_of_the_kinds_ticked() {
+        val kinds = listOf(
+            KindFilesUsage(FileKind.PHOTO, received = t(1_000, 2), sent = t(200, 1)),
+            KindFilesUsage(FileKind.VOICE, received = t(30, 3), sent = zero),
+            KindFilesUsage(FileKind.OTHER, received = t(60, 1), sent = t(7, 1)),
+        )
+        val ticked = setOf(FileKind.PHOTO, FileKind.OTHER)
+        assertEquals(t(1_267, 5), kindsTotal(kinds, ticked, received = true, sent = true))
+        assertEquals(t(1_060, 3), kindsTotal(kinds, ticked, received = true, sent = false))
+        assertEquals(t(207, 2), kindsTotal(kinds, ticked, received = false, sent = true))
+        assertEquals(listOf(FileKind.PHOTO, FileKind.VOICE, FileKind.OTHER), kindsWithFiles(kinds + KindFilesUsage(FileKind.VIDEO, zero, zero)).map { it.kind })
     }
 
     /** The chats listed are those with files to delete, largest first. */

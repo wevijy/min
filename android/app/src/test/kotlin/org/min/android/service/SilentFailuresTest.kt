@@ -69,6 +69,7 @@ class SilentFailuresTest {
         val zero = FilesTally(0uL, 0uL)
         val none = FilesUsage(
             held = zero, pinned = zero, noted = zero, received = zero, sent = zero, partial = zero, chats = emptyList(),
+            kinds = emptyList(),
         )
         assertEquals(R.string.data_usage_failed, storageNotice(StorageRead.Failed))
         assertEquals("control: really nothing held", R.string.data_nothing, storageNotice(StorageRead.Read(none)))

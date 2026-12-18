@@ -2,9 +2,11 @@
 package org.min.android.service
 
 import uniffi.min_ffi.ChatFilesUsage
+import uniffi.min_ffi.FileKind
 import uniffi.min_ffi.FilesClearScope
 import uniffi.min_ffi.FilesTally
 import uniffi.min_ffi.FilesUsage
+import uniffi.min_ffi.KindFilesUsage
 
 /**
  * TASK-813: what "Data and storage" shows, in three parts that do not
@@ -52,4 +54,44 @@ internal fun chatFilesScope(received: Boolean, sent: Boolean): FilesClearScope? 
     received -> FilesClearScope.RECEIVED
     sent -> FilesClearScope.SENT
     else -> null
+}
+
+/**
+ * TASK-813 step 2: a clear the storage screen asks for: [scope] in the chat
+ * with [peerHashHex] or in every chat, of [kinds] only when given (the
+ * files of chats by kind; the cache has none).
+ */
+internal data class ClearRequest(
+    val scope: FilesClearScope,
+    val kinds: List<FileKind>? = null,
+    val peerHashHex: String? = null,
+)
+
+/** "Clear cache": downloads stopped half-way and temporary files, in every chat. */
+internal val CacheClear = ClearRequest(FilesClearScope.CACHE)
+
+/** A kind's received and sent files together. */
+internal val KindFilesUsage.both: FilesTally get() = received + sent
+
+/** The kinds of [kinds] that have files to delete, in the core's order. */
+internal fun kindsWithFiles(kinds: List<KindFilesUsage>): List<KindFilesUsage> = kinds.filter { it.both.files > 0uL }
+
+/**
+ * What the delete sheet takes of [kinds]: the kinds [ticked], received when
+ * [received], sent when [sent].
+ */
+internal fun kindsTotal(kinds: List<KindFilesUsage>, ticked: Set<FileKind>, received: Boolean, sent: Boolean): FilesTally =
+    kinds.filter { it.kind in ticked }.fold(FilesTally(0uL, 0uL)) { sum, k ->
+        sum + (if (received) k.received else FilesTally(0uL, 0uL)) + (if (sent) k.sent else FilesTally(0uL, 0uL))
+    }
+
+/**
+ * TASK-813 step 2: the clear the delete sheet runs for the kinds [ticked]
+ * and the directions ticked, in the chat with [peerHashHex] or in every
+ * chat; `null` when nothing is ticked, and the button does nothing.
+ */
+internal fun chatFilesRequest(ticked: Set<FileKind>, received: Boolean, sent: Boolean, peerHashHex: String?): ClearRequest? {
+    if (ticked.isEmpty()) return null
+    val scope = chatFilesScope(received, sent) ?: return null
+    return ClearRequest(scope, FileKind.entries.filter { it in ticked }, peerHashHex)
 }

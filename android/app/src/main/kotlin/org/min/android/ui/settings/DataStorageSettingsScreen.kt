@@ -4,6 +4,7 @@ package org.min.android.ui.settings
 import android.content.res.Configuration
 import org.min.android.ui.components.MinNotices
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -37,17 +39,26 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.service.CacheClear
+import org.min.android.service.ClearRequest
 import org.min.android.service.NodeViewModel
 import org.min.android.service.StorageParts
 import org.min.android.service.StorageRead
+import org.min.android.service.both
 import org.min.android.service.chatsWithFiles
 import org.min.android.service.deletable
+import org.min.android.service.kindsTotal
+import org.min.android.service.kindsWithFiles
 import org.min.android.service.plus
 import org.min.android.service.storageNotice
 import org.min.android.service.storageParts
@@ -72,9 +83,10 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.MinSpacing
 import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.ChatFilesUsage
-import uniffi.min_ffi.FilesClearScope
+import uniffi.min_ffi.FileKind
 import uniffi.min_ffi.FilesTally
 import uniffi.min_ffi.FilesUsage
+import uniffi.min_ffi.KindFilesUsage
 
 /**
  * TASK-334/338, TASK-674 (5.1); TASK-813 (round 3 of the design, decided
@@ -131,10 +143,10 @@ private fun StorageSection(nodeVm: NodeViewModel, holdSecs: ULong) {
     LaunchedEffect(ui.filesEpoch) { read = nodeVm.files.usage() }
     val names = remember(ui.chats) { ui.chats.associate { it.peerHashHex to it.name } }
 
-    fun run(clear: FilesClearScope, peerHashHex: String?) {
+    fun run(clear: ClearRequest) {
         busy = true
         scope.launch {
-            val freed = nodeVm.files.clear(clear, peerHashHex)
+            val freed = nodeVm.files.clear(clear.scope, clear.peerHashHex, clear.kinds)
             busy = false
             // TASK-518 (6): a clear that failed says so instead of nothing.
             val said = if (freed != null) {
@@ -152,7 +164,7 @@ private fun StorageSection(nodeVm: NodeViewModel, holdSecs: ULong) {
         names = names,
         busy = busy,
         holdSecs = holdSecs,
-        onClearCache = { run(FilesClearScope.CACHE, null) },
+        onClear = ::run,
         onAsk = { asking = it },
     )
     asking?.let { ask ->
@@ -160,7 +172,7 @@ private fun StorageSection(nodeVm: NodeViewModel, holdSecs: ULong) {
             ask = ask,
             onDelete = { clear ->
                 asking = null
-                run(clear, ask.peerHashHex)
+                run(clear)
             },
             onDismiss = { asking = null },
         )
@@ -170,7 +182,8 @@ private fun StorageSection(nodeVm: NodeViewModel, holdSecs: ULong) {
 /**
  * The storage part of the screen for [read]: the summary always; once
  * read, the cache, the files of chats and what is not deleted here.
- * [names] names the chats by peer; [onAsk] opens the delete sheet.
+ * [names] names the chats by peer; [onClear] runs a clear the screen asks
+ * for at once (the cache's); [onAsk] opens the delete sheet.
  */
 @Composable
 internal fun StorageContent(
@@ -178,7 +191,7 @@ internal fun StorageContent(
     names: Map<String, String>,
     busy: Boolean,
     holdSecs: ULong,
-    onClearCache: () -> Unit,
+    onClear: (ClearRequest) -> Unit,
     onAsk: (DeleteAsk) -> Unit,
 ) {
     val loaded = read as? StorageRead.Read
@@ -186,32 +199,31 @@ internal fun StorageContent(
     SettingsGroup {
         StorageSummary(
             parts = parts,
+            kinds = loaded?.usage?.kinds.orEmpty(),
             notice = storageNotice(read),
             modifier = Modifier.settingTag(Setting.STORAGE_SUMMARY),
         )
     }
     if (loaded == null || parts == null) return
-    CacheGroup(partial = loaded.usage.partial, temp = loaded.temp, busy = busy, onClear = onClearCache)
+    CacheGroup(partial = loaded.usage.partial, temp = loaded.temp, busy = busy, onClear = { onClear(CacheClear) })
     val chats = chatsWithFiles(loaded.usage)
     if (chats.isNotEmpty()) {
         val nameOf = { chat: ChatFilesUsage -> names[chat.peerHashHex] ?: chat.peerHashHex.take(PEER_SHORT) }
+        val kinds = kindsWithFiles(loaded.usage.kinds)
+        // TASK-813 step 2: the kinds ticked on the screen; every kind at first.
+        var ticked by remember { mutableStateOf(FileKind.entries.toSet()) }
         ChatFilesGroup(
+            kinds = kinds,
+            ticked = ticked,
+            onTick = { ticked = it },
             chats = chats,
             nameOf = nameOf,
-            all = parts.chats,
             busy = busy,
-            onChat = { chat -> onAsk(DeleteAsk(chat.peerHashHex, nameOf(chat), chat.received, chat.sent, emptyList())) },
-            onAll = {
-                onAsk(
-                    DeleteAsk(
-                        peerHashHex = null,
-                        chatName = null,
-                        received = loaded.usage.received,
-                        sent = loaded.usage.sent,
-                        lines = chats.map { nameOf(it) to it.deletable.bytes },
-                    ),
-                )
+            onChat = { chat ->
+                val here = kindsWithFiles(chat.kinds)
+                onAsk(DeleteAsk(chat.peerHashHex, nameOf(chat), here, here.map { it.kind }.toSet()))
             },
+            onDeleteTicked = { onAsk(DeleteAsk(null, null, kinds, ticked.intersect(kinds.map { it.kind }.toSet()))) },
         )
     }
     KeptGroup(pinned = loaded.usage.pinned, noted = loaded.usage.noted, holdSecs = holdSecs)
@@ -233,7 +245,7 @@ private val ChatAvatar = 40.dp
  * phone, a line that says which ([notice]).
  */
 @Composable
-private fun StorageSummary(parts: StorageParts?, notice: Int?, modifier: Modifier) {
+private fun StorageSummary(parts: StorageParts?, kinds: List<KindFilesUsage>, notice: Int?, modifier: Modifier) {
     val ctx = LocalContext.current
     Column(modifier = modifier.fillMaxWidth().padding(MinSpacing.s16)) {
         if (notice != null || parts == null) {
@@ -257,11 +269,11 @@ private fun StorageSummary(parts: StorageParts?, notice: Int?, modifier: Modifie
                 modifier = Modifier.padding(bottom = MinSpacing.s4),
             )
         }
-        val chats = MaterialTheme.colorScheme.primary
+        val tones = MaterialTheme.minColors.fileKinds
         val kept = MaterialTheme.minColors.text3
         val cache = MaterialTheme.minColors.text3.copy(alpha = CACHE_ALPHA)
-        StorageBar(parts, chats, kept, cache)
-        Legend(stringResource(R.string.data_chat_files_part, humanSize(ctx, parts.chats.bytes.toLong()))) { background(chats) }
+        StorageBar(parts, kinds, tones, kept, cache)
+        Legend(stringResource(R.string.data_chat_files_part, humanSize(ctx, parts.chats.bytes.toLong()))) { background(tones[0]) }
         Legend(stringResource(R.string.data_kept_part, humanSize(ctx, parts.kept.bytes.toLong()))) { hatched(kept) }
         Legend(stringResource(R.string.data_cache_part, humanSize(ctx, parts.cache.bytes.toLong()))) { background(cache) }
     }
@@ -270,9 +282,12 @@ private fun StorageSummary(parts: StorageParts?, notice: Int?, modifier: Modifie
 /** The cache's tone on the bar: the muted text tone, lighter still. */
 private const val CACHE_ALPHA = 0.5f
 
-/** The share of the space: files of chats, kept here (hatched), the cache; the rest is the track. */
+/**
+ * The share of the space: files of chats by kind (TASK-813 step 2, a
+ * [tones] each), kept here (hatched), the cache; the rest is the track.
+ */
 @Composable
-private fun StorageBar(parts: StorageParts, chats: Color, kept: Color, cache: Color) {
+private fun StorageBar(parts: StorageParts, kinds: List<KindFilesUsage>, tones: List<Color>, kept: Color, cache: Color) {
     Row(
         modifier = Modifier
             .padding(vertical = MinSpacing.s12)
@@ -283,7 +298,9 @@ private fun StorageBar(parts: StorageParts, chats: Color, kept: Color, cache: Co
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s2),
     ) {
         val share = { t: FilesTally -> t.bytes.toFloat() }
-        if (parts.chats.bytes > 0uL) Box(Modifier.weight(share(parts.chats)).fillMaxSize().background(chats))
+        for (k in kinds) {
+            if (k.both.bytes > 0uL) Box(Modifier.weight(share(k.both)).fillMaxSize().background(tones[k.kind.ordinal]))
+        }
         if (parts.kept.bytes > 0uL) Box(Modifier.weight(share(parts.kept)).fillMaxSize().hatched(kept))
         if (parts.cache.bytes > 0uL) Box(Modifier.weight(share(parts.cache)).fillMaxSize().background(cache))
     }
@@ -355,26 +372,73 @@ private fun CacheGroup(partial: FilesTally, temp: FilesTally, busy: Boolean, onC
 }
 
 /**
- * TASK-813: the files of chats, the person's data: per chat, a tap asks to
- * delete that chat's files; under the list, the same for every chat. The
+ * TASK-813: the files of chats, the person's data. Step 2: by kind, each
+ * with its size and a box to tick, and the ticked ones go through the
+ * delete sheet; then per chat, a tap asks to delete that chat's files. The
  * stop colour stays on the sheet's button.
  */
 @Composable
 private fun ChatFilesGroup(
+    kinds: List<KindFilesUsage>,
+    ticked: Set<FileKind>,
+    onTick: (Set<FileKind>) -> Unit,
     chats: List<ChatFilesUsage>,
     nameOf: (ChatFilesUsage) -> String,
-    all: FilesTally,
     busy: Boolean,
     onChat: (ChatFilesUsage) -> Unit,
-    onAll: () -> Unit,
+    onDeleteTicked: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val shown = kinds.map { it.kind }.toSet()
+    val allOn = ticked.containsAll(shown)
+    val chosen = kindsTotal(kinds, ticked, received = true, sent = true)
     SettingsGroup(
         modifier = Modifier.settingTag(Setting.CHATS_USAGE),
         label = stringResource(R.string.data_chat_files),
         footer = stringResource(R.string.data_chat_files_footer),
         dividerInset = MinSpacing.s16,
     ) {
+        Subhead(
+            stringResource(R.string.data_by_kind),
+            action = stringResource(if (allOn) R.string.data_select_none else R.string.data_select_all),
+            onAction = { onTick(if (allOn) ticked - shown else ticked + shown) },
+        )
+        for (k in kinds) {
+            val on = k.kind in ticked
+            MinRow(
+                title = stringResource(k.kind.label()),
+                subtitle = stringResource(R.string.data_files_count, k.both.files.toInt()),
+                modifier = Modifier
+                    .testTag(kindTag(k.kind))
+                    .toggleable(value = on, enabled = !busy, role = Role.Checkbox) {
+                        onTick(if (it) ticked + k.kind else ticked - k.kind)
+                    },
+                left = { KindCheck(k.kind, on) },
+                right = {
+                    Text(
+                        humanSize(ctx, k.both.bytes.toLong()),
+                        color = MaterialTheme.minColors.text2,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+            )
+        }
+        Box(Modifier.padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s8, bottom = MinSpacing.s12)) {
+            DialogGhostButton(
+                onClick = onDeleteTicked,
+                enabled = !busy && chosen.files > 0uL,
+                modifier = Modifier.fillMaxWidth().settingTag(Setting.DELETE_CHAT_FILES),
+            ) {
+                Text(
+                    if (chosen.files > 0uL) {
+                        stringResource(R.string.data_delete_selected, humanSize(ctx, chosen.bytes.toLong()))
+                    } else {
+                        stringResource(R.string.data_choose_to_delete)
+                    },
+                )
+            }
+        }
+        Subhead(stringResource(R.string.data_by_chat))
         for (chat in chats) {
             val name = nameOf(chat)
             MinRow(
@@ -397,10 +461,34 @@ private fun ChatFilesGroup(
                 },
             )
         }
-        Box(Modifier.padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s8, bottom = MinSpacing.s16)) {
-            DialogGhostButton(onClick = onAll, enabled = !busy, modifier = Modifier.settingTag(Setting.DELETE_CHAT_FILES)) {
-                Text(stringResource(R.string.data_delete_all_chats, humanSize(ctx, all.bytes.toLong())))
-            }
+    }
+}
+
+/** A heading inside a group ("BY TYPE"), with a link at its end when [action] is given. */
+@Composable
+private fun Subhead(text: String, action: String? = null, onAction: () -> Unit = {}) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = MinSpacing.s16, end = MinSpacing.s16, top = MinSpacing.s12, bottom = MinSpacing.s4),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text.uppercase(),
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.weight(1f).semantics { heading() },
+        )
+        if (action != null) {
+            Text(
+                action,
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier
+                    .clip(MinShapes.menuItem)
+                    .clickable(role = Role.Button, onClick = onAction)
+                    .padding(horizontal = MinSpacing.s8, vertical = MinSpacing.s8),
+            )
         }
     }
 }
@@ -575,10 +663,18 @@ private fun mib(mib: Long, files: Int) = FilesTally((mib shl 20).toULong(), file
 @Preview(name = "ru-light-font1.3", widthDp = 360, heightDp = 1900, locale = "ru", fontScale = 1.3f, uiMode = Configuration.UI_MODE_NIGHT_NO)
 @Composable
 private fun StorageContentPreview() {
+    val none = mib(0, 0)
+    val kinds = listOf(
+        KindFilesUsage(FileKind.PHOTO, received = mib(420, 160), sent = mib(220, 78)),
+        KindFilesUsage(FileKind.VIDEO, received = mib(600, 11), sent = mib(120, 3)),
+        KindFilesUsage(FileKind.VOICE, received = mib(30, 60), sent = mib(18, 36)),
+        KindFilesUsage(FileKind.DOCUMENT, received = mib(70, 30), sent = mib(22, 11)),
+        KindFilesUsage(FileKind.OTHER, received = mib(10, 7), sent = mib(2, 2)),
+    )
     val chats = listOf(
-        ChatFilesUsage("aa", held = mib(820, 160), pinned = mib(0, 0), received = mib(600, 120), sent = mib(220, 40)),
-        ChatFilesUsage("bb", held = mib(590, 128), pinned = mib(180, 7), received = mib(330, 100), sent = mib(80, 21)),
-        ChatFilesUsage("cc", held = mib(412, 123), pinned = mib(130, 6), received = mib(200, 90), sent = mib(82, 27)),
+        ChatFilesUsage("aa", held = mib(820, 160), pinned = none, received = mib(600, 120), sent = mib(220, 40), kinds = kinds),
+        ChatFilesUsage("bb", held = mib(590, 128), pinned = mib(180, 7), received = mib(330, 100), sent = mib(80, 21), kinds = kinds),
+        ChatFilesUsage("cc", held = mib(412, 123), pinned = mib(130, 6), received = mib(200, 90), sent = mib(82, 27), kinds = kinds),
     )
     val usage = FilesUsage(
         held = mib(1_846, 423),
@@ -588,6 +684,7 @@ private fun StorageContentPreview() {
         sent = mib(382, 88),
         partial = mib(120, 2),
         chats = chats,
+        kinds = kinds,
     )
     MinPreviewSurface {
         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -596,7 +693,7 @@ private fun StorageContentPreview() {
                 names = mapOf("aa" to "Аня", "bb" to "Семья", "cc" to "Миша"),
                 busy = false,
                 holdSecs = 30uL * 86_400uL,
-                onClearCache = {},
+                onClear = {},
                 onAsk = {},
             )
         }
