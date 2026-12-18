@@ -100,9 +100,9 @@ pub use api_account_state::account_state_read;
 pub use api_device::RelayPrefs;
 pub use api_drafts::{ChatDraft, DraftChatKind, DraftText};
 pub use api_files::{
-    file_limits_default, ChatFilesUsage, FileLimits, FileMeta, FilePreview, FilePull,
+    file_limits_default, ChatFilesUsage, FileKind, FileLimits, FileMeta, FilePreview, FilePull,
     FilePullState, FileUploadMode, FileUploadState, FilesClearScope, FilesTally, FilesUsage,
-    ImportedFile,
+    ImportedFile, KindFilesUsage,
 };
 use backup_bundle::*;
 pub use backup_bundle::{

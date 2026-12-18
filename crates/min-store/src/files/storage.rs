@@ -23,6 +23,13 @@
 //! half-way ([`Store::files_drop_partial`]); deleting the files of chats is
 //! its own act, by origin ([`DropScope::Received`], [`DropScope::Sent`]);
 //! the keep-files period takes received files only.
+//!
+//! TASK-813 step 2: the files of chats count and go by kind too (photo,
+//! video, voice, document, other). A file's MIME type is sealed at rest, so
+//! SQL cannot group by it: the kind is decided in memory, after the column
+//! is opened ([`FileKind::of`]), and no plaintext kind is stored.
+
+use std::collections::HashMap;
 
 use min_crypto::file_seal::{self, FILE_ID_LEN};
 use min_identity::ADDRESS_LEN;
@@ -31,8 +38,9 @@ use rusqlite::{params, OptionalExtension};
 use super::{
     corrupt, pulling_file_path, remove_if_present, sealed_path, TransferState, UploadState,
 };
+use crate::cells;
 use crate::outbox::Status;
-use crate::{Result, Store};
+use crate::{Result, Store, StoreError};
 
 /// Which held files a drop takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +69,104 @@ pub struct FilesTally {
     pub files: u64,
 }
 
+/// TASK-813 step 2: the kinds of file the storage screen counts and
+/// deletes apart, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileKind {
+    /// `image/*`.
+    Photo,
+    /// `video/*`.
+    Video,
+    /// A voice note, as the sender marked it (`min:voice`), whatever its type.
+    Voice,
+    /// Text, PDF, office documents, e-books.
+    Document,
+    /// Anything else: archives, audio files, apps, unknown types.
+    Other,
+}
+
+/// How many kinds [`FileKind`] has; the length of every per-kind array.
+pub const FILE_KINDS: usize = 5;
+
+/// `application/*` subtypes that are documents; the office families are
+/// matched by prefix in [`FileKind::of`].
+const DOCUMENT_SUBTYPES: [&str; 4] = ["pdf", "msword", "rtf", "epub+zip"];
+
+/// Prefixes of `application/*` subtypes that are office documents.
+const DOCUMENT_PREFIXES: [&str; 3] = [
+    "vnd.openxmlformats-officedocument.",
+    "vnd.oasis.opendocument.",
+    "vnd.ms-",
+];
+
+impl FileKind {
+    /// Every kind, in the screen's order; [`FilesUsage::kinds`] follows it.
+    pub const ALL: [FileKind; FILE_KINDS] = [
+        FileKind::Photo,
+        FileKind::Video,
+        FileKind::Voice,
+        FileKind::Document,
+        FileKind::Other,
+    ];
+
+    /// The kind of a file of type `mime`, a voice note when `voice`. The
+    /// type's parameters and case do not matter.
+    pub fn of(mime: &str, voice: bool) -> FileKind {
+        if voice {
+            return FileKind::Voice;
+        }
+        let essence = mime
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let (top, sub) = essence.split_once('/').unwrap_or((essence.as_str(), ""));
+        match top {
+            "image" => FileKind::Photo,
+            "video" => FileKind::Video,
+            "text" => FileKind::Document,
+            "application"
+                if DOCUMENT_SUBTYPES.contains(&sub)
+                    || DOCUMENT_PREFIXES.iter().any(|p| sub.starts_with(p)) =>
+            {
+                FileKind::Document
+            }
+            _ => FileKind::Other,
+        }
+    }
+
+    /// Where the kind stands in [`FileKind::ALL`].
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// TASK-813 step 2: [`KindTally`]s per kind, per chat.
+type KindsByChat = HashMap<[u8; ADDRESS_LEN], [KindTally; FILE_KINDS]>;
+
+/// TASK-813 step 2: of one kind, what [`DropScope::Received`] and
+/// [`DropScope::Sent`] take.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KindTally {
+    /// Received files of the kind.
+    pub received: FilesTally,
+    /// Sent files of the kind.
+    pub sent: FilesTally,
+}
+
+impl KindTally {
+    fn add(&mut self, received: bool, bytes: u64) {
+        let side = if received {
+            &mut self.received
+        } else {
+            &mut self.sent
+        };
+        side.bytes += bytes;
+        side.files += 1;
+    }
+}
+
 /// The files of one chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatFilesUsage {
@@ -74,6 +180,9 @@ pub struct ChatFilesUsage {
     pub received: FilesTally,
     /// TASK-813: of those, what [`DropScope::Sent`] takes in this chat.
     pub sent: FilesTally,
+    /// TASK-813 step 2: [`ChatFilesUsage::received`] and
+    /// [`ChatFilesUsage::sent`] by kind, in [`FileKind::ALL`] order.
+    pub kinds: [KindTally; FILE_KINDS],
 }
 
 /// The space files take on this device.
@@ -96,6 +205,9 @@ pub struct FilesUsage {
     pub partial: FilesTally,
     /// Per chat, largest first. A file in two chats counts in both.
     pub chats: Vec<ChatFilesUsage>,
+    /// TASK-813 step 2: [`FilesUsage::received`] and [`FilesUsage::sent`]
+    /// by kind, in [`FileKind::ALL`] order; each file once.
+    pub kinds: [KindTally; FILE_KINDS],
 }
 
 /// A held file, as a backup carries it.
@@ -155,6 +267,12 @@ fn noted() -> String {
 /// can be pulled again while that peer keeps it. A file with no pull was
 /// sealed here, and nothing serves it back.
 const RECEIVED: &str = "EXISTS (SELECT 1 FROM file_transfers r WHERE r.file_id = files.file_id)";
+
+/// TASK-813 step 2: SQL value: a message marks `files` as a voice note
+/// (`min:voice`), the only kind the MIME type does not tell.
+const VOICE: &str =
+    "(EXISTS (SELECT 1 FROM inbox v WHERE v.file_id = files.file_id AND v.voice = 1) \
+     OR EXISTS (SELECT 1 FROM outbox v WHERE v.file_id = files.file_id AND v.voice = 1))";
 
 /// TASK-813: SQL condition: "delete the files of chats" may take `files`:
 /// a live message of a chat names it, it waits for no recipient, and no
@@ -271,18 +389,21 @@ impl Store {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let (kinds, chat_kinds) = self.deletable_by_kind(hold_cutoff_ms)?;
         let chats = rows
             .into_iter()
             .map(|(peer, held, pinned, received, sent)| {
+                let peer: [u8; ADDRESS_LEN] = peer
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| corrupt("chat peer width"))?;
                 Ok(ChatFilesUsage {
-                    peer: peer
-                        .as_slice()
-                        .try_into()
-                        .map_err(|_| corrupt("chat peer width"))?,
+                    peer,
                     held,
                     pinned,
                     received,
                     sent,
+                    kinds: chat_kinds.get(&peer).copied().unwrap_or_default(),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -301,7 +422,67 @@ impl Store {
             sent: sent_total,
             partial,
             chats,
+            kinds,
         })
+    }
+
+    /// TASK-813 step 2: the files the deletes of chats take
+    /// ([`DropScope::Received`], [`DropScope::Sent`]), by kind: in total,
+    /// each file once, and per chat. The kind needs the opened MIME
+    /// column, so it is counted here, not in SQL.
+    fn deletable_by_kind(
+        &self,
+        hold_cutoff_ms: i64,
+    ) -> Result<([KindTally; FILE_KINDS], KindsByChat)> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT files.file_id, files.mime, {VOICE}, {RECEIVED}, files.size FROM files \
+             WHERE {} AND {}",
+            held(),
+            deletable()
+        ))?;
+        let rows = stmt
+            .query_map(params![hold_cutoff_ms], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut total = [KindTally::default(); FILE_KINDS];
+        let mut files = HashMap::with_capacity(rows.len());
+        for (id, mime, voice, received, size) in rows {
+            let kind = self.kind_of(&mime, voice)?;
+            total[kind.index()].add(received, size as u64);
+            files.insert(id, (kind, received, size as u64));
+        }
+        let mut chats = KindsByChat::new();
+        let mut stmt = self.conn.prepare(CHATS_OF_FILES)?;
+        let pairs = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, peer) in pairs {
+            let Some(&(kind, received, size)) = files.get(&id) else {
+                continue;
+            };
+            let peer: [u8; ADDRESS_LEN] = peer
+                .as_slice()
+                .try_into()
+                .map_err(|_| corrupt("chat peer width"))?;
+            chats.entry(peer).or_default()[kind.index()].add(received, size);
+        }
+        Ok((total, chats))
+    }
+
+    /// The kind of a file by its sealed MIME column and its voice mark.
+    fn kind_of(&self, sealed_mime: &[u8], voice: bool) -> Result<FileKind> {
+        let mime = String::from_utf8(self.open_col(cells::FILES_MIME, sealed_mime)?)
+            .map_err(|_| StoreError::Decrypt)?;
+        Ok(FileKind::of(&mime, voice))
     }
 
     /// TASK-813: the downloads stopped half-way, from `peer` or from
@@ -385,6 +566,31 @@ impl Store {
         hold_cutoff_ms: i64,
         now_ms: i64,
     ) -> Result<FilesTally> {
+        self.drop_files(scope, None, peer, hold_cutoff_ms, now_ms)
+    }
+
+    /// TASK-813 step 2: [`Store::files_drop`] of the files of `kinds` only;
+    /// what it frees of a kind is what [`FilesUsage::kinds`] counts for it.
+    pub fn files_drop_kinds(
+        &self,
+        scope: DropScope,
+        kinds: &[FileKind],
+        peer: Option<&[u8; ADDRESS_LEN]>,
+        hold_cutoff_ms: i64,
+        now_ms: i64,
+    ) -> Result<FilesTally> {
+        self.drop_files(scope, Some(kinds), peer, hold_cutoff_ms, now_ms)
+    }
+
+    /// [`Store::files_drop`], of `kinds` only when given.
+    fn drop_files(
+        &self,
+        scope: DropScope,
+        kinds: Option<&[FileKind]>,
+        peer: Option<&[u8; ADDRESS_LEN]>,
+        hold_cutoff_ms: i64,
+        now_ms: i64,
+    ) -> Result<FilesTally> {
         let Ok(dir) = self.files_dir() else {
             return Ok(FilesTally::default());
         };
@@ -397,21 +603,69 @@ impl Store {
         } else {
             "AND ?3 IS NULL".into()
         };
+        let taken = format!("{} AND {} {in_chat}", held(), scope_condition(scope));
         let tx = self.conn.unchecked_transaction()?;
-        let gone = {
-            let mut stmt = tx.prepare(&format!(
-                "UPDATE files SET dropped_at_ms = ?4 WHERE {} AND {} {in_chat} \
-                 RETURNING file_id, size",
-                held(),
-                scope_condition(scope)
-            ))?;
-            let rows = stmt
-                .query_map(
-                    params![hold_cutoff_ms, keep_cutoff, peer.map(|p| &p[..]), now_ms],
-                    |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)),
-                )?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
+        let gone = match kinds {
+            None => {
+                let mut stmt = tx.prepare(&format!(
+                    "UPDATE files SET dropped_at_ms = ?4 WHERE {taken} RETURNING file_id, size"
+                ))?;
+                let rows = stmt
+                    .query_map(
+                        params![hold_cutoff_ms, keep_cutoff, peer.map(|p| &p[..]), now_ms],
+                        |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)),
+                    )?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            }
+            Some(kinds) => {
+                // The kind is in the sealed MIME column: the candidates are
+                // read and opened first, then each one of `kinds` is dropped
+                // under the same condition, in the same transaction.
+                let candidates = {
+                    let mut stmt = tx.prepare(&format!(
+                        "SELECT files.file_id, files.mime, {VOICE} FROM files \
+                         WHERE {taken} AND ?4 = ?4"
+                    ))?;
+                    let rows = stmt
+                        .query_map(
+                            params![hold_cutoff_ms, keep_cutoff, peer.map(|p| &p[..]), now_ms],
+                            |r| {
+                                Ok((
+                                    r.get::<_, Vec<u8>>(0)?,
+                                    r.get::<_, Vec<u8>>(1)?,
+                                    r.get::<_, bool>(2)?,
+                                ))
+                            },
+                        )?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    rows
+                };
+                let mut stmt = tx.prepare(&format!(
+                    "UPDATE files SET dropped_at_ms = ?4 WHERE files.file_id = ?5 AND {taken} \
+                     RETURNING file_id, size"
+                ))?;
+                let mut rows = Vec::new();
+                for (id, mime, voice) in candidates {
+                    if !kinds.contains(&self.kind_of(&mime, voice)?) {
+                        continue;
+                    }
+                    rows.extend(
+                        stmt.query_map(
+                            params![
+                                hold_cutoff_ms,
+                                keep_cutoff,
+                                peer.map(|p| &p[..]),
+                                now_ms,
+                                &id
+                            ],
+                            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)),
+                        )?
+                        .collect::<rusqlite::Result<Vec<_>>>()?,
+                    );
+                }
+                rows
+            }
         };
         let mut freed = FilesTally::default();
         let mut ids = Vec::with_capacity(gone.len());

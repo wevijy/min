@@ -856,6 +856,14 @@ fn tally(bytes: u64, files: u64) -> FilesTally {
     FilesTally { bytes, files }
 }
 
+/// TASK-813 step 2: kinds where only `received` files of an untyped
+/// (`application/octet-stream`) kind are counted.
+fn other_only(received: FilesTally) -> [KindTally; FILE_KINDS] {
+    let mut kinds = [KindTally::default(); FILE_KINDS];
+    kinds[FileKind::Other.index()].received = received;
+    kinds
+}
+
 /// AC #2, the store's half: "downloaded" counts only from the peer the file
 /// went to. Anyone else's claim, or a claim about a file never sent, is
 /// refused, so it cannot unpin anything.
@@ -916,6 +924,7 @@ fn usage_counts_held_files_and_pins_unacknowledged_sends() {
                 pinned: tally(0, 0),
                 received: tally(got.size, 1),
                 sent: tally(0, 0),
+                kinds: other_only(tally(got.size, 1)),
             },
             ChatFilesUsage {
                 peer: SENT_TO,
@@ -923,6 +932,7 @@ fn usage_counts_held_files_and_pins_unacknowledged_sends() {
                 pinned: tally(1000, 1),
                 received: tally(0, 0),
                 sent: tally(0, 0),
+                kinds: Default::default(),
             },
         ]
     );
@@ -1803,4 +1813,236 @@ fn delete_chat_files_by_direction() {
     assert!(sealed_on_disk(&dir, &ek.noted.file_id), "noted stays");
     let after = store.files_usage(HOLD_CUTOFF).unwrap();
     assert_eq!((after.received, after.sent), (tally(0, 0), tally(0, 0)));
+}
+
+// TASK-813 step 2: the files of chats by kind. The kind comes from the
+// sealed MIME column, opened in memory, and from the voice mark.
+
+/// A file of type `mime` that `SENT_BY` sent, `size` bytes, pulled whole;
+/// a voice note when `voice`.
+fn pulled_as(scene: &Scene, id: u8, size: u64, mime: &str, voice: bool) -> SealedFile {
+    let store = &scene.store;
+    let mut held = reference(id, 0x03);
+    held.size = size;
+    store
+        .file_record_reference(&held, "got", mime, NOW)
+        .unwrap();
+    store
+        .file_transfer_offer(&held.file_id, &SENT_BY, None, NOW)
+        .unwrap();
+    store
+        .file_transfer_set(&held.file_id, TransferState::Done, NOW)
+        .unwrap();
+    std::fs::create_dir_all(scene.dir()).unwrap();
+    std::fs::write(sealed_path(&scene.dir(), &held.file_id), b"sealed").unwrap();
+    let mut row = inbox_row(&held.file_id, f64::from(id));
+    row.voice = voice;
+    store.inbox_insert_full(row).unwrap().unwrap();
+    held
+}
+
+/// A file of type `mime` this device sealed and sent to `SENT_TO`, who
+/// downloaded it (so it waits for no one); a voice note when `voice`.
+fn sent_as(scene: &Scene, len: usize, send_id: &str, mime: &str, voice: bool) -> SealedFile {
+    let sealed = seal_into_dir(&scene.dir(), &plaintext(len)[..]).unwrap();
+    let store = &scene.store;
+    store.file_insert(&sealed, "sent", mime, NOW).unwrap();
+    let mut row = outbox_row(&sealed.file_id, send_id, 9.0);
+    row.voice = voice;
+    store.outbox_insert_full(row).unwrap();
+    assert!(store
+        .file_ack_record(&sealed.file_id, &SENT_TO, NOW)
+        .unwrap());
+    sealed
+}
+
+/// Per kind in [`FileKind::ALL`] order, the received and the sent files.
+type ByKind = Vec<(Vec<SealedFile>, Vec<SealedFile>)>;
+
+/// One file of every kind each way, every size distinct, beside a waiting
+/// photo and a noted one that no delete of chats takes. Returns the scene
+/// and, per kind in [`FileKind::ALL`] order, the received and sent files.
+fn of_every_kind(tag: &str) -> (Scene, ByKind) {
+    let scene = Scene::new(tag);
+    let photo_in = pulled_as(&scene, 0xC1, 1_100, "image/jpeg", false);
+    let video_in = pulled_as(&scene, 0xC2, 2_200, "video/mp4", false);
+    let voice_in = pulled_as(&scene, 0xC3, 330, "audio/ogg", true);
+    let doc_in = pulled_as(&scene, 0xC4, 4_400, "application/pdf", false);
+    let other_in = pulled_as(&scene, 0xC5, 550, "application/zip", false);
+    let photo_out = sent_as(&scene, 160, "sid-k1", "IMAGE/PNG; q=1", false);
+    let voice_out = sent_as(&scene, 170, "sid-k2", "audio/mp4", true);
+    let doc_out = sent_as(
+        &scene,
+        180,
+        "sid-k3",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        false,
+    );
+    let other_out = sent_as(&scene, 190, "sid-k4", "audio/mpeg", false);
+    // Not in any kind's count: waiting for its recipient, and a note's.
+    let waiting = scene.import(&plaintext(3_000), "w.jpg");
+    scene
+        .store
+        .outbox_insert_full(outbox_row(&waiting.file_id, "sid-k5", 10.0))
+        .unwrap();
+    let noted = scene.import(&plaintext(700), "n.jpg");
+    note(&scene, &noted.file_id, "note-k");
+    let kinds = vec![
+        (vec![photo_in], vec![photo_out]),
+        (vec![video_in], vec![]),
+        (vec![voice_in], vec![voice_out]),
+        (vec![doc_in], vec![doc_out]),
+        (vec![other_in], vec![other_out]),
+    ];
+    (scene, kinds)
+}
+
+fn sum<'a>(files: impl IntoIterator<Item = &'a SealedFile>) -> FilesTally {
+    files
+        .into_iter()
+        .fold(tally(0, 0), |a, f| tally(a.bytes + f.size, a.files + 1))
+}
+
+/// The kind of a file by its type and voice mark: the type's case and
+/// parameters do not matter, and a voice note is a voice whatever its type.
+#[test]
+fn a_files_kind_follows_its_type_and_voice_mark() {
+    for (mime, voice, kind) in [
+        ("image/webp", false, FileKind::Photo),
+        ("Video/MP4", false, FileKind::Video),
+        ("audio/ogg", true, FileKind::Voice),
+        ("image/jpeg", true, FileKind::Voice),
+        ("audio/mpeg", false, FileKind::Other),
+        ("text/plain; charset=utf-8", false, FileKind::Document),
+        ("application/pdf", false, FileKind::Document),
+        ("application/vnd.ms-excel", false, FileKind::Document),
+        (
+            "application/vnd.oasis.opendocument.text",
+            false,
+            FileKind::Document,
+        ),
+        ("application/zip", false, FileKind::Other),
+        (
+            "application/vnd.android.package-archive",
+            false,
+            FileKind::Other,
+        ),
+        ("", false, FileKind::Other),
+    ] {
+        assert_eq!(FileKind::of(mime, voice), kind, "{mime} voice={voice}");
+    }
+}
+
+/// AC #2: deleting the files of one kind takes those, received and sent,
+/// and leaves every other kind, the waiting file and the note's file where
+/// they were.
+#[test]
+fn delete_by_type_keeps_other_types() {
+    let (scene, kinds) = of_every_kind("by-type");
+    let store = &scene.store;
+    let dir = scene.dir();
+    let photo = FileKind::Photo.index();
+    let (photos_in, photos_out) = &kinds[photo];
+
+    let freed = store
+        .files_drop_kinds(
+            DropScope::Unpinned,
+            &[FileKind::Photo],
+            None,
+            HOLD_CUTOFF,
+            NOW,
+        )
+        .unwrap();
+
+    let photos: Vec<&SealedFile> = photos_in.iter().chain(photos_out).collect();
+    assert_eq!(freed, sum(photos.iter().copied()), "the photos, both ways");
+    for f in &photos {
+        assert!(!store.file_held(&f.file_id).unwrap(), "a photo goes");
+    }
+    let mut kept = 0;
+    for (i, (ins, outs)) in kinds.iter().enumerate() {
+        if i == photo {
+            continue;
+        }
+        for f in ins.iter().chain(outs) {
+            assert!(
+                store.file_held(&f.file_id).unwrap(),
+                "{:?} stays",
+                FileKind::ALL[i]
+            );
+            kept += 1;
+        }
+    }
+    assert_eq!(kept, 7, "execution proof: every other file was looked at");
+    let usage = store.files_usage(HOLD_CUTOFF).unwrap();
+    assert_eq!(usage.pinned, tally(3_000, 1), "waiting stays");
+    assert_eq!(usage.noted, tally(700, 1), "noted stays");
+    assert!(sealed_on_disk(
+        &dir,
+        &kinds[FileKind::Document.index()].0[0].file_id
+    ));
+}
+
+/// AC #2, the sizes: what the screen shows of a kind, each way, in total
+/// and per chat, is what deleting that kind frees, kind by kind; and the
+/// kinds add up to the received and sent totals.
+#[test]
+fn kind_sizes_shown_equal_sizes_freed() {
+    let mut checked = 0;
+    for kind in FileKind::ALL {
+        let (scene, kinds) = of_every_kind("kind-size");
+        let store = &scene.store;
+        let usage = store.files_usage(HOLD_CUTOFF).unwrap();
+        let fold = |pick: fn(&KindTally) -> FilesTally| {
+            usage.kinds.iter().fold(tally(0, 0), |a, k| {
+                tally(a.bytes + pick(k).bytes, a.files + pick(k).files)
+            })
+        };
+        assert_eq!(
+            fold(|k| k.received),
+            usage.received,
+            "kinds add up, received"
+        );
+        assert_eq!(fold(|k| k.sent), usage.sent, "kinds add up, sent");
+        let shown = usage.kinds[kind.index()];
+        let (ins, outs) = &kinds[kind.index()];
+        assert_eq!(
+            (shown.received, shown.sent),
+            (sum(ins.iter()), sum(outs.iter())),
+            "{kind:?} as seeded"
+        );
+        let chat = |peer| usage.chats.iter().find(|c| c.peer == peer).unwrap().kinds[kind.index()];
+        assert_eq!(
+            chat(SENT_BY).received,
+            shown.received,
+            "{kind:?} in the sender's chat"
+        );
+        assert_eq!(
+            chat(SENT_TO).sent,
+            shown.sent,
+            "{kind:?} in the recipient's chat"
+        );
+
+        let freed_in = store
+            .files_drop_kinds(
+                DropScope::Received,
+                &[kind],
+                Some(&SENT_BY),
+                HOLD_CUTOFF,
+                NOW,
+            )
+            .unwrap();
+        let freed_out = store
+            .files_drop_kinds(DropScope::Sent, &[kind], None, HOLD_CUTOFF, NOW)
+            .unwrap();
+        assert_eq!(
+            (freed_in, freed_out),
+            (shown.received, shown.sent),
+            "{kind:?} freed as shown"
+        );
+        let after = store.files_usage(HOLD_CUTOFF).unwrap().kinds[kind.index()];
+        assert_eq!(after, KindTally::default(), "{kind:?} gone");
+        checked += 1;
+    }
+    assert_eq!(checked, FileKind::ALL.len());
 }

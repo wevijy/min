@@ -105,6 +105,75 @@ impl From<min_store::files::FilesTally> for FilesTally {
     }
 }
 
+/// TASK-813 step 2: the kinds of file the storage screen counts and
+/// deletes apart; FFI mirror of `min_store::files::FileKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FileKind {
+    /// An `image` type. (Never write the type with its star in a doc
+    /// here: it opens a nested comment in the generated Kotlin.)
+    Photo,
+    /// A `video` type.
+    Video,
+    /// A voice note, as its sender marked it.
+    Voice,
+    /// Text, PDF, office documents, e-books.
+    Document,
+    /// Anything else.
+    Other,
+}
+
+impl From<min_store::files::FileKind> for FileKind {
+    fn from(k: min_store::files::FileKind) -> Self {
+        use min_store::files::FileKind as K;
+        match k {
+            K::Photo => Self::Photo,
+            K::Video => Self::Video,
+            K::Voice => Self::Voice,
+            K::Document => Self::Document,
+            K::Other => Self::Other,
+        }
+    }
+}
+
+impl From<FileKind> for min_store::files::FileKind {
+    fn from(k: FileKind) -> Self {
+        match k {
+            FileKind::Photo => Self::Photo,
+            FileKind::Video => Self::Video,
+            FileKind::Voice => Self::Voice,
+            FileKind::Document => Self::Document,
+            FileKind::Other => Self::Other,
+        }
+    }
+}
+
+/// TASK-813 step 2: of one kind, what [`FilesClearScope::Received`] and
+/// [`FilesClearScope::Sent`] take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct KindFilesUsage {
+    /// The kind.
+    pub kind: FileKind,
+    /// Received files of the kind.
+    pub received: FilesTally,
+    /// Sent files of the kind.
+    pub sent: FilesTally,
+}
+
+/// Every kind with its tallies, in the store's order (photo, video, voice,
+/// document, other).
+fn kinds_of(
+    kinds: &[min_store::files::KindTally; min_store::files::FILE_KINDS],
+) -> Vec<KindFilesUsage> {
+    min_store::files::FileKind::ALL
+        .iter()
+        .map(|k| KindFilesUsage {
+            kind: (*k).into(),
+            received: kinds[k.index()].received.into(),
+            sent: kinds[k.index()].sent.into(),
+        })
+        .collect()
+}
+
 /// TASK-338: the files of one chat.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ChatFilesUsage {
@@ -118,6 +187,8 @@ pub struct ChatFilesUsage {
     pub received: FilesTally,
     /// TASK-813: of those, what [`FilesClearScope::Sent`] takes here.
     pub sent: FilesTally,
+    /// TASK-813 step 2: `received` and `sent` here by kind, every kind.
+    pub kinds: Vec<KindFilesUsage>,
 }
 
 /// TASK-338: the space files take on this device.
@@ -138,6 +209,9 @@ pub struct FilesUsage {
     pub partial: FilesTally,
     /// Per chat, largest first.
     pub chats: Vec<ChatFilesUsage>,
+    /// TASK-813 step 2: `received` and `sent` by kind, every kind; a file
+    /// in two chats counts once.
+    pub kinds: Vec<KindFilesUsage>,
 }
 
 /// TASK-338: what a clear on the storage screen takes. TASK-813: the files
@@ -639,8 +713,10 @@ impl NodeApi {
                         pinned: c.pinned.into(),
                         received: c.received.into(),
                         sent: c.sent.into(),
+                        kinds: kinds_of(&c.kinds),
                     })
                     .collect(),
+                kinds: kinds_of(&usage.kinds),
             })
         })
         .await
@@ -682,6 +758,53 @@ impl NodeApi {
         })
         .await
         .map_err(|e| FfiError::Io(format!("files_clear join: {e}")))?
+    }
+
+    /// TASK-813 step 2: [`NodeApi::files_clear`] of the files of `kinds`
+    /// only, received, sent or both by `scope`; what it frees of a kind is
+    /// what [`FilesUsage::kinds`] shows for it. The cache has no kinds:
+    /// [`FilesClearScope::Cache`] is refused, as is an empty `kinds`.
+    pub async fn files_clear_kinds(
+        &self,
+        identity: String,
+        scope: FilesClearScope,
+        kinds: Vec<FileKind>,
+        peer_hash_hex: Option<String>,
+        limits: FileLimits,
+    ) -> Result<FilesTally, FfiError> {
+        let scope = match scope {
+            FilesClearScope::Cache => {
+                return Err(FfiError::InvalidArgument("the cache has no kinds".into()))
+            }
+            FilesClearScope::Received => min_store::files::DropScope::Received,
+            FilesClearScope::Sent => min_store::files::DropScope::Sent,
+            FilesClearScope::ChatFiles => min_store::files::DropScope::Unpinned,
+        };
+        if kinds.is_empty() {
+            return Err(FfiError::InvalidArgument("no kind to clear".into()));
+        }
+        let kinds: Vec<min_store::files::FileKind> = kinds.into_iter().map(Into::into).collect();
+        let peer = peer_hash_hex.map(|h| parse_dest_hash(&h)).transpose()?;
+        let store_path = self.store_path_off_worker(&identity).await?;
+        let dek = self.dek_unlocked()?;
+        let limits = min_node::file_policy::FileLimits::from(limits);
+        tokio::task::spawn_blocking(move || {
+            let now = min_store::now_ms();
+            min_store::Store::open(&store_path, dek)
+                .and_then(|store| {
+                    store.files_drop_kinds(
+                        scope,
+                        &kinds,
+                        peer.as_ref(),
+                        limits.hold_cutoff_ms(now),
+                        now,
+                    )
+                })
+                .map(FilesTally::from)
+                .map_err(file_error)
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("files_clear_kinds join: {e}")))?
     }
 
     /// Delete a file no message refers to (a compose cancelled). `false` when

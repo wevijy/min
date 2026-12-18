@@ -625,6 +625,25 @@ fn storage_counts_a_chats_files_and_clears_them() {
         files: 1,
     };
     let none = FilesTally { bytes: 0, files: 0 };
+    // TASK-813 step 2: an untyped file is of the kind "other".
+    let kinds: Vec<KindFilesUsage> = [
+        FileKind::Photo,
+        FileKind::Video,
+        FileKind::Voice,
+        FileKind::Document,
+        FileKind::Other,
+    ]
+    .into_iter()
+    .map(|kind| KindFilesUsage {
+        kind,
+        received: if kind == FileKind::Other {
+            twelve
+        } else {
+            none
+        },
+        sent: none,
+    })
+    .collect();
     assert_eq!(
         usage,
         FilesUsage {
@@ -640,7 +659,9 @@ fn storage_counts_a_chats_files_and_clears_them() {
                 pinned: none,
                 received: twelve,
                 sent: none,
+                kinds: kinds.clone(),
             }],
+            kinds,
         }
     );
     assert_eq!(other_chat, FilesTally { bytes: 0, files: 0 });
@@ -895,4 +916,60 @@ fn chat_files_clear_by_direction() {
     assert!(scene.dropped(&rt, &scene.received));
     assert!(scene.dropped(&rt, &scene.sent));
     assert!(scene.partial_path.exists(), "the cache is not theirs");
+}
+
+/// TASK-813 step 2 AC #2, the boundary: deleting the files of chats by
+/// kind takes the kind chosen, as much as usage shows for it, and leaves
+/// the others; the cache, which has no kinds, and an empty choice are
+/// refused before anything is touched.
+#[test]
+fn chat_files_clear_by_kind() {
+    let scene = cache_scene("by-kind");
+    let rt = runtime();
+    let usage = rt
+        .block_on(scene.api.files_usage("alice".into(), file_limits_default()))
+        .expect("usage");
+    let of = |kind: FileKind| {
+        *usage
+            .kinds
+            .iter()
+            .find(|k| k.kind == kind)
+            .expect("every kind")
+    };
+    let clear = |scope, kinds: Vec<FileKind>| {
+        rt.block_on(scene.api.files_clear_kinds(
+            "alice".into(),
+            scope,
+            kinds,
+            None,
+            file_limits_default(),
+        ))
+    };
+    let cache = clear(FilesClearScope::Cache, vec![FileKind::Photo]);
+    let nothing = clear(FilesClearScope::ChatFiles, vec![]);
+    let documents = clear(FilesClearScope::ChatFiles, vec![FileKind::Document]).expect("clear");
+
+    assert_eq!(usage.kinds.len(), 5, "every kind is listed");
+    assert_eq!(
+        of(FileKind::Photo).received.files,
+        1,
+        "scene: the received .jpg"
+    );
+    assert_eq!(of(FileKind::Document).sent.files, 1, "scene: the sent .pdf");
+    assert_eq!(
+        documents,
+        of(FileKind::Document).sent,
+        "frees what it shows"
+    );
+    assert!(scene.dropped(&rt, &scene.sent), "the document goes");
+    assert!(!scene.dropped(&rt, &scene.received), "the photo stays");
+    assert!(scene.partial_path.exists(), "the cache is not a kind");
+    assert!(
+        matches!(cache, Err(FfiError::InvalidArgument(_))),
+        "{cache:?}"
+    );
+    assert!(
+        matches!(nothing, Err(FfiError::InvalidArgument(_))),
+        "{nothing:?}"
+    );
 }
