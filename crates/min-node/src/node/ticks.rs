@@ -1489,10 +1489,11 @@ pub(super) async fn on_sync_debt<T: Transport>(
     } = *env;
     let ready = !state.client_legs.is_syncing()
         && state.propagation.sync_links.is_empty()
-        && config
-            .propagation
-            .node_dest()
-            .is_some_and(|node| state.paths.path_table.get(&node).is_some());
+        && config.propagation.node_dest().is_some_and(|node| {
+            state.paths.path_table.get(&node).is_some()
+                // TASK-824: nor while the node's refusal holds.
+                && !super::propagation::sync_held(&node, state)
+        });
     if !state
         .propagation
         .sync_debt

@@ -706,6 +706,18 @@ impl PropagationThrottle {
             .get(&core)
             .is_some_and(|b| now - b.window_start <= self.window && b.rejects >= self.after)
     }
+
+    /// TASK-824: how many seconds from `now` the identity stays throttled,
+    /// `None` when it is not. The throttle lifts when its window runs out.
+    pub fn throttled_for(&self, verified_identity: Option<[u8; 64]>, now: f64) -> Option<f64> {
+        if !self.is_throttled(verified_identity, now) {
+            return None;
+        }
+        let core = core_hash_of(verified_identity)?;
+        self.seen
+            .get(&core)
+            .map(|b| (b.window_start + self.window - now).max(0.0))
+    }
 }
 
 /// Lifetime of a queued envelope, counted from local receipt: LXMF

@@ -81,6 +81,21 @@ pub const SYNC_ATTEMPTS_PER_WINDOW_AT_MOST: u64 = ATTEMPT_CAP_WINDOW.as_secs()
 /// user sees for mail the node holds.
 pub const ONLINE_PULL_EVERY: Duration = Duration::from_secs(5 * 60);
 
+/// TASK-824: what names a storage node's announce for a refusal that holds
+/// until it changes: the node's keys and what its card says, without the
+/// card's clock. The caller computes it; here it is only compared.
+pub type NodeMark = [u8; 32];
+
+/// TASK-824: a refusal that said when to come back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// The node does not serve this client: no attempt until its announce
+    /// says something else (or the app restarts, which forgets this).
+    ForGood(NodeMark),
+    /// The node is busy: no attempt before this.
+    Until(Instant),
+}
+
 /// The owed-sync state of one node.
 #[derive(Debug)]
 pub struct SyncDebt {
@@ -101,6 +116,8 @@ pub struct SyncDebt {
     /// TASK-818: when the last attempt a neighbour moved up was due, for
     /// [`NEIGHBOUR_HASTEN_EVERY`].
     hastened_at: Option<Instant>,
+    /// TASK-824: the last refusal said when to come back.
+    hold: Option<Hold>,
 }
 
 impl Default for SyncDebt {
@@ -114,6 +131,7 @@ impl Default for SyncDebt {
             last_started: None,
             neighbour_cue: None,
             hastened_at: None,
+            hold: None,
         }
     }
 }
@@ -168,6 +186,10 @@ impl SyncDebt {
             if let Some(last) = self.hastened_at {
                 at = at.max(last + NEIGHBOUR_HASTEN_EVERY);
             }
+            // TASK-824: nor before a busy node's time.
+            if let Some(Hold::Until(until)) = self.hold {
+                at = at.max(until);
+            }
             match self.next_at {
                 Some(due) if at < due => {
                     self.next_at = Some(at);
@@ -182,6 +204,39 @@ impl SyncDebt {
         self.owed = true;
         self.next_at = Some(at);
         self.neighbour_pull_at = Some(at);
+    }
+
+    /// TASK-824: the node refused this client for good ("you are not
+    /// served here"). No attempt starts while [`Self::held`] is asked with
+    /// the same `mark`; the sync stays owed for when it changes.
+    pub fn refused_for_good(&mut self, mark: NodeMark) {
+        self.hold = Some(Hold::ForGood(mark));
+    }
+
+    /// TASK-824: the node is busy and asked to come back `after` from
+    /// `now`. The retry goes no sooner than that, and no sooner than the
+    /// pause this failure earns by itself.
+    pub fn refused_until(&mut self, now: Instant, after: Duration) {
+        let until = now + after;
+        let at = self.retry_at(now).unwrap_or(now).max(until);
+        self.next_at = Some(at);
+        self.hold = Some(Hold::Until(until));
+    }
+
+    /// TASK-824: whether the last refusal still bars a start at `now`.
+    /// `mark` names the node's announce as known now (`None`: no path to
+    /// it); a refusal for good is lifted by a different one, a busy node's
+    /// by its time running out.
+    pub fn held(&mut self, now: Instant, mark: Option<&NodeMark>) -> bool {
+        let lifted = match self.hold {
+            None => return false,
+            Some(Hold::Until(until)) => now >= until,
+            Some(Hold::ForGood(held)) => mark.is_some_and(|mark| *mark != held),
+        };
+        if lifted {
+            self.hold = None;
+        }
+        !lifted
     }
 
     /// The sync stopped at the round cap with mail left on the node.
@@ -211,30 +266,41 @@ impl SyncDebt {
                 .is_some_and(|last| now >= last + ONLINE_PULL_EVERY);
         }
         match self.next_at {
-            None => {
-                self.failures = self.failures.saturating_add(1);
-                if self.failures <= SYNC_RETRIES_AT_ONCE {
-                    return true;
+            None => match self.retry_at(now) {
+                None => true,
+                Some(at) => {
+                    self.next_at = Some(at);
+                    false
                 }
-                let mut at = now + self.backoff;
-                // TASK-818: a neighbour came while this attempt ran.
-                if let Some(cue) = self.neighbour_cue.take() {
-                    if cue < at {
-                        at = cue.max(now);
-                        self.neighbour_pull_at = Some(at);
-                        self.hastened_at = Some(at);
-                    }
-                }
-                self.next_at = Some(at);
-                self.backoff = (self.backoff * 2).min(SYNC_RETRY_MAX);
-                false
-            }
+            },
             Some(at) if now >= at => {
                 self.next_at = None;
                 true
             }
             Some(_) => false,
         }
+    }
+
+    /// An attempt that did not finish has ended at `now`: count the failure
+    /// and say when to retry, `None` for at once. The backoff doubles up to
+    /// [`SYNC_RETRY_MAX`]; the first [`SYNC_RETRIES_AT_ONCE`] in a row go at
+    /// once.
+    fn retry_at(&mut self, now: Instant) -> Option<Instant> {
+        self.failures = self.failures.saturating_add(1);
+        if self.failures <= SYNC_RETRIES_AT_ONCE {
+            return None;
+        }
+        let mut at = now + self.backoff;
+        // TASK-818: a neighbour came while this attempt ran.
+        if let Some(cue) = self.neighbour_cue.take() {
+            if cue < at {
+                at = cue.max(now);
+                self.neighbour_pull_at = Some(at);
+                self.hastened_at = Some(at);
+            }
+        }
+        self.backoff = (self.backoff * 2).min(SYNC_RETRY_MAX);
+        Some(at)
     }
 }
 
@@ -587,6 +653,128 @@ mod tests {
         assert_eq!(
             worst.0 as u64, SYNC_ATTEMPTS_PER_WINDOW_AT_MOST,
             "the storm must reach the cap, or the scene does not test it"
+        );
+    }
+
+    /// Starts over `secs` seconds after a refusal that `refuse` records at
+    /// `start`, with a neighbour connecting every `flap` seconds and the node's
+    /// announce named `mark(s)` at second `s`; each start is refused again
+    /// the same way a second later. Starts are gated as the node loop gates
+    /// them: [`SyncDebt::held`] before [`SyncDebt::poll`].
+    fn starts_after_a_refusal(
+        debt: &mut SyncDebt,
+        start: Instant,
+        secs: u64,
+        flap: Option<u64>,
+        mark: impl Fn(u64) -> NodeMark,
+        refuse: impl Fn(&mut SyncDebt, Instant),
+    ) -> Vec<u64> {
+        refuse(debt, start);
+        let mut starts = Vec::new();
+        let mut running_until: Option<Instant> = None;
+        for s in 1..secs {
+            let now = start + Duration::from_secs(s);
+            if flap.is_some_and(|f| s % f == 0) {
+                debt.neighbour_came(now);
+            }
+            if running_until.is_some_and(|end| now >= end) {
+                running_until = None;
+                refuse(debt, now);
+            }
+            let ready = running_until.is_none() && !debt.held(now, Some(&mark(s)));
+            if debt.poll(now, ready) {
+                starts.push(s);
+                debt.started(now);
+                running_until = Some(now + Duration::from_secs(1));
+            }
+        }
+        starts
+    }
+
+    /// TASK-824 (AC#1): a node that refuses this client for good is not
+    /// asked again, however often neighbours come, until its announce says
+    /// something else; then the owed sync goes at once.
+    #[test]
+    fn a_refusal_for_good_holds_until_the_node_announces_a_change() {
+        let start = Instant::now();
+        let mut debt = SyncDebt::default();
+        debt.started(start);
+        let hour = ATTEMPT_CAP_WINDOW.as_secs();
+        let changed_at = 2 * hour;
+        let starts = starts_after_a_refusal(
+            &mut debt,
+            start,
+            changed_at + 10,
+            Some(5),
+            |s| if s < changed_at { [1; 32] } else { [2; 32] },
+            |debt, _| debt.refused_for_good([1; 32]),
+        );
+        assert_eq!(
+            starts.first().copied(),
+            Some(changed_at),
+            "starts {starts:?}: none before the announce changed at {changed_at} s, \
+             one at once after it"
+        );
+    }
+
+    /// TASK-824 (AC#2): a busy node names when to come back. The retry goes
+    /// no sooner than that — neighbours do not move it up — and no sooner
+    /// than the pause the failures earned, whichever is later.
+    #[test]
+    fn a_busy_node_names_when_to_come_back() {
+        let busy = Duration::from_secs(600);
+        // The first failure in a row would be retried at once: the node's
+        // time is what holds it.
+        let start = Instant::now();
+        let mut debt = SyncDebt::default();
+        debt.started(start);
+        let starts = starts_after_a_refusal(
+            &mut debt,
+            start,
+            busy.as_secs() + 10,
+            Some(5),
+            |_| [1; 32],
+            |debt, now| debt.refused_until(now, busy),
+        );
+        assert_eq!(starts, vec![busy.as_secs()], "the busy node's time");
+        // At the ceiling the pause is longer than the node's time: the
+        // pause holds. (A neighbour may still move the retry up as
+        // TASK-818 allows, but not before the node's time.)
+        let (mut debt, ended) = at_the_ceiling(Instant::now());
+        let retry = ended + SYNC_RETRY_MAX;
+        assert!(debt.poll(retry, true));
+        debt.started(retry);
+        let short = Duration::from_secs(60);
+        let starts = starts_after_a_refusal(
+            &mut debt,
+            retry,
+            SYNC_RETRY_MAX.as_secs() + 10,
+            None,
+            |_| [1; 32],
+            |debt, now| debt.refused_until(now, short),
+        );
+        assert_eq!(
+            starts.first().copied(),
+            Some(SYNC_RETRY_MAX.as_secs()),
+            "the own pause (starts {starts:?})"
+        );
+    }
+
+    /// TASK-824 (AC#3): a refusal that names no time to come back leaves the
+    /// pauses as they were: nothing is held.
+    #[test]
+    fn a_refusal_without_a_reason_holds_nothing() {
+        let start = Instant::now();
+        let mut debt = SyncDebt::default();
+        debt.started(start);
+        assert!(!debt.held(start, Some(&[1; 32])));
+        assert_eq!(
+            retry_offsets(&mut debt, start, 3),
+            vec![
+                Duration::ZERO,
+                SYNC_RETRY_BASE + Duration::from_secs(1),
+                3 * SYNC_RETRY_BASE + Duration::from_secs(2),
+            ]
         );
     }
 
