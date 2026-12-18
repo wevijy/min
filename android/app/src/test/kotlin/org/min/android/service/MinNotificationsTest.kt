@@ -84,4 +84,34 @@ class MinNotificationsTest {
         assertEquals(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS, intent.action)
         assertEquals(app.packageName, intent.getStringExtra(android.provider.Settings.EXTRA_APP_PACKAGE))
     }
+
+    /**
+     * TASK-831: the messages channel sounds Min's motif. A channel's sound is
+     * fixed at creation, so the channel has a new id and the old one
+     * (`min_messages`, TASK-428) is retired: an install that had it loses it
+     * and gets the new one with the sound.
+     */
+    @Test
+    fun messages_channel_carries_the_min_sound() {
+        nm.createNotificationChannel(NotificationChannel("min_messages", "old", NotificationManager.IMPORTANCE_HIGH))
+        assertNotNull("control: the old channel is there before", nm.getNotificationChannel("min_messages"))
+
+        MinNotifications.ensureChannels(app)
+
+        assertNull("the soundless channel is gone", nm.getNotificationChannel("min_messages"))
+        val messages = nm.getNotificationChannel(MinNotifications.MESSAGES_CHANNEL)
+        assertNotNull(messages)
+        val sound = messages.sound
+        assertNotNull("the channel has a sound", sound)
+        assertEquals(android.content.ContentResolver.SCHEME_ANDROID_RESOURCE, sound!!.scheme)
+        assertEquals(app.packageName, sound.authority)
+        assertEquals("the sound is the motif in res/raw", org.min.android.R.raw.min_notify.toString(), sound.lastPathSegment)
+        assertEquals(
+            android.media.AudioAttributes.USAGE_NOTIFICATION,
+            messages.audioAttributes.usage,
+        )
+        val bytes = app.resources.openRawResource(org.min.android.R.raw.min_notify).use { it.readBytes() }
+        assertEquals("the motif file, Ogg Vorbis", "OggS", String(bytes, 0, 4, Charsets.US_ASCII))
+        assertEquals("a message still pops up", NotificationManager.IMPORTANCE_HIGH, messages.importance)
+    }
 }
