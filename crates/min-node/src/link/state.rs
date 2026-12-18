@@ -1061,6 +1061,15 @@ impl LinkRegistry {
         }
     }
 
+    /// TASK-657: the Links whose target is `kind`.
+    pub fn ids_of_kind(&self, kind: LinkTargetKind) -> Vec<[u8; LINK_ID_LEN]> {
+        self.sessions
+            .iter()
+            .filter(|(_, s)| s.target_kind == kind)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// TASK-600: Links on a pair's rendezvous address with no period end
     /// noted yet, and when each became active.
     pub fn pair_links_unscheduled(&self) -> Vec<([u8; LINK_ID_LEN], Instant)> {

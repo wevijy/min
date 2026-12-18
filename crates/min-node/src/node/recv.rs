@@ -304,7 +304,8 @@ struct NodeEnds<'a> {
 
 impl crate::relay::OwnEnds for NodeEnds<'_> {
     /// Our delivery and propagation addresses, the rendezvous addresses we
-    /// listen on and the channels we host.
+    /// listen on, the channels we host and the temporary address of an open
+    /// visible window (TASK-657).
     fn is_our_address(&self, dest: &[u8; ADDRESS_LEN]) -> bool {
         OwnDests {
             delivery: self.lxmf,
@@ -314,6 +315,11 @@ impl crate::relay::OwnEnds for NodeEnds<'_> {
             self.state.channels.hosts(d)
         })
         .is_some()
+            || self
+                .state
+                .visible
+                .answers(dest, tokio::time::Instant::now())
+                .is_some()
     }
 
     /// A Link in the registry, or one we are raising: the same pending
@@ -501,10 +507,18 @@ pub(super) async fn on_packet<T: Transport>(
             // TASK-812: what a message this packet delivers is stamped with.
             state.arrival = Some(super::state::arrival_of(&from, data.hops));
             if let Some(link_id) = data.target.as_link().copied() {
-                // `LINK-PQ-UPGRADE`: the quarantine and the
-                // upgrade's own `0x13` come before every
-                // other dispatch (§3.6 I2).
-                if pq_upgrade::intercept(&data, link_id, env, transport, state).await {
+                // TASK-657: a Link to the temporary address carries its
+                // own upkeep only, before any dispatch can answer for the
+                // permanent identity. `LINK-PQ-UPGRADE`: the quarantine and
+                // the upgrade's own `0x13` come before every other dispatch
+                // (§3.6 I2).
+                if !super::visible::link_admits(state, &link_id, data.context) {
+                    tracing::debug!(
+                        link_id = %hex::encode(link_id),
+                        context = data.context,
+                        "TASK-657: not the window's traffic on its Link, dropped"
+                    );
+                } else if pq_upgrade::intercept(&data, link_id, env, transport, state).await {
                     // Consumed by the upgrade.
                     // A-S4c2: RATCHET-context peek BEFORE the Resource
                     // (the new dedicated 0x10, which does not overlap).

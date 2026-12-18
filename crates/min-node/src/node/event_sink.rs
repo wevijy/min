@@ -1250,8 +1250,9 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         // screen would show a window that is not open, or none that is.
         NodeEvent::VisibleWindow { .. } => (Band::Reliable, "VisibleWindow"),
         NodeEvent::VisibleWindowEnded => (Band::Reliable, "VisibleWindowEnded"),
-        // Reliable (TASK-657): once per beacon, and a beacon comes once
-        // per connection and window.
+        // Reliable (TASK-657): once per neighbour, connection and key, and
+        // at most a few new keys a minute (`visible::Heard`); lost, the
+        // neighbour would not show until it connects again.
         NodeEvent::VisibleNearby { .. } => (Band::Reliable, "VisibleNearby"),
         NodeEvent::LinkEstablished { .. } => (Band::Droppable, "LinkEstablished"),
         NodeEvent::LinkIdentified { .. } => (Band::Droppable, "LinkIdentified"),

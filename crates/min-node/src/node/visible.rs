@@ -21,7 +21,15 @@
 //! While the window is open the temporary address answers a path request
 //! from a direct neighbour and a Link request. When it ends — its time is
 //! over or the person turned it off — the identity is dropped and the
-//! address answers nothing: no path, no Link, no single packet.
+//! address answers nothing: no path, no Link, no single packet; every Link
+//! raised to it is closed ([`close_links`]).
+//!
+//! A Link to the temporary address carries the window's own traffic only
+//! ([`link_admits`]): nothing on it reaches what belongs to the permanent
+//! identity — no bundle, no `LINKIDENTIFY`, no Channel, no Resource, no
+//! message — so the Link cannot tie the two addresses together. A packet
+//! to the temporary address ends at this node and is never relayed on
+//! (`NodeEnds` in `recv.rs`).
 //!
 //! Step 1 (this module): the window, the beacon, the doors. The request a
 //! neighbour sends over the Link («Хотят добавиться», TASK-581) and the
@@ -57,6 +65,19 @@ const CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const BEACONS_PER_MINUTE: usize = 32;
 /// The window that budget counts in.
 const BEACON_BUDGET_WINDOW: Duration = Duration::from_secs(60);
+
+/// New keys taken from one neighbour a minute ([`Heard`]): a person who
+/// closes the window and opens another makes two; a neighbour drawing a key
+/// per beacon is flooding the screen.
+const NEW_KEYS_PER_MINUTE: usize = 4;
+
+/// The contexts a Link to the temporary address carries ([`link_admits`]):
+/// the Link's own upkeep.
+const WINDOW_LINK_CONTEXTS: [u8; 3] = [
+    min_packet::CONTEXT_KEEPALIVE,
+    min_packet::CONTEXT_LINKCLOSE,
+    min_packet::LRRTT_CONTEXT,
+];
 
 /// The code of the temporary key `key`: [`CODE_LEN`] base32 characters,
 /// 30 bits. Whoever wants another key with the same code has to draw about
@@ -113,13 +134,12 @@ impl Visible {
     }
 
     /// Drop a window whose time is over at `now`, its identity with it.
-    /// Whether one was dropped.
-    fn close_if_over(&mut self, now: Instant) -> bool {
+    /// The address of the one dropped.
+    fn close_if_over(&mut self, now: Instant) -> Option<[u8; ADDRESS_LEN]> {
         if self.window.as_ref().is_some_and(|w| now >= w.until) {
-            self.window = None;
-            return true;
+            return self.window.take().map(|w| w.addr);
         }
-        false
+        None
     }
 
     /// Whether a beacon fits the budget now; counts it when it does.
@@ -136,6 +156,71 @@ impl Visible {
         }
         self.sent.push_back(now);
         true
+    }
+}
+
+/// The beacons heard from one direct neighbour, for one connection (kept
+/// in its nearby exchange, so it goes when the neighbour does): the key it
+/// last showed, and when it showed a new one.
+#[derive(Default)]
+pub(super) struct Heard {
+    key: Option<[u8; CORE_PUBLIC_LEN]>,
+    new_keys: VecDeque<Instant>,
+}
+
+impl Heard {
+    /// Whether a beacon with `key` at `now` is news for the screen: not the
+    /// key the neighbour showed last, and within [`NEW_KEYS_PER_MINUTE`].
+    pub(super) fn news(&mut self, key: &[u8; CORE_PUBLIC_LEN], now: Instant) -> bool {
+        if self.key.as_ref() == Some(key) {
+            return false;
+        }
+        while self
+            .new_keys
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= BEACON_BUDGET_WINDOW)
+        {
+            self.new_keys.pop_front();
+        }
+        if self.new_keys.len() >= NEW_KEYS_PER_MINUTE {
+            return false;
+        }
+        self.new_keys.push_back(now);
+        self.key = Some(*key);
+        true
+    }
+}
+
+/// Whether the Link `link_id` takes a packet of `context`: a Link to the
+/// temporary address only its upkeep ([`WINDOW_LINK_CONTEXTS`]), any other
+/// Link everything.
+pub(super) fn link_admits(state: &NodeLoopState, link_id: &[u8; 16], context: u8) -> bool {
+    match state.link_registry.get(link_id).map(|s| s.target_kind) {
+        Some(crate::link::state::LinkTargetKind::Visible { .. }) => {
+            WINDOW_LINK_CONTEXTS.contains(&context)
+        }
+        _ => true,
+    }
+}
+
+/// Close every Link to the temporary address `addr` of a window that ended.
+async fn close_links<T: Transport>(
+    addr: [u8; ADDRESS_LEN],
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let kind = crate::link::state::LinkTargetKind::Visible { dest: addr };
+    for link_id in state.link_registry.ids_of_kind(kind) {
+        super::pq_upgrade::close_link(
+            link_id,
+            None,
+            transport,
+            events_tx,
+            state,
+            "visible window ended",
+        )
+        .await;
     }
 }
 
@@ -205,25 +290,38 @@ pub(super) async fn start<T: Transport>(
         minutes = span.as_secs() / 60,
         "TASK-657: visible window opened"
     );
-    state.visible.window = Some(window);
+    if let Some(old) = state.visible.window.replace(window) {
+        close_links(old.addr, transport, events_tx, state).await;
+    }
     for addr in state.nearby.neighbours() {
         send_beacon(addr, transport, state).await;
     }
 }
 
-/// Close the window now: the identity goes, the address falls silent.
-pub(super) fn stop(events_tx: &Option<EventSink>, state: &mut NodeLoopState) {
-    if state.visible.window.take().is_some() {
+/// Close the window now: the identity goes, the address falls silent, its
+/// Links close.
+pub(super) async fn stop<T: Transport>(
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    if let Some(window) = state.visible.window.take() {
         tracing::info!("TASK-657: visible window closed");
         emit(events_tx, NodeEvent::VisibleWindowEnded);
+        close_links(window.addr, transport, events_tx, state).await;
     }
 }
 
-/// On a tick: a window whose time is over is closed.
-pub(super) fn tick(events_tx: &Option<EventSink>, state: &mut NodeLoopState) {
-    if state.visible.close_if_over(Instant::now()) {
+/// On a tick: a window whose time is over is closed, with its Links.
+pub(super) async fn tick<T: Transport>(
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    if let Some(addr) = state.visible.close_if_over(Instant::now()) {
         tracing::info!("TASK-657: visible window over");
         emit(events_tx, NodeEvent::VisibleWindowEnded);
+        close_links(addr, transport, events_tx, state).await;
     }
 }
 
@@ -238,8 +336,14 @@ pub(super) async fn on_connected<T: Transport>(
     }
 }
 
-/// A beacon from the direct neighbour at `from`.
-pub(super) fn on_beacon(from: TransportAddr, payload: &[u8], events_tx: &Option<EventSink>) {
+/// A beacon from the direct neighbour at `from`: told once per neighbour,
+/// connection and key ([`Heard`]).
+pub(super) fn on_beacon(
+    from: TransportAddr,
+    payload: &[u8],
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
     if payload.len() != BEACON_LEN {
         return;
     }
@@ -254,6 +358,10 @@ pub(super) fn on_beacon(from: TransportAddr, payload: &[u8], events_tx: &Option<
             minutes,
             "TASK-657: beacon with a window out of range dropped"
         );
+        return;
+    }
+    if !state.nearby.heard(from).news(&key, Instant::now()) {
+        tracing::debug!(?from, "TASK-657: beacon already told, or a key too many");
         return;
     }
     tracing::info!(?from, "TASK-657: someone next to this node is visible");
@@ -302,16 +410,40 @@ mod tests {
             sent: VecDeque::new(),
         };
         assert!(visible.answers(&addr, start).is_some());
-        assert!(!visible.close_if_over(start + VISIBLE_DEFAULT - Duration::from_secs(1)));
+        assert_eq!(
+            visible.close_if_over(start + VISIBLE_DEFAULT - Duration::from_secs(1)),
+            None
+        );
         let over = start + VISIBLE_DEFAULT;
         assert!(
             visible.answers(&addr, over).is_none(),
             "the address answers past its window"
         );
-        assert!(visible.close_if_over(over));
+        assert_eq!(visible.close_if_over(over), Some(addr));
         assert!(
             visible.window.is_none(),
             "the temporary identity outlived its window"
+        );
+    }
+
+    /// TASK-657 security review 2: one neighbour's beacons make news once
+    /// per key, and at most [`NEW_KEYS_PER_MINUTE`] new keys a minute.
+    #[test]
+    fn a_neighbour_makes_news_once_per_key_and_few_keys_a_minute() {
+        let start = Instant::now();
+        let mut heard = Heard::default();
+        let key = PrivateIdentity::generate().public_bytes();
+        let told = (0..10).filter(|_| heard.news(&key, start)).count();
+        assert_eq!(told, 1, "one key, told {told} times");
+        let keys: Vec<_> = (0..10)
+            .map(|_| PrivateIdentity::generate().public_bytes())
+            .collect();
+        let told = keys.iter().filter(|k| heard.news(k, start)).count();
+        assert_eq!(told, NEW_KEYS_PER_MINUTE - 1, "fresh keys within a minute");
+        let later = start + BEACON_BUDGET_WINDOW;
+        assert!(
+            heard.news(&key, later),
+            "a minute on, a new key is news again"
         );
     }
 

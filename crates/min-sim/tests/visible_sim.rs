@@ -14,6 +14,11 @@
 //! - `the_beacon_carries_no_name_and_no_permanent_address`: the bytes of the
 //!   beacon on the wire: its length, and neither A's permanent address,
 //!   its identity key nor its name in it.
+//! - `a_visible_link_carries_nothing_of_the_permanent_identity`,
+//!   `the_visible_links_go_with_the_window`,
+//!   `repeated_beacons_from_one_neighbour_make_one_event`,
+//!   `packets_to_the_visible_address_are_not_relayed`: the security review
+//!   of step 1 (items 1–3), each test at its item.
 //! - `explore_beacon_bytes_per_window`: what the window costs on the air per
 //!   neighbour, arm window on / off (`--run-ignored only`).
 
@@ -220,10 +225,18 @@ async fn beacon_key(probe: &mut min_sim::SimInterface) -> [u8; 64] {
 
 /// Spawn `nodes` hidden nodes, let them start, and return the run.
 async fn started(nodes: u32) -> (SimRun, Vec<(NodeId, NodeEvent)>) {
+    started_with(nodes, &hidden).await
+}
+
+/// [`started`] with the nodes' config from `config_fn`.
+async fn started_with(
+    nodes: u32,
+    config_fn: &dyn Fn(NodeId) -> Config,
+) -> (SimRun, Vec<(NodeId, NodeEvent)>) {
     let scenario = scene(nodes);
     let mut run = spawn_scenario(SpawnArgs {
         scenario: &scenario,
-        config_fn: &hidden,
+        config_fn,
     })
     .expect("spawn");
     let mut seen = Vec::new();
@@ -374,4 +387,321 @@ fn beacons_count(wire: &[(PktCtx, Vec<u8>)]) -> usize {
                     .is_ok_and(|d| d.encrypted_token.first() == Some(&0x03))
         })
         .count()
+}
+
+/// The raw neighbour's own Link to A's temporary address `dest` under
+/// `key`: the request, A's proof, the round trip. The Link's id and key.
+async fn visible_link(
+    probe: &mut min_sim::SimInterface,
+    a: min_transport::TransportAddr,
+    dest: [u8; ADDRESS_LEN],
+    key: [u8; 64],
+) -> ([u8; 16], [u8; 64]) {
+    let built = min_node::link::initiator::build_direct_link_request(dest, key);
+    probe
+        .send_to(a, built.lr.to_bytes())
+        .await
+        .expect("link request sent");
+    let lp = tokio::time::timeout(WATCH, async {
+        loop {
+            let Some(TransportEvent::Packet { packet, .. }) = probe.recv().await else {
+                continue;
+            };
+            if let IncomingPacket::LinkProof(lp) = *packet {
+                if lp.link_id == built.pending.expected_link_id {
+                    return lp;
+                }
+            }
+        }
+    })
+    .await
+    .expect("A proves the Link to its temporary address");
+    let link_key = min_node::link::initiator::complete_initiated_link(&built.pending, &lp)
+        .expect("the proof is signed by the temporary key");
+    let link_id = lp.link_id;
+    let rtt = min_node::link::state::build_lrrtt_packet(link_id, &link_key, 0.06);
+    probe
+        .send_to(a, rtt.to_bytes())
+        .await
+        .expect("round trip sent");
+    (link_id, link_key)
+}
+
+/// What came back on one Link: keepalive echoes, `LINKCLOSE`s and anything
+/// else.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct OnLink {
+    echoes: usize,
+    closes: usize,
+    other: Vec<u8>,
+}
+
+/// Listen on `probe` for `span`, counting the packets of `link_id`.
+async fn on_link(probe: &mut min_sim::SimInterface, link_id: [u8; 16], span: Duration) -> OnLink {
+    let mut seen = OnLink::default();
+    let _ = tokio::time::timeout(span, async {
+        while let Some(ev) = probe.recv().await {
+            let TransportEvent::Packet { packet, .. } = ev else {
+                continue;
+            };
+            let IncomingPacket::Data(d) = *packet else {
+                continue;
+            };
+            if d.target.as_link() != Some(&link_id) {
+                continue;
+            }
+            match d.context {
+                min_packet::CONTEXT_KEEPALIVE => seen.echoes += 1,
+                min_packet::CONTEXT_LINKCLOSE => seen.closes += 1,
+                other => seen.other.push(other),
+            }
+        }
+    })
+    .await;
+    seen
+}
+
+/// A keepalive probe on the Link.
+async fn ping(
+    probe: &mut min_sim::SimInterface,
+    a: min_transport::TransportAddr,
+    link_id: [u8; 16],
+    link_key: &[u8; 64],
+) {
+    let pkt = min_node::link::state::build_keepalive_packet(link_id, link_key);
+    probe.send_to(a, pkt.to_bytes()).await.expect("ping sent");
+}
+
+/// A hidden node that relays.
+fn hidden_relay(n: NodeId) -> Config {
+    let mut c = hidden(n);
+    c.transport.mode = min_node::config::TransportMode::On;
+    c
+}
+
+/// A visible A and a raw neighbour with its beacon key: the run, the
+/// events, the neighbour, A's transport address, the window's address and
+/// key.
+async fn visible_with_probe() -> (
+    SimRun,
+    Vec<(NodeId, NodeEvent)>,
+    min_sim::SimInterface,
+    min_transport::TransportAddr,
+    [u8; ADDRESS_LEN],
+    [u8; 64],
+) {
+    visible_with_probe_as(&hidden).await
+}
+
+/// [`visible_with_probe`] with A's config from `config_fn`.
+async fn visible_with_probe_as(
+    config_fn: &dyn Fn(NodeId) -> Config,
+) -> (
+    SimRun,
+    Vec<(NodeId, NodeEvent)>,
+    min_sim::SimInterface,
+    min_transport::TransportAddr,
+    [u8; ADDRESS_LEN],
+    [u8; 64],
+) {
+    let (mut run, mut seen) = started_with(1, config_fn).await;
+    let (probe_id, mut probe) = run.net.add_node();
+    run.net
+        .connect_via(A, probe_id, radio(), InterfaceKind::Ble);
+    let a_addr = loop {
+        match probe.recv().await.expect("the probe hears A") {
+            TransportEvent::Packet { from, .. } => break from,
+            _ => continue,
+        }
+    };
+    be_visible(&run).await;
+    pump(&mut run, Duration::from_secs(1), &mut seen).await;
+    let (dest, _) = window_of(&seen).expect("A opened its window");
+    let key = beacon_key(&mut probe).await;
+    (run, seen, probe, a_addr, dest, key)
+}
+
+/// TASK-657 security review 1: a Link to the temporary address carries the
+/// window's own traffic only. Over it the neighbour asks for the bundle of
+/// A's permanent address and identifies itself; A answers neither (no
+/// Resource, no `LinkIdentified`), while the Link itself is alive (control:
+/// the keepalive is echoed).
+#[tokio::test(start_paused = true)]
+async fn a_visible_link_carries_nothing_of_the_permanent_identity() {
+    let (mut run, mut seen, mut probe, a_addr, dest, key) = visible_with_probe().await;
+    let permanent = run.nodes[A.0 as usize].dest_hash;
+    let (link_id, link_key) = visible_link(&mut probe, a_addr, dest, key).await;
+    ping(&mut probe, a_addr, link_id, &link_key).await;
+    let challenge = min_node::pq_bundle_session::new_pull_challenge();
+    let ask = min_node::pq_bundle_session::seal_split_request(
+        &permanent,
+        min_ratchet::pq_bundle::PqBundleWant::Verify,
+        &challenge,
+        &link_id,
+        min_node::link::state::LinkRole::Initiator,
+        &link_key,
+    );
+    let ask = min_packet::DataPacket::new_for_link(link_id, ask, min_packet::CONTEXT_PQ_BUNDLE_REQ);
+    probe
+        .send_to(a_addr, ask.to_bytes())
+        .await
+        .expect("ask sent");
+    let me = min_identity::PrivateIdentity::generate();
+    let identify = min_node::link::state::build_identify_packet(link_id, &link_key, &me);
+    probe
+        .send_to(a_addr, identify.to_bytes())
+        .await
+        .expect("identify sent");
+    let heard = on_link(&mut probe, link_id, WATCH).await;
+    pump(&mut run, Duration::from_secs(1), &mut seen).await;
+    let identified = seen
+        .iter()
+        .filter(|(n, e)| *n == A && matches!(e, NodeEvent::LinkIdentified { .. }))
+        .count();
+    run.shutdown().await;
+    assert_eq!(
+        heard.echoes, 1,
+        "the Link must be alive, or the scene tests nothing"
+    );
+    assert_eq!(
+        heard.other,
+        Vec::<u8>::new(),
+        "A answered on the temporary Link beyond its keepalive"
+    );
+    assert_eq!(identified, 0, "A took an identity over the temporary Link");
+}
+
+/// How a window ends in a scene.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    /// The person turns it off.
+    Stop,
+    /// Its time runs out.
+    Time,
+}
+
+/// TASK-657 security review 1: when the window ends, every Link to its
+/// address goes with it — A closes it (`LINKCLOSE`) and no longer echoes on
+/// it — whether the person turned the window off or its time ran out.
+#[tokio::test(start_paused = true)]
+async fn the_visible_links_go_with_the_window() {
+    for end in [End::Stop, End::Time] {
+        let (mut run, mut seen, mut probe, a_addr, dest, key) = visible_with_probe().await;
+        let (link_id, link_key) = visible_link(&mut probe, a_addr, dest, key).await;
+        ping(&mut probe, a_addr, link_id, &link_key).await;
+        let open = on_link(&mut probe, link_id, Duration::from_secs(2)).await;
+        match end {
+            End::Stop => run.nodes[A.0 as usize]
+                .cmd_tx
+                .send(NodeCommand::StopVisible)
+                .await
+                .expect("StopVisible accepted"),
+            End::Time => tokio::time::sleep(Duration::from_secs(u64::from(WINDOW_MIN) * 60)).await,
+        }
+        let closing = on_link(&mut probe, link_id, WATCH).await;
+        ping(&mut probe, a_addr, link_id, &link_key).await;
+        let after = on_link(&mut probe, link_id, WATCH).await;
+        pump(&mut run, Duration::from_secs(1), &mut seen).await;
+        run.shutdown().await;
+        assert_eq!(open.echoes, 1, "{end:?}: the Link must be alive first");
+        assert!(
+            seen.iter()
+                .any(|(n, e)| *n == A && matches!(e, NodeEvent::VisibleWindowEnded)),
+            "{end:?}: the window did not end"
+        );
+        assert!(closing.closes >= 1, "{end:?}: A did not close the Link");
+        assert_eq!(after.echoes, 0, "{end:?}: the Link outlived the window");
+    }
+}
+
+/// A raw beacon: kind, `key`, minutes left.
+fn beacon_of(key: [u8; 64]) -> Vec<u8> {
+    let mut payload = vec![0x03];
+    payload.extend_from_slice(&key);
+    payload.push(5);
+    min_packet::DataPacket::new([0x15; ADDRESS_LEN], payload, min_packet::CONTEXT_NEARBY).to_bytes()
+}
+
+/// TASK-657 security review 2: a neighbour repeating its beacon is one
+/// visible neighbour on A's screen, not one event per beacon.
+#[tokio::test(start_paused = true)]
+async fn repeated_beacons_from_one_neighbour_make_one_event() {
+    const REPEATS: usize = 10;
+    let (mut run, mut seen) = started(1).await;
+    let (probe_id, mut probe) = run.net.add_node();
+    run.net
+        .connect_via(A, probe_id, radio(), InterfaceKind::Ble);
+    let a_addr = loop {
+        match probe.recv().await.expect("the probe hears A") {
+            TransportEvent::Packet { from, .. } => break from,
+            _ => continue,
+        }
+    };
+    let key = min_identity::PrivateIdentity::generate().public_bytes();
+    for _ in 0..REPEATS {
+        probe
+            .send_to(a_addr, beacon_of(key))
+            .await
+            .expect("beacon sent");
+    }
+    pump(&mut run, WATCH, &mut seen).await;
+    run.shutdown().await;
+    let told = visible_at(&seen).iter().filter(|(n, _)| *n == A).count();
+    assert_eq!(told, 1, "{REPEATS} copies of one beacon made {told} events");
+}
+
+/// TASK-657 security review 3: a packet to A's temporary address ends at A
+/// — a path request, a Link request and a single packet are not passed on
+/// to A's other neighbour Q, A a relay. Control: a path request for a
+/// stranger's address is passed on, so A does relay. The packets go
+/// [`APART`] from each other, under the relay's burst gate.
+#[tokio::test(start_paused = true)]
+async fn packets_to_the_visible_address_are_not_relayed() {
+    const APART: Duration = Duration::from_secs(5);
+    let (run, _seen, probe, a_addr, dest, key) = visible_with_probe_as(&hidden_relay).await;
+    let (q_id, mut q) = run.net.add_node();
+    run.net.connect_via(A, q_id, radio(), InterfaceKind::Ble);
+    tokio::time::sleep(APART).await;
+    let stranger: [u8; ADDRESS_LEN] = rand::random();
+    let lr = min_node::link::initiator::build_direct_link_request(dest, key).lr;
+    let wires = [
+        PathRequest::new(stranger, rand::random()).to_bytes(),
+        PathRequest::new(dest, rand::random()).to_bytes(),
+        lr.to_bytes(),
+        min_packet::DataPacket::new(dest, vec![0u8; 64], min_packet::CONTEXT_NONE).to_bytes(),
+    ];
+    for wire in wires {
+        probe.send_to(a_addr, wire).await.expect("packet sent");
+        tokio::time::sleep(APART).await;
+    }
+    let mut to_dest = 0usize;
+    let mut to_stranger = 0usize;
+    let _ = tokio::time::timeout(WATCH, async {
+        while let Some(ev) = q.recv().await {
+            let TransportEvent::Packet { packet, .. } = ev else {
+                continue;
+            };
+            let named = match &*packet {
+                IncomingPacket::PathRequest(pr) => Some(pr.target_hash),
+                IncomingPacket::LinkRequest(lr) => Some(lr.destination_hash),
+                IncomingPacket::Data(d) => d.target.as_single().copied(),
+                _ => None,
+            };
+            if named == Some(dest) {
+                to_dest += 1;
+            } else if named == Some(stranger) {
+                to_stranger += 1;
+            }
+        }
+    })
+    .await;
+    run.shutdown().await;
+    assert!(
+        to_stranger >= 1,
+        "A must relay a stranger's path request, or the scene tests nothing"
+    );
+    assert_eq!(
+        to_dest, 0,
+        "A passed on a packet to its own temporary address"
+    );
 }

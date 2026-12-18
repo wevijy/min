@@ -81,6 +81,8 @@ struct Exchange {
     expected: Option<([u8; NEARBY_NONCE_LEN], Expected)>,
     /// The contacts already reported next to this neighbour.
     found: HashSet<[u8; ADDRESS_LEN]>,
+    /// TASK-657: the neighbour's visible-window beacons.
+    heard: super::visible::Heard,
 }
 
 impl Exchange {
@@ -90,6 +92,7 @@ impl Exchange {
             told: None,
             expected: None,
             found: HashSet::new(),
+            heard: Default::default(),
         }
     }
 }
@@ -123,6 +126,12 @@ impl Nearby {
     /// held with, oldest first.
     pub(super) fn neighbours(&self) -> Vec<TransportAddr> {
         self.order.iter().copied().collect()
+    }
+
+    /// TASK-657: the beacons heard from the neighbour at `addr` on this
+    /// connection.
+    pub(super) fn heard(&mut self, addr: TransportAddr) -> &mut super::visible::Heard {
+        &mut self.exchange(addr, false).0.heard
     }
 
     fn forget(&mut self, addr: &TransportAddr) {
@@ -325,7 +334,9 @@ pub(super) async fn on_packet<T: Transport>(
             check(from, theirs, &payload[PART_HEADER..], events_tx, state);
         }
         // TASK-657: a neighbour's visible window.
-        Some(&super::visible::KIND_BEACON) => super::visible::on_beacon(from, payload, events_tx),
+        Some(&super::visible::KIND_BEACON) => {
+            super::visible::on_beacon(from, payload, events_tx, state)
+        }
         _ => tracing::debug!(?from, "TASK-593: malformed nearby packet dropped"),
     }
 }

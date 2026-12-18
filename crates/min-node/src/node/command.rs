@@ -801,7 +801,7 @@ pub(super) async fn handle_command<T: Transport>(
         NodeCommand::BeVisible { minutes } => {
             super::visible::start(minutes, clock, transport, events_tx, state).await
         }
-        NodeCommand::StopVisible => super::visible::stop(events_tx, state),
+        NodeCommand::StopVisible => super::visible::stop(transport, events_tx, state).await,
         NodeCommand::SetPublicCardSecret { secret } => {
             contact::set_public_card_secret(state, clock, secret)
         }
