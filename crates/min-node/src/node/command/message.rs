@@ -305,7 +305,9 @@ pub(in crate::node) async fn push_read_receipt<T: Transport>(
     let path_entry = match state.paths.path_table.get(&peer_hash) {
         Some(p) => p,
         None => {
-            tracing::debug!(
+            // TASK-834: info, as each step of the read tick, so the bug
+            // report's journal says where a receipt stopped.
+            tracing::info!(
                 peer = %hex::encode(peer_hash),
                 "SendReadReceipt: no path — owed until the peer's announce",
             );
@@ -315,7 +317,7 @@ pub(in crate::node) async fn push_read_receipt<T: Transport>(
     let recipient_pub = path_entry.public_identity.clone();
     let now_f64 = clock.unix_secs_f64();
     let signed_lxmf = min_lxmf::build_read_receipt(me, peer_hash, now_f64, read_to_f64);
-    send_opportunistic(
+    let outcome = send_opportunistic(
         transport,
         me,
         peer_hash,
@@ -334,10 +336,10 @@ pub(in crate::node) async fn push_read_receipt<T: Transport>(
         ),
     )
     .await;
-    tracing::debug!(
+    tracing::info!(
         peer = %hex::encode(peer_hash),
-        read_to_f64,
-        "SendReadReceipt: sent opportunistic",
+        ?outcome,
+        "SendReadReceipt: opportunistic",
     );
 }
 

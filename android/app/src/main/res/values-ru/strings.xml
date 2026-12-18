@@ -144,8 +144,7 @@
     <string name="search_syn_app_lock">PIN, пароль, код, отпечаток</string>
     <string name="search_syn_hide_screen">снимок экрана, недавние</string>
     <string name="search_syn_clipboard">буфер обмена</string>
-    <string name="search_syn_read">прочитано, галочки</string>
-    <string name="search_syn_ticks">галочки</string>
+    <string name="search_syn_read">прочитано, галочки, показывать прочитано</string>
     <string name="search_syn_typing">набирает</string>
     <string name="search_syn_screenshot">снимок экрана</string>
     <string name="search_syn_forward">пересылка</string>
@@ -187,8 +186,6 @@
     <string name="iface_wallpaper">Обои чата</string>
     <string name="iface_wallpaper_sub">Фон ленты сообщений</string>
     <string name="iface_text_size">Размер текста сообщений</string>
-    <string name="iface_show_read">Показывать прочитано</string>
-    <string name="iface_show_read_sub">Галочки в ваших чатах</string>
     <!-- IFACE-BACKING: режим темы + пресеты обоев -->
     <string name="iface_theme_system">Как в телефоне</string>
     <string name="iface_theme_light">Светлая</string>

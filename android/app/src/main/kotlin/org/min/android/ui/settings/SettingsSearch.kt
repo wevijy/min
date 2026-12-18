@@ -76,7 +76,6 @@ fun Setting.search(): SettingSearch? = when (this) {
     Setting.HIDE_SCREEN -> SettingSearch(R.string.s_scrsec, R.string.search_syn_hide_screen)
     Setting.CLEAR_CLIPBOARD -> SettingSearch(R.string.s_clip_clear, R.string.search_syn_clipboard)
     Setting.READ_RECEIPTS -> SettingSearch(R.string.s_read_receipts, R.string.search_syn_read)
-    Setting.SHOW_READ -> SettingSearch(R.string.iface_show_read, R.string.search_syn_ticks)
     Setting.TYPING -> SettingSearch(R.string.s_typing, R.string.search_syn_typing)
     Setting.ASK_NO_SCREENSHOTS -> SettingSearch(R.string.s_ask_noss, R.string.search_syn_screenshot)
     Setting.ASK_NO_FORWARD -> SettingSearch(R.string.s_ask_nofwd, R.string.search_syn_forward)

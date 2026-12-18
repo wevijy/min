@@ -627,11 +627,8 @@ fun ChatScreen(
                             // a different toggle on a different screen. A promise that
                             // the person has already read is worth more than code, so the code
                             // is brought in line with the label, not the other way round.
-                            // `sendReadReceipts`
-                            // = a strictly stronger condition: not sending — not
-                            // seeing; `showRead` remains a way to hide the marks
-                            // while still sending them.
-                            showRead = iface.showRead && MinApp.from(ctx).sendReadReceipts,
+                            // TASK-834: the one read setting; not sending — not seeing.
+                            showRead = MinApp.from(ctx).sendReadReceipts,
                             // MSGR-ATTACH-progress: progress of large attachments
                             // (Resource-over-Link). sender-side: `mine` ⇒
                             // sendProgress[sendId]. receiver-side: `!mine` ⇒
@@ -653,7 +650,7 @@ fun ChatScreen(
                             // user's own and goes on the start. The Saved chat
                             // has no listener.
                             voiceUnheard = !isSaved &&
-                                showsUnheardDot(msg, iface.showRead && MinApp.from(ctx).sendReadReceipts),
+                                showsUnheardDot(msg, MinApp.from(ctx).sendReadReceipts),
                             onVoiceStarted = msg.lxmfTimestampF64?.takeIf { !msg.mine && !isSaved }?.let { ts ->
                                 {
                                     nodeVm.messaging.markVoiceHeardHere(peerHashHex, ts)

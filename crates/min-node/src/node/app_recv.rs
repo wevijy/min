@@ -48,15 +48,26 @@ pub(super) fn emit_lxmf_or_apply_receipt(
                 // TASK-541: a receipt that marked no row changes nothing the
                 // UI shows; the reliable lane is unbounded, so a foreign
                 // node must not choose how many of these there are.
-                Ok(0) => debug!("read receipt marked nothing"),
-                Ok(count) => emit(
-                    tx,
-                    NodeEvent::ReadReceiptApplied {
-                        peer_hash: lxmf.source_hash,
-                        read_to_f64,
-                        count,
-                    },
+                // TASK-834: info, as each step of the read tick.
+                Ok(0) => info!(
+                    peer = %hex::encode(lxmf.source_hash),
+                    "read receipt marked nothing"
                 ),
+                Ok(count) => {
+                    info!(
+                        peer = %hex::encode(lxmf.source_hash),
+                        count,
+                        "read receipt applied"
+                    );
+                    emit(
+                        tx,
+                        NodeEvent::ReadReceiptApplied {
+                            peer_hash: lxmf.source_hash,
+                            read_to_f64,
+                            count,
+                        },
+                    )
+                }
                 Err(e) => warn!(error = %e, "outbox_mark_read_to failed (read-receipt drop)"),
             }
             return;

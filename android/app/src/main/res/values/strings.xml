@@ -145,8 +145,7 @@
     <string name="search_syn_app_lock">PIN, password, code, fingerprint</string>
     <string name="search_syn_hide_screen">screen capture, recents</string>
     <string name="search_syn_clipboard">clipboard</string>
-    <string name="search_syn_read">seen, ticks</string>
-    <string name="search_syn_ticks">ticks</string>
+    <string name="search_syn_read">seen, ticks, show read receipts</string>
     <string name="search_syn_typing">writing</string>
     <string name="search_syn_screenshot">screen capture</string>
     <string name="search_syn_forward">forwarding</string>
@@ -188,8 +187,6 @@
     <string name="iface_wallpaper">Chat wallpaper</string>
     <string name="iface_wallpaper_sub">Message feed background</string>
     <string name="iface_text_size">Message text size</string>
-    <string name="iface_show_read">Show read receipts</string>
-    <string name="iface_show_read_sub">Ticks in your chats</string>
     <!-- IFACE-BACKING: theme mode + wallpaper presets -->
     <string name="iface_theme_system">As on the phone</string>
     <string name="iface_theme_light">Light</string>

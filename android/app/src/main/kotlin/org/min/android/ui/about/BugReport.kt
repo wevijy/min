@@ -67,7 +67,7 @@ internal fun load(app: MinApp, pair: PairCode?): Diagnostics {
     val counters = metrics?.let { DiagJournal.metricsLine(it) + "\n" + DiagJournal.txCtxLine(it) }
     val uptimeMs = SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()
     val glass = runCatching { GlassDiagnostics.line(app) }.getOrNull()
-    val header = DiagJournal.header(app.prefs, counters, pair != null, journal, uptimeMs, glass)
+    val header = DiagJournal.header(app.prefs, counters, pair != null, journal, uptimeMs, glass, app.sendReadReceipts)
     return Diagnostics(header = header, journal = journal)
 }
 

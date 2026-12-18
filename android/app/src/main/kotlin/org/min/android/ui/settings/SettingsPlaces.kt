@@ -104,7 +104,6 @@ enum class Setting(val page: SettingsPage) {
     HIDE_SCREEN(SettingsPage.PRIVACY),
     CLEAR_CLIPBOARD(SettingsPage.PRIVACY),
     READ_RECEIPTS(SettingsPage.PRIVACY),
-    SHOW_READ(SettingsPage.PRIVACY),
     TYPING(SettingsPage.PRIVACY),
     ASK_NO_SCREENSHOTS(SettingsPage.PRIVACY),
     ASK_NO_FORWARD(SettingsPage.PRIVACY),

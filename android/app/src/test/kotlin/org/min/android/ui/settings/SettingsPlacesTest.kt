@@ -87,7 +87,8 @@ class SettingsPlacesTest {
         kept(PRIVACY, "Clear copied text after 30 s / 1 min", "CLEAR_CLIPBOARD", SettingsPage.PRIVACY),
         kept(PRIVACY, "Protect chats from screenshots", "ASK_NO_SCREENSHOTS", SettingsPage.PRIVACY),
         kept(PRIVACY, "Read receipts", "READ_RECEIPTS", SettingsPage.PRIVACY),
-        kept(PRIVACY, "Show read receipts", "SHOW_READ", SettingsPage.PRIVACY),
+        // TASK-834 (decided 2026-12-18): merged into Read receipts, one setting as in Telegram.
+        kept(PRIVACY, "Show read receipts", "READ_RECEIPTS", SettingsPage.PRIVACY),
         kept(PRIVACY, "Typing indicator", "TYPING", SettingsPage.PRIVACY),
         kept(PRIVACY, "Ask not to forward my messages", "ASK_NO_FORWARD", SettingsPage.PRIVACY),
         kept(PRIVACY, "Background delivery", "BACKGROUND_DELIVERY", SettingsPage.NOTIFICATIONS),
