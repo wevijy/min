@@ -52,6 +52,24 @@ pub const NEIGHBOUR_PULL_DELAY: Duration = Duration::from_secs(2);
 /// holds for a neighbour that cuts the pause of a failed sync short.
 pub const NEIGHBOUR_PULL_MIN_GAP: Duration = Duration::from_secs(60);
 
+/// TASK-818 (decided 2026-12-17): an owed sync's next attempt is moved up by a
+/// neighbour no more often than this. A neighbour is only a cue that the
+/// node may be in reach again; a link that drops and returns every few
+/// seconds would otherwise buy an attempt, a PQ Link to the node, each time.
+pub const NEIGHBOUR_HASTEN_EVERY: Duration = SYNC_RETRY_MAX;
+
+/// TASK-818: the window of the attempt cap below.
+pub const ATTEMPT_CAP_WINDOW: Duration = Duration::from_secs(60 * 60);
+
+/// TASK-818 (decided 2026-12-17): the worst case of sync attempts in an
+/// [`ATTEMPT_CAP_WINDOW`] once the pause is at its ceiling, with a link that
+/// keeps flapping and a node that refuses every sync. A failed attempt keeps
+/// the pause, so the retries come one per [`SYNC_RETRY_MAX`]; the neighbours
+/// move one up per [`NEIGHBOUR_HASTEN_EVERY`]. An hour holds four of each.
+pub const SYNC_ATTEMPTS_PER_WINDOW_AT_MOST: u64 = ATTEMPT_CAP_WINDOW.as_secs()
+    / SYNC_RETRY_MAX.as_secs()
+    + ATTEMPT_CAP_WINDOW.as_secs() / NEIGHBOUR_HASTEN_EVERY.as_secs();
+
 /// TASK-761: how long after the last sync started an online client pulls
 /// its mailbox again.
 ///
@@ -80,6 +98,9 @@ pub struct SyncDebt {
     /// TASK-818: a neighbour came while a sync was running; if that sync
     /// fails, its retry goes no later than this.
     neighbour_cue: Option<Instant>,
+    /// TASK-818: when the last attempt a neighbour moved up was due, for
+    /// [`NEIGHBOUR_HASTEN_EVERY`].
+    hastened_at: Option<Instant>,
 }
 
 impl Default for SyncDebt {
@@ -92,6 +113,7 @@ impl Default for SyncDebt {
             neighbour_pull_at: None,
             last_started: None,
             neighbour_cue: None,
+            hastened_at: None,
         }
     }
 }
@@ -110,6 +132,7 @@ impl SyncDebt {
         *self = Self {
             neighbour_pull_at: self.neighbour_pull_at,
             last_started: self.last_started,
+            hastened_at: self.hastened_at,
             ..Self::default()
         };
     }
@@ -122,11 +145,14 @@ impl SyncDebt {
     /// TASK-818: a sync already owed is a failed one waiting out its pause,
     /// which grows to [`SYNC_RETRY_MAX`] while the node is out of reach, so
     /// the node's return cost up to 15 minutes. A neighbour is the cue that
-    /// the node may be in reach again: the pause goes back to
-    /// [`SYNC_RETRY_BASE`] and the retry is moved to the same paced pull,
-    /// if that is sooner, and no sooner than [`SYNC_RETRY_BASE`] after the
-    /// last attempt started. A sync still running keeps the pull for its
-    /// retry.
+    /// the node may be in reach again: the retry is moved to the same paced
+    /// pull, if that is sooner, no sooner than [`SYNC_RETRY_BASE`] after the
+    /// last attempt started and [`NEIGHBOUR_HASTEN_EVERY`] after the last
+    /// attempt a neighbour moved up (decided 2026-12-17). The pause is kept:
+    /// if the attempt fails, the next waits as long as it would have, so a
+    /// flapping link and a refusing node cost at most
+    /// [`SYNC_ATTEMPTS_PER_WINDOW_AT_MOST`] attempts an hour. A sync still
+    /// running keeps the pull for its retry.
     pub fn neighbour_came(&mut self, now: Instant) {
         let mut at = now + NEIGHBOUR_PULL_DELAY;
         if let Some(last) = self.neighbour_pull_at {
@@ -139,11 +165,14 @@ impl SyncDebt {
             if let Some(last) = self.last_started {
                 at = at.max(last + SYNC_RETRY_BASE);
             }
-            self.backoff = SYNC_RETRY_BASE;
+            if let Some(last) = self.hastened_at {
+                at = at.max(last + NEIGHBOUR_HASTEN_EVERY);
+            }
             match self.next_at {
                 Some(due) if at < due => {
                     self.next_at = Some(at);
                     self.neighbour_pull_at = Some(at);
+                    self.hastened_at = Some(at);
                 }
                 Some(_) => {}
                 None => self.neighbour_cue = Some(self.neighbour_cue.map_or(at, |c| c.min(at))),
@@ -193,6 +222,7 @@ impl SyncDebt {
                     if cue < at {
                         at = cue.max(now);
                         self.neighbour_pull_at = Some(at);
+                        self.hastened_at = Some(at);
                     }
                 }
                 self.next_at = Some(at);
@@ -318,16 +348,11 @@ mod tests {
         (debt, now)
     }
 
-    /// TASK-818: a neighbour connects while a sync owed since long ago
-    /// waits out its pause at the ceiling. The node is likely in reach
-    /// again: the sync goes after [`NEIGHBOUR_PULL_DELAY`], not up to
-    /// [`SYNC_RETRY_MAX`] later, and a failure of it waits the base pause.
-    #[test]
-    fn a_neighbour_back_in_reach_cuts_the_long_pause() {
-        let (mut debt, ended) = at_the_ceiling(Instant::now());
-        // Back a while into the pause, as in `group_store_forward_sim`
-        // (the last attempt there started 207 s before the return).
-        let back = ended + Duration::from_secs(200);
+    /// A neighbour comes back `secs` into the pause at the ceiling and its
+    /// pull starts the owed sync; returns the debt and the pull's time.
+    fn pulled_by_a_neighbour(start: Instant, secs: u64) -> (SyncDebt, Instant) {
+        let (mut debt, ended) = at_the_ceiling(start);
+        let back = ended + Duration::from_secs(secs);
         assert!(!debt.poll(back, true));
         debt.neighbour_came(back);
         assert!(!debt.poll(back + NEIGHBOUR_PULL_DELAY - Duration::from_secs(1), true));
@@ -337,12 +362,42 @@ mod tests {
             "the return of a neighbour did not start the owed sync"
         );
         debt.started(pulled);
+        (debt, pulled)
+    }
+
+    /// TASK-818 AC#2: a neighbour connects while a sync owed since long ago
+    /// waits out its pause at the ceiling. The node is likely in reach
+    /// again: the sync goes after [`NEIGHBOUR_PULL_DELAY`], not up to
+    /// [`SYNC_RETRY_MAX`] later.
+    #[test]
+    fn a_neighbour_back_in_reach_cuts_the_long_pause() {
+        // Back a while into the pause, as in `group_store_forward_sim`
+        // (the last attempt there started 207 s before the return).
+        let _ = pulled_by_a_neighbour(Instant::now(), 200);
+    }
+
+    /// TASK-818 (decided 2026-12-17): the attempt a neighbour moved up fails,
+    /// and its retry waits the pause the failures grew, the ceiling: a
+    /// failure does not reset the pause, only a finished sync does.
+    #[test]
+    fn a_failure_does_not_reset_the_pause() {
+        let (mut debt, pulled) = pulled_by_a_neighbour(Instant::now(), 200);
         let ended = pulled + Duration::from_secs(1);
-        assert!(!debt.poll(ended, true));
-        assert!(!debt.poll(ended + SYNC_RETRY_BASE - Duration::from_secs(1), true));
+        assert!(!debt.poll(ended, true), "the attempt ended: a pause");
         assert!(
-            debt.poll(ended + SYNC_RETRY_BASE, true),
-            "a failure after the return waited more than the base pause"
+            !debt.poll(ended + SYNC_RETRY_MAX - Duration::from_secs(1), true),
+            "a failure after the neighbour's pull reset the pause"
+        );
+        assert!(debt.poll(ended + SYNC_RETRY_MAX, true));
+        // A finished sync does reset it.
+        debt.started(ended + SYNC_RETRY_MAX);
+        debt.finished();
+        let again = ended + SYNC_RETRY_MAX + Duration::from_secs(1);
+        debt.started(again);
+        let offsets = retry_offsets(&mut debt, again, 2);
+        assert_eq!(
+            offsets,
+            vec![Duration::ZERO, SYNC_RETRY_BASE + Duration::from_secs(1)]
         );
     }
 
@@ -442,6 +497,97 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Starts of a sync the node refuses every time, over `secs` seconds,
+    /// with a neighbour connecting every `flap` seconds from `phase` on
+    /// (`None`: never); each attempt takes `took` seconds. Per start: its
+    /// second and whether the pause was already at its ceiling.
+    fn refused_under_flapping(
+        secs: u64,
+        flap: Option<u64>,
+        phase: u64,
+        took: u64,
+    ) -> Vec<(u64, bool)> {
+        let start = Instant::now();
+        let mut debt = SyncDebt::default();
+        let mut starts = Vec::new();
+        let mut running_until: Option<Instant> = None;
+        for s in 0..secs {
+            let now = start + Duration::from_secs(s);
+            if flap.is_some_and(|f| s >= phase && (s - phase) % f == 0) {
+                debt.neighbour_came(now);
+            }
+            if running_until.is_some_and(|end| now >= end) {
+                running_until = None;
+            }
+            let first = s == 0;
+            if first || debt.poll(now, running_until.is_none()) {
+                starts.push((s, debt.backoff == SYNC_RETRY_MAX));
+                debt.started(now);
+                running_until = Some(now + Duration::from_secs(took));
+            }
+        }
+        starts
+    }
+
+    /// The most starts in any [`ATTEMPT_CAP_WINDOW`] that begins at a start
+    /// `counted` admits.
+    fn most_in_a_window(starts: &[(u64, bool)], counted: impl Fn(&(u64, bool)) -> bool) -> usize {
+        let window = ATTEMPT_CAP_WINDOW.as_secs();
+        starts
+            .iter()
+            .filter(|s| counted(s))
+            .map(|&(from, _)| {
+                starts
+                    .iter()
+                    .filter(|&&(t, _)| t >= from && t < from + window)
+                    .count()
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// TASK-818 AC#3 (decided 2026-12-17): a link that drops and returns at
+    /// any pace, and a node that refuses every sync. Once the pause is at
+    /// its ceiling, no window of [`ATTEMPT_CAP_WINDOW`] holds more than
+    /// [`SYNC_ATTEMPTS_PER_WINDOW_AT_MOST`] attempts. Before the ceiling
+    /// the doubling pause has more by itself (TASK-817), and the
+    /// neighbours add at most one per [`NEIGHBOUR_HASTEN_EVERY`] to it.
+    #[test]
+    fn a_flapping_link_and_a_refusing_node_stay_within_the_hourly_cap() {
+        let run = 4 * ATTEMPT_CAP_WINDOW.as_secs();
+        let hastens = (ATTEMPT_CAP_WINDOW.as_secs() / NEIGHBOUR_HASTEN_EVERY.as_secs()) as usize;
+        let mut worst = (0, 0);
+        for took in [1, 30] {
+            let alone = refused_under_flapping(run, None, 0, took);
+            let ladder = most_in_a_window(&alone, |_| true);
+            // Every pace up to past the ceiling: the worst one comes back
+            // just after each retry the pause allows (924 s for attempts of
+            // a second, 954 s for attempts of 30 s).
+            for flap in 1..=SYNC_RETRY_MAX.as_secs() + 2 * SYNC_RETRY_BASE.as_secs() {
+                for phase in [0, 13] {
+                    let starts = refused_under_flapping(run, Some(flap), phase, took);
+                    let at_ceiling = most_in_a_window(&starts, |&(_, ceiling)| ceiling);
+                    let anywhere = most_in_a_window(&starts, |_| true);
+                    assert!(
+                        at_ceiling as u64 <= SYNC_ATTEMPTS_PER_WINDOW_AT_MOST,
+                        "flap every {flap} s from {phase} s, attempts of {took} s: \
+                         {at_ceiling} in a window at the ceiling: {starts:?}"
+                    );
+                    assert!(
+                        anywhere <= ladder + hastens,
+                        "flap every {flap} s from {phase} s, attempts of {took} s: \
+                         {anywhere} in a window, the pause alone has {ladder}: {starts:?}"
+                    );
+                    worst = (worst.0.max(at_ceiling), worst.1.max(anywhere));
+                }
+            }
+        }
+        assert_eq!(
+            worst.0 as u64, SYNC_ATTEMPTS_PER_WINDOW_AT_MOST,
+            "the storm must reach the cap, or the scene does not test it"
+        );
     }
 
     #[test]

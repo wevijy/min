@@ -67,7 +67,10 @@ const MESSAGE: &[u8] = b"while you were away";
 /// `by_announce`: the world before cards (`met_by_announce`), where B
 /// answers on its permanent address; otherwise A and B met by card only and
 /// B is hidden, its mail filed under the pair's mailbox (TASK-798).
-fn scene_toml(with_node: bool, by_announce: bool, seed: u64) -> String {
+///
+/// `blip`: B is also back for a moment before its return, `(ms before
+/// BACK_AT_MS, ms online)` (TASK-818 probe).
+fn scene_toml(with_node: bool, by_announce: bool, seed: u64, blip: Option<(u64, u64)>) -> String {
     // TASK-798: B uses the node too. The parked copy lies under the pair's
     // mailbox, which only B can name, so B takes it by its own sync; the
     // node no longer pushes it to B's permanent address.
@@ -77,6 +80,14 @@ fn scene_toml(with_node: bool, by_announce: bool, seed: u64) -> String {
     } else {
         "personal_announce = false\nanswers_permanent = false"
     };
+    let blip = blip.map_or(String::new(), |(before, online)| {
+        let on = BACK_AT_MS - before;
+        format!(
+            "[[schedule]]\nat_ms = {on}\naction = \"node_online\"\nnode = 2\n\n\
+             [[schedule]]\nat_ms = {off}\naction = \"node_offline\"\nnode = 2\n",
+            off = on + online
+        )
+    });
     format!(
         r#"
 schema_version = 1
@@ -108,6 +119,7 @@ at_ms = {LEAVE_AT_MS}
 action = "node_offline"
 node = 2
 
+{blip}
 [[schedule]]
 at_ms = {BACK_AT_MS}
 action = "node_online"
@@ -128,12 +140,17 @@ impl Scene {
     }
 
     fn spawn_with(with_node: bool, by_announce: bool) -> Self {
-        Self::spawn_seeded(with_node, by_announce, 1)
+        Self::spawn_seeded(with_node, by_announce, 1, None)
     }
 
-    fn spawn_seeded(with_node: bool, by_announce: bool, seed: u64) -> Self {
-        let loaded =
-            load_scenario_str(&scene_toml(with_node, by_announce, seed)).expect("scene parses");
+    fn spawn_seeded(
+        with_node: bool,
+        by_announce: bool,
+        seed: u64,
+        blip: Option<(u64, u64)>,
+    ) -> Self {
+        let loaded = load_scenario_str(&scene_toml(with_node, by_announce, seed, blip))
+            .expect("scene parses");
         let config_fn = |_id: NodeId| {
             let mut c = Config::default();
             if by_announce {
@@ -379,7 +396,9 @@ fn a_hidden_member_pulls_the_parked_copy_from_its_mailbox() {
 }
 
 /// TASK-818 AC#1 probe (`SEEDS=1,2,3`): when hidden B gets the copy after it is back, and what B
-/// heard after it was back (neighbours, the node's announces, its syncs).
+/// heard after it was back (neighbours, the node's announces, its syncs). `BLIP=before_ms,online_ms`:
+/// B is also back for a moment that long before its return (the price of the rework: a neighbour
+/// moves an attempt up once per `NEIGHBOUR_HASTEN_EVERY`).
 #[test]
 #[ignore = "measurement, run by hand"]
 #[allow(clippy::print_stdout)]
@@ -389,16 +408,26 @@ fn explore_return_delay() {
         .split(',')
         .map(|s| s.parse().expect("seed"))
         .collect();
+    let blip: Option<(u64, u64)> = std::env::var("BLIP").ok().map(|v| {
+        let (before, online) = v.split_once(',').expect("BLIP=before_ms,online_ms");
+        (
+            before.parse().expect("before_ms"),
+            online.parse().expect("online_ms"),
+        )
+    });
     let handles: Vec<_> = seeds
         .into_iter()
         .map(|seed| {
             std::thread::spawn(move || {
-                let scene =
-                    block_on_paused(async { Scene::spawn_seeded(true, false, seed).play().await });
+                let scene = block_on_paused(async {
+                    Scene::spawn_seeded(true, false, seed, blip).play().await
+                });
                 let node = scene.dest(NODE);
                 let mut lines = Vec::new();
                 for (who, at, ev) in &scene.log {
-                    if *who != MEMBER || *at < LEAVE_AT_MS {
+                    // From one pause at the ceiling before B was first back.
+                    let back = blip.map_or(BACK_AT_MS, |(before, _)| BACK_AT_MS - before);
+                    if *who != MEMBER || *at + (SYNC_RETRY_MAX.as_millis() as u64) < back {
                         continue;
                     }
                     let what = match ev {

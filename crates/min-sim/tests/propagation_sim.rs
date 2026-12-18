@@ -659,3 +659,109 @@ fn a_stamped_upload_does_not_ride_the_named_sync_link() {
     );
     assert_eq!(a.client_link_reused, 0, "the upload rode the sync's Link");
 }
+
+/// TASK-818: what one mailbox sync attempt of client A costs on the air, by
+/// arm: the node gone (`unreachable`), the node admitting nobody
+/// (`refuses`, `PropagationAdmission::AllowList` with an empty list), and a
+/// node that answers with an empty mailbox (`nothing to fetch`). Bytes are
+/// every transmission of the scene, both directions, once per transmission,
+/// without announces and path requests; split at A's `Linking` events.
+#[test]
+#[ignore = "measurement, run by hand"]
+#[allow(clippy::print_stdout)]
+fn explore_sync_attempt_bytes() {
+    use min_node::{NodeEvent, PropagationSyncStatus as Sync};
+    use min_sim::{PktCtx, ScheduledAction, ScheduledEvent};
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    const WINDOW_MS: u64 = 300_000;
+    for arm in ["unreachable", "refuses", "nothing to fetch"] {
+        let mut loaded = load_scenario_str(SCENARIO).expect("scenario parses");
+        loaded.scenario.schedule.clear();
+        loaded.scenario.duration_ms = WINDOW_MS;
+        loaded
+            .scenario
+            .propagation
+            .as_mut()
+            .expect("scene with a node")
+            .nodes[0]
+            .clients
+            .retain(|id| *id == NodeId(0));
+        if arm == "unreachable" {
+            loaded.scenario.schedule.push(ScheduledEvent {
+                at_ms: 6,
+                action: ScheduledAction::NodeOffline { id: NodeId(1) },
+            });
+        }
+        let loaded = &loaded;
+        let config_fn = |id: NodeId| {
+            let mut config = min_sim::runner::node_config(loaded, id);
+            if arm == "refuses" && id == NodeId(1) {
+                config.propagation.admission = min_node::config::PropagationAdmission::AllowList;
+                config.propagation.allowed_uploaders.clear();
+            }
+            config
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("paused runtime");
+        runtime.block_on(async {
+            let mut run = min_sim::spawn_scenario(min_sim::SpawnArgs {
+                scenario: &loaded.scenario,
+                config_fn: &config_fn,
+            })
+            .expect("scene spawn");
+            run.net.tap_wire();
+            let mut cuts: Vec<(u64, usize)> = Vec::new();
+            let mut outcomes: Vec<String> = Vec::new();
+            let window = tokio::time::sleep(Duration::from_millis(WINDOW_MS));
+            tokio::pin!(window);
+            loop {
+                tokio::select! {
+                    _ = &mut window => break,
+                    ev = run.next_event() => {
+                        let Some((node, at_ms, event)) = ev else { break };
+                        if node != NodeId(0) {
+                            continue;
+                        }
+                        if let NodeEvent::PropagationSyncState { status } = event {
+                            match status {
+                                Sync::Linking => {
+                                    cuts.push((at_ms, run.net.tapped_wire().len()));
+                                }
+                                Sync::Requested => {}
+                                other => outcomes.push(format!("{at_ms} ms {other:?}")),
+                            }
+                        }
+                    }
+                }
+            }
+            let wire = run.net.tapped_wire();
+            let _ = run.shutdown().await;
+            let counted = |ctx: &PktCtx| {
+                !matches!(
+                    ctx,
+                    PktCtx::Announce | PktCtx::PathRequest | PktCtx::PathResponse
+                )
+            };
+            println!("ARM {arm}: {} attempts in {WINDOW_MS} ms", cuts.len());
+            for o in &outcomes {
+                println!("  outcome {o}");
+            }
+            for (i, (at, from)) in cuts.iter().enumerate() {
+                let to = cuts.get(i + 1).map_or(wire.len(), |c| c.1);
+                let mut by_ctx: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+                for (ctx, bytes) in wire[*from..to].iter().filter(|(c, _)| counted(c)) {
+                    let e = by_ctx.entry(format!("{ctx:?}")).or_default();
+                    e.0 += 1;
+                    e.1 += bytes.len() as u64;
+                }
+                let total: u64 = by_ctx.values().map(|v| v.1).sum();
+                println!("  attempt {i} at {at} ms: {total} B {by_ctx:?}");
+            }
+        });
+    }
+}
