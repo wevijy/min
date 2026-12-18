@@ -152,6 +152,22 @@ class BleRadioManager(
     /** TASK-635: central connections already reported up, against a second `STATE_CONNECTED`. */
     private val centralConnects = CentralConnects()
 
+    /** TASK-832: central links (address) whose GATT cache was refreshed after a miss. */
+    private val refreshedLinks: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** TASK-832: when each central link's discovery was asked for, for the miss line. */
+    private val discoveryAskedAt = ConcurrentHashMap<String, Long>()
+
+    /**
+     * TASK-832: whether this start's scan reported a Min peer yet. The Redmi
+     * of the 2026-12-18 run never dialled in 37 minutes, and nothing told a
+     * scan that sees no one from one whose results are all skipped.
+     */
+    private val scanSeenPeer = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** TASK-832: dials paused to peers whose service was missing. */
+    private val missingService = MissingServiceBackoff(MISSING_SERVICE_BASE_MS, MISSING_SERVICE_CAP_MS)
+
     @Volatile
     private var started = false
 
@@ -238,6 +254,10 @@ class BleRadioManager(
         pendingMtu.clear()
         dialing.clear()
         centralConnects.clear()
+        refreshedLinks.clear()
+        discoveryAskedAt.clear()
+        missingService.clear()
+        scanSeenPeer.set(false)
         pendingChallengeNonce.clear()
         pendingPeerId.clear()
         centralQueues.values.forEach { it.close() }
@@ -517,6 +537,20 @@ class BleRadioManager(
     }
 
     private val gattServerCallback = object : BluetoothGattServerCallback() {
+        /**
+         * TASK-832: `addService` answers here. A refused service would leave
+         * the advertisement up over a server with no Min service, and every
+         * peer's discovery would find none; its status was never looked at.
+         */
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+            if (service.uuid != SERVICE_UUID) return
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                Timber.i("BLE peripheral: service added chars=%d", service.characteristics.size)
+            } else {
+                Timber.w("BLE peripheral: service refused status=%d", status)
+            }
+        }
+
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(
             device: BluetoothDevice,
@@ -1027,6 +1061,9 @@ class BleRadioManager(
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val device = result.device
             val addr = device.address ?: return
+            if (scanSeenPeer.compareAndSet(false, true)) {
+                Timber.i("BLE central: scan sees a Min peer")
+            }
             // `BLE-MAC-ARBITRATION-DEAD`: here stood an ordering by MAC
             // ("the smaller one initiates connect"), taken from `_select_peers_to_connect` in
             // ble-reticulum. On Android it is not an arbitration but a lottery:
@@ -1059,6 +1096,7 @@ class BleRadioManager(
                 }
                 return
             }
+            if (!missingService.mayDial(addr, SystemClock.elapsedRealtime())) return
             if (dialing.putIfAbsent(addr, true) != null) return
             Timber.i("BLE central: dial addr=%s links=%d", pseud(addr), dialing.size + centralGatts.size)
             // TASK-277: a dial the stack refused leaves no callback to clear
@@ -1091,6 +1129,67 @@ class BleRadioManager(
     }
 
 
+    /** TASK-832: [BluetoothGatt.discoverServices], timed for the miss line. */
+    @SuppressLint("MissingPermission")
+    private fun discover(gatt: BluetoothGatt) {
+        discoveryAskedAt[gatt.device.address] = SystemClock.elapsedRealtime()
+        gatt.discoverServices()
+    }
+
+    /**
+     * TASK-832: discovery found no Identity-char. The line says what it found,
+     * in numbers and flags the journal keeps: how many services, whether ours
+     * is among them and how many characteristics it has, and how long the
+     * discovery took — under one ATT round trip it came from the stack's
+     * cache, not from the peer. Then [missingServiceStep]: the first miss on a
+     * link asks the peer again past the cache, a second gives way and pauses
+     * the peer's dials ([MissingServiceBackoff]).
+     */
+    @SuppressLint("MissingPermission")
+    private fun onIdentityCharMissing(gatt: BluetoothGatt) {
+        val addr = gatt.device.address
+        val services = gatt.services.orEmpty()
+        val ours = gatt.getService(SERVICE_UUID)
+        val askedAt = discoveryAskedAt[addr]
+        val refreshed = addr in refreshedLinks
+        Timber.w(
+            "BLE central: no Identity-char services=%d min_service=%b min_chars=%d discovery_ms=%d refreshed=%b addr=%s",
+            services.size,
+            ours != null,
+            ours?.characteristics?.size ?: 0,
+            askedAt?.let { SystemClock.elapsedRealtime() - it } ?: -1L,
+            refreshed,
+            pseud(addr),
+        )
+        val taken = !refreshed && refreshGattCache(gatt)
+        when (missingServiceStep(refreshedOnThisLink = refreshed, refreshTaken = taken)) {
+            MissingServiceStep.REFRESH_AND_REDISCOVER -> {
+                refreshedLinks.add(addr)
+                Timber.i("BLE central: GATT cache dropped, discovering again addr=%s", pseud(addr))
+                scope.launch {
+                    delay(REFRESH_SETTLE_MS)
+                    runCatching { discover(gatt) }
+                        .onFailure { Timber.w(it, "BLE central: discovery after refresh failed") }
+                }
+            }
+            MissingServiceStep.DISCONNECT_AND_BACK_OFF -> {
+                missingService.missed(addr, SystemClock.elapsedRealtime())
+                Timber.w("BLE central: no Min service — disconnecting, dials paused addr=%s", pseud(addr))
+                runCatching { gatt.disconnect() }
+            }
+        }
+    }
+
+    /**
+     * TASK-832: drop the stack's cached GATT table of the peer
+     * (`BluetoothGatt.refresh`, hidden API reached by reflection). `false`
+     * when the stack refuses it or the method is not there.
+     */
+    private fun refreshGattCache(gatt: BluetoothGatt): Boolean =
+        runCatching { gatt.javaClass.getMethod("refresh").invoke(gatt) as? Boolean ?: false }
+            .onFailure { Timber.w("BLE central: GATT refresh unavailable: %s", it.javaClass.simpleName) }
+            .getOrDefault(false)
+
     private val gattClientCallback = object : android.bluetooth.BluetoothGattCallback() {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(
@@ -1114,6 +1213,8 @@ class BleRadioManager(
                     }
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     centralConnects.gone(gatt.device.address)
+                    refreshedLinks.remove(gatt.device.address)
+                    discoveryAskedAt.remove(gatt.device.address)
                     centralQueues.remove(gatt.device.address)?.close()
                     centralPreClaimDropLogged.remove(gatt.device.address)
                     val peerHex = centralDisconnectCleanup(
@@ -1148,7 +1249,7 @@ class BleRadioManager(
             Timber.i("BLE central: MTU mtu=%d status=%d addr=%s", mtu, status, pseud(gatt.device.address))
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 pendingMtu[gatt.device.address] = mtu.coerceIn(MIN_MTU, MAX_MTU)
-                gatt.discoverServices()
+                discover(gatt)
                 return
             }
             // MTU negotiation failed — we work on the default MTU and
@@ -1169,7 +1270,7 @@ class BleRadioManager(
                 runCatching { gatt.disconnect() }
                 return
             }
-            gatt.discoverServices()
+            discover(gatt)
         }
 
         @SuppressLint("MissingPermission")
@@ -1182,10 +1283,10 @@ class BleRadioManager(
             val idCh = gatt.getService(SERVICE_UUID)
                 ?.getCharacteristic(IDENTITY_CHAR_UUID)
             if (idCh == null) {
-                Timber.w("BLE central: no Identity-char — disconnecting")
-                runCatching { gatt.disconnect() }
+                onIdentityCharMissing(gatt)
                 return
             }
+            missingService.found(gatt.device.address)
             // Android central: an explicit read of the Identity char (there is no
             // analogue: without it the peripheral's identity is unknown at connect).
             gatt.readCharacteristic(idCh)
@@ -1658,6 +1759,23 @@ class BleRadioManager(
          * revisiting it is the count of `status=133` in the log on a dense bench.
          */
         const val MAX_CENTRAL_LINKS = 4
+
+        /**
+         * TASK-832: the first pause of dials to a peer whose service is
+         * missing, doubled with each miss in a row ([MissingServiceBackoff]).
+         * The scan redials such a peer every ~6.5 s without it.
+         */
+        const val MISSING_SERVICE_BASE_MS = 30_000L
+
+        /** TASK-832: the longest such pause; the peer is still dialled after it. */
+        const val MISSING_SERVICE_CAP_MS = 600_000L
+
+        /**
+         * TASK-832: the wait between the GATT cache refresh and the next
+         * discovery; the refresh is queued in the stack, and a discovery asked
+         * at once may still be served from the old table.
+         */
+        const val REFRESH_SETTLE_MS = 600L
         const val MIN_MTU = 23
         const val MAX_MTU = 517
 

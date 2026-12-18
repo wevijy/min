@@ -409,3 +409,63 @@ internal fun <G : Any> takePeersDownOnStop(
 /** The inverse of [bleIdHex]; `null` for a string that is not hex of whole bytes. */
 internal fun String.bleIdBytes(): ByteArray? =
     if (length % 2 != 0) null else runCatching { chunked(2).map { it.toInt(16).toByte() }.toByteArray() }.getOrNull()
+
+/** TASK-832: what a central does when discovery finds no Min Identity-char. */
+internal enum class MissingServiceStep {
+    /** Drop the stack's cached table of the peer and discover again on the same link. */
+    REFRESH_AND_REDISCOVER,
+
+    /** The peer's own table lacks the service: disconnect and pause its dials ([MissingServiceBackoff]). */
+    DISCONNECT_AND_BACK_OFF,
+}
+
+/**
+ * TASK-832: the first miss on a link may be the Android GATT cache, not the
+ * peer: the phone run of 2026-12-18 had every verdict 2–29 ms after the MTU
+ * exchange, under one ATT round trip, so no discovery went on air. Asked
+ * again once per link ([refreshTaken]: the stack accepted the refresh), and
+ * a miss after that is the peer's.
+ */
+internal fun missingServiceStep(refreshedOnThisLink: Boolean, refreshTaken: Boolean): MissingServiceStep =
+    if (!refreshedOnThisLink && refreshTaken) {
+        MissingServiceStep.REFRESH_AND_REDISCOVER
+    } else {
+        MissingServiceStep.DISCONNECT_AND_BACK_OFF
+    }
+
+/**
+ * TASK-832: dials to a peer whose service is missing pause, [baseMs] after
+ * the first miss and twice as long after each miss in a row, up to [capMs];
+ * the peer is never cut off for good. A found service ([found]) clears it.
+ * Without it the scan redialled such a peer every ~6.5 s (344 dials in 26
+ * minutes of the 2026-12-18 run), each an ACL and a GATT client on the air.
+ */
+internal class MissingServiceBackoff(private val baseMs: Long, private val capMs: Long) {
+    private class Miss(val streak: Int, val untilMs: Long)
+
+    private val misses = java.util.concurrent.ConcurrentHashMap<String, Miss>()
+
+    /** Whether the scan may dial [addr] at [nowMs]. */
+    fun mayDial(addr: String, nowMs: Long): Boolean = misses[addr]?.let { nowMs >= it.untilMs } ?: true
+
+    /** [addr] was dialled and still had no service, at [nowMs]. */
+    fun missed(addr: String, nowMs: Long) {
+        misses.compute(addr) { _, prev ->
+            val streak = (prev?.streak ?: 0) + 1
+            val shift = (streak - 1).coerceAtMost(MAX_DOUBLINGS)
+            Miss(streak, nowMs + (baseMs shl shift).coerceAtMost(capMs))
+        }
+    }
+
+    /** [addr] showed the service: its dials are free again. */
+    fun found(addr: String) {
+        misses.remove(addr)
+    }
+
+    fun clear() = misses.clear()
+
+    private companion object {
+        /** More doublings than any cap needs; keeps the shift clear of overflow. */
+        const val MAX_DOUBLINGS = 20
+    }
+}
