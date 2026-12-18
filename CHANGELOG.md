@@ -47,6 +47,9 @@ a user or a packager would care about.
   when the node has lost its data.
 - Files transfer faster: a fast connection reaches full speed sooner, and
   slower links send more of a file per round trip.
+- New messages notify with Min's own short sound.
+- The glass bars stay glass when the phone's contrast is set to medium; only
+  high contrast or outline text makes them solid.
 
 ### Added
 - Tapping a contact's photo on their card, or your own on your profile, opens it
@@ -62,6 +65,8 @@ a user or a packager would care about.
 - A file download no longer stands still for about 15 seconds when a single
   request on the way is lost, and no longer pauses when the confirmation of
   a received part is lost.
+- Your own photo in Settings and on your profile is sharp instead of
+  pixelated.
 
 ## [0.0.20] — 2026-12-14
 
