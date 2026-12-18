@@ -68,6 +68,15 @@ impl Transport for MemoryTransport {
             .is_ok();
         async move {
             if flooded {
+                // TASK-819: spend the task's budget as a tokio channel does.
+                // Every real transport hands its events out of an `mpsc`, so
+                // a flood makes the loop yield every so many packets. A
+                // flood that never yields holds a worker for its whole run:
+                // when that worker held the timer driver, the test's own
+                // `sleep` did not fire until the flood ran dry, and the test
+                // acted on a loop with nothing left (7 of 1000 runs under a
+                // 2:1 CPU load, none of 2000 with the budget spent).
+                tokio::task::coop::consume_budget().await;
                 return Some(TransportEvent::PeerDisconnected(FLOOD_ADDR));
             }
             self.rx.recv().await
