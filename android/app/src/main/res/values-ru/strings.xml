@@ -1559,4 +1559,25 @@
     <string name="nodes_mail_here">Хранить мою почту здесь</string>
     <string name="nodes_heard">Найден в сети</string>
     <string name="nodes_not_heard">Не слышен</string>
+    <!-- TASK-657: «Быть видимым» на экране «Рядом». -->
+    <string name="visible_title">Быть видимым</string>
+    <string name="visible_hint">На 10 минут люди рядом по Bluetooth и Wi-Fi увидят код. Имени не будет.</string>
+    <string name="visible_start">Быть видимым · 10 мин</string>
+    <plurals name="visible_on_title">
+        <item quantity="one">Вы видимы · ещё %1$d мин</item>
+        <item quantity="few">Вы видимы · ещё %1$d мин</item>
+        <item quantity="many">Вы видимы · ещё %1$d мин</item>
+        <item quantity="other">Вы видимы · ещё %1$d мин</item>
+    </plurals>
+    <string name="visible_code_label">Ваш код: %1$s</string>
+    <string name="visible_on_hint">Покажите код тому, кто рядом: такой же код у него на экране — это вы.</string>
+    <string name="visible_stop">Выключить раньше</string>
+    <string name="visible_someone">Кто-то рядом · %1$s</string>
+    <plurals name="visible_someone_left">
+        <item quantity="one">видим ещё %1$d мин</item>
+        <item quantity="few">видим ещё %1$d мин</item>
+        <item quantity="many">видим ещё %1$d мин</item>
+        <item quantity="other">видим ещё %1$d мин</item>
+    </plurals>
+    <string name="visible_failed">Не получилось стать видимым: сеть выключена.</string>
 </resources>

@@ -891,6 +891,9 @@ async fn on_announce<T: Transport>(
             // bytes, and the address is plain in the LR — an upgrade would
             // hide nothing, so the channel key has no M2 to sign.
             crate::link::state::LinkTargetKind::Channel { .. } => false,
+            // TASK-657: no M2 under the node's own identity on the
+            // temporary address.
+            crate::link::state::LinkTargetKind::Visible { .. } => false,
         },
         enabled: state.link_pq.enabled(),
         has_tb: session.pq.tb.is_some(),

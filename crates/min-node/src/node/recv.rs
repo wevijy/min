@@ -80,6 +80,47 @@ pub(super) async fn on_path_request<T: Transport>(
         tracing::debug!(?from, "PathRequest for the permanent address → silent");
         return;
     }
+    // TASK-657: the temporary address of an open visible window answers a
+    // direct Wi-Fi or Bluetooth neighbour, and nobody once the window ends.
+    if let Some(key) = state
+        .visible
+        .answers(&pr.target_hash, tokio::time::Instant::now())
+    {
+        if !super::nearby::takes(&from)
+            || !state
+                .announce
+                .path_answer_rl
+                .allow(from, pr.target_hash, now_pr)
+        {
+            tracing::debug!(?from, "TASK-657: visible path answer skipped");
+            return;
+        }
+        let raw = crate::handlers::announce_wire_observed(
+            &crate::handlers::build_rendezvous_path_response(
+                key,
+                pr.target_hash,
+                my_lxmf_dest.name_hash,
+                clock,
+            ),
+            "path-response",
+        );
+        let bytes = raw.len() as u64;
+        if state.announce.announce_limiter.can_send(now_pr, bytes) {
+            match transport.send_to(from, raw).await {
+                Ok(()) => {
+                    state.announce.announce_limiter.record_sent(now_pr, bytes);
+                    tracing::info!(
+                        ?from,
+                        "TASK-657: PathRequest for the visible address → answered"
+                    );
+                }
+                Err(e) => {
+                    tracing::debug!(?from, error = %e, "TASK-657: visible path answer send failed")
+                }
+            }
+        }
+        return;
+    }
     let for_delivery = own == Some(OwnKind::Delivery);
     let for_propagation = own == Some(OwnKind::Propagation);
     // TASK-598: a contact looks for us on the address of our pair. The
@@ -263,7 +304,8 @@ struct NodeEnds<'a> {
 
 impl crate::relay::OwnEnds for NodeEnds<'_> {
     /// Our delivery and propagation addresses, the rendezvous addresses we
-    /// listen on and the channels we host.
+    /// listen on, the channels we host and the temporary address of an open
+    /// visible window (TASK-657).
     fn is_our_address(&self, dest: &[u8; ADDRESS_LEN]) -> bool {
         OwnDests {
             delivery: self.lxmf,
@@ -273,6 +315,11 @@ impl crate::relay::OwnEnds for NodeEnds<'_> {
             self.state.channels.hosts(d)
         })
         .is_some()
+            || self
+                .state
+                .visible
+                .answers(dest, tokio::time::Instant::now())
+                .is_some()
     }
 
     /// A Link in the registry, or one we are raising: the same pending
@@ -460,10 +507,18 @@ pub(super) async fn on_packet<T: Transport>(
             // TASK-812: what a message this packet delivers is stamped with.
             state.arrival = Some(super::state::arrival_of(&from, data.hops));
             if let Some(link_id) = data.target.as_link().copied() {
-                // `LINK-PQ-UPGRADE`: the quarantine and the
-                // upgrade's own `0x13` come before every
-                // other dispatch (§3.6 I2).
-                if pq_upgrade::intercept(&data, link_id, env, transport, state).await {
+                // TASK-657: a Link to the temporary address carries its
+                // own upkeep only, before any dispatch can answer for the
+                // permanent identity. `LINK-PQ-UPGRADE`: the quarantine and
+                // the upgrade's own `0x13` come before every other dispatch
+                // (§3.6 I2).
+                if !super::visible::link_admits(state, &link_id, data.context) {
+                    tracing::debug!(
+                        link_id = %hex::encode(link_id),
+                        context = data.context,
+                        "TASK-657: not the window's traffic on its Link, dropped"
+                    );
+                } else if pq_upgrade::intercept(&data, link_id, env, transport, state).await {
                     // Consumed by the upgrade.
                     // A-S4c2: RATCHET-context peek BEFORE the Resource
                     // (the new dedicated 0x10, which does not overlap).

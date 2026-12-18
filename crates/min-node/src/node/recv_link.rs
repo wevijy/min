@@ -268,7 +268,11 @@ pub(super) async fn on_link_request<T: Transport>(
         .kind_among(&lr.destination_hash, &state.rendezvous, |d| {
             state.channels.hosts(d)
         })
-        .is_some();
+        .is_some()
+        || state
+            .visible
+            .answers(&lr.destination_hash, tokio::time::Instant::now())
+            .is_some();
     // TASK-592: a `LinkProof` on the permanent address would tell whoever
     // holds the address and the key that their owner is in reach.
     let silent = !config.announce.answers_permanent
@@ -439,7 +443,11 @@ pub(super) async fn on_link_request<T: Transport>(
             .channels
             .key_for(&lr.destination_hash)
             .map(crate::handlers::AnswerKey::Channel)
-            .or(rendezvous_answer),
+            .or(rendezvous_answer)
+            .or(state
+                .visible
+                .answers(&lr.destination_hash, tokio::time::Instant::now())
+                .map(crate::handlers::AnswerKey::Visible)),
         transport,
         from,
         &mut state.link_registry,

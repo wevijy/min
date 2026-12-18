@@ -150,6 +150,14 @@ pub enum LinkTargetKind {
         /// The channel address the Link is bound to.
         dest: [u8; min_identity::ADDRESS_LEN],
     },
+    /// TASK-657: a Link to the temporary address of this node's visible
+    /// window, answered with the window's key. Its upgrade is refused
+    /// until the request it will carry is built: the node's own identity
+    /// must not sign on it.
+    Visible {
+        /// The temporary address.
+        dest: [u8; min_identity::ADDRESS_LEN],
+    },
 }
 
 /// `LINK-PQ-UPGRADE` §3.6: the stage of an upgrade in flight. The I stages
@@ -1051,6 +1059,15 @@ impl LinkRegistry {
         if self.sessions.contains_key(&link_id) {
             self.period_ends.insert(link_id, at);
         }
+    }
+
+    /// TASK-657: the Links whose target is `kind`.
+    pub fn ids_of_kind(&self, kind: LinkTargetKind) -> Vec<[u8; LINK_ID_LEN]> {
+        self.sessions
+            .iter()
+            .filter(|(_, s)| s.target_kind == kind)
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     /// TASK-600: Links on a pair's rendezvous address with no period end

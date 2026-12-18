@@ -864,6 +864,24 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             is NodeEvent.PeerDisconnected -> {
                 // TASK-406: a neighbour whose link went leaves Nearby at once.
                 if (nearbyRoster.onDisconnected(ev.addr)) publish()
+                // TASK-657: so does its visible window.
+                _state.update { st ->
+                    if (st.visibleNearby.none { it.addr == ev.addr }) st
+                    else st.copy(visibleNearby = st.visibleNearby.filterNot { it.addr == ev.addr })
+                }
+            }
+            is NodeEvent.VisibleWindow ->
+                _state.update { it.copy(visible = VisibleWindowUi(ev.code, ev.untilUnixMs.toLong())) }
+            is NodeEvent.VisibleWindowEnded -> _state.update { it.copy(visible = null) }
+            is NodeEvent.VisibleNearby -> _state.update {
+                it.copy(
+                    visibleNearby = it.visibleNearby.withVisible(
+                        ev.addr,
+                        ev.code,
+                        ev.minutesLeft.toInt(),
+                        System.currentTimeMillis(),
+                    ),
+                )
             }
             is NodeEvent.AnnounceReceived -> {
                 val name = ev.appData.ifBlank { ev.destinationHashHex.take(8) }
@@ -1252,10 +1270,36 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearError() = _state.update { it.copy(error = null) }
 
+    /**
+     * TASK-657: open a visible window of [minutes]; the core answers with
+     * `VisibleWindow`, which shows the code. A refusal (the node is not
+     * running) says so through the notice host.
+     */
+    fun beVisible(minutes: Int = VISIBLE_DEFAULT_MINUTES) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { getApplication<MinApp>().nodeRepository.beVisible(minutes.toUInt()) }
+                .onFailure { e ->
+                    Timber.w(e, "beVisible failed")
+                    _state.update { it.copy(error = R.string.visible_failed) }
+                }
+        }
+    }
+
+    /** TASK-657: close the visible window now («Выключить раньше»). */
+    fun stopVisible() {
+        _state.update { it.copy(visible = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { getApplication<MinApp>().nodeRepository.stopVisible() }
+                .onFailure { e -> Timber.w(e, "stopVisible failed") }
+        }
+    }
+
     /** TASK-554: show [error] through the notice host, like a failed action. */
     fun showError(@StringRes error: Int) = _state.update { it.copy(error = error) }
 
     private companion object {
+        /** TASK-657: the window «Быть видимым» opens by default (decided 2026-12-16). */
+        const val VISIBLE_DEFAULT_MINUTES = 10
         const val HISTORY_LIMIT = 500u
 
         // MSGR-TYPING:

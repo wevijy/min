@@ -81,6 +81,8 @@ struct Exchange {
     expected: Option<([u8; NEARBY_NONCE_LEN], Expected)>,
     /// The contacts already reported next to this neighbour.
     found: HashSet<[u8; ADDRESS_LEN]>,
+    /// TASK-657: the neighbour's visible-window beacons.
+    heard: super::visible::Heard,
 }
 
 impl Exchange {
@@ -90,6 +92,7 @@ impl Exchange {
             told: None,
             expected: None,
             found: HashSet::new(),
+            heard: Default::default(),
         }
     }
 }
@@ -119,6 +122,18 @@ impl Nearby {
         (self.peers.get_mut(&addr).expect("just held"), new)
     }
 
+    /// TASK-657: the direct Wi-Fi and Bluetooth neighbours an exchange is
+    /// held with, oldest first.
+    pub(super) fn neighbours(&self) -> Vec<TransportAddr> {
+        self.order.iter().copied().collect()
+    }
+
+    /// TASK-657: the beacons heard from the neighbour at `addr` on this
+    /// connection.
+    pub(super) fn heard(&mut self, addr: TransportAddr) -> &mut super::visible::Heard {
+        &mut self.exchange(addr, false).0.heard
+    }
+
     fn forget(&mut self, addr: &TransportAddr) {
         self.peers.remove(addr);
         self.order.retain(|held| held != addr);
@@ -145,7 +160,7 @@ pub(super) fn takes(addr: &TransportAddr) -> bool {
     !matches!(addr, TransportAddr::Tcp(_))
 }
 
-async fn send<T: Transport>(addr: TransportAddr, payload: Vec<u8>, transport: &T) {
+pub(super) async fn send<T: Transport>(addr: TransportAddr, payload: Vec<u8>, transport: &T) {
     let raw = DataPacket::new(NEARBY_DEST, payload, min_packet::CONTEXT_NEARBY).to_bytes();
     if let Err(e) = transport.try_send_to(addr, raw).await {
         tracing::debug!(?addr, error = %e, "TASK-593: nearby packet not sent");
@@ -317,6 +332,10 @@ pub(super) async fn on_packet<T: Transport>(
             // Its hello may have been lost; the set carries its number.
             tell(from, theirs, transport, state).await;
             check(from, theirs, &payload[PART_HEADER..], events_tx, state);
+        }
+        // TASK-657: a neighbour's visible window.
+        Some(&super::visible::KIND_BEACON) => {
+            super::visible::on_beacon(from, payload, events_tx, state)
         }
         _ => tracing::debug!(?from, "TASK-593: malformed nearby packet dropped"),
     }

@@ -94,6 +94,7 @@ mod secure_establish;
 mod secure_send;
 mod stamp_work;
 mod ticks;
+mod visible;
 
 use app_recv::*;
 use bundle_wait::*;
@@ -1180,6 +1181,7 @@ pub async fn node_loop<T: Transport>(
         pq_link_state,
         relay,
         nearby: Default::default(),
+        visible: Default::default(),
         announce: AnnounceState {
             announce_limiter,
             announce_per_source_rl,
@@ -1424,6 +1426,7 @@ pub async fn node_loop<T: Transport>(
             )
             .await;
             on_sync_debt(&env, &transport, &mut state).await;
+            visible::tick(&transport, &events_tx, &mut state).await;
         }
 
         _ = watchdog_tick.tick() => {
@@ -1582,6 +1585,7 @@ pub async fn node_loop<T: Transport>(
                     state.file_uploads.note_peer(addr, true);
                     emit(&events_tx, NodeEvent::PeerConnected { addr });
                     nearby::on_connected(addr, &transport, &mut state).await;
+                    visible::on_connected(addr, &transport, &mut state).await;
                     if state.announce.neighbour_announces.on_connected(addr) {
                         neighbour_announce::announce_to_neighbour(
                             addr,

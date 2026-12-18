@@ -93,7 +93,11 @@ pub(super) async fn on_m1<T: Transport>(
             &[crate::propagation::peer::DELIVERY_ASPECT],
         )
         .ok(),
-        Some(crate::link::state::LinkTargetKind::Channel { .. }) | None => None,
+        Some(
+            crate::link::state::LinkTargetKind::Channel { .. }
+            | crate::link::state::LinkTargetKind::Visible { .. },
+        )
+        | None => None,
     };
     let Some(my_dest) = my_dest else {
         error!("LINK-PQ-UPGRADE: an admitted upgrade without the destination the LR named");

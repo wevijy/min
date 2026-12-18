@@ -55,6 +55,9 @@ pub enum AnswerKey<'a> {
         /// What the pair mixes into the Link's key.
         psk: &'a min_crypto::rendezvous::RendezvousLinkPsk,
     },
+    /// TASK-657: the temporary key of an open visible window
+    /// (`node::visible`).
+    Visible(&'a PrivateIdentity),
 }
 
 /// [`handle_incoming_link_request`] that may also answer for a hosted channel
@@ -162,6 +165,13 @@ async fn answer_link_request<T: Transport>(
                 dest: lr.destination_hash,
             },
             channel_key,
+            lr.destination_hash,
+        ),
+        (None, Some(AnswerKey::Visible(key))) => (
+            crate::link::state::LinkTargetKind::Visible {
+                dest: lr.destination_hash,
+            },
+            key,
             lr.destination_hash,
         ),
         (None, Some(AnswerKey::Rendezvous { key, .. })) => (

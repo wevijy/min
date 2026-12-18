@@ -51,6 +51,9 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::LxmfReceived { .. }
         | CoreEvent::PeerConnected { .. }
         | CoreEvent::ContactNearby { .. }
+        | CoreEvent::VisibleWindow { .. }
+        | CoreEvent::VisibleWindowEnded
+        | CoreEvent::VisibleNearby { .. }
         | CoreEvent::PeerDisconnected { .. }
         | CoreEvent::LinkEstablished { .. }
         | CoreEvent::LinkIdentified { .. }
@@ -352,6 +355,25 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             peer_hash_hex: hex::encode(peer),
             addr: fmt_transport_addr(&addr),
             link: PeerLink::from(&addr),
+        },
+        CoreEvent::VisibleWindow {
+            code,
+            until_unix_ms,
+            ..
+        } => NodeEvent::VisibleWindow {
+            code,
+            until_unix_ms,
+        },
+        CoreEvent::VisibleWindowEnded => NodeEvent::VisibleWindowEnded,
+        CoreEvent::VisibleNearby {
+            addr,
+            code,
+            minutes_left,
+            ..
+        } => NodeEvent::VisibleNearby {
+            addr: fmt_transport_addr(&addr),
+            code,
+            minutes_left,
         },
         CoreEvent::PeerDisconnected { addr } => NodeEvent::PeerDisconnected {
             addr: fmt_transport_addr(&addr),
