@@ -236,6 +236,8 @@
     <string name="diag_pair_body">%1$s просит отчёт об ошибке, которую вы видели оба. Вы увидите отчёт до того, как что-то уйдёт с телефона.</string>
     <string name="diag_pair_review">Посмотреть отчёт</string>
     <string name="diag_pair_later">Не сейчас</string>
+    <string name="diag_pair_waiting">%1$s сейчас не на связи: запрос отчёта уйдёт, когда собеседник появится</string>
+    <string name="diag_pair_sent">Запрос отчёта ушёл: %1$s</string>
     <string name="about_journal_title">Журнал для отчётов</string>
     <string name="about_journal_sub">Без имён и текстов, только на телефоне</string>
     <!-- PROD-OBS-CRASH Part 2: lifetime-счётчики узла -->

@@ -210,6 +210,11 @@ pub(super) struct DeliveryState {
     /// heard, until the peer's next announce — as [`Self::read_receipts_owed`],
     /// but a list: each voice is named, none covers another.
     pub(super) heard_receipts_owed: HashMap<[u8; ADDRESS_LEN], Vec<f64>>,
+    /// TASK-835: a pair bug-report request asked with no path to the peer,
+    /// by peer, its code: it waits as a message does and goes when a path
+    /// is there ([`super::command::send_owed_diag_pairs`]). The latest ask
+    /// of a peer replaces an earlier one still waiting.
+    pub(super) diag_pairs_owed: HashMap<[u8; ADDRESS_LEN], [u8; min_lxmf::DIAG_PAIR_CODE_LEN]>,
     /// TASK-610: when a new neighbour last pulled the waiting rows forward
     /// ([`super::delivery::redrive_for_new_neighbour`]).
     pub(super) neighbour_redrive_at: Option<tokio::time::Instant>,

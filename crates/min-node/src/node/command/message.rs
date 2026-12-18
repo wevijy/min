@@ -723,7 +723,11 @@ pub(super) async fn send_screen_policy<T: Transport>(
     );
 }
 
-/// [`NodeCommand::SendDiagPair`].
+/// [`NodeCommand::SendDiagPair`]. TASK-835: with no path the request
+/// waits, as a message does ([`NodeLoopState::delivery`]'s `diag_pairs_owed`),
+/// and the asker is told so ([`NodeEvent::DiagPairWaiting`]); it goes once
+/// a path is there ([`send_owed_diag_pairs`]). It was dropped silently,
+/// and the peer and the person who asked never knew.
 pub(super) async fn send_diag_pair<T: Transport>(
     cx: CommandCtx<'_, T>,
     state: &mut NodeLoopState,
@@ -737,15 +741,64 @@ pub(super) async fn send_diag_pair<T: Transport>(
         events_tx,
         ..
     } = cx;
-    let path_entry = match state.paths.path_table.get(&peer_hash) {
-        Some(p) => p,
-        None => {
-            tracing::info!(
-                peer = %hex::encode(peer_hash),
-                "SendDiagPair: no path — silent drop",
-            );
-            return;
-        }
+    if state.paths.path_table.get(&peer_hash).is_none() {
+        state.delivery.diag_pairs_owed.insert(peer_hash, code);
+        tracing::info!(
+            peer = %hex::encode(peer_hash),
+            "SendDiagPair: no path — waits for the peer",
+        );
+        emit(events_tx, NodeEvent::DiagPairWaiting { peer_hash });
+        return;
+    }
+    // A fresh ask with a path replaces one still waiting: one request, one report.
+    state.delivery.diag_pairs_owed.remove(&peer_hash);
+    push_diag_pair(clock, me, transport, events_tx, state, peer_hash, code).await;
+}
+
+/// TASK-835: the pair bug-report requests that waited for a path and have
+/// one now go, and each asker is told ([`NodeEvent::DiagPairSent`]). Run
+/// on the outbox tick and on an announce, so a path found by either way
+/// sends what waited.
+pub(in crate::node) async fn send_owed_diag_pairs<T: Transport>(
+    clock: Clock,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    if state.delivery.diag_pairs_owed.is_empty() {
+        return;
+    }
+    let mut ready: Vec<[u8; ADDRESS_LEN]> = state
+        .delivery
+        .diag_pairs_owed
+        .keys()
+        .filter(|peer| state.paths.path_table.get(peer).is_some())
+        .copied()
+        .collect();
+    ready.sort_unstable();
+    for peer in ready {
+        let Some(code) = state.delivery.diag_pairs_owed.remove(&peer) else {
+            continue;
+        };
+        push_diag_pair(clock, me, transport, events_tx, state, peer, code).await;
+        emit(events_tx, NodeEvent::DiagPairSent { peer_hash: peer });
+    }
+}
+
+/// TASK-361: one pair bug-report request to `peer_hash` on the path this
+/// node holds. Opportunistic, like the rest of 1-1 meta.
+async fn push_diag_pair<T: Transport>(
+    clock: Clock,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+    peer_hash: [u8; ADDRESS_LEN],
+    code: [u8; min_lxmf::DIAG_PAIR_CODE_LEN],
+) {
+    let Some(path_entry) = state.paths.path_table.get(&peer_hash) else {
+        return;
     };
     let recipient_pub = path_entry.public_identity.clone();
     let now_f64 = clock.unix_secs_f64();

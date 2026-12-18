@@ -1218,6 +1218,7 @@ pub async fn node_loop<T: Transport>(
             wire_clock: Default::default(),
             read_receipts_owed: HashMap::new(),
             heard_receipts_owed: HashMap::new(),
+            diag_pairs_owed: HashMap::new(),
             neighbour_redrive_at: None,
             owed_receipts_asked_at: None,
             receipt_sent_live_at: HashMap::new(),

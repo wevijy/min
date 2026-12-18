@@ -730,6 +730,9 @@ pub(super) async fn on_outbox_tick<T: Transport>(
         )
         .await;
     }
+    // TASK-835: a pair bug-report request that waited goes once a path is
+    // there, by whatever way it came (announce, path answer, a neighbour).
+    super::command::send_owed_diag_pairs(clock, me, transport, events_tx, state).await;
     refresh_rendezvous_seeks(transport, state).await;
 }
 

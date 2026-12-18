@@ -802,6 +802,13 @@ pub enum NodeEvent {
         code: String,
         minutes_left: u8,
     },
+    // TASK-835: this node's pair bug-report request to the peer found no
+    // path and waits for one, as a message does.
+    #[allow(missing_docs)]
+    DiagPairWaiting { peer_hash_hex: String },
+    // TASK-835: a request that waited went to the peer once a path was there.
+    #[allow(missing_docs)]
+    DiagPairSent { peer_hash_hex: String },
     /// A transport-level peer disconnected.
     PeerDisconnected {
         /// The peer's transport address, in the `PeerConnected` format.
@@ -989,13 +996,14 @@ pub enum NodeEvent {
         ts_f64: f64,
     },
     /// MSGR-REACT: a reaction was applied to an outbox/inbox row — the UI draws
-    /// an emoji chip under the bubble with `lxmf_timestamp == target_ts_f64`.
-    /// `side` determines the slot: Mine (our reaction, local echo
-    /// SendReaction, or someone else's in the rare self-react case) or Theirs
-    /// (the peer's). `emoji=""` ⇒ unreact (the UI removes the chip). `count`=0 ⇒
-    /// the store did not find the target_ts (legacy/pre-v9 row); the UI usually
-    /// shows it optimistically. Only our own (`Mine`) can carry 0: the peer's
-    /// reaction to a message not here is not sent (TASK-532).
+    // TASK-835: detail in `//`, the metadata buffer is full.
+    // an emoji chip under the bubble with `lxmf_timestamp == target_ts_f64`.
+    // `side` determines the slot: Mine (our reaction, local echo
+    // SendReaction, or someone else's in the rare self-react case) or Theirs
+    // (the peer's). `emoji=""` ⇒ unreact (the UI removes the chip). `count`=0 ⇒
+    // the store did not find the target_ts (legacy/pre-v9 row); the UI usually
+    // shows it optimistically. Only our own (`Mine`) can carry 0: the peer's
+    // reaction to a message not here is not sent (TASK-532).
     ReactionApplied {
         /// The chat peer, LXMF address hex.
         peer_hash_hex: String,

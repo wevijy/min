@@ -52,6 +52,7 @@ import org.min.android.ui.chats.FeedItem
 import org.min.android.ui.chats.lastOwnDelivery
 import org.min.android.ui.draft.DirectDrafts
 import org.min.android.ui.chats.orderedForFeed
+import org.min.android.ui.components.MinNotices
 import timber.log.Timber
 import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.FfiException
@@ -1268,6 +1269,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update { it.copy(diagPairAsk = ask) }
                 }
             }
+            // TASK-835: our request found no path and waits, then went; the
+            // person who asked is told both, not left with silence.
+            is NodeEvent.DiagPairWaiting -> MinNotices.say(
+                getApplication<Application>().getString(R.string.diag_pair_waiting, nameFor(ev.peerHashHex)),
+            )
+            is NodeEvent.DiagPairSent -> MinNotices.say(
+                getApplication<Application>().getString(R.string.diag_pair_sent, nameFor(ev.peerHashHex)),
+            )
             is NodeEvent.SessionDesyncDetected -> {
                 // A-S1-S4b: the responder detected MLS epoch drift via a restore-LR.
                 // We raise the global prompt; the user decides Reset (resetRatchet)

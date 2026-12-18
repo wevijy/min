@@ -659,6 +659,18 @@ pub enum NodeEvent {
         /// The pair code.
         code: [u8; min_lxmf::DIAG_PAIR_CODE_LEN],
     },
+    /// TASK-835: this node's pair bug-report request to `peer_hash` found no
+    /// path and waits for one, as a message does.
+    DiagPairWaiting {
+        /// The peer asked.
+        peer_hash: [u8; ADDRESS_LEN],
+    },
+    /// TASK-835: a request that waited ([`Self::DiagPairWaiting`]) went to
+    /// `peer_hash` once a path was there.
+    DiagPairSent {
+        /// The peer asked.
+        peer_hash: [u8; ADDRESS_LEN],
+    },
     /// FT-net4 bug-2/7 (sealed inbound spool, M4): an incoming DM arrived while the
     /// DEK was locked (app backgrounded) and went into the sealed spool. The content is NOT
     /// carried (it arrives in the chat on drain after unlock) — only `source_hash`
