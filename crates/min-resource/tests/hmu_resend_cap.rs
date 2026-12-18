@@ -558,6 +558,10 @@ fn sweep(per_mille: u64) -> Sweep {
 /// TASK-793 (doubling until the first loss): completions unchanged at 178,
 /// sender failures 5 → 6, 87 756 → 87 537 part serves, 887 → 883 HMU
 /// serves, 153 → 158 knocks; the deepest repeats unchanged.
+///
+/// TASK-796 (slow ceiling 20, not 10): 87 537 → 87 515 part serves, 883 →
+/// 887 HMU serves; completions, failures, knocks and the deepest repeats
+/// unchanged.
 #[test]
 fn heavy_random_loss_stays_under_the_hmu_resend_cap() {
     assert_eq!(
@@ -566,9 +570,9 @@ fn heavy_random_loss_stays_under_the_hmu_resend_cap() {
             completed: 178,
             sender_failed: 6,
             max_part_serves: 13,
-            part_serves: 87_537,
+            part_serves: 87_515,
             max_hmu_serves: 8,
-            hmu_serves: 883,
+            hmu_serves: 887,
             knocks: 158,
         },
         "sweep at 40% loss"
@@ -604,6 +608,11 @@ fn heavy_random_loss_stays_under_the_hmu_resend_cap() {
 /// serves, 745 → 750 HMU serves, 41 → 52 knocks; at 10% 54 129 → 54 092
 /// part serves, 668 → 662 HMU serves, 11 → 13 knocks. Every delivery,
 /// sender failure and deepest repeat is unchanged.
+///
+/// TASK-796 (slow ceiling 20, not 10): at 20% 62 918 → 62 929 part serves,
+/// 750 → 748 HMU serves, 52 → 54 knocks; at 10% 54 092 → 54 037 part
+/// serves, 662 → 667 HMU serves, 13 → 5 knocks. Every delivery, sender
+/// failure and deepest repeat is unchanged.
 #[test]
 fn lighter_random_loss_delivers_everything() {
     assert_eq!(
@@ -612,10 +621,10 @@ fn lighter_random_loss_delivers_everything() {
             completed: 200,
             sender_failed: 0,
             max_part_serves: 7,
-            part_serves: 62_918,
+            part_serves: 62_929,
             max_hmu_serves: 5,
-            hmu_serves: 750,
-            knocks: 52,
+            hmu_serves: 748,
+            knocks: 54,
         },
         "sweep at 20% loss"
     );
@@ -625,10 +634,10 @@ fn lighter_random_loss_delivers_everything() {
             completed: 200,
             sender_failed: 0,
             max_part_serves: 6,
-            part_serves: 54_092,
+            part_serves: 54_037,
             max_hmu_serves: 3,
-            hmu_serves: 662,
-            knocks: 13,
+            hmu_serves: 667,
+            knocks: 5,
         },
         "sweep at 10% loss"
     );

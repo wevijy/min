@@ -534,6 +534,38 @@ fn two_fast_rounds_open_the_fast_tier() {
     assert_eq!(rx.window().1, WINDOW_MAX_FAST, "the fast tier is open");
 }
 
+/// TASK-796: below the fast rate the slow tier's ceiling is 20, not RNS's
+/// 10, so a clean round's doubling (TASK-793) goes past 10. On the speed
+/// bench 1 MiB over a wire and the mixed path is ~8–11 % faster, nothing
+/// slower.
+#[test]
+fn a_slow_link_doubles_the_window_past_ten() {
+    use min_packet::resource::unpack_resource_req;
+    /// One 128-byte part every 50 ms: 2560 B/s, between `RATE_VERY_SLOW`
+    /// and `RATE_FAST`, so neither tier fires.
+    const GAP: f64 = 0.05;
+    let payload: Vec<u8> = (0..8000u32).map(|x| (x % 251) as u8).collect();
+    let sdu = 128;
+    let (adv, parts) = make_plain(&payload, sdu);
+    let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+    let mut now = 0.0;
+    let mut next = 0;
+    let mut rounds = Vec::new();
+    for _ in 0..4 {
+        let req = unpack_resource_req(&rx.take_request_at(now).unwrap()).unwrap();
+        let asked = req.requested_hashes.len() / MAPHASH_LEN;
+        rounds.push(asked);
+        for p in &parts[next..next + asked] {
+            now += GAP;
+            rx.on_part_at(p, now);
+        }
+        next += asked;
+    }
+    assert!(next < parts.len(), "scene: the file outlasts the rounds");
+    assert_eq!(rx.rate_rounds(), (0, 0), "scene: no tier fired");
+    assert_eq!(rounds, [WINDOW, 2 * WINDOW, 4 * WINDOW, 20], "{rounds:?}");
+}
+
 /// RESOURCE-RETRY: a loss of a part leaves `outstanding>0` and
 /// the normal path gets stuck; `tick` after a part timeout without
 /// progress must re-request (RxTick::Request).

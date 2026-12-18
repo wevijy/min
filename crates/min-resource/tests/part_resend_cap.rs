@@ -343,9 +343,11 @@ fn heavy_random_loss_stays_under_the_resend_cap() {
     // 23 929 → 23 101 serves; completions and the deepest repeat unchanged.
     // TASK-793 (doubling until the first loss): 23 101 → 23 053 serves;
     // completions and the deepest repeat unchanged.
+    // TASK-796 (slow ceiling 20, not 10): 23 053 → 23 046 serves;
+    // completions and the deepest repeat unchanged.
     assert_eq!(
         (completed, max_serves, total_serves),
-        (194, 12, 23_053),
+        (194, 12, 23_046),
         "sweep measured on the uncapped tree must be reproduced exactly"
     );
 }

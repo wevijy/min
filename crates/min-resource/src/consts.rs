@@ -127,8 +127,12 @@ pub const SDU: usize = min_packet::mtu::LINK_MDU;
 pub const WINDOW: usize = 4;
 /// `WINDOW_MIN` — the absolute minimum of the window.
 pub const WINDOW_MIN: usize = 2;
-/// `WINDOW_MAX_SLOW` — the maximum for slow links.
-pub const WINDOW_MAX_SLOW: usize = 10;
+/// `WINDOW_MAX_SLOW` — the maximum for slow links. TASK-796: 20, not RNS's
+/// 10, so a clean round's doubling (TASK-793) goes past 10 below the fast
+/// rate: on the speed bench (`transfer_speed_sim`, plan
+/// `transfer-speed-2026-12.md` §1) mixed 8 MiB −4 %, Wi-Fi 8 MiB −1 %, no
+/// cell slower.
+pub const WINDOW_MAX_SLOW: usize = 20;
 /// `WINDOW_MAX_VERY_SLOW` — the maximum for very slow links.
 pub const WINDOW_MAX_VERY_SLOW: usize = 4;
 /// `WINDOW_MAX_FAST` — the maximum for fast links.

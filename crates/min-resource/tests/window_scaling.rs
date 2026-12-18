@@ -182,7 +182,7 @@ fn the_ceiling_binds_only_past_fifty_parts() {
 
     assert_eq!(
         before.window_max, WINDOW_MAX_SLOW,
-        "'before' arm: ceiling 10"
+        "'before' arm: the slow ceiling"
     );
     assert_eq!(after.window_max, WINDOW_MAX_FAST, "'after' arm: ceiling 75");
     assert!(
@@ -191,7 +191,9 @@ fn the_ceiling_binds_only_past_fifty_parts() {
     );
     // The scene's numbers — the report quotes them. TASK-793 (doubling
     // until the first loss): the ramp to the ceiling is shorter, 45 → 44.
-    assert_eq!((before.rounds, before.parts_sent), (44, 400));
+    // TASK-796 (slow ceiling 20, not 10): the "before" arm's ceiling is 20,
+    // 44 → 24.
+    assert_eq!((before.rounds, before.parts_sent), (24, 400));
     // TASK-793: the "after" arm doubles up to the raised ceiling, 27 → 12.
     // TASK-796: the tier fires at 2 fast rounds, not 4, 12 → 10.
     assert_eq!((after.rounds, after.parts_sent), (10, 400));
@@ -217,7 +219,8 @@ fn a_very_slow_link_lowers_the_ceiling_instead() {
     );
     // TASK-793 (doubling until the first loss): (45, 103) → (44, 102), one
     // round fewer on the ramp in each arm.
-    assert_eq!((before.rounds, after.rounds), (44, 102));
+    // TASK-796 (slow ceiling 20, not 10): the "before" arm 44 → 24.
+    assert_eq!((before.rounds, after.rounds), (24, 102));
 }
 
 /// `PKT-F17` G5, and at the same time the safeguard for `PKT-F3`: a raised
@@ -284,10 +287,13 @@ fn a_raised_ceiling_comes_back_down_under_loss() {
     // only 3 fired — the rest moved nothing.
     // TASK-793 (doubling until the first loss): the window at the peak is
     // 10, not 8.
-    assert_eq!((window_at_peak, ceiling_at_peak), (10, WINDOW_MAX_FAST));
+    // TASK-796 (slow ceiling 20): the window doubles to 16 before the tier.
+    assert_eq!((window_at_peak, ceiling_at_peak), (16, WINDOW_MAX_FAST));
     // TASK-793: from the window of 10 the shrinks fire six times, not three:
     // 10 -> 4 and 75 -> 63 (was 8 -> 5 and 75 -> 69).
-    assert_eq!((window_after, ceiling_after), (4, 63));
+    // TASK-796 (slow ceiling 20): from the window of 16, 16 -> 7 and
+    // 75 -> 57.
+    assert_eq!((window_after, ceiling_after), (7, 57));
 }
 
 // ───────────── RES-TICK-UNPRICED-ROUND: lossy scene ──────────────
@@ -754,9 +760,15 @@ const RELAY_ROUND_TRIP: f64 = 0.15;
 /// (`fast=2` of 4); sparser ones leave the ceiling at 3 or let the tier fire
 /// first. TASK-796 (the tier at 2 fast rounds): `[1, 2, 6, 8, 9, 10, 11]`
 /// let the tier fire, so the schedule was searched again over the subsets
-/// of rounds 1–12 (69 of 4095 floor the ceiling short of the tier); this one
-/// keeps seven losses and one fast round counted.
-const LOSSY_ROUNDS: [usize; 7] = [1, 2, 4, 6, 9, 10, 11];
+/// of rounds 1–12 (69 of 4095 floor the ceiling short of the tier) and
+/// `[1, 2, 4, 6, 9, 10, 11]` taken. TASK-796 (slow ceiling 20, not 10):
+/// that one leaves the ceiling at 8, and no subset of rounds 1–20 with 8–14
+/// losses floors it short of the tier. A loss shrinks only a window above the floor, and a
+/// whole floor-sized round, slow on this round trip, lifts the window back
+/// a part: losses on every other round walk the ceiling down two at a time
+/// with no fast round counted, until it meets the window at 3; two losses
+/// in a row then take both to the floor.
+const LOSSY_ROUNDS: [usize; 12] = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 21];
 
 /// What a transfer whose early losses floored the ceiling cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -868,8 +880,9 @@ fn a_floored_ceiling_climbs_back_on_whole_rounds() {
     );
     // Measured: the rest of the transfer took 8 rounds; with the ceiling
     // held at the floor it took 22, two parts a round. TASK-796 (the tier
-    // at 2 fast rounds, the new loss schedule): 9.
-    assert_eq!(r.clean_rounds, 9, "rounds after the last loss: {r:?}");
+    // at 2 fast rounds, the new loss schedule): 9; slow ceiling 20 and its
+    // loss schedule: 8.
+    assert_eq!(r.clean_rounds, 8, "rounds after the last loss: {r:?}");
 }
 
 // The scene is the knife edge the regression sat on: a floor-sized round is
