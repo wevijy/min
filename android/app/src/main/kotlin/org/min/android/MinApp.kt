@@ -953,9 +953,15 @@ class MinApp : Application() {
 
     /**
      * TASK-394: the own avatar as the profile screen draws it — photo, hue override
-     * and the colour picked in Account. `null` — no identity selected.
+     * and the colour picked in Account. `null` — no identity selected. TASK-833:
+     * with the full and large photos, so a large avatar is not drawn from the
+     * micro one. Off the main thread (Keystore).
      */
-    fun myAvatar(): org.min.android.store.OwnAvatarLook? = activeIdentity?.let { profileStore.ownAvatar(it) }
+    fun myAvatar(): org.min.android.store.OwnAvatarLook? = activeIdentity?.let { id ->
+        val look = profileStore.ownAvatar(id)
+        val photos = ProfilePhotoStore.of(this, profileStore)
+        org.min.android.store.OwnAvatarLook(look.photo, look.hueOverride, look.color, photos.photo(id), photos.large(id))
+    }
 
     /**
      * FT-net4 bug-3: the target set of transports (Wi-Fi/BLE toggles) is persisted,
