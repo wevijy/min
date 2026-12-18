@@ -173,7 +173,14 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// straight through (`known_dest_upsert` on an announce or a key binding),
 /// this site writes nothing, and the in-memory path table's own `last_seen`
 /// is a separate clock the read does not touch.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 62;
+///
+/// 2026-12-18, TASK-813 step 2: +1, `files_clear_kinds`, as `files_clear`
+/// (TASK-338 above): the same drop of held files, of the kinds chosen. The
+/// kind is read from the sealed `mime` opened here, and each file is
+/// dropped under the same condition in the same transaction. The loop
+/// mirrors no `files` row and writes `dropped_at_ms` straight to the
+/// table, so no `NodeLoopState` field is crossed.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 63;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {
