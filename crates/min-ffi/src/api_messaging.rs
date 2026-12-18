@@ -696,6 +696,15 @@ impl NodeApi {
         })
         .await
         .map_err(|e| FfiError::Io(format!("mark_chat_read join: {e}")))??;
+        // TASK-834: the reader's step of the read tick, in the bug report's
+        // journal: whether there was anything to acknowledge, and whether the
+        // setting let the receipt go.
+        tracing::info!(
+            peer = %hex::encode(peer_hash),
+            cursor = cursor.is_some(),
+            send_receipt,
+            "MSGR-READ: chat read on screen"
+        );
         let Some(read_to_f64) = cursor.filter(|_| send_receipt) else {
             return Ok(()); // receipts off, or nothing from the peer to acknowledge
         };

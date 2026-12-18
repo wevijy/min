@@ -197,6 +197,10 @@ object DiagJournal {
      * TASK-644: [glass] — what the glass of this phone does and why, read
      * when the report is built (the journal's own line is once per process
      * and goes with a rotation).
+     *
+     * TASK-834: [readReceipts] — the one read setting: off, this phone
+     * sends no receipt and shows no ✓✓, which the journal alone cannot tell
+     * from a receipt lost on the way.
      */
     fun header(
         prefs: SharedPreferences,
@@ -205,6 +209,7 @@ object DiagJournal {
         journal: String = "",
         uptimeMs: Long? = null,
         glass: String? = null,
+        readReceipts: Boolean? = null,
     ): String {
         val epochMs = prefs.getLong(KEY_EPOCH, 0L)
         val since = if (epochMs > 0L) utcDate(epochMs) else "-"
@@ -216,6 +221,7 @@ object DiagJournal {
             append("android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n")
             append("device: ${Build.MANUFACTURER} ${Build.MODEL}\n")
             if (glass != null) append(glass).append('\n')
+            if (readReceipts != null) append("read receipts: ${if (readReceipts) "on" else "off"}\n")
             append("journal since: $since UTC; a line starts with ms since then\n")
             val span = if (offsets.isEmpty()) "no lines" else "${offsets.first()}..${offsets.last()} ms, ${offsets.size} lines"
             append("journal span: $span; report at ${nowMs ?: "-"} ms\n")

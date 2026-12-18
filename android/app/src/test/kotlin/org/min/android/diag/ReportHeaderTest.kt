@@ -32,6 +32,14 @@ class ReportHeaderTest {
         assertTrue(header, header.endsWith("metrics rx=0\n"))
     }
 
+    /** TASK-834: the read setting is in the header, the line absent when not given. */
+    @Test
+    fun the_header_says_whether_read_receipts_are_on() {
+        assertTrue(DiagJournal.header(prefs, null, readReceipts = true).contains("read receipts: on\n"))
+        assertTrue(DiagJournal.header(prefs, null, readReceipts = false).contains("read receipts: off\n"))
+        assertTrue(!DiagJournal.header(prefs, null).contains("read receipts:"))
+    }
+
     @Test
     fun an_empty_journal_has_no_span() {
         val header = DiagJournal.header(prefs, null)
