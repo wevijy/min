@@ -60,7 +60,12 @@ class VoicePlayerFailureTest {
                 }
             }
         }
-        compose.waitForIdle()
+        // TASK-467: the chip hashes its clip on Dispatchers.Default, which the rule's
+        // idling does not track; until the hash lands the button is the Loading one, with
+        // no Play node. Under the full suite's load `waitForIdle` returned before it.
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithContentDescription(str(R.string.voice_play)).fetchSemanticsNodes().size == 1
+        }
         // Control: nothing failed before the tap.
         compose.onAllNodesWithText(str(R.string.voice_failed), substring = true).assertCountEquals(0)
         compose.onNodeWithContentDescription(str(R.string.voice_play)).performClick()
