@@ -43,6 +43,7 @@ pub mod files;
 pub(crate) mod group_inbox;
 pub(crate) mod group_prejoin;
 pub mod held_edits;
+pub mod held_reactions;
 pub(crate) mod hold_spool;
 pub mod inbox;
 pub mod known_dest;
@@ -308,7 +309,7 @@ pub(crate) struct MemorySidecars {
 
 /// Last migration number. Tests check against it rather than a literal —
 /// otherwise every new migration would edit a dozen `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 80;
+pub const LATEST_SCHEMA_VERSION: i64 = 81;
 
 /// Address width that `0021_address_width_cutover.sql` was written for.
 ///
@@ -481,6 +482,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (78, include_str!("migrations/0078_inbox_arrival.sql")),
     (79, include_str!("migrations/0079_own_bundle_pushed.sql")),
     (80, include_str!("migrations/0080_owed_service.sql")),
+    (81, include_str!("migrations/0081_held_reactions.sql")),
 ];
 
 /// DB file permissions. `messages.db` without a DEK keeps message bodies

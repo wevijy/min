@@ -502,6 +502,11 @@ impl Store {
             Some(ts) => self.held_edit_for_inbox(a.from_hash, ts)?,
             None => None,
         };
+        // TASK-836: so is a reaction that outran it.
+        let held_reaction = match a.lxmf_timestamp_f64 {
+            Some(ts) => self.held_reaction_for_inbox(a.from_hash, ts)?,
+            None => None,
+        };
         let tx = self.conn.unchecked_transaction()?;
         let changes = tx.execute(
             // TASK-303 STORE1-2: only the dedup index counts as "already
@@ -510,9 +515,9 @@ impl Store {
              expires_at_ms, reply_quote, lxmf_timestamp_f64, \
              image_bytes, image_type, file_name, file_bytes, msg_hash, file_id, voice, \
              reply_to_ts, reply_to_mine, edit_content, edit_at_ms, edit_ts, \
-             attachments_dropped) \
+             attachments_dropped, reaction_theirs_emoji, reaction_theirs_at_ms) \
              VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-             ?17, ?18, ?19, ?20) \
+             ?17, ?18, ?19, ?20, ?21, ?22) \
              ON CONFLICT (msg_hash) WHERE msg_hash IS NOT NULL DO NOTHING",
             params![
                 &a.from_hash[..],
@@ -536,6 +541,8 @@ impl Store {
                 held.as_ref().map(|_| a.received_at_ms),
                 held.as_ref().map(|h| h.1),
                 a.attachments_dropped,
+                held_reaction.as_ref().and_then(|h| h.0.as_ref()),
+                held_reaction.as_ref().map(|h| h.1),
             ],
         )?;
         // `last_insert_rowid()` on an ignored INSERT would return the id of the PREVIOUS
@@ -547,6 +554,12 @@ impl Store {
         if let (Some(_), Some(ts)) = (&held, a.lxmf_timestamp_f64) {
             tx.execute(
                 "DELETE FROM direct_held_edits WHERE peer = ?1 AND lxmf_ts = ?2",
+                params![&a.from_hash[..], ts],
+            )?;
+        }
+        if let (Some(_), Some(ts)) = (&held_reaction, a.lxmf_timestamp_f64) {
+            tx.execute(
+                "DELETE FROM direct_held_reactions WHERE peer = ?1 AND lxmf_ts = ?2",
                 params![&a.from_hash[..], ts],
             )?;
         }
@@ -1024,12 +1037,18 @@ impl Store {
     /// peer's reactions in any order. `stamp_ms` is the reaction's LXMF stamp
     /// in milliseconds; it stays in `reaction_theirs_at_ms` after a removal
     /// too, so an older reaction that arrives later is refused.
+    ///
+    /// TASK-836: a reaction whose message is not here yet, and was not
+    /// erased, is held for it (`crate::held_reactions`, bounded) and laid
+    /// into its row by [`Store::inbox_insert_full`]. `now_ms` is this
+    /// device's time, which the hold is bounded by.
     pub fn apply_their_reaction(
         &self,
         peer: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         emoji: &str,
         stamp_ms: i64,
+        now_ms: i64,
     ) -> Result<TheirReaction> {
         let sides = [
             ("outbox", "dest_hash", cells::OUTBOX_REACTION_THEIRS),
@@ -1062,6 +1081,14 @@ impl Store {
                 return Ok(TheirReaction::Stale);
             }
         }
+        if self.direct_tombstoned(peer, false, target_ts_f64)?
+            || self.direct_tombstoned(peer, true, target_ts_f64)?
+        {
+            return Ok(TheirReaction::NotFound);
+        }
+        if self.hold_reaction(peer, target_ts_f64, emoji, stamp_ms, now_ms)? {
+            return Ok(TheirReaction::Held);
+        }
         Ok(TheirReaction::NotFound)
     }
 }
@@ -1074,8 +1101,12 @@ pub enum TheirReaction {
     Applied(u64),
     /// A later change by its stamp is already applied; nothing changed.
     Stale,
-    /// No message of the chat carries the stamp it names.
+    /// No message of the chat carries the stamp it names, and none will: it
+    /// was erased, or its stamp is past the hold's window. Nothing is held.
     NotFound,
+    /// TASK-836: no message of the chat carries the stamp yet; the
+    /// reaction is held for it.
+    Held,
 }
 
 #[cfg(test)]
