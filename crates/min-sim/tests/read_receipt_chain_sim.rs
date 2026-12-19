@@ -29,6 +29,20 @@ const STEP_MS: u64 = 60_000;
 /// Far past the scene: a lock that never fires, scheduled only so the
 /// harness keeps both stores on disk for the test to read.
 const NEVER_MS: u64 = 1_000_000_000;
+/// The restart arm: the writer's process restarts after its text arrived,
+/// as an Android process the system killed and started again.
+const WRITER_RESTART_AT_MS: u64 = 20_000;
+/// The card arm: the reader forgets its path to the writer's personal
+/// address here, and restarts at [`READER_RESTART_AT_MS`] without it.
+const FORGET_PATH_AT_MS: u64 = 1_000;
+/// The card arm: the reader's restart, before the text.
+const READER_RESTART_AT_MS: u64 = 3_000;
+/// The restart arm: the reader opens the chat once the writer is back.
+const READ_AFTER_RESTART_AT_MS: u64 = 40_000;
+/// The restart arm: how long the test keeps watching for a late receipt,
+/// so a receipt that came only after the Link went stale is told from one
+/// that never came.
+const LATE_WATCH_MS: u64 = 30 * 60_000;
 
 fn wire() -> LinkModel {
     LinkModel {
@@ -42,20 +56,42 @@ fn wire() -> LinkModel {
     }
 }
 
-fn scenario() -> Scenario {
+fn scenario(scene: Scene) -> Scenario {
+    let mut schedule: Vec<ScheduledEvent> = [WRITER, READER]
+        .into_iter()
+        .map(|id| ScheduledEvent {
+            at_ms: NEVER_MS,
+            action: ScheduledAction::NodeLock { id },
+        })
+        .collect();
+    let restarts: &[(NodeId, u64)] = match scene {
+        Scene::Plain => &[],
+        Scene::WriterRestarts => &[(WRITER, WRITER_RESTART_AT_MS)],
+        Scene::ByCardOnly => &[(READER, READER_RESTART_AT_MS)],
+        Scene::BothByCardOnly => &[
+            (READER, READER_RESTART_AT_MS),
+            (WRITER, READER_RESTART_AT_MS),
+        ],
+    };
+    for &(id, at_ms) in restarts {
+        schedule.push(ScheduledEvent {
+            at_ms,
+            action: ScheduledAction::NodeRestart {
+                id,
+                forget_pairs: false,
+                forget_prekeys: false,
+                backup_prekeys: false,
+                restore_prekeys: false,
+            },
+        });
+    }
     Scenario {
         seed: 834,
         nodes: 2,
         topology: Topology::Line,
         default_link: wire(),
         link_overrides: Vec::new(),
-        schedule: [WRITER, READER]
-            .into_iter()
-            .map(|id| ScheduledEvent {
-                at_ms: NEVER_MS,
-                action: ScheduledAction::NodeLock { id },
-            })
-            .collect(),
+        schedule,
         medium: None,
         propagation: None,
         known_peers: vec![
@@ -114,6 +150,18 @@ async fn sleep_until(run: &SimRun, at_ms: u64) {
     tokio::time::sleep(Duration::from_millis(left)).await;
 }
 
+/// `who`'s row of `peer` with no path, as a contact card leaves it.
+fn forget_path(run: &SimRun, who: NodeId, peer: [u8; ADDRESS_LEN]) {
+    let store = run.open_store(who).expect("durable").expect("open");
+    let mut row = store
+        .known_dest_get(peer)
+        .expect("read")
+        .expect("the node knows its peer");
+    row.hops = min_node::pq_bundle_session::NO_PATH_HOPS;
+    row.next_hop = None;
+    store.known_dest_upsert(&row).expect("write");
+}
+
 /// How the two find each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wire {
@@ -125,6 +173,24 @@ enum Wire {
     /// As [`Self::Rendezvous`], with the secure session the app raises for a
     /// chat up before the text, as the phones' texts all went over it.
     Secure,
+}
+
+/// What happens to the pair around the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scene {
+    /// Nothing: both stay up.
+    Plain,
+    /// The writer's process restarts after its text arrived.
+    WriterRestarts,
+    /// As the phones hold each other: by an exchange of contact cards, with
+    /// no path to the personal address, which nobody announces. The reader
+    /// forgets the path the harness seeds and restarts without it before
+    /// the text.
+    ByCardOnly,
+    /// As [`Self::ByCardOnly`] at both ends: the writer holds no path to
+    /// the reader's personal address either, so it checks the receipt's
+    /// sender by the identity its card left on disk.
+    BothByCardOnly,
 }
 
 /// The pair's rendezvous secret, the same bytes at both ends.
@@ -143,23 +209,49 @@ struct Chain {
     arrived: bool,
     cursor: Option<f64>,
     applied: Option<u64>,
+    /// Scene time from the receipt's send to the writer applying it.
+    applied_after_ms: Option<u64>,
     read_rows: usize,
 }
 
-async fn chain(wire_arm: Wire) -> Chain {
-    let scenario = scenario();
+async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
+    let writer_restarts = scene == Scene::WriterRestarts;
+    let scenario = scenario(scene);
     let config_fn = move |_: NodeId| config(wire_arm);
-    let mut run = min_sim::spawn_scenario_by_bare_address(
-        SpawnArgs {
-            scenario: &scenario,
-            config_fn: &config_fn,
-        },
-        0,
-    )
+    let args = SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    };
+    // The card arm: the harness seeds the meeting secret, as an exchange of
+    // cards leaves it, so it is in the store across the reader's restart.
+    let by_card = matches!(scene, Scene::ByCardOnly | Scene::BothByCardOnly);
+    let mut run = if by_card {
+        min_sim::spawn_scenario(args)
+    } else {
+        min_sim::spawn_scenario_by_bare_address(args, 0)
+    }
     .expect("spawn");
     let writer = run.nodes[WRITER.0 as usize].dest_hash;
     let reader = run.nodes[READER.0 as usize].dest_hash;
-    if wire_arm != Wire::Announced {
+    if by_card {
+        let mut forget = vec![(READER, writer)];
+        if scene == Scene::BothByCardOnly {
+            forget.push((WRITER, reader));
+        }
+        sleep_until(&run, FORGET_PATH_AT_MS).await;
+        for &(who, peer) in &forget {
+            forget_path(&run, who, peer);
+        }
+        sleep_until(&run, READER_RESTART_AT_MS + 1_000).await;
+        // Execution note: each restarted node holds its peer's row with no
+        // path, so its warm-up raised none (`warm_up_path_table`).
+        for &(who, peer) in &forget {
+            let store = run.open_store(who).expect("durable").expect("open");
+            let row = store.known_dest_get(peer).expect("read").expect("row");
+            assert_eq!(row.hops, min_node::pq_bundle_session::NO_PATH_HOPS);
+        }
+    }
+    if wire_arm != Wire::Announced && !by_card {
         for (who, peer) in [(WRITER, READER), (READER, WRITER)] {
             let peer_hash = run.nodes[peer.0 as usize].dest_hash;
             run.nodes[who.0 as usize]
@@ -210,8 +302,14 @@ async fn chain(wire_arm: Wire) -> Chain {
             arrived: false,
             cursor: None,
             applied: None,
+            applied_after_ms: None,
             read_rows: 0,
         };
+    }
+
+    if writer_restarts {
+        sleep_until(&run, READ_AFTER_RESTART_AT_MS).await;
+        println!("{wire_arm:?}: the writer restarted at {WRITER_RESTART_AT_MS} ms");
     }
 
     // Step 2: the chat comes on screen: `mark_chat_read`'s store half.
@@ -227,6 +325,7 @@ async fn chain(wire_arm: Wire) -> Chain {
             arrived: true,
             cursor: None,
             applied: None,
+            applied_after_ms: None,
             read_rows: 0,
         };
     };
@@ -241,7 +340,12 @@ async fn chain(wire_arm: Wire) -> Chain {
         .await
         .expect("reader alive");
     let sent_ms = run.net.now_ms();
-    let applied = wait_for(&mut run, sent_ms + STEP_MS, |node, ev| match ev {
+    let watch_ms = if scene != Scene::Plain {
+        LATE_WATCH_MS
+    } else {
+        STEP_MS
+    };
+    let applied = wait_for(&mut run, sent_ms + watch_ms, |node, ev| match ev {
         NodeEvent::ReadReceiptApplied { count, .. } if node == WRITER => Some(*count),
         _ => None,
     })
@@ -266,6 +370,7 @@ async fn chain(wire_arm: Wire) -> Chain {
         arrived: true,
         cursor: Some(read_to_f64),
         applied: applied.map(|(_, count)| count),
+        applied_after_ms: applied.map(|(at_ms, _)| at_ms - sent_ms),
         read_rows,
     }
 }
@@ -273,7 +378,7 @@ async fn chain(wire_arm: Wire) -> Chain {
 #[tokio::test(start_paused = true)]
 async fn a_read_chat_ticks_the_writers_text() {
     for wire_arm in [Wire::Announced, Wire::Rendezvous, Wire::Secure] {
-        let c = chain(wire_arm).await;
+        let c = chain(wire_arm, Scene::Plain).await;
         println!("{wire_arm:?}: {c:?}");
         assert!(
             c.arrived,
@@ -293,4 +398,81 @@ async fn a_read_chat_ticks_the_writers_text() {
             "{wire_arm:?} step 4: the writer's store marks its text read"
         );
     }
+}
+
+/// Scene 2 of the emulator run (TASK-834): the writer's process restarts
+/// while the reader still holds the Link the writer raised for the chat;
+/// the reader then opens the chat. The receipt must reach the writer as
+/// fast as with no restart, not ride a Link the writer no longer has.
+#[tokio::test(start_paused = true)]
+async fn a_read_tick_reaches_a_writer_that_restarted() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let mut wrong = Vec::new();
+    for wire_arm in [Wire::Announced, Wire::Rendezvous, Wire::Secure] {
+        let c = chain(wire_arm, Scene::WriterRestarts).await;
+        println!("{wire_arm:?} (writer restarted): {c:?}");
+        assert!(c.arrived && c.cursor.is_some(), "{wire_arm:?}: {c:?}");
+        if c.applied != Some(1) || c.applied_after_ms.is_none_or(|ms| ms > STEP_MS) {
+            wrong.push((wire_arm, c));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the receipt is late or lost after the writer restarted: {wrong:?}"
+    );
+}
+
+/// The emulator pair (TASK-834): two apps that know each other by their
+/// cards and never announce the personal address, so the reader has a
+/// path only to the pair's rendezvous address. The reader opens the chat
+/// with both up; the receipt must reach the writer.
+#[tokio::test(start_paused = true)]
+async fn a_read_tick_reaches_a_writer_known_by_card_only() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let mut wrong = Vec::new();
+    for wire_arm in [Wire::Rendezvous, Wire::Secure] {
+        let c = chain(wire_arm, Scene::ByCardOnly).await;
+        println!("{wire_arm:?} (by card only): {c:?}");
+        assert!(c.arrived && c.cursor.is_some(), "{wire_arm:?}: {c:?}");
+        if c.applied != Some(1) || c.applied_after_ms.is_none_or(|ms| ms > STEP_MS) {
+            wrong.push((wire_arm, c));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the receipt is late or lost to a writer known by card only: {wrong:?}"
+    );
+}
+
+/// The emulator pair after the writer was away (TASK-834): neither end
+/// holds a path to the other's personal address, so the writer checks the
+/// receipt's sender by the identity the reader's card left on its disk.
+#[tokio::test(start_paused = true)]
+async fn a_read_tick_reaches_a_writer_when_neither_knows_a_path() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let mut wrong = Vec::new();
+    for wire_arm in [Wire::Rendezvous, Wire::Secure] {
+        let c = chain(wire_arm, Scene::BothByCardOnly).await;
+        println!("{wire_arm:?} (both by card only): {c:?}");
+        assert!(c.arrived && c.cursor.is_some(), "{wire_arm:?}: {c:?}");
+        if c.applied != Some(1) || c.applied_after_ms.is_none_or(|ms| ms > STEP_MS) {
+            wrong.push((wire_arm, c));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the receipt is late or lost when neither end knows a path: {wrong:?}"
+    );
 }

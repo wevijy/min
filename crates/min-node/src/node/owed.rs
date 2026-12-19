@@ -367,7 +367,7 @@ pub(super) async fn owe<T: Transport>(
         ),
         Err(e) => warn!(error = %e, ?kind, "TASK-836: owed service message not stored"),
     }
-    let has_path = state.paths.path_table.get(&peer).is_some();
+    let has_path = has_path(state, &peer);
     info!(
         peer = %hex::encode(peer),
         ?kind,
@@ -389,6 +389,29 @@ pub(super) async fn owe<T: Transport>(
         .await;
     }
     has_path
+}
+
+/// TASK-834: whether a packet to `peer` has a path: to its own address, or
+/// to the address it listens on for the pair now (TASK-602). A contact
+/// known by its card has only the second, as nobody announces the own one:
+/// its path answer is the news of it, and the packet goes on that address
+/// (`send_opportunistic`).
+fn has_path(state: &NodeLoopState, peer: &Address) -> bool {
+    state.paths.path_table.get(peer).is_some()
+        || state
+            .rendezvous
+            .wire_address(peer)
+            .is_some_and(|addr| state.paths.path_table.get(&addr).is_some())
+}
+
+/// TASK-619: whether `service` waits while `peer` is an open contact
+/// request: the avatar is for contacts, as the profile is
+/// (`profile_push::is_told`); it goes once the request is accepted. A
+/// store that cannot say (locked) holds it too.
+fn withheld(state: &NodeLoopState, peer: &Address, service: &Service) -> bool {
+    matches!(service, Service::Avatar(_))
+        && state.rendezvous.has(peer)
+        && state.store.is_contact_request(peer).unwrap_or(true)
 }
 
 /// One row ready to go.
@@ -415,7 +438,7 @@ pub(super) async fn attempt<T: Transport>(
     if *budget == 0 {
         return;
     }
-    if state.paths.path_table.get(&peer).is_none() {
+    if !has_path(state, &peer) {
         return;
     }
     let now_ms = clock.unix_ms_i64();
@@ -491,6 +514,9 @@ pub(super) async fn attempt<T: Transport>(
             if reaction_waits(&state.store, peer, *target_ts, stamp, now_ms) {
                 continue;
             }
+        }
+        if withheld(state, &peer, &service) {
+            continue;
         }
         ready.push(Ready {
             id: row.id,
@@ -880,6 +906,9 @@ pub(super) async fn hand_off_to_node<T: Transport>(
                 if reaction_waits(&state.store, peer, *target_ts, stamp, now_ms) {
                     continue;
                 }
+            }
+            if withheld(state, &peer, &service) {
+                continue;
             }
             let lxmf = build(me, peer, stamp, &service);
             let send_id = format!("owed-{}", row.id);
