@@ -66,7 +66,10 @@ const SWEEP_LIMITS: Limits = Limits {
 
 /// TASK-601: the node log a run keeps, so that a red run, rare and seen
 /// only in the gate, names its mechanism. Only these targets: the whole
-/// `min_node=debug` would be the bulk of the run's time.
+/// `min_node=debug` would be the bulk of the run's time. By hand,
+/// `MIN_SIM_RUN_LOG_FILTER` replaces the filter, `MIN_SIM_KEEP_RUN_LOG` keeps
+/// the log of a green run too, and `MIN_SIM_PRINT_SCENE` prints the graph,
+/// its cuts and its sends.
 const RUN_LOG_FILTER: &str = "warn,min_sim=info,min_node::node::delivery=debug,\
     min_node::node::secure_establish=debug,min_node::node::secure_send=debug,\
     min_node::node::path_retry=debug,min_node::node::recv=debug";
@@ -98,6 +101,18 @@ impl tracing_subscriber::fmt::time::FormatTime for VirtualMs {
 
 /// One seed on a fresh paused runtime, so its virtual clock starts at zero.
 fn run_seed(seed: u64, arm: Arm, limits: Limits) -> (Observation, Vec<Violation>) {
+    run_scene(seed, None, arm, limits)
+}
+
+/// TASK-601: the graph of `seed` under another scene seed, which drives the
+/// loss stream and the nodes' seeded jitters but not the graph, its cuts or
+/// its sends: one graph, another timeline.
+fn run_scene(
+    seed: u64,
+    scene_seed: Option<u64>,
+    arm: Arm,
+    limits: Limits,
+) -> (Observation, Vec<Violation>) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -106,30 +121,41 @@ fn run_seed(seed: u64, arm: Arm, limits: Limits) -> (Observation, Vec<Violation>
     let start = rt.block_on(async { tokio::time::Instant::now() });
     let log = RunLog::default();
     let writer = log.clone();
+    let filter = std::env::var("MIN_SIM_RUN_LOG_FILTER").unwrap_or_else(|_| RUN_LOG_FILTER.into());
     let subscriber = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new(RUN_LOG_FILTER))
+        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
         .with_ansi(false)
         .with_timer(VirtualMs(start))
         .with_writer(move || writer.clone())
         .finish();
     let (obs, violations) = tracing::subscriber::with_default(subscriber, || {
-        let graph = generate(seed, SPEC);
+        let mut graph = generate(seed, SPEC);
+        if let Some(scene_seed) = scene_seed {
+            graph.scenario.seed = scene_seed;
+        }
+        if std::env::var_os("MIN_SIM_PRINT_SCENE").is_some() {
+            eprintln!("edges {:?}", graph.scenario.topology);
+            eprintln!("schedule {:?}", graph.scenario.schedule);
+            eprintln!("sends {:?}", graph.sends);
+        }
         let (obs, _report) = rt.block_on(run(&graph, arm)).expect("run");
         let violations = check(&obs, limits);
         (obs, violations)
     });
     // An arm breaks the run on purpose; its red needs no log.
     let broken_on_purpose = format!("{arm:?}") != format!("{:?}", Arm::default());
-    if !violations.is_empty() && !broken_on_purpose {
-        keep_red_log(seed, &log);
+    let keep_anyway = std::env::var_os("MIN_SIM_KEEP_RUN_LOG").is_some();
+    if (!violations.is_empty() && !broken_on_purpose) || keep_anyway {
+        keep_red_log(seed, scene_seed, &log);
     }
     (obs, violations)
 }
 
 /// TASK-601: the log of a red run goes to a file the failure names.
-fn keep_red_log(seed: u64, log: &RunLog) {
+fn keep_red_log(seed: u64, scene_seed: Option<u64>, log: &RunLog) {
+    let scene = scene_seed.map(|s| format!("-scene{s}")).unwrap_or_default();
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "random-graph-red-seed{seed}-{}.log",
+        "random-graph-red-seed{seed}{scene}-{}.log",
         std::process::id()
     ));
     let bytes = log.0.lock().expect("run log");
@@ -277,4 +303,33 @@ fn graph_seed_sweep() {
         }
     }
     assert!(failed.is_empty(), "failed seeds: {failed:?}");
+}
+
+/// TASK-601 probe: graph 24 under the scene seeds of `MIN_SIM_SCENE_SEEDS`
+/// (same syntax as the graph seeds), one line per run, red runs keep their log.
+#[test]
+#[ignore = "probe: run by hand"]
+fn seed_24_scene_seed_sweep() {
+    let spec = std::env::var("MIN_SIM_SCENE_SEEDS").unwrap_or_else(|_| "1-20".to_string());
+    let mut failed = Vec::new();
+    for part in spec.split(',') {
+        let range = match part.split_once('-') {
+            Some((a, b)) => {
+                a.trim().parse::<u64>().expect("seed")..=b.trim().parse().expect("seed")
+            }
+            None => {
+                let a = part.trim().parse::<u64>().expect("seed");
+                a..=a
+            }
+        };
+        for scene_seed in range {
+            let (obs, violations) = run_scene(24, Some(scene_seed), Arm::default(), SWEEP_LIMITS);
+            eprintln!("scene {scene_seed}: {}", describe(&obs));
+            if !violations.is_empty() {
+                eprintln!("  FAILED\n{}", explain(&obs, &violations));
+                failed.push(scene_seed);
+            }
+        }
+    }
+    assert!(failed.is_empty(), "failed scene seeds: {failed:?}");
 }
