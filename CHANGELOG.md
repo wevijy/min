@@ -23,6 +23,7 @@ a user or a packager would care about.
 - A message lost right after the secure session with a contact comes up is sent again within about 40 seconds, not after four minutes.
 - A read mark, reaction or other notice to a contact who has just restarted the app now arrives within about a minute, not after twelve.
 - Contacts added from each other's cards no longer resend every read mark several times: the secure pairing between them now completes.
+- "Typing…" now reaches a contact added from their card.
 - Reactions, read and listened marks, screenshot notices, the screen policy, avatars and "downloaded" marks are no longer lost when the other person is out of reach: they wait, survive a restart of the app, and go through the storage node too. A reaction that arrives before its message is kept and shown with it.
 - Asking a contact for a bug report while they are out of reach no longer fails silently: the request waits for them, and you are told it is waiting and when it has gone.
 
