@@ -742,6 +742,7 @@ impl EventSink {
             C::CarrySentNode => &m.pair_carry_sent_node,
             C::CarryLost => &m.pair_carry_lost,
             C::CarryWaiting => &m.pair_carry_waiting,
+            C::CarryHeldSilent => &m.pair_carry_held_silent,
             C::AckConfirmed => &m.pair_ack_confirmed,
             C::AckUnmatched => &m.pair_ack_unmatched,
             C::EnvelopeOpened => &m.pair_envelope_opened,

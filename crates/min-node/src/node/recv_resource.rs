@@ -1543,10 +1543,10 @@ pub(super) async fn on_resource_data<T: Transport>(
     // proof asks the node for the next one.
     if let Some(token) = r.delivered_watched.filter(|t| is_file_put && *t == link_id) {
         super::file_put::on_proved(token, clock, transport, state).await;
-    } else if let Some(token) = r
-        .delivered_watched
-        .filter(|t| !super::client_channel::on_own_bundle_proved(t, state))
-    {
+    } else if let Some(token) = r.delivered_watched.filter(|t| {
+        !super::client_channel::on_own_bundle_proved(t, state)
+            && !super::owed::on_carry_proved(t, &link_id, state)
+    }) {
         state.pairs.proofs.on_proof(&token);
         if let Some(sink) = events_tx {
             sink.set_unproven_bytes(state.pairs.proofs.bytes());

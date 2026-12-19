@@ -149,16 +149,38 @@ pub(super) async fn send_opportunistic<T: Transport>(
     ) {
         crate::pair::send::PeerSeal::Packet(envelope, seed) => (envelope, seed),
         crate::pair::send::PeerSeal::Envelope(carrying) => {
-            if (push.pairs.carry.trusts_held(&dest_hash)
-                && push_group_meta_via_resource(
+            // TASK-839: a held Link the peer forgot by restarting takes the
+            // Resource and answers nothing until the watchdog, 725 s on. An
+            // owed envelope on it is watched; one with no proof in its time
+            // (`owed::CARRY_PROOF_WAIT`) bars that Link from carrying.
+            let held = push
+                .ratchet
+                .established_link_id(&dest_hash)
+                .filter(|link_id| {
+                    push.pairs.carry.trusts_held(&dest_hash)
+                        && push.pairs.carry.trusts_held_link(link_id)
+                });
+            let watch = push
+                .service
+                .is_some()
+                .then(rand::random::<[u8; crate::resource_session::WATCH_TOKEN_LEN]>);
+            let mut on_held = None;
+            if let Some(link_id) = held {
+                if push_resource_watched(
                     transport,
                     push,
+                    link_id,
                     dest_hash,
                     &carrying,
                     "pair-carry",
-                    None,
+                    watch,
                 )
-                .await)
+                .await
+                {
+                    on_held = Some(link_id);
+                }
+            }
+            if on_held.is_some()
                 || carry_direct(
                     transport,
                     push,
@@ -174,6 +196,7 @@ pub(super) async fn send_opportunistic<T: Transport>(
                 // pair is up.
                 if let Some(sent) = push.service.as_deref_mut() {
                     sent.reached = sent.reached.max(1);
+                    sent.carried = watch.zip(on_held);
                 } else if let Some(spk) = prekey.as_ref().map(|k| k.x25519_pub) {
                     note_transfer(push, events_tx, dest_hash, signed_lxmf, spk);
                 }

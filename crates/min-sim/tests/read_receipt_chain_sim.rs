@@ -43,6 +43,9 @@ const READ_AFTER_RESTART_AT_MS: u64 = 40_000;
 /// so a receipt that came only after the Link went stale is told from one
 /// that never came.
 const LATE_WATCH_MS: u64 = 30 * 60_000;
+/// TASK-839: how long the scene runs on after the receipt was applied, so
+/// a carry judged unproved in its time (30 s) is counted.
+const SETTLE_MS: u64 = 60_000;
 
 fn wire() -> LinkModel {
     LinkModel {
@@ -64,21 +67,32 @@ fn scenario(scene: Scene) -> Scenario {
             action: ScheduledAction::NodeLock { id },
         })
         .collect();
-    let restarts: &[(NodeId, u64)] = match scene {
+    // The third field: the restart forgets the node's pairs, as two apps
+    // whose pair never proved hold none to carry a packet under.
+    let restarts: &[(NodeId, u64, bool)] = match scene {
         Scene::Plain => &[],
-        Scene::WriterRestarts => &[(WRITER, WRITER_RESTART_AT_MS)],
-        Scene::ByCardOnly => &[(READER, READER_RESTART_AT_MS)],
+        Scene::WriterRestarts => &[(WRITER, WRITER_RESTART_AT_MS, false)],
+        Scene::ByCardOnly => &[(READER, READER_RESTART_AT_MS, false)],
         Scene::BothByCardOnly => &[
-            (READER, READER_RESTART_AT_MS),
-            (WRITER, READER_RESTART_AT_MS),
+            (READER, READER_RESTART_AT_MS, false),
+            (WRITER, READER_RESTART_AT_MS, false),
+        ],
+        Scene::WriterRestartsByCard => &[
+            (READER, READER_RESTART_AT_MS, true),
+            (WRITER, READER_RESTART_AT_MS, true),
+            (WRITER, WRITER_RESTART_AT_MS, false),
+        ],
+        Scene::UnpairedByCard => &[
+            (READER, READER_RESTART_AT_MS, true),
+            (WRITER, READER_RESTART_AT_MS, true),
         ],
     };
-    for &(id, at_ms) in restarts {
+    for &(id, at_ms, forget_pairs) in restarts {
         schedule.push(ScheduledEvent {
             at_ms,
             action: ScheduledAction::NodeRestart {
                 id,
-                forget_pairs: false,
+                forget_pairs,
                 forget_prekeys: false,
                 backup_prekeys: false,
                 restore_prekeys: false,
@@ -191,6 +205,13 @@ enum Scene {
     /// the reader's personal address either, so it checks the receipt's
     /// sender by the identity its card left on disk.
     BothByCardOnly,
+    /// TASK-839: as [`Self::BothByCardOnly`], and the writer's process
+    /// restarts after its text arrived, while the reader still holds the
+    /// Link of the chat, as an app force-stopped on the phone.
+    WriterRestartsByCard,
+    /// TASK-839, the control: as [`Self::WriterRestartsByCard`] with no
+    /// restart of the writer, so the Link of the chat lives and carries.
+    UnpairedByCard,
 }
 
 /// The pair's rendezvous secret, the same bytes at both ends.
@@ -212,10 +233,13 @@ struct Chain {
     /// Scene time from the receipt's send to the writer applying it.
     applied_after_ms: Option<u64>,
     read_rows: usize,
+    /// Held Links the reader barred from carrying (TASK-839), [`SETTLE_MS`]
+    /// after the receipt was applied.
+    held_silent: u64,
 }
 
 async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
-    let writer_restarts = scene == Scene::WriterRestarts;
+    let writer_restarts = matches!(scene, Scene::WriterRestarts | Scene::WriterRestartsByCard);
     let scenario = scenario(scene);
     let config_fn = move |_: NodeId| config(wire_arm);
     let args = SpawnArgs {
@@ -224,7 +248,13 @@ async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
     };
     // The card arm: the harness seeds the meeting secret, as an exchange of
     // cards leaves it, so it is in the store across the reader's restart.
-    let by_card = matches!(scene, Scene::ByCardOnly | Scene::BothByCardOnly);
+    let by_card = matches!(
+        scene,
+        Scene::ByCardOnly
+            | Scene::BothByCardOnly
+            | Scene::WriterRestartsByCard
+            | Scene::UnpairedByCard
+    );
     let mut run = if by_card {
         min_sim::spawn_scenario(args)
     } else {
@@ -235,7 +265,10 @@ async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
     let reader = run.nodes[READER.0 as usize].dest_hash;
     if by_card {
         let mut forget = vec![(READER, writer)];
-        if scene == Scene::BothByCardOnly {
+        if matches!(
+            scene,
+            Scene::BothByCardOnly | Scene::WriterRestartsByCard | Scene::UnpairedByCard
+        ) {
             forget.push((WRITER, reader));
         }
         sleep_until(&run, FORGET_PATH_AT_MS).await;
@@ -304,6 +337,7 @@ async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
             applied: None,
             applied_after_ms: None,
             read_rows: 0,
+            held_silent: 0,
         };
     }
 
@@ -327,6 +361,7 @@ async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
             applied: None,
             applied_after_ms: None,
             read_rows: 0,
+            held_silent: 0,
         };
     };
 
@@ -351,6 +386,13 @@ async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
     })
     .await;
     println!("{wire_arm:?} step 3: the writer applied {applied:?}");
+    if let Some((at_ms, _)) = applied {
+        sleep_until(&run, at_ms + SETTLE_MS).await;
+    }
+    let held_silent = run.nodes[READER.0 as usize]
+        .metrics
+        .snapshot()
+        .pair_carry_held_silent;
 
     // Step 4: the writer's store holds the mark the UI reads on restart.
     let read_rows = {
@@ -372,6 +414,7 @@ async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
         applied: applied.map(|(_, count)| count),
         applied_after_ms: applied.map(|(at_ms, _)| at_ms - sent_ms),
         read_rows,
+        held_silent,
     }
 }
 
@@ -474,5 +517,60 @@ async fn a_read_tick_reaches_a_writer_when_neither_knows_a_path() {
     assert!(
         wrong.is_empty(),
         "the receipt is late or lost when neither end knows a path: {wrong:?}"
+    );
+}
+
+/// TASK-839, the emulator pair's gap 3: two apps known to each other by
+/// card only; the writer's process restarts while the reader holds the
+/// Link of the chat, and the reader opens the chat once the writer is back.
+/// The mark must reach the writer within one step of the owed ladder, not
+/// ride the Link the writer forgot until that Link goes stale.
+#[tokio::test(start_paused = true)]
+async fn a_read_tick_reaches_a_writer_restarted_mid_link_known_by_card() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let mut wrong = Vec::new();
+    for wire_arm in [Wire::Rendezvous, Wire::Secure] {
+        let c = chain(wire_arm, Scene::WriterRestartsByCard).await;
+        println!("{wire_arm:?} (writer restarted, by card): {c:?}");
+        assert!(c.arrived && c.cursor.is_some(), "{wire_arm:?}: {c:?}");
+        if c.applied != Some(1) || c.applied_after_ms.is_none_or(|ms| ms > STEP_MS) {
+            wrong.push((wire_arm, c));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the receipt is late or lost after a writer known by card restarted: {wrong:?}"
+    );
+}
+
+/// TASK-839, the control: the same unproved pair with the writer up, so the
+/// Link of the chat lives. Its carry proves, and the reader bars no Link: a
+/// live Link is not taken for a forgotten one.
+#[tokio::test(start_paused = true)]
+async fn an_owed_carry_on_a_live_link_keeps_the_link() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let mut wrong = Vec::new();
+    for wire_arm in [Wire::Rendezvous, Wire::Secure] {
+        let c = chain(wire_arm, Scene::UnpairedByCard).await;
+        println!("{wire_arm:?} (unpaired, by card): {c:?}");
+        assert!(c.arrived && c.cursor.is_some(), "{wire_arm:?}: {c:?}");
+        if c.applied != Some(1)
+            || c.applied_after_ms.is_none_or(|ms| ms > STEP_MS)
+            || c.held_silent != 0
+        {
+            wrong.push((wire_arm, c));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a carry on a live Link was late, lost, or judged dead: {wrong:?}"
     );
 }

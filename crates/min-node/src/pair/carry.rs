@@ -7,7 +7,7 @@
 //! peer's later envelopes while it lives. Past [`CARRY_LINKS_MAX`] Links
 //! being raised, a peer's envelopes wait for a slot (TASK-256).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use min_identity::ADDRESS_LEN;
@@ -76,6 +76,10 @@ pub(crate) struct CarryLegs {
     /// Link raised after the verdict: a restarted peer forgot the Links A
     /// holds, and A learns it only from the watchdog.
     distrusted: HashMap<Address, Instant>,
+    /// TASK-839: Links held to a peer, not raised here, whose carry got no
+    /// proof: the peer forgot them (a restart), and they carry no more.
+    /// Kept while the Link lives ([`Self::prune_open`]).
+    silent_held: HashSet<LinkId>,
     /// TASK-256: peers whose Link waits for a slot, oldest first.
     waiting: VecDeque<WaitingCarry>,
     waiting_bytes: usize,
@@ -188,6 +192,18 @@ impl CarryLegs {
         !self.distrusted.contains_key(dest)
     }
 
+    /// TASK-839: whether the held Link `link_id` may carry: none of its
+    /// carries went unproved.
+    pub(crate) fn trusts_held_link(&self, link_id: &LinkId) -> bool {
+        !self.silent_held.contains(link_id)
+    }
+
+    /// TASK-839: a carry over the held Link `link_id` got no proof; it
+    /// carries no more.
+    pub(crate) fn distrust_held_link(&mut self, link_id: LinkId) {
+        self.silent_held.insert(link_id);
+    }
+
     /// The Link to `dest` raised here that proved.
     pub(crate) fn open_link(&self, dest: &Address) -> Option<LinkId> {
         self.open.get(dest).copied()
@@ -198,9 +214,11 @@ impl CarryLegs {
         self.open.remove(dest);
     }
 
-    /// Forget the proved Links that are gone (`live` says which are not).
+    /// Forget the proved Links that are gone (`live` says which are not),
+    /// and the silent held ones (TASK-839).
     pub(crate) fn prune_open(&mut self, live: impl Fn(&LinkId) -> bool) {
         self.open.retain(|_, link_id| live(link_id));
+        self.silent_held.retain(|link_id| live(link_id));
     }
 
     /// Take out the Links that waited [`CARRY_LINK_PROOF_WAIT`] for their
@@ -330,6 +348,30 @@ mod tests {
         assert!(!legs.trusts_held(&DEST));
         legs.expire(now + CARRY_DISTRUST_TTL);
         assert!(legs.trusts_held(&DEST), "the watchdog had its time");
+    }
+
+    /// TASK-839: a held Link whose carry got no proof carries no more,
+    /// whatever the peer's other Links do, until the Link is gone.
+    #[test]
+    fn a_silent_held_link_carries_no_more_while_it_lives() {
+        let mut legs = CarryLegs::default();
+        let (silent, other) = ([0x33; 16], [0x44; 16]);
+        assert!(legs.trusts_held_link(&silent));
+        legs.distrust_held_link(silent);
+        assert!(!legs.trusts_held_link(&silent));
+        assert!(legs.trusts_held_link(&other));
+        assert!(
+            legs.trusts_held(&DEST),
+            "the peer's other Links still carry"
+        );
+        legs.note_open(DEST, other);
+        assert!(
+            !legs.trusts_held_link(&silent),
+            "a new Link does not clear it"
+        );
+        legs.prune_open(|id| *id != silent);
+        assert!(legs.trusts_held_link(&silent), "a gone Link is forgotten");
+        assert_eq!(legs.open_link(&DEST), Some(other));
     }
 
     #[test]

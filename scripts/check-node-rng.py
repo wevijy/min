@@ -101,7 +101,7 @@ ALLOWED = {
     ("crates/min-node/src/node/command/contact.rs", "rand::rng"): (1, "id", "PQ-LR handshake id"),
     ("crates/min-node/src/node/group_meta_send.rs", "rand::rng"): (1, "id", "blob id"),
     ("crates/min-node/src/node/nearby.rs", "rand::random"): (4, "crypto", "nearby exchange secret, decoy tags and their shuffle"),
-    ("crates/min-node/src/node/opportunistic.rs", "rand::random"): (1, "crypto", "watch token"),
+    ("crates/min-node/src/node/opportunistic.rs", "rand::random"): (2, "crypto", "watch tokens"),
     ("crates/min-node/src/node/outgoing_rows.rs", "rand::rng"): (2, "id", "Resource random hash, replay send id"),
     ("crates/min-node/src/node/state.rs", "rand::rng"): (4, "seed", "OS fallback of the seedable generators"),
     ("crates/min-node/src/pair/send.rs", "rand::rng"): (1, "crypto", "pair seed"),
