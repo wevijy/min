@@ -354,3 +354,129 @@ async fn a_service_message_waits_for_a_path() {
 async fn owed_service_messages_survive_a_restart() {
     every_kind(true).await;
 }
+
+/// AC#3 scene: the file the peer sends the asker.
+const FILE_AT_MS: u64 = 8_000;
+const FILE_BYTES: u64 = 4 * 1024;
+/// How long the peer's copies are counted after the asker sends: past
+/// the asker's attempts at 0, 30 and 90 s on the ladder.
+const COPIES_WINDOW_MS: u64 = 150_000;
+
+/// A delivery proof (`min_packet::ProofPacket`); Link and Resource proofs
+/// are not, so the file pull still runs.
+fn is_delivery_proof(wire: &[u8]) -> bool {
+    min_packet::ProofPacket::from_bytes(wire).is_ok()
+}
+
+/// AC#3: the peer's delivery proofs never reach the asker, so a reaction,
+/// a screenshot notice and a "downloaded" mark each go again on the
+/// ladder; the peer applies each once.
+#[tokio::test(start_paused = true)]
+async fn a_service_message_sent_twice_lands_once() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let mut scenario = scenario(false);
+    scenario.schedule = vec![
+        ScheduledEvent {
+            at_ms: TEXT_AT_MS,
+            action: ScheduledAction::Send {
+                who: PEER,
+                to: ASKER,
+                payload_bytes: 64,
+            },
+        },
+        ScheduledEvent {
+            at_ms: FILE_AT_MS,
+            action: ScheduledAction::SendFile {
+                who: PEER,
+                to: ASKER,
+                bytes: FILE_BYTES,
+            },
+        },
+    ];
+    let config_fn = |_: NodeId| config();
+    let mut run = min_sim::spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn");
+    let peer = run.nodes[PEER.0 as usize].dest_hash;
+    let (mut text_ts, mut file_id) = (None, None);
+    while text_ts.is_none() || file_id.is_none() {
+        let (_, (ts, id)) = wait_for(&mut run, ASK_AT_MS, |node, ev| match ev {
+            NodeEvent::LxmfReceived {
+                timestamp, file_id, ..
+            } if node == ASKER => Some((*timestamp, *file_id)),
+            _ => None,
+        })
+        .await
+        .expect("the text and the file reference arrive");
+        match id {
+            Some(id) => file_id = Some(id),
+            None => text_ts = Some(ts),
+        }
+    }
+    run.net.drop_pkts_from_matching(PEER, is_delivery_proof);
+    let asker = &run.nodes[ASKER.0 as usize].cmd_tx;
+    for cmd in [
+        NodeCommand::FileDownload {
+            file_id: file_id.expect("file"),
+            accept_slow: true,
+        },
+        NodeCommand::SendReaction {
+            peer_hash: peer,
+            target_ts_f64: text_ts.expect("text"),
+            emoji: EMOJI.to_string(),
+        },
+        NodeCommand::SendScreenshotTaken { peer_hash: peer },
+    ] {
+        asker.send(cmd).await.expect("asker alive");
+    }
+    let sent_at = run.net.now_ms();
+    let (mut reactions, mut screenshots, mut downloaded) = (0usize, 0usize, 0usize);
+    // The pick never picks: the whole window is counted.
+    let counted = wait_for(&mut run, sent_at + COPIES_WINDOW_MS, |node, ev| {
+        (node == PEER).then_some(())?;
+        match ev {
+            NodeEvent::ReactionApplied { side, emoji, .. }
+                if *side == min_store::ReactionSide::Theirs && emoji == EMOJI =>
+            {
+                reactions += 1;
+            }
+            NodeEvent::ScreenshotTaken { .. } => screenshots += 1,
+            NodeEvent::FileDownloadedByPeer { .. } => downloaded += 1,
+            _ => {}
+        }
+        None::<()>
+    })
+    .await;
+    assert!(counted.is_none());
+    // Execution: every row went more than once and none was proved.
+    let tries: Vec<(u32, bool)> = {
+        let store = run.open_store(ASKER).expect("durable").expect("open");
+        store
+            .owed_service_ladders(&peer)
+            .expect("read")
+            .into_iter()
+            .map(|(_, l)| (l.tries, l.sent))
+            .collect()
+    };
+    run.shutdown().await;
+    println!(
+        "reactions {reactions}, screenshots {screenshots}, downloaded {downloaded}; \
+         rows (tries, sent) {tries:?}"
+    );
+    assert_eq!(tries.len(), 3, "execution: three rows, none proved");
+    assert!(
+        tries.iter().all(|&(t, sent)| sent && t >= 3),
+        "execution: each row went at least three times: {tries:?}"
+    );
+    assert_eq!(
+        (reactions, screenshots, downloaded),
+        (1, 1, 1),
+        "each kind lands once"
+    );
+}
