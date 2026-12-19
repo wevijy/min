@@ -7,7 +7,7 @@
 //! rows, replaces a slot's older row and holds the ceilings.
 
 use min_identity::ADDRESS_LEN;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use crate::{Result, Store};
 
@@ -22,7 +22,8 @@ pub struct OwedRow {
     pub ladder: OwedLadder,
     /// When the row was owed, unix ms.
     pub owed_at_ms: i64,
-    /// Whether the storage node accepted the row's envelope.
+    /// Whether the storage node answered for the row's envelope: accepted
+    /// it, or refused it, which a repeat would be too.
     pub on_node: bool,
 }
 
@@ -203,13 +204,57 @@ impl Store {
         Ok(())
     }
 
-    /// TASK-836, CB-9: the storage node accepted row `id`'s envelope; it is
-    /// not uploaded again. `false` when the row is gone.
+    /// TASK-836, CB-9: the storage node answered for row `id`'s envelope
+    /// (accepted or refused it); it is not uploaded again. `false` when the
+    /// row is gone.
     pub fn owed_service_set_on_node(&self, id: i64) -> Result<bool> {
         Ok(self.conn.execute(
             "UPDATE owed_service SET on_node = 1 WHERE id = ?1",
             params![id],
         )? > 0)
+    }
+
+    /// TASK-836, CB-9: the rows owed to `peer` since `owed_by_ms` or before
+    /// and not on the storage node, oldest first; bodies included, so only
+    /// the rows the node leg takes are read whole.
+    pub fn owed_service_for_node(
+        &self,
+        peer: &[u8; ADDRESS_LEN],
+        owed_by_ms: i64,
+    ) -> Result<Vec<OwedRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, body, tries, sent, next_at_ms, owed_at_ms, on_node FROM owed_service \
+             WHERE peer = ?1 AND on_node = 0 AND owed_at_ms <= ?2 ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map(params![&peer[..], owed_by_ms], |r| {
+                Ok(OwedRow {
+                    id: r.get(0)?,
+                    body: r.get(1)?,
+                    ladder: OwedLadder {
+                        tries: r.get(2)?,
+                        sent: r.get(3)?,
+                        next_at_ms: r.get(4)?,
+                    },
+                    owed_at_ms: r.get(5)?,
+                    on_node: r.get(6)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// TASK-836, CB-9: whether row `id` is on the storage node; `None` when
+    /// the row is gone.
+    pub fn owed_service_on_node(&self, id: i64) -> Result<Option<bool>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT on_node FROM owed_service WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// TASK-836: the peers owed anything, sorted.
@@ -315,9 +360,22 @@ mod tests {
         let id = put(&mut s, &P, b"policy", b"gp", b"a", None).id().unwrap();
         let row = &s.owed_service_for(&P).unwrap()[0];
         assert_eq!((row.owed_at_ms, row.on_node), (500, false));
+        assert_eq!(s.owed_service_on_node(id).unwrap(), Some(false));
+        assert_eq!(
+            s.owed_service_for_node(&P, 499).unwrap().len(),
+            0,
+            "too new"
+        );
+        assert_eq!(s.owed_service_for_node(&P, 500).unwrap().len(), 1);
         assert!(s.owed_service_set_on_node(id).unwrap());
         assert!(s.owed_service_for(&P).unwrap()[0].on_node);
+        assert_eq!(s.owed_service_on_node(id).unwrap(), Some(true));
+        assert!(
+            s.owed_service_for_node(&P, 500).unwrap().is_empty(),
+            "on the node"
+        );
         s.owed_service_delete(id).unwrap();
+        assert_eq!(s.owed_service_on_node(id).unwrap(), None);
         assert!(!s.owed_service_set_on_node(id).unwrap(), "the row is gone");
     }
 

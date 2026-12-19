@@ -367,9 +367,10 @@ async fn a_burst_of_service_packets_is_proved_whole_and_leaves_proof_wait_alone(
     );
 }
 
-/// CB-7 / pass 2 (а): a frame that reached no interface is no attempt.
+/// CB-7 / pass 2 (а): a frame that reached no interface is not sent, and
+/// it waits its step all the same, so the tick does not seal it again.
 #[tokio::test]
-async fn a_send_that_reached_nobody_is_no_attempt() {
+async fn a_send_that_reached_nobody_is_not_sent_and_waits_its_step() {
     let mut scene = Scene::new();
     scene.give_path();
     let mut budget = usize::MAX;
@@ -403,7 +404,16 @@ async fn a_send_that_reached_nobody_is_no_attempt() {
         .owed_service_ladders(&scene.peer_dest)
         .unwrap()[0]
         .1;
-    assert_eq!(ladder, OwedLadder::default(), "nothing stepped");
+    assert_eq!((ladder.tries, ladder.sent), (1, false), "not sent, stepped");
+    assert!(
+        ladder.next_at_ms > Clock::real().unix_ms_i64(),
+        "it waits its step"
+    );
+    scene.tick().await;
+    assert!(
+        scene.packets().is_empty(),
+        "the next tick, inside the step, sends nothing"
+    );
 }
 
 /// A row that went waits for its ladder: the next tick does not send it
@@ -624,4 +634,51 @@ fn seal_cost_per_row() {
         "TASK-836: seal_to_self {seal_us} µs/row, open {open_us} µs/row, {} bytes sealed",
         sealed.len()
     );
+}
+
+/// CB-9: the node's verdict ends the node leg of a row either way, and the
+/// row stays owed for its direct copy; an upload number is not an outbox
+/// row's.
+#[tokio::test]
+async fn a_node_verdict_ends_the_node_leg_and_keeps_the_row() {
+    let mut scene = Scene::new();
+    scene.owe(Service::Screenshot).await;
+    scene.owe(Service::Read { read_to: 3.0 }).await;
+    let ids: Vec<i64> = scene
+        .state
+        .store
+        .owed_service_ladders(&scene.peer_dest)
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    for id in &ids {
+        assert_eq!(row_of_upload(upload_id(*id)), Some(*id));
+        assert_eq!(
+            scene.state.store.owed_service_on_node(*id).unwrap(),
+            Some(false)
+        );
+    }
+    assert_eq!(row_of_upload(ids[0]), None, "an outbox row's id");
+    on_node_verdict(
+        &scene.state.store,
+        ids[0],
+        &crate::propagation::UploadVerdict::Accepted,
+    );
+    on_node_verdict(
+        &scene.state.store,
+        ids[1],
+        &crate::propagation::UploadVerdict::Rejected(
+            crate::propagation::UploadReject::InvalidStamp,
+        ),
+    );
+    for id in &ids {
+        assert_eq!(
+            scene.state.store.owed_service_on_node(*id).unwrap(),
+            Some(true),
+            "not uploaded again"
+        );
+    }
+    assert_eq!(scene.rows(), 2, "still owed for the direct copy");
 }

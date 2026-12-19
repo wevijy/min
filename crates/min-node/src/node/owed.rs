@@ -67,6 +67,14 @@ const IN_FLIGHT_MAX: usize = 4096;
 /// node waits for the peer to fetch it at most this long; past it the
 /// reaction goes, and the peer that has the message applies it.
 pub(super) const REACTION_TARGET_WAIT: Duration = Duration::from_secs(60 * 60);
+/// CB-9: a row unproved this long after it was owed goes to the storage
+/// node as well; the rung a message takes (`offline_handoff_after_attempts`
+/// of 1, about a minute). Quick repeats of a state (a read cursor in an
+/// open chat) fold into one row, and one envelope, within it.
+pub(super) const NODE_AFTER: Duration = Duration::from_secs(60);
+/// CB-9: owed rows on their way to the storage node at once, all peers
+/// together: each upload is a Link and, on a paying node, a stamp.
+pub(super) const NODE_UPLOADS_IN_FLIGHT: usize = 4;
 
 const TAG_KEY_INFO: &[u8] = b"min-owed-service-tag-key-v1";
 const BODY_VER: u8 = 1;
@@ -540,16 +548,17 @@ pub(super) async fn attempt<T: Transport>(
         )
         .await;
         let went = matches!(outcome, OpportunisticSend::Sent) && sent.reached > 0;
-        // `sent == 0` is no attempt: nothing reached any interface, and the
-        // ladder must not step for it. A held one (no bundle yet) steps,
-        // so the tick does not hold it again every second, but is not sent.
-        let held = !matches!(outcome, OpportunisticSend::Sent);
-        if !went && !held {
-            continue;
-        }
-        let ids: Vec<i64> = group.iter().map(|r| r.id).collect();
-        for packet in sent.packets {
-            state.delivery.owed.note(packet, peer, ids.clone());
+        // A packet that reached no interface, or was held (no bundle yet),
+        // is not sent (`sent` stays as it was) but steps the ladder like
+        // one that went: otherwise every tick sealed it again and asked a
+        // path for it (CC, 2026-12-19: 30 rows to peers gone from an
+        // isolated node, 11 472 seals and ~1 100 path requests an hour,
+        // without end).
+        if went {
+            let ids: Vec<i64> = group.iter().map(|r| r.id).collect();
+            for packet in sent.packets {
+                state.delivery.owed.note(packet, peer, ids.clone());
+            }
         }
         for r in &group {
             let tries = r.ladder.tries.saturating_add(1);
@@ -773,6 +782,166 @@ pub(super) fn note_sought(store: &min_store::Store, peer: &Address, now_ms: i64)
                 next_at_ms: now_ms + delay_after(tries).as_millis() as i64,
             },
         );
+    }
+}
+
+/// The number owed row `row` goes under on the storage-node leg, which
+/// carries an outbox row id: the row's id negated. Outbox ids count up
+/// from 1, so the two never meet, and an outbox call with this number
+/// changes no row.
+pub(super) fn upload_id(row: i64) -> i64 {
+    -row
+}
+
+/// The owed row an upload number of the storage-node leg stands for;
+/// `None` for an outbox row's.
+pub(super) fn row_of_upload(upload: i64) -> Option<i64> {
+    (upload < 0).then_some(-upload)
+}
+
+/// CB-9: put each row owed [`NODE_AFTER`] and not yet proved on the storage
+/// node, sealed to the peer as a message is (the PQ offline envelope to its
+/// prekey, in the pair's mailbox), so a peer met only through the node gets
+/// it in its mailbox sync. A row goes there once (`on_node`); only the
+/// peer's proof of a direct copy takes it, since the node holding it is not
+/// the peer having it, and a peer on a mesh with no internet still needs
+/// the direct copy.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn hand_off_to_node<T: Transport>(
+    clock: Clock,
+    me: &PrivateIdentity,
+    my_lxmf_dest: &Destination,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    propagation_cfg: &crate::config::PropagationConfig,
+    state: &mut NodeLoopState,
+) {
+    // The leg reads the peer's prekey and writes the outbox's bookkeeping:
+    // a locked store, as for a message, waits.
+    if propagation_cfg.node_dest().is_none() || state.store.is_locked() {
+        return;
+    }
+    let now_ms = clock.unix_ms_i64();
+    let Ok(peers) = state.store.owed_service_peers() else {
+        return;
+    };
+    let owed_by_ms = now_ms - NODE_AFTER.as_millis() as i64;
+    // Per peer: whether the leg can take its rows at all, before any body
+    // is read; a peer with no prekey or mailbox costs one lookup a tick.
+    let mut due = Vec::new();
+    for peer in peers {
+        let target = match offline_target_inner(
+            peer,
+            &state.paths.path_table,
+            &state.store,
+            propagation_cfg,
+            clock.unix_secs(),
+            state.rendezvous.mailbox_to(&peer).is_some(),
+        ) {
+            Ok(target) => target,
+            Err(why) => {
+                debug!(
+                    peer = %hex::encode(peer),
+                    reason = why.as_str(),
+                    "TASK-836: no storage node leg for the rows owed — they wait for a path"
+                );
+                continue;
+            }
+        };
+        match state.store.owed_service_for_node(&peer, owed_by_ms) {
+            Ok(rows) if !rows.is_empty() => due.push((peer, target, rows)),
+            Ok(_) => {}
+            Err(e) => warn!(error = %e, "TASK-836: owed service rows unreadable"),
+        }
+    }
+    let mut in_flight = due
+        .iter()
+        .flat_map(|(_, _, rows)| rows)
+        .filter(|r| offline_upload_in_flight(state, upload_id(r.id)))
+        .count();
+    for (peer, target, rows) in due {
+        if in_flight >= NODE_UPLOADS_IN_FLIGHT {
+            break;
+        }
+        for row in rows {
+            if in_flight >= NODE_UPLOADS_IN_FLIGHT {
+                break;
+            }
+            if offline_upload_in_flight(state, upload_id(row.id)) {
+                continue;
+            }
+            let Some((stamp, service)) = unseal_owed_service(me, &peer, &row.body)
+                .ok()
+                .and_then(|plain| Service::decode(&Zeroizing::new(plain)))
+            else {
+                continue;
+            };
+            if let Service::Reaction { target_ts, .. } = &service {
+                if reaction_waits(&state.store, peer, *target_ts, stamp, now_ms) {
+                    continue;
+                }
+            }
+            let lxmf = build(me, peer, stamp, &service);
+            let send_id = format!("owed-{}", row.id);
+            let mut store = std::mem::take(&mut state.store);
+            let pushed = upload_offline_wire(
+                OfflineWire {
+                    send_id: &send_id,
+                    outbox_id: upload_id(row.id),
+                    lxmf_wire: &lxmf,
+                    keep_payload: true,
+                },
+                peer,
+                target.node_hash,
+                &target.recipient_prekey,
+                clock,
+                my_lxmf_dest,
+                &mut store,
+                transport,
+                events_tx,
+                state,
+                propagation_cfg,
+                target.node_stamp_cost,
+            )
+            .await;
+            state.store = store;
+            if pushed {
+                in_flight += 1;
+                info!(
+                    peer = %hex::encode(peer),
+                    kind = ?service.kind(),
+                    "TASK-836: owed service message to the storage node"
+                );
+            }
+        }
+    }
+}
+
+/// CB-9: the storage node's verdict on owed row `row`'s envelope ends the
+/// node leg for the row either way: accepted, it is there; refused, a
+/// repeat to the same node is refused the same way (`apply_upload_verdict`)
+/// and would cost a Link and a stamp each tick. The row stays owed for its
+/// direct copy.
+pub(super) fn on_node_verdict(
+    store: &min_store::Store,
+    row: i64,
+    verdict: &crate::propagation::UploadVerdict,
+) {
+    match verdict {
+        crate::propagation::UploadVerdict::Accepted => {
+            info!(
+                row,
+                "TASK-836: the storage node holds an owed service message"
+            )
+        }
+        crate::propagation::UploadVerdict::Rejected(reason) => warn!(
+            row,
+            ?reason,
+            "TASK-836: the storage node refused an owed service message — not uploaded again"
+        ),
+    }
+    if let Err(e) = store.owed_service_set_on_node(row) {
+        warn!(error = %e, row, "TASK-836: owed row's node leg not marked as done");
     }
 }
 

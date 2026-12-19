@@ -159,6 +159,13 @@ pub(super) async fn on_stamp_done<T: Transport>(
 /// settled row would revive it.
 fn row_awaits_upload(store: &min_store::Store, outbox_id: i64) -> bool {
     use min_store::outbox::Status;
+    // TASK-836, CB-9: an owed service message awaits it while it is owed
+    // and not yet on the node.
+    if let Some(row) = super::owed::row_of_upload(outbox_id) {
+        return store
+            .owed_service_on_node(row)
+            .is_ok_and(|on_node| on_node == Some(false));
+    }
     match store.outbox_get(outbox_id) {
         Ok(Some(row)) => matches!(row.status, Status::Pending | Status::InFlight),
         Ok(None) => false,

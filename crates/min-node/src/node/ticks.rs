@@ -734,6 +734,17 @@ pub(super) async fn on_outbox_tick<T: Transport>(
     // there, by whatever way it came (announce, path answer, a neighbour).
     // TASK-836: the owed service messages that are due.
     super::owed::on_tick(clock, me, transport, events_tx, state).await;
+    // CB-9: and those owed long enough, to the storage node as well.
+    super::owed::hand_off_to_node(
+        clock,
+        me,
+        my_lxmf_dest,
+        transport,
+        events_tx,
+        &config.propagation,
+        state,
+    )
+    .await;
     refresh_rendezvous_seeks(clock, transport, state).await;
 }
 
