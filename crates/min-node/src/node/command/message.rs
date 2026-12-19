@@ -396,9 +396,18 @@ pub(super) async fn send_typing<T: Transport>(
     // MSGR-TYPING: meta-LXMF typing indicator. The send-side debounce ≥5s
     // is done on the UI side; here it is HIT-only opportunistic — typing
     // is volatile, we do not fall back to propagation. We do NOT insert into the outbox.
-    let path_entry = match state.paths.path_table.get(&peer_hash) {
-        Some(p) => p,
-        None => {
+    // TASK-842: a path to the pair's rendezvous address is a path, as for
+    // an owed mark (`owed::has_path`): a contact known by its card has no
+    // other. Its identity is then the one its card left on disk.
+    let readiness = if super::super::owed::has_path(state, &peer_hash) {
+        crate::pq_bundle_session::pq_readiness(&peer_hash, &state.paths.path_table, &state.store)
+    } else {
+        crate::pq_bundle_session::PqReadiness::Unknown
+    };
+    let recipient_pub = match readiness {
+        crate::pq_bundle_session::PqReadiness::Bound(id)
+        | crate::pq_bundle_session::PqReadiness::NeedsBundle(id) => id,
+        crate::pq_bundle_session::PqReadiness::Unknown => {
             tracing::debug!(
                 peer = %hex::encode(peer_hash),
                 "SendTyping: no path — silent drop",
@@ -406,7 +415,6 @@ pub(super) async fn send_typing<T: Transport>(
             return;
         }
     };
-    let recipient_pub = path_entry.public_identity.clone();
     let now_f64 = clock.unix_secs_f64();
     let signed_lxmf = min_lxmf::build_typing(me, peer_hash, now_f64);
     send_opportunistic(

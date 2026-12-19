@@ -412,7 +412,7 @@ pub(super) async fn owe<T: Transport>(
 /// known by its card has only the second, as nobody announces the own one:
 /// its path answer is the news of it, and the packet goes on that address
 /// (`send_opportunistic`).
-fn has_path(state: &NodeLoopState, peer: &Address) -> bool {
+pub(super) fn has_path(state: &NodeLoopState, peer: &Address) -> bool {
     state.paths.path_table.get(peer).is_some()
         || state
             .rendezvous

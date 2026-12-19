@@ -778,3 +778,143 @@ async fn a_mark_under_a_proved_card_pair_goes_once() {
         "a mark under a proved card pair went more than once or stayed owed: {wrong:?}"
     );
 }
+
+/// TASK-842: what the writer saw of the reader's "typing".
+#[derive(Debug)]
+struct TypingRound {
+    /// The writer's text reached the reader.
+    arrived: bool,
+    /// The reader's "typing" sent at its start, before the text, with no
+    /// path to the writer at all: the scene time the writer was told.
+    early: Option<u64>,
+    /// The reader's read mark of the text was applied by the writer.
+    read: bool,
+    /// The reader's "typing" sent once its read mark was applied: how long
+    /// after it the writer was told.
+    after_ms: Option<u64>,
+    /// The reader's rows owed to the writer at the end.
+    owed_rows: usize,
+}
+
+/// TASK-842: the reader of [`Scene::ByCardOnly`] holds a path only to the
+/// pair's rendezvous address of the writer, and only once something asked
+/// for it. It sends "typing" twice: at its start, before anything was asked
+/// about the writer, and once it read the writer's text and the read mark,
+/// which asks for that path (`seek_owed_receipts`), was applied: the chat
+/// is on screen and the reader writes back.
+async fn typing_to_card(wire_arm: Wire) -> TypingRound {
+    let scenario = scenario(Scene::ByCardOnly);
+    let config_fn = move |_: NodeId| config(wire_arm);
+    let mut run = min_sim::spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn");
+    let writer = run.nodes[WRITER.0 as usize].dest_hash;
+    let reader = run.nodes[READER.0 as usize].dest_hash;
+    sleep_until(&run, FORGET_PATH_AT_MS).await;
+    forget_path(&run, READER, writer);
+    sleep_until(&run, READER_RESTART_AT_MS + 1_000).await;
+    let typing = NodeCommand::SendTyping { peer_hash: writer };
+    let reader_cmd = run.nodes[READER.0 as usize].cmd_tx.clone();
+    reader_cmd.send(typing.clone()).await.expect("reader alive");
+    if wire_arm == Wire::Secure {
+        run.nodes[WRITER.0 as usize]
+            .cmd_tx
+            .send(NodeCommand::EstablishSecureSession { dest_hash: reader })
+            .await
+            .expect("writer alive");
+    }
+    let early = wait_for(&mut run, TEXT_AT_MS, |node, ev| match ev {
+        NodeEvent::TypingReceived { .. } if node == WRITER => Some(()),
+        _ => None,
+    })
+    .await
+    .map(|(at_ms, ())| at_ms);
+    sleep_until(&run, TEXT_AT_MS).await;
+    run.nodes[WRITER.0 as usize]
+        .cmd_tx
+        .send(send_text(reader, "842"))
+        .await
+        .expect("writer alive");
+    let arrived = wait_for(&mut run, TEXT_AT_MS + STEP_MS, |node, ev| match ev {
+        NodeEvent::LxmfReceived { .. } if node == READER => Some(()),
+        _ => None,
+    })
+    .await
+    .is_some();
+    let read_to_f64 = {
+        let store = run.open_store(READER).expect("durable").expect("open");
+        store.inbox_mark_peer_read(writer).expect("mark");
+        store
+            .inbox_max_lxmf_timestamp(writer)
+            .expect("cursor")
+            .unwrap_or(0.0)
+    };
+    reader_cmd
+        .send(NodeCommand::SendReadReceipt {
+            peer_hash: writer,
+            read_to_f64,
+        })
+        .await
+        .expect("reader alive");
+    let read_ms = run.net.now_ms();
+    let read = wait_for(&mut run, read_ms + STEP_MS, |node, ev| match ev {
+        NodeEvent::ReadReceiptApplied { .. } if node == WRITER => Some(()),
+        _ => None,
+    })
+    .await
+    .is_some();
+    let sent_ms = run.net.now_ms();
+    reader_cmd.send(typing).await.expect("reader alive");
+    let after_ms = wait_for(&mut run, sent_ms + STEP_MS, |node, ev| match ev {
+        NodeEvent::TypingReceived { .. } if node == WRITER => Some(()),
+        _ => None,
+    })
+    .await
+    .map(|(at_ms, ())| at_ms - sent_ms);
+    let owed_rows = run
+        .open_store(READER)
+        .expect("durable")
+        .expect("open")
+        .owed_service_ladders(&writer)
+        .expect("owed rows")
+        .len();
+    run.shutdown().await;
+    TypingRound {
+        arrived,
+        read,
+        early,
+        after_ms,
+        owed_rows,
+    }
+}
+
+/// TASK-842: "typing" reaches a contact known by card only, as the read
+/// mark does (TASK-834): the path to the pair's rendezvous address is a
+/// path. It stays volatile: no owed row, and with no path at all it is
+/// dropped.
+#[tokio::test(start_paused = true)]
+async fn typing_reaches_a_contact_known_by_card_only() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let mut wrong = Vec::new();
+    for wire_arm in [Wire::Rendezvous, Wire::Secure] {
+        let t = typing_to_card(wire_arm).await;
+        println!("{wire_arm:?} (typing by card only): {t:?}");
+        assert!(
+            t.arrived && t.read,
+            "execution: the writer's text and the reader's mark: {t:?}"
+        );
+        if t.after_ms.is_none_or(|ms| ms > STEP_MS) || t.early.is_some() || t.owed_rows != 0 {
+            wrong.push((wire_arm, t));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "typing to a contact known by card only: lost, owed, or sent with no path: {wrong:?}"
+    );
+}
