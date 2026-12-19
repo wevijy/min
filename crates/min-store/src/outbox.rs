@@ -949,6 +949,31 @@ impl Store {
         Ok(affected)
     }
 
+    /// TASK-836: where this node's message to `dest_hash` stamped `ts_f64`
+    /// is: a reaction to it waits while the peer cannot have it, or the
+    /// peer would drop the reaction as one to a message it does not hold.
+    /// `None` when no such message of this node is kept.
+    pub fn outbox_target_status(
+        &self,
+        dest_hash: [u8; ADDRESS_LEN],
+        ts_f64: f64,
+    ) -> Result<Option<TargetStatus>> {
+        let status: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT status FROM outbox WHERE dest_hash = ?1 AND lxmf_timestamp_f64 = ?2 \
+                 ORDER BY id DESC LIMIT 1",
+                params![&dest_hash[..], ts_f64],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(status.map(|s| match s.as_str() {
+            "pending" | "in_flight" | "awaiting_transport" => TargetStatus::OnItsWay,
+            "stored_on_node" => TargetStatus::OnStorageNode,
+            _ => TargetStatus::Settled,
+        }))
+    }
+
     /// PROOF received — record the delivery level.
     pub fn outbox_mark_delivered(&self, id: i64, kind: ProofKind) -> Result<()> {
         let new_status = match kind {
@@ -1493,6 +1518,19 @@ fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         reply_to: ReplyTo::from_columns(row.get(29)?, row.get(30)?),
         heard_at_ms: row.get(31)?,
     })
+}
+
+/// TASK-836: where a message of this node is, as a reaction to it sees it
+/// ([`Store::outbox_target_status`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetStatus {
+    /// Not handed over yet: queued, sent and unproven, or waiting for a
+    /// transport.
+    OnItsWay,
+    /// Handed to a storage node; the peer fetches it from there.
+    OnStorageNode,
+    /// Delivered, read, failed or dead: nothing to wait for.
+    Settled,
 }
 
 #[cfg(test)]

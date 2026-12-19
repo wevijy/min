@@ -98,6 +98,8 @@ async fn take_answer<T: Transport>(
             }
             super::release_bundle_wait(peer, me, transport, events_tx, now_ms, state).await;
             super::resume_send_after_bundle(peer, me, transport, events_tx, state).await;
+            // TASK-836: the service messages owed to it can be sealed now.
+            super::owed::on_bound(clock, me, transport, events_tx, state, peer).await;
         }
         Err(e) => {
             note_bind_refused(events_tx, &e);

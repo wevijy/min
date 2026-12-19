@@ -59,6 +59,10 @@ pub(super) fn block(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_LEN]) {
     // The memory first, store refusal or not: a locked store keeps the row,
     // and `Rendezvous::load` erases it once the store opens.
     state.rendezvous.forget(&peer_hash);
+    // TASK-836: nothing more is owed to a blocked contact.
+    if let Err(e) = state.store.owed_service_clear(&peer_hash) {
+        warn!(error = %e, "TASK-836: owed service messages of a blocked contact kept");
+    }
     match state.store.rendezvous_forget(&peer_hash) {
         Ok(erased) => info!(peer = %hex::encode(peer_hash), erased, "TASK-593: contact blocked"),
         Err(e) => warn!(

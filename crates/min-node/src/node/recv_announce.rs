@@ -76,48 +76,6 @@ fn admit_rendezvous_answer(
     }
 }
 
-/// TASK-592: the contact `peer` answered on the pair's rendezvous address:
-/// what its announce said before — it is in reach — and the read cursor and
-/// "heard" stamps owed to it go now (TASK-418, TASK-426). The debt is
-/// cleared by it, as by the announce. A peer that answers right after a
-/// live receipt was in reach for it and is sent nothing again, as a peer
-/// heard all along is not on its announce.
-async fn send_owed_receipts<T: Transport>(
-    peer: [u8; ADDRESS_LEN],
-    clock: Clock,
-    me: &PrivateIdentity,
-    transport: &T,
-    events_tx: &Option<EventSink>,
-    state: &mut NodeLoopState,
-) {
-    let in_reach = state
-        .delivery
-        .receipt_sent_live_at
-        .remove(&peer)
-        .is_some_and(|at| at.elapsed() < super::state::OWED_RECEIPT_REACH_WINDOW);
-    if in_reach {
-        state.delivery.read_receipts_owed.remove(&peer);
-        state.delivery.heard_receipts_owed.remove(&peer);
-        return;
-    }
-    if let Some(read_to_f64) = state.delivery.read_receipts_owed.remove(&peer) {
-        super::command::push_read_receipt(
-            clock,
-            me,
-            transport,
-            events_tx,
-            state,
-            peer,
-            read_to_f64,
-        )
-        .await;
-    }
-    if let Some(heard) = state.delivery.heard_receipts_owed.remove(&peer) {
-        super::command::push_heard_receipt(clock, me, transport, events_tx, state, peer, &heard)
-            .await;
-    }
-}
-
 /// `IncomingPacket::Announce`: records the path, resumes the sends and secure sessions that waited
 /// for it, re-drives the delivery queue, and starts propagation sync when the announce opens the
 /// path to our propagation node.
@@ -190,9 +148,8 @@ pub(super) async fn on_announce<T: Transport>(
                 super::secure_establish::rendezvous_found(found, me, transport, events_tx, state)
                     .await;
             }
-            send_owed_receipts(found.peer, clock, me, transport, events_tx, state).await;
-            // TASK-835: the rendezvous answer opened the path too.
-            super::command::send_owed_diag_pairs(clock, me, transport, events_tx, state).await;
+            // TASK-836: news of the peer — what is owed to it and due goes.
+            super::owed::on_news(clock, me, transport, events_tx, state, found.peer).await;
             return;
         }
         state.pairs.proofs.note_announce(
@@ -386,49 +343,17 @@ pub(super) async fn on_announce<T: Transport>(
             outcome.silent_for,
             super::state::self_announce_interval(config),
         );
-        // TASK-418: the read cursor owed to this peer. A peer heard all
-        // along had it; one that was away, or that this node had no path
-        // to, gets it now.
-        if let Some(read_to_f64) = state
-            .delivery
-            .read_receipts_owed
-            .remove(&outcome.destination_hash)
-        {
-            if was_away {
-                super::command::push_read_receipt(
-                    clock,
-                    me,
-                    transport,
-                    events_tx,
-                    state,
-                    outcome.destination_hash,
-                    read_to_f64,
-                )
-                .await;
-            }
-        }
-        // TASK-426: the "heard" stamps owed to this peer, the same way:
-        // all of them in one receipt to a peer that was away.
-        if let Some(heard) = state
-            .delivery
-            .heard_receipts_owed
-            .remove(&outcome.destination_hash)
-        {
-            if was_away {
-                super::command::push_heard_receipt(
-                    clock,
-                    me,
-                    transport,
-                    events_tx,
-                    state,
-                    outcome.destination_hash,
-                    &heard,
-                )
-                .await;
-            }
-        }
-        // TASK-835: a pair bug-report request that waited for this path.
-        super::command::send_owed_diag_pairs(clock, me, transport, events_tx, state).await;
+        // TASK-836: news of the peer — the service messages owed to it and
+        // due go (TASK-418, TASK-426, TASK-835 folded in).
+        super::owed::on_news(
+            clock,
+            me,
+            transport,
+            events_tx,
+            state,
+            outcome.destination_hash,
+        )
+        .await;
         // MSGR-DELIVERY (SIM-FIND-8): the peer is back on
         // the network ⇒ its queue rows become
         // ready immediately, without waiting for the

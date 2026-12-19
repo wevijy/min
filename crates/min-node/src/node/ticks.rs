@@ -732,8 +732,9 @@ pub(super) async fn on_outbox_tick<T: Transport>(
     }
     // TASK-835: a pair bug-report request that waited goes once a path is
     // there, by whatever way it came (announce, path answer, a neighbour).
-    super::command::send_owed_diag_pairs(clock, me, transport, events_tx, state).await;
-    refresh_rendezvous_seeks(transport, state).await;
+    // TASK-836: the owed service messages that are due.
+    super::owed::on_tick(clock, me, transport, events_tx, state).await;
+    refresh_rendezvous_seeks(clock, transport, state).await;
 }
 
 /// TASK-614: keep the search for each waiting contact alive at the relays.
@@ -743,7 +744,11 @@ pub(super) async fn on_outbox_tick<T: Transport>(
 /// looking for it until the next rung (measured: up to 35 minutes). A path
 /// request is one packet and raises no Link by itself; its answer does
 /// (`rendezvous_found`).
-async fn refresh_rendezvous_seeks<T: Transport>(transport: &T, state: &mut NodeLoopState) {
+async fn refresh_rendezvous_seeks<T: Transport>(
+    clock: Clock,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
     if state.store.is_locked() && !state.device.background_resend {
         return;
     }
@@ -776,13 +781,16 @@ async fn refresh_rendezvous_seeks<T: Transport>(transport: &T, state: &mut NodeL
             );
         }
     }
-    seek_owed_receipts(transport, state).await;
+    seek_owed_receipts(clock, transport, state).await;
 }
 
-/// TASK-592: ask for the contacts a read or "heard" receipt is owed to. The
-/// receipt has no ACK and no retry, and a contact that was away no longer
-/// says by an announce that it is back: the verified answer to this request
-/// is that news, and sends what is owed (`recv_announce::on_announce`).
+/// TASK-592: ask for the contacts a service message is owed to (TASK-836:
+/// any kind, not only receipts). A contact that was away no longer says by
+/// an announce that it is back: the verified answer to this request is
+/// that news, and sends what is owed (`recv_announce::on_announce`). Only
+/// contacts with a row still on its ladder's timer are asked
+/// ([`super::owed::peers_to_seek`]): one that never comes back is asked for
+/// about an hour, then left to its own news.
 ///
 /// Each owed contact is asked once per [`super::RENDEZVOUS_SEEK_REFRESH`],
 /// and on the first outbox tick after a new direct neighbour connected (not
@@ -790,11 +798,17 @@ async fn refresh_rendezvous_seeks<T: Transport>(transport: &T, state: &mut NodeL
 /// the contact or the way to it. At most
 /// [`super::RENDEZVOUS_SEEK_REFRESH_PEERS`] a pass. A pair with no secret is
 /// left to its contact's announce, as before.
-pub(super) async fn seek_owed_receipts<T: Transport>(transport: &T, state: &mut NodeLoopState) {
-    let delivery = &state.delivery;
-    if delivery.read_receipts_owed.is_empty() && delivery.heard_receipts_owed.is_empty() {
+pub(super) async fn seek_owed_receipts<T: Transport>(
+    clock: Clock,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let now_ms = clock.unix_ms_i64();
+    let peers = super::owed::peers_to_seek(&state.store, now_ms);
+    if peers.is_empty() {
         return;
     }
+    let delivery = &state.delivery;
     // The arrival itself is compared, not its time against the time of the
     // last pass: a neighbour that connects in the instant of a pass is
     // neither missed nor served twice, whichever the loop takes first.
@@ -809,14 +823,6 @@ pub(super) async fn seek_owed_receipts<T: Transport>(transport: &T, state: &mut 
     } else {
         super::RENDEZVOUS_SEEK_REFRESH
     };
-    let mut peers: Vec<[u8; ADDRESS_LEN]> = delivery
-        .read_receipts_owed
-        .keys()
-        .chain(delivery.heard_receipts_owed.keys())
-        .copied()
-        .collect();
-    peers.sort_unstable();
-    peers.dedup();
     state.delivery.owed_receipts_asked_at = came;
     let mut asked = 0usize;
     for peer in peers {
@@ -827,6 +833,7 @@ pub(super) async fn seek_owed_receipts<T: Transport>(transport: &T, state: &mut 
             continue;
         };
         asked += 1;
+        super::owed::note_sought(&state.store, &peer, now_ms);
         super::broadcast_path_request(addr, transport, &mut state.announce.neighbour_announces)
             .await;
         tracing::debug!(

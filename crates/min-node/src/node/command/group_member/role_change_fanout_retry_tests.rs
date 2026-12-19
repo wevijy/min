@@ -173,12 +173,9 @@ async fn promote_bob_to_admin(s: &mut Scene) {
             ack_flush_at: None,
             backoff_rng: rand::SeedableRng::seed_from_u64(0),
             wire_clock: Default::default(),
-            read_receipts_owed: HashMap::new(),
-            heard_receipts_owed: HashMap::new(),
-            diag_pairs_owed: HashMap::new(),
+            owed: Default::default(),
             neighbour_redrive_at: None,
             owed_receipts_asked_at: None,
-            receipt_sent_live_at: HashMap::new(),
             relinked_from: HashMap::new(),
         },
         device: crate::node::DeviceState {

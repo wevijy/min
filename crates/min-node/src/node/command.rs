@@ -16,7 +16,6 @@ mod message;
 mod roster;
 
 pub(super) use group_member::rotate_after_restore;
-pub(super) use message::{push_heard_receipt, push_read_receipt, send_owed_diag_pairs};
 
 /// What a handler of [`handle_command`] reads besides `NodeLoopState`.
 pub(super) struct CommandCtx<'a, T> {

@@ -417,6 +417,14 @@ const SITES: &[Site] = &[
         "not a format: HKDF input of the channel reader secret (CHANNEL-S8), info-separated",
     ),
     site(
+        "min-node/src/node/owed.rs",
+        PrivateBytes,
+        "tag_key",
+        None,
+        "not a format: HKDF input of the key of the owed service rows' tags (TASK-836), \
+         info-separated",
+    ),
+    site(
         "min-node/src/node/propagation.rs",
         PrivateBytes,
         "propagation_app_data",

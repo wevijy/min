@@ -54,6 +54,11 @@ pub(super) async fn send_opportunistic<T: Transport>(
     // and
     // without it every such call put a packet on the air that was certain not to open. Whoever can
     // pulls the bundle and retries (see the `kp_req` retry tick).
+    // TASK-836: an owed service message is not held for the bundle: its
+    // row waits in the store and goes on its ladder once there is one.
+    if !recipient_pub.is_pq_bound() && push.service.is_some() {
+        return OpportunisticSend::Held;
+    }
     if !recipient_pub.is_pq_bound() {
         // We hold it back: opportunistic streams (group meta, group app messages, receipts) have no
         // retry at all, and "skipping" would mean losing the first message to each new contact,
@@ -164,7 +169,12 @@ pub(super) async fn send_opportunistic<T: Transport>(
                 )
                 .await
             {
-                if let Some(spk) = prekey.as_ref().map(|k| k.x25519_pub) {
+                // TASK-836: no packet proves a carrying envelope; an owed
+                // service row goes again on its ladder, a packet once the
+                // pair is up.
+                if let Some(sent) = push.service.as_deref_mut() {
+                    sent.reached = sent.reached.max(1);
+                } else if let Some(spk) = prekey.as_ref().map(|k| k.x25519_pub) {
                     note_transfer(push, events_tx, dest_hash, signed_lxmf, spk);
                 }
                 return OpportunisticSend::Sent;
@@ -309,10 +319,19 @@ pub(super) async fn send_opportunistic<T: Transport>(
     // question
     // with different cures, and until `QUEUE-2` it stayed unanswered.
     // TASK-170 §7.3: what went under the confirmed pair waits for its proof.
-    let packets = min_packet::compute_packet_hash(&wire).into_iter().collect();
-    note_unproven(push, events_tx, dest_hash, signed_lxmf, packets, 1);
+    let packets: Vec<_> = min_packet::compute_packet_hash(&wire).into_iter().collect();
+    // TASK-836: an owed service packet waits for its proof in the owed
+    // rows, not in `ProofWait`, whose sixteen entries a peer judge the pair.
+    let service = push.service.is_some();
+    if !service {
+        note_unproven(push, events_tx, dest_hash, signed_lxmf, packets.clone(), 1);
+    }
     let dropped_before = transport.dropped_frames();
     let sent = transport.broadcast(wire).await;
+    if let Some(record) = push.service.as_deref_mut() {
+        record.packets.extend(packets);
+        record.reached += sent;
+    }
     if sent == 0 {
         let delta = transport.dropped_frames().saturating_sub(dropped_before);
         tracing::debug!(

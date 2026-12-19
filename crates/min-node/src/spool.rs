@@ -138,6 +138,9 @@ const SPOOL_HELD_SEND_VER: u8 = 0x48;
 /// TASK-552: the tag of a held inbound item's mirror row sealed to self
 /// ('I'); never a spool row either.
 const SPOOL_HELD_INBOUND_VER: u8 = 0x49;
+/// TASK-836: the tag of an owed service message's body sealed to self
+/// ('O'); never a spool row either.
+const SPOOL_OWED_SERVICE_VER: u8 = 0x4F;
 
 #[derive(Debug, Error)]
 pub enum SpoolError {
@@ -730,6 +733,28 @@ pub fn unseal_held_inbound(
     sealed: &[u8],
 ) -> Result<Vec<u8>, SpoolError> {
     unseal_held_row(SPOOL_HELD_INBOUND_VER, me, sender, sealed)
+}
+
+/// TASK-836: seal the body of a service message owed to `peer` to this
+/// node's own epoch 0, as a held send is, so its row is written and read
+/// while the store is locked. The plaintext names the peer, so a body moved
+/// to another peer's row does not open there:
+/// `SPOOL_OWED_SERVICE_VER | peer | body`.
+pub fn seal_owed_service_to_self(
+    me: &PrivateIdentity,
+    peer: &[u8; ADDRESS_LEN],
+    body: &[u8],
+) -> Result<Vec<u8>, SpoolError> {
+    seal_held_row(SPOOL_OWED_SERVICE_VER, me, peer, body)
+}
+
+/// TASK-836: open a body [`seal_owed_service_to_self`] made for `peer`.
+pub fn unseal_owed_service(
+    me: &PrivateIdentity,
+    peer: &[u8; ADDRESS_LEN],
+    sealed: &[u8],
+) -> Result<Vec<u8>, SpoolError> {
+    unseal_held_row(SPOOL_OWED_SERVICE_VER, me, peer, sealed)
 }
 
 fn seal_held_row(

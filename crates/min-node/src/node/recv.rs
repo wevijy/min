@@ -13,6 +13,11 @@ pub(super) fn on_proof(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    // TASK-836: the proof of an owed service packet takes its rows; it is
+    // no message's, so nothing below knows it.
+    if super::owed::on_proof(&proof, state) {
+        return;
+    }
     // TASK-170 §7.3: a send under a pair may also be an outbox row (1-1), so
     // its proof goes on to the outbox match.
     super::prove_unproven(&proof, events_tx, state);
