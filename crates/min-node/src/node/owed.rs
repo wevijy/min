@@ -431,16 +431,28 @@ pub(super) fn has_path(state: &NodeLoopState, peer: &Address) -> bool {
 /// from an accepted contact; a card adopted under the lock is not in it,
 /// but nothing is owed to it before the unlock: its messages wait sealed in
 /// the spool (TASK-620), so none of them was read, played or reacted to.
+///
+/// TASK-846: so do a screenshot notice, a "downloaded" mark and a
+/// bug-report request (decision 2026-12-19): to an open request
+/// they are traffic for nothing, and they go first once it is accepted.
+/// The same in-clear read holds: a file from a card adopted under the lock
+/// waits for a tap (TASK-770, `file_pull::may_be_request`), so no
+/// "downloaded" is owed to it before the unlock. The screen policy is not
+/// held: the owner may answer an open request, and the policy protects that
+/// answer. Every kind is named, so a new one has to choose.
 fn withheld(state: &NodeLoopState, peer: &Address, service: &Service) -> bool {
     if !state.rendezvous.has(peer) {
         return false;
     }
     let request = match service {
         Service::Avatar(_) => state.store.is_contact_request(peer),
-        Service::Read { .. } | Service::Heard { .. } | Service::Reaction { .. } => {
-            state.store.is_contact_request_in_clear(peer)
-        }
-        _ => return false,
+        Service::Read { .. }
+        | Service::Heard { .. }
+        | Service::Reaction { .. }
+        | Service::Screenshot
+        | Service::Downloaded(_)
+        | Service::DiagPair(_) => state.store.is_contact_request_in_clear(peer),
+        Service::ScreenPolicy { .. } => return false,
     };
     request.unwrap_or(true)
 }
