@@ -20,6 +20,7 @@ a user or a packager would care about.
 ### Fixed
 
 - A first message to a new contact no longer stalls for minutes when the link drops for a few seconds while the secure session is being set up.
+- A message lost right after the secure session with a contact comes up is sent again within about 40 seconds, not after four minutes.
 - Reactions, read and listened marks, screenshot notices, the screen policy, avatars and "downloaded" marks are no longer lost when the other person is out of reach: they wait, survive a restart of the app, and go through the storage node too. A reaction that arrives before its message is kept and shown with it.
 - Asking a contact for a bug report while they are out of reach no longer fails silently: the request waits for them, and you are told it is waiting and when it has gone.
 
