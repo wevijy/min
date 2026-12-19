@@ -82,7 +82,7 @@ fn scenario(scene: Scene) -> Scenario {
             (WRITER, READER_RESTART_AT_MS, true),
             (WRITER, WRITER_RESTART_AT_MS, false),
         ],
-        Scene::UnpairedByCard => &[
+        Scene::UnpairedByCard | Scene::SecondMarkByCard => &[
             (READER, READER_RESTART_AT_MS, true),
             (WRITER, READER_RESTART_AT_MS, true),
         ],
@@ -125,9 +125,9 @@ fn scenario(scene: Scene) -> Scenario {
     }
 }
 
-fn send_text(recipient_hash: [u8; ADDRESS_LEN]) -> NodeCommand {
+fn send_text(recipient_hash: [u8; ADDRESS_LEN], send_id: &str) -> NodeCommand {
     NodeCommand::SendLxmf {
-        send_id: "834".to_string(),
+        send_id: send_id.to_string(),
         recipient_hash,
         title: Vec::new(),
         content: b"read me".to_vec(),
@@ -212,6 +212,9 @@ enum Scene {
     /// TASK-839, the control: as [`Self::WriterRestartsByCard`] with no
     /// restart of the writer, so the Link of the chat lives and carries.
     UnpairedByCard,
+    /// TASK-840: as [`Self::UnpairedByCard`], and once the first mark was
+    /// applied the writer sends a second text, which the reader reads.
+    SecondMarkByCard,
 }
 
 /// The pair's rendezvous secret, the same bytes at both ends.
@@ -236,6 +239,122 @@ struct Chain {
     /// Held Links the reader barred from carrying (TASK-839), [`SETTLE_MS`]
     /// after the receipt was applied.
     held_silent: u64,
+    /// TASK-840: the pair the reader carries to the writer, [`SETTLE_MS`]
+    /// after the receipt was applied.
+    pair: PairCounts,
+    /// TASK-840: the second mark of [`Scene::SecondMarkByCard`].
+    second: Option<SecondMark>,
+}
+
+/// TASK-840: the second mark, sent once the pair is up.
+#[derive(Debug)]
+struct SecondMark {
+    /// Rows the second receipt marked at the writer.
+    applied: Option<u64>,
+    /// Copies of the second mark the writer opened: envelopes under the
+    /// pair, and envelopes that carried a pair.
+    writer_copies: u64,
+    /// The counters [`SETTLE_MS`] after the second receipt was applied.
+    pair: PairCounts,
+}
+
+/// Envelopes from the reader the writer opened so far: under a pair it
+/// holds, or carrying a pair.
+fn writer_copies(run: &SimRun) -> u64 {
+    let w = run.nodes[WRITER.0 as usize].metrics.snapshot();
+    w.pair_envelope_opened
+        + w.pair_ack_sent_link
+        + w.pair_ack_sent_single
+        + w.pair_ack_throttled
+        + w.pair_refused_unverified
+}
+
+/// TASK-840: the writer's second text, read by the reader once the first
+/// mark was applied.
+async fn second_mark(
+    run: &mut SimRun,
+    writer: [u8; ADDRESS_LEN],
+    reader: [u8; ADDRESS_LEN],
+) -> SecondMark {
+    let copies_before = writer_copies(run);
+    let sent_ms = run.net.now_ms();
+    run.nodes[WRITER.0 as usize]
+        .cmd_tx
+        .send(send_text(reader, "840"))
+        .await
+        .expect("writer alive");
+    let arrived = wait_for(run, sent_ms + STEP_MS, |node, ev| match ev {
+        NodeEvent::LxmfReceived { .. } if node == READER => Some(()),
+        _ => None,
+    })
+    .await;
+    println!("second text arrived: {arrived:?}");
+    let read_to_f64 = {
+        let store = run.open_store(READER).expect("durable").expect("open");
+        store.inbox_mark_peer_read(writer).expect("mark");
+        store
+            .inbox_max_lxmf_timestamp(writer)
+            .expect("cursor")
+            .expect("the reader's inbox holds the writer's texts")
+    };
+    run.nodes[READER.0 as usize]
+        .cmd_tx
+        .send(NodeCommand::SendReadReceipt {
+            peer_hash: writer,
+            read_to_f64,
+        })
+        .await
+        .expect("reader alive");
+    let receipt_ms = run.net.now_ms();
+    let applied = wait_for(run, receipt_ms + STEP_MS, |node, ev| match ev {
+        NodeEvent::ReadReceiptApplied { count, .. } if node == WRITER => Some(*count),
+        _ => None,
+    })
+    .await;
+    println!("second mark applied: {applied:?}");
+    sleep_until(run, receipt_ms + STEP_MS + SETTLE_MS).await;
+    SecondMark {
+        applied: applied.map(|(_, count)| count),
+        writer_copies: writer_copies(run) - copies_before,
+        pair: pair_counts(run, writer),
+    }
+}
+
+/// TASK-840: how the pair the reader carries to the writer fared, and how
+/// often the reader's read mark went.
+#[derive(Debug, Default, Clone, Copy)]
+struct PairCounts {
+    /// The writer refused a carried pair: it found no identity of the sender.
+    writer_refused_unverified: u64,
+    /// The writer sent an ack for a carried pair, over a Link or alone.
+    writer_ack_sent: u64,
+    /// The reader took an ack of its pair.
+    reader_ack_confirmed: u64,
+    /// The reader judged its pair dead.
+    reader_pair_dead: u64,
+    /// The reader's owed rows for the writer still waiting for their proof.
+    reader_owed_rows: usize,
+    /// The most attempts of those rows.
+    reader_owed_max_tries: u32,
+}
+
+fn pair_counts(run: &SimRun, writer: [u8; ADDRESS_LEN]) -> PairCounts {
+    let w = run.nodes[WRITER.0 as usize].metrics.snapshot();
+    let r = run.nodes[READER.0 as usize].metrics.snapshot();
+    let ladders = run
+        .open_store(READER)
+        .expect("durable")
+        .expect("open")
+        .owed_service_ladders(&writer)
+        .expect("owed rows");
+    PairCounts {
+        writer_refused_unverified: w.pair_refused_unverified,
+        writer_ack_sent: w.pair_ack_sent_link + w.pair_ack_sent_single,
+        reader_ack_confirmed: r.pair_ack_confirmed,
+        reader_pair_dead: r.pair_dead,
+        reader_owed_rows: ladders.len(),
+        reader_owed_max_tries: ladders.iter().map(|(_, l)| l.tries).max().unwrap_or(0),
+    }
 }
 
 async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
@@ -254,6 +373,7 @@ async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
             | Scene::BothByCardOnly
             | Scene::WriterRestartsByCard
             | Scene::UnpairedByCard
+            | Scene::SecondMarkByCard
     );
     let mut run = if by_card {
         min_sim::spawn_scenario(args)
@@ -267,7 +387,10 @@ async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
         let mut forget = vec![(READER, writer)];
         if matches!(
             scene,
-            Scene::BothByCardOnly | Scene::WriterRestartsByCard | Scene::UnpairedByCard
+            Scene::BothByCardOnly
+                | Scene::WriterRestartsByCard
+                | Scene::UnpairedByCard
+                | Scene::SecondMarkByCard
         ) {
             forget.push((WRITER, reader));
         }
@@ -314,7 +437,7 @@ async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
     sleep_until(&run, TEXT_AT_MS).await;
     run.nodes[WRITER.0 as usize]
         .cmd_tx
-        .send(send_text(reader))
+        .send(send_text(reader, "834"))
         .await
         .expect("writer alive");
 
@@ -338,6 +461,8 @@ async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
             applied_after_ms: None,
             read_rows: 0,
             held_silent: 0,
+            pair: PairCounts::default(),
+            second: None,
         };
     }
 
@@ -362,6 +487,8 @@ async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
             applied_after_ms: None,
             read_rows: 0,
             held_silent: 0,
+            pair: PairCounts::default(),
+            second: None,
         };
     };
 
@@ -393,6 +520,7 @@ async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
         .metrics
         .snapshot()
         .pair_carry_held_silent;
+    let pair = pair_counts(&run, writer);
 
     // Step 4: the writer's store holds the mark the UI reads on restart.
     let read_rows = {
@@ -407,6 +535,11 @@ async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
         );
         usize::from(row.read_at_ms.is_some())
     };
+    let second = if scene == Scene::SecondMarkByCard && applied.is_some() {
+        Some(second_mark(&mut run, writer, reader).await)
+    } else {
+        None
+    };
     run.shutdown().await;
     Chain {
         arrived: true,
@@ -415,6 +548,8 @@ async fn chain(wire_arm: Wire, scene: Scene) -> Chain {
         applied_after_ms: applied.map(|(at_ms, _)| at_ms - sent_ms),
         read_rows,
         held_silent,
+        pair,
+        second,
     }
 }
 
@@ -572,5 +707,74 @@ async fn an_owed_carry_on_a_live_link_keeps_the_link() {
     assert!(
         wrong.is_empty(),
         "a carry on a live Link was late, lost, or judged dead: {wrong:?}"
+    );
+}
+
+/// TASK-840: two apps known to each other by card only, with no pair. The
+/// reader's mark carries a pair to the writer, which checks the reader by
+/// the identity the card left on its disk: the writer takes the pair and
+/// acks it, and the pair proves.
+#[tokio::test(start_paused = true)]
+async fn a_pair_carried_between_card_contacts_proves() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let mut wrong = Vec::new();
+    for wire_arm in [Wire::Rendezvous, Wire::Secure] {
+        let c = chain(wire_arm, Scene::UnpairedByCard).await;
+        println!("{wire_arm:?} (pair by card): {c:?}");
+        assert!(c.arrived && c.cursor.is_some(), "{wire_arm:?}: {c:?}");
+        let p = c.pair;
+        // The carried mark is proved by no packet, so its row still steps
+        // its ladder until a packet under the pair proves it (TASK-836).
+        println!(
+            "{wire_arm:?}: the reader's owed rows {}, most tries {}",
+            p.reader_owed_rows, p.reader_owed_max_tries
+        );
+        if c.applied != Some(1)
+            || p.writer_refused_unverified != 0
+            || p.writer_ack_sent == 0
+            || p.reader_ack_confirmed == 0
+            || p.reader_pair_dead != 0
+        {
+            wrong.push((wire_arm, c));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the pair between card contacts did not prove: {wrong:?}"
+    );
+}
+
+/// TASK-840: once the pair between two card contacts is up, the next mark
+/// goes once, as a packet under the pair: the writer opens one copy, and
+/// the reader's row is proved and owed no more.
+#[tokio::test(start_paused = true)]
+async fn a_mark_under_a_proved_card_pair_goes_once() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let mut wrong = Vec::new();
+    for wire_arm in [Wire::Rendezvous, Wire::Secure] {
+        let c = chain(wire_arm, Scene::SecondMarkByCard).await;
+        println!("{wire_arm:?} (second mark by card): {c:?}");
+        assert!(c.arrived && c.cursor.is_some(), "{wire_arm:?}: {c:?}");
+        let ok = c.second.as_ref().is_some_and(|s| {
+            s.applied == Some(1)
+                && s.writer_copies == 1
+                && s.pair.reader_owed_rows == 0
+                && s.pair.reader_pair_dead == 0
+        });
+        if !ok {
+            wrong.push((wire_arm, c));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a mark under a proved card pair went more than once or stayed owed: {wrong:?}"
     );
 }

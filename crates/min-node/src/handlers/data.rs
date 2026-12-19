@@ -409,7 +409,7 @@ pub fn handle_incoming_data_at(
     }
     out.pair_envelope = Some(PairCounter::EnvelopeOpened);
 
-    let Some(verified) = verify_single_source(&lxmf, &plaintext, table, &mut out) else {
+    let Some(verified) = verify_single_source(&lxmf, &plaintext, table, store, &mut out) else {
         return out;
     };
 
@@ -684,13 +684,23 @@ fn verify_single_source(
     lxmf: &min_lxmf::LxmfMessage,
     plaintext: &[u8],
     table: &PathTable,
+    store: Option<&min_store::Store>,
     out: &mut DataOutcome,
 ) -> Option<bool> {
     // source_hash is now the sender's LXMF delivery dest (not the identity hash),
     // and path_table is keyed by dest-hash → a direct lookup instead of a scan by identity.
-    let source_pub: Option<PublicIdentity> = table
+    let from_table: Option<PublicIdentity> = table
         .get(&lxmf.source_hash)
         .map(|entry| entry.public_identity.clone());
+    // TASK-840: a PQ-bound row wins; without one, the bound identity on disk,
+    // as `link_data.rs`: a contact known by its card has no path to its own
+    // address, so no row in RAM.
+    let source_pub = match from_table {
+        Some(id) if id.is_pq_bound() => Some(id),
+        other => store
+            .and_then(|s| crate::pq_bundle_session::bound_identity_on_disk(&lxmf.source_hash, s))
+            .or(other),
+    };
 
     // `INBOUND-VERIFIED-DOES-NOT-REQUIRE-PQ-BINDING`: a signature alone is too little — it
     // matches also for a core-only alias. `min_lxmf::verify` checks

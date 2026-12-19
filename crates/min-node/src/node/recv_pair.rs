@@ -36,10 +36,19 @@ pub(super) async fn take_carried_pair<T: Transport>(
         note(PairCounter::LegacyEpoch);
         return;
     }
+    // TASK-840: the bound identity first, in RAM or on disk, the one the
+    // message's signature was checked with: a contact known by its card has
+    // no path to its own address, so no row in RAM (as `link_data.rs`).
     let Some((sender, identity)) = sender.and_then(|sender| {
-        let entry = state.paths.path_table.get(&sender)?;
-        Some((sender, entry.public_identity.clone()))
+        let table = &state.paths.path_table;
+        let identity = crate::pq_bundle_session::bound_identity(&sender, table, Some(&state.store))
+            .or_else(|| table.get(&sender).map(|e| e.public_identity.clone()))?;
+        Some((sender, identity))
     }) else {
+        debug!(
+            sender = ?sender.map(hex::encode),
+            "TASK-170: a carried pair refused, its sender's identity unknown"
+        );
         note(PairCounter::Unverified);
         return;
     };

@@ -9222,6 +9222,47 @@ mod pair_transfer_node_tests {
         );
     }
 
+    /// TASK-840: a contact known by its card has no path row; its bound
+    /// identity lives on disk, and the pair it carries is taken and acked.
+    #[tokio::test]
+    async fn a_pair_from_a_sender_known_on_disk_only_is_taken() {
+        let now = Clock::real().unix_secs();
+        let a = Side::new();
+        let mut b = Side::new();
+        let a_pub = a.me.public();
+        assert!(a_pub.is_pq_bound(), "scene: a PQ-bound sender");
+        b.state
+            .store
+            .known_dest_upsert(&min_store::known_dest::KnownDest {
+                dest_hash: a.lxmf.hash,
+                identity_pub: a_pub.stored_bytes(),
+                next_hop: None,
+                hops: crate::pq_bundle_session::NO_PATH_HOPS,
+                last_seen_ms: 0,
+                prekey: None,
+            })
+            .unwrap();
+        assert!(b.state.paths.path_table.get(&a.lxmf.hash).is_none());
+        let out = Capture::default();
+
+        let (pair, _) = opened_at_b(&a, &b, 1, now);
+        super::recv_pair::take_carried_pair(
+            pair,
+            Some(a.lxmf.hash),
+            NO_LINK,
+            Clock::real(),
+            &out,
+            &b.sink,
+            &mut b.state,
+        )
+        .await;
+        let counts = b.metrics.snapshot();
+        assert_eq!(counts.pair_refused_unverified, 0, "A known on disk");
+        assert_eq!(counts.pair_ack_sent_single, 1, "one ack");
+        let id = min_crypto::pair_envelope::pair_id(&SEED);
+        assert!(b.state.pairs.registry.inbound(&id).is_some());
+    }
+
     #[tokio::test]
     async fn a_message_whose_signature_does_not_check_gets_no_pair() {
         let now = Clock::real().unix_secs();

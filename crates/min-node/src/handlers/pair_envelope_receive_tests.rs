@@ -119,6 +119,35 @@ async fn an_envelope_under_a_live_pair_delivers_its_senders_message() {
     assert_eq!(scene.registry.inbound(&id).unwrap().last_used, NOW_S);
 }
 
+/// TASK-840: a contact known by its card has no path row; its bound
+/// identity lives on disk. Its message under the pair is verified and
+/// proved, not held for a binding the node already has.
+#[tokio::test(start_paused = true)]
+async fn an_envelope_from_a_sender_known_on_disk_only_is_verified_and_proved() {
+    let mut scene = Scene::new();
+    scene.table = PathTable::new();
+    let alice_pub = scene.alice.public();
+    assert!(alice_pub.is_pq_bound(), "scene: a PQ-bound sender");
+    scene
+        .store
+        .known_dest_upsert(&min_store::known_dest::KnownDest {
+            dest_hash: scene.alice_lxmf.hash,
+            identity_pub: alice_pub.stored_bytes(),
+            next_hop: None,
+            hops: crate::pq_bundle_session::NO_PATH_HOPS,
+            last_seen_ms: 0,
+            prekey: None,
+        })
+        .unwrap();
+    let sender = scene.alice_lxmf.hash;
+    scene.hold_pair(SEED, sender, NOW_S + 3600);
+    let out = scene.take(&scene.under_pair(SEED, "по карточке"));
+    assert!(out.needs_bundle.is_none(), "not held for a binding");
+    let lxmf = out.lxmf.expect("delivered");
+    assert!(lxmf.verified);
+    assert!(!out.proofs.is_empty(), "a verified message is proved");
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_envelope_from_a_source_other_than_the_pairs_sender_is_dropped() {
     let mut scene = Scene::new();
