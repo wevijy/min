@@ -1329,6 +1329,304 @@ async fn marks_to_an_open_request_wait_until_it_is_accepted() {
     }
 }
 
+/// TASK-841, the storage node leg: what the holder of the via-node scene saw.
+#[derive(Debug, Default)]
+struct ViaNodeRound {
+    /// The owner received the holder's voice note.
+    voice_at_owner: bool,
+    /// The owner's text reached the holder: the pair was up.
+    answered: bool,
+    /// Mailbox syncs of the holder that the node answered, by scene time.
+    holder_syncs: Vec<u64>,
+    reads: Vec<u64>,
+    heard: Vec<u64>,
+    reactions: Vec<u64>,
+    /// The owner's owed rows handed to the storage node, read at the
+    /// accept (or at the end, in the arm that never accepts).
+    on_node_while_open: usize,
+    /// The owner's owed rows that never went to the holder at all, at the
+    /// same moment: those held from it.
+    never_sent_while_open: usize,
+}
+
+/// TASK-841: the holder of the via-node scene loses its way to the owner
+/// here, after the owner's answer reached it.
+const VIA_NODE_AWAY_AT_MS: u64 = SEND_AT_MS + TEXT_GAP_MS + 10_000;
+
+/// TASK-841: when the owner of the via-node scene accepts: past
+/// `owed::NODE_AFTER` (60 s) after its marks were owed, and past two online
+/// pulls of the holder's mailbox (`ONLINE_PULL_EVERY`, 5 min).
+const VIA_NODE_ACCEPT_AT_MS: u64 = 15 * 60_000;
+
+/// TASK-841: how long the via-node scene runs after the accept: two more
+/// online pulls.
+const VIA_NODE_AFTER_ACCEPT_MS: u64 = 11 * 60_000;
+
+/// TASK-841. The marks scene with a storage node: the holder (0) reaches the
+/// card's owner (2) over a relay (1), and both are clients of a storage node
+/// (3) that is no relay, so it carries no packet between them. Once the
+/// owner's answer reached the holder, the holder's edge to the relay goes:
+/// the owner has no way to the holder but the node. The owner reads, plays
+/// and reacts to the holder's voice note while the request is open; with
+/// `accept` it accepts at [`VIA_NODE_ACCEPT_AT_MS`].
+async fn marks_via_node_round(accept: bool) -> ViaNodeRound {
+    const RELAY: NodeId = NodeId(1);
+    const OWNER: NodeId = NodeId(2);
+    const NODE: NodeId = NodeId(3);
+    const NEVER_MS: u64 = 1_000_000_000;
+    let scenario = Scenario {
+        seed: 7,
+        nodes: 4,
+        topology: Topology::Graph {
+            edges: vec![
+                (SENDER, RELAY),
+                (RELAY, OWNER),
+                (SENDER, NODE),
+                (OWNER, NODE),
+            ],
+        },
+        default_link: LinkModel::preset_tcp_lan(),
+        link_overrides: Vec::new(),
+        schedule: vec![
+            ScheduledEvent {
+                at_ms: SEND_AT_MS + TEXT_GAP_MS,
+                action: ScheduledAction::Send {
+                    who: OWNER,
+                    to: SENDER,
+                    payload_bytes: 64,
+                },
+            },
+            // Never reached: the owner's store on disk for the test to read.
+            ScheduledEvent {
+                at_ms: NEVER_MS,
+                action: ScheduledAction::NodeLock { id: OWNER },
+            },
+        ],
+        medium: None,
+        propagation: Some(min_sim::PropagationRoles::single(NODE, vec![SENDER, OWNER])),
+        known_peers: vec![KnownPeer {
+            who: SENDER,
+            peer: OWNER,
+        }],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let config_fn = move |id: NodeId| {
+        let mut c = Config::default();
+        if id == NODE {
+            min_sim::met_by_announce(&mut c);
+            c.announce.self_interval_secs = 2;
+            c.propagation.file_disk_reserve_bytes = 0;
+            return c;
+        }
+        c.announce.personal = false;
+        c.announce.answers_permanent = true;
+        if id == RELAY {
+            c.transport.mode = TransportMode::On;
+        }
+        c
+    };
+    let mut run = min_sim::spawn_scenario_unpaired(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn graph");
+    let (holder, owner) = (
+        run.nodes[SENDER.0 as usize].dest_hash,
+        run.nodes[OWNER.0 as usize].dest_hash,
+    );
+    let owner_cmd = run.nodes[OWNER.0 as usize].cmd_tx.clone();
+    owner_cmd
+        .send(NodeCommand::AddCardSecret {
+            secret: SecretBytes::from(SECRET),
+        })
+        .await
+        .expect("AddCardSecret accepted");
+    let holder_cmd = run.nodes[SENDER.0 as usize].cmd_tx.clone();
+    holder_cmd
+        .send(NodeCommand::SetRendezvousSecret {
+            peer_hash: owner,
+            secret: SecretBytes::from(SECRET),
+        })
+        .await
+        .expect("the pair's secret accepted");
+    tokio::time::sleep(Duration::from_millis(SEND_AT_MS)).await;
+    holder_cmd
+        .send(NodeCommand::SendVoice {
+            send_id: "841-node".to_owned(),
+            recipient_hash: owner,
+            ttl_secs: None,
+            reply_quote: None,
+            reply_to: None,
+            name: "voice.m4a".to_owned(),
+            bytes: vec![0x41; 200],
+        })
+        .await
+        .expect("SendVoice accepted");
+
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Away,
+        Accept,
+    }
+    let read_owner_rows = |run: &min_sim::SimRun| {
+        let store = run.open_store(OWNER).expect("durable").expect("open");
+        let ladders = store.owed_service_ladders(&holder).expect("owed rows");
+        let on_node = ladders
+            .iter()
+            .filter(|(id, _)| store.owed_service_on_node(*id).expect("read") == Some(true))
+            .count();
+        let never_sent = ladders.iter().filter(|(_, l)| !l.sent).count();
+        (on_node, never_sent)
+    };
+    let mut steps: std::collections::VecDeque<(u64, Step)> = [
+        Some((VIA_NODE_AWAY_AT_MS, Step::Away)),
+        accept.then_some((VIA_NODE_ACCEPT_AT_MS, Step::Accept)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut round = ViaNodeRound::default();
+    loop {
+        let until = steps.front().map_or(
+            VIA_NODE_ACCEPT_AT_MS + VIA_NODE_AFTER_ACCEPT_MS,
+            |(at, _)| *at,
+        );
+        let left = until.saturating_sub(run.net.now_ms());
+        let next = tokio::time::timeout(Duration::from_millis(left), run.next_event()).await;
+        let Ok(Some((node, at_ms, ev))) = next else {
+            let Some((_, step)) = steps.pop_front() else {
+                break;
+            };
+            match step {
+                Step::Away => run.net.disconnect(SENDER, RELAY),
+                Step::Accept => {
+                    (round.on_node_while_open, round.never_sent_while_open) = read_owner_rows(&run);
+                    owner_cmd
+                        .send(NodeCommand::AcceptContactRequest { peer_hash: holder })
+                        .await
+                        .expect("AcceptContactRequest accepted");
+                }
+            }
+            continue;
+        };
+        match ev {
+            NodeEvent::LxmfReceived {
+                source_hash,
+                timestamp,
+                voice: true,
+                ..
+            } if node == OWNER && source_hash == holder && !round.voice_at_owner => {
+                round.voice_at_owner = true;
+                for cmd in [
+                    NodeCommand::SendReadReceipt {
+                        peer_hash: holder,
+                        read_to_f64: timestamp,
+                    },
+                    NodeCommand::SendHeardReceipt {
+                        peer_hash: holder,
+                        voice_ts_f64: timestamp,
+                    },
+                    NodeCommand::SendReaction {
+                        peer_hash: holder,
+                        target_ts_f64: timestamp,
+                        emoji: MARKS_EMOJI.to_owned(),
+                    },
+                ] {
+                    owner_cmd.send(cmd).await.expect("owner alive");
+                }
+            }
+            NodeEvent::LxmfReceived { source_hash, .. }
+                if node == SENDER && source_hash == owner =>
+            {
+                round.answered = true;
+            }
+            NodeEvent::PropagationSyncState {
+                status: min_node::events::PropagationSyncStatus::Offered { .. },
+            } if node == SENDER => round.holder_syncs.push(at_ms),
+            NodeEvent::ReadReceiptApplied { count, .. } if node == SENDER && count > 0 => {
+                round.reads.push(at_ms);
+            }
+            NodeEvent::HeardReceiptApplied { count, .. } if node == SENDER && count > 0 => {
+                round.heard.push(at_ms);
+            }
+            NodeEvent::ReactionApplied {
+                side: min_store::ReactionSide::Theirs,
+                emoji,
+                ..
+            } if node == SENDER && emoji == MARKS_EMOJI => round.reactions.push(at_ms),
+            _ => {}
+        }
+    }
+    if !accept {
+        (round.on_node_while_open, round.never_sent_while_open) = read_owner_rows(&run);
+    }
+    run.shutdown().await;
+    round
+}
+
+/// TASK-841 AC#1, the storage node leg (`owed::hand_off_to_node`): a peer
+/// the owner reaches only through its storage node gets no mark while its
+/// request is open, though it syncs its mailbox; once accepted, each mark
+/// reaches it through the node, once.
+#[tokio::test(start_paused = true)]
+async fn marks_to_an_open_request_wait_on_the_storage_node_leg() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let open = marks_via_node_round(false).await;
+    tracing::info!(?open, "TASK-841: the open request, via the node");
+    assert!(
+        open.voice_at_owner && open.answered,
+        "execution: the note reached the owner, its answer the holder: {open:?}"
+    );
+    assert!(
+        open.holder_syncs
+            .iter()
+            .filter(|at| **at > VIA_NODE_AWAY_AT_MS)
+            .count()
+            >= 2,
+        "execution: the holder synced its mailbox while away: {open:?}"
+    );
+    assert_eq!(
+        (open.reads.len(), open.heard.len(), open.reactions.len()),
+        (0, 0, 0),
+        "an open request got the owner's marks through the node: {open:?}"
+    );
+    assert_eq!(
+        (open.on_node_while_open, open.never_sent_while_open),
+        (0, 3),
+        "the marks went to the node, or are not held: {open:?}"
+    );
+
+    let accepted = marks_via_node_round(true).await;
+    tracing::info!(?accepted, "TASK-841: the accepted request, via the node");
+    assert_eq!(
+        (accepted.on_node_while_open, accepted.never_sent_while_open),
+        (0, 3),
+        "held until the accept: {accepted:?}"
+    );
+    for (kind, times) in [
+        ("read", &accepted.reads),
+        ("heard", &accepted.heard),
+        ("reaction", &accepted.reactions),
+    ] {
+        assert_eq!(
+            times.len(),
+            1,
+            "{kind}: once after the accept: {accepted:?}"
+        );
+        assert!(
+            times[0] >= VIA_NODE_ACCEPT_AT_MS,
+            "{kind} went before the accept: {accepted:?}"
+        );
+    }
+}
+
 /// Whether the first holder of the card scene was sought on an address
 /// derived from the card's secret: what the owner's answer names while the
 /// pair lives on that secret.
