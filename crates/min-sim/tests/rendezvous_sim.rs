@@ -1341,13 +1341,23 @@ struct ViaNodeRound {
     reads: Vec<u64>,
     heard: Vec<u64>,
     reactions: Vec<u64>,
-    /// The owner's owed rows handed to the storage node, read at the
-    /// accept (or at the end, in the arm that never accepts).
+    /// TASK-846: the owner's screenshot notices and bug-report requests,
+    /// held as the marks are, and its screen policies, which are not.
+    screenshots: Vec<u64>,
+    diags: Vec<u64>,
+    policies: Vec<u64>,
+    /// The owner's owed rows that never went to the holder directly and
+    /// were handed to the storage node, read at the accept (or at the end,
+    /// in the arm that never accepts). TASK-846: a row that went (the screen
+    /// policy) may be on the node; one held may not.
     on_node_while_open: usize,
     /// The owner's owed rows that never went to the holder at all, at the
     /// same moment: those held from it.
     never_sent_while_open: usize,
 }
+
+/// TASK-846: the owner's bug-report request in the via-node scene.
+const VIA_NODE_DIAG_CODE: [u8; min_node::DIAG_PAIR_CODE_LEN] = [0x36; min_node::DIAG_PAIR_CODE_LEN];
 
 /// TASK-841: the holder of the via-node scene loses its way to the owner
 /// here, after the owner's answer reached it.
@@ -1367,8 +1377,10 @@ const VIA_NODE_AFTER_ACCEPT_MS: u64 = 11 * 60_000;
 /// (3) that is no relay, so it carries no packet between them. Once the
 /// owner's answer reached the holder, the holder's edge to the relay goes:
 /// the owner has no way to the holder but the node. The owner reads, plays
-/// and reacts to the holder's voice note while the request is open; with
-/// `accept` it accepts at [`VIA_NODE_ACCEPT_AT_MS`].
+/// and reacts to the holder's voice note while the request is open, and
+/// (TASK-846) takes a screenshot of the chat, asks for a bug report and
+/// forbids screenshots; with `accept` it accepts at
+/// [`VIA_NODE_ACCEPT_AT_MS`].
 async fn marks_via_node_round(accept: bool) -> ViaNodeRound {
     const RELAY: NodeId = NodeId(1);
     const OWNER: NodeId = NodeId(2);
@@ -1476,7 +1488,9 @@ async fn marks_via_node_round(accept: bool) -> ViaNodeRound {
         let ladders = store.owed_service_ladders(&holder).expect("owed rows");
         let on_node = ladders
             .iter()
-            .filter(|(id, _)| store.owed_service_on_node(*id).expect("read") == Some(true))
+            .filter(|(id, l)| {
+                !l.sent && store.owed_service_on_node(*id).expect("read") == Some(true)
+            })
             .count();
         let never_sent = ladders.iter().filter(|(_, l)| !l.sent).count();
         (on_node, never_sent)
@@ -1534,9 +1548,30 @@ async fn marks_via_node_round(accept: bool) -> ViaNodeRound {
                         target_ts_f64: timestamp,
                         emoji: MARKS_EMOJI.to_owned(),
                     },
+                    NodeCommand::SendScreenshotTaken { peer_hash: holder },
+                    NodeCommand::SendDiagPair {
+                        peer_hash: holder,
+                        code: VIA_NODE_DIAG_CODE,
+                    },
+                    NodeCommand::SendScreenPolicy {
+                        peer_hash: holder,
+                        no_screenshot: true,
+                        no_forward: false,
+                    },
                 ] {
                     owner_cmd.send(cmd).await.expect("owner alive");
                 }
+            }
+            NodeEvent::ScreenshotTaken { .. } if node == SENDER => {
+                round.screenshots.push(at_ms);
+            }
+            NodeEvent::DiagPairRequested { code, .. }
+                if node == SENDER && code == VIA_NODE_DIAG_CODE =>
+            {
+                round.diags.push(at_ms);
+            }
+            NodeEvent::ScreenPolicyReceived { .. } if node == SENDER => {
+                round.policies.push(at_ms);
             }
             NodeEvent::LxmfReceived { source_hash, .. }
                 if node == SENDER && source_hash == owner =>
@@ -1597,23 +1632,39 @@ async fn marks_to_an_open_request_wait_on_the_storage_node_leg() {
         (0, 0, 0),
         "an open request got the owner's marks through the node: {open:?}"
     );
+    // TASK-846: a screenshot notice and a bug-report request are held as
+    // well; the screen policy is not, and protects the owner's answer.
+    assert_eq!(
+        (open.screenshots.len(), open.diags.len()),
+        (0, 0),
+        "an open request got the owner's screenshot notice or bug-report request: {open:?}"
+    );
+    // The receiver tells every copy of a policy (a state, applied again),
+    // so a repeat counts too: the control is that one arrives at all.
+    assert!(
+        !open.policies.is_empty(),
+        "control: the screen policy reaches an open request: {open:?}"
+    );
     assert_eq!(
         (open.on_node_while_open, open.never_sent_while_open),
-        (0, 3),
-        "the marks went to the node, or are not held: {open:?}"
+        (0, 5),
+        "the held rows went to the node, or are not held: {open:?}"
     );
 
     let accepted = marks_via_node_round(true).await;
     tracing::info!(?accepted, "TASK-841: the accepted request, via the node");
     assert_eq!(
         (accepted.on_node_while_open, accepted.never_sent_while_open),
-        (0, 3),
+        (0, 5),
         "held until the accept: {accepted:?}"
     );
+    assert!(!accepted.policies.is_empty(), "control: {accepted:?}");
     for (kind, times) in [
         ("read", &accepted.reads),
         ("heard", &accepted.heard),
         ("reaction", &accepted.reactions),
+        ("screenshot", &accepted.screenshots),
+        ("bug-report request", &accepted.diags),
     ] {
         assert_eq!(
             times.len(),

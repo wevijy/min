@@ -685,8 +685,9 @@ async fn a_node_verdict_ends_the_node_leg_and_keeps_the_row() {
 
 /// TASK-841: the read mark, the "heard" mark and a reaction to a peer whose
 /// contact request is open wait, both when owed (the live attempt) and on
-/// the tick; the accept sends them at once. A screenshot notice is not
-/// held: the control that the path under test sends.
+/// the tick; the accept sends them at once. TASK-846: so do a screenshot
+/// notice, a "downloaded" mark and a bug-report request. The screen policy
+/// is not held: the control that the path under test sends.
 #[tokio::test]
 async fn marks_to_an_open_request_wait_and_go_on_the_accept() {
     const CARD: [u8; 32] = [0xC4; 32];
@@ -726,26 +727,38 @@ async fn marks_to_an_open_request_wait_and_go_on_the_accept() {
             target_ts: 3.0,
             emoji: "+1".to_owned(),
         },
+        Service::Screenshot,
+        Service::Downloaded([0x38; min_lxmf::FILE_REF_ID_LEN]),
+        Service::DiagPair([0x36; min_lxmf::DIAG_PAIR_CODE_LEN]),
     ] {
+        let kind = service.kind();
         assert!(scene.owe(service).await, "a path");
+        assert_eq!(
+            (frames(&scene), sent_rows(&scene)),
+            (0, 0),
+            "{kind:?} went to an open request when owed"
+        );
     }
-    assert_eq!(
-        (frames(&scene), sent_rows(&scene)),
-        (0, 0),
-        "a mark went to an open request when owed"
-    );
     scene.tick().await;
     assert_eq!(
         (frames(&scene), sent_rows(&scene)),
         (0, 0),
         "a mark went to an open request on the tick"
     );
-    assert_eq!(scene.rows(), 3, "the marks wait");
+    assert_eq!(scene.rows(), 6, "the marks wait");
 
-    assert!(scene.owe(Service::Screenshot).await, "a path");
+    assert!(
+        scene
+            .owe(Service::ScreenPolicy {
+                no_screenshot: true,
+                no_forward: false,
+            })
+            .await,
+        "a path"
+    );
     assert!(
         frames(&scene) > 0 && sent_rows(&scene) == 1,
-        "control: the screenshot notice went"
+        "control: the screen policy went"
     );
 
     assert!(scene
@@ -764,5 +777,5 @@ async fn marks_to_an_open_request_wait_and_go_on_the_accept() {
         peer,
     )
     .await;
-    assert_eq!(sent_rows(&scene), 4, "the accept sent the three marks");
+    assert_eq!(sent_rows(&scene), 7, "the accept sent the six held");
 }
