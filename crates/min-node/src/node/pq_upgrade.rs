@@ -13,8 +13,8 @@
 
 use super::*;
 use crate::link::pq::{
-    admission, budget_of, resend_period, AdmissionFacts, Budget, Flight, LinkPqCounter,
-    LinkPqFailure, PendingPqLink, PqLeg, Stage,
+    admission, budget_of, done_resend_period, resend_period, AdmissionFacts, Budget, Flight,
+    LinkPqCounter, LinkPqFailure, PendingPqLink, PqLeg, Stage,
 };
 use crate::link::state::{LinkSecurity, UpgradeStage};
 use min_ratchet::link_upgrade as lu;
@@ -1638,7 +1638,7 @@ pub(super) async fn on_tick<T: Transport>(
                 resends_left,
                 last_sent,
             } if now.saturating_duration_since(last_sent)
-                >= resend_period(rtt, lu::LINK_PQ_DONE_RESEND_FLOOR) =>
+                >= done_resend_period(rtt, resends_left) =>
             {
                 if resends_left == 0 {
                     state.link_pq.flights.remove(&link_id);

@@ -1411,24 +1411,66 @@ async fn pair_control_upgrades_both_ends() {
 
 /// Document issue, measured: in commit 2 I sends nothing under `base'` after
 /// `Upgraded`, so R resends M4 `LINK_PQ_DONE_RESENDS` times and I counts each
-/// copy as `stale_duplicate`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// copy as `stale_duplicate`. TASK-601: the resends double their period and
+/// span 31 s, so the scene runs on virtual time.
+#[tokio::test(start_paused = true)]
 async fn pair_m4_resends_reach_i_as_stale_duplicates() {
     let mut p = Pair::start(|_| {}, |_| {}, |_, _| Act::Pass);
     p.open().await;
     p.both_upgraded().await;
     let resends = u64::from(lu::LINK_PQ_DONE_RESENDS);
     let mi =
-        p.i.metrics_until("every M4 resend", WAIT, |m| {
+        p.i.metrics_until("every M4 resend", PAST_DEADLINE, |m| {
             m.link_pq_stale_duplicate >= resends
         })
         .await;
-    // One more resend period: nothing beyond the budget.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // One more resend period, the doubled one: nothing beyond the budget.
+    tokio::time::sleep(lu::LINK_PQ_DONE_RESEND_FLOOR * (1 << resends) + Duration::from_secs(1))
+        .await;
     let (mi_after, _) = p.settle().await;
     assert_eq!(mi.link_pq_stale_duplicate, resends);
     assert_eq!(mi_after.link_pq_stale_duplicate, resends);
     assert_eq!(p.tap.sent(Dir::RToI, Class::M4), 1 + resends as usize);
+    p.stop();
+}
+
+/// TASK-601: the Link's path breaks right after R's switch, for 20 s — the
+/// longest cut of `min_sim::random_graph` — and every M4 sent in it is lost.
+/// R's resends must outlast the break: before the cure all four went out
+/// within 4 s of M4, and I sat in `AwaitDone` until its 60 s deadline,
+/// holding the chat Link "already upgrading" all that while.
+#[tokio::test(start_paused = true)]
+async fn m4_lost_through_a_twenty_second_break_still_upgrades() {
+    const BREAK: Duration = Duration::from_secs(20);
+    let mut first_m4: Option<tokio::time::Instant> = None;
+    let mut p = Pair::start(
+        |_| {},
+        |_| {},
+        move |s, _| {
+            if s.class != Class::M4 {
+                return Act::Pass;
+            }
+            let now = tokio::time::Instant::now();
+            if now.duration_since(*first_m4.get_or_insert(now)) < BREAK {
+                Act::Drop
+            } else {
+                Act::Pass
+            }
+        },
+    );
+    p.open().await;
+    p.r.upgraded().await;
+    p.i.event_within("LinkPqUpgraded at I", PAST_DEADLINE, |ev| match ev {
+        NodeEvent::LinkPqUpgraded { .. } => Some(()),
+        _ => None,
+    })
+    .await;
+    let (mi, _) = p.settle().await;
+    assert_eq!(mi.link_pq_failed_timeout, 0);
+    assert!(
+        p.tap.sent(Dir::RToI, Class::M4) >= 2,
+        "proof of execution: the break took at least one M4"
+    );
     p.stop();
 }
 

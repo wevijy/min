@@ -478,8 +478,10 @@ After M1 passes the Resource gate, R runs, in order:
 
 R opens and checks M3 (§6.2), derives TH4 and `base'`, and switches the Link
 key to `base'` **after** it has sent the Resource proof for M3 and **before**
-it sends M4. R then sends M4 under `base'` and resends it at most 4 times
-(§8.1). The first packet from I that opens under `base'` stops the resends.
+it sends M4. R then sends M4 under `base'` and resends it at most 5 times,
+each period twice the one before (§8.1), so the resends outlast a short
+break of the Link's path. The first packet from I that opens under `base'`
+stops the resends.
 
 ## 7. Resource gate
 
@@ -540,7 +542,7 @@ M1.
 |---|---|
 | Deadline | 60 s. For I, from the first ANNOUNCE to M4. For R, from admission to M3. |
 | ANNOUNCE resend period | `max(2 · rtt, 1 s)` |
-| M4 resend period | `max(2 · rtt, 1 s)`, at most 4 resends |
+| M4 resend period | `max(2 · rtt, 1 s)`, doubled after each resend, at most 5 resends (31 s at the floor) |
 | Tick | every 1 s |
 
 When the deadline passes in `AwaitAck`, the failure is `announce_unacked`; in

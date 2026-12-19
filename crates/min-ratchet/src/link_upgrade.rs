@@ -274,10 +274,22 @@ const _: () = assert!(
 );
 /// Floor of the ANNOUNCE resend period `max(2·rtt, floor)`.
 pub const LINK_PQ_ANNOUNCE_RESEND_FLOOR: Duration = Duration::from_secs(1);
-/// Floor of the M4 resend period `max(2·rtt, floor)`.
+/// Floor of the first M4 resend period `max(2·rtt, floor)`; each resend
+/// after it waits twice as long as the one before.
 pub const LINK_PQ_DONE_RESEND_FLOOR: Duration = Duration::from_secs(1);
 /// How many times R resends M4 before the first packet of I under `base'`.
-pub const LINK_PQ_DONE_RESENDS: u32 = 4;
+///
+/// TASK-601: the period doubles, so at the floor the last resend goes 31 s
+/// after M4. A break of the Link's path that short no longer strands I in
+/// `AwaitDone` until [`LINK_PQ_UPGRADE_DEADLINE`]: four resends a second
+/// apart all died in one 10 s cut, and the chat Link stood "upgrading" for
+/// the rest of the minute. The resends stay inside I's silence window.
+pub const LINK_PQ_DONE_RESENDS: u32 = 5;
+const _: () = assert!(
+    LINK_PQ_DONE_RESEND_FLOOR.as_secs() * ((1 << LINK_PQ_DONE_RESENDS) - 1)
+        < LINK_PQ_UPGRADE_DEADLINE.as_secs(),
+    "R's M4 resends end inside I's silence window"
+);
 /// M1 without a claim or with an unverifiable one, per window.
 pub const LINK_PQ_ANON_BUDGET_PER_WINDOW: u32 = 8;
 /// Window of [`LINK_PQ_ANON_BUDGET_PER_WINDOW`].

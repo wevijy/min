@@ -275,6 +275,23 @@ fn seed_24_first_contact_survives_a_cut() {
     }
 }
 
+/// TASK-601: the same graph under scene seed 290, the one red run of 300
+/// scene seeds (`seed_24_scene_seed_sweep`, 1-300). Send `rg-0` (node 7 to
+/// node 0, three hops) opens its Link through edge 0–3 while 0–4 is cut.
+/// R (node 0) switches at M3 at 39.2 s and its M4 is lost; edge 0–3 is cut
+/// from 40 s to 50 s, and the four M4 resends a second apart all die on it.
+/// I (node 7) waits in `AwaitDone` for an M4 nobody sends any more, and its
+/// chat Link reads "already upgrading" until the 60 s silence deadline
+/// fails it at 100 s; the message arrives at 220 s against the 210 s
+/// deadline. One scene seed gives one timeline, so this is red or green on
+/// every run.
+#[test]
+fn seed_24_first_contact_survives_an_m4_lost_to_a_cut() {
+    let (obs, violations) = run_scene(24, Some(290), Arm::default(), SWEEP_LIMITS);
+    eprintln!("{}", describe(&obs));
+    assert!(violations.is_empty(), "{}", explain(&obs, &violations));
+}
+
 /// Seeds from `MIN_SIM_GRAPH_SEEDS`: `7`, `1-200` or `3,9,12`.
 fn sweep_seeds() -> Vec<u64> {
     let spec = std::env::var("MIN_SIM_GRAPH_SEEDS").unwrap_or_else(|_| "1-20".to_string());

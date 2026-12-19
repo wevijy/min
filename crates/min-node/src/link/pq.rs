@@ -15,9 +15,9 @@ use min_ratchet::link_upgrade::{
     ClaimVerdict, InitiatorAwaitDone, InitiatorAwaitResp, ResponderAwaitFin, ResponderKey,
     UpgradeError, VersionSet, LANE_TICKETS_MAX, LANE_TICKET_LEN, LANE_TICKET_TTL,
     LINK_PQ_ANON_BUDGET_PER_WINDOW, LINK_PQ_ANON_BUDGET_WINDOW, LINK_PQ_ANON_GLOBAL_PER_WINDOW,
-    LINK_PQ_KNOWN_BUDGET_PER_WINDOW, LINK_PQ_KNOWN_BUDGET_WINDOW, LINK_PQ_KNOWN_GLOBAL_PER_WINDOW,
-    LINK_PQ_PEER_BUDGET_PER_WINDOW, LINK_PQ_PEER_BUDGET_WINDOW, LINK_PQ_UPGRADE_DEADLINE,
-    LINK_PQ_UPGRADE_HARD_CAP,
+    LINK_PQ_DONE_RESENDS, LINK_PQ_DONE_RESEND_FLOOR, LINK_PQ_KNOWN_BUDGET_PER_WINDOW,
+    LINK_PQ_KNOWN_BUDGET_WINDOW, LINK_PQ_KNOWN_GLOBAL_PER_WINDOW, LINK_PQ_PEER_BUDGET_PER_WINDOW,
+    LINK_PQ_PEER_BUDGET_WINDOW, LINK_PQ_UPGRADE_DEADLINE, LINK_PQ_UPGRADE_HARD_CAP,
 };
 use min_transport::TransportAddr;
 
@@ -421,6 +421,14 @@ pub fn resend_period(rtt: Option<f64>, floor: Duration) -> Duration {
         .map(|r| Duration::try_from_secs_f64(2.0 * r).unwrap_or(Duration::MAX))
         .unwrap_or_default();
     twice.max(floor)
+}
+
+/// TASK-601: the wait before R's next M4 resend while `resends_left` remain
+/// of [`LINK_PQ_DONE_RESENDS`]: [`resend_period`], doubled for each resend
+/// already sent, so the resends outlast a break of the Link's path.
+pub fn done_resend_period(rtt: Option<f64>, resends_left: u32) -> Duration {
+    let sent = LINK_PQ_DONE_RESENDS.saturating_sub(resends_left);
+    resend_period(rtt, LINK_PQ_DONE_RESEND_FLOOR).saturating_mul(2u32.saturating_pow(sent))
 }
 
 /// The crypto state of one upgrade stage. The session's `LinkSecurity`
@@ -1055,6 +1063,22 @@ mod tests {
         assert_eq!(resend_period(Some(0.1), floor), floor);
         assert_eq!(resend_period(Some(2.0), floor), Duration::from_secs(4));
         assert_eq!(resend_period(Some(f64::NAN), floor), floor);
+    }
+
+    /// TASK-601: M4 resends double their period, so the last one goes
+    /// 1 + 2 + 4 + 8 + 16 = 31 s after M4 at the floor, past a 20 s break.
+    #[test]
+    fn m4_resends_double_their_period() {
+        let gaps: Vec<u64> = (0..LINK_PQ_DONE_RESENDS)
+            .rev()
+            .map(|left| done_resend_period(None, left + 1).as_secs())
+            .collect();
+        assert_eq!(gaps, [1, 2, 4, 8, 16]);
+        assert_eq!(
+            done_resend_period(Some(2.0), LINK_PQ_DONE_RESENDS),
+            Duration::from_secs(4)
+        );
+        assert_eq!(done_resend_period(Some(1e19), 1), Duration::MAX);
     }
 
     /// TASK-206: the RTT comes from the peer's LRRTT; one past `Duration`'s
