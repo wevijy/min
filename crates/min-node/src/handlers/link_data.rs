@@ -67,12 +67,19 @@ pub fn ingest_link_lxmf_proved(
         .get(&lxmf.source_hash)
         .map(|entry| entry.public_identity.clone());
     // TASK-365: a PQ-bound row wins; without one, the identity a live Link's
-    // upgrade proved for this very address.
+    // upgrade proved for this very address. TASK-834: then the bound one on
+    // disk: a contact known by its card has no path to its own address, so
+    // no row in RAM, and a Link it raised to carry is not upgraded.
     let source_pub = match from_table {
         Some(id) if id.is_pq_bound() => Some(id),
         other => links
             .and_then(|l| l.proved_identity(&lxmf.source_hash))
             .cloned()
+            .or_else(|| {
+                store.and_then(|s| {
+                    crate::pq_bundle_session::bound_identity_on_disk(&lxmf.source_hash, s)
+                })
+            })
             .or(other),
     };
     // `INBOUND-VERIFIED-DOES-NOT-REQUIRE-PQ-BINDING`: mirror of
