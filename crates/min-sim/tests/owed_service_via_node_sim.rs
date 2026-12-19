@@ -213,3 +213,136 @@ async fn service_messages_reach_a_peer_met_only_through_the_storage_node() {
         "each service message reaches B through the node, once"
     );
 }
+
+/// Scene B: A writes B a message, then reacts to it and reads B's text;
+/// all of it reaches B only through the node.
+const MESSAGE_AT_MS: u64 = 210_000;
+/// B comes back past `REACTION_TARGET_WAIT` (1 h): a reaction to a message
+/// on the node goes there an hour after it, so both lie on the node and B
+/// takes them in one sync.
+const B_BACK_LATE_AT_MS: u64 = MESSAGE_AT_MS + 2 * 3_600_000;
+
+/// CC, maintainer follow-up B (CB-8 via the node): the reaction lies on the node
+/// beside its target and B collects both in one sync. It must be applied,
+/// whichever of the two the node gives first. Measured before the cure:
+/// the node gave the reaction first, and B dropped it (`NotFound`); now it
+/// is held for its message (`min_store::held_reactions`).
+#[tokio::test(start_paused = true)]
+async fn a_reaction_and_its_message_both_via_the_node_apply_at_one_sync() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let at = |at_ms, action| ScheduledEvent { at_ms, action };
+    let scenario = Scenario {
+        seed: 8366,
+        nodes: 3,
+        topology: Topology::Line,
+        default_link: wired_link(),
+        link_overrides: Vec::new(),
+        schedule: vec![
+            at(A_LEAVES_AT_MS, ScheduledAction::NodeOffline { id: A }),
+            at(
+                TEXT_AT_MS,
+                ScheduledAction::Send {
+                    who: B,
+                    to: A,
+                    payload_bytes: 64,
+                },
+            ),
+            at(A_BACK_AT_MS, ScheduledAction::NodeOnline { id: A }),
+            at(B_LEAVES_AT_MS, ScheduledAction::NodeOffline { id: B }),
+            at(
+                MESSAGE_AT_MS,
+                ScheduledAction::Send {
+                    who: A,
+                    to: B,
+                    payload_bytes: 64,
+                },
+            ),
+            at(B_BACK_LATE_AT_MS, ScheduledAction::NodeOnline { id: B }),
+            at(B_BACK_LATE_AT_MS * 10, ScheduledAction::NodeLock { id: A }),
+            at(B_BACK_LATE_AT_MS * 10, ScheduledAction::NodeLock { id: B }),
+        ],
+        medium: None,
+        propagation: Some(PropagationRoles::single(C, vec![A, B])),
+        known_peers: vec![KnownPeer { who: A, peer: B }, KnownPeer { who: B, peer: A }],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config,
+    })
+    .expect("spawn");
+    let b_addr = run.nodes[B.0 as usize].dest_hash;
+    let (_, text_ts) = wait_for(&mut run, B_LEAVES_AT_MS, |node, ev| match ev {
+        NodeEvent::LxmfReceived { timestamp, .. } if node == A => Some(*timestamp),
+        _ => None,
+    })
+    .await
+    .expect("execution: A collects B's text from the node");
+    let (_, message_ts) = wait_for(&mut run, MESSAGE_AT_MS + 60_000, |node, ev| match ev {
+        NodeEvent::OutboxLxmfTimestampSet { ts_f64, .. } if node == A => Some(*ts_f64),
+        _ => None,
+    })
+    .await
+    .expect("execution: A's message is laid down");
+    let a = &run.nodes[A.0 as usize].cmd_tx;
+    for cmd in [
+        NodeCommand::SendReaction {
+            peer_hash: b_addr,
+            target_ts_f64: message_ts,
+            emoji: EMOJI.to_string(),
+        },
+        NodeCommand::SendReadReceipt {
+            peer_hash: b_addr,
+            read_to_f64: text_ts,
+        },
+    ] {
+        a.send(cmd).await.expect("A alive");
+    }
+    let (mut messages, mut reactions, mut reads) = (0usize, 0usize, 0usize);
+    let counted = wait_for(&mut run, B_BACK_LATE_AT_MS + AFTER_B_BACK_MS, |node, ev| {
+        (node == B).then_some(())?;
+        match ev {
+            NodeEvent::LxmfReceived { timestamp, .. } if *timestamp == message_ts => messages += 1,
+            NodeEvent::ReactionApplied { emoji, .. } if emoji == EMOJI => reactions += 1,
+            NodeEvent::ReadReceiptApplied { count, .. } if *count > 0 => reads += 1,
+            _ => {}
+        }
+        None::<()>
+    })
+    .await;
+    assert!(counted.is_none(), "the pick never picks");
+    let (inbox, reaction_at_b) = {
+        let store = run.open_store(B).expect("durable").expect("open");
+        let rows = store.inbox_list(100).expect("inbox");
+        let inbox: Vec<_> = rows
+            .iter()
+            .map(|row| (row.lxmf_timestamp_f64, row.reaction_theirs_emoji.clone()))
+            .collect();
+        let reaction = rows
+            .into_iter()
+            .find(|row| row.lxmf_timestamp_f64 == Some(message_ts))
+            .and_then(|row| row.reaction_theirs_emoji);
+        (inbox, reaction)
+    };
+    println!("B's inbox (lxmf ts, their reaction): {inbox:?}; target {message_ts}");
+    run.shutdown().await;
+    println!(
+        "B: message {messages}, reaction events {reactions}, read {reads}; \
+         reaction on the message in B's store: {reaction_at_b:?}"
+    );
+    assert_eq!(messages, 1, "execution: B collected A's message");
+    assert_eq!(reads, 1, "the read receipt reached B");
+    assert_eq!(
+        reaction_at_b.as_deref(),
+        Some(EMOJI),
+        "the reaction lies on its message at B"
+    );
+    assert_eq!(reactions, 1, "and the chat is told once");
+}

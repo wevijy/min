@@ -250,10 +250,15 @@ impl Store {
              by_peer = min(by_peer, excluded.by_peer)",
             params![&peer[..], resolved.mine, ts, now_ms, out.notify, by_peer],
         )?;
-        // TASK-436: an edit held for the message goes with it.
+        // TASK-436: an edit held for the message goes with it; TASK-836: so
+        // does a held reaction.
         if !resolved.mine {
             self.conn.execute(
                 "DELETE FROM direct_held_edits WHERE peer = ?1 AND lxmf_ts = ?2",
+                params![&peer[..], ts],
+            )?;
+            self.conn.execute(
+                "DELETE FROM direct_held_reactions WHERE peer = ?1 AND lxmf_ts = ?2",
                 params![&peer[..], ts],
             )?;
         }

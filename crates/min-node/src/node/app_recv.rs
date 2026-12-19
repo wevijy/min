@@ -73,7 +73,14 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             return;
         }
         if let Some(r) = lxmf.reaction {
-            apply_incoming_reaction(tx, store, lxmf.source_hash, r, lxmf.timestamp);
+            apply_incoming_reaction(
+                tx,
+                store,
+                lxmf.source_hash,
+                r,
+                lxmf.timestamp,
+                clock.unix_ms_i64(),
+            );
             return;
         }
         // MSGR-EDITDEL B3: the peer author edits its previously sent message.
@@ -403,6 +410,7 @@ pub(super) fn emit_lxmf_or_apply_receipt(
     let (reply_to, reply_quote) =
         crate::reply_ref::incoming_quote(store, lxmf.source_hash, lxmf.reply_to, lxmf.reply_quote);
     let held_edit = applied_edit_event(store, lxmf.source_hash, lxmf.timestamp);
+    let held_reaction = applied_reaction_event(store, lxmf.source_hash, lxmf.timestamp);
     emit(
         tx,
         NodeEvent::LxmfReceived {
@@ -427,6 +435,9 @@ pub(super) fn emit_lxmf_or_apply_receipt(
         },
     );
     if let Some(ev) = held_edit {
+        emit(tx, ev);
+    }
+    if let Some(ev) = held_reaction {
         emit(tx, ev);
     }
 }
@@ -464,6 +475,31 @@ pub(super) fn applied_edit_event(
         Ok(None) => None,
         Err(e) => {
             warn!(error = %e, "inbox_edit_of failed (held edit not announced)");
+            None
+        }
+    }
+}
+
+/// TASK-836: the reaction a just-stored message of `peer` carries, as the
+/// event the chat applies a reaction by. Only a reaction held for the
+/// message (it came first) is there at this point, as with
+/// [`applied_edit_event`].
+pub(super) fn applied_reaction_event(
+    store: &min_store::Store,
+    peer: [u8; ADDRESS_LEN],
+    lxmf_ts: f64,
+) -> Option<NodeEvent> {
+    match store.inbox_their_reaction_of(peer, lxmf_ts) {
+        Ok(Some(emoji)) => Some(NodeEvent::ReactionApplied {
+            peer_hash: peer,
+            target_ts_f64: lxmf_ts,
+            emoji,
+            side: min_store::ReactionSide::Theirs,
+            count: 1,
+        }),
+        Ok(None) => None,
+        Err(e) => {
+            warn!(error = %e, "inbox_their_reaction_of failed (held reaction not announced)");
             None
         }
     }
@@ -631,24 +667,31 @@ pub(super) fn apply_incoming_delivery_ack(
 /// TASK-508 (3): the peer's reaction, sent at `stamp` (its LXMF stamp,
 /// seconds), applied in the order of the stamps rather than of arrival. An
 /// older one that arrives late changes nothing and tells the UI nothing, nor
-/// does one whose target no message of the chat carries (TASK-532).
+/// does one whose target no message of the chat carries (TASK-532). TASK-836:
+/// one whose message is not here yet is held for it, and told when the
+/// message comes ([`applied_reaction_event`]); `now_ms` bounds the hold.
 pub(super) fn apply_incoming_reaction(
     tx: &Option<EventSink>,
     store: &min_store::Store,
     peer_hash: [u8; ADDRESS_LEN],
     reaction: min_lxmf::ReactionRef,
     stamp: f64,
+    now_ms: i64,
 ) {
     use min_store::inbox::TheirReaction;
     let ts = reaction.target_ts;
     let stamp_ms = (stamp * 1_000.0) as i64;
-    let count = match store.apply_their_reaction(peer_hash, ts, &reaction.emoji, stamp_ms) {
+    let count = match store.apply_their_reaction(peer_hash, ts, &reaction.emoji, stamp_ms, now_ms) {
         Ok(TheirReaction::Applied(rows)) => rows,
         // TASK-532: no row took it, so the UI has nothing to change; and the
         // reliable lane is unbounded, so a foreign node must not choose how
         // many of these events there are.
         Ok(TheirReaction::NotFound) => {
             tracing::debug!(target_ts = ts, "reaction target not found (legacy/no ts)");
+            return;
+        }
+        Ok(TheirReaction::Held) => {
+            tracing::debug!(target_ts = ts, "TASK-836: reaction held for its message");
             return;
         }
         Ok(TheirReaction::Stale) => {

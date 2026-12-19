@@ -40,7 +40,7 @@ pub const HELD_EDITS_TOTAL: usize = 1024;
 
 /// When an edit of the message stamped `lxmf_ts` (Unix seconds) stops being
 /// held; `None` = already outside the window, not to be held.
-fn held_edit_expiry(lxmf_ts: f64, now_ms: i64) -> Option<i64> {
+pub(crate) fn held_edit_expiry(lxmf_ts: f64, now_ms: i64) -> Option<i64> {
     // `as` saturates, and a NaN stamp is 0: outside the window.
     let stamp_ms = (lxmf_ts * 1000.0) as i64;
     let expires = stamp_ms.min(now_ms).saturating_add(HELD_EDIT_TTL_MS);

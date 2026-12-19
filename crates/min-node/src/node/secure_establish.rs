@@ -586,6 +586,12 @@ pub(super) fn drain_inbound_spool_sync(
                     rec.source_hash,
                     rec.lxmf_timestamp,
                 ));
+                // TASK-836: and a reaction that did.
+                events.extend(super::app_recv::applied_reaction_event(
+                    store,
+                    rec.source_hash,
+                    rec.lxmf_timestamp,
+                ));
             }
             Err(e) => {
                 warn!(error = %e, spool_id = id,

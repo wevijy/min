@@ -57,13 +57,19 @@ pub(super) fn announce_expired(tx: &Option<EventSink>, expired: Vec<([u8; ADDRES
 }
 
 /// TASK-436: edits held for messages that did not come, past their time or
-/// over the cap. Runs with the ephemeral and the retention sweeps, on the
+/// over the cap; TASK-836: reactions too. Runs with the ephemeral and the retention sweeps, on the
 /// clock the edits were held by.
 fn held_edits_gc(clock: Clock, state: &mut NodeLoopState) {
     match state.store.held_edits_gc(clock.unix_ms_i64()) {
         Ok(n) if n > 0 => tracing::debug!(removed = n, "held edits GC"),
         Ok(_) => {}
         Err(e) => warn!(error = %e, "held_edits_gc failed"),
+    }
+    // TASK-836: reactions are held the same way, under the same bounds.
+    match state.store.held_reactions_gc(clock.unix_ms_i64()) {
+        Ok(n) if n > 0 => tracing::debug!(removed = n, "held reactions GC"),
+        Ok(_) => {}
+        Err(e) => warn!(error = %e, "held_reactions_gc failed"),
     }
 }
 

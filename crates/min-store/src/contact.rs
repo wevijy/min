@@ -10,6 +10,8 @@
 //! - `known_destinations` row WHERE dest_hash = peer_hash (path metadata)
 //! - `direct_held_edits` rows WHERE peer = peer_hash (TASK-436: edits that
 //!   came before their message)
+//! - `direct_held_reactions` rows WHERE peer = peer_hash (TASK-836:
+//!   reactions that came before their message)
 //! - the 1:1 `drafts` row of the peer (TASK-553)
 //! - the `rendezvous_secrets` row of the peer (TASK-590)
 //!
@@ -77,6 +79,11 @@ impl Store {
         // TASK-436: the peer's edits held for messages not here yet.
         tx.execute(
             "DELETE FROM direct_held_edits WHERE peer = ?",
+            params![peer_hash.as_slice()],
+        )?;
+        // TASK-836: and its reactions held the same way.
+        tx.execute(
+            "DELETE FROM direct_held_reactions WHERE peer = ?",
             params![peer_hash.as_slice()],
         )?;
         // TASK-553: what was typed to the peer and not sent.

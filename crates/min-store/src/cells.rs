@@ -55,6 +55,7 @@ cells! {
     INBOX_REPLY_QUOTE = "inbox", "reply_quote", STORE_BLOB_DOMAIN;
     INBOX_EDIT_CONTENT = "inbox", "edit_content", STORE_BLOB_DOMAIN;
     DIRECT_HELD_EDIT_CONTENT = "direct_held_edits", "edit_content", STORE_BLOB_DOMAIN;
+    DIRECT_HELD_REACTION_EMOJI = "direct_held_reactions", "emoji", STORE_BLOB_DOMAIN;
     INBOX_IMAGE_BYTES = "inbox", "image_bytes", STORE_BLOB_DOMAIN;
     INBOX_IMAGE_TYPE = "inbox", "image_type", STORE_BLOB_DOMAIN;
     INBOX_FILE_NAME = "inbox", "file_name", STORE_BLOB_DOMAIN;
