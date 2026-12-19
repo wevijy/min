@@ -53,6 +53,12 @@ impl ProfilePush {
     pub(super) fn avatar(&mut self, peer: [u8; ADDRESS_LEN], avatar: Vec<u8>) {
         self.avatars.insert(peer, avatar);
     }
+
+    /// TASK-836: the avatar owed to `peer` went by its path; the pair's
+    /// session need not carry it again.
+    pub(super) fn avatar_carried(&mut self, peer: &[u8; ADDRESS_LEN]) {
+        self.avatars.remove(peer);
+    }
 }
 
 /// Whether `peer` is told: `Some(true)` a contact of a pair, `Some(false)`
@@ -169,6 +175,8 @@ pub(super) async fn send_due<T: Transport>(
         let wire = min_lxmf::build_avatar(me, peer, clock.unix_secs_f64(), &avatar);
         let send_id = format!("{AVATAR_SEND_ID}{}", hex::encode(peer));
         transmit(clock, send_id, peer, wire, transport, events_tx, state).await;
+        // TASK-836: the session carried it; the owed row need not go.
+        super::owed::forget_kind(&state.store, me, peer, super::owed::Kind::Avatar);
         debug!(peer = %hex::encode(peer), len = avatar.len(), "TASK-619: avatar sent");
     }
 }

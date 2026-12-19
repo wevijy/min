@@ -186,6 +186,18 @@ pub(super) fn emit_lxmf_or_apply_receipt(
         // TASK-361: the peer asks for a pair bug report (min:diag_pair). The
         // UI asks its user; nothing is stored.
         if let Some(code) = lxmf.diag_pair {
+            // TASK-836: an owed request goes again until proved; the
+            // person is asked once.
+            if !super::owed::first_seen(
+                store,
+                me,
+                lxmf.source_hash,
+                super::owed::Kind::DiagPair,
+                lxmf.timestamp,
+            ) {
+                debug!("TASK-836: a bug-report request seen before — dropped");
+                return;
+            }
             emit(
                 tx,
                 NodeEvent::DiagPairRequested {
@@ -197,6 +209,18 @@ pub(super) fn emit_lxmf_or_apply_receipt(
         }
         // SCRSEC-2 notification: the peer took a screenshot (min:ss_taken).
         if lxmf.ss_taken {
+            // TASK-836: an owed notice goes again until proved; each
+            // screenshot is told once, whatever order the copies come in.
+            if !super::owed::first_seen(
+                store,
+                me,
+                lxmf.source_hash,
+                super::owed::Kind::Screenshot,
+                lxmf.timestamp,
+            ) {
+                debug!("TASK-836: a screenshot notice seen before — dropped");
+                return;
+            }
             emit(
                 tx,
                 NodeEvent::ScreenshotTaken {

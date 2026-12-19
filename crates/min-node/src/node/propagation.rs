@@ -565,6 +565,9 @@ pub(super) async fn upload_envelope<T: Transport>(
     // in_flight, a direct Link to node_dest; the `client_legs` leg sends the Resource ADV after
     // the upgrade. TTL RESOURCE_LINK_TTL: no LP → an honest Failed (GC tick), NOT a
     // classic-opportunistic leak.
+    // TASK-836, CB-9: an owed service message has no outbox row and no
+    // bubble: nothing to promote, no receipt.
+    let owed = super::owed::row_of_upload(outbox_id).is_some();
     if keep_payload {
         // The leg holds the envelope itself; the row keeps its wire.
     } else if let Err(e) = store.outbox_update_payload(
@@ -575,7 +578,9 @@ pub(super) async fn upload_envelope<T: Transport>(
         warn!(error = %e, outbox_id,
             "P3-C.2: outbox_update_payload failed");
     }
-    if let Err(e) = store.outbox_promote_to_in_flight(outbox_id) {
+    if owed {
+        // No outbox row to move.
+    } else if let Err(e) = store.outbox_promote_to_in_flight(outbox_id) {
         warn!(error = %e, outbox_id,
             "P3-C.2: outbox_promote_to_in_flight failed");
     }
@@ -630,13 +635,15 @@ pub(super) async fn upload_envelope<T: Transport>(
                 link_id = %hex::encode(link_id),
                 "P3-C.2: secure timeout → PQ offline envelope → propagation upload (PQ Link)"
             );
-            emit(
-                events_tx,
-                NodeEvent::SendReceipt {
-                    send_id,
-                    status: SendStatus::Sending,
-                },
-            );
+            if !owed {
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Sending,
+                    },
+                );
+            }
             true
         }
         // The queue row stays `in_flight` and comes back on the next tick: a refusal of the leg

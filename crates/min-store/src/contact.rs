@@ -90,6 +90,11 @@ impl Store {
             "DELETE FROM rendezvous_secrets WHERE peer = ?",
             params![peer_hash.as_slice()],
         )?;
+        // TASK-836: the service messages owed to the peer.
+        tx.execute(
+            "DELETE FROM owed_service WHERE peer = ?",
+            params![peer_hash.as_slice()],
+        )?;
         tx.commit()?;
         Ok(ForgetContactStats {
             inbox_deleted,

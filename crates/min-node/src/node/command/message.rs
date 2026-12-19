@@ -2,6 +2,7 @@
 //! One-to-one message commands: pure channel posts and the signals
 //! that ride beside a chat (receipts, reactions, typing, avatar, screen policy).
 
+use super::super::owed::Service;
 use super::*;
 
 /// [`NodeCommand::SendLxmf`] that is a pure channel post. Stage-4 Phase 3b:
@@ -242,114 +243,52 @@ pub(super) async fn send_channel_post<T: Transport>(
     );
 }
 
-/// TASK-592: a receipt is about to go live to `peer_hash`. Only one that has
-/// a path goes at all (`push_read_receipt`, `push_heard_receipt`).
-fn note_live_receipt(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_LEN]) {
-    if state.paths.path_table.get(&peer_hash).is_some() {
-        state
-            .delivery
-            .receipt_sent_live_at
-            .insert(peer_hash, tokio::time::Instant::now());
-    } else {
-        state.delivery.receipt_sent_live_at.remove(&peer_hash);
-    }
-}
-
-/// [`NodeCommand::SendReadReceipt`].
+/// [`NodeCommand::SendReadReceipt`]. TASK-836: owed until its packet is
+/// proved, so a cursor sent with no path, or into a stale one, still goes.
 pub(super) async fn send_read_receipt<T: Transport>(
     cx: CommandCtx<'_, T>,
     state: &mut NodeLoopState,
     peer_hash: [u8; ADDRESS_LEN],
     read_to_f64: f64,
 ) {
-    let CommandCtx {
-        clock,
-        me,
-        transport,
-        events_tx,
-        ..
-    } = cx;
-    // TASK-418: owed until the peer's next announce, which sends it again
-    // if the peer was away or had no path (`recv_announce`).
-    state
-        .delivery
-        .read_receipts_owed
-        .insert(peer_hash, read_to_f64);
-    note_live_receipt(state, peer_hash);
-    push_read_receipt(
-        clock,
-        me,
-        transport,
-        events_tx,
+    owe(
+        cx,
         state,
         peer_hash,
-        read_to_f64,
+        Service::Read {
+            read_to: read_to_f64,
+        },
     )
     .await;
 }
 
-/// MSGR-READ: one empty-content LXMF read receipt to `peer_hash`, on the
-/// path this node holds. No path: nothing goes (the cursor goes stale
-/// faster than propagation delivery); TASK-418: the cursor stays owed and
-/// the peer's announce sends it. Not in the outbox (a meta message, no
-/// status for the UI) and no PROOF is awaited.
-pub(in crate::node) async fn push_read_receipt<T: Transport>(
-    clock: Clock,
-    me: &PrivateIdentity,
-    transport: &T,
-    events_tx: &Option<EventSink>,
-    state: &mut NodeLoopState,
-    peer_hash: [u8; ADDRESS_LEN],
-    read_to_f64: f64,
-) {
-    let path_entry = match state.paths.path_table.get(&peer_hash) {
-        Some(p) => p,
-        None => {
-            // TASK-834: info, as each step of the read tick, so the bug
-            // report's journal says where a receipt stopped.
-            tracing::info!(
-                peer = %hex::encode(peer_hash),
-                "SendReadReceipt: no path — owed until the peer's announce",
-            );
-            return;
-        }
-    };
-    let recipient_pub = path_entry.public_identity.clone();
-    let now_f64 = clock.unix_secs_f64();
-    let signed_lxmf = min_lxmf::build_read_receipt(me, peer_hash, now_f64, read_to_f64);
-    let outcome = send_opportunistic(
-        transport,
-        me,
-        peer_hash,
-        &recipient_pub,
-        &signed_lxmf,
-        &mut state.holds.blocked_sends,
-        events_tx,
-        &mut state.store,
-        clock.unix_ms_i64(),
-        &mut MetaResourcePush::new(
-            &state.ratchet_registry,
-            &state.link_registry,
-            &mut state.resources.resource_links,
-            &mut state.pairs,
-            &mut state.rendezvous,
-        ),
-    )
-    .await;
-    tracing::info!(
-        peer = %hex::encode(peer_hash),
-        ?outcome,
-        "SendReadReceipt: opportunistic",
-    );
-}
-
-/// [`NodeCommand::SendHeardReceipt`].
+/// [`NodeCommand::SendHeardReceipt`]. TASK-836: owed as the read cursor;
+/// the marks owed together go in one receipt.
 pub(super) async fn send_heard_receipt<T: Transport>(
     cx: CommandCtx<'_, T>,
     state: &mut NodeLoopState,
     peer_hash: [u8; ADDRESS_LEN],
     voice_ts_f64: f64,
 ) {
+    owe(
+        cx,
+        state,
+        peer_hash,
+        Service::Heard {
+            voice_ts: voice_ts_f64,
+        },
+    )
+    .await;
+}
+
+/// TASK-836: owe `peer_hash` a service message ([`super::super::owed`]);
+/// `false` when there is no path and it waits.
+async fn owe<T: Transport>(
+    cx: CommandCtx<'_, T>,
+    state: &mut NodeLoopState,
+    peer_hash: [u8; ADDRESS_LEN],
+    service: Service,
+) -> bool {
     let CommandCtx {
         clock,
         me,
@@ -357,82 +296,7 @@ pub(super) async fn send_heard_receipt<T: Transport>(
         events_tx,
         ..
     } = cx;
-    // TASK-426: owed until the peer's next announce, as the read cursor
-    // (TASK-418): the live receipt names this voice only, and the owed
-    // stamps go together once, from the announce of a peer that was away
-    // (`recv_announce`), which is also the only place the debt is cleared.
-    let owed = state
-        .delivery
-        .heard_receipts_owed
-        .entry(peer_hash)
-        .or_default();
-    if !owed.contains(&voice_ts_f64) {
-        owed.push(voice_ts_f64);
-    }
-    note_live_receipt(state, peer_hash);
-    push_heard_receipt(
-        clock,
-        me,
-        transport,
-        events_tx,
-        state,
-        peer_hash,
-        &[voice_ts_f64],
-    )
-    .await;
-}
-
-/// TASK-426: the "heard" receipts naming `heard` to `peer_hash`, on the path
-/// this node holds; [`min_lxmf::MAX_HEARD_PER_RECEIPT`] stamps a receipt, so
-/// a longer list goes as more than one. No path: nothing goes, the stamps
-/// stay owed for the peer's announce. Like the read receipt: not in the
-/// outbox, no PROOF awaited.
-pub(in crate::node) async fn push_heard_receipt<T: Transport>(
-    clock: Clock,
-    me: &PrivateIdentity,
-    transport: &T,
-    events_tx: &Option<EventSink>,
-    state: &mut NodeLoopState,
-    peer_hash: [u8; ADDRESS_LEN],
-    heard: &[f64],
-) {
-    let Some(path_entry) = state.paths.path_table.get(&peer_hash) else {
-        tracing::debug!(
-            peer = %hex::encode(peer_hash),
-            owed = heard.len(),
-            "SendHeardReceipt: no path — owed until the peer's announce",
-        );
-        return;
-    };
-    let recipient_pub = path_entry.public_identity.clone();
-    for chunk in heard.chunks(min_lxmf::MAX_HEARD_PER_RECEIPT) {
-        let signed_lxmf =
-            min_lxmf::build_heard_receipt(me, peer_hash, clock.unix_secs_f64(), chunk);
-        send_opportunistic(
-            transport,
-            me,
-            peer_hash,
-            &recipient_pub,
-            &signed_lxmf,
-            &mut state.holds.blocked_sends,
-            events_tx,
-            &mut state.store,
-            clock.unix_ms_i64(),
-            &mut MetaResourcePush::new(
-                &state.ratchet_registry,
-                &state.link_registry,
-                &mut state.resources.resource_links,
-                &mut state.pairs,
-                &mut state.rendezvous,
-            ),
-        )
-        .await;
-    }
-    tracing::debug!(
-        peer = %hex::encode(peer_hash),
-        heard = heard.len(),
-        "SendHeardReceipt: sent opportunistic",
-    );
+    super::super::owed::owe(clock, me, transport, events_tx, state, peer_hash, service).await
 }
 
 /// [`NodeCommand::SendReaction`].
@@ -453,9 +317,8 @@ pub(super) async fn send_reaction<T: Transport>(
     // MSGR-REACT: (1) local echo — apply to our state.store BEFORE
     // wire send, the UI updates instantly (advisor #2: REACT differs from a
     // READ receipt — the reactor sees its own reaction at once, without waiting
-    // for the delivery loop). (2) HIT-only opportunistic
-    // wire send (no path ⇒ silent drop; we do not fall back to propagation —
-    // a reaction is volatile).
+    // for the delivery loop). (2) The wire send, owed until proved
+    // (TASK-836); still not via propagation.
     //
     // Lookup order for local echo: inbox first (the more frequent
     // scenario — reacting to a peer's message), outbox as fallback
@@ -500,44 +363,21 @@ pub(super) async fn send_reaction<T: Transport>(
         },
     );
 
-    // Wire send (HIT-only).
-    let path_entry = match state.paths.path_table.get(&peer_hash) {
-        Some(p) => p,
-        None => {
-            tracing::debug!(
-                peer = %hex::encode(peer_hash),
-                "SendReaction: no path — silent drop (local-echo OK)",
-            );
-            return;
-        }
-    };
-    let recipient_pub = path_entry.public_identity.clone();
-    let now_f64 = state.delivery.wire_clock.next(clock);
-    let signed_lxmf = min_lxmf::build_reaction(me, peer_hash, now_f64, target_ts_f64, &emoji);
-    send_opportunistic(
-        transport,
+    // TASK-836: owed until proved; it waits for its target if that is
+    // this node's own message still on its way.
+    super::super::owed::owe(
+        clock,
         me,
-        peer_hash,
-        &recipient_pub,
-        &signed_lxmf,
-        &mut state.holds.blocked_sends,
+        transport,
         events_tx,
-        &mut state.store,
-        clock.unix_ms_i64(),
-        &mut MetaResourcePush::new(
-            &state.ratchet_registry,
-            &state.link_registry,
-            &mut state.resources.resource_links,
-            &mut state.pairs,
-            &mut state.rendezvous,
-        ),
+        state,
+        peer_hash,
+        Service::Reaction {
+            target_ts: target_ts_f64,
+            emoji,
+        },
     )
     .await;
-    tracing::debug!(
-        peer = %hex::encode(peer_hash),
-        target_ts_f64,
-        "SendReaction: sent opportunistic",
-    );
 }
 
 /// [`NodeCommand::SendTyping`].
@@ -623,47 +463,21 @@ pub(super) async fn send_avatar<T: Transport>(
     }
     // TASK-619: a contact of a pair is reached inside the pair's session
     // on its Link; the avatar waits for it there (`profile_push`).
+    // TASK-836: that wait lives in memory, so the avatar is owed as well:
+    // whichever route carries it first takes it from the other.
     if state.rendezvous.has(&peer_hash) {
-        state.profile_push.avatar(peer_hash, avatar);
-        return;
+        state.profile_push.avatar(peer_hash, avatar.clone());
     }
-    let path_entry = match state.paths.path_table.get(&peer_hash) {
-        Some(p) => p,
-        None => {
-            tracing::debug!(
-                peer = %hex::encode(peer_hash),
-                "SendAvatar: no path — silent drop",
-            );
-            return;
-        }
-    };
-    let recipient_pub = path_entry.public_identity.clone();
-    let now_f64 = clock.unix_secs_f64();
-    let signed_lxmf = min_lxmf::build_avatar(me, peer_hash, now_f64, &avatar);
-    send_opportunistic(
-        transport,
+    super::super::owed::owe(
+        clock,
         me,
-        peer_hash,
-        &recipient_pub,
-        &signed_lxmf,
-        &mut state.holds.blocked_sends,
+        transport,
         events_tx,
-        &mut state.store,
-        clock.unix_ms_i64(),
-        &mut MetaResourcePush::new(
-            &state.ratchet_registry,
-            &state.link_registry,
-            &mut state.resources.resource_links,
-            &mut state.pairs,
-            &mut state.rendezvous,
-        ),
+        state,
+        peer_hash,
+        Service::Avatar(avatar),
     )
     .await;
-    tracing::debug!(
-        peer = %hex::encode(peer_hash),
-        len = avatar.len(),
-        "SendAvatar: sent opportunistic",
-    );
 }
 
 /// [`NodeCommand::SendScreenPolicy`].
@@ -681,148 +495,42 @@ pub(super) async fn send_screen_policy<T: Transport>(
         events_tx,
         ..
     } = cx;
-    // SCRSEC-2 A: meta-LXMF with the current policy A. HIT-only
-    // opportunistic (volatile sync); path-miss → silent drop.
-    let path_entry = match state.paths.path_table.get(&peer_hash) {
-        Some(p) => p,
-        None => {
-            tracing::debug!(
-                peer = %hex::encode(peer_hash),
-                "SendScreenPolicy: no path — silent drop",
-            );
-            return;
-        }
-    };
-    let recipient_pub = path_entry.public_identity.clone();
-    let now_f64 = clock.unix_secs_f64();
-    let signed_lxmf =
-        min_lxmf::build_screen_policy(me, peer_hash, now_f64, no_screenshot, no_forward);
-    send_opportunistic(
-        transport,
+    // SCRSEC-2 A: meta-LXMF with the current policy A; TASK-836: owed
+    // until proved, the latest policy replacing an older one.
+    super::super::owed::owe(
+        clock,
         me,
-        peer_hash,
-        &recipient_pub,
-        &signed_lxmf,
-        &mut state.holds.blocked_sends,
+        transport,
         events_tx,
-        &mut state.store,
-        clock.unix_ms_i64(),
-        &mut MetaResourcePush::new(
-            &state.ratchet_registry,
-            &state.link_registry,
-            &mut state.resources.resource_links,
-            &mut state.pairs,
-            &mut state.rendezvous,
-        ),
+        state,
+        peer_hash,
+        Service::ScreenPolicy {
+            no_screenshot,
+            no_forward,
+        },
     )
     .await;
-    tracing::debug!(
-        peer = %hex::encode(peer_hash),
-        no_screenshot,
-        "SendScreenPolicy: sent opportunistic",
-    );
 }
 
 /// [`NodeCommand::SendDiagPair`]. TASK-835: with no path the request
-/// waits, as a message does ([`NodeLoopState::delivery`]'s `diag_pairs_owed`),
-/// and the asker is told so ([`NodeEvent::DiagPairWaiting`]); it goes once
-/// a path is there ([`send_owed_diag_pairs`]). It was dropped silently,
-/// and the peer and the person who asked never knew.
+/// waits, as a message does, and the asker is told so
+/// ([`NodeEvent::DiagPairWaiting`]); it goes once a path is there, and the
+/// asker is told then ([`NodeEvent::DiagPairSent`]). TASK-836: the wait is
+/// an owed row, so it survives a restart.
 pub(super) async fn send_diag_pair<T: Transport>(
     cx: CommandCtx<'_, T>,
     state: &mut NodeLoopState,
     peer_hash: [u8; ADDRESS_LEN],
     code: [u8; min_lxmf::DIAG_PAIR_CODE_LEN],
 ) {
-    let CommandCtx {
-        clock,
-        me,
-        transport,
-        events_tx,
-        ..
-    } = cx;
-    if state.paths.path_table.get(&peer_hash).is_none() {
-        state.delivery.diag_pairs_owed.insert(peer_hash, code);
+    let events_tx = cx.events_tx;
+    if !owe(cx, state, peer_hash, Service::DiagPair(code)).await {
         tracing::info!(
             peer = %hex::encode(peer_hash),
             "SendDiagPair: no path — waits for the peer",
         );
         emit(events_tx, NodeEvent::DiagPairWaiting { peer_hash });
-        return;
     }
-    // A fresh ask with a path replaces one still waiting: one request, one report.
-    state.delivery.diag_pairs_owed.remove(&peer_hash);
-    push_diag_pair(clock, me, transport, events_tx, state, peer_hash, code).await;
-}
-
-/// TASK-835: the pair bug-report requests that waited for a path and have
-/// one now go, and each asker is told ([`NodeEvent::DiagPairSent`]). Run
-/// on the outbox tick and on an announce, so a path found by either way
-/// sends what waited.
-pub(in crate::node) async fn send_owed_diag_pairs<T: Transport>(
-    clock: Clock,
-    me: &PrivateIdentity,
-    transport: &T,
-    events_tx: &Option<EventSink>,
-    state: &mut NodeLoopState,
-) {
-    if state.delivery.diag_pairs_owed.is_empty() {
-        return;
-    }
-    let mut ready: Vec<[u8; ADDRESS_LEN]> = state
-        .delivery
-        .diag_pairs_owed
-        .keys()
-        .filter(|peer| state.paths.path_table.get(peer).is_some())
-        .copied()
-        .collect();
-    ready.sort_unstable();
-    for peer in ready {
-        let Some(code) = state.delivery.diag_pairs_owed.remove(&peer) else {
-            continue;
-        };
-        push_diag_pair(clock, me, transport, events_tx, state, peer, code).await;
-        emit(events_tx, NodeEvent::DiagPairSent { peer_hash: peer });
-    }
-}
-
-/// TASK-361: one pair bug-report request to `peer_hash` on the path this
-/// node holds. Opportunistic, like the rest of 1-1 meta.
-async fn push_diag_pair<T: Transport>(
-    clock: Clock,
-    me: &PrivateIdentity,
-    transport: &T,
-    events_tx: &Option<EventSink>,
-    state: &mut NodeLoopState,
-    peer_hash: [u8; ADDRESS_LEN],
-    code: [u8; min_lxmf::DIAG_PAIR_CODE_LEN],
-) {
-    let Some(path_entry) = state.paths.path_table.get(&peer_hash) else {
-        return;
-    };
-    let recipient_pub = path_entry.public_identity.clone();
-    let now_f64 = clock.unix_secs_f64();
-    let signed_lxmf = min_lxmf::build_diag_pair(me, peer_hash, now_f64, &code);
-    send_opportunistic(
-        transport,
-        me,
-        peer_hash,
-        &recipient_pub,
-        &signed_lxmf,
-        &mut state.holds.blocked_sends,
-        events_tx,
-        &mut state.store,
-        clock.unix_ms_i64(),
-        &mut MetaResourcePush::new(
-            &state.ratchet_registry,
-            &state.link_registry,
-            &mut state.resources.resource_links,
-            &mut state.pairs,
-            &mut state.rendezvous,
-        ),
-    )
-    .await;
-    tracing::info!(peer = %hex::encode(peer_hash), "SendDiagPair: sent opportunistic");
 }
 
 /// [`NodeCommand::SendScreenshotTaken`].
@@ -838,44 +546,18 @@ pub(super) async fn send_screenshot_taken<T: Transport>(
         events_tx,
         ..
     } = cx;
-    // SCRSEC-2 notification: meta-LXMF "I took a screenshot". HIT-only
-    // opportunistic (mirror SendTyping); path-miss → silent drop.
-    let path_entry = match state.paths.path_table.get(&peer_hash) {
-        Some(p) => p,
-        None => {
-            tracing::debug!(
-                peer = %hex::encode(peer_hash),
-                "SendScreenshotTaken: no path — silent drop",
-            );
-            return;
-        }
-    };
-    let recipient_pub = path_entry.public_identity.clone();
-    let now_f64 = clock.unix_secs_f64();
-    let signed_lxmf = min_lxmf::build_screenshot_taken(me, peer_hash, now_f64);
-    send_opportunistic(
-        transport,
+    // SCRSEC-2 notification: meta-LXMF "I took a screenshot"; TASK-836:
+    // owed until proved, each one counted.
+    super::super::owed::owe(
+        clock,
         me,
-        peer_hash,
-        &recipient_pub,
-        &signed_lxmf,
-        &mut state.holds.blocked_sends,
+        transport,
         events_tx,
-        &mut state.store,
-        clock.unix_ms_i64(),
-        &mut MetaResourcePush::new(
-            &state.ratchet_registry,
-            &state.link_registry,
-            &mut state.resources.resource_links,
-            &mut state.pairs,
-            &mut state.rendezvous,
-        ),
+        state,
+        peer_hash,
+        Service::Screenshot,
     )
     .await;
-    tracing::debug!(
-        peer = %hex::encode(peer_hash),
-        "SendScreenshotTaken: sent opportunistic",
-    );
 }
 
 /// MSGR-CHANNEL: the signed LXMF of a channel post copy to `dest` —

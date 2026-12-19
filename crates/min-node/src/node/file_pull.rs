@@ -1132,9 +1132,9 @@ pub(super) async fn on_answer<T: Transport>(
 
 /// TASK-338: tell the sender of `file_id` this node has it whole, so it
 /// stops holding its copy for us. A signed meta LXMF sealed to the sender
-/// alone, as a read receipt is; best-effort, since a lost one only keeps
-/// the sender's copy until its hold period ends. The pull has just run, so
-/// a path to the sender is known.
+/// alone, as a read receipt is. TASK-836: owed until proved, so a mark
+/// that found no path (the pull went over a Link the path table never
+/// learnt) still goes.
 async fn send_file_got<T: Transport>(
     me: &PrivateIdentity,
     clock: Clock,
@@ -1144,29 +1144,14 @@ async fn send_file_got<T: Transport>(
     peer: [u8; min_identity::ADDRESS_LEN],
     file_id: FileId,
 ) {
-    let Some(path) = state.paths.path_table.get(&peer) else {
-        debug!(peer = %hex::encode(peer), "TASK-338: no path — \"downloaded\" not sent");
-        return;
-    };
-    let recipient_pub = path.public_identity.clone();
-    let signed = min_lxmf::build_file_got(me, peer, clock.unix_secs_f64(), &file_id);
-    send_opportunistic(
-        transport,
+    super::owed::owe(
+        clock,
         me,
-        peer,
-        &recipient_pub,
-        &signed,
-        &mut state.holds.blocked_sends,
+        transport,
         events_tx,
-        &mut state.store,
-        clock.unix_ms_i64(),
-        &mut MetaResourcePush::new(
-            &state.ratchet_registry,
-            &state.link_registry,
-            &mut state.resources.resource_links,
-            &mut state.pairs,
-            &mut state.rendezvous,
-        ),
+        state,
+        peer,
+        super::owed::Service::Downloaded(file_id),
     )
     .await;
 }

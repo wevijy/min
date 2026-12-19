@@ -202,19 +202,9 @@ pub(super) struct DeliveryState {
     pub(super) backoff_rng: StdRng,
     /// TASK-379: the wire timestamps of the messages a user composes.
     pub(super) wire_clock: WireClock,
-    /// TASK-418: the last read cursor sent to each peer, until the peer's
-    /// next announce. A read receipt has no ACK and no retry; one sent with
-    /// no path, or to a peer out of reach, goes again when the peer is back.
-    pub(super) read_receipts_owed: HashMap<[u8; ADDRESS_LEN], f64>,
-    /// TASK-426: the stamps of the peer's voice notes this node said it
-    /// heard, until the peer's next announce — as [`Self::read_receipts_owed`],
-    /// but a list: each voice is named, none covers another.
-    pub(super) heard_receipts_owed: HashMap<[u8; ADDRESS_LEN], Vec<f64>>,
-    /// TASK-835: a pair bug-report request asked with no path to the peer,
-    /// by peer, its code: it waits as a message does and goes when a path
-    /// is there ([`super::command::send_owed_diag_pairs`]). The latest ask
-    /// of a peer replaces an earlier one still waiting.
-    pub(super) diag_pairs_owed: HashMap<[u8; ADDRESS_LEN], [u8; min_lxmf::DIAG_PAIR_CODE_LEN]>,
+    /// TASK-836: the owed service packets waiting for their proof
+    /// ([`super::owed`]); the rows themselves are in the store.
+    pub(super) owed: super::owed::OwedState,
     /// TASK-610: when a new neighbour last pulled the waiting rows forward
     /// ([`super::delivery::redrive_for_new_neighbour`]).
     pub(super) neighbour_redrive_at: Option<tokio::time::Instant>,
@@ -222,11 +212,6 @@ pub(super) struct DeliveryState {
     /// contacts owed a receipt were last asked after
     /// ([`super::ticks::seek_owed_receipts`]).
     pub(super) owed_receipts_asked_at: Option<tokio::time::Instant>,
-    /// TASK-592: when a receipt last went live to each peer on a path this
-    /// node held. A rendezvous answer of the peer inside
-    /// [`OWED_RECEIPT_REACH_WINDOW`] of it says the peer was in reach for
-    /// that packet, and what is owed is not sent again.
-    pub(super) receipt_sent_live_at: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
     /// TASK-712: peers whose secure session this node took off a Link it
     /// gave up for dead (`ratchet_link::relink_through`), with that Link,
     /// until the restore-Link resumes the session
@@ -234,12 +219,6 @@ pub(super) struct DeliveryState {
     /// established.
     pub(super) relinked_from: HashMap<[u8; ADDRESS_LEN], [u8; min_packet::LINK_ID_LEN]>,
 }
-
-/// TASK-592: how soon after a live receipt a rendezvous answer of its peer
-/// counts as "in reach when it went" rather than "back from away". The
-/// receipt's own path request is answered inside it; a peer that returns
-/// inside it after missing the packet loses that receipt until the next.
-pub(super) const OWED_RECEIPT_REACH_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// TASK-379: one step of [`WireClock`], the clock's own resolution.
 const WIRE_TS_STEP_SECS: f64 = 0.001;

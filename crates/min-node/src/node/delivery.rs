@@ -945,6 +945,11 @@ pub(super) fn apply_upload_verdict(
     } = tracked_uploads
         .remove(&link_id)
         .expect("the record was just read under this same key");
+    // TASK-836, CB-9: an owed service message, not an outbox row.
+    if let Some(row) = super::owed::row_of_upload(outbox_id) {
+        super::owed::on_node_verdict(store, row, &verdict);
+        return None;
+    }
     let reject = match verdict {
         crate::propagation::UploadVerdict::Accepted => {
             // The terminal of the offline path, and it is NOT `Delivered`: the envelope lies on

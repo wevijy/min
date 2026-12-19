@@ -249,9 +249,20 @@ pub(crate) struct MetaResourcePush<'a> {
     /// TASK-602: the address a packet to a contact goes on the air with, and
     /// the record of the paths asked for it.
     pub rendezvous: &'a mut crate::rendezvous::Rendezvous,
+    /// TASK-836: `Some` for an owed service message. Its packets are kept
+    /// here instead of the pair's `ProofWait`, it is not held for a bundle,
+    /// and how many peers took it is counted.
+    pub(crate) service: Option<&'a mut super::owed::ServiceSent>,
 }
 
 impl<'a> MetaResourcePush<'a> {
+    /// TASK-836: this push carries an owed service message; see
+    /// [`Self::service`].
+    pub(crate) fn for_service(mut self, sent: &'a mut super::owed::ServiceSent) -> Self {
+        self.service = Some(sent);
+        self
+    }
+
     /// TASK-170 §5 step 5: the Link a push to `dest` takes is upgraded.
     pub(super) fn link_upgraded(&self, dest: &[u8; ADDRESS_LEN]) -> bool {
         self.ratchet
@@ -275,6 +286,7 @@ impl<'a> MetaResourcePush<'a> {
             resource_links,
             pairs,
             rendezvous,
+            service: None,
         }
     }
 }
