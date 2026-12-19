@@ -480,3 +480,109 @@ async fn a_service_message_sent_twice_lands_once() {
         "each kind lands once"
     );
 }
+
+/// How soon after the peer's bundle binds a row that waited for it goes:
+/// well inside the first step of its ladder ([`LADDER_FIRST_STEP_MS`]),
+/// which is when the tick alone would send it.
+const AFTER_BIND_MS: u64 = 5_000;
+/// `owed::LADDER_BASE`: the wait after a row's first attempt.
+const LADDER_FIRST_STEP_MS: u64 = 30_000;
+
+/// The asker's card of the peer holds the core keys only, as before any
+/// bundle pull: no bound identity on disk.
+fn forget_bundle(run: &SimRun) {
+    let store = run.open_store(ASKER).expect("durable").expect("open");
+    let peer = run.nodes[PEER.0 as usize].dest_hash;
+    let mut row = store
+        .known_dest_get(peer)
+        .expect("read")
+        .expect("the asker knows the peer");
+    let bound = min_identity::PublicIdentity::from_stored_bytes(&row.identity_pub)
+        .expect("stored identity");
+    assert!(bound.is_pq_bound(), "execution: the bundle was bound");
+    let core = min_identity::PublicIdentity::from_bytes(&bound.to_bytes()).expect("core");
+    assert!(!core.is_pq_bound());
+    row.identity_pub = core.stored_bytes();
+    row.prekey = None;
+    // A core-only upsert keeps the keys it finds (TOFU), so the row goes
+    // first.
+    store.known_dest_remove(peer).expect("remove");
+    store.known_dest_upsert(&row).expect("write");
+    let left = store.known_dest_get(peer).expect("read").expect("row");
+    assert!(
+        !min_identity::PublicIdentity::from_stored_bytes(&left.identity_pub)
+            .expect("stored identity")
+            .is_pq_bound(),
+        "execution: the card holds the core only"
+    );
+}
+
+/// CC, after maintainer acceptance: a row owed to a peer whose bundle this node
+/// does not hold waits for the pull; when the bundle binds
+/// (`PqBundleBound`), `owed::on_bound` sends it at once, not at the next
+/// step of its ladder.
+#[tokio::test(start_paused = true)]
+async fn an_owed_row_goes_as_soon_as_the_peers_bundle_binds() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let scenario = scenario(false);
+    // The peer names itself on no announce, as in the app: its card is
+    // neither refreshed nor bound by one, and its bundle is pulled.
+    let config_fn = |id: NodeId| {
+        let mut c = config();
+        if id == PEER {
+            c.announce.personal = false;
+            c.announce.answers_permanent = false;
+        }
+        c
+    };
+    let mut run = min_sim::spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn");
+    let peer = run.nodes[PEER.0 as usize].dest_hash;
+    wait_for(&mut run, RESTART_AT_MS, |node, ev| match ev {
+        NodeEvent::LxmfReceived { .. } if node == ASKER => Some(()),
+        _ => None,
+    })
+    .await
+    .expect("the text arrives: the pair has met");
+    run.net.disconnect(PEER, ASKER);
+    // The card keeps its path, so the restart warms it; only the bundle is
+    // gone.
+    forget_bundle(&run);
+    sleep_until(&run, ASK_AT_MS).await;
+    run.nodes[ASKER.0 as usize]
+        .cmd_tx
+        .send(NodeCommand::SendScreenshotTaken { peer_hash: peer })
+        .await
+        .expect("asker alive");
+    sleep_until(&run, BACK_AT_MS).await;
+    run.net.connect(PEER, ASKER, wire());
+    let (bound_at, ()) = wait_for(&mut run, BACK_AT_MS + WITHIN_MS * 4, |node, ev| match ev {
+        NodeEvent::PqBundleBound { dest_hash } if node == ASKER && *dest_hash == peer => Some(()),
+        _ => None,
+    })
+    .await
+    .expect("execution: the asker pulled the peer's bundle and bound it");
+    let seen = wait_for(
+        &mut run,
+        bound_at + LADDER_FIRST_STEP_MS * 4,
+        |node, ev| match ev {
+            NodeEvent::ScreenshotTaken { .. } if node == PEER => Some(()),
+            _ => None,
+        },
+    )
+    .await;
+    run.shutdown().await;
+    let after_bind = seen.map(|(at_ms, ())| at_ms - bound_at);
+    println!("screenshot notice after the bundle bound: {after_bind:?} ms");
+    assert!(
+        after_bind.is_some_and(|ms| ms <= AFTER_BIND_MS),
+        "the row waits for its ladder, not the bind: {after_bind:?} ms"
+    );
+}
