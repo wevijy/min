@@ -288,6 +288,9 @@ pub(super) async fn delivery_tick<T: Transport>(
         // transfer completes or fails, this same tick will process it in the usual order.
         let can_reencrypt =
             !store.is_locked() && registry.is_established(&row.dest_hash) && !resource_in_flight;
+        // TASK-837: set when this tick made the row's first frame on its
+        // session; see the reschedule at the bottom.
+        let mut first_frame_on_session = false;
         if can_reencrypt {
             let (st, reg) = reencrypt_and_send_queued(
                 clock, delivery, row.id, me, store, registry, transport, events_tx, state,
@@ -295,6 +298,12 @@ pub(super) async fn delivery_tick<T: Transport>(
             .await;
             store = st;
             registry = reg;
+            // A new session clears the row's frame (`outbox_clear_retry_frames`
+            // on `Established`), and a row queued before any session never
+            // had one: a frame stored by this send is the row's first under
+            // its session, and the send opened its ACK window (TASK-350).
+            first_frame_on_session =
+                !row.has_retry_frame && matches!(store.outbox_retry_frame(row.id), Ok(Some(_)));
             // Here stood a `continue`, and it carried the row PAST the reschedule at the
             // bottom (`f1e1932`, SIM-FIND-8). The consequence is not cosmetic: the only place
             // that moves `next_attempt_at_ms` and `attempts` of an `in_flight` row is
@@ -389,6 +398,22 @@ pub(super) async fn delivery_tick<T: Transport>(
         }
         if waiting {
             surface_waiting_for_peer(&store, &row, clock, events_tx);
+        }
+        // TASK-837: the send the row waited for is not a retry. While there
+        // was no session, every due tick counted an attempt and the row
+        // climbed the ladder; deferring its first frame under the session by
+        // that rung made one loss right after the session came up cost the
+        // rung (graph 24, scene 290: lost at 103 s, retried at 220 s). The
+        // ACK window the send opened stands, `attempts` with it, so the frame
+        // is retried as a fresh one would be, and from then on by the ladder.
+        if first_frame_on_session {
+            debug!(
+                outbox_id = row.id,
+                peer = %hex::encode(row.dest_hash),
+                attempts = row.attempts,
+                "TASK-837: first frame on the session — its ACK window stands",
+            );
+            continue;
         }
         // Defer in any case: both after resending (we wait for an ACK) and when there is
         // nothing to resend with (the peer is offline, or the frame was reset by a re-key).
