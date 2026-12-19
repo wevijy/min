@@ -682,3 +682,87 @@ async fn a_node_verdict_ends_the_node_leg_and_keeps_the_row() {
     }
     assert_eq!(scene.rows(), 2, "still owed for the direct copy");
 }
+
+/// TASK-841: the read mark, the "heard" mark and a reaction to a peer whose
+/// contact request is open wait, both when owed (the live attempt) and on
+/// the tick; the accept sends them at once. A screenshot notice is not
+/// held: the control that the path under test sends.
+#[tokio::test]
+async fn marks_to_an_open_request_wait_and_go_on_the_accept() {
+    const CARD: [u8; 32] = [0xC4; 32];
+    let mut scene = Scene::new();
+    scene.give_path();
+    scene.state.store.card_secret_add(&CARD, 1).unwrap();
+    assert!(scene
+        .state
+        .store
+        .card_secret_adopt(&CARD, &scene.peer_dest, 2)
+        .unwrap());
+    scene.state.rendezvous.load(&scene.state.store);
+    assert!(
+        scene.state.rendezvous.has(&scene.peer_dest)
+            && scene
+                .state
+                .store
+                .is_contact_request(&scene.peer_dest)
+                .unwrap(),
+        "execution: the peer is an open request"
+    );
+    let frames = |scene: &Scene| scene.sent.lock().unwrap().len();
+    let sent_rows = |scene: &Scene| {
+        scene
+            .state
+            .store
+            .owed_service_ladders(&scene.peer_dest)
+            .unwrap()
+            .into_iter()
+            .filter(|(_, l)| l.sent)
+            .count()
+    };
+    for service in [
+        Service::Read { read_to: 3.0 },
+        Service::Heard { voice_ts: 3.0 },
+        Service::Reaction {
+            target_ts: 3.0,
+            emoji: "+1".to_owned(),
+        },
+    ] {
+        assert!(scene.owe(service).await, "a path");
+    }
+    assert_eq!(
+        (frames(&scene), sent_rows(&scene)),
+        (0, 0),
+        "a mark went to an open request when owed"
+    );
+    scene.tick().await;
+    assert_eq!(
+        (frames(&scene), sent_rows(&scene)),
+        (0, 0),
+        "a mark went to an open request on the tick"
+    );
+    assert_eq!(scene.rows(), 3, "the marks wait");
+
+    assert!(scene.owe(Service::Screenshot).await, "a path");
+    assert!(
+        frames(&scene) > 0 && sent_rows(&scene) == 1,
+        "control: the screenshot notice went"
+    );
+
+    assert!(scene
+        .state
+        .store
+        .contact_request_accept(&scene.peer_dest)
+        .unwrap());
+    let transport = Capture(Arc::clone(&scene.sent));
+    let peer = scene.peer_dest;
+    on_accepted(
+        Clock::real(),
+        &scene.me,
+        &transport,
+        &None,
+        &mut scene.state,
+        peer,
+    )
+    .await;
+    assert_eq!(sent_rows(&scene), 4, "the accept sent the three marks");
+}

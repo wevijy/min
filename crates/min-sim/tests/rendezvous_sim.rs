@@ -1041,6 +1041,294 @@ const OWNER_STATUS: &str = "в дороге";
 /// picture, nobody decodes them on the way.
 const OWNER_AVATAR: [u8; 64] = [0x5A; 64];
 
+/// TASK-841: when the owner of the marks scene accepts the request: after
+/// its marks were owed and its answer reached the holder.
+const MARKS_ACCEPT_AT_MS: u64 = SEND_AT_MS + 2 * TEXT_GAP_MS;
+
+/// TASK-841: how long the marks scene runs after the accept.
+const MARKS_AFTER_ACCEPT_MS: u64 = 3 * 60_000;
+
+/// TASK-841: how soon after the accept the held marks reach the holder: one
+/// step of the owed ladder, plus the holder's absence in the lock arm.
+const MARKS_PROMPT_MS: u64 = 60_000;
+
+/// TASK-841: the owner's reaction to the holder's voice note.
+const MARKS_EMOJI: &str = "+1";
+
+/// TASK-841: what the holder of the marks scene saw of the owner's marks:
+/// the scene time each was applied.
+#[derive(Debug, Default)]
+struct MarksRound {
+    /// The owner received the holder's voice note.
+    voice_at_owner: bool,
+    /// The owner's text reached the holder: a path to it was there.
+    answered: bool,
+    /// Who the owner was told asks for a conversation.
+    requests: Vec<[u8; 24]>,
+    reads: Vec<u64>,
+    heard: Vec<u64>,
+    reactions: Vec<u64>,
+    /// The scene time of the accept, in the arm that accepts.
+    accepted_at: Option<u64>,
+    /// The owner's rows still owed to the holder at the end.
+    owed_left: usize,
+}
+
+/// TASK-841. The card scene with no second holder: the holder writes the
+/// card's owner a voice note; the owner, its request still open, reads it,
+/// plays it and reacts to it, then answers with a text. With `accept` the
+/// owner accepts the request at [`MARKS_ACCEPT_AT_MS`]. With `lock` the
+/// holder is out of reach at the accept, the owner locks its phone just
+/// after, and the holder comes back while the owner's store stays locked:
+/// the marks go from a locked phone.
+async fn marks_round(accept: bool, lock: bool) -> MarksRound {
+    const RELAY: NodeId = NodeId(1);
+    const OWNER: NodeId = NodeId(2);
+    /// The lock arm: the holder leaves this long before the accept, and
+    /// comes back this long after the owner locked.
+    const AWAY_MS: u64 = 1_000;
+    const BACK_MS: u64 = 10_000;
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Away,
+        Accept,
+        Back,
+    }
+    /// Far past the scene: a lock that never fires, so the owner's store is
+    /// on disk for the test to read.
+    const NEVER_MS: u64 = 1_000_000_000;
+    let scenario = Scenario {
+        seed: 7,
+        nodes: 3,
+        topology: Topology::Line,
+        default_link: LinkModel::preset_tcp_lan(),
+        link_overrides: Vec::new(),
+        schedule: vec![
+            ScheduledEvent {
+                at_ms: SEND_AT_MS + TEXT_GAP_MS,
+                action: ScheduledAction::Send {
+                    who: OWNER,
+                    to: SENDER,
+                    payload_bytes: 64,
+                },
+            },
+            ScheduledEvent {
+                at_ms: if lock {
+                    MARKS_ACCEPT_AT_MS + AWAY_MS
+                } else {
+                    NEVER_MS
+                },
+                action: ScheduledAction::NodeLock { id: OWNER },
+            },
+        ],
+        medium: None,
+        propagation: None,
+        known_peers: vec![KnownPeer {
+            who: SENDER,
+            peer: OWNER,
+        }],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let config_fn = move |id: NodeId| {
+        let mut c = Config::default();
+        c.announce.personal = false;
+        c.announce.answers_permanent = true;
+        if ![SENDER, OWNER].contains(&id) {
+            c.transport.mode = TransportMode::On;
+        }
+        c
+    };
+    let mut run = min_sim::spawn_scenario_unpaired(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn line");
+    let (holder, owner) = (
+        run.nodes[SENDER.0 as usize].dest_hash,
+        run.nodes[OWNER.0 as usize].dest_hash,
+    );
+    let owner_cmd = run.nodes[OWNER.0 as usize].cmd_tx.clone();
+    owner_cmd
+        .send(NodeCommand::AddCardSecret {
+            secret: SecretBytes::from(SECRET),
+        })
+        .await
+        .expect("AddCardSecret accepted");
+    let holder_cmd = run.nodes[SENDER.0 as usize].cmd_tx.clone();
+    holder_cmd
+        .send(NodeCommand::SetRendezvousSecret {
+            peer_hash: owner,
+            secret: SecretBytes::from(SECRET),
+        })
+        .await
+        .expect("the pair's secret accepted");
+    tokio::time::sleep(Duration::from_millis(SEND_AT_MS)).await;
+    holder_cmd
+        .send(NodeCommand::SendVoice {
+            send_id: "841".to_owned(),
+            recipient_hash: owner,
+            ttl_secs: None,
+            reply_quote: None,
+            reply_to: None,
+            name: "voice.m4a".to_owned(),
+            bytes: vec![0x41; 200],
+        })
+        .await
+        .expect("SendVoice accepted");
+
+    let mut steps: std::collections::VecDeque<(u64, Step)> = [
+        lock.then_some((MARKS_ACCEPT_AT_MS - AWAY_MS, Step::Away)),
+        accept.then_some((MARKS_ACCEPT_AT_MS, Step::Accept)),
+        lock.then_some((MARKS_ACCEPT_AT_MS + AWAY_MS + BACK_MS, Step::Back)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut round = MarksRound::default();
+    loop {
+        let until = steps
+            .front()
+            .map_or(MARKS_ACCEPT_AT_MS + MARKS_AFTER_ACCEPT_MS, |(at, _)| *at);
+        let left = until.saturating_sub(run.net.now_ms());
+        let next = tokio::time::timeout(Duration::from_millis(left), run.next_event()).await;
+        let Ok(Some((node, at_ms, ev))) = next else {
+            let Some((_, step)) = steps.pop_front() else {
+                break;
+            };
+            match step {
+                Step::Away => run.net.disconnect(SENDER, RELAY),
+                Step::Accept => {
+                    owner_cmd
+                        .send(NodeCommand::AcceptContactRequest { peer_hash: holder })
+                        .await
+                        .expect("AcceptContactRequest accepted");
+                    round.accepted_at = Some(run.net.now_ms());
+                }
+                Step::Back => run.net.connect(SENDER, RELAY, LinkModel::preset_tcp_lan()),
+            }
+            continue;
+        };
+        match ev {
+            NodeEvent::ContactRequest { peer } if node == OWNER => round.requests.push(peer),
+            NodeEvent::LxmfReceived {
+                source_hash,
+                timestamp,
+                voice: true,
+                ..
+            } if node == OWNER && source_hash == holder && !round.voice_at_owner => {
+                round.voice_at_owner = true;
+                // The chat of the open request is on screen: the owner reads
+                // the note, plays it and reacts to it.
+                for cmd in [
+                    NodeCommand::SendReadReceipt {
+                        peer_hash: holder,
+                        read_to_f64: timestamp,
+                    },
+                    NodeCommand::SendHeardReceipt {
+                        peer_hash: holder,
+                        voice_ts_f64: timestamp,
+                    },
+                    NodeCommand::SendReaction {
+                        peer_hash: holder,
+                        target_ts_f64: timestamp,
+                        emoji: MARKS_EMOJI.to_owned(),
+                    },
+                ] {
+                    owner_cmd.send(cmd).await.expect("owner alive");
+                }
+            }
+            NodeEvent::LxmfReceived { source_hash, .. }
+                if node == SENDER && source_hash == owner =>
+            {
+                round.answered = true;
+            }
+            NodeEvent::ReadReceiptApplied { count, .. } if node == SENDER && count > 0 => {
+                round.reads.push(at_ms);
+            }
+            NodeEvent::HeardReceiptApplied { count, .. } if node == SENDER && count > 0 => {
+                round.heard.push(at_ms);
+            }
+            NodeEvent::ReactionApplied {
+                side: min_store::ReactionSide::Theirs,
+                emoji,
+                ..
+            } if node == SENDER && emoji == MARKS_EMOJI => round.reactions.push(at_ms),
+            _ => {}
+        }
+    }
+    round.owed_left = run
+        .open_store(OWNER)
+        .expect("durable")
+        .expect("open")
+        .owed_service_ladders(&holder)
+        .expect("owed rows")
+        .len();
+    run.shutdown().await;
+    round
+}
+
+/// TASK-841 (decision 2026-12-19). The read mark, the "heard" mark
+/// and a reaction to a contact whose request is still open wait, as the
+/// avatar does (TASK-619): they go once the request is accepted, each once,
+/// with nothing more from the user.
+#[tokio::test(start_paused = true)]
+async fn marks_to_an_open_request_wait_until_it_is_accepted() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let open = marks_round(false, false).await;
+    tracing::info!(?open, "TASK-841: the open request");
+    assert!(
+        open.voice_at_owner && open.answered,
+        "execution: the note reached the owner and a path to the holder was there: {open:?}"
+    );
+    assert_eq!(open.requests.len(), 1, "the request: {open:?}");
+    assert_eq!(
+        (open.reads.len(), open.heard.len(), open.reactions.len()),
+        (0, 0, 0),
+        "an open request got the owner's marks (read, heard, reaction): {open:?}"
+    );
+    assert_eq!(
+        open.owed_left, 3,
+        "the three marks wait as owed rows: {open:?}"
+    );
+
+    // Accepted, and accepted with the phone locked just after: the
+    // request mark is read in the clear, so the lock does not hold them.
+    for lock in [false, true] {
+        let accepted = marks_round(true, lock).await;
+        tracing::info!(lock, ?accepted, "TASK-841: the accepted request");
+        let at = accepted.accepted_at.expect("the arm accepts");
+        assert!(accepted.answered, "execution: {accepted:?}");
+        for (kind, times) in [
+            ("read", &accepted.reads),
+            ("heard", &accepted.heard),
+            ("reaction", &accepted.reactions),
+        ] {
+            assert_eq!(
+                times.len(),
+                1,
+                "{kind}: once after the accept (lock {lock}): {accepted:?}"
+            );
+            assert!(
+                times[0] >= at,
+                "{kind} went before the accept: {accepted:?}"
+            );
+            // Not when the ladder, stepped by the asks for a path while
+            // the request was open, next comes due (95 s in this scene).
+            assert!(
+                times[0] - at <= MARKS_PROMPT_MS,
+                "{kind}: late after the accept (lock {lock}): {accepted:?}"
+            );
+        }
+    }
+}
+
 /// Whether the first holder of the card scene was sought on an address
 /// derived from the card's secret: what the owner's answer names while the
 /// pair lives on that secret.

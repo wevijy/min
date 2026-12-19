@@ -73,8 +73,9 @@ pub(super) fn block(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_LEN]) {
     }
 }
 
-/// [`NodeCommand::AcceptContactRequest`].
-pub(super) fn accept_request(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_LEN]) {
+/// [`NodeCommand::AcceptContactRequest`]. `true` when a request was
+/// accepted now.
+pub(super) fn accept_request(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_LEN]) -> bool {
     match state.store.contact_request_accept(&peer_hash) {
         Ok(accepted) => {
             info!(
@@ -86,12 +87,16 @@ pub(super) fn accept_request(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_
             if accepted {
                 state.profile_push.accepted(peer_hash);
             }
+            accepted
         }
-        Err(e) => warn!(
-            peer = %hex::encode(peer_hash),
-            error = %e,
-            "TASK-581: contact request not accepted; it stays one"
-        ),
+        Err(e) => {
+            warn!(
+                peer = %hex::encode(peer_hash),
+                error = %e,
+                "TASK-581: contact request not accepted; it stays one"
+            );
+            false
+        }
     }
 }
 

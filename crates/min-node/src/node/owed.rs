@@ -281,6 +281,9 @@ pub(super) enum Trigger {
     News,
     /// The peer's bundle was bound: rows that never went, go.
     Bound,
+    /// TASK-841: the peer's contact request was accepted: rows held from it
+    /// ([`withheld`]) never went, and go.
+    Accepted,
 }
 
 /// The service packets waiting for their proof.
@@ -421,10 +424,25 @@ fn has_path(state: &NodeLoopState, peer: &Address) -> bool {
 /// request: the avatar is for contacts, as the profile is
 /// (`profile_push::is_told`); it goes once the request is accepted. A
 /// store that cannot say (locked) holds it too.
+///
+/// TASK-841: so do the read mark, the "heard" mark and a reaction (our
+/// decision 2026-12-19): reading a request is not answering it. Their
+/// request mark is read in the clear, so a locked phone does not hold them
+/// from an accepted contact; a card adopted under the lock is not in it,
+/// but nothing is owed to it before the unlock: its messages wait sealed in
+/// the spool (TASK-620), so none of them was read, played or reacted to.
 fn withheld(state: &NodeLoopState, peer: &Address, service: &Service) -> bool {
-    matches!(service, Service::Avatar(_))
-        && state.rendezvous.has(peer)
-        && state.store.is_contact_request(peer).unwrap_or(true)
+    if !state.rendezvous.has(peer) {
+        return false;
+    }
+    let request = match service {
+        Service::Avatar(_) => state.store.is_contact_request(peer),
+        Service::Read { .. } | Service::Heard { .. } | Service::Reaction { .. } => {
+            state.store.is_contact_request_in_clear(peer)
+        }
+        _ => return false,
+    };
+    request.unwrap_or(true)
 }
 
 /// One row ready to go.
@@ -467,7 +485,8 @@ pub(super) async fn attempt<T: Transport>(
     // and past the top for news as well.
     let due = |l: &OwedLadder| {
         if !l.sent {
-            matches!(trigger, Trigger::News | Trigger::Bound) || l.next_at_ms <= now_ms
+            matches!(trigger, Trigger::News | Trigger::Bound | Trigger::Accepted)
+                || l.next_at_ms <= now_ms
         } else {
             l.next_at_ms <= now_ms && (!at_top(l.tries) || trigger == Trigger::News)
         }
@@ -787,6 +806,31 @@ pub(super) async fn on_bound<T: Transport>(
         state,
         peer,
         Trigger::Bound,
+        &mut budget,
+    )
+    .await;
+}
+
+/// TASK-841: `peer`'s contact request was just accepted: what was held from
+/// it goes now, not when its ladder, stepped by the asks for a path while
+/// it waited, next comes due.
+pub(super) async fn on_accepted<T: Transport>(
+    clock: Clock,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+    peer: Address,
+) {
+    let mut budget = usize::MAX;
+    attempt(
+        clock,
+        me,
+        transport,
+        events_tx,
+        state,
+        peer,
+        Trigger::Accepted,
         &mut budget,
     )
     .await;

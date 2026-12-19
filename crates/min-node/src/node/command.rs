@@ -788,7 +788,10 @@ pub(super) async fn handle_command<T: Transport>(
         NodeCommand::ForgetContact { peer_hash } => contact::forget(state, events_tx, peer_hash),
         NodeCommand::BlockContact { peer_hash } => contact::block(state, peer_hash),
         NodeCommand::AcceptContactRequest { peer_hash } => {
-            contact::accept_request(state, peer_hash)
+            if contact::accept_request(state, peer_hash) {
+                // TASK-841: the marks held from the request go now.
+                super::owed::on_accepted(clock, me, transport, events_tx, state, peer_hash).await;
+            }
         }
         NodeCommand::SetRendezvousSecret { peer_hash, secret } => {
             contact::set_rendezvous_secret(state, clock, peer_hash, secret, false)
