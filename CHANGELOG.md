@@ -17,6 +17,10 @@ a user or a packager would care about.
 
 ## [Unreleased]
 
+### Fixed
+
+- A first message to a new contact no longer stalls for minutes when the link drops for a few seconds while the secure session is being set up.
+
 ## [0.0.21] — 2026-12-18
 
 ### Changed
