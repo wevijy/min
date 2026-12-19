@@ -423,6 +423,9 @@ pub struct Metrics {
     pub pair_carry_lost: AtomicU64,
     /// TASK-256 at A: an envelope that waits for a slot to raise its Link.
     pub pair_carry_waiting: AtomicU64,
+    /// TASK-839 at A: a held Link barred from carrying, an owed envelope on
+    /// it having got no proof.
+    pub pair_carry_held_silent: AtomicU64,
     /// TASK-170 §3.0 at A: the storage node asked about a waiting peer.
     pub bundle_cached_asked: AtomicU64,
     /// TASK-170 §3.0 at A: a cache answer bound.
@@ -1067,6 +1070,7 @@ impl Metrics {
             pair_carry_sent_node: self.pair_carry_sent_node.load(Ordering::Relaxed),
             pair_carry_lost: self.pair_carry_lost.load(Ordering::Relaxed),
             pair_carry_waiting: self.pair_carry_waiting.load(Ordering::Relaxed),
+            pair_carry_held_silent: self.pair_carry_held_silent.load(Ordering::Relaxed),
             bundle_cached_asked: self.bundle_cached_asked.load(Ordering::Relaxed),
             bundle_cached_bound: self.bundle_cached_bound.load(Ordering::Relaxed),
             bundle_part_b_future: self.bundle_part_b_future.load(Ordering::Relaxed),
@@ -1467,6 +1471,8 @@ pub struct MetricsSnapshot {
     pub pair_carry_lost: u64,
     /// Pair envelopes waiting for a slot to raise their Link.
     pub pair_carry_waiting: u64,
+    /// Held Links barred from carrying: an owed envelope on one got no proof.
+    pub pair_carry_held_silent: u64,
     /// Times the sender asked its storage node about a waiting peer's bundle.
     pub bundle_cached_asked: u64,
     /// Cached bundle answers that bound.

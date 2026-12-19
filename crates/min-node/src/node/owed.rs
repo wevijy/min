@@ -41,6 +41,7 @@ use min_store::owed_service::{Counted, OwedLadder, OwedPut, OwedPutArgs};
 
 type Address = [u8; ADDRESS_LEN];
 type PacketHash = [u8; min_identity::TRUNCATED_HASH_LEN];
+type LinkId = [u8; min_packet::LINK_ID_LEN];
 
 /// The first step of a row's ladder: the wait after its first attempt.
 pub(super) const LADDER_BASE: Duration = Duration::from_secs(30);
@@ -72,6 +73,11 @@ pub(super) const REACTION_TARGET_WAIT: Duration = Duration::from_secs(60 * 60);
 /// of 1, about a minute). Quick repeats of a state (a read cursor in an
 /// open chat) fold into one row, and one envelope, within it.
 pub(super) const NODE_AFTER: Duration = Duration::from_secs(60);
+/// TASK-839: how long an owed envelope carried over a held Link waits for
+/// the Resource's proof before that Link is taken for one the peer forgot:
+/// the first step of the ladder. A Resource of one envelope proves in a few
+/// round trips; a Link that took it and said nothing past this is dead.
+pub(super) const CARRY_PROOF_WAIT: Duration = LADDER_BASE;
 /// CB-9: owed rows on their way to the storage node at once, all peers
 /// together: each upload is a Link and, on a paying node, a stamp.
 pub(super) const NODE_UPLOADS_IN_FLIGHT: usize = 4;
@@ -282,6 +288,10 @@ pub(super) enum Trigger {
 pub(crate) struct OwedState {
     in_flight: HashMap<PacketHash, (Address, Vec<i64>)>,
     order: VecDeque<PacketHash>,
+    /// TASK-839: owed envelopes carried over a held Link, by the token their
+    /// Resource is watched under: the peer, the Link, when (unix ms). One
+    /// leaves on its proof or after [`CARRY_PROOF_WAIT`].
+    carried: HashMap<PacketHash, (Address, LinkId, i64)>,
 }
 
 impl OwedState {
@@ -308,6 +318,9 @@ impl OwedState {
 pub(crate) struct ServiceSent {
     pub(crate) packets: Vec<PacketHash>,
     pub(crate) reached: usize,
+    /// TASK-839: the envelope rode a held Link as a Resource watched under
+    /// this token: the token and the Link.
+    pub(crate) carried: Option<(PacketHash, LinkId)>,
 }
 
 /// TASK-836: owe `peer` a service message and, with a path, send it now.
@@ -585,6 +598,13 @@ pub(super) async fn attempt<T: Transport>(
             for packet in sent.packets {
                 state.delivery.owed.note(packet, peer, ids.clone());
             }
+            if let Some((token, link_id)) = sent.carried {
+                state
+                    .delivery
+                    .owed
+                    .carried
+                    .insert(token, (peer, link_id, now_ms));
+            }
         }
         for r in &group {
             let tries = r.ladder.tries.saturating_add(1);
@@ -669,6 +689,7 @@ pub(super) async fn on_tick<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let now_ms = clock.unix_ms_i64();
+    judge_carries(state, events_tx, now_ms);
     match state.store.owed_service_expire(now_ms) {
         Ok(0) => {}
         Ok(n) => info!(n, "TASK-836: owed service messages expired"),
@@ -993,6 +1014,80 @@ pub(super) fn forget_kind(
             let _ = store.owed_service_delete(row.id);
         }
     }
+}
+
+/// TASK-839: the owed envelopes carried over a held Link with no proof past
+/// [`CARRY_PROOF_WAIT`]. The peer forgot that Link, so it carries no more,
+/// and the peer's rows that went are due now: they go on a Link raised for
+/// them instead of waiting a ladder step to ride the dead one again. Once a
+/// Link: the next carry is on a Link raised here, and a silent Link is not
+/// judged twice.
+fn judge_carries(state: &mut NodeLoopState, events_tx: &Option<EventSink>, now_ms: i64) {
+    let wait_ms = CARRY_PROOF_WAIT.as_millis() as i64;
+    let silent: Vec<(PacketHash, Address, LinkId)> = state
+        .delivery
+        .owed
+        .carried
+        .iter()
+        .filter(|(_, (_, _, at_ms))| now_ms.saturating_sub(*at_ms) >= wait_ms)
+        .map(|(token, (peer, link_id, _))| (*token, *peer, *link_id))
+        .collect();
+    let mut peers: Vec<Address> = Vec::new();
+    for (token, peer, link_id) in silent {
+        state.delivery.owed.carried.remove(&token);
+        if !state.pairs.carry.trusts_held_link(&link_id) {
+            continue;
+        }
+        state.pairs.carry.distrust_held_link(link_id);
+        if let Some(sink) = events_tx {
+            sink.note_pair(crate::pair::intake::PairCounter::CarryHeldSilent);
+        }
+        info!(
+            peer = %hex::encode(peer),
+            link_id = %hex::encode(link_id),
+            "TASK-839: an owed envelope over a held Link got no proof — the Link carries no more"
+        );
+        if !peers.contains(&peer) {
+            peers.push(peer);
+        }
+    }
+    for peer in peers {
+        let Ok(ladders) = state.store.owed_service_ladders(&peer) else {
+            continue;
+        };
+        for (id, l) in ladders
+            .into_iter()
+            .filter(|(_, l)| l.sent && l.next_at_ms > now_ms)
+        {
+            let ladder = OwedLadder {
+                next_at_ms: now_ms,
+                ..l
+            };
+            if let Err(e) = state.store.owed_service_set_ladder(id, ladder) {
+                warn!(error = %e, "TASK-836: owed service ladder not kept");
+            }
+        }
+    }
+}
+
+/// TASK-839: the receiver proved the Resource watched under `token` on
+/// `link_id`: an owed envelope carried there arrived. `true` when it was one.
+pub(super) fn on_carry_proved(
+    token: &PacketHash,
+    link_id: &LinkId,
+    state: &mut NodeLoopState,
+) -> bool {
+    let carried = &mut state.delivery.owed.carried;
+    if !carried
+        .get(token)
+        .is_some_and(|(_, link, _)| link == link_id)
+    {
+        return false;
+    }
+    if let Some((peer, _, _)) = carried.remove(token) {
+        debug!(peer = %hex::encode(peer), "TASK-839: an owed envelope carried over a held Link proved");
+    }
+    true
 }
 
 /// `IncomingPacket::Proof`: a proof of a service packet takes its rows.
