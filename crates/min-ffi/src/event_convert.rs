@@ -22,6 +22,10 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         // A4 (lazy fetch) inside `node_loop`. `PqBundleBound` is the exception
         // (TASK-386): the chat header shows the binding and must hear it change.
         CoreEvent::PqPrekeyBound { .. } | CoreEvent::PqBundleFailed { .. } => return None,
+        // TASK-854: the app takes a mark off on its own delete or block;
+        // the other side's mark taken off on a live connection has no FFI
+        // mirror yet — the app keeps it until the connection goes, as before.
+        CoreEvent::ContactNotNearby { .. } => return None,
         // `LINK-PQ-UPGRADE`: the upgrade of a Link is the protocol's business
         // in the first slice; its caller is inside `node_loop`, and the numbers
         // are counters of the metrics snapshot.

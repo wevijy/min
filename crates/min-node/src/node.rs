@@ -1428,6 +1428,7 @@ pub async fn node_loop<T: Transport>(
             .await;
             on_sync_debt(&env, &transport, &mut state).await;
             visible::tick(&transport, &events_tx, &mut state).await;
+            nearby::tick(&transport, &mut state).await;
         }
 
         _ = watchdog_tick.tick() => {
