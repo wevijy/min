@@ -344,18 +344,23 @@ enum Command {
         #[arg(long)]
         to: String,
         /// Message text (UTF-8); with `--file`, the file's caption.
-        #[arg(long, required_unless_present_any = ["file", "voice"])]
+        #[arg(long, required_unless_present_any = ["file", "voice", "image"])]
         text: Option<String>,
         /// TASK-821 K3: send this file the way the app does — sealed into
         /// this identity's files and named in the message by reference
         /// (`min:file`). The recipient pulls it from this node, so the
         /// command waits until the recipient says it has the file whole.
-        #[arg(long, conflicts_with = "voice")]
+        #[arg(long, conflicts_with_all = ["voice", "image"])]
         file: Option<PathBuf>,
         /// TASK-821 K3: send this recorded voice note (an .ogg Opus file) the
         /// way the app does — inside the message, marked `min:voice`.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "image")]
         voice: Option<PathBuf>,
+        /// TASK-821 K3: send this photo (.png, .webp or .jpg) the way the
+        /// app sends a photo — inside the message, with `--text` as its
+        /// caption.
+        #[arg(long)]
+        image: Option<PathBuf>,
         /// Seconds to wait for the delivery proof — and, with `--file`, for
         /// the recipient's pull to end. The node finds the recipient, pulls
         /// its bundle and pairs with it within this window; past it the
@@ -503,8 +508,12 @@ async fn main() -> Result<()> {
             text,
             file,
             voice,
+            image,
             timeout,
-        } => send(identity, server, to, text, file, voice, timeout, &cfg).await,
+        } => {
+            let attach = Attach { file, voice, image };
+            send(identity, server, to, text, attach, timeout, &cfg).await
+        }
         Command::Link {
             identity,
             server,
@@ -1643,14 +1652,19 @@ async fn link_initiator(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What `send` attaches; clap lets at most one through.
+struct Attach {
+    file: Option<PathBuf>,
+    voice: Option<PathBuf>,
+    image: Option<PathBuf>,
+}
+
 async fn send(
     identity_name: String,
     server: String,
     to_hex: String,
     text: Option<String>,
-    file: Option<PathBuf>,
-    voice: Option<PathBuf>,
+    attach: Attach,
     timeout_secs: u64,
     cfg: &Config,
 ) -> Result<()> {
@@ -1671,10 +1685,25 @@ async fn send(
     let text = text.unwrap_or_default();
     // TASK-821 K3: the file is sealed before the connection, as the app
     // seals a picked file before it sends: a missing file fails here.
-    let (outgoing, file_size) = match (file, voice) {
-        (None, None) => (Outgoing::Text(text), None),
-        (None, Some(path)) => (Outgoing::voice_note(&path)?, None),
-        (Some(path), _) => {
+    let (outgoing, file_size) = match attach {
+        Attach {
+            file: None,
+            voice: None,
+            image: None,
+        } => (Outgoing::Text(text), None),
+        Attach {
+            file: None,
+            voice: Some(path),
+            ..
+        } => (Outgoing::voice_note(&path)?, None),
+        Attach {
+            file: None,
+            image: Some(path),
+            ..
+        } => (Outgoing::photo(&path, text)?, None),
+        Attach {
+            file: Some(path), ..
+        } => {
             let name = identity_name.clone();
             let open: chat::StoreOpener = std::sync::Arc::new(move || open_node_store(&name));
             let (file_id, size) =
@@ -1749,6 +1778,16 @@ async fn send(
 enum Outgoing {
     /// A text message.
     Text(String),
+    /// TASK-821 K3: a photo inside the message, as the app's `send_lxmf`
+    /// carries one (`image`: type and bytes).
+    Photo {
+        /// `png`, `webp` or `jpg`, as the app names the type.
+        kind: &'static str,
+        /// The picture.
+        bytes: Vec<u8>,
+        /// Caption; empty for none.
+        caption: String,
+    },
     /// TASK-821 K3: a voice note, inside the message as the app's
     /// `send_voice` puts it.
     Voice {
@@ -1767,18 +1806,46 @@ enum Outgoing {
     },
 }
 
+/// The bytes at `path` for inside a message, refused over the inline cap.
+fn inline_bytes(path: &std::path::Path, what: &str) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let cap = min_node::file_policy::INLINE_MAX_BYTES;
+    if bytes.len() as u64 > cap {
+        anyhow::bail!(
+            "{what} goes inside the message: {} B is over {cap} B",
+            bytes.len()
+        );
+    }
+    Ok(bytes)
+}
+
 impl Outgoing {
+    /// The photo at `path` with `caption`, typed by its extension as the
+    /// app types a picture; over the inline cap it is refused (send it
+    /// with `--file`).
+    fn photo(path: &std::path::Path, caption: String) -> Result<Self> {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let kind = match ext.as_str() {
+            "png" => "png",
+            "webp" => "webp",
+            "jpg" | "jpeg" => "jpg",
+            _ => anyhow::bail!("--image takes a .png, .webp or .jpg file"),
+        };
+        let bytes = inline_bytes(path, "a photo")?;
+        Ok(Self::Photo {
+            kind,
+            bytes,
+            caption,
+        })
+    }
+
     /// The voice note at `path`, refused over the inline cap as the chat's
     /// `/voice` refuses it: a voice note never goes by reference.
     fn voice_note(path: &std::path::Path) -> Result<Self> {
-        let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-        let cap = min_node::file_policy::INLINE_MAX_BYTES;
-        if bytes.len() as u64 > cap {
-            anyhow::bail!(
-                "a voice note goes inside the message: {} B is over {cap} B",
-                bytes.len()
-            );
-        }
+        let bytes = inline_bytes(path, "a voice note")?;
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -1866,6 +1933,27 @@ async fn send_via_node(
                 reply_to: None,
                 reply_quote: None,
                 image: None,
+                files: Vec::new(),
+                channel_id_hex: None,
+                rel_from_hex: None,
+            },
+            None,
+        ),
+        // The command the app's `send_lxmf` gives for a photo (`min-ffi`).
+        Outgoing::Photo {
+            kind,
+            bytes,
+            caption,
+        } => (
+            NodeCommand::SendLxmf {
+                send_id: send_id.clone(),
+                recipient_hash: to,
+                title: Vec::new(),
+                content: caption.into_bytes(),
+                ttl_secs: None,
+                reply_to: None,
+                reply_quote: None,
+                image: Some((kind.to_owned(), bytes)),
                 files: Vec::new(),
                 channel_id_hex: None,
                 rel_from_hex: None,
@@ -2860,6 +2948,51 @@ mod tests {
         assert_eq!((text, file), (None, Some(PathBuf::from("/x/a.mp4"))));
         assert!(parse(&["--voice", "/x/n.ogg"]).is_ok());
         assert!(parse(&["--file", "/x/a.mp4", "--voice", "/x/n.ogg"]).is_err());
+        assert!(parse(&["--image", "/x/p.png"]).is_ok());
+        assert!(parse(&["--image", "/x/p.png", "--file", "/x/a.mp4"]).is_err());
+        assert!(parse(&["--image", "/x/p.png", "--voice", "/x/n.ogg"]).is_err());
+    }
+
+    /// TASK-821 K3: `send --image` puts the photo inside the message with
+    /// its type and caption, as the app's photo send does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_image_arrives_as_a_photo() {
+        let dir = scratch_dir("send-image");
+        let (bob_dest, addr, mut bob_rx, bob_node) = listening_bob(&dir).await;
+        let picture: Vec<u8> = (0..2_000u32).map(|i| (i * 13 % 251) as u8).collect();
+        let path = dir.join("stand.PNG");
+        std::fs::write(&path, &picture).unwrap();
+
+        let client = min_transport::tcp_client::connect_persistent(&addr, None)
+            .await
+            .unwrap();
+        let outcome = send_via_node(
+            "alice".into(),
+            PrivateIdentity::generate(),
+            min_store::Store::open(dir.join("alice.db"), None).unwrap(),
+            Config::default(),
+            Iface::Client(client),
+            bob_dest,
+            Outgoing::photo(&path, "a photo".into()).unwrap(),
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, SendOutcome::Delivered(min_packet::ProofKind::Lxmf));
+
+        let mut photos = Vec::new();
+        while let Ok(event) = bob_rx.try_recv() {
+            if let min_node::NodeEvent::LxmfReceived { content, image, .. } = event {
+                photos.push((content, image));
+            }
+        }
+        assert_eq!(
+            photos,
+            vec![(b"a photo".to_vec(), Some(("png".to_string(), picture)))]
+        );
+        bob_node.abort();
+
+        assert!(Outgoing::photo(&dir.join("x.gif"), String::new()).is_err());
     }
 
     /// TASK-821 K3: `send --voice` puts the note inside the message marked
