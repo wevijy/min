@@ -37,6 +37,7 @@ use min_crypto::obfs::StaticKey;
 use min_identity::storage::{load_identity, save_identity};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_node::config::Config;
+use min_node::events::FileUploadStatus;
 use min_node::handlers::{build_self_announce, generate_random_hash};
 use min_node::link::initiator::{build_direct_link_request, complete_initiated_link};
 use min_node::pathfinder::resolve_via_path_request_with_retries;
@@ -321,7 +322,7 @@ enum Command {
         /// Responder address: host:port (our server or rnsd).
         #[arg(long)]
         server: String,
-        /// Hex destination_hash of the responder (16 bytes = 32 hex chars), from `min run` there.
+        /// Hex destination_hash of the responder (24 bytes = 48 hex chars), from `min run` there.
         #[arg(long)]
         to: String,
         /// Responder's long-term public key (64 bytes = 128 hex chars), to verify the signature.
@@ -338,16 +339,23 @@ enum Command {
         identity: String,
         #[arg(long)]
         server: String,
-        /// Hex destination_hash of the recipient (16 bytes = 32 hex chars). Taken from `min run`
+        /// Hex destination_hash of the recipient (24 bytes = 48 hex chars). Taken from `min run`
         /// output on the recipient's side.
         #[arg(long)]
         to: String,
-        /// Message text (UTF-8).
+        /// Message text (UTF-8); with `--file`, the file's caption.
+        #[arg(long, required_unless_present = "file")]
+        text: Option<String>,
+        /// TASK-821 K3: send this file the way the app does — sealed into
+        /// this identity's files and named in the message by reference
+        /// (`min:file`). The recipient pulls it from this node, so the
+        /// command waits until the recipient says it has the file whole.
         #[arg(long)]
-        text: String,
-        /// Seconds to wait for the delivery proof. The node finds the
-        /// recipient, pulls its bundle and pairs with it within this window;
-        /// past it the message stays in the outbox.
+        file: Option<PathBuf>,
+        /// Seconds to wait for the delivery proof — and, with `--file`, for
+        /// the recipient's pull to end. The node finds the recipient, pulls
+        /// its bundle and pairs with it within this window; past it the
+        /// message stays in the outbox.
         #[arg(long, default_value_t = 60)]
         timeout: u64,
     },
@@ -489,8 +497,9 @@ async fn main() -> Result<()> {
             server,
             to,
             text,
+            file,
             timeout,
-        } => send(identity, server, to, text, timeout, &cfg).await,
+        } => send(identity, server, to, text, file, timeout, &cfg).await,
         Command::Link {
             identity,
             server,
@@ -1633,7 +1642,8 @@ async fn send(
     identity_name: String,
     server: String,
     to_hex: String,
-    text: String,
+    text: Option<String>,
+    file: Option<PathBuf>,
     timeout_secs: u64,
     cfg: &Config,
 ) -> Result<()> {
@@ -1651,6 +1661,30 @@ async fn send(
     let mut to_arr = [0u8; ADDRESS_LEN];
     to_arr.copy_from_slice(&to_bytes);
 
+    let text = text.unwrap_or_default();
+    // TASK-821 K3: the file is sealed before the connection, as the app
+    // seals a picked file before it sends: a missing file fails here.
+    let (outgoing, file_size) = match file {
+        None => (Outgoing::Text(text), None),
+        Some(path) => {
+            let name = identity_name.clone();
+            let open: chat::StoreOpener = std::sync::Arc::new(move || open_node_store(&name));
+            let (file_id, size) =
+                tokio::task::spawn_blocking(move || chat::import_file(&open, &path))
+                    .await
+                    .context("import task")??;
+            println!("file        : {} ({size} B)", hex::encode(file_id));
+            (
+                Outgoing::File {
+                    file_id,
+                    caption: text,
+                },
+                Some(size),
+            )
+        }
+    };
+    let started = std::time::Instant::now();
+
     let store = open_node_store(&identity_name)?;
     let ifac = cfg.resolve_ifac().context("resolve IFAC segment")?;
     let client = min_transport::tcp_client::connect_persistent(&server, ifac)
@@ -1663,7 +1697,7 @@ async fn send(
         cfg.clone(),
         Iface::Client(client),
         to_arr,
-        text,
+        outgoing,
         Duration::from_secs(timeout_secs),
     )
     .await?;
@@ -1676,12 +1710,45 @@ async fn send(
             println!("stored      : the propagation node holds it for the recipient");
             Ok(())
         }
+        SendOutcome::FileDownloaded => {
+            println!(
+                "downloaded  : the recipient has the file whole ({} B in {:.1} s)",
+                file_size.unwrap_or_default(),
+                started.elapsed().as_secs_f64()
+            );
+            Ok(())
+        }
+        SendOutcome::FileOnNode => {
+            println!("stored      : the propagation node holds the file for the recipient");
+            Ok(())
+        }
         SendOutcome::Failed(reason) => anyhow::bail!("send failed: {reason}"),
         SendOutcome::TimedOut(last) => anyhow::bail!(
             "no delivery proof within {timeout_secs}s (last status: {last:?}); \
              the message stays in this identity's outbox"
         ),
+        SendOutcome::FileNotPulled { pulled } => anyhow::bail!(
+            "the message arrived, but the recipient did not finish pulling the file \
+             within {timeout_secs}s (pulled, bytes of size: {pulled:?}); a file over the \
+             recipient's auto-download threshold waits for a tap there, and a recipient \
+             without this identity's card cannot reach it to pull"
+        ),
     }
+}
+
+/// What one `send` carries.
+#[derive(Debug)]
+enum Outgoing {
+    /// A text message.
+    Text(String),
+    /// TASK-821 K3: a file imported into the sender's files
+    /// ([`chat::import_file`]), sent by reference as the app sends one.
+    File {
+        /// The imported file.
+        file_id: [u8; min_lxmf::FILE_REF_ID_LEN],
+        /// Caption; empty for none.
+        caption: String,
+    },
 }
 
 /// Where a `send` ended, as the node reported it.
@@ -1692,6 +1759,17 @@ enum SendOutcome {
     Failed(String),
     /// No terminal status in time; the last one seen, if any.
     TimedOut(Option<SendStatus>),
+    /// The recipient said it has the sent file whole (`min:file_got`).
+    FileDownloaded,
+    /// The propagation node holds the whole sent file for the recipient.
+    FileOnNode,
+    /// The message with the file arrived, but its pull did not end in
+    /// time; the last progress the recipient's requests told, if any, as
+    /// (bytes held, size).
+    FileNotPulled {
+        /// Bytes the recipient held of the file's size, last told.
+        pulled: Option<(u64, u64)>,
+    },
 }
 
 /// How long `send` still waits for the LXMF proof once the packet proof
@@ -1699,7 +1777,9 @@ enum SendOutcome {
 const LXMF_PROOF_GRACE: Duration = Duration::from_secs(5);
 
 /// Send one message through a node of its own over `iface`, and stop the
-/// node once the send ends or `timeout` passes.
+/// node once the send ends or `timeout` passes. A file ends when the
+/// recipient has pulled it whole, or the propagation node holds it: until
+/// then this node is where the recipient pulls it from.
 ///
 /// The node does what a phone does: it pulls the recipient's bundle,
 /// starts or reuses a pair and seals under it (TASK-170 §8). A classic
@@ -1712,7 +1792,7 @@ async fn send_via_node(
     config: Config,
     iface: Iface,
     to: [u8; ADDRESS_LEN],
-    text: String,
+    outgoing: Outgoing,
     timeout: Duration,
 ) -> Result<SendOutcome> {
     let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP_NAME, &[DELIVERY_ASPECT])?;
@@ -1739,58 +1819,101 @@ async fn send_via_node(
     // Unique per run: the outbox keeps every row under its `send_id` and the
     // column is unique, so a fixed id fails the second run (TASK-431).
     let send_id = format!("cli-send-{}", hex::encode(rand::random::<[u8; 16]>()));
+    let (command, file) = match outgoing {
+        Outgoing::Text(text) => (
+            NodeCommand::SendLxmf {
+                send_id: send_id.clone(),
+                recipient_hash: to,
+                title: Vec::new(),
+                content: text.into_bytes(),
+                ttl_secs: None,
+                reply_to: None,
+                reply_quote: None,
+                image: None,
+                files: Vec::new(),
+                channel_id_hex: None,
+                rel_from_hex: None,
+            },
+            None,
+        ),
+        // The command the app's `send_file` gives (`min-ffi`).
+        Outgoing::File { file_id, caption } => (
+            NodeCommand::SendFile {
+                send_id: send_id.clone(),
+                recipient_hash: to,
+                content: caption.into_bytes(),
+                ttl_secs: None,
+                reply_quote: None,
+                reply_to: None,
+                file_id,
+            },
+            Some(file_id),
+        ),
+    };
     commands_tx
-        .send(NodeCommand::SendLxmf {
-            send_id: send_id.clone(),
-            recipient_hash: to,
-            title: Vec::new(),
-            content: text.into_bytes(),
-            ttl_secs: None,
-            reply_to: None,
-            reply_quote: None,
-            image: None,
-            files: Vec::new(),
-            channel_id_hex: None,
-            rel_from_hex: None,
-        })
+        .send(command)
         .await
         .context("node stopped before the send")?;
 
     let mut deadline = tokio::time::Instant::now() + timeout;
     let mut last = None;
+    let mut pulled = None;
     let outcome = loop {
         let event = match tokio::time::timeout_at(deadline, events_rx.recv()).await {
             Err(_) => {
-                break match last {
-                    Some(SendStatus::Delivered { kind }) => SendOutcome::Delivered(kind),
-                    last => SendOutcome::TimedOut(last),
+                break match (file, last) {
+                    (Some(_), Some(SendStatus::Delivered { .. })) => {
+                        SendOutcome::FileNotPulled { pulled }
+                    }
+                    (None, Some(SendStatus::Delivered { kind })) => SendOutcome::Delivered(kind),
+                    (_, last) => SendOutcome::TimedOut(last),
                 }
             }
             Ok(None) => break SendOutcome::Failed("node stopped".into()),
             Ok(Some(event)) => event,
         };
-        let NodeEvent::SendReceipt {
-            send_id: id,
-            status,
-        } = event
-        else {
-            continue;
-        };
-        if id != send_id {
-            continue;
-        }
-        info!(?status, "send status");
-        match status {
-            SendStatus::Delivered {
-                kind: min_packet::ProofKind::Lxmf,
-            } => break SendOutcome::Delivered(min_packet::ProofKind::Lxmf),
-            SendStatus::Delivered { .. } => {
-                deadline = deadline.min(tokio::time::Instant::now() + LXMF_PROOF_GRACE);
-                last = Some(status);
+        match event {
+            NodeEvent::SendReceipt {
+                send_id: id,
+                status,
+            } if id == send_id => {
+                info!(?status, "send status");
+                match status {
+                    SendStatus::Delivered {
+                        kind: min_packet::ProofKind::Lxmf,
+                    } if file.is_none() => {
+                        break SendOutcome::Delivered(min_packet::ProofKind::Lxmf)
+                    }
+                    SendStatus::Delivered { .. } => {
+                        // A file still has its pull ahead; only a text
+                        // ends on the proofs.
+                        if file.is_none() {
+                            deadline = deadline.min(tokio::time::Instant::now() + LXMF_PROOF_GRACE);
+                        }
+                        last = Some(status);
+                    }
+                    SendStatus::StoredOnNode if file.is_none() => break SendOutcome::StoredOnNode,
+                    SendStatus::Failed { reason } => break SendOutcome::Failed(reason.to_string()),
+                    status => last = Some(status),
+                }
             }
-            SendStatus::StoredOnNode => break SendOutcome::StoredOnNode,
-            SendStatus::Failed { reason } => break SendOutcome::Failed(reason.to_string()),
-            status => last = Some(status),
+            NodeEvent::FilePeerProgress {
+                file_id,
+                received,
+                size,
+                ..
+            } if Some(file_id) == file => {
+                info!(received, size, "the recipient pulls the file");
+                pulled = Some((received, size));
+            }
+            NodeEvent::FileDownloadedByPeer { file_id, .. } if Some(file_id) == file => {
+                break SendOutcome::FileDownloaded
+            }
+            NodeEvent::FileUpload {
+                file_id,
+                status: FileUploadStatus::OnNode,
+            } if Some(file_id) == file => break SendOutcome::FileOnNode,
+            _ => {}
         }
     };
 
@@ -2492,7 +2615,7 @@ mod tests {
                 Config::default(),
                 Iface::Client(client),
                 bob_dest,
-                text.into(),
+                Outgoing::Text(text.into()),
                 Duration::from_secs(60),
             )
             .await
@@ -2531,7 +2654,7 @@ mod tests {
             Config::default(),
             Iface::Client(client),
             bob_dest,
-            "through a node".into(),
+            Outgoing::Text("through a node".into()),
             Duration::from_secs(60),
         )
         .await
@@ -2543,5 +2666,148 @@ mod tests {
         );
 
         bob_node.abort();
+    }
+
+    /// TASK-821 K3: `send --file` takes the app's path — the file sealed into
+    /// the sender's files, `SendFile` by reference — and the listening node
+    /// pulls it from the sending one. The send ends on the recipient's "have
+    /// it whole", and the recipient reads back the same bytes.
+    ///
+    /// The recipient holds the sender's card, as a phone holds a contact's:
+    /// the pull raises a Link to the sender, and a sender it knows nothing
+    /// of (no card, no announce) leaves the pull waiting (`PeerUnknown`).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_file_reaches_the_node_whole() {
+        let dir = scratch_dir("send-file");
+        let alice = PrivateIdentity::generate();
+        let alice_db = dir.join("alice.db");
+        {
+            let alice_store = min_store::Store::open(&alice_db, None).unwrap();
+            let now_ms = min_store::now_ms();
+            let card = crate::card::own_card(
+                &alice,
+                &alice_store,
+                "pc",
+                u64::try_from(now_ms / 1000).unwrap(),
+            )
+            .unwrap();
+            let link = min_node::intro_carrier::link(&card);
+            let bob_store = min_store::Store::open(dir.join("bob.db"), None).unwrap();
+            min_node::pq_bundle_session::bind_verified_intro_card(
+                &min_node::intro_carrier::parse_link(&link).unwrap(),
+                &bob_store,
+                now_ms,
+            )
+            .unwrap();
+        }
+        let (bob_dest, addr, mut bob_rx, bob_node) = listening_bob(&dir).await;
+
+        // Several chunks and a short last one, so the last chunk is its own.
+        let len = 3 * min_crypto::file_seal::FILE_CHUNK_LEN as usize + 4_321;
+        let mut seed = 0x821u32;
+        let sent: Vec<u8> = (0..len)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        let path = dir.join("stand.bin");
+        std::fs::write(&path, &sent).unwrap();
+
+        let open_db = alice_db.clone();
+        let open: chat::StoreOpener =
+            std::sync::Arc::new(move || Ok(min_store::Store::open(&open_db, None)?));
+        let (file_id, size) = chat::import_file(&open, &path).unwrap();
+        assert_eq!(size, len as u64);
+
+        let client = min_transport::tcp_client::connect_persistent(&addr, None)
+            .await
+            .unwrap();
+        let outcome = send_via_node(
+            "alice".into(),
+            alice,
+            min_store::Store::open(&alice_db, None).unwrap(),
+            Config::default(),
+            Iface::Client(client),
+            bob_dest,
+            Outgoing::File {
+                file_id,
+                caption: "from the PC".into(),
+            },
+            Duration::from_secs(120),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, SendOutcome::FileDownloaded);
+
+        let mut offered = None;
+        while let Ok(event) = bob_rx.try_recv() {
+            if let min_node::NodeEvent::LxmfReceived {
+                content,
+                verified,
+                file_id: Some(id),
+                ..
+            } = event
+            {
+                offered = Some((content, verified, id));
+            }
+        }
+        assert_eq!(offered, Some((b"from the PC".to_vec(), true, file_id)));
+        bob_node.abort();
+
+        let bob_store = min_store::Store::open(dir.join("bob.db"), None).unwrap();
+        let mut read = Vec::new();
+        while read.len() < len {
+            let want = min_store::files::FILE_READ_MAX.min((len - read.len()) as u64);
+            read.extend(
+                bob_store
+                    .file_read(&file_id, read.len() as u64, want)
+                    .unwrap(),
+            );
+        }
+        assert!(read == sent, "the node reads back the bytes the PC sent");
+        let info = bob_store.file_info(&file_id).unwrap().unwrap();
+        assert_eq!(
+            (info.name.as_str(), info.mime.as_str()),
+            ("stand.bin", "application/octet-stream")
+        );
+    }
+
+    /// `send --to` names the address width the code checks: `ADDRESS_LEN`
+    /// bytes, twice as many hex characters (it said 16 bytes = 32 hex).
+    #[test]
+    fn send_help_names_the_address_width() {
+        use clap::CommandFactory;
+        let mut cli = Cli::command();
+        let help = cli
+            .find_subcommand_mut("send")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        let width = format!("{ADDRESS_LEN} bytes = {} hex", ADDRESS_LEN * 2);
+        assert!(help.contains(&width), "{help}");
+    }
+
+    /// `--text` is the caption with `--file` and required without it.
+    #[test]
+    fn send_takes_a_file_or_a_text() {
+        let base = [
+            "min",
+            "send",
+            "--identity",
+            "a",
+            "--server",
+            "s",
+            "--to",
+            "t",
+        ];
+        let parse = |extra: &[&str]| Cli::try_parse_from(base.iter().chain(extra));
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--text", "hi"]).is_ok());
+        let Command::Send { text, file, .. } = parse(&["--file", "/x/a.mp4"]).unwrap().command
+        else {
+            panic!("not send");
+        };
+        assert_eq!((text, file), (None, Some(PathBuf::from("/x/a.mp4"))));
     }
 }
