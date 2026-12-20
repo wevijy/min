@@ -2246,7 +2246,9 @@ fn deleting_inline_voice_keeps_photos_and_frees_what_was_shown() {
 }
 
 /// Sum of the lengths of every column of outbox row `id`, `PRAGMA
-/// table_info` listing them, so a column added later is counted too.
+/// table_info` listing them, so a column added later is counted too. Only
+/// blobs and texts count: `length()` of an integer is its decimal text,
+/// not what it takes in the row.
 fn outbox_row_len(store: &Store, id: i64) -> (u64, usize) {
     let cols: Vec<String> = {
         let mut stmt = store.conn.prepare("PRAGMA table_info(outbox)").unwrap();
@@ -2259,7 +2261,9 @@ fn outbox_row_len(store: &Store, id: i64) -> (u64, usize) {
     };
     let sum = cols
         .iter()
-        .map(|c| format!("COALESCE(length(\"{c}\"), 0)"))
+        .map(|c| {
+            format!("CASE WHEN typeof(\"{c}\") IN ('blob', 'text') THEN length(\"{c}\") ELSE 0 END")
+        })
         .collect::<Vec<_>>()
         .join(" + ");
     let len: i64 = store
@@ -2278,9 +2282,10 @@ fn outbox_row_len(store: &Store, id: i64) -> (u64, usize) {
 /// (`PayloadKind::Empty`), the encrypted frame in `retry_frame` with its
 /// flags and `msg_hash` — deleted through "Data and storage". The bytes
 /// the row loses, every column counted, equal what the screen showed:
-/// the delete frees no less than shown. The frame is neither shown nor
-/// freed: it stays in the row (the numbers of the first run are in the
-/// TASK-858 file).
+/// the delete frees no less than shown. The row keeps its frame here (its
+/// status is set directly, as a row delivered before TASK-858 is): the
+/// screen counts it and the delete takes it with the photo (the numbers of
+/// the first run, before the frame was counted, are in the TASK-858 file).
 #[test]
 fn deleting_a_sent_photo_frees_what_the_screen_showed_every_column_counted() {
     let scene = Scene::new("inline-frame");
@@ -2307,6 +2312,11 @@ fn deleting_a_sent_photo_frees_what_the_screen_showed_every_column_counted() {
 
     let shown = store.files_usage(HOLD_CUTOFF).unwrap().kinds[FileKind::Photo.index()].sent;
     assert_eq!(shown.files, 1, "the sent photo is shown");
+    assert_eq!(
+        frame_len(store, id),
+        Some(frame.len() as i64),
+        "the scene has its frame"
+    );
     let (before, cols) = outbox_row_len(store, id);
     let freed = store
         .files_drop_kinds(
@@ -2332,9 +2342,100 @@ fn deleting_a_sent_photo_frees_what_the_screen_showed_every_column_counted() {
     );
     assert_eq!(freed, shown, "the delete reports what was shown");
     assert_eq!(before - after, shown.bytes, "the row lost what was shown");
+    assert_eq!(frame_left, None, "the frame went with the photo");
+}
+
+/// A photo sent over the secure 1-1 path, as `secure_send` writes it: the
+/// row `in_flight` with its encrypted frame in `retry_frame`.
+fn sent_photo_with_frame(store: &Store, send_id: &str, ts: f64, photo: &[u8], frame: &[u8]) -> i64 {
+    let mut row = outbox_row(&[0; 32], send_id, ts);
+    row.payload = b"";
+    row.payload_kind = PayloadKind::Empty;
+    row.file_id = None;
+    row.content = b"";
+    row.image_bytes = Some(photo);
+    row.image_type = Some("webp");
+    let id = store.outbox_insert_full(row).unwrap();
+    assert!(store.outbox_promote_to_in_flight(id).unwrap());
+    store
+        .outbox_set_retry_frame(id, frame, 0x01, &[ts as u8; 16])
+        .unwrap();
+    id
+}
+
+/// The length of row `id`'s `retry_frame`; `None` when there is none.
+fn frame_len(store: &Store, id: i64) -> Option<i64> {
+    store
+        .conn
+        .query_row(
+            "SELECT length(retry_frame) FROM outbox WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// TASK-858 AC #1: the built frame of a sent photo (`retry_frame`, about
+/// the photo's size) goes when nothing can need it any more.
+/// (a) A row that turns `delivered_*` loses it: only a retry of an
+/// `in_flight` row reads it. (b) The control: a row stored on a node keeps
+/// it, its resend with the key locked goes out of it. (c) Deleting the
+/// photo through "Data and storage" takes the frame of a row that still
+/// has one, and the screen counted it, so what is freed is what was shown.
+#[test]
+fn deleting_a_sent_photo_frees_its_built_frame_too() {
+    let scene = Scene::new("inline-frame-gone");
+    let store = &scene.store;
+    let photo = plaintext(1_500);
+    let frame = plaintext(1_700);
+    let by_packet = sent_photo_with_frame(store, "sid-pkt", 51.0, &photo, &frame);
+    let by_lxmf = sent_photo_with_frame(store, "sid-lxmf", 52.0, &photo, &frame);
+    let on_node = sent_photo_with_frame(store, "sid-node", 53.0, &photo, &frame);
     assert_eq!(
-        frame_left,
+        frame_len(store, by_packet),
         Some(frame.len() as i64),
-        "the scene had its frame"
+        "the scene has its frames"
+    );
+
+    store
+        .outbox_mark_delivered(by_packet, crate::outbox::ProofKind::Packet)
+        .unwrap();
+    store
+        .outbox_mark_delivered(by_lxmf, crate::outbox::ProofKind::Lxmf)
+        .unwrap();
+    assert!(store.outbox_mark_stored_on_node(on_node).unwrap());
+    let delivered_without_frame =
+        frame_len(store, by_packet).is_none() && frame_len(store, by_lxmf).is_none();
+    let node_keeps_frame = frame_len(store, on_node) == Some(frame.len() as i64);
+
+    let shown = store.files_usage(HOLD_CUTOFF).unwrap().kinds[FileKind::Photo.index()].sent;
+    let (before, _) = outbox_row_len(store, on_node);
+    let freed = store
+        .files_drop_kinds(
+            DropScope::Sent,
+            &[FileKind::Photo],
+            Some(&SENT_TO),
+            HOLD_CUTOFF,
+            NOW,
+        )
+        .unwrap();
+    let delete_takes_frame = frame_len(store, on_node).is_none();
+    let (after, _) = outbox_row_len(store, on_node);
+
+    assert_eq!(
+        (
+            delivered_without_frame,
+            node_keeps_frame,
+            delete_takes_frame
+        ),
+        (true, true, true),
+        "(a) delivered rows lose the frame, (b) a row on a node keeps it, \
+         (c) deleting the photo takes it"
+    );
+    assert_eq!(shown.files, 3, "three sent photos shown");
+    assert_eq!(freed, shown, "the delete frees what the screen showed");
+    assert!(
+        before - after >= (photo.len() + frame.len()) as u64,
+        "the row on the node lost its photo and its frame: {before} → {after}"
     );
 }
