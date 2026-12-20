@@ -2244,3 +2244,97 @@ fn deleting_inline_voice_keeps_photos_and_frees_what_was_shown() {
         "the name stays, the bytes go"
     );
 }
+
+/// Sum of the lengths of every column of outbox row `id`, `PRAGMA
+/// table_info` listing them, so a column added later is counted too.
+fn outbox_row_len(store: &Store, id: i64) -> (u64, usize) {
+    let cols: Vec<String> = {
+        let mut stmt = store.conn.prepare("PRAGMA table_info(outbox)").unwrap();
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        rows
+    };
+    let sum = cols
+        .iter()
+        .map(|c| format!("COALESCE(length(\"{c}\"), 0)"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let len: i64 = store
+        .conn
+        .query_row(
+            &format!("SELECT {sum} FROM outbox WHERE id = ?1"),
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    (len as u64, cols.len())
+}
+
+/// TASK-858, the measurement: a photo sent over the secure 1-1 path and
+/// delivered, as `secure_send` writes the row — `payload` empty
+/// (`PayloadKind::Empty`), the encrypted frame in `retry_frame` with its
+/// flags and `msg_hash` — deleted through "Data and storage". The bytes
+/// the row loses, every column counted, equal what the screen showed:
+/// the delete frees no less than shown. The frame is neither shown nor
+/// freed: it stays in the row (the numbers of the first run are in the
+/// TASK-858 file).
+#[test]
+fn deleting_a_sent_photo_frees_what_the_screen_showed_every_column_counted() {
+    let scene = Scene::new("inline-frame");
+    let store = &scene.store;
+    let photo = plaintext(1_500);
+    let mut row = outbox_row(&[0; 32], "sid-frame", 41.0);
+    row.payload = b"";
+    row.payload_kind = PayloadKind::Empty;
+    row.file_id = None;
+    row.content = b"";
+    row.image_bytes = Some(&photo);
+    row.image_type = Some("webp");
+    let id = store.outbox_insert_full(row).unwrap();
+    // The MLS `PrivateMessage` of the signed wire: the photo and some overhead.
+    let frame = plaintext(1_700);
+    store
+        .outbox_set_retry_frame(id, &frame, 0x01, &[0x77; 16])
+        .unwrap();
+    let set = format!(
+        "UPDATE outbox SET status = '{}' WHERE id = ?1",
+        crate::outbox::Status::DeliveredLxmf.as_str()
+    );
+    assert_eq!(store.conn.execute(&set, [id]).unwrap(), 1);
+
+    let shown = store.files_usage(HOLD_CUTOFF).unwrap().kinds[FileKind::Photo.index()].sent;
+    assert_eq!(shown.files, 1, "the sent photo is shown");
+    let (before, cols) = outbox_row_len(store, id);
+    let freed = store
+        .files_drop_kinds(
+            DropScope::Sent,
+            &[FileKind::Photo],
+            Some(&SENT_TO),
+            HOLD_CUTOFF,
+            NOW,
+        )
+        .unwrap();
+    let (after, _) = outbox_row_len(store, id);
+    let frame_left: Option<i64> = store
+        .conn
+        .query_row(
+            "SELECT length(retry_frame) FROM outbox WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        cols > 20,
+        "execution proof: the whole row was summed ({cols})"
+    );
+    assert_eq!(freed, shown, "the delete reports what was shown");
+    assert_eq!(before - after, shown.bytes, "the row lost what was shown");
+    assert_eq!(
+        frame_left,
+        Some(frame.len() as i64),
+        "the scene had its frame"
+    );
+}
