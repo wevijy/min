@@ -89,8 +89,10 @@ enum LabelOrderArg {
 struct BleArgs {
     /// TASK-459: be a BLE neighbour of the Android app through BlueZ
     /// (`bluetoothd`): advertise and serve the Min GATT profile, scan for
-    /// it and dial. Mutually exclusive with `--server`, `--listen`, `--auto`.
-    #[arg(long, default_value_t = false, conflicts_with_all = ["server", "listen", "auto"])]
+    /// it and dial. Mutually exclusive with `--server` and `--listen`.
+    /// TASK-821: with `--auto` one node holds Wi-Fi and BLE at once, as the
+    /// phone does, and with transport on relays between them.
+    #[arg(long, default_value_t = false, conflicts_with_all = ["server", "listen"])]
     ble: bool,
     /// Which BLE roles to take (`both` by default). One role at a time
     /// tells which of the phone's roles a field run exercised.
@@ -478,7 +480,40 @@ async fn main() -> Result<()> {
                 run_server(identity, l, aspect, seconds, cfg, wrap, files_dir).await
             }
             (None, None, true, false) => {
-                run_auto(identity, device, aspect, seconds, cfg.clone(), files_dir).await
+                let also = Vec::new();
+                run_auto(
+                    identity,
+                    device,
+                    aspect,
+                    seconds,
+                    cfg.clone(),
+                    files_dir,
+                    also,
+                )
+                .await
+            }
+            // TASK-821 (643 AC#3): the PC as a bridge, Wi-Fi and BLE in one
+            // node. The radio is held until the node loop ends.
+            #[cfg(feature = "ble")]
+            (None, None, true, true) => {
+                let BleArgs {
+                    ble_role,
+                    adapter,
+                    ble_label_order,
+                    ..
+                } = *ble;
+                let radio = ble_radio_config(ble_role, adapter, ble_label_order);
+                let (ble, _radio) = start_ble_leg(radio).await?;
+                run_auto(
+                    identity,
+                    device,
+                    aspect,
+                    seconds,
+                    cfg.clone(),
+                    files_dir,
+                    vec![ble],
+                )
+                .await
             }
             #[cfg(feature = "ble")]
             (None, None, false, true) => {
@@ -493,7 +528,7 @@ async fn main() -> Result<()> {
             }
             // TASK-628: a server build carries no BLE (no adapter on a VPS).
             #[cfg(not(feature = "ble"))]
-            (None, None, false, true) => Err(anyhow::anyhow!(
+            (None, None, _, true) => Err(anyhow::anyhow!(
                 "this build of min has no BLE; build it with the `ble` feature"
             )),
             (None, None, false, false) => Err(anyhow::anyhow!(
@@ -1298,6 +1333,8 @@ async fn run_server(
 ///
 /// Known limitations of the 3d MVP: LR/LP/PathRequest arriving from AutoInterface are not handled
 /// (the Link layer and path-request resolver were built for the TCP flow; UDP is 3e+).
+/// AutoInterface mode; `also` — interfaces the same node holds beside it
+/// (TASK-821: BLE, for `run --auto --ble`).
 async fn run_auto(
     identity_name: String,
     device: Option<String>,
@@ -1305,6 +1342,7 @@ async fn run_auto(
     seconds: u64,
     app_cfg: Config,
     files_dir: PathBuf,
+    also: Vec<Iface>,
 ) -> Result<()> {
     use min_transport::auto_iface::{
         discovery_config_for, find_all_auto_interfaces, find_link_local, start_auto_interface,
@@ -1367,7 +1405,7 @@ async fn run_auto(
         None
     };
     run_node_with_chat(
-        MultiTransport::new(vec![Iface::Auto(handle)]),
+        MultiTransport::new(node_ifaces(Iface::Auto(handle), also)),
         NodeContext {
             clock: Default::default(),
             identity_name,
@@ -1384,6 +1422,28 @@ async fn run_auto(
         files_dir,
     )
     .await
+}
+
+/// TASK-821: the interfaces of one `run` node — the first one and those it
+/// holds beside it — in one transport, as the phone's `start_combined` holds
+/// Wi-Fi and BLE (`MultiTransport` fans sends out to all and merges what
+/// they receive; with transport on the node relays between them).
+fn node_ifaces(first: Iface, also: Vec<Iface>) -> Vec<Iface> {
+    std::iter::once(first).chain(also).collect()
+}
+
+/// TASK-821: the BLE leg of a node — the transport and the BlueZ radio that
+/// feeds it. Drop the radio guard and advertising and scanning stop.
+#[cfg(feature = "ble")]
+async fn start_ble_leg(
+    radio: BluezRadioConfig,
+) -> Result<(Iface, min_transport::ble::bluez::BluezRadio)> {
+    let (handle, port) = start_ble_transport();
+    let guard = run_bluez_radio(port, radio)
+        .await
+        .context("start the BlueZ radio (is bluetoothd running and the adapter present?)")?;
+    info!("TASK-821: BLE leg up beside the node's other interfaces");
+    Ok((Iface::Ble(handle), guard))
 }
 
 /// The radio settings that `run --ble`'s flags name.
@@ -2068,6 +2128,36 @@ mod tests {
         Cli::try_parse_from(argv).map(|cli| cli.command)
     }
 
+    /// TASK-821 (643 AC#3): `run --auto --ble` is one node with both
+    /// interfaces: clap takes the pair (it refused it), and the node's
+    /// transport holds the network leg and BLE side by side, as the phone's
+    /// `start_combined` does. AutoInterface itself needs a link-local
+    /// multicast interface and its fixed ports, so a TCP server stands in
+    /// for the network leg here.
+    #[tokio::test]
+    #[cfg(feature = "ble")]
+    async fn auto_and_ble_run_in_one_node() {
+        let Command::Run { auto, ble, .. } = parse_run(&["--auto", "--ble"]).unwrap() else {
+            panic!("not run");
+        };
+        assert!(auto && ble.ble, "both flags reach the node");
+        assert!(parse_run(&["--listen", "127.0.0.1:0", "--ble"]).is_err());
+        assert!(parse_run(&["--server", "127.0.0.1:1", "--ble"]).is_err());
+
+        let server = min_transport::serve("127.0.0.1:0", None).await.unwrap();
+        let (handle, _port) = start_ble_transport();
+        let ifaces = node_ifaces(Iface::Server(server), vec![Iface::Ble(handle)]);
+        let kinds: Vec<_> = ifaces.iter().map(Iface::kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                min_transport::InterfaceKind::Tcp,
+                min_transport::InterfaceKind::Ble
+            ]
+        );
+        let _transport = MultiTransport::new(ifaces);
+    }
+
     /// TASK-459: `--ble` alone is a mode, with both roles and the label
     /// before the challenge.
     #[test]
@@ -2122,21 +2212,20 @@ mod tests {
         assert_eq!(ble.ble_role, Some(BleRoleArg::Peripheral));
     }
 
-    /// `--ble` is a fourth mode: it conflicts with the other three, and its
-    /// flags need it. Live control: each refused line parses without the
-    /// conflicting half.
+    /// `--ble` is a mode: it conflicts with `--server` and `--listen`, and
+    /// its flags need it. Live control: each refused line parses without the
+    /// conflicting half. With `--auto` it is one node with both (TASK-821,
+    /// [`auto_and_ble_run_in_one_node`]).
     #[test]
     fn ble_conflicts_with_the_other_modes_and_its_flags_need_it() {
-        let refused: [&[&str]; 6] = [
-            &["--ble", "--auto"],
+        let refused: [&[&str]; 5] = [
             &["--ble", "--server", "127.0.0.1:4242"],
             &["--ble", "--listen", "127.0.0.1:4242"],
             &["--ble-role", "central"],
             &["--adapter", "hci0"],
             &["--ble-label-order", "after"],
         ];
-        let controls: [&[&str]; 6] = [
-            &["--auto"],
+        let controls: [&[&str]; 5] = [
             &["--server", "127.0.0.1:4242"],
             &["--listen", "127.0.0.1:4242"],
             &["--ble", "--ble-role", "central"],
@@ -2151,7 +2240,7 @@ mod tests {
         for args in controls {
             control_count += usize::from(parse_run(args).is_ok());
         }
-        assert_eq!((refused_count, control_count), (6, 6));
+        assert_eq!((refused_count, control_count), (5, 5));
     }
 
     /// The hint names the key of the served wrapper, and a
