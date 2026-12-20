@@ -48,6 +48,12 @@ class FileActions internal constructor(
     private val app: MinApp,
     private val scope: CoroutineScope,
     private val state: MutableStateFlow<NodeUiState>,
+    /**
+     * TASK-858: a clear freed something; the chats read the store again, so
+     * a picture or voice note freed inside its message shows as freed in
+     * a chat that is open now.
+     */
+    private val onFreed: () -> Unit = {},
 ) {
     /** Name, type, size and where the download stands; `null` when unknown. */
     suspend fun info(fileIdHex: String): FileMeta? {
@@ -164,6 +170,7 @@ class FileActions internal constructor(
                 .getOrNull()
         }
         state.update { s -> clearedState(s, freed) }
+        if (freed != null && freed.files > 0uL) onFreed()
         return freed
     }
 

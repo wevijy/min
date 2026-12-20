@@ -190,7 +190,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     ) { myDestHashHex }
 
     /** Files by reference: download, pause, open, share, save (TASK-334). */
-    val files = FileActions(getApplication(), viewModelScope, _state)
+    val files = FileActions(getApplication(), viewModelScope, _state, onFreed = ::rereadChats)
 
     /** Typing, chat policy, receipts, reactions and the secure session (TASK-323). */
     val signals = PeerSignals(getApplication(), viewModelScope, _state, contactStore)
@@ -853,6 +853,15 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private fun rereadAfterLoss() {
         Timber.i("content event lost in the parking: reading the history again")
         loadGroupHistory()
+        rereadChats()
+    }
+
+    /**
+     * The 1:1 chats rebuilt from the store ([rereadHistory]): after a lost
+     * event (TASK-536), and after "Data and storage" freed attachments
+     * inside messages (TASK-858), which no event tells.
+     */
+    private fun rereadChats() {
         val identity = getApplication<MinApp>().activeIdentity ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val items = loadOnceUnlocked(getApplication<MinApp>().dekUnlocks) {

@@ -556,9 +556,16 @@ class MinApp : Application() {
         }
     }
 
+    /**
+     * TASK-858: where [fileLimitsStore] takes its defaults; a JVM test has
+     * no native core and sets them before the first read.
+     */
+    @VisibleForTesting
+    internal var fileLimitDefaults: () -> uniffi.min_ffi.FileLimits = { uniffi.min_ffi.fileLimitsDefault() }
+
     /** TASK-334: the device's file limits; defaults are the node's own. */
     val fileLimitsStore: FileLimitsStore by lazy {
-        FileLimitsStore(prefs, uniffi.min_ffi.fileLimitsDefault())
+        FileLimitsStore(prefs, fileLimitDefaults())
     }
 
     /** B2: after logout the node does NOT start until the recovery password is entered. */
