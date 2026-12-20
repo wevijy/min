@@ -177,6 +177,9 @@ def min_on_top(serial) -> int:
     return int(out.strip() or 0)
 
 
+DUMP_PATH = "/data/local/tmp/min-ui.xml"
+
+
 def guarded(serial, any_fg: bool) -> bool:
     if serial.startswith("emulator-"):
         return os.environ.get("STAND_STRICT_FG") == "1" and not any_fg
@@ -187,13 +190,18 @@ def dump(serial, any_fg=False):
     if guarded(serial, any_fg) and min_on_top(serial) == 0:
         print("NOT FOREGROUND: Min is not the top activity, nothing dumped")
         sys.exit(3)
-    for _ in range(3):
-        adb(serial, "shell", "uiautomator", "dump", "/sdcard/u.xml")
-        x = adb(serial, "exec-out", "cat", "/sdcard/u.xml").stdout
-        if "<hierarchy" in x:
-            return parse(x[x.index("<?xml") if "<?xml" in x else 0:])
-        time.sleep(0.5)
-    return []
+    # The dump holds Min's screen (names, message text): keep it out of shared
+    # storage, where other apps can read it, and remove it after reading.
+    try:
+        for _ in range(3):
+            adb(serial, "shell", "uiautomator", "dump", DUMP_PATH)
+            x = adb(serial, "exec-out", "cat", DUMP_PATH).stdout
+            if "<hierarchy" in x:
+                return parse(x[x.index("<?xml") if "<?xml" in x else 0:])
+            time.sleep(0.5)
+        return []
+    finally:
+        adb(serial, "shell", "rm", "-f", DUMP_PATH)
 
 
 def find(nodes, key, m):
