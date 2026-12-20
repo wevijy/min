@@ -199,3 +199,30 @@ fn desync_event_carries_the_peer_address() {
         other => panic!("expected SessionDesyncDetected, got {other:?}"),
     }
 }
+
+/// TASK-854: a contact's mark taken off on a live connection reaches the
+/// app, with the contact and the connection, in the same address format as
+/// the `ContactNearby` that put it on.
+#[test]
+fn a_contact_not_nearby_reaches_the_app_like_its_mark() {
+    let peer = [0x44u8; ADDRESS_LEN];
+    let addr = TransportAddr::Ble([0x55; ADDRESS_LEN]);
+    let on = convert_core_event(CoreEvent::ContactNearby { peer, addr });
+    let Some(NodeEvent::ContactNearby { addr: marked, .. }) = on else {
+        panic!("control: ContactNearby converts, got {on:?}");
+    };
+    let off = convert_core_event(CoreEvent::ContactNotNearby { peer, addr });
+    match off {
+        Some(NodeEvent::More {
+            event:
+                NodeEventMore::ContactNotNearby {
+                    peer_hash_hex,
+                    addr,
+                },
+        }) => {
+            assert_eq!(peer_hash_hex, hex::encode(peer));
+            assert_eq!(addr, marked, "the same connection as the mark");
+        }
+        other => panic!("expected More(ContactNotNearby), got {other:?}"),
+    }
+}

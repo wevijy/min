@@ -941,6 +941,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             is NodeEvent.More -> when (val more = ev.event) {
                 is NodeEventMore.ContactPhoto -> onContactPhoto(more.peerHashHex, more.photo)
                 is NodeEventMore.ContactPhotoLarge -> onContactPhotoLarge(more.peerHashHex, more.version, more.photo)
+                // TASK-854: the neighbour no longer shows the pair (a delete or
+                // block on its side); the link stays, the mark goes.
+                is NodeEventMore.ContactNotNearby ->
+                    if (nearbyRoster.onContactNotNearby(more.peerHashHex, more.addr)) publish()
             }
             is NodeEvent.VisibleNearby -> _state.update {
                 it.copy(
