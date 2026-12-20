@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-854: a contact made while the two phones were already connected is
+//! marked "nearby" on that connection, without a reconnect; and a delete or
+//! block on either side takes the mark off the other side's connection too
+//! (`plans/unlinkable-addresses.md` P3).
+//!
+//! The field case of 2026-12-20: Pixel and Redmi were joined over Bluetooth
+//! before they swapped cards over NFC; the pair moved from the card's secret
+//! to its own on its first session, and the "nearby" block stayed empty for
+//! 3.5 hours over the same connection. The one mark each phone logged came
+//! 0.7 s after a new Wi-Fi connection.
+//!
+//! Scene: A(0) and B(1), strangers, joined over Bluetooth. Then they swap
+//! cards, as the NFC tap leaves them (each holds its own card unused and the
+//! other's as the pair's secret, known to come from a card), and write to
+//! each other: the first session moves the pair to a secret of its own.
+//! Nobody announces itself or answers on its permanent address, as in the
+//! app. The connection never drops in the live arms.
+//!
+//! Instrument: the `ContactNearby` and `ContactNotNearby` events at A and B,
+//! the texts each received (the session happened), and A's
+//! `PeerDisconnected` count (the connection held). The control arm drops and
+//! restores the connection after the session: a new connection marks the
+//! pair, which shows the pair did move to its own secret and the instrument
+//! sees a mark.
+
+use std::time::Duration;
+
+use min_identity::ADDRESS_LEN;
+use min_node::config::Config;
+use min_node::events::SecretBytes;
+use min_node::{NodeCommand, NodeEvent};
+use min_sim::trace::PktCtx;
+use min_sim::{
+    KnownPeer, LinkModel, LossModel, MtuPolicy, NodeId, Scenario, ScheduledAction, ScheduledEvent,
+    SpawnArgs, Topology, Workload,
+};
+use min_transport::InterfaceKind;
+
+const A: NodeId = NodeId(0);
+const B: NodeId = NodeId(1);
+
+/// The cards each side handed out: A's, B's.
+const CARDS: [[u8; 32]; 2] = [[0x1A; 32], [0x2B; 32]];
+
+/// When the two connect, after the nodes started.
+const CONNECT_AT: Duration = Duration::from_secs(1);
+/// How long the connection runs before the cards are swapped: its first
+/// exchange of tags is over by then.
+const BEFORE_CARDS: Duration = Duration::from_secs(5);
+/// When each writes to the other, virtual time since the start.
+const SEND_AT_MS: u64 = 10_000;
+/// Virtual time watched after the cards: the session and what follows it.
+const WATCH: Duration = Duration::from_secs(90);
+/// A nearby frame at least this long is a part of a set; a hello is 17
+/// bytes of payload, a part 378.
+const PART_FRAME_FLOOR: usize = 200;
+/// Virtual time watched after an erase.
+const AFTER_ERASE: Duration = Duration::from_secs(30);
+
+fn hidden(_: NodeId) -> Config {
+    let mut c = Config::default();
+    c.announce.personal = false;
+    c.announce.answers_permanent = false;
+    c
+}
+
+/// A Bluetooth edge without loss: the scene asks whether a mark comes, not
+/// how often a lost part costs one.
+fn radio() -> LinkModel {
+    LinkModel {
+        latency_ms: 30,
+        bandwidth_bps: 700_000,
+        loss: LossModel::Uniform { p: 0.0 },
+        dup_p: 0.0,
+        reorder_p: 0.0,
+        mtu: 65_536,
+        mtu_policy: MtuPolicy::Drop,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Arm {
+    /// The connection holds; nothing more happens.
+    Live,
+    /// The connection drops after the session and comes back.
+    Reconnect,
+    /// The connection holds; after the marks B blocks A.
+    BBlocksA,
+    /// The connection holds; after the marks A deletes B.
+    AForgetsB,
+}
+
+#[derive(Debug, Default)]
+struct Outcome {
+    /// Texts A and B received.
+    texts: (u32, u32),
+    /// Whether each side was told the other is next to it before the
+    /// erase (or the reconnect): A of B, B of A.
+    marked: (bool, bool),
+    /// Whether each side was told the other is no longer next to it after
+    /// the erase: A of B, B of A.
+    unmarked: (bool, bool),
+    /// Whether each side was told the other is next to it after the
+    /// reconnect: A of B, B of A.
+    marked_again: (bool, bool),
+    /// `PeerDisconnected` at A before the end (or the reconnect).
+    drops_at_a: u32,
+    /// Nearby hellos A and B sent from the cards to the end of the watch.
+    hellos: (u32, u32),
+    /// Nearby set parts A and B sent in the same time.
+    parts: (u32, u32),
+}
+
+fn note(o: &mut Outcome, node: NodeId, ev: &NodeEvent, phase: u8) {
+    let side = |pair: &mut (bool, bool)| {
+        if node == A {
+            pair.0 = true;
+        } else if node == B {
+            pair.1 = true;
+        }
+    };
+    match ev {
+        NodeEvent::LxmfReceived { .. } if node == A => o.texts.0 += 1,
+        NodeEvent::LxmfReceived { .. } if node == B => o.texts.1 += 1,
+        NodeEvent::ContactNearby { .. } if phase == 0 => side(&mut o.marked),
+        NodeEvent::ContactNearby { .. } if phase == 2 => side(&mut o.marked_again),
+        NodeEvent::ContactNotNearby { .. } if phase == 1 => side(&mut o.unmarked),
+        NodeEvent::PeerDisconnected { .. } if node == A && phase == 0 => o.drops_at_a += 1,
+        _ => {}
+    }
+}
+
+async fn run_scene(arm: Arm) -> Outcome {
+    let send = |who, to| ScheduledEvent {
+        at_ms: SEND_AT_MS,
+        action: ScheduledAction::Send {
+            who,
+            to,
+            payload_bytes: 64,
+        },
+    };
+    let scenario = Scenario {
+        seed: 854,
+        nodes: 2,
+        topology: Topology::Graph { edges: Vec::new() },
+        default_link: radio(),
+        link_overrides: Vec::new(),
+        schedule: vec![send(A, B), send(B, A)],
+        medium: None,
+        propagation: None,
+        known_peers: vec![KnownPeer { who: A, peer: B }, KnownPeer { who: B, peer: A }],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let mut run = min_sim::spawn_scenario_unpaired(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &hidden,
+    })
+    .expect("spawn");
+    let mut o = Outcome::default();
+    let _ = tokio::time::timeout(CONNECT_AT, async {
+        while run.next_event().await.is_some() {}
+    })
+    .await;
+    run.net.connect_via(A, B, radio(), InterfaceKind::Ble);
+    let _ = tokio::time::timeout(BEFORE_CARDS, async {
+        while let Some((node, _, ev)) = run.next_event().await {
+            note(&mut o, node, &ev, 0);
+        }
+    })
+    .await;
+    assert_eq!(o.marked, (false, false), "strangers marked: {o:?}");
+
+    run.net.tap_wire();
+    for (me, other, own, taken) in [(A, B, CARDS[0], CARDS[1]), (B, A, CARDS[1], CARDS[0])] {
+        let peer_hash = run.nodes[other.0 as usize].dest_hash;
+        let cmd = &run.nodes[me.0 as usize].cmd_tx;
+        cmd.send(NodeCommand::AddCardSecret {
+            secret: SecretBytes::from(own),
+        })
+        .await
+        .expect("AddCardSecret accepted");
+        cmd.send(NodeCommand::SetRendezvousSecretFromCard {
+            peer_hash,
+            secret: SecretBytes::from(taken),
+        })
+        .await
+        .expect("SetRendezvousSecretFromCard accepted");
+    }
+    let _ = tokio::time::timeout(WATCH, async {
+        while let Some((node, _, ev)) = run.next_event().await {
+            note(&mut o, node, &ev, 0);
+        }
+    })
+    .await;
+    for (from, ctx, frame) in run.net.tapped_wire_from() {
+        if ctx != PktCtx::Nearby {
+            continue;
+        }
+        let (hellos, parts) = if from == A {
+            (&mut o.hellos.0, &mut o.parts.0)
+        } else {
+            (&mut o.hellos.1, &mut o.parts.1)
+        };
+        if frame.len() < PART_FRAME_FLOOR {
+            *hellos += 1;
+        } else {
+            *parts += 1;
+        }
+    }
+
+    let erase = match arm {
+        Arm::BBlocksA => Some((
+            B,
+            NodeCommand::BlockContact {
+                peer_hash: run.nodes[A.0 as usize].dest_hash,
+            },
+        )),
+        Arm::AForgetsB => Some((
+            A,
+            NodeCommand::ForgetContact {
+                peer_hash: run.nodes[B.0 as usize].dest_hash,
+            },
+        )),
+        Arm::Live | Arm::Reconnect => None,
+    };
+    if let Some((who, command)) = erase {
+        run.nodes[who.0 as usize]
+            .cmd_tx
+            .send(command)
+            .await
+            .expect("the erase accepted");
+        let _ = tokio::time::timeout(AFTER_ERASE, async {
+            while let Some((node, _, ev)) = run.next_event().await {
+                note(&mut o, node, &ev, 1);
+            }
+        })
+        .await;
+    }
+    if arm == Arm::Reconnect {
+        run.net.disconnect(A, B);
+        let _ = tokio::time::timeout(BEFORE_CARDS, async {
+            while run.next_event().await.is_some() {}
+        })
+        .await;
+        run.net.connect_via(A, B, radio(), InterfaceKind::Ble);
+        let _ = tokio::time::timeout(AFTER_ERASE, async {
+            while let Some((node, _, ev)) = run.next_event().await {
+                note(&mut o, node, &ev, 2);
+            }
+        })
+        .await;
+    }
+    run.shutdown().await;
+    o
+}
+
+/// AC#1/AC#2 (TASK-854): two who were connected before they became
+/// contacts are marked on that connection once the pair has a secret of its
+/// own, both ways, without a reconnect.
+#[tokio::test(start_paused = true)]
+async fn contact_made_on_a_live_connection_is_marked_nearby() {
+    let o = run_scene(Arm::Live).await;
+    assert_eq!(o.texts, (1, 1), "the session did not happen: {o:?}");
+    assert_eq!(o.drops_at_a, 0, "the connection dropped: {o:?}");
+    assert_eq!(o.marked, (true, true), "{o:?}");
+    // The pair's move is one change of the pairs at each end: one
+    // exchange each way, as on a new connection.
+    assert_eq!(o.hellos, (1, 1), "{o:?}");
+    assert_eq!(o.parts, (3, 3), "{o:?}");
+}
+
+/// The control: the same pair after a reconnect is marked both ways — the
+/// pair did move to its own secret, and the instrument sees a mark.
+#[tokio::test(start_paused = true)]
+async fn the_same_pair_is_marked_after_a_reconnect() {
+    let o = run_scene(Arm::Reconnect).await;
+    assert_eq!(o.texts, (1, 1), "the session did not happen: {o:?}");
+    assert_eq!(o.marked_again, (true, true), "{o:?}");
+}
+
+/// P3 (TASK-854): a block on one side takes the mark off at the other side
+/// on the same connection, and the blocking side's own mark goes too.
+#[tokio::test(start_paused = true)]
+async fn a_block_takes_the_mark_off_on_a_live_connection() {
+    let o = run_scene(Arm::BBlocksA).await;
+    assert_eq!(o.marked, (true, true), "scene: {o:?}");
+    assert_eq!(o.unmarked, (true, true), "{o:?}");
+}
+
+/// P3 (TASK-854): the same for a delete, from the other side.
+#[tokio::test(start_paused = true)]
+async fn a_delete_takes_the_mark_off_on_a_live_connection() {
+    let o = run_scene(Arm::AForgetsB).await;
+    assert_eq!(o.marked, (true, true), "scene: {o:?}");
+    assert_eq!(o.unmarked, (true, true), "{o:?}");
+}
+
+/// New pairs A takes in the burst.
+const BURST: u8 = 5;
+/// The gap between two of them: longer than two of the node's ticks
+/// (500 ms each), so each change is seen and could be acted on on its own,
+/// and shorter than the settling time (`SETTLE`, 2 s).
+const BURST_GAP: Duration = Duration::from_millis(1_200);
+
+/// The bound (TASK-854): A and B, contacts on their own secret, connected
+/// and marked; then A takes [`BURST`] new pairs one after another. B costs
+/// A one exchange for the lot — one hello and one set each way — and the
+/// mark stays.
+#[tokio::test(start_paused = true)]
+async fn a_burst_of_new_pairs_costs_one_exchange_per_neighbour() {
+    let scenario = Scenario {
+        seed: 854,
+        nodes: 2,
+        topology: Topology::Graph { edges: Vec::new() },
+        default_link: radio(),
+        link_overrides: Vec::new(),
+        schedule: Vec::new(),
+        medium: None,
+        propagation: None,
+        known_peers: vec![KnownPeer { who: A, peer: B }, KnownPeer { who: B, peer: A }],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let mut run = min_sim::spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &hidden,
+    })
+    .expect("spawn");
+    let mut o = Outcome::default();
+    let _ = tokio::time::timeout(CONNECT_AT, async {
+        while run.next_event().await.is_some() {}
+    })
+    .await;
+    run.net.connect_via(A, B, radio(), InterfaceKind::Ble);
+    let _ = tokio::time::timeout(BEFORE_CARDS, async {
+        while let Some((node, _, ev)) = run.next_event().await {
+            note(&mut o, node, &ev, 0);
+        }
+    })
+    .await;
+    assert_eq!(o.marked, (true, true), "scene: {o:?}");
+
+    run.net.tap_wire();
+    for i in 0..BURST {
+        run.nodes[A.0 as usize]
+            .cmd_tx
+            .send(NodeCommand::SetRendezvousSecret {
+                peer_hash: [0xC0 + i; ADDRESS_LEN],
+                secret: SecretBytes::from([0x40 + i; 32]),
+            })
+            .await
+            .expect("SetRendezvousSecret accepted");
+        let _ = tokio::time::timeout(BURST_GAP, async {
+            while let Some((node, _, ev)) = run.next_event().await {
+                note(&mut o, node, &ev, 1);
+            }
+        })
+        .await;
+    }
+    let _ = tokio::time::timeout(AFTER_ERASE, async {
+        while let Some((node, _, ev)) = run.next_event().await {
+            note(&mut o, node, &ev, 1);
+        }
+    })
+    .await;
+    for (from, ctx, frame) in run.net.tapped_wire_from() {
+        if ctx != PktCtx::Nearby {
+            continue;
+        }
+        let (hellos, parts) = if from == A {
+            (&mut o.hellos.0, &mut o.parts.0)
+        } else {
+            (&mut o.hellos.1, &mut o.parts.1)
+        };
+        if frame.len() < PART_FRAME_FLOOR {
+            *hellos += 1;
+        } else {
+            *parts += 1;
+        }
+    }
+    run.shutdown().await;
+    assert_eq!(o.unmarked, (false, false), "a mark went: {o:?}");
+    assert_eq!(o.hellos, (1, 0), "hellos after the burst: {o:?}");
+    assert_eq!(o.parts, (3, 3), "set parts after the burst: {o:?}");
+}

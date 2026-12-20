@@ -1252,6 +1252,9 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         // Reliable (TASK-593): once per connection and contact; lost, the
         // mark would not come back until the next connection.
         NodeEvent::ContactNearby { .. } => (Band::Reliable, "ContactNearby"),
+        // Reliable (TASK-854): once per mark it takes off; lost, the mark
+        // would stay until the connection goes.
+        NodeEvent::ContactNotNearby { .. } => (Band::Reliable, "ContactNotNearby"),
         // Reliable (TASK-657): the window's state on screen; lost, the
         // screen would show a window that is not open, or none that is.
         NodeEvent::VisibleWindow { .. } => (Band::Reliable, "VisibleWindow"),

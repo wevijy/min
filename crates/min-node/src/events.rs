@@ -261,6 +261,16 @@ pub enum NodeEvent {
         /// Transport address of the neighbour.
         addr: PeerAddr,
     },
+    /// TASK-854: the direct neighbour at `addr`, marked as the contact
+    /// `peer` on this connection, no longer shows it: the exchange ran again
+    /// after the pairs changed (a delete or block on either side) and found
+    /// no tag of the pair. The connection stays.
+    ContactNotNearby {
+        /// The contact's address.
+        peer: [u8; ADDRESS_LEN],
+        /// Transport address of the neighbour.
+        addr: PeerAddr,
+    },
     /// TASK-657: this node's visible window is open: its temporary address
     /// and the code the screen shows, until `until_unix_ms`.
     VisibleWindow {

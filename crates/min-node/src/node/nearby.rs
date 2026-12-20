@@ -23,6 +23,15 @@
 //! Bluetooth neighbours take part: a TCP peer is a server, not a person in
 //! the room. The packets go to that one neighbour and no further
 //! ([`crate::relay::ends_here`]).
+//!
+//! TASK-854: the sets hold the secrets of the moment they were made. When
+//! the pairs change on a live connection — a new contact, a pair moved from
+//! its card's secret to its own, a delete or a block — the node draws a new
+//! number for each neighbour it told the old sets to and the exchange runs
+//! again ([`tick`]): once per neighbour for a burst of changes that settles
+//! within [`SETTLE`]. A contact the new exchange no longer shows loses its
+//! mark ([`NodeEvent::ContactNotNearby`]). The cost per neighbour and side is
+//! that of a connection: a hello and one set, about 1.2 KB.
 
 use super::*;
 use min_crypto::rendezvous::{nearby_tag, NEARBY_NONCE_LEN, NEARBY_TAG_LEN};
@@ -66,6 +75,15 @@ const SETS_PER_MINUTE: usize = 30;
 const CHECKS_PER_MINUTE: usize = 3 * SETS_PER_MINUTE;
 /// The window both budgets count in.
 const BUDGET_WINDOW: Duration = Duration::from_secs(60);
+/// TASK-854: how long the pairs must stay unchanged before the exchanges
+/// told under the old ones run again: a contact's arrival changes them more
+/// than once within a second or two (the card's secret, then the pair's
+/// own), and each neighbour should pay one exchange for the lot.
+pub(crate) const SETTLE: Duration = Duration::from_secs(2);
+
+/// TASK-854: a digest of the secrets the tags are made of, told and
+/// listened for; it changes when the pairs do.
+type Basis = [u8; 32];
 
 /// The tags a node's contacts would send, and whose each is.
 type Expected = HashMap<[u8; NEARBY_TAG_LEN], [u8; ADDRESS_LEN]>;
@@ -81,19 +99,68 @@ struct Exchange {
     expected: Option<([u8; NEARBY_NONCE_LEN], Expected)>,
     /// The contacts already reported next to this neighbour.
     found: HashSet<[u8; ADDRESS_LEN]>,
+    /// TASK-854: the pairs this node's set went out under.
+    told_on: Option<Basis>,
+    /// TASK-854: the pairs [`Self::expected`] was built from.
+    expected_on: Option<Basis>,
+    /// TASK-854: the neighbour's set for this node's number, as far as it
+    /// has been checked.
+    round: Option<Round>,
     /// TASK-657: the neighbour's visible-window beacons.
     heard: super::visible::Heard,
+}
+
+/// TASK-854: the parts of one set of the neighbour's checked so far, and
+/// the contacts they showed.
+struct Round {
+    /// The neighbour's number the set came with.
+    theirs: [u8; NEARBY_NONCE_LEN],
+    /// The parts checked, a bit each.
+    parts: u8,
+    /// The contacts the checked parts showed.
+    hits: HashSet<[u8; ADDRESS_LEN]>,
+}
+
+/// Every part of a set checked.
+const ALL_PARTS: u8 = (1 << PARTS) - 1;
+
+/// A number for one exchange with a neighbour.
+fn fresh_nonce() -> [u8; NEARBY_NONCE_LEN] {
+    rand::random()
 }
 
 impl Exchange {
     fn new() -> Self {
         Self {
-            own: rand::random(),
+            own: fresh_nonce(),
             told: None,
             expected: None,
             found: HashSet::new(),
+            told_on: None,
+            expected_on: None,
+            round: None,
             heard: Default::default(),
         }
+    }
+
+    /// TASK-854: whether what was told or listened for on this exchange was
+    /// made of other pairs than `now`.
+    fn stale(&self, now: &Basis) -> bool {
+        [self.told_on, self.expected_on]
+            .iter()
+            .flatten()
+            .any(|held| held != now)
+    }
+
+    /// TASK-854: a new number for the exchange to run again under; the
+    /// marks stay until the new set shows who is still next to it.
+    fn renew(&mut self) {
+        self.own = fresh_nonce();
+        self.told = None;
+        self.expected = None;
+        self.told_on = None;
+        self.expected_on = None;
+        self.round = None;
     }
 }
 
@@ -104,6 +171,8 @@ pub(crate) struct Nearby {
     order: VecDeque<TransportAddr>,
     sent: VecDeque<Instant>,
     checked: VecDeque<Instant>,
+    /// TASK-854: the pairs as the last [`tick`] saw them, and since when.
+    seen: Option<(Basis, tokio::time::Instant)>,
 }
 
 impl Nearby {
@@ -153,6 +222,40 @@ fn spend(budget: &mut VecDeque<Instant>, per_window: usize, now: Instant) -> boo
     }
     budget.push_back(now);
     true
+}
+
+/// TASK-854: the digest of the pairs the tags are made of now: the secrets
+/// told ([`Rendezvous::nearby_speaking`]) and those listened for, with
+/// their contact ([`Rendezvous::nearby_listening`]), in a fixed order.
+///
+/// [`Rendezvous::nearby_speaking`]: crate::rendezvous::Rendezvous::nearby_speaking
+/// [`Rendezvous::nearby_listening`]: crate::rendezvous::Rendezvous::nearby_listening
+fn basis(rendezvous: &crate::rendezvous::Rendezvous) -> Basis {
+    let mut speaking: Vec<&[u8; 32]> = rendezvous
+        .nearby_speaking()
+        .into_iter()
+        .map(|secret| &**secret)
+        .collect();
+    speaking.sort_unstable();
+    let mut listening: Vec<([u8; ADDRESS_LEN], &[u8; 32])> = rendezvous
+        .nearby_listening()
+        .into_iter()
+        .map(|(peer, secret)| (peer, &**secret))
+        .collect();
+    listening.sort_unstable();
+    let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(
+        8 + speaking.len() * 32 + listening.len() * (ADDRESS_LEN + 32),
+    ));
+    bytes.extend_from_slice(&(speaking.len() as u32).to_be_bytes());
+    for secret in speaking {
+        bytes.extend_from_slice(secret);
+    }
+    bytes.extend_from_slice(&(listening.len() as u32).to_be_bytes());
+    for (peer, secret) in listening {
+        bytes.extend_from_slice(&peer);
+        bytes.extend_from_slice(secret);
+    }
+    min_identity::full_hash(&bytes)
 }
 
 /// Whether a neighbour at `addr` takes part: Wi-Fi and Bluetooth, not TCP.
@@ -264,6 +367,51 @@ pub(super) fn on_disconnected(addr: &TransportAddr, state: &mut NodeLoopState) {
     state.nearby.forget(addr);
 }
 
+/// TASK-854: on a tick, the exchanges told or checked under pairs that have
+/// changed since run again, once the change has settled for [`SETTLE`]: a
+/// new number to each such neighbour, and the sets follow it as on a new
+/// connection.
+pub(super) async fn tick<T: Transport>(transport: &T, state: &mut NodeLoopState) {
+    if state.nearby.peers.is_empty() {
+        return;
+    }
+    let now = basis(&state.rendezvous);
+    let at = tokio::time::Instant::now();
+    match state.nearby.seen {
+        Some((seen, since)) if seen == now => {
+            if at.duration_since(since) < SETTLE {
+                return;
+            }
+        }
+        _ => {
+            state.nearby.seen = Some((now, at));
+            return;
+        }
+    }
+    let stale: Vec<TransportAddr> = state
+        .nearby
+        .order
+        .iter()
+        .copied()
+        .filter(|addr| {
+            state
+                .nearby
+                .peers
+                .get(addr)
+                .is_some_and(|exchange| exchange.stale(&now))
+        })
+        .collect();
+    for addr in stale {
+        let Some(exchange) = state.nearby.peers.get_mut(&addr) else {
+            continue;
+        };
+        exchange.renew();
+        let own = exchange.own;
+        tracing::debug!(?addr, "TASK-854: the pairs changed, nearby exchange again");
+        send_hello(addr, own, transport).await;
+    }
+}
+
 /// Send this node's set to `addr` for its number `theirs`, once per number
 /// and within the budget.
 async fn tell<T: Transport>(
@@ -283,8 +431,10 @@ async fn tell<T: Transport>(
         tracing::debug!(?addr, "TASK-593: nearby set budget spent");
         return;
     }
+    let on = basis(&state.rendezvous);
     if let Some(exchange) = state.nearby.peers.get_mut(&addr) {
         exchange.told = Some(theirs);
+        exchange.told_on = Some(on);
     }
     let set = tag_set(&state.rendezvous, &theirs, &own);
     for part in parts(&set, &theirs, &own) {
@@ -331,7 +481,14 @@ pub(super) async fn on_packet<T: Transport>(
             }
             // Its hello may have been lost; the set carries its number.
             tell(from, theirs, transport, state).await;
-            check(from, theirs, &payload[PART_HEADER..], events_tx, state);
+            check(
+                from,
+                theirs,
+                payload[1],
+                &payload[PART_HEADER..],
+                events_tx,
+                state,
+            );
         }
         // TASK-657: a neighbour's visible window.
         Some(&super::visible::KIND_BEACON) => {
@@ -342,9 +499,12 @@ pub(super) async fn on_packet<T: Transport>(
 }
 
 /// Match a part's tags against this node's contacts; report each new one.
+/// TASK-854: once every part of the set is checked, a contact marked on
+/// this connection that the set no longer shows loses its mark.
 fn check(
     from: TransportAddr,
     theirs: [u8; NEARBY_NONCE_LEN],
+    part: u8,
     tags: &[u8],
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -359,6 +519,7 @@ fn check(
     if exchange.expected.as_ref().map(|(n, _)| *n) != Some(theirs) {
         let map = expected(&state.rendezvous, &exchange.own, &theirs);
         exchange.expected = Some((theirs, map));
+        exchange.expected_on = Some(basis(&state.rendezvous));
     }
     let Some((_, map)) = &exchange.expected else {
         return;
@@ -367,11 +528,39 @@ fn check(
         .chunks_exact(NEARBY_TAG_LEN)
         .filter_map(|tag| map.get(tag).copied())
         .collect();
+    if exchange.round.as_ref().map(|round| round.theirs) != Some(theirs) {
+        exchange.round = Some(Round {
+            theirs,
+            parts: 0,
+            hits: HashSet::new(),
+        });
+    }
+    let round = exchange.round.as_mut().expect("just set");
+    round.parts |= 1 << part;
+    round.hits.extend(hits.iter().copied());
     for peer in hits {
         if exchange.found.insert(peer) {
             tracing::info!(?from, "TASK-593: a contact is next to this node");
             emit(events_tx, NodeEvent::ContactNearby { peer, addr: from });
         }
+    }
+    if round.parts != ALL_PARTS {
+        return;
+    }
+    let mut gone: Vec<[u8; ADDRESS_LEN]> = exchange
+        .found
+        .iter()
+        .filter(|peer| !round.hits.contains(*peer))
+        .copied()
+        .collect();
+    gone.sort_unstable();
+    for peer in gone {
+        exchange.found.remove(&peer);
+        tracing::info!(
+            ?from,
+            "TASK-854: a contact is no longer shown next to this node"
+        );
+        emit(events_tx, NodeEvent::ContactNotNearby { peer, addr: from });
     }
 }
 
