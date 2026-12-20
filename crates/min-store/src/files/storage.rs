@@ -28,6 +28,15 @@
 //! video, voice, document, other). A file's MIME type is sealed at rest, so
 //! SQL cannot group by it: the kind is decided in memory, after the column
 //! is opened ([`FileKind::of`]), and no plaintext kind is stored.
+//!
+//! TASK-855: a picture and a voice note mostly travel inside their message
+//! (its `image_bytes` / `file_bytes` columns), not in the files store, so a
+//! count of the files store alone showed neither. They count in the parts
+//! and kinds of the screen as files do, and a delete of chats takes them
+//! the same way ([`InlinePart`]): the column goes, the message, its picture
+//! type and its file name stay. Nothing serves such an attachment back: a
+//! received one is gone for good, as a sent file is. `held` stays the
+//! files store's alone, which is what a backup may leave out.
 
 use std::collections::HashMap;
 
@@ -63,10 +72,22 @@ pub enum DropScope {
 /// Bytes and files, as one line of the storage screen counts them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FilesTally {
-    /// Plaintext bytes.
+    /// Plaintext bytes; of an attachment inside its message
+    /// ([`InlinePart`]), the bytes its sealed column takes.
     pub bytes: u64,
     /// Distinct files.
     pub files: u64,
+}
+
+impl std::ops::Add for FilesTally {
+    type Output = FilesTally;
+
+    fn add(self, other: FilesTally) -> FilesTally {
+        FilesTally {
+            bytes: self.bytes + other.bytes,
+            files: self.files + other.files,
+        }
+    }
 }
 
 /// TASK-813 step 2: the kinds of file the storage screen counts and
@@ -172,7 +193,7 @@ impl KindTally {
 pub struct ChatFilesUsage {
     /// The peer the chat is with.
     pub peer: [u8; ADDRESS_LEN],
-    /// Every held file of the chat.
+    /// Every held file of the chat in the files store.
     pub held: FilesTally,
     /// Of those, the ones waiting for the peer to download them.
     pub pinned: FilesTally,
@@ -188,7 +209,9 @@ pub struct ChatFilesUsage {
 /// The space files take on this device.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FilesUsage {
-    /// Every held file, each counted once.
+    /// Every held file in the files store, each counted once; not the
+    /// attachments inside messages ([`InlinePart`]), which the parts below
+    /// count.
     pub held: FilesTally,
     /// Of those, the pinned ones.
     pub pinned: FilesTally,
@@ -273,6 +296,78 @@ const RECEIVED: &str = "EXISTS (SELECT 1 FROM file_transfers r WHERE r.file_id =
 const VOICE: &str =
     "(EXISTS (SELECT 1 FROM inbox v WHERE v.file_id = files.file_id AND v.voice = 1) \
      OR EXISTS (SELECT 1 FROM outbox v WHERE v.file_id = files.file_id AND v.voice = 1))";
+
+/// TASK-855: SQL rows `(sent, id, peer, image length, file length, voice,
+/// status)` of the live messages that carry an attachment inside them.
+const INLINE_ROWS: &str = "SELECT 0, id, from_hash, length(image_bytes), length(file_bytes), \
+     voice, NULL FROM inbox WHERE deleted_at_ms IS NULL \
+     AND (image_bytes IS NOT NULL OR file_bytes IS NOT NULL) \
+     UNION ALL SELECT 1, id, dest_hash, length(image_bytes), length(file_bytes), voice, status \
+     FROM outbox WHERE deleted_at_ms IS NULL \
+     AND (image_bytes IS NOT NULL OR file_bytes IS NOT NULL)";
+
+/// TASK-855: the column of a message an inline attachment is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InlineColumn {
+    /// `image_bytes`: a picture.
+    Image,
+    /// `file_bytes`: a file, a voice note when the message says so.
+    File,
+}
+
+impl InlineColumn {
+    fn name(self) -> &'static str {
+        match self {
+            InlineColumn::Image => "image_bytes",
+            InlineColumn::File => "file_bytes",
+        }
+    }
+}
+
+/// TASK-855: the part of the storage screen an inline attachment is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InlineSide {
+    /// In a message received: [`DropScope::Received`] takes it.
+    Received,
+    /// In a message sent and delivered or handed to a propagation node:
+    /// [`DropScope::Sent`] takes it.
+    Sent,
+    /// In a message not delivered: its resend is built from the column, so
+    /// no delete of chats takes it.
+    Pinned,
+    /// In a note in Saved: kept until the note goes.
+    Noted,
+}
+
+/// TASK-855: an attachment carried inside its message, as the storage
+/// screen counts it and a delete of chats takes it.
+#[derive(Debug, Clone, Copy)]
+struct InlinePart {
+    /// In `outbox` when `true`, else in `inbox`.
+    sent: bool,
+    /// The message's row id.
+    row: i64,
+    column: InlineColumn,
+    /// The peer of the chat the message is in.
+    peer: [u8; ADDRESS_LEN],
+    kind: FileKind,
+    side: InlineSide,
+    /// The bytes its sealed column takes.
+    bytes: u64,
+}
+
+impl InlinePart {
+    /// Whether a drop of `scope` takes it. The keep-files period and "free
+    /// anyway" keep it: they free the files store only.
+    fn taken_by(&self, scope: DropScope) -> bool {
+        match scope {
+            DropScope::Unpinned => matches!(self.side, InlineSide::Received | InlineSide::Sent),
+            DropScope::Received => self.side == InlineSide::Received,
+            DropScope::Sent => self.side == InlineSide::Sent,
+            DropScope::HeldSince(_) | DropScope::All => false,
+        }
+    }
+}
 
 /// TASK-813: SQL condition: "delete the files of chats" may take `files`:
 /// a live message of a chat names it, it waits for no recipient, and no
@@ -389,8 +484,8 @@ impl Store {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let (kinds, chat_kinds) = self.deletable_by_kind(hold_cutoff_ms)?;
-        let chats = rows
+        let (mut kinds, chat_kinds) = self.deletable_by_kind(hold_cutoff_ms)?;
+        let mut chats = rows
             .into_iter()
             .map(|(peer, held, pinned, received, sent)| {
                 let peer: [u8; ADDRESS_LEN] = peer
@@ -407,6 +502,50 @@ impl Store {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        // TASK-855: the attachments inside messages, in the same parts.
+        let (mut pinned_total, mut noted_total) = (pinned_total, noted_total);
+        let (mut received_total, mut sent_total) = (received_total, sent_total);
+        for part in self.inline_parts()? {
+            let one = FilesTally {
+                bytes: part.bytes,
+                files: 1,
+            };
+            let at = match chats.iter().position(|c| c.peer == part.peer) {
+                Some(at) => at,
+                None => {
+                    chats.push(ChatFilesUsage {
+                        peer: part.peer,
+                        held: FilesTally::default(),
+                        pinned: FilesTally::default(),
+                        received: FilesTally::default(),
+                        sent: FilesTally::default(),
+                        kinds: [KindTally::default(); FILE_KINDS],
+                    });
+                    chats.len() - 1
+                }
+            };
+            let chat = &mut chats[at];
+            match part.side {
+                InlineSide::Pinned => {
+                    pinned_total = pinned_total + one;
+                    chat.pinned = chat.pinned + one;
+                }
+                InlineSide::Noted => noted_total = noted_total + one,
+                InlineSide::Received | InlineSide::Sent => {
+                    let received = part.side == InlineSide::Received;
+                    if received {
+                        received_total = received_total + one;
+                        chat.received = chat.received + one;
+                    } else {
+                        sent_total = sent_total + one;
+                        chat.sent = chat.sent + one;
+                    }
+                    kinds[part.kind.index()].add(received, part.bytes);
+                    chat.kinds[part.kind.index()].add(received, part.bytes);
+                }
+            }
+        }
+        chats.sort_by(|a, b| b.held.bytes.cmp(&a.held.bytes).then(a.peer.cmp(&b.peer)));
         let partial =
             self.partial_pulls(None)?
                 .iter()
@@ -476,6 +615,59 @@ impl Store {
             chats.entry(peer).or_default()[kind.index()].add(received, size);
         }
         Ok((total, chats))
+    }
+
+    /// TASK-855: every attachment carried inside a live message, with the
+    /// part of the screen it is in. Reads no sealed column: the kind is the
+    /// column's (a picture) or the voice mark; any other inline file is
+    /// [`FileKind::Other`], its type not on the wire.
+    fn inline_parts(&self) -> Result<Vec<InlinePart>> {
+        let mut stmt = self.conn.prepare(INLINE_ROWS)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, bool>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, bool>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut parts = Vec::with_capacity(rows.len());
+        for (sent, row, peer, image, file, voice, status) in rows {
+            let peer: [u8; ADDRESS_LEN] = peer
+                .as_slice()
+                .try_into()
+                .map_err(|_| corrupt("chat peer width"))?;
+            let side = match status.as_deref().map(Status::parse) {
+                None => InlineSide::Received,
+                Some(Some(Status::Local)) => InlineSide::Noted,
+                Some(Some(
+                    Status::DeliveredPacket | Status::DeliveredLxmf | Status::StoredOnNode,
+                )) => InlineSide::Sent,
+                Some(_) => InlineSide::Pinned,
+            };
+            for (column, len, kind) in [
+                (InlineColumn::Image, image, FileKind::Photo),
+                (InlineColumn::File, file, FileKind::of("", voice)),
+            ] {
+                if let Some(len) = len {
+                    parts.push(InlinePart {
+                        sent,
+                        row,
+                        column,
+                        peer,
+                        kind,
+                        side,
+                        bytes: len as u64,
+                    });
+                }
+            }
+        }
+        Ok(parts)
     }
 
     /// The kind of a file by its sealed MIME column and its voice mark.
@@ -668,6 +860,31 @@ impl Store {
             }
         };
         let mut freed = FilesTally::default();
+        // TASK-855: the attachments inside messages the drop takes, in the
+        // same transaction; the column goes, the message stays.
+        for part in self.inline_parts()? {
+            if !part.taken_by(scope)
+                || peer.is_some_and(|p| *p != part.peer)
+                || kinds.is_some_and(|k| !k.contains(&part.kind))
+            {
+                continue;
+            }
+            let table = if part.sent { "outbox" } else { "inbox" };
+            let column = part.column.name();
+            let dropped = tx.execute(
+                &format!(
+                    "UPDATE {table} SET {column} = NULL WHERE id = ?1 AND {column} IS NOT NULL"
+                ),
+                params![part.row],
+            )?;
+            if dropped == 1 {
+                freed = freed
+                    + FilesTally {
+                        bytes: part.bytes,
+                        files: 1,
+                    };
+            }
+        }
         let mut ids = Vec::with_capacity(gone.len());
         for (id, size) in gone {
             let id: [u8; FILE_ID_LEN] = id

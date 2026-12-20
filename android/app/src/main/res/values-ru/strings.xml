@@ -707,6 +707,8 @@
     <string name="chat_msg_needs_newer_app">Это сообщение требует более новой версии Min</string>
     <!-- TASK-700: полученное вложение, которое приложение не смогло принять (слишком большое или повреждено) -->
     <string name="chat_msg_attachment_dropped">Вложение не удалось получить</string>
+    <string name="chat_photo_freed">Фото удалено с телефона</string>
+    <string name="chat_voice_freed">Голосовое удалено с телефона</string>
     <!-- TASK-417: удаление сообщения у себя или у всех -->
     <string name="chat_msg_delete_title">Удалить сообщение?</string>
     <string name="chat_msg_delete_warning">«Удалить у всех» попросит приложение собеседника тоже стереть сообщение. Удаление не гарантировано: у собеседника могла остаться резервная копия, и восстановление из неё вернёт сообщение.</string>
@@ -1404,7 +1406,7 @@
     <string name="data_clear_cache_size">Очистить кэш · %1$s</string>
     <string name="data_cache_empty">Кэш пуст</string>
     <string name="data_chat_files">Файлы в чатах</string>
-    <string name="data_chat_files_footer">Это ваши файлы. Присланные можно скачать снова, пока отправитель их хранит и на связи; отправленные вами — не вернуть.</string>
+    <string name="data_chat_files_footer">Это ваши файлы. Присланные файлы можно скачать снова, пока отправитель их хранит и на связи; фото и голосовые, пришедшие прямо в сообщении, и всё отправленное вами — не вернуть.</string>
     <string name="data_files_count">файлов: %1$d</string>
     <string name="data_by_kind">По типам</string>
     <string name="data_by_chat">По чатам</string>
@@ -1425,7 +1427,7 @@
     <string name="data_delete_chat_title">Удалить файлы чата «%1$s»?</string>
     <string name="data_delete_total">Удалится</string>
     <string name="data_received_part">Присланные вам · %1$s</string>
-    <string name="data_received_warn">Скачать снова можно, пока отправитель хранит файл и на связи. Если он его удалил — файла не будет.</string>
+    <string name="data_received_warn">Файлы можно скачать снова, пока отправитель их хранит и на связи. Фото и голосовые, пришедшие прямо в сообщении, удалятся насовсем.</string>
     <string name="data_sent_part">Отправленные вами · %1$s</string>
     <string name="data_sent_warn">Удалятся насовсем: в чате останется «%1$s».</string>
     <string name="data_delete_spared">Сообщения останутся. Ждущие получателей и заметки «Избранного» не тронем.</string>

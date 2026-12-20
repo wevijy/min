@@ -90,7 +90,8 @@ pub struct FilePreview {
 /// TASK-338: bytes and files, one line of the storage screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct FilesTally {
-    /// Plaintext bytes.
+    /// Plaintext bytes; of a picture or a voice note inside its message
+    /// (TASK-855), the bytes its sealed column takes.
     pub bytes: u64,
     /// Distinct files.
     pub files: u64,
@@ -179,7 +180,7 @@ fn kinds_of(
 pub struct ChatFilesUsage {
     /// The peer, LXMF address hex.
     pub peer_hash_hex: String,
-    /// Every file held in the chat.
+    /// Every file held in the chat, in the files store.
     pub held: FilesTally,
     /// Of those, the ones waiting for the peer to download them.
     pub pinned: FilesTally,
@@ -194,7 +195,9 @@ pub struct ChatFilesUsage {
 /// TASK-338: the space files take on this device.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FilesUsage {
-    /// Every held file, each counted once.
+    /// Every held file in the files store, each counted once: what a
+    /// backup without files leaves out. TASK-855: pictures and voice notes
+    /// inside messages are not in it; the parts below count them.
     pub held: FilesTally,
     /// Of those, the ones waiting for recipients.
     pub pinned: FilesTally,

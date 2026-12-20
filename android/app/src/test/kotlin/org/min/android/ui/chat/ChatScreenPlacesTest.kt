@@ -46,6 +46,7 @@ class ChatScreenPlacesTest {
             "DETAILS_REASON", // TASK-711: the same in «Подробнее о сообщении»
             "FILE_PICTURE", // TASK-710: a picture sent as a file, drawn as a picture
             "DETAILS_ARRIVAL", // TASK-812: how an incoming message came
+            "ATTACHMENT_FREED", // TASK-855: an attachment freed from «Данные и память»
         )
     }
 
