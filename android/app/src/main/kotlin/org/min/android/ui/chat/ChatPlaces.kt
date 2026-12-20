@@ -95,6 +95,9 @@ enum class ChatElement(val place: ChatPlace) {
     REACTION_CHIPS(ChatPlace.BUBBLE),
     FILE_PICTURE(ChatPlace.BUBBLE),
 
+    /** TASK-855: a picture, voice note or file freed from «Данные и память». */
+    ATTACHMENT_FREED(ChatPlace.BUBBLE),
+
     REACTIONS(ChatPlace.MESSAGE_MENU),
     RETRY(ChatPlace.MESSAGE_MENU),
     REPLY(ChatPlace.MESSAGE_MENU),

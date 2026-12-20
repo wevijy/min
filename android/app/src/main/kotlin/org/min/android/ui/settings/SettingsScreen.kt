@@ -44,6 +44,8 @@ import org.min.android.BuildConfig
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.MinNotifications
+import org.min.android.service.TempFiles
+import org.min.android.service.storageParts
 import org.min.android.store.OwnAvatarLook
 import org.min.android.ui.chat.humanSize
 import org.min.android.ui.components.AttentionCard
@@ -226,7 +228,12 @@ private fun rememberDataLine(): String {
         value = withContext(Dispatchers.IO) {
             val app = MinApp.from(ctx)
             val identity = app.activeIdentity ?: return@withContext null
-            runCatching { app.nodeRepository.filesUsage(identity, app.fileLimitsStore.limits).held.bytes.toLong() }
+            // TASK-855: the total «Данные и память» shows on top, pictures and
+            // voice notes inside messages and the cache with it.
+            runCatching {
+                val usage = app.nodeRepository.filesUsage(identity, app.fileLimitsStore.limits)
+                storageParts(usage, TempFiles.size(app.cacheDir)).total.bytes.toLong()
+            }
                 .onFailure { Timber.w(it, "filesUsage failed") }
                 .getOrNull()
         }

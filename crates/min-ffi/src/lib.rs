@@ -1674,6 +1674,10 @@ mod api_files_tests;
 #[cfg(test)]
 mod read_state_tests;
 
+/// TASK-830: the large profile photo's ceiling at the app's door.
+#[cfg(test)]
+mod large_photo_ceiling_tests;
+
 /// TASK-426: a voice heard is reported once in its life.
 #[cfg(test)]
 mod heard_state_tests;

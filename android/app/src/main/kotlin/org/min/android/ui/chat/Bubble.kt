@@ -328,6 +328,11 @@ private fun BubbleImage(
     onOpenImage: ((ByteArray) -> Unit)?,
     onLongPress: (() -> Unit)?,
 ) {
+    // TASK-855: freed from "Data and storage" — say so, take no picture's place.
+    if (msg.pictureFreed()) {
+        BubbleFreed(msg, stringResource(R.string.chat_photo_freed))
+        return
+    }
     // See LINT-APP-GATE-8-ERRORS: the rule `ProduceStateDoesNotAssignValue`
     // does not understand the `produceState` overload with keys — narrowed by five
     // hand-rolled cases (without a key it does not fail; with a key it fails
@@ -438,6 +443,16 @@ private fun BubbleFile(
     voiceQueue: ChatVoiceQueue?,
 ) {
     val isVoice = msg.voice
+    // TASK-855: freed from "Data and storage": no player, no chip to open.
+    if (msg.fileFreed()) {
+        val line = if (isVoice) {
+            stringResource(R.string.chat_voice_freed)
+        } else {
+            "$fname  ·  ${stringResource(R.string.file_gone)}"
+        }
+        BubbleFreed(msg, line)
+        return
+    }
     // PROD-ANDROID-ATTACH-RAM: size from the live bytes OR msg.fileSize
     // (history — without reading the blob). Voice loads bytes lazily
     // (on-screen only, VoiceAttachment); the usual file chip does NOT load
@@ -652,6 +667,24 @@ private fun BubbleQuote(
  * message. Its own composable, so the checks and the text cost [Bubble] one
  * call.
  */
+/**
+ * TASK-855: the line in place of an attachment freed on this device, in the
+ * bubble's quiet colour, as [BubbleNeedsNewerApp] says what is missing.
+ */
+@Composable
+private fun BubbleFreed(msg: ChatMsg, line: String) {
+    Text(
+        text = line,
+        color = if (msg.mine) MaterialTheme.minColors.bubbleMeMeta else MaterialTheme.minColors.text2,
+        style = MaterialTheme.typography.bodyMedium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .padding(bottom = if (msg.text.isBlank()) 0.dp else MinSpacing.s8)
+            .chatTag(ChatElement.ATTACHMENT_FREED),
+    )
+}
+
 @Composable
 private fun BubbleNeedsNewerApp(msg: ChatMsg, color: Color) {
     val note = when {

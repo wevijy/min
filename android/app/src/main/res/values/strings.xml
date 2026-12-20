@@ -708,6 +708,8 @@
     <string name="chat_msg_needs_newer_app">This message needs a newer version of Min</string>
     <!-- TASK-700: a received attachment the app could not take (too large or damaged) -->
     <string name="chat_msg_attachment_dropped">The attachment could not be received</string>
+    <string name="chat_photo_freed">Photo freed on this device</string>
+    <string name="chat_voice_freed">Voice message freed on this device</string>
     <!-- TASK-417: delete a message, for me or for everyone -->
     <string name="chat_msg_delete_title">Delete message?</string>
     <string name="chat_msg_delete_warning">“Delete for everyone” also asks your contact’s app to erase it. This is not guaranteed: your contact may still have a copy in their backup, and restoring that backup brings the message back.</string>
@@ -1391,7 +1393,7 @@
     <string name="data_clear_cache_size">Clear cache · %1$s</string>
     <string name="data_cache_empty">Cache is empty</string>
     <string name="data_chat_files">Files in chats</string>
-    <string name="data_chat_files_footer">These are your files. Ones sent to you can be downloaded again while the sender keeps them and is online; ones you sent cannot be brought back.</string>
+    <string name="data_chat_files_footer">These are your files. Files sent to you can be downloaded again while the sender keeps them and is online; photos and voice messages that came inside a message, and anything you sent, cannot be brought back.</string>
     <string name="data_files_count">files: %1$d</string>
     <string name="data_by_kind">By type</string>
     <string name="data_by_chat">By chat</string>
@@ -1412,7 +1414,7 @@
     <string name="data_delete_chat_title">Delete the files of %1$s?</string>
     <string name="data_delete_total">To be deleted</string>
     <string name="data_received_part">Sent to you · %1$s</string>
-    <string name="data_received_warn">Can be downloaded again while the sender keeps the file and is online. If they deleted it, the file is gone.</string>
+    <string name="data_received_warn">Files can be downloaded again while the sender keeps them and is online. Photos and voice messages that came inside a message are deleted for good.</string>
     <string name="data_sent_part">Sent by you · %1$s</string>
     <string name="data_sent_warn">Deleted for good: the chat will show “%1$s”.</string>
     <string name="data_delete_spared">Messages stay. Files waiting for recipients and notes in Saved are not touched.</string>

@@ -2046,3 +2046,201 @@ fn kind_sizes_shown_equal_sizes_freed() {
     }
     assert_eq!(checked, FileKind::ALL.len());
 }
+
+// TASK-855: a voice note and a picture travel inside their message (the
+// `inbox`/`outbox` columns), not in the files store.
+
+/// Which side of a chat an inline attachment is on, as a delete of chats
+/// sees it.
+#[derive(Clone, Copy)]
+enum Inline {
+    /// Received in a message from `SENT_BY`.
+    Received,
+    /// Sent to `SENT_TO` and delivered.
+    Delivered,
+    /// Sent to `SENT_TO`, not delivered yet: its resend needs the bytes.
+    Waiting,
+}
+
+/// A message with an inline picture (`image`) or voice note (`voice`) of
+/// `len` bytes; returns its table and row id.
+fn inline(scene: &Scene, side: Inline, ts: f64, image: bool, len: usize) -> (&'static str, i64) {
+    let store = &scene.store;
+    let bytes = plaintext(len);
+    let (image_bytes, image_type, file_name, file_bytes) = if image {
+        (Some(&bytes[..]), Some("webp"), None, None)
+    } else {
+        (None, None, Some(&b"voice_1.ogg"[..]), Some(&bytes[..]))
+    };
+    match side {
+        Inline::Received => {
+            let mut row = inbox_row(&[0; 32], ts);
+            row.file_id = None;
+            row.content = b"";
+            row.image_bytes = image_bytes;
+            row.image_type = image_type;
+            row.file_name = file_name;
+            row.file_bytes = file_bytes;
+            row.voice = !image;
+            ("inbox", store.inbox_insert_full(row).unwrap().unwrap())
+        }
+        Inline::Delivered | Inline::Waiting => {
+            let send_id = format!("sid-inline-{ts}");
+            let mut row = outbox_row(&[0; 32], &send_id, ts);
+            row.file_id = None;
+            row.content = b"";
+            row.image_bytes = image_bytes;
+            row.image_type = image_type;
+            row.file_name = file_name;
+            row.file_bytes = file_bytes;
+            row.voice = !image;
+            let id = store.outbox_insert_full(row).unwrap();
+            if matches!(side, Inline::Delivered) {
+                let set = format!(
+                    "UPDATE outbox SET status = '{}' WHERE id = ?1",
+                    crate::outbox::Status::DeliveredLxmf.as_str()
+                );
+                assert_eq!(store.conn.execute(&set, [id]).unwrap(), 1);
+            }
+            ("outbox", id)
+        }
+    }
+}
+
+/// The bytes the inline attachment of row `id` takes on the phone: its
+/// sealed column's length.
+fn stored_len(store: &Store, (table, id): (&str, i64), image: bool) -> u64 {
+    let col = if image { "image_bytes" } else { "file_bytes" };
+    store
+        .conn
+        .query_row(
+            &format!("SELECT COALESCE(length({col}), 0) FROM {table} WHERE id = ?1"),
+            [id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap() as u64
+}
+
+/// AC #1: a voice note and a photo, each received and sent inline, beside
+/// a video and a document by reference: every kind shows with its size, in
+/// total and in its chat, and the kinds add up to the received and sent
+/// totals. A picture not delivered yet waits for its recipient.
+#[test]
+fn storage_by_type_counts_voice_and_photos() {
+    let scene = Scene::new("inline-kinds");
+    let store = &scene.store;
+    let video = pulled_as(&scene, 0xD1, 2_200, "video/mp4", false);
+    let doc = pulled_as(&scene, 0xD2, 4_400, "application/pdf", false);
+    let voice_in = inline(&scene, Inline::Received, 21.0, false, 330);
+    let photo_in = inline(&scene, Inline::Received, 22.0, true, 1_100);
+    let voice_out = inline(&scene, Inline::Delivered, 23.0, false, 170);
+    let photo_out = inline(&scene, Inline::Delivered, 24.0, true, 160);
+    let waiting = inline(&scene, Inline::Waiting, 25.0, true, 3_000);
+
+    let usage = store.files_usage(HOLD_CUTOFF).unwrap();
+    let one = |at, image| tally(stored_len(store, at, image), 1);
+    let want = [
+        (FileKind::Photo, one(photo_in, true), one(photo_out, true)),
+        (FileKind::Video, sum([&video]), tally(0, 0)),
+        (FileKind::Voice, one(voice_in, false), one(voice_out, false)),
+        (FileKind::Document, sum([&doc]), tally(0, 0)),
+        (FileKind::Other, tally(0, 0), tally(0, 0)),
+    ];
+    let mut checked = 0;
+    for (kind, received, sent) in want {
+        let shown = usage.kinds[kind.index()];
+        assert_eq!((shown.received, shown.sent), (received, sent), "{kind:?}");
+        let chat = |peer| {
+            usage
+                .chats
+                .iter()
+                .find(|c| c.peer == peer)
+                .map(|c| c.kinds[kind.index()])
+                .unwrap_or_default()
+        };
+        assert_eq!(chat(SENT_BY).received, received, "{kind:?} in its chat");
+        assert_eq!(chat(SENT_TO).sent, sent, "{kind:?} in its chat");
+        checked += 1;
+    }
+    assert_eq!(checked, FILE_KINDS, "execution proof: every kind looked at");
+    let fold = |pick: fn(&KindTally) -> FilesTally| {
+        usage.kinds.iter().fold(tally(0, 0), |a, k| {
+            tally(a.bytes + pick(k).bytes, a.files + pick(k).files)
+        })
+    };
+    assert_eq!(
+        fold(|k| k.received),
+        usage.received,
+        "kinds add up, received"
+    );
+    assert_eq!(fold(|k| k.sent), usage.sent, "kinds add up, sent");
+    assert_eq!(
+        usage.pinned,
+        one(waiting, true),
+        "the waiting picture is kept"
+    );
+}
+
+/// AC #1, the delete: deleting voice notes takes the inline voice notes,
+/// received and sent, frees what the screen showed for them, and leaves
+/// the photos, the waiting picture and the files by reference; the bubble
+/// keeps its picture type and file name, so it can say what was there.
+#[test]
+fn deleting_inline_voice_keeps_photos_and_frees_what_was_shown() {
+    let scene = Scene::new("inline-drop");
+    let store = &scene.store;
+    let video = pulled_as(&scene, 0xD3, 2_200, "video/mp4", false);
+    let voice_in = inline(&scene, Inline::Received, 31.0, false, 330);
+    let photo_in = inline(&scene, Inline::Received, 32.0, true, 1_100);
+    let voice_out = inline(&scene, Inline::Delivered, 33.0, false, 170);
+    let photo_out = inline(&scene, Inline::Delivered, 34.0, true, 160);
+    let waiting = inline(&scene, Inline::Waiting, 35.0, true, 3_000);
+    let before = store.files_usage(HOLD_CUTOFF).unwrap();
+    let shown = before.kinds[FileKind::Voice.index()];
+
+    let freed = store
+        .files_drop_kinds(
+            DropScope::Unpinned,
+            &[FileKind::Voice],
+            None,
+            HOLD_CUTOFF,
+            NOW,
+        )
+        .unwrap();
+
+    let both = tally(
+        shown.received.bytes + shown.sent.bytes,
+        shown.received.files + shown.sent.files,
+    );
+    assert_eq!(both.files, 2, "both voice notes were shown");
+    assert_eq!(freed, both, "freed what was shown");
+    assert_eq!(stored_len(store, voice_in, false), 0, "received voice gone");
+    assert_eq!(stored_len(store, voice_out, false), 0, "sent voice gone");
+    for (at, image) in [(photo_in, true), (photo_out, true), (waiting, true)] {
+        assert!(stored_len(store, at, image) > 0, "{at:?} stays");
+    }
+    assert!(store.file_held(&video.file_id).unwrap(), "the video stays");
+    let after = store.files_usage(HOLD_CUTOFF).unwrap();
+    assert_eq!(
+        after.kinds[FileKind::Voice.index()],
+        KindTally::default(),
+        "no voice left"
+    );
+    assert_eq!(
+        after.kinds[FileKind::Photo.index()],
+        before.kinds[FileKind::Photo.index()],
+        "photos as they were"
+    );
+    let (name, size): (Option<Vec<u8>>, Option<i64>) = store
+        .conn
+        .query_row(
+            "SELECT file_name, length(file_bytes) FROM inbox WHERE id = ?1",
+            [voice_in.1],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(
+        name.is_some() && size.is_none(),
+        "the name stays, the bytes go"
+    );
+}

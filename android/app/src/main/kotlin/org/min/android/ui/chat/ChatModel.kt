@@ -181,6 +181,21 @@ fun ChatMsg.needsNewerApp(): Boolean =
         fileName == null && fileIdHex == null &&
         attachmentsDropped == 0
 
+/**
+ * TASK-855: the picture inside this message was freed on this device from
+ * "Data and storage": the message keeps its picture type, the bytes went,
+ * so the history gives no size and nothing can load them.
+ */
+fun ChatMsg.pictureFreed(): Boolean = imageType != null && imageBytes == null && imageSize == null
+
+/**
+ * TASK-855: the file or voice note inside this message was freed the same
+ * way ([pictureFreed]); a file by reference ([ChatMsg.fileIdHex]) shows
+ * its own state instead.
+ */
+fun ChatMsg.fileFreed(): Boolean =
+    fileName != null && fileBytes == null && fileSize == null && fileIdHex == null && !preparing
+
 /** Chat preview for the list. */
 @Immutable
 data class ChatPreview(

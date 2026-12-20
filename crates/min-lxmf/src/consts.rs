@@ -204,9 +204,14 @@ pub const MAX_PHOTO_BYTES: usize = 16 * 1024;
 
 /// TASK-830: the largest large profile photo, in bytes — the one opened
 /// full screen, 1024 px at most, pulled over the pair's Link only when a
-/// person taps the avatar (the device measurement is in the task file).
-/// It never rides an LXMF; it lives here beside [`MAX_PHOTO_BYTES`].
-pub const MAX_LARGE_PHOTO_BYTES: usize = 128 * 1024; // PROVISIONAL-830
+/// person taps the avatar. Decision 2026-12-20: 1 MB, as the phone
+/// counts sizes. Not 1 MiB: the answer (a 20-byte header and the photo)
+/// is one Resource, whose payload is at most 1 MiB - 1
+/// (`min_resource::consts::MAX_EFFICIENT_SIZE`), so a photo of 1 MiB could
+/// be set and never served. The worst square measured on the device, 1024
+/// px of noise at q75, is 647 150 bytes. It never rides an LXMF; it lives
+/// here beside [`MAX_PHOTO_BYTES`].
+pub const MAX_LARGE_PHOTO_BYTES: usize = 1_000_000;
 
 /// `META-PADDING-POLICY`: the carrier of padding up to the packet boundary.
 ///

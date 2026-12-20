@@ -66,9 +66,15 @@ class ChatOpensAtNewestTest {
     /** The chat's photos: 4:3, as most are; a test may make them portrait. */
     private var photo: ByteArray = png(640, 480)
 
-    /** Twelve photos from history (no bytes yet), then three texts, newest last. */
+    /**
+     * Twelve photos from history (no bytes yet), then three texts, newest
+     * last. The history gives a picture's size with its type; TASK-855: a
+     * type without a size is a picture freed on this device.
+     */
     private val chat: List<ChatMsg> =
-        (0 until PHOTOS).map { ChatMsg("p$it", mine = it % 2 == 0, text = "", timeMs = it * 1_000L, imageType = "png") } +
+        (0 until PHOTOS).map {
+            ChatMsg("p$it", mine = it % 2 == 0, text = "", timeMs = it * 1_000L, imageType = "png", imageSize = photo.size)
+        } +
             (0 until TEXTS).map { ChatMsg("t$it", mine = false, text = "newest text $it", timeMs = 100_000L + it, lxmfTimestampF64 = it + 0.5) }
 
     /** The photos' bytes arrive only when the test lets them: after the first frame. */
