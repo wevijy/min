@@ -19,7 +19,8 @@
 //! Observer: the path requests H transmits — what O hears from that
 //! neighbour — with their target and time (the air is tapped and read every
 //! [`TICK`]; within a tick, in the order sent). An address first asked
-//! before the boundary is of the old hour, after it of the new one. Two
+//! before the switch is of the old hour, after it of the new one; the
+//! switch is [`SPEAK_AHEAD_SECS`] before the boundary (TASK-849). Two
 //! rules guess, for each new address, the old address of the same pair:
 //! - `nearest`: the old address whose last request is nearest in time to
 //!   the new one's first;
@@ -31,7 +32,7 @@
 //!
 //! A third rule, `links`, reads the pairs' Links instead of their path
 //! requests: every frame H or H2 transmits to a `link_id`; a Link first
-//! heard before the boundary is old, after it new. For each new Link, the
+//! heard before the switch is old, after it new. For each new Link, the
 //! old Link whose last frame other than its close is nearest in time to the
 //! new one's first frame. The truth: the S_i that transmitted on the Link.
 
@@ -42,6 +43,7 @@ use std::time::Duration;
 
 use min_identity::ADDRESS_LEN;
 use min_node::config::{Config, TransportMode};
+use min_node::rendezvous::SPEAK_AHEAD_SECS;
 use min_sim::trace::PktCtx;
 use min_sim::{
     spawn_scenario, KnownPeer, LinkModel, NodeId, Scenario, ScheduledAction, ScheduledEvent,
@@ -259,7 +261,10 @@ async fn run_seed(pairs: u32, seed: u64) -> Score {
     }
     run.shutdown().await;
 
-    let boundary_tick = BOUNDARY.as_secs() / TICK.as_secs();
+    // TASK-849: a node speaks the next hour's addresses from
+    // `SPEAK_AHEAD_SECS` before the hour ends; the observer, who knows the
+    // protocol, splits the hours there.
+    let boundary_tick = (BOUNDARY.as_secs() - SPEAK_AHEAD_SECS) / TICK.as_secs();
     // Old addresses by their last request, new ones by their first; each
     // with the pair that asked it. An address no sender asked is not a
     // pair's (none is expected) and is left out.
