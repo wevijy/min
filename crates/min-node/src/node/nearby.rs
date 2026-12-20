@@ -197,6 +197,19 @@ impl Nearby {
         self.order.iter().copied().collect()
     }
 
+    /// TASK-856: a direct Wi-Fi neighbour that showed the contact `peer`
+    /// next to this node: the address of a faster connection to it than
+    /// Bluetooth.
+    pub(super) fn wifi_addr_of(&self, peer: &[u8; ADDRESS_LEN]) -> Option<TransportAddr> {
+        self.order.iter().copied().find(|addr| {
+            matches!(addr, TransportAddr::Udp { .. })
+                && self
+                    .peers
+                    .get(addr)
+                    .is_some_and(|exchange| exchange.found.contains(peer))
+        })
+    }
+
     /// TASK-657: the beacons heard from the neighbour at `addr` on this
     /// connection.
     pub(super) fn heard(&mut self, addr: TransportAddr) -> &mut super::visible::Heard {
@@ -365,6 +378,8 @@ pub(super) async fn on_connected<T: Transport>(
 /// A neighbour went: its exchange with it.
 pub(super) fn on_disconnected(addr: &TransportAddr, state: &mut NodeLoopState) {
     state.nearby.forget(addr);
+    // TASK-856: back later, it may take a pull again.
+    state.file_pulls.forget_moves_to(addr);
 }
 
 /// TASK-854: on a tick, the exchanges told or checked under pairs that have

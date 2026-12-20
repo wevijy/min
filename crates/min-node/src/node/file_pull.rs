@@ -1279,6 +1279,51 @@ pub(super) async fn drive<T: Transport>(
     }
 }
 
+/// TASK-856 (decision 2026-12-20): a pull whose Link runs over
+/// Bluetooth while its peer is next to this node over Wi-Fi too moves
+/// there. Its Link closes with `LINKCLOSE`, and the segment it was on is
+/// asked again from its start on a new Link: the pull resumes from the
+/// store as after any ended Link, without a failure's pause. The new
+/// LinkRequest goes to every neighbour, and the peer's answer comes over
+/// Wi-Fi first, so the new Link is bound there (measured:
+/// `transfer_wifi_midway_sim`). The same Link is not moved (the same
+/// `link_id` would then show on both connections and tie them together).
+/// `true` when a pull moved: the caller starts it again at once.
+pub(super) async fn move_to_faster<T: Transport>(
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) -> bool {
+    let mut moved = false;
+    for link in state.file_pulls.link_ids() {
+        if state.client_legs.is_waiting(&link)
+            || !matches!(
+                state.link_registry.routes().get(&link),
+                Some(min_transport::TransportAddr::Ble(_))
+            )
+        {
+            continue;
+        }
+        let Some(peer) = state.file_pulls.get(&link).map(|p| p.peer) else {
+            continue;
+        };
+        let Some(wifi) = state.nearby.wifi_addr_of(&peer) else {
+            continue;
+        };
+        let Some(pull) = state.file_pulls.end_to_move(&link, wifi) else {
+            continue;
+        };
+        info!(
+            file_id = %hex::encode(pull.file_id),
+            link_id = %hex::encode(link),
+            "TASK-856: the pull's peer is next to this node over Wi-Fi — the pull moves to a new Link"
+        );
+        super::pq_upgrade::close_link(link, None, transport, events_tx, state, "TASK-856").await;
+        moved = true;
+    }
+    moved
+}
+
 /// The user asked for `file_id`: a tap, or "continue" when `accept_slow`.
 ///
 /// TASK-420: the tap is answered at once. The caller runs [`start_pulls`]

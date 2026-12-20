@@ -1438,6 +1438,12 @@ pub async fn node_loop<T: Transport>(
         _ = resource_watchdog_tick.tick() => {
             on_resource_watchdog(&env, &transport, &mut state).await;
             file_pull::drive(clock, &transport, &events_tx, &mut state).await;
+            // TASK-856: a pull that left Bluetooth for Wi-Fi starts again now,
+            // not at the next outbox tick.
+            if file_pull::move_to_faster(&transport, &events_tx, &mut state).await {
+                file_pull::start_pulls(clock, &me, &my_lxmf_dest, &transport, &events_tx, &mut state)
+                    .await;
+            }
             file_put::drive(clock, &transport, &mut state).await;
         }
 

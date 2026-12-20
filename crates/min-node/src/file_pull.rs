@@ -37,6 +37,7 @@ use min_identity::ADDRESS_LEN;
 use min_packet::request::TRUNCATED_HASH_LEN;
 use min_packet::LINK_ID_LEN;
 use min_resource::consts::part_rtx_timeout_for_rtt;
+use min_transport::TransportAddr;
 use tokio::time::Instant;
 
 /// The link request path of a pull.
@@ -421,6 +422,8 @@ pub struct FilePulls {
     stale_restarts: HashMap<[u8; FILE_ID_LEN], u32>,
     /// TASK-770: the pulls whose reference arrived under the lock.
     pub locked: LockedRefs,
+    /// TASK-856: the faster connection each file's pull last moved to.
+    moved_to: HashMap<[u8; FILE_ID_LEN], TransportAddr>,
 }
 
 impl FilePulls {
@@ -795,6 +798,7 @@ impl FilePulls {
     /// pull with `end(.., None)` before it is noted, and forgetting the
     /// other source's refusal there would never let "both refused" come.
     pub fn note_finished(&mut self, file_id: &[u8; FILE_ID_LEN]) {
+        self.moved_to.remove(file_id);
         self.stale_restarts.remove(file_id);
         self.refused.remove(file_id);
         self.retry_at.remove(&(*file_id, false));
@@ -826,6 +830,26 @@ impl FilePulls {
             self.next_from_holder.remove(&file_id);
         }
         both
+    }
+
+    /// TASK-856: the pull on `link_id` ends to resume over the faster
+    /// connection at `to`, without the pause of a failure. `None`, and
+    /// nothing ends, when its file already moved for `to`: a new Link that
+    /// came up on the slow connection again is not closed in a loop, each
+    /// time with a new upgrade.
+    pub fn end_to_move(&mut self, link_id: &[u8; LINK_ID_LEN], to: TransportAddr) -> Option<Pull> {
+        let file_id = self.by_link.get(link_id)?.file_id;
+        if self.moved_to.get(&file_id) == Some(&to) {
+            return None;
+        }
+        self.moved_to.insert(file_id, to);
+        self.end(link_id, None)
+    }
+
+    /// TASK-856: the connection at `addr` is gone; a pull may move to it
+    /// again once it is back.
+    pub fn forget_moves_to(&mut self, addr: &TransportAddr) {
+        self.moved_to.retain(|_, to| to != addr);
     }
 
     /// The Links that carry a pull.

@@ -12,7 +12,10 @@
 //! - `wifi_midway`: once B holds half the file, a Wi-Fi edge
 //!   (`preset_wifi_adhoc`, AutoInterface) joins the same two;
 //! - `wifi_from_start`: the Wi-Fi edge is there before the send (the
-//!   field's "sent again over Wi-Fi").
+//!   field's "sent again over Wi-Fi");
+//! - `wifi_midway_gone`: as `wifi_midway`, and once B holds three quarters
+//!   the Wi-Fi edge stops carrying, heard gone after AutoInterface's
+//!   peering timeout.
 //!
 //! No medium: one medium per scene, and the scene has two kinds of edge, so
 //! each edge is its preset alone (as the `mixed` row of
@@ -23,6 +26,11 @@
 //! edge came up, split by edge by their delay (a Bluetooth packet takes at
 //! least the edge's 30 ms, a Wi-Fi one ~3 ms; [`WIFI_DELAY_CEIL_MS`]). The
 //! control of the split: before the Wi-Fi edge every part reads Bluetooth.
+//! Beside it, the segments A served (the Resource advertisements A put on
+//! the air on a Link B raised, but the first on each: that one is A's half
+//! of the Link's post-quantum upgrade, a Resource too) against the file's
+//! segment count, and B's file byte for byte
+//! against A's, with its hash against the one A declared.
 //!
 //! The bench is `measure_transfer_wifi_midway` (ignored, prints `MIDWAY`
 //! lines; `SEED`, `SEEDS`, `FILE_MIB`).
@@ -33,12 +41,14 @@ use std::time::Duration;
 
 use min_node::config::Config;
 use min_node::events::FileTransferStatus;
+use min_node::file_pull::segment_count;
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::trace::{TraceEvent, TraceRecord};
 use min_sim::{
-    spawn_scenario, KnownPeer, LinkModel, NodeId, PktCtx, PktOutcome, Scenario, ScheduledAction,
-    ScheduledEvent, SpawnArgs, Topology, Workload,
+    detection_delay, spawn_scenario, KnownPeer, LinkModel, NodeId, PktCtx, PktOutcome, Scenario,
+    ScheduledAction, ScheduledEvent, SimRun, SpawnArgs, Topology, Workload,
 };
+use min_store::files::FILE_READ_MAX;
 use min_transport::InterfaceKind;
 
 const A: NodeId = NodeId(0);
@@ -62,6 +72,7 @@ enum Arm {
     BleOnly,
     WifiMidway,
     WifiFromStart,
+    WifiMidwayGone,
 }
 
 impl Arm {
@@ -70,6 +81,7 @@ impl Arm {
             Self::BleOnly => "ble_only",
             Self::WifiMidway => "wifi_midway",
             Self::WifiFromStart => "wifi_from_start",
+            Self::WifiMidwayGone => "wifi_midway_gone",
         }
     }
 }
@@ -80,6 +92,14 @@ struct Outcome {
     done_ms: Option<u64>,
     /// When the Wi-Fi edge came up, virtual ms since the start.
     wifi_ms: Option<u64>,
+    /// `wifi_midway_gone`: when the Wi-Fi edge stopped carrying.
+    wifi_gone_ms: Option<u64>,
+    /// Segments A served: its Resource advertisements on Links B raised.
+    served: u64,
+    /// Segments in the file.
+    segments: u64,
+    /// B's file is A's byte for byte and hashes to the hash A declared.
+    same_content: Option<bool>,
     /// Resource parts (A to B) delivered before the Wi-Fi edge: over
     /// Bluetooth, over Wi-Fi by the delay.
     parts_before: (u64, u64),
@@ -127,6 +147,8 @@ async fn run_arm(arm: Arm, bytes: u64, seed: u64) -> Outcome {
     let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
     run.set_trace(trace_tx);
     let mut o = Outcome::default();
+    let mut file = None;
+    run.net.tap_wire();
     let _ = tokio::time::timeout(CONNECT_AT, async {
         while run.next_event().await.is_some() {}
     })
@@ -149,6 +171,7 @@ async fn run_arm(arm: Arm, bytes: u64, seed: u64) -> Outcome {
             if node != B {
                 continue;
             }
+            file = Some(file_id);
             match status {
                 FileTransferStatus::AskToDownload | FileTransferStatus::AskSlow { .. } => {
                     run.nodes[B.0 as usize]
@@ -161,11 +184,27 @@ async fn run_arm(arm: Arm, bytes: u64, seed: u64) -> Outcome {
                         .expect("recipient alive");
                 }
                 FileTransferStatus::Progress { received, size, .. }
-                    if arm == Arm::WifiMidway && o.wifi_ms.is_none() && 2 * received >= size =>
+                    if matches!(arm, Arm::WifiMidway | Arm::WifiMidwayGone)
+                        && o.wifi_ms.is_none()
+                        && 2 * received >= size =>
                 {
                     run.net
                         .connect_via(A, B, LinkModel::preset_wifi_adhoc(), InterfaceKind::Auto);
                     o.wifi_ms = Some(at_ms);
+                }
+                FileTransferStatus::Progress { received, size, .. }
+                    if arm == Arm::WifiMidwayGone
+                        && o.wifi_ms.is_some()
+                        && o.wifi_gone_ms.is_none()
+                        && 4 * received >= 3 * size =>
+                {
+                    run.net.disconnect_via_detected_after(
+                        A,
+                        B,
+                        InterfaceKind::Auto,
+                        detection_delay(InterfaceKind::Auto),
+                    );
+                    o.wifi_gone_ms = Some(at_ms);
                 }
                 FileTransferStatus::Done => {
                     o.done_ms = Some(at_ms);
@@ -177,20 +216,45 @@ async fn run_arm(arm: Arm, bytes: u64, seed: u64) -> Outcome {
         }
     };
     let _ = tokio::time::timeout(DEADLINE, drive).await;
+    if let Some(file_id) = file {
+        let sender = run.open_store(A).expect("durable").expect("open");
+        let info = sender.file_info(&file_id).unwrap().expect("own file");
+        o.segments = segment_count(info.size, info.chunk_len);
+        if o.done_ms.is_some() {
+            o.same_content = Some(same_content(&run, &file_id, bytes));
+        }
+    }
+    let frames = run.net.tapped_wire_from();
     run.shutdown().await;
+    let raised_by_b: std::collections::HashSet<_> = frames
+        .iter()
+        .filter(|(who, ctx, _)| *who == B && *ctx == PktCtx::LinkRequest)
+        .filter_map(|(_, _, frame)| min_packet::LinkRequest::from_bytes(frame).ok())
+        .map(|lr| min_packet::compute_link_id(&lr))
+        .collect();
+    let mut upgraded = std::collections::HashSet::new();
+    o.served = frames
+        .iter()
+        .filter(|(who, ctx, _)| *who == A && *ctx == PktCtx::ResourceAdv)
+        .filter_map(|(_, _, frame)| min_packet::link_target(frame))
+        .filter(|id| raised_by_b.contains(id) && !upgraded.insert(*id))
+        .count() as u64;
     let wifi_at = o.wifi_ms.unwrap_or(u64::MAX);
     while let Ok(record) = trace_rx.try_recv() {
         let TraceEvent::Pkt {
             from,
             outcome,
             delay_ms,
-            ctx: Some(PktCtx::ResourcePart),
+            ctx: Some(ctx),
             ..
         } = record.event
         else {
             continue;
         };
-        if NodeId(from) != A || !matches!(outcome, PktOutcome::Ok | PktOutcome::Dup) {
+        if NodeId(from) != A
+            || ctx != PktCtx::ResourcePart
+            || !matches!(outcome, PktOutcome::Ok | PktOutcome::Dup)
+        {
             continue;
         }
         let side = if record.t < wifi_at {
@@ -207,6 +271,29 @@ async fn run_arm(arm: Arm, bytes: u64, seed: u64) -> Outcome {
     o
 }
 
+/// B holds what A sealed, byte for byte, and its plaintext hashes to the
+/// hash A declared.
+fn same_content(run: &SimRun, file_id: &[u8; 32], bytes: u64) -> bool {
+    let sender = run.open_store(A).expect("durable").expect("open");
+    let recipient = run.open_store(B).expect("durable").expect("open");
+    let declared = sender.file_info(file_id).unwrap().expect("own file");
+    let mut whole = Vec::with_capacity(bytes as usize);
+    let mut offset = 0;
+    while offset < bytes {
+        let len = FILE_READ_MAX.min(bytes - offset);
+        let want = sender.file_read(file_id, offset, len).unwrap();
+        let Ok(got) = recipient.file_read(file_id, offset, len) else {
+            return false;
+        };
+        if got != want {
+            return false;
+        }
+        whole.extend_from_slice(&got);
+        offset += len;
+    }
+    min_identity::full_hash(&whole) == declared.content_hash
+}
+
 fn env_u64(name: &str) -> Option<u64> {
     std::env::var(name).ok()?.parse().ok()
 }
@@ -214,10 +301,13 @@ fn env_u64(name: &str) -> Option<u64> {
 fn line(arm: Arm, bytes: u64, seed: u64, o: &Outcome) -> String {
     let secs =
         |ms: Option<u64>| ms.map_or_else(|| "STALL".into(), |ms| format!("{:.1}", ms as f64 / 1e3));
-    let wifi = o.wifi_ms.filter(|_| arm == Arm::WifiMidway);
+    let wifi = o
+        .wifi_ms
+        .filter(|_| matches!(arm, Arm::WifiMidway | Arm::WifiMidwayGone));
     format!(
         "MIDWAY arm={} file_mib={} seed={} time_s={} wifi_at_s={} after_wifi_s={} \
-         parts_before_ble={} parts_before_wifi={} parts_after_ble={} parts_after_wifi={}",
+         parts_before_ble={} parts_before_wifi={} parts_after_ble={} parts_after_wifi={} \
+         served={} segments={} same_content={:?} wifi_gone_at_s={}",
         arm.name(),
         bytes / MIB,
         seed,
@@ -231,6 +321,11 @@ fn line(arm: Arm, bytes: u64, seed: u64, o: &Outcome) -> String {
         o.parts_before.1,
         o.parts_after.0,
         o.parts_after.1,
+        o.served,
+        o.segments,
+        o.same_content,
+        o.wifi_gone_ms
+            .map_or_else(|| "-".into(), |g| secs(Some(g.saturating_sub(SEND_AT_MS)))),
     )
 }
 
@@ -243,7 +338,12 @@ async fn measure_transfer_wifi_midway() {
     let seeds = env_u64("SEEDS").unwrap_or(3);
     let bytes = env_u64("FILE_MIB").unwrap_or(FILE_MIB) * MIB;
     for seed in first..first + seeds {
-        for arm in [Arm::BleOnly, Arm::WifiMidway, Arm::WifiFromStart] {
+        for arm in [
+            Arm::BleOnly,
+            Arm::WifiMidway,
+            Arm::WifiFromStart,
+            Arm::WifiMidwayGone,
+        ] {
             let o = run_arm(arm, bytes, seed).await;
             println!("{}", line(arm, bytes, seed, &o));
         }
@@ -263,7 +363,68 @@ async fn the_midway_instrument_sees_both_edges() {
         ble.parts_before.1, 0,
         "a Bluetooth part read Wi-Fi: {ble:?}"
     );
+    assert_eq!(
+        ble.served, ble.segments,
+        "the count of served segments: {ble:?}"
+    );
     let wifi = run_arm(Arm::WifiFromStart, bytes, 1).await;
     assert!(wifi.done_ms.is_some(), "{wifi:?}");
     assert!(wifi.parts_after.1 > 0, "no part read Wi-Fi: {wifi:?}");
+    assert_eq!(
+        wifi.served, wifi.segments,
+        "the count of served segments: {wifi:?}"
+    );
+}
+
+/// TASK-856 AC#2: Wi-Fi to the same peer comes up halfway through a pull
+/// over Bluetooth, and the rest of the file goes over it. Pre-registered
+/// (maintainer, 2026-12-20): the pull ends within twice the time the whole file
+/// takes over Wi-Fi from the start, counted from the Wi-Fi edge; parts cross
+/// it after it came up; A serves at most one segment more than the file
+/// has (the one under way on Bluetooth, asked again from its start); the
+/// file arrives whole. Before the cure nothing moved: every part after the
+/// Wi-Fi edge crossed Bluetooth.
+#[tokio::test(start_paused = true)]
+async fn a_transfer_moves_to_wifi_when_it_comes_up() {
+    let bytes = 6 * MIB;
+    let fast = run_arm(Arm::WifiFromStart, bytes, 1).await;
+    println!("{}", line(Arm::WifiFromStart, bytes, 1, &fast));
+    let midway = run_arm(Arm::WifiMidway, bytes, 1).await;
+    println!("{}", line(Arm::WifiMidway, bytes, 1, &midway));
+    let fast_ms = fast.done_ms.expect("done over Wi-Fi") - SEND_AT_MS;
+    assert_eq!(
+        fast.served, fast.segments,
+        "the count of served segments: {fast:?}"
+    );
+    let (Some(done), Some(wifi)) = (midway.done_ms, midway.wifi_ms) else {
+        panic!("the pull did not end: {midway:?}");
+    };
+    assert!(
+        midway.parts_after.1 > 0,
+        "no part crossed Wi-Fi after it came up: {midway:?}"
+    );
+    assert!(
+        done - wifi <= 2 * fast_ms,
+        "{} ms after Wi-Fi came up, against {fast_ms} ms for the whole file over it: {midway:?}",
+        done - wifi
+    );
+    assert!(
+        midway.served <= midway.segments + 1,
+        "segments served again: {midway:?}"
+    );
+    assert_eq!(midway.same_content, Some(true), "{midway:?}");
+}
+
+/// TASK-856: the Wi-Fi a pull moved to stops carrying before the file is
+/// whole; the pull is not lost, the rest goes over what is still up.
+/// Parts crossed Wi-Fi: the pull did move before it went.
+#[tokio::test(start_paused = true)]
+async fn a_transfer_that_moved_to_wifi_outlives_the_wifi() {
+    let bytes = 6 * MIB;
+    let o = run_arm(Arm::WifiMidwayGone, bytes, 1).await;
+    println!("{}", line(Arm::WifiMidwayGone, bytes, 1, &o));
+    assert!(o.wifi_gone_ms.is_some(), "Wi-Fi was not cut: {o:?}");
+    assert!(o.parts_after.1 > 0, "the pull never moved to Wi-Fi: {o:?}");
+    assert!(o.done_ms.is_some(), "the pull did not end: {o:?}");
+    assert_eq!(o.same_content, Some(true), "{o:?}");
 }
