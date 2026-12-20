@@ -111,14 +111,17 @@ async fn a_dead_link_under_a_session_is_told() {
 
     // TASK-600: a pair's Link closes at the end of its rendezvous period,
     // and that is told as a detach too. Before it a live Link is not.
+    // TASK-849: an idle pair Link closes `SPEAK_AHEAD_SECS` before the
+    // boundary, so that is where its period ends for this check.
     let period_ms = min_node::rendezvous::RENDEZVOUS_PERIOD_SECS * 1000;
     let period_end =
         (min_sim::SIM_WALL_EPOCH_MS / period_ms + 1) * period_ms - min_sim::SIM_WALL_EPOCH_MS;
-    assert!(period_end > CUT_AT_MS, "scene: the period outlives the cut");
+    let link_end = period_end - min_node::rendezvous::SPEAK_AHEAD_SECS * 1000;
+    assert!(link_end > CUT_AT_MS, "scene: the period outlives the cut");
     let kept = told(false).await;
     assert!(!kept.up.is_empty(), "the session never came up: {kept:?}");
     assert!(
-        kept.down.iter().all(|&down| down >= period_end),
-        "a live Link told as dead before its period ended at {period_end}: {kept:?}"
+        kept.down.iter().all(|&down| down >= link_end),
+        "a live Link told as dead before its period ended at {link_end}: {kept:?}"
     );
 }
