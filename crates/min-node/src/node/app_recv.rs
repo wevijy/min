@@ -403,8 +403,9 @@ pub(super) fn emit_lxmf_or_apply_receipt(
     }
     // TASK-812: the row keeps how this copy came, for "Message info".
     if let (Some(id), Some(arrival)) = (lxmf.inbox_id, lxmf.arrival) {
-        if let Err(e) = store.inbox_set_arrival(id, arrival) {
-            debug!(error = %e, "TASK-812: arrival not recorded");
+        match store.inbox_set_arrival(id, arrival) {
+            Ok(()) => note_arrival(arrival),
+            Err(e) => debug!(error = %e, "TASK-812: arrival not recorded"),
         }
     }
     let (reply_to, reply_quote) =
@@ -439,6 +440,20 @@ pub(super) fn emit_lxmf_or_apply_receipt(
     }
     if let Some(ev) = held_reaction {
         emit(tx, ev);
+    }
+}
+
+/// TASK-821 K4: the journal line of a message whose arrival was recorded, so
+/// the hardware stand reads how it came without the sealed row. The link
+/// is in the literal message: the journal drops a string field it does not
+/// know as text, and keeps numbers and booleans.
+fn note_arrival(arrival: min_store::inbox::Arrival) {
+    use min_store::inbox::ArrivalLink;
+    let (hops, mail_node) = (arrival.hops, arrival.mail_node);
+    match arrival.link {
+        ArrivalLink::Ble => info!(hops, mail_node, "received link=BLE"),
+        ArrivalLink::Wifi => info!(hops, mail_node, "received link=WIFI"),
+        ArrivalLink::Tcp => info!(hops, mail_node, "received link=TCP"),
     }
 }
 

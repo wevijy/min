@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- TASK-821 K2: the hardware stand's switch inside Min, debug build only.
+     Merged into the debug manifest alone; the release build has no such
+     receiver. android.permission.DUMP: the shell (`adb shell am broadcast`)
+     holds it, an app on the phone cannot. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <receiver
+            android:name=".debug.StandReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="org.min.android.debug.STAND" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

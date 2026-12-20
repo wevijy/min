@@ -32,6 +32,7 @@ import org.min.android.di.AppContainer
 import org.min.android.diag.CrashLog
 import org.min.android.diag.DiagExits
 import org.min.android.diag.DiagJournal
+import org.min.android.diag.StandLines
 import org.min.android.nfc.MinCardHolder
 import org.min.android.node.NodeConfig
 import org.min.android.node.RelayConditions
@@ -89,6 +90,8 @@ class MinApp : Application() {
         // I/O: off the main thread. TASK-464 bug 3: its tree is planted now,
         // and lines logged before the start wait for it.
         DiagJournal.plant()
+        // TASK-821 K4: which build this process runs, once per process start.
+        StandLines.appStart()
         sec9Scope.launch(Dispatchers.IO) {
             runCatching { DiagJournal.start(this@MinApp, prefs) }
                 .onFailure { Timber.w(it, "diag journal start failed") }

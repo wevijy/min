@@ -24,6 +24,10 @@ class TimberTemplatePolicyTest {
         // (code, kept from R8 by the `uniffi.**` rule). TASK-528: the group
         // history's `gid.take(8)` became an argument.
         "service/NodeViewModel.kt" to 1,
+        // TASK-821 K4: `BuildConfig.VERSION_NAME`, `VERSION_CODE` and the
+        // git hash, build constants; the hash goes with a `g` so the scrub
+        // keeps it.
+        "diag/StandLines.kt" to 1,
     )
 
     private val head = Regex("""\bTimber\.(i|w|e|wtf)\(""")

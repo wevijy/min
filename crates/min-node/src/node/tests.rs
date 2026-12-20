@@ -11546,6 +11546,72 @@ mod pair_carry_direct_tests {
         assert_eq!(event, Some(expected), "the event");
     }
 
+    /// TASK-821 K4: a recorded arrival is a journal line as well — the link,
+    /// the hops and whether a mail node handed the message over — which the
+    /// stand reads instead of the sealed row. Before the message, no such
+    /// line: the capture is live and the line belongs to this message.
+    #[tokio::test]
+    async fn a_recorded_arrival_writes_its_journal_line() {
+        use tracing::instrument::WithSubscriber;
+
+        #[derive(Clone, Default)]
+        struct LogCapture(std::sync::Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for LogCapture {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut scene = Scene::new();
+        scene.state.paths.path_table.seed(
+            scene.bob_dest.hash,
+            min_path::PathEntry {
+                public_identity: scene.bob.public(),
+                hops: 1,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+        let wifi = TransportAddr::Udp {
+            addr: std::net::Ipv6Addr::LOCALHOST,
+            scope_id: 3,
+        };
+        scene.state.arrival = Some(super::state::arrival_of(&wifi, 1));
+        let capture = LogCapture::default();
+        let sink = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        async {
+            tracing::info!("before the message");
+            scene.bob_says(b"over one relay").await;
+        }
+        .with_subscriber(subscriber)
+        .await;
+        let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("received link="))
+            .collect();
+        assert!(
+            text.contains("before the message"),
+            "the capture is live: {text}"
+        );
+        assert_eq!(lines.len(), 1, "one line for one message: {text}");
+        assert!(
+            lines[0].ends_with("received link=WIFI hops=1 mail_node=false"),
+            "{}",
+            lines[0]
+        );
+    }
+
     /// §7.3, acceptance (b): B lost the pair and shows signs of life — the message
     /// goes unproven, the pair is dropped, and the group message goes again
     /// as a catch-up under a new seed. B's ack starts the backoff over.
