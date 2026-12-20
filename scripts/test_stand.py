@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Unit tests of the stand runner's judge and of ui.py's resource lookup (TASK-821)."""
+import io
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "stand"))
+import ui  # noqa: E402
+import verdict  # noqa: E402
+
+# A trimmed `uiautomator dump` of Settings -> Network (emulator, 2026-12-20).
+NETWORK = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">
+<node text="" checkable="false" checked="false" clickable="false" bounds="[0,0][1080,2400]">
+ <node text="Network" checkable="false" checked="false" clickable="false" bounds="[179,186][345,238]" />
+ <node text="" checkable="true" checked="true" clickable="true" bounds="[32,428][1048,600]">
+  <node text="Wi-Fi" checkable="false" checked="false" clickable="false" bounds="[179,468][247,515]" />
+  <node text="" content-desc="More about: Wi-Fi" checkable="false" checked="false" clickable="true" bounds="[247,429][373,528]" />
+  <node text="People on the same Wi-Fi network" checkable="false" checked="false" clickable="false" bounds="[179,528][689,568]" />
+ </node>
+ <node text="Build" checkable="false" checked="false" clickable="false" bounds="[74,700][300,740]" />
+ <node text="fb9be3d92" checkable="false" checked="false" clickable="false" bounds="[700,700][1006,740]" />
+ <node text="" checkable="false" checked="false" clickable="true" bounds="[32,2086][370,2221]">
+  <node text="Chats" checkable="false" checked="false" clickable="false" bounds="[165,2182][237,2216]" />
+ </node>
+</node></hierarchy>"""
+
+
+class Judge(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.tsv = os.path.join(self.dir.name, "verdict.tsv")
+        self.journal = os.path.join(self.dir.name, "diag.log")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def quiet(self, fn, *a, **kw):
+        with redirect_stdout(io.StringIO()):
+            return fn(*a, **kw)
+
+    def rows(self):
+        with open(self.tsv, encoding="utf-8") as f:
+            return [l.rstrip("\n").split("\t") for l in f if "\t" in l]
+
+    def test_threshold_met_and_missed(self):
+        self.assertEqual(self.quiet(verdict.judge, self.tsv, "x", "3.5", "le", "5", "s"), "PASS")
+        self.assertEqual(self.quiet(verdict.judge, self.tsv, "y", "6", "le", "5", "s"), "FAIL")
+
+    def test_empty_value_is_an_empty_instrument(self):
+        self.assertEqual(self.quiet(verdict.judge, self.tsv, "x", "", "eq", "0", "s"), "FAIL")
+        self.assertEqual(self.rows()[0][2], verdict.EMPTY)
+
+    def test_a_decimal_comma_is_not_read_as_a_number(self):
+        # The runner exports LC_NUMERIC=C because of this: "3,4" from a ru_RU printf.
+        self.assertEqual(self.quiet(verdict.judge, self.tsv, "x", "3,4", "le", "5", "s"), "FAIL")
+        self.assertEqual(self.rows()[0][2], verdict.EMPTY)
+
+    def test_zero_matches_in_an_empty_journal_fail(self):
+        # "No FGS timeout line" must not pass on a journal that was never read.
+        st = self.quiet(verdict.jcount, self.tsv, "fgs", self.journal, "FGS time limit", "eq", "0")
+        self.assertEqual(st, "FAIL")
+        self.assertEqual(self.rows()[0][2], verdict.EMPTY)
+
+    def test_journal_window_after_a_mark(self):
+        with open(self.journal, "w", encoding="utf-8") as f:
+            f.write("100 I app: FGS time limit ran out type=1\n200 I app: state wifi=true\n")
+        self.assertEqual(verdict.last_ms(self.journal), 200)
+        st = self.quiet(verdict.jcount, self.tsv, "fgs", self.journal, "FGS time limit", "eq", "0", after_ms=150)
+        self.assertEqual(st, "PASS")
+        st = self.quiet(verdict.jcount, self.tsv, "fgs2", self.journal, "FGS time limit", "eq", "0")
+        self.assertEqual(st, "FAIL")
+        st = self.quiet(verdict.jcount, self.tsv, "none", self.journal, "x", "eq", "0", after_ms=200)
+        self.assertEqual(self.rows()[-1][2], verdict.EMPTY, st)
+
+    def test_finish_exit_codes(self):
+        def run(*statuses, frame="PASS"):
+            if os.path.exists(self.tsv):
+                os.remove(self.tsv)
+            if frame:
+                self.quiet(verdict.row, self.tsv, "frame", frame, "A=x", "-", "-")
+            for i, s in enumerate(statuses):
+                self.quiet(verdict.row, self.tsv, f"i{i}", s, "1", "-", "-")
+            return self.quiet(verdict.finish, self.tsv)
+        self.assertEqual(run("PASS", "PERSON"), 0)
+        self.assertEqual(run("PASS", "FAIL"), 1)
+        self.assertEqual(run("SKIP", "PERSON"), 1, "nothing ran")
+        self.assertEqual(run(), 1, "a frame alone is not a run")
+        self.assertEqual(run("PASS", frame="FAIL"), 1)
+        self.assertEqual(run("PASS", frame=None), 1)
+
+    def test_status_is_one_of_four(self):
+        with self.assertRaises(ValueError):
+            self.quiet(verdict.row, self.tsv, "x", "OK", "1", "-", "-")
+
+
+class Lookup(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.locales = ui.load_locales()
+
+    def test_net_wifi_title_in_english_and_russian(self):
+        per = ui.candidates("@string/net_wifi_title", self.locales)
+        self.assertIn("default", per)
+        self.assertIn("ru", per)
+        m = ui.Matcher("@string/tab_settings", locales=self.locales)
+        self.assertTrue(m("Settings"))
+        self.assertTrue(m("Настройки"))
+        self.assertFalse(m("Settings…"))
+
+    def test_untranslated_string_falls_back_to_default(self):
+        per = ui.candidates("@string/nearby_link_ble", self.locales)
+        self.assertEqual(per["ru"], per["default"])
+
+    def test_format_arguments_match_any_value(self):
+        m = ui.Matcher("@plurals/nearby_strangers", locales=self.locales)
+        self.assertTrue(m("2 more Min devices nearby"))
+        self.assertTrue(m("Рядом ещё 5 устройств Min"))
+        self.assertFalse(m("more Min devices nearby"))
+        sub = ui.Matcher("@string/nearby_link_ble", whole=False, locales=self.locales)
+        self.assertTrue(sub("nearby · Bluetooth"))
+
+    def test_alternation_of_references(self):
+        m = ui.Matcher("@string/nearby_presence_near|@string/nearby_presence_near_via", locales=self.locales)
+        self.assertTrue(m("nearby"))
+        self.assertTrue(m("nearby · Wi-Fi"))
+        self.assertFalse(m("not visible"))
+
+    def test_unknown_reference_is_an_error(self):
+        with self.assertRaises(KeyError):
+            ui.Matcher("@string/no_such_string_821", locales=self.locales)
+
+    def test_android_escapes(self):
+        self.assertEqual(ui.unescape(r"Don\'t lose"), "Don't lose")
+        self.assertEqual(ui.unescape('" · "'), " · ")
+        self.assertEqual(ui.unescape(r"a\nb"), "a\nb")
+
+
+class Screen(unittest.TestCase):
+    def setUp(self):
+        self.nodes = ui.parse(NETWORK)
+
+    def index(self, text):
+        return next(i for i, (a, _) in enumerate(self.nodes) if a.get("text") == text)
+
+    def test_switch_state_comes_from_the_checkable_ancestor(self):
+        sw = ui.switch_of(self.nodes, self.index("Wi-Fi"))
+        self.assertEqual(self.nodes[sw][0]["checked"], "true")
+        self.assertIsNone(ui.switch_of(self.nodes, self.index("Network")))
+
+    def test_row_of_a_tappable_row_and_of_an_info_line(self):
+        self.assertIn("People on the same Wi-Fi network", ui.same_row(self.nodes, self.index("Wi-Fi")))
+        self.assertEqual(ui.same_row(self.nodes, self.index("Build")), ["Build", "fb9be3d92"])
+
+    def test_rows_skip_tabs_and_whole_screen_containers(self):
+        self.assertEqual(ui.tappable_rows(self.nodes), ["Wi-Fi | People on the same Wi-Fi network"])
+
+    def test_any_foreground_is_refused_on_a_phone(self):
+        with redirect_stdout(io.StringIO()) as out:
+            rc = ui.main(["192.168.1.5:5555", "dump", "--any-foreground"])
+        self.assertEqual(rc, 2)
+        self.assertIn("REFUSED", out.getvalue())
+
+    def test_phone_serials_are_always_guarded(self):
+        self.assertTrue(ui.guarded("1A2B3C", any_fg=False))
+        self.assertTrue(ui.guarded("192.168.1.5:5555", any_fg=False))
+        os.environ.pop("STAND_STRICT_FG", None)
+        self.assertFalse(ui.guarded("emulator-5554", any_fg=False))
+
+
+if __name__ == "__main__":
+    unittest.main()
