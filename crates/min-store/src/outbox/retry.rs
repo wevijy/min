@@ -100,6 +100,11 @@ impl Store {
     /// ciphertext for the peer, and 'background resend' must work while the DEK is
     /// locked. Therefore the method does not call `seal_col` and does not check
     /// `self.locked` — it writes only plain columns. See `0020_delivery_retry.sql`.
+    ///
+    /// TASK-858: a delivered row takes no frame. Its frame went with the move
+    /// to `delivered_*` ([`Store::outbox_mark_delivered`]), and a re-encrypt
+    /// that finishes after the ACK must not bring it back. `msg_hash` is not
+    /// lost: [`Store::outbox_set_msg_hash`] wrote it before the encryption.
     pub fn outbox_set_retry_frame(
         &self,
         id: i64,
@@ -108,7 +113,8 @@ impl Store {
         msg_hash: &[u8; 16],
     ) -> Result<()> {
         self.conn.execute(
-            "UPDATE outbox SET retry_frame = ?1, retry_flags = ?2, msg_hash = ?3 WHERE id = ?4",
+            "UPDATE outbox SET retry_frame = ?1, retry_flags = ?2, msg_hash = ?3 \
+             WHERE id = ?4 AND status NOT IN ('delivered_packet', 'delivered_lxmf')",
             params![frame, i64::from(flags), &msg_hash[..], id],
         )?;
         Ok(())
