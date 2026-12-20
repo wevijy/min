@@ -344,14 +344,18 @@ enum Command {
         #[arg(long)]
         to: String,
         /// Message text (UTF-8); with `--file`, the file's caption.
-        #[arg(long, required_unless_present = "file")]
+        #[arg(long, required_unless_present_any = ["file", "voice"])]
         text: Option<String>,
         /// TASK-821 K3: send this file the way the app does — sealed into
         /// this identity's files and named in the message by reference
         /// (`min:file`). The recipient pulls it from this node, so the
         /// command waits until the recipient says it has the file whole.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "voice")]
         file: Option<PathBuf>,
+        /// TASK-821 K3: send this recorded voice note (an .ogg Opus file) the
+        /// way the app does — inside the message, marked `min:voice`.
+        #[arg(long)]
+        voice: Option<PathBuf>,
         /// Seconds to wait for the delivery proof — and, with `--file`, for
         /// the recipient's pull to end. The node finds the recipient, pulls
         /// its bundle and pairs with it within this window; past it the
@@ -498,8 +502,9 @@ async fn main() -> Result<()> {
             to,
             text,
             file,
+            voice,
             timeout,
-        } => send(identity, server, to, text, file, timeout, &cfg).await,
+        } => send(identity, server, to, text, file, voice, timeout, &cfg).await,
         Command::Link {
             identity,
             server,
@@ -1638,12 +1643,14 @@ async fn link_initiator(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send(
     identity_name: String,
     server: String,
     to_hex: String,
     text: Option<String>,
     file: Option<PathBuf>,
+    voice: Option<PathBuf>,
     timeout_secs: u64,
     cfg: &Config,
 ) -> Result<()> {
@@ -1664,9 +1671,10 @@ async fn send(
     let text = text.unwrap_or_default();
     // TASK-821 K3: the file is sealed before the connection, as the app
     // seals a picked file before it sends: a missing file fails here.
-    let (outgoing, file_size) = match file {
-        None => (Outgoing::Text(text), None),
-        Some(path) => {
+    let (outgoing, file_size) = match (file, voice) {
+        (None, None) => (Outgoing::Text(text), None),
+        (None, Some(path)) => (Outgoing::voice_note(&path)?, None),
+        (Some(path), _) => {
             let name = identity_name.clone();
             let open: chat::StoreOpener = std::sync::Arc::new(move || open_node_store(&name));
             let (file_id, size) =
@@ -1741,6 +1749,14 @@ async fn send(
 enum Outgoing {
     /// A text message.
     Text(String),
+    /// TASK-821 K3: a voice note, inside the message as the app's
+    /// `send_voice` puts it.
+    Voice {
+        /// The file name the recipient is told.
+        name: String,
+        /// The recorded note.
+        bytes: Vec<u8>,
+    },
     /// TASK-821 K3: a file imported into the sender's files
     /// ([`chat::import_file`]), sent by reference as the app sends one.
     File {
@@ -1749,6 +1765,26 @@ enum Outgoing {
         /// Caption; empty for none.
         caption: String,
     },
+}
+
+impl Outgoing {
+    /// The voice note at `path`, refused over the inline cap as the chat's
+    /// `/voice` refuses it: a voice note never goes by reference.
+    fn voice_note(path: &std::path::Path) -> Result<Self> {
+        let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+        let cap = min_node::file_policy::INLINE_MAX_BYTES;
+        if bytes.len() as u64 > cap {
+            anyhow::bail!(
+                "a voice note goes inside the message: {} B is over {cap} B",
+                bytes.len()
+            );
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "voice.ogg".into());
+        Ok(Self::Voice { name, bytes })
+    }
 }
 
 /// Where a `send` ended, as the node reported it.
@@ -1833,6 +1869,19 @@ async fn send_via_node(
                 files: Vec::new(),
                 channel_id_hex: None,
                 rel_from_hex: None,
+            },
+            None,
+        ),
+        // The command the app's `send_voice` gives (`min-ffi`).
+        Outgoing::Voice { name, bytes } => (
+            NodeCommand::SendVoice {
+                send_id: send_id.clone(),
+                recipient_hash: to,
+                ttl_secs: None,
+                reply_quote: None,
+                reply_to: None,
+                name,
+                bytes,
             },
             None,
         ),
@@ -2809,5 +2858,53 @@ mod tests {
             panic!("not send");
         };
         assert_eq!((text, file), (None, Some(PathBuf::from("/x/a.mp4"))));
+        assert!(parse(&["--voice", "/x/n.ogg"]).is_ok());
+        assert!(parse(&["--file", "/x/a.mp4", "--voice", "/x/n.ogg"]).is_err());
+    }
+
+    /// TASK-821 K3: `send --voice` puts the note inside the message marked
+    /// as one, as the app's `send_voice` does; the recipient gets it as a
+    /// voice note with the same bytes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_voice_arrives_as_a_voice_note() {
+        let dir = scratch_dir("send-voice");
+        let (bob_dest, addr, mut bob_rx, bob_node) = listening_bob(&dir).await;
+        let note: Vec<u8> = (0..3_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let path = dir.join("note.ogg");
+        std::fs::write(&path, &note).unwrap();
+
+        let client = min_transport::tcp_client::connect_persistent(&addr, None)
+            .await
+            .unwrap();
+        let outcome = send_via_node(
+            "alice".into(),
+            PrivateIdentity::generate(),
+            min_store::Store::open(dir.join("alice.db"), None).unwrap(),
+            Config::default(),
+            Iface::Client(client),
+            bob_dest,
+            Outgoing::voice_note(&path).unwrap(),
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, SendOutcome::Delivered(min_packet::ProofKind::Lxmf));
+
+        let mut voices = Vec::new();
+        while let Ok(event) = bob_rx.try_recv() {
+            if let min_node::NodeEvent::LxmfReceived { voice, files, .. } = event {
+                voices.push((voice, files));
+            }
+        }
+        assert_eq!(voices, vec![(true, vec![("note.ogg".to_string(), note)])]);
+        bob_node.abort();
+
+        let big = dir.join("big.ogg");
+        std::fs::write(
+            &big,
+            vec![0u8; min_node::file_policy::INLINE_MAX_BYTES as usize + 1],
+        )
+        .unwrap();
+        assert!(Outgoing::voice_note(&big).is_err());
     }
 }
