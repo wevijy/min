@@ -55,8 +55,13 @@ const val CROP_SOURCE_MAX_EDGE = 2048
  */
 const val LARGE_PHOTO_SIDE = 1024
 
-/** TASK-830: the ceiling of the large photo (the device measurement is in the task file). */
-const val LARGE_PHOTO_MAX_BYTES = 128 * 1024 // PROVISIONAL-830
+/**
+ * TASK-830: the ceiling of the large photo, the core's
+ * `MAX_LARGE_PHOTO_BYTES` (decision 2026-12-20: 1 MB). The first rung,
+ * 1024 px at q75, fits it even on noise (647 150 B on the device); the
+ * rungs below stay as a guard against a codec that does worse.
+ */
+const val LARGE_PHOTO_MAX_BYTES = 1_000_000
 
 /** TASK-830: the sides the large photo's ladder tries, largest first. */
 private val LARGE_PHOTO_SIDES = intArrayOf(LARGE_PHOTO_SIDE, 768)
