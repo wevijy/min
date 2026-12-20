@@ -2149,3 +2149,47 @@ fn redrive_for_a_new_neighbour_takes_backed_off_rows_of_every_peer() {
         "nothing is left to pull"
     );
 }
+
+/// TASK-858: a delivered row's frame is gone for good. A frame written
+/// after the row turned `delivered_*` (a re-encrypt that finished after the
+/// ACK) does not come back; the controls, a row still pending and a row
+/// stored on a node (its resend with the key locked goes out of the frame),
+/// take theirs.
+#[test]
+fn a_frame_written_after_delivery_does_not_come_back() {
+    let store = Store::open_in_memory().unwrap();
+    let row = |n: u8| store.outbox_insert([n; ADDRESS_LEN], b"x", 1000).unwrap();
+    let (by_packet, by_lxmf, pending, on_node) = (row(1), row(2), row(3), row(4));
+    for id in [by_packet, by_lxmf, on_node] {
+        assert!(store.outbox_promote_to_in_flight(id).unwrap());
+    }
+    store
+        .outbox_mark_delivered(by_packet, ProofKind::Packet)
+        .unwrap();
+    store
+        .outbox_mark_delivered(by_lxmf, ProofKind::Lxmf)
+        .unwrap();
+    assert!(store.outbox_mark_stored_on_node(on_node).unwrap());
+
+    for id in [by_packet, by_lxmf, pending, on_node] {
+        store
+            .outbox_set_retry_frame(id, b"late-frame", 2, &[0xEE; 16])
+            .unwrap();
+    }
+    let frame = |id| store.outbox_retry_frame(id).unwrap().map(|(f, _)| f);
+    assert_eq!(
+        (frame(by_packet), frame(by_lxmf)),
+        (None, None),
+        "a delivered row takes no frame"
+    );
+    assert_eq!(
+        frame(pending).as_deref(),
+        Some(&b"late-frame"[..]),
+        "control: pending"
+    );
+    assert_eq!(
+        frame(on_node).as_deref(),
+        Some(&b"late-frame"[..]),
+        "control: on a node"
+    );
+}

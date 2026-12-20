@@ -157,10 +157,19 @@ fun pillStateText(state: PillState): Int = when (state) {
  * The search card for the Wi-Fi switch and [bleBlocker], what stops the BLE
  * radio. TASK-579: Bluetooth is always on in Min, so it reads on or not
  * working, never off, and search is never off by choice.
+ *
+ * TASK-857: [wifiCarrier] — the core's AutoInterface hears its own
+ * multicast (`NodeApi.wifiCarrier`). Without it the switch is on but nothing
+ * listens over Wi-Fi (the phone's Wi-Fi is off, or the network drops
+ * multicast), so Wi-Fi reads not working rather than on.
  */
-fun searchHero(wifiOn: Boolean, bleBlocker: BleBlocker?): SearchHeroModel {
-    val wifi = if (wifiOn) PillState.ON else PillState.OFF
+fun searchHero(wifiOn: Boolean, bleBlocker: BleBlocker?, wifiCarrier: Boolean = true): SearchHeroModel {
+    val wifi = when {
+        !wifiOn -> PillState.OFF
+        !wifiCarrier -> PillState.DOWN
+        else -> PillState.ON
+    }
     val ble = if (bleBlocker != null) PillState.DOWN else PillState.ON
-    val hint = if (bleBlocker != null) HeroHint.BleDown(bleBlocker, viaWifi = wifiOn) else HeroHint.Searching
+    val hint = if (bleBlocker != null) HeroHint.BleDown(bleBlocker, viaWifi = wifi == PillState.ON) else HeroHint.Searching
     return SearchHeroModel(wifi, ble, hint, bleBlocker)
 }

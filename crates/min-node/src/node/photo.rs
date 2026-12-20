@@ -467,9 +467,67 @@ fn on_large(asked: Asked, photo: &[u8], events_tx: &Option<EventSink>, state: &m
     );
 }
 
+/// TASK-830: the answer to a large-photo request is ONE Resource of the
+/// header and the photo, and a Resource carries one segment of at most
+/// [`min_resource::consts::MAX_EFFICIENT_SIZE`] bytes (`sender.rs`: over
+/// it, `NeedsSegmentation`). A photo at the ceiling must fit, or a photo the
+/// app may set would never be served.
+const _: () =
+    assert!(ANSWER_HEADER_LEN + MAX_LARGE_PHOTO_BYTES <= min_resource::consts::MAX_EFFICIENT_SIZE);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TASK-830: a large photo of one byte over [`MAX_LARGE_PHOTO_BYTES`]
+    /// is refused on receipt — no event, nothing held — though it is the
+    /// version asked; the control, a photo at the ceiling, is taken.
+    #[test]
+    fn a_large_photo_over_the_ceiling_is_refused_on_receipt() {
+        let peer = [7u8; ADDRESS_LEN];
+        let full = photo_version(&[1u8; 100]);
+        let asked = || Asked {
+            peer,
+            hash: full.hash,
+            size: Size::Large,
+            at: tokio::time::Instant::now(),
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let sink = Some(EventSink::test(tx));
+        let mut state =
+            crate::node::tests::queue_rebuild_refuses_multi_file::minimal_state([0; ADDRESS_LEN]);
+        state.photos.held(peer, full.hash);
+
+        on_large(
+            asked(),
+            &vec![0u8; MAX_LARGE_PHOTO_BYTES + 1],
+            &sink,
+            &mut state,
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "one byte over the ceiling: no event"
+        );
+        assert!(state.photos.large_held.is_empty(), "nothing held");
+
+        on_large(
+            asked(),
+            &vec![0u8; MAX_LARGE_PHOTO_BYTES],
+            &sink,
+            &mut state,
+        );
+        match rx.try_recv() {
+            Ok(NodeEvent::ContactPhotoLarge { photo, .. }) => {
+                assert_eq!(
+                    photo.len(),
+                    MAX_LARGE_PHOTO_BYTES,
+                    "the control is taken whole"
+                )
+            }
+            other => panic!("the photo at the ceiling must arrive: {other:?}"),
+        }
+        assert_eq!(state.photos.large_held.get(&peer), Some(&full.hash));
+    }
 
     /// TASK-402: a version names its photo; a stranger's bytes or a
     /// version of another photo are no answer.

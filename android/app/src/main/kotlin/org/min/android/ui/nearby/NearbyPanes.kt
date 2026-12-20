@@ -217,13 +217,15 @@ internal fun ContactsList(
 /**
  * The list wired to the node state: what searches nearby (TASK-579: Wi-Fi's
  * switch is on the network screen, Bluetooth has none), and a transport
- * error left there, under the line (TASK-462).
+ * error left there, under the line (TASK-462). [wifiCarrier] — TASK-857:
+ * the core hears Wi-Fi ([searchHero]).
  */
 @Composable
 internal fun ContactsListPane(
     ui: NodeUiState,
     split: NearbySplit,
     bleBlocker: BleBlocker?,
+    wifiCarrier: Boolean,
     onOpenChat: (String, String) -> Unit,
     onOpenNet: () -> Unit,
     onFixBle: () -> Unit,
@@ -233,7 +235,7 @@ internal fun ContactsListPane(
     ContactsList(
         contacts = contactRows(ui.contacts, ui.blocked, ui.nearby, ui.farContacts, ui.chats, query = ""),
         split = split,
-        hero = searchHero(ui.wifiOn, bleBlocker),
+        hero = searchHero(ui.wifiOn, bleBlocker, wifiCarrier),
         onOpenChat = onOpenChat,
         onOpenNet = onOpenNet,
         onFixBle = onFixBle,
@@ -539,6 +541,9 @@ private fun RadioLinesPreview() {
                 searchHero(wifiOn = false, bleBlocker = null),
                 searchHero(wifiOn = true, bleBlocker = BleBlocker.LOCATION_OFF),
                 searchHero(wifiOn = false, bleBlocker = BleBlocker.NO_ADAPTER),
+                // TASK-857: the switch is on, the phone's Wi-Fi is off.
+                searchHero(wifiOn = true, bleBlocker = null, wifiCarrier = false),
+                searchHero(wifiOn = true, bleBlocker = BleBlocker.ADAPTER_OFF, wifiCarrier = false),
             ).forEach { RadioLines(hero = it, onOpenNet = {}, onFixBle = {}) }
         }
     }

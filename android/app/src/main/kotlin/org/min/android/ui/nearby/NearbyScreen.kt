@@ -21,6 +21,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -77,6 +81,7 @@ fun NearbyScreen(
     LaunchedEffect(Unit) { nodeVm.clearError() }
     ShowsErrorsInline(SET_TRANSPORT_ERRORS)
     val bleBlocker = rememberBleBlocker(ui.bleOn)
+    val wifiCarrier = rememberWifiCarrier(ui.wifiOn, nodeVm::wifiCarrier)
     val bleFix = rememberBleFix()
     val split = splitNearby(ui.nearby, ui.contacts, ui.blocked, ui.peers)
     // TASK-719 (audit №1): a declined request offers Undo here.
@@ -100,6 +105,7 @@ fun NearbyScreen(
                     ui = ui,
                     split = split,
                     bleBlocker = bleBlocker,
+                    wifiCarrier = wifiCarrier,
                     onOpenChat = onOpenChat,
                     onOpenNet = onOpenNet,
                     // TASK-450: the system question, the permission dialog or the
@@ -174,4 +180,34 @@ internal fun NearbyTopSections(
         if (showVisible) visible()
         requests()
     }
+}
+
+/** TASK-857: how often the line asks the core whether Wi-Fi hears; the core's own tick is 4 s. */
+private const val WIFI_CARRIER_POLL_MS = 2_000L
+
+/**
+ * TASK-857: whether the core listens over Wi-Fi ([read], the AutoInterface
+ * carrier), asked again every [WIFI_CARRIER_POLL_MS] while the screen is
+ * started and the Wi-Fi switch is on. The phone's Wi-Fi switched off in the
+ * shade does not pause the activity, so a resume alone would miss it.
+ * `true` until the first answer: Wi-Fi is not called deaf before the core
+ * says so.
+ */
+@Composable
+private fun rememberWifiCarrier(wifiOn: Boolean, read: suspend () -> Boolean): Boolean {
+    var carrier by remember { mutableStateOf(true) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(wifiOn, lifecycle) {
+        if (!wifiOn) {
+            carrier = true
+            return@LaunchedEffect
+        }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                carrier = read()
+                delay(WIFI_CARRIER_POLL_MS)
+            }
+        }
+    }
+    return carrier
 }

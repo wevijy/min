@@ -22,10 +22,6 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         // A4 (lazy fetch) inside `node_loop`. `PqBundleBound` is the exception
         // (TASK-386): the chat header shows the binding and must hear it change.
         CoreEvent::PqPrekeyBound { .. } | CoreEvent::PqBundleFailed { .. } => return None,
-        // TASK-854: the app takes a mark off on its own delete or block;
-        // the other side's mark taken off on a live connection has no FFI
-        // mirror yet — the app keeps it until the connection goes, as before.
-        CoreEvent::ContactNotNearby { .. } => return None,
         // `LINK-PQ-UPGRADE`: the upgrade of a Link is the protocol's business
         // in the first slice; its caller is inside `node_loop`, and the numbers
         // are counters of the metrics snapshot.
@@ -55,6 +51,7 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::LxmfReceived { .. }
         | CoreEvent::PeerConnected { .. }
         | CoreEvent::ContactNearby { .. }
+        | CoreEvent::ContactNotNearby { .. }
         | CoreEvent::VisibleWindow { .. }
         | CoreEvent::VisibleWindowEnded
         | CoreEvent::VisibleNearby { .. }
@@ -363,6 +360,13 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             peer_hash_hex: hex::encode(peer),
             addr: fmt_transport_addr(&addr),
             link: PeerLink::from(&addr),
+        },
+        // TASK-854: in `NodeEventMore`, the `NodeEvent` metadata buffer is full.
+        CoreEvent::ContactNotNearby { peer, addr } => NodeEvent::More {
+            event: NodeEventMore::ContactNotNearby {
+                peer_hash_hex: hex::encode(peer),
+                addr: fmt_transport_addr(&addr),
+            },
         },
         CoreEvent::VisibleWindow {
             code,

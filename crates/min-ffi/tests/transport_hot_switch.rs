@@ -211,6 +211,7 @@ fn a_wifi_that_does_not_start_changes_nothing() {
             ),
             "no node: nothing to switch"
         );
+        assert!(!api.wifi_carrier().await, "TASK-857: no node, no carrier");
         api.start_combined("alice".into(), vec![], false, true, None, "delivery".into())
             .await
             .expect("start_combined");
@@ -241,6 +242,8 @@ fn a_wifi_that_does_not_start_changes_nothing() {
             "BLE was not taken down: {after:?}"
         );
         assert!(ble_outbound_open(&api).await, "BLE is still up");
+        // TASK-857: a Wi-Fi that never came up is no Wi-Fi carrier.
+        assert!(!api.wifi_carrier().await, "no Wi-Fi interface, no carrier");
 
         api.stop().await.expect("stop");
     });

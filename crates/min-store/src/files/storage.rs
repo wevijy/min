@@ -73,7 +73,8 @@ pub enum DropScope {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FilesTally {
     /// Plaintext bytes; of an attachment inside its message
-    /// ([`InlinePart`]), the bytes its sealed column takes.
+    /// ([`InlinePart`]), the bytes its sealed column takes, and those of
+    /// the frame built from it while its row keeps one (TASK-858).
     pub bytes: u64,
     /// Distinct files.
     pub files: u64,
@@ -298,12 +299,13 @@ const VOICE: &str =
      OR EXISTS (SELECT 1 FROM outbox v WHERE v.file_id = files.file_id AND v.voice = 1))";
 
 /// TASK-855: SQL rows `(sent, id, peer, image length, file length, voice,
-/// status)` of the live messages that carry an attachment inside them.
+/// status, frame length)` of the live messages that carry an attachment
+/// inside them. TASK-858: the frame is a sent row's `retry_frame`.
 const INLINE_ROWS: &str = "SELECT 0, id, from_hash, length(image_bytes), length(file_bytes), \
-     voice, NULL FROM inbox WHERE deleted_at_ms IS NULL \
+     voice, NULL, NULL FROM inbox WHERE deleted_at_ms IS NULL \
      AND (image_bytes IS NOT NULL OR file_bytes IS NOT NULL) \
-     UNION ALL SELECT 1, id, dest_hash, length(image_bytes), length(file_bytes), voice, status \
-     FROM outbox WHERE deleted_at_ms IS NULL \
+     UNION ALL SELECT 1, id, dest_hash, length(image_bytes), length(file_bytes), voice, status, \
+     length(retry_frame) FROM outbox WHERE deleted_at_ms IS NULL \
      AND (image_bytes IS NOT NULL OR file_bytes IS NOT NULL)";
 
 /// TASK-855: the column of a message an inline attachment is in.
@@ -352,8 +354,13 @@ struct InlinePart {
     peer: [u8; ADDRESS_LEN],
     kind: FileKind,
     side: InlineSide,
-    /// The bytes its sealed column takes.
+    /// The bytes its sealed column takes, and the row's built frame when
+    /// this part carries it ([`Self::frame`]).
     bytes: u64,
+    /// TASK-858: the row's `retry_frame` (the message built for the wire,
+    /// attachments and all) goes with this part: the first attachment of a
+    /// sent row that still has one carries it.
+    frame: bool,
 }
 
 impl InlinePart {
@@ -633,11 +640,12 @@ impl Store {
                     r.get::<_, Option<i64>>(4)?,
                     r.get::<_, bool>(5)?,
                     r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<i64>>(7)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut parts = Vec::with_capacity(rows.len());
-        for (sent, row, peer, image, file, voice, status) in rows {
+        for (sent, row, peer, image, file, voice, status, frame) in rows {
             let peer: [u8; ADDRESS_LEN] = peer
                 .as_slice()
                 .try_into()
@@ -650,11 +658,13 @@ impl Store {
                 )) => InlineSide::Sent,
                 Some(_) => InlineSide::Pinned,
             };
+            let mut frame = frame;
             for (column, len, kind) in [
                 (InlineColumn::Image, image, FileKind::Photo),
                 (InlineColumn::File, file, FileKind::of("", voice)),
             ] {
                 if let Some(len) = len {
+                    let carried = frame.take();
                     parts.push(InlinePart {
                         sent,
                         row,
@@ -662,7 +672,8 @@ impl Store {
                         peer,
                         kind,
                         side,
-                        bytes: len as u64,
+                        bytes: (len + carried.unwrap_or(0)) as u64,
+                        frame: carried.is_some(),
                     });
                 }
             }
@@ -871,9 +882,16 @@ impl Store {
             }
             let table = if part.sent { "outbox" } else { "inbox" };
             let column = part.column.name();
+            // TASK-858: the frame built from the attachment goes with it.
+            let frame = if part.frame {
+                ", retry_frame = NULL, retry_flags = NULL"
+            } else {
+                ""
+            };
             let dropped = tx.execute(
                 &format!(
-                    "UPDATE {table} SET {column} = NULL WHERE id = ?1 AND {column} IS NOT NULL"
+                    "UPDATE {table} SET {column} = NULL{frame} \
+                     WHERE id = ?1 AND {column} IS NOT NULL"
                 ),
                 params![part.row],
             )?;

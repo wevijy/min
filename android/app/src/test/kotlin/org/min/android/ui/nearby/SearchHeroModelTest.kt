@@ -57,6 +57,29 @@ class SearchHeroModelTest {
         }
     }
 
+    /**
+     * TASK-857: the Wi-Fi switch in Min is on, but the phone's Wi-Fi is off,
+     * so the AutoInterface hears no echo of its own multicast (no carrier).
+     * Nothing listens over Wi-Fi: the line names Bluetooth alone, and a
+     * Bluetooth that is down leaves nothing searching.
+     */
+    @Test
+    fun radio_line_drops_wifi_when_the_phone_has_no_wifi_carrier() {
+        val hero = searchHero(wifiOn = true, bleBlocker = null, wifiCarrier = false)
+        assertEquals(SearchHeroModel(PillState.DOWN, PillState.ON, HeroHint.Searching), hero)
+        assertEquals(org.min.android.R.string.contacts_radio_ble, radioLineText(hero))
+        assertTrue(hero.searching)
+
+        val alone = searchHero(wifiOn = true, bleBlocker = BleBlocker.ADAPTER_OFF, wifiCarrier = false)
+        assertEquals(HeroHint.BleDown(BleBlocker.ADAPTER_OFF, viaWifi = false), alone.hint)
+        assertEquals(org.min.android.R.string.contacts_radio_none, radioLineText(alone))
+        assertFalse(alone.searching)
+
+        // Control: with the carrier the same switch still searches over Wi-Fi.
+        val heard = searchHero(wifiOn = true, bleBlocker = null, wifiCarrier = true)
+        assertEquals(org.min.android.R.string.contacts_radio_both, radioLineText(heard))
+    }
+
     /** No state of the inputs reads Bluetooth as off: there is no switch to turn it back on. */
     @Test
     fun bluetooth_never_reads_off() {

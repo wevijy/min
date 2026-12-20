@@ -975,6 +975,12 @@ impl Store {
     }
 
     /// PROOF received — record the delivery level.
+    ///
+    /// TASK-858: a delivered row's built frame (`retry_frame`, about the
+    /// size of its attachments) goes with the move: only a retry of an
+    /// `in_flight` row reads it, and a delivered row is never revived for a
+    /// resend ([`Store::outbox_revive_for_resend`]). A row stored on a node
+    /// keeps its frame ([`Store::outbox_mark_stored_on_node`]).
     pub fn outbox_mark_delivered(&self, id: i64, kind: ProofKind) -> Result<()> {
         let new_status = match kind {
             ProofKind::Packet => Status::DeliveredPacket,
@@ -993,7 +999,8 @@ impl Store {
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
-            "UPDATE outbox SET status = ?1 WHERE id = ?2 AND status IN ({})",
+            "UPDATE outbox SET status = ?1, retry_frame = NULL, retry_flags = NULL \
+             WHERE id = ?2 AND status IN ({})",
             placeholders
         );
         let mut p: Vec<rusqlite::types::Value> = vec![

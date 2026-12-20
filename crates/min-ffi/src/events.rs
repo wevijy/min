@@ -1693,6 +1693,15 @@ pub enum NodeEventMore {
         /// The photo's bytes (JPEG or WebP).
         photo: Vec<u8>,
     },
+    /// TASK-854: the direct neighbour at `addr`, marked as this contact on
+    /// the connection, no longer shows the pair (a delete or block on its
+    /// side); the connection stays. Takes the nearby mark off.
+    ContactNotNearby {
+        /// The contact, LXMF address hex.
+        peer_hash_hex: String,
+        /// The neighbour's transport address, in the `PeerConnected` format.
+        addr: String,
+    },
 }
 
 /// MSGR-REACT: which of the two reaction slots in the row. A mirror of

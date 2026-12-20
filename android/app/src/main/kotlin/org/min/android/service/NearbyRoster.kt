@@ -143,6 +143,19 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
         heard[hash] = Heard(heard[hash]?.name ?: name, heard[hash]?.links.orEmpty() + entry)
     }
 
+    /**
+     * TASK-854: the neighbour at [addr] no longer shows the pair with the
+     * contact [hash] (a delete or block on its side), though the link stays;
+     * the contact loses that link. `true` if the list changed.
+     */
+    fun onContactNotNearby(hash: String, addr: String): Boolean {
+        val h = heard[hash] ?: return false
+        val kept = h.links - linkKey(addr)
+        if (kept.size == h.links.size) return false
+        if (kept.isEmpty()) heard.remove(hash) else heard[hash] = Heard(h.name, kept)
+        return true
+    }
+
     /** A transport link went down; `true` if a listed or far peer lost it. */
     fun onDisconnected(addr: String): Boolean = dropLinks { key, _ -> key == linkKey(addr) }
 

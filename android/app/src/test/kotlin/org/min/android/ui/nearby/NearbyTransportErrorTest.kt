@@ -36,6 +36,7 @@ class NearbyTransportErrorTest {
                     ui = ui,
                     split = noone,
                     bleBlocker = null,
+                    wifiCarrier = true,
                     onOpenChat = { _, _ -> },
                     onOpenNet = {},
                     onFixBle = {},

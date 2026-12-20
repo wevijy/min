@@ -901,3 +901,91 @@ fn two_peers_tracked_independently() {
     );
     assert_eq!(table.len(), 1);
 }
+
+/// TASK-857: the app's "listens over Wi-Fi" follows the carrier verdicts —
+/// down from `Lost` to `Recovered`, and from `NeverHeard` to the first echo;
+/// up before any verdict. The tick sequence is the one of
+/// `carrier_is_lost_then_recovered`, so the verdicts themselves are known.
+#[test]
+fn carrier_up_follows_the_carrier_verdicts() {
+    let mut table = PeerTable::with_default_timings();
+    let t0 = Instant::now();
+    assert!(table.carrier_up(), "no verdict yet: not called deaf");
+    table.apply_event(DiscoveryEvent::SelfEcho {
+        interface: 0,
+        at: t0,
+    });
+    let t_silent = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
+    assert_eq!(table.tick(t_silent).sole_carrier(), None);
+    assert!(table.carrier_up(), "a suspicion is not a verdict");
+    let t_lost = t_silent + PEER_JOB_INTERVAL;
+    assert_eq!(table.tick(t_lost).sole_carrier(), Some(CarrierEvent::Lost));
+    assert!(!table.carrier_up(), "the carrier was reported lost");
+
+    let t_back = t_lost + Duration::from_secs(10);
+    table.apply_event(DiscoveryEvent::SelfEcho {
+        interface: 0,
+        at: t_back,
+    });
+    assert_eq!(
+        table.tick(t_back).sole_carrier(),
+        Some(CarrierEvent::Recovered)
+    );
+    assert!(table.carrier_up(), "the carrier was reported back");
+}
+
+/// TASK-857: `NeverHeard` is down too, and the first echo after it brings
+/// the carrier up with no further event (the detector reports none).
+#[test]
+fn carrier_up_is_down_while_never_heard() {
+    let mut table = PeerTable::with_default_timings();
+    let t0 = Instant::now();
+    assert_eq!(table.tick(t0).sole_carrier(), None);
+    let suspected = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
+    assert_eq!(table.tick(suspected).sole_carrier(), None);
+    assert!(table.carrier_up());
+    assert_eq!(
+        table.tick(suspected + PEER_JOB_INTERVAL).sole_carrier(),
+        Some(CarrierEvent::NeverHeard)
+    );
+    assert!(!table.carrier_up(), "never heard is not listening");
+
+    let echo = suspected + PEER_JOB_INTERVAL + Duration::from_secs(1);
+    table.apply_event(DiscoveryEvent::SelfEcho {
+        interface: 0,
+        at: echo,
+    });
+    assert!(table.carrier_up(), "an echo is heard now");
+}
+
+/// TASK-857: with two interfaces, one live interface is enough to listen;
+/// both lost is not listening.
+#[test]
+fn carrier_up_needs_one_live_interface() {
+    let mut table = PeerTable::for_interfaces(2);
+    let t0 = Instant::now();
+    for interface in 0..2 {
+        table.apply_event(DiscoveryEvent::SelfEcho { interface, at: t0 });
+    }
+    let t_silent = t0 + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
+    table.apply_event(DiscoveryEvent::SelfEcho {
+        interface: 1,
+        at: t_silent,
+    });
+    table.tick(t_silent);
+    let t_lost = t_silent + PEER_JOB_INTERVAL;
+    table.apply_event(DiscoveryEvent::SelfEcho {
+        interface: 1,
+        at: t_lost,
+    });
+    assert_eq!(table.tick(t_lost).carrier, vec![(0, CarrierEvent::Lost)]);
+    assert!(table.carrier_up(), "interface 1 still hears itself");
+
+    let t_both = t_lost + MCAST_ECHO_TIMEOUT + Duration::from_millis(1);
+    table.tick(t_both);
+    assert_eq!(
+        table.tick(t_both + PEER_JOB_INTERVAL).carrier,
+        vec![(1, CarrierEvent::Lost)]
+    );
+    assert!(!table.carrier_up(), "both interfaces lost");
+}

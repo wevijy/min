@@ -214,8 +214,11 @@ impl NodeApi {
         }
         self.set_refused_tcp_peers(refused.iter().map(|(peer, _)| peer.clone()).collect());
 
+        let mut wifi_carrier = None;
         if wifi {
-            ifaces.push(Iface::Auto(start_wifi(device.as_deref(), &config)?));
+            let handle = start_wifi(device.as_deref(), &config)?;
+            wifi_carrier = Some(handle.carrier());
+            ifaces.push(Iface::Auto(handle));
         }
 
         // BLE (infallible) — last, so that the port is created only on success.
@@ -253,8 +256,23 @@ impl NodeApi {
         if let Some(local) = guard.as_mut().and_then(|run| run.local.as_mut()) {
             local.tcp = tcp_up;
             local.roads = tcp_roads;
+            local.wifi_carrier = wifi_carrier;
         }
         Ok(format!("ble://{own_id_hex}"))
+    }
+
+    /// TASK-857: whether the node listens over Wi-Fi now — its
+    /// AutoInterface is up and hears its own multicast back (the carrier,
+    /// as of the last peer-job tick, every 4 s). `false` with no node or no
+    /// Wi-Fi interface. The phone's Wi-Fi turned off reads `false` once the
+    /// core has called the carrier lost (two silent ticks, about 10 s).
+    pub async fn wifi_carrier(&self) -> bool {
+        let guard = self.state.lock().await;
+        guard
+            .as_ref()
+            .and_then(|run| run.local.as_ref())
+            .and_then(|local| local.wifi_carrier.as_ref())
+            .is_some_and(|carrier| carrier.is_up())
     }
 
     /// TASK-517: the TCP nodes the last [`Self::start_combined`] refused: each
@@ -308,9 +326,11 @@ impl NodeApi {
         if !wifi && local.wifi {
             let applied = local.switch.detach(InterfaceKind::Auto);
             local.wifi = false;
+            local.wifi_carrier = None;
             applied.wait().await.map_err(gone)?;
         }
         if let Some(handle) = wifi_up {
+            local.wifi_carrier = Some(handle.carrier());
             let applied = local.switch.attach(Iface::Auto(handle));
             local.wifi = true;
             applied.wait().await.map_err(gone)?;
