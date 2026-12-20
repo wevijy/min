@@ -27,6 +27,8 @@ a user or a packager would care about.
 - "Typing…" now reaches a contact added from their card.
 - Read marks, listened marks and reactions are not sent to someone whose contact request you have not accepted yet; they go once you accept. The same now holds for screenshot notices, "downloaded" marks and bug-report requests.
 - Reactions, read and listened marks, screenshot notices, the screen policy, avatars and "downloaded" marks are no longer lost when the other person is out of reach: they wait, survive a restart of the app, and go through the storage node too. A reaction that arrives before its message is kept and shown with it.
+- A file coming in over Bluetooth now moves to Wi-Fi as soon as the contact is reachable there, instead of finishing slowly over Bluetooth.
+- An idle connection to a contact now closes before its private address changes on the hour, so it no longer ties the old address to the new one.
 - Deleting a sent photo in Data and storage now also frees the encrypted copy kept for resending it, and an open chat shows the photo as removed at once.
 - Asking a contact for a bug report while they are out of reach no longer fails silently: the request waits for them, and you are told it is waiting and when it has gone.
 
