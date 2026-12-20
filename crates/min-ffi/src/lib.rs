@@ -559,6 +559,9 @@ struct LocalTransports {
     switch: IfaceSwitch,
     /// The AutoInterface (Wi-Fi) is up.
     wifi: bool,
+    /// TASK-857: the carrier of that AutoInterface; `None` while it is
+    /// down. Set by whoever brought it up, beside [`Self::wifi`].
+    wifi_carrier: Option<min_transport::auto_iface::CarrierWatch>,
     /// The BLE transport is up.
     ble: bool,
     /// The config the node started with: a Wi-Fi brought up later takes
@@ -998,6 +1001,7 @@ impl NodeApi {
         let local = LocalTransports {
             switch: transport.switch(),
             wifi: transport.has_kind(InterfaceKind::Auto),
+            wifi_carrier: None,
             ble: transport.has_kind(InterfaceKind::Ble),
             config: config.clone(),
             tcp: std::collections::HashMap::new(),

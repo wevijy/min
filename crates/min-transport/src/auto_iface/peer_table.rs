@@ -177,6 +177,11 @@ impl CarrierDetector {
         }
     }
 
+    /// TASK-857: no verdict stands against this interface's carrier.
+    fn listens(&self) -> bool {
+        !self.carrier_lost && !(self.never_heard_reported && self.last_self_echo.is_none())
+    }
+
     /// `IFACE-AUTO-LIMITS` item 4, mirrors `AutoInterface.py:443-462`.
     ///
     /// The order of branches matters: "never heard" is checked FIRST, otherwise
@@ -456,6 +461,16 @@ impl PeerTable {
             .filter_map(|(interface, carrier)| carrier.tick(now).map(|event| (interface, event)))
             .collect();
         outcome
+    }
+
+    /// TASK-857: whether the AutoInterface listens on at least one adopted
+    /// interface — hears its own multicast back, as far as the last tick
+    /// knows. Down after a reported [`CarrierEvent::Lost`] until
+    /// [`CarrierEvent::Recovered`], and after [`CarrierEvent::NeverHeard`]
+    /// until the first echo. Up before any verdict: a fresh interface is
+    /// not called deaf before its window has passed.
+    pub fn carrier_up(&self) -> bool {
+        self.carriers.iter().any(CarrierDetector::listens)
     }
 
     /// Mark that a reverse to `addr` was sent at instant `at`.

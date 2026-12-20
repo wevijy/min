@@ -1371,6 +1371,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * TASK-857: whether the node listens over Wi-Fi now — its AutoInterface
+     * hears its own multicast (`NodeApi.wifiCarrier`). `true` when the core
+     * cannot be asked, so a failed read does not take Wi-Fi off the line.
+     */
+    suspend fun wifiCarrier(): Boolean =
+        runCatching { getApplication<MinApp>().nodeRepository.wifiCarrier() }
+            .onFailure { e -> Timber.w(e, "wifiCarrier failed") }
+            .getOrDefault(true)
+
     /** TASK-554: show [error] through the notice host, like a failed action. */
     fun showError(@StringRes error: Int) = _state.update { it.copy(error = error) }
 

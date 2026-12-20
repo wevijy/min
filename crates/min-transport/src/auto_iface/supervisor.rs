@@ -16,6 +16,7 @@
 //! `AutoInterface.py:365`).
 
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -60,6 +61,36 @@ pub struct SupervisorHandle {
     /// displace that peer ([`PeerTable::confirm`]). Fed with `try_send`: a
     /// report lost to a full channel is repeated by the peer's next frame.
     pub confirmations: mpsc::Sender<(Ipv6Addr, u32)>,
+    /// TASK-857: whether the AutoInterface hears itself on some interface.
+    pub carrier: CarrierWatch,
+}
+
+/// TASK-857: a read-only view of [`PeerTable::carrier_up`] as of the last
+/// peer-job tick, for whoever shows whether the node listens over this
+/// interface (the app's "searching over Wi-Fi"). Up until the first
+/// verdict says otherwise.
+#[derive(Debug, Clone)]
+pub struct CarrierWatch(Arc<AtomicBool>);
+
+impl CarrierWatch {
+    fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(true)))
+    }
+
+    fn set(&self, up: bool) {
+        self.0.store(up, Ordering::Relaxed);
+    }
+
+    /// A watch no supervisor writes, for a handle a test stands up.
+    #[cfg(test)]
+    pub(crate) fn up_for_tests() -> Self {
+        Self::new()
+    }
+
+    /// The carrier as of the last tick.
+    pub fn is_up(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 /// Capacity of [`SupervisorHandle::confirmations`]; the same as the other
@@ -202,6 +233,9 @@ pub fn start(
         })
         .collect();
 
+    let carrier = CarrierWatch::new();
+    let carrier_of_table = carrier.clone();
+
     let coordinator_task = tokio::spawn(async move {
         let mut table = PeerTable::for_interfaces(carrier_labels.len());
         // `AUTOIFACE-PEER-TABLE-UNCAPPED`: how many refusals have already been reported aloud.
@@ -256,6 +290,7 @@ pub fn start(
                             CarrierEvent::NeverHeard | CarrierEvent::Lost => warn!("{phrase}"),
                         }
                     }
+                    carrier_of_table.set(table.carrier_up());
 
                     // `AUTOIFACE-PEER-TABLE-UNCAPPED`: a cap refusal otherwise
                     // stays silent, and "no neighbours" would become indistinguishable from
@@ -317,6 +352,7 @@ pub fn start(
         unicast_recv_task,
         coordinator_task,
         confirmations: confirm_tx,
+        carrier,
     }
 }
 

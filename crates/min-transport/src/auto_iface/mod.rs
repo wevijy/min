@@ -72,7 +72,7 @@ pub use group::{
     REVERSE_PEERING_INTERVAL,
 };
 pub use peer_table::{PeerEvent, PeerState, PeerTable, TickOutcome};
-pub use supervisor::{start as start_supervisor, SupervisorHandle};
+pub use supervisor::{start as start_supervisor, CarrierWatch, SupervisorHandle};
 
 /// Live-peers cache for broadcast: `addr → scope_id`.
 ///
@@ -114,9 +114,19 @@ pub struct AutoInterfaceHandle {
     /// Exposing them would mean adding a fourth instrument that nobody
     /// looks at — exactly what `dropped` already became for TCP and BLE.
     _data_drops: Arc<data::DataDropCounts>,
+    /// TASK-857: see [`Self::carrier`].
+    carrier: CarrierWatch,
 }
 
 impl AutoInterfaceHandle {
+    /// TASK-857: whether this AutoInterface hears its own multicast on some
+    /// interface, as the supervisor's last tick saw it — what "listens over
+    /// Wi-Fi" means to the app. Outlives the handle: a dropped interface
+    /// stops updating it, so the holder drops it with the interface.
+    pub fn carrier(&self) -> CarrierWatch {
+        self.carrier.clone()
+    }
+
     /// Send `bytes` to one peer (unicast).
     ///
     /// `scope_id` — the ifindex for link-local addresses (from `PeerState.scope_id`).
@@ -238,6 +248,7 @@ impl AutoInterfaceHandle {
             _peer_event_forwarder: forwarder,
             _data_recv_task: data_recv,
             _data_drops: _,
+            carrier: _,
         } = self;
         for task in announces.iter().chain(addresses.iter()) {
             task.abort();
@@ -400,6 +411,7 @@ pub fn start_auto_interface(
         _peer_event_forwarder: peer_event_forwarder,
         _data_recv_task: data_recv_task,
         _data_drops: data_drops,
+        carrier: supervisor.carrier,
     })
 }
 
@@ -445,6 +457,7 @@ mod tests {
             _peer_event_forwarder: spawn_pending(),
             _data_recv_task: spawn_pending(),
             _data_drops: Arc::new(data::DataDropCounts::default()),
+            carrier: CarrierWatch::up_for_tests(),
         }
     }
 
