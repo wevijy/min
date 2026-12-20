@@ -106,6 +106,65 @@ near_secs() {  # role name any|ble timeout-s [t0]
   secs_since $t0
 }
 
+# The phone's address: About -> Permanent address -> Show, read, Hide (it
+# stays in this run's directory on the PC).
+read_address() {
+  local r=$1 a
+  open_settings $r @string/s_about >/dev/null
+  ui $r tap @string/about_address_show --scroll 4 >/dev/null; sleep 1
+  a=$(ui $r dump | command grep -oE "t='([0-9a-f]{4}[ \\n]*){12}'" | tr -cd '0-9a-f')
+  ui $r tap @string/about_address_hide >/dev/null
+  to_root $r >/dev/null
+  [[ ${#a} == 48 ]] && print -r -- $a
+}
+
+# ---------- the PC sends files (TASK-821 K3: min send --file/--image/--voice)
+# The sender is a PC identity the phone holds as a contact: its card taken in
+# (`min card-show --identity <sender> --link` -> `am start -d` on the phone),
+# and one message from the phone to it while `min run --identity <sender>`
+# runs, so the pair stands. The phone pulls a file from the sender over a
+# Link: a sender it does not know leaves the pull waiting (PeerUnknown), and
+# `min send --file` times out. The sender reaches the phone through a relay
+# with transport on (`min run --listen`) at --set server=host:port.
+# --set sender=<identity> (pc-send) --set server=… (127.0.0.1:4242)
+# --set pc_name=<the sender's chat on the phone> --set to=<phone address>
+pc_ready() {  # items... -> 0 when the PC side is set up; rows FAIL/SKIP otherwise
+  local i
+  if [[ ! -x $MIN_BIN ]]; then for i in "$@"; do vrow $i FAIL "нет $MIN_BIN" "min собран" "-"; done; return 1; fi
+  if ! has_cfg pc_name; then skip_rows "нужно --set pc_name=… (чат отправителя на телефоне)" "$@"; return 1; fi
+  has_cfg to || CFG[to]=$(read_address A)
+  if [[ -z $(cfg to) ]]; then for i in "$@"; do vrow $i FAIL "нет адреса телефона" "--set to=…" "About→Permanent address"; done; return 1; fi
+  print -r -- "$(cfg to)" > $(dir_of A)/address.txt
+}
+pc_send() {  # log min-send-args... -> `min send` in the background; $! is its pid
+  local log=$1; shift
+  $MIN_BIN send --identity $(cfg sender pc-send) --server $(cfg server 127.0.0.1:4242) --to $(cfg to) "$@" > $log 2>&1 &
+}
+gen_file() {  # path MiB -> a file of random bytes (never a personal file)
+  head -c $(( $2 * 1048576 )) /dev/urandom > $1
+}
+open_chat() {  # role name
+  open_tab $1 @string/tab_chats >/dev/null && ui $1 tap "$2" --timeout 10 >/dev/null && sleep 2
+}
+# Seconds from t0 until the sender's log says the phone has the file whole
+# (`downloaded  :`); empty when `min send` ended without it or on timeout.
+downloaded_secs() {  # log pid t0 timeout-s
+  local log=$1 pid=$2 t0=$3 t=$4
+  while (( EPOCHREALTIME - t0 < t )); do
+    command grep -q '^downloaded  :' $log 2>/dev/null && { secs_since $t0; return; }
+    kill -0 $pid 2>/dev/null || { command grep -q '^downloaded  :' $log && secs_since $t0; return; }
+    sleep 0.5
+  done
+}
+# A file over the phone's auto-download threshold waits for a tap: tap the
+# bubble's "Download · <size>" in the open chat. Exit 1 when it did not show.
+tap_download() {  # role timeout-s
+  ui $1 tap @string/file_download --timeout $2 >/dev/null
+}
+pss_kb() {  # role -> Min's TOTAL PSS in kB, empty when Min is not running
+  sh_ $1 dumpsys meminfo $PKG | awk '/^ *TOTAL PSS:/{print $3; exit} /^ *TOTAL /{print $2; exit}'
+}
+
 # A value when the user named a threshold, PERSON otherwise; an empty value
 # (the instrument read nothing) is a FAIL either way.
 measure() {  # item value op threshold-key source

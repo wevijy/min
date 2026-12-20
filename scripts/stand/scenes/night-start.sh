@@ -12,17 +12,7 @@
 # Recorded: the journal's last ms, Min's batterystats, battery level and plug
 # state (counted on the phone), the sender's log. Morning: scene night-check
 # --set night=<this run's directory>.
-# The phone's address, when --set to is not given: About -> Permanent address
-# -> Show, read, Hide (it stays in this run's directory on the PC).
-read_address() {
-  local r=$1 a
-  open_settings $r @string/s_about >/dev/null
-  ui $r tap @string/about_address_show --scroll 4 >/dev/null; sleep 1
-  a=$(ui $r dump | command grep -oE "t='([0-9a-f]{4}[ \\n]*){12}'" | tr -cd '0-9a-f')
-  ui $r tap @string/about_address_hide >/dev/null
-  to_root $r >/dev/null
-  [[ ${#a} == 48 ]] && print -r -- $a
-}
+# The phone's address, when --set to is not given: read_address (scene.sh).
 scene_run() {
   local d=$(dir_of A) id=$(date +%m%d%H%M)
   if ! attached A; then skip_rows "нужен телефон" night-start; return; fi
