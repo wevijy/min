@@ -21,6 +21,8 @@
 //! counted by mechanism (`WireCtx`). The texts each side received show the
 //! chat went through.
 
+#![allow(clippy::print_stdout)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
