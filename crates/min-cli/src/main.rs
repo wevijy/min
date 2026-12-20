@@ -502,6 +502,7 @@ async fn main() -> Result<()> {
                     ble_label_order,
                     ..
                 } = *ble;
+                bridge_allowed(&cfg)?;
                 let radio = ble_radio_config(ble_role, adapter, ble_label_order);
                 let (ble, _radio) = start_ble_leg(radio).await?;
                 run_auto(
@@ -1432,6 +1433,25 @@ fn node_ifaces(first: Iface, also: Vec<Iface>) -> Vec<Iface> {
     std::iter::once(first).chain(also).collect()
 }
 
+/// TASK-821: `run --auto --ble` is refused under an IFAC segment. The BLE
+/// leg carries no IFAC, so a node with transport on would relay the closed
+/// Wi-Fi segment onto open BLE and back.
+#[cfg(feature = "ble")]
+fn bridge_allowed(cfg: &Config) -> Result<()> {
+    if cfg
+        .resolve_ifac()
+        .context("resolve IFAC segment")?
+        .is_some()
+    {
+        anyhow::bail!(
+            "run --auto --ble: an IFAC segment is set ([interface.*] network_name or \
+             passphrase in config.toml), and BLE carries no IFAC; a bridge would open the \
+             closed segment. Run --auto and --ble as two nodes, or drop the segment"
+        );
+    }
+    Ok(())
+}
+
 /// TASK-821: the BLE leg of a node — the transport and the BlueZ radio that
 /// feeds it. Drop the radio guard and advertising and scanning stop.
 #[cfg(feature = "ble")]
@@ -2156,6 +2176,20 @@ mod tests {
             ]
         );
         let _transport = MultiTransport::new(ifaces);
+    }
+
+    /// TASK-821: a bridge of Wi-Fi and BLE is refused under an IFAC
+    /// segment, which BLE does not carry; without one it is allowed.
+    #[test]
+    #[cfg(feature = "ble")]
+    fn auto_and_ble_are_refused_under_an_ifac_segment() {
+        let closed: Config = toml::from_str(
+            "[interface.seg]\nmode = \"full\"\nnetwork_name = \"n\"\npassphrase = \"p\"\nifac_size = 128",
+        )
+        .unwrap();
+        let err = bridge_allowed(&closed).unwrap_err().to_string();
+        assert!(err.contains("IFAC"), "{err}");
+        assert!(bridge_allowed(&Config::default()).is_ok());
     }
 
     /// TASK-459: `--ble` alone is a mode, with both roles and the label
