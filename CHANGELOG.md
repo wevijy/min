@@ -19,6 +19,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- The "read" tick now reaches the sender when the contact was added only from a card (link, QR or a tap of the phones), with no earlier chat.
 - A first message to a new contact no longer stalls for minutes when the link drops for a few seconds while the secure session is being set up.
 - A message lost right after the secure session with a contact comes up is sent again within about 40 seconds, not after four minutes.
 - A read mark, reaction or other notice to a contact who has just restarted the app now arrives within about a minute, not after twelve.
