@@ -35,6 +35,12 @@
 //! heard before the switch is old, after it new. For each new Link, the
 //! old Link whose last frame other than its close is nearest in time to the
 //! new one's first frame. The truth: the S_i that transmitted on the Link.
+//!
+//! The dense arms (`measure_a_dense_pair_in_a_quiet_crowd`): S_0 writes to
+//! R_0 every [`DENSE_GAP`] from `DENSE_SPAN_S` (default [`ACTIVE`]) before
+//! the boundary to as long after it, instead of its Poisson stream; the
+//! other pairs keep theirs. The probe is that one pair, scored by the same
+//! three rules.
 
 #![allow(clippy::print_stdout)]
 
@@ -64,6 +70,9 @@ const MEAN_GAP: Duration = Duration::from_secs(120);
 const TAIL: Duration = Duration::from_secs(60);
 /// How often the tapped air is read: the observer's clock.
 const TICK: Duration = Duration::from_secs(1);
+/// The dense pair's gap between texts; how far either side of the boundary
+/// it writes is `DENSE_SPAN_S`, [`ACTIVE`] by default.
+const DENSE_GAP: Duration = Duration::from_secs(4);
 
 fn sender(i: u32) -> NodeId {
     NodeId(3 + i)
@@ -116,6 +125,12 @@ struct Score {
     /// Texts sent in the scene, and path requests the observer heard.
     texts: u32,
     heard: u32,
+    /// The dense arms: the dense pair as a probe of the three rules.
+    dense_probes: u32,
+    dense_nearest: u32,
+    dense_order: u32,
+    dense_link_probes: u32,
+    dense_links: u32,
 }
 
 impl Score {
@@ -127,10 +142,17 @@ impl Score {
         self.links += o.links;
         self.texts += o.texts;
         self.heard += o.heard;
+        self.dense_probes += o.dense_probes;
+        self.dense_nearest += o.dense_nearest;
+        self.dense_order += o.dense_order;
+        self.dense_link_probes += o.dense_link_probes;
+        self.dense_links += o.dense_links;
     }
 }
 
-async fn run_seed(pairs: u32, seed: u64) -> Score {
+/// One seed of `pairs` pairs; with `dense`, S_0 writes every [`DENSE_GAP`]
+/// across the boundary.
+async fn run_seed(pairs: u32, seed: u64, dense: bool) -> Score {
     let mut draw = Draw(seed ^ 0x848);
     let mut schedule = Vec::new();
     for id in 0..3 + 2 * pairs {
@@ -147,6 +169,23 @@ async fn run_seed(pairs: u32, seed: u64) -> Score {
     let mut texts = 0;
     for i in 0..pairs {
         let mut at = from_ms + draw.gap_ms(MEAN_GAP);
+        if dense && i == 0 {
+            let span = env_u64("DENSE_SPAN_S").map_or(ACTIVE, Duration::from_secs);
+            let mut at = (BOUNDARY - span).as_millis() as u64;
+            while at < (BOUNDARY + span).as_millis() as u64 {
+                schedule.push(ScheduledEvent {
+                    at_ms: at,
+                    action: ScheduledAction::Send {
+                        who: sender(i),
+                        to: recipient(pairs, i),
+                        payload_bytes: 64,
+                    },
+                });
+                texts += 1;
+                at += DENSE_GAP.as_millis() as u64;
+            }
+            continue;
+        }
         while at < to_ms {
             schedule.push(ScheduledEvent {
                 at_ms: at,
@@ -293,6 +332,8 @@ async fn run_seed(pairs: u32, seed: u64) -> Score {
             continue;
         }
         score.probes += 1;
+        let is_dense = dense && *who == sender(0);
+        score.dense_probes += u32::from(is_dense);
         let nearest = old
             .iter()
             .min_by(|a, b| {
@@ -303,9 +344,11 @@ async fn run_seed(pairs: u32, seed: u64) -> Score {
             .map(|(_, o)| *o);
         if nearest == Some(*who) {
             score.nearest += 1;
+            score.dense_nearest += u32::from(is_dense);
         }
         if old.get(k).map(|(_, o)| *o) == Some(*who) {
             score.order += 1;
+            score.dense_order += u32::from(is_dense);
         }
     }
     let mut old_links: Vec<(At, NodeId)> = Vec::new();
@@ -327,6 +370,8 @@ async fn run_seed(pairs: u32, seed: u64) -> Score {
             continue;
         }
         score.link_probes += 1;
+        let is_dense = dense && *who == sender(0);
+        score.dense_link_probes += u32::from(is_dense);
         let nearest = old_links
             .iter()
             .min_by(|a, b| {
@@ -337,6 +382,7 @@ async fn run_seed(pairs: u32, seed: u64) -> Score {
             .map(|(_, o)| *o);
         if nearest == Some(*who) {
             score.links += 1;
+            score.dense_links += u32::from(is_dense);
         }
     }
     score
@@ -361,20 +407,26 @@ fn line(pairs: u32, seeds: u64, s: &Score) -> String {
     };
     format!(
         "LINKAGE pairs={pairs} seeds={seeds} probes={} nearest_pct={} order_pct={} \
-         link_probes={} links_pct={link_pct} texts={} requests_heard={}",
+         link_probes={} links_pct={link_pct} texts={} requests_heard={} \
+         dense_probes={} dense_nearest={} dense_order={} dense_link_probes={} dense_links={}",
         s.probes,
         pct(s.nearest),
         pct(s.order),
         s.link_probes,
         s.texts,
         s.heard,
+        s.dense_probes,
+        s.dense_nearest,
+        s.dense_order,
+        s.dense_link_probes,
+        s.dense_links,
     )
 }
 
-async fn arm(pairs: u32, seeds: u64) -> Score {
+async fn arm(pairs: u32, seeds: u64, dense: bool) -> Score {
     let mut total = Score::default();
     for seed in 1..=seeds {
-        let s = run_seed(pairs, seed).await;
+        let s = run_seed(pairs, seed, dense).await;
         println!(
             "{}",
             line(pairs, 1, &s).replace("seeds=1", &format!("seed={seed}"))
@@ -390,7 +442,7 @@ async fn arm(pairs: u32, seeds: u64) -> Score {
 /// p ≤ 0.5^8 = 0.004). The observer ties the pair's hours every time.
 #[tokio::test(start_paused = true)]
 async fn a_relay_links_rendezvous_periods_by_timing_alone() {
-    let s = arm(1, 8).await;
+    let s = arm(1, 8, false).await;
     assert_eq!(s.probes, 8, "a probe the observer did not see: {s:?}");
     assert_eq!(s.nearest, 8, "the observer is broken: {s:?}");
     assert_eq!(s.link_probes, 8, "a Link the observer did not see: {s:?}");
@@ -409,6 +461,27 @@ async fn measure_period_linkage_in_a_crowd() {
             6..=20 => 2,
             _ => 1,
         });
-        arm(pairs, seeds).await;
+        arm(pairs, seeds, false).await;
+    }
+}
+
+/// TASK-848, the case the crowd arms leave out: one pair writes every
+/// [`DENSE_GAP`] across the boundary while the other pairs keep their
+/// Poisson stream (mean [`MEAN_GAP`]). Arms of N = 5, 20, 100 pairs with the
+/// dense one among them (`ARMS`, `SEEDS`); the probe is the dense pair, one
+/// a seed. Power, before the run: chance is 1/N, and 10 seeds tell 50 %
+/// from it (N = 20: P(≥ 3 of 10 right | 5 %) = 0.012, P(≥ 3 | 50 %) =
+/// 0.95; N = 5: P(≥ 6 | 20 %) = 0.006), 5 seeds at N = 100 (P(≥ 2 | 1 %) =
+/// 0.001, P(≥ 2 | 50 %) = 0.81). Prints the fractions; no verdict here.
+#[tokio::test(start_paused = true)]
+#[ignore = "bench: tens of minutes of wall time; prints LINKAGE lines"]
+async fn measure_a_dense_pair_in_a_quiet_crowd() {
+    let arms = std::env::var("ARMS").unwrap_or_else(|_| "5,20,100".into());
+    for pairs in arms.split(',').filter_map(|a| a.trim().parse::<u32>().ok()) {
+        let seeds = env_u64("SEEDS").unwrap_or(match pairs {
+            0..=20 => 10,
+            _ => 5,
+        });
+        arm(pairs, seeds, true).await;
     }
 }
