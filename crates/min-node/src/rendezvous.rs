@@ -55,6 +55,22 @@ pub fn pair_address(
 
 pub use min_crypto::rendezvous::RENDEZVOUS_PERIOD_SECS;
 
+/// TASK-849 (decision 2026-12-20): how long before a rendezvous
+/// period ends a node stops putting the period's addresses on the air. From
+/// then on it speaks the next period's ([`speaking_period`]), which its
+/// contacts already listen on ([`listened_periods`]), and its pair Links of
+/// the ending period close as soon as nothing is under way on them — so no
+/// frame of such a Link, its `LINKCLOSE` included, goes out after the
+/// period. Two Link watchdog ticks (`WATCHDOG_MAX_SLEEP`, 5 s), the tick the
+/// close runs on.
+pub const SPEAK_AHEAD_SECS: u64 = 10;
+
+/// TASK-849: the period whose addresses a node speaks at `unix_secs`: the
+/// next one from [`SPEAK_AHEAD_SECS`] before a period ends.
+pub fn speaking_period(unix_secs: u64) -> u64 {
+    rendezvous_period(unix_secs.saturating_add(SPEAK_AHEAD_SECS))
+}
+
 /// Width of the core public key an address answers with.
 pub const RENDEZVOUS_KEY_LEN: usize = 64;
 
@@ -601,10 +617,11 @@ impl Rendezvous {
     /// the secret `addr` was derived from: the current one, or the one kept
     /// beside it when the contact was sought there ([`Rendezvous::seek`]).
     pub fn pair_at(&self, peer: &[u8; ADDRESS_LEN], addr: &[u8; ADDRESS_LEN]) -> Option<PairLink> {
-        let (secret, _) = self.secret_at(peer, addr)?;
+        let (secret, period) = self.secret_at(peer, addr)?;
         Some(PairLink {
             peer: Some(*peer),
             secret: secret.clone(),
+            period,
         })
     }
 
@@ -615,6 +632,7 @@ impl Rendezvous {
         Some(PairLink {
             peer: listened.peer,
             secret: listened.secret.clone(),
+            period: listened.period,
         })
     }
 
@@ -623,7 +641,7 @@ impl Rendezvous {
     /// secret, and the packet names the contact's own address.
     pub fn wire_address(&self, peer: &[u8; ADDRESS_LEN]) -> Option<[u8; ADDRESS_LEN]> {
         let secret = &self.secrets.get(peer)?.current;
-        let period = rendezvous_period(self.clock.unix_secs());
+        let period = speaking_period(self.clock.unix_secs());
         Some(memo_addr(&self.memo, secret, peer, period))
     }
 
@@ -705,7 +723,7 @@ impl Rendezvous {
     /// `LinkProof`. `None` when the pair has no secret.
     pub fn dial(&self, peer: &[u8; ADDRESS_LEN]) -> Option<Dial> {
         let secret = &self.secrets.get(peer)?.current;
-        let period = rendezvous_period(self.clock.unix_secs());
+        let period = speaking_period(self.clock.unix_secs());
         Some(Dial {
             addr: memo_addr(&self.memo, secret, peer, period),
             key: key(secret, peer, period).public_bytes(),
@@ -739,7 +757,7 @@ impl Rendezvous {
             Some(kept) if self.beside_next.contains(peer) => (kept, true),
             _ => (&secrets.current, false),
         };
-        let period = rendezvous_period(self.clock.unix_secs());
+        let period = speaking_period(self.clock.unix_secs());
         let addr = memo_addr(&self.memo, secret, peer, period);
         self.sought
             .retain(|_, s| s.period.saturating_add(1) >= period);
@@ -799,7 +817,7 @@ impl Rendezvous {
     pub fn seek_for_packet(&mut self, peer: &[u8; ADDRESS_LEN]) -> Option<[u8; ADDRESS_LEN]> {
         let now = Instant::now();
         let secret = &self.secrets.get(peer)?.current;
-        let period = rendezvous_period(self.clock.unix_secs());
+        let period = speaking_period(self.clock.unix_secs());
         let addr = memo_addr(&self.memo, secret, peer, period);
         self.reached.retain(|_, p| p.saturating_add(1) >= period);
         if self.reached.contains_key(&addr) {
@@ -838,7 +856,7 @@ impl Rendezvous {
     ) -> Option<[u8; ADDRESS_LEN]> {
         let now = Instant::now();
         let secret = &self.secrets.get(peer)?.current;
-        let period = rendezvous_period(self.clock.unix_secs());
+        let period = speaking_period(self.clock.unix_secs());
         let addr = memo_addr(&self.memo, secret, peer, period);
         let for_link = match self.sought.get(&addr) {
             Some(sought) if now.duration_since(sought.asked_at) < in_flight => return None,

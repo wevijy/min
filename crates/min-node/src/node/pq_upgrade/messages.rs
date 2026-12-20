@@ -530,6 +530,7 @@ fn pair_admits(
                 link_id,
                 peer,
                 &pair.secret,
+                pair.period,
                 identity,
                 clock,
                 me,
@@ -556,6 +557,7 @@ fn pair_admits(
         crate::link::state::PairLink {
             peer: Some(peer),
             secret: pair.secret,
+            period: pair.period,
         },
     );
     // The owner of the card has no row for whoever took it: without one it
@@ -594,6 +596,7 @@ fn adopt_card_locked(
     link_id: [u8; 16],
     peer: [u8; ADDRESS_LEN],
     secret: &min_store::rendezvous::RendezvousSecret,
+    period: u64,
     identity: &min_identity::PublicIdentity,
     clock: Clock,
     me: &PrivateIdentity,
@@ -633,6 +636,7 @@ fn adopt_card_locked(
         crate::link::state::PairLink {
             peer: Some(peer),
             secret: secret.clone(),
+            period,
         },
     );
     if let Err(e) = crate::pq_bundle_session::bind_proved_identity(

@@ -12,14 +12,23 @@
 //! alternating. The control arm stops writing [`PAUSE`] either side of the
 //! boundary. A third arm has no chat: a file of [`FILE_BYTES`] starts
 //! [`FILE_LEAD`] before the boundary and is still crossing it — the case
-//! the Link is kept open for by design (nothing under way, TASK-600).
+//! the Link is kept open for by design (nothing under way, TASK-600). A
+//! fourth arm writes one text early and one [`LATE_LEAD`] before the
+//! boundary, inside the last [`SPEAK_AHEAD_SECS`] of the period (TASK-849).
 //!
-//! Instrument: the air is tapped from the start; at the boundary the frames
-//! so far are taken and the tap starts again. Each frame addressed to a
-//! Link (`min_packet::link_target`) gives its `link_id`; an id in both sets
-//! crossed the boundary. The frames of such an id after the boundary are
-//! counted by mechanism (`WireCtx`). The texts each side received show the
-//! chat went through.
+//! Instrument: the air is tapped from the start and taken at three marks:
+//! [`SPEAK_AHEAD_SECS`] before the boundary, at it, and at the end. Each
+//! frame addressed to a Link (`min_packet::link_target`) gives its
+//! `link_id`, each `LinkRequest` the id it raises and the address it names.
+//! A Link of the old period's address is one heard before the first mark,
+//! or raised after it on an address asked before it; one of them heard
+//! after the boundary crossed it. The frames of such an id after the
+//! boundary are counted by mechanism (`WireCtx`). The texts each side
+//! received show the chat went through.
+//!
+//! Until TASK-849 the instrument split the air at the boundary alone: a
+//! Link raised in the last seconds on the next period's address read as a
+//! crossing then.
 
 #![allow(clippy::print_stdout)]
 
@@ -28,6 +37,7 @@ use std::time::Duration;
 
 use min_node::config::Config;
 use min_node::events::FileTransferStatus;
+use min_node::rendezvous::SPEAK_AHEAD_SECS;
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::trace::PktCtx;
 use min_sim::{
@@ -49,9 +59,15 @@ const GAP: Duration = Duration::from_secs(2);
 const PAUSE: Duration = Duration::from_secs(60);
 /// The end of the run.
 const END: Duration = Duration::from_secs(400);
-/// The file of the third arm, and how long before the boundary it is sent.
-const FILE_BYTES: u64 = 8 << 20;
-const FILE_LEAD: Duration = Duration::from_secs(5);
+/// The file of the third arm, and how long before the boundary it is sent:
+/// before the last [`SPEAK_AHEAD_SECS`], so its Link is on the old period's
+/// address, and big enough to be still crossing at the boundary.
+const FILE_BYTES: u64 = 32 << 20;
+const FILE_LEAD: Duration = Duration::from_secs(15);
+/// The late text of [`Arm::LastSeconds`], before the boundary: inside the
+/// last [`SPEAK_AHEAD_SECS`], and after the watchdog tick (5 s) that closes
+/// the old Link.
+const LATE_LEAD: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Arm {
@@ -61,6 +77,8 @@ enum Arm {
     Pause,
     /// No texts; a file crosses the boundary.
     FileAcross,
+    /// One text at [`CHAT_FROM`], one [`LATE_LEAD`] before the boundary.
+    LastSeconds,
 }
 
 fn hidden(_: NodeId) -> Config {
@@ -86,18 +104,28 @@ struct Outcome {
     link_frames: (usize, usize),
     /// Distinct `link_id`s before and after.
     links: (usize, usize),
-    /// `link_id`s on the air on both sides of the boundary.
+    /// Links counted as of the old period's address.
+    old: usize,
+    /// Links of the old period's address on the air after the boundary.
     shared: usize,
     /// Frames of a shared `link_id` after the boundary, by mechanism.
     shared_after: BTreeMap<String, usize>,
     /// The file arm: the recipient's `Done`, virtual ms since the start.
     file_done_ms: Option<u64>,
+    /// When B received its last text, virtual ms since the start.
+    last_text_ms: Option<u64>,
+    /// `LinkRequest`s raised between the first mark and the boundary, and
+    /// of them those on an address asked before the first mark.
+    late_requests: (usize, usize),
 }
 
 /// Counts a text received, answers a file's ask, notes its `Done`.
 async fn note(run: &min_sim::SimRun, o: &mut Outcome, node: NodeId, at_ms: u64, ev: NodeEvent) {
     match ev {
-        NodeEvent::LxmfReceived { .. } if node == B => o.received.0 += 1,
+        NodeEvent::LxmfReceived { .. } if node == B => {
+            o.received.0 += 1;
+            o.last_text_ms = Some(at_ms);
+        }
         NodeEvent::LxmfReceived { .. } if node == A => o.received.1 += 1,
         NodeEvent::FileTransfer { file_id, status } if node == B => match status {
             FileTransferStatus::AskToDownload | FileTransferStatus::AskSlow { .. } => {
@@ -147,9 +175,22 @@ async fn run_scene(arm: Arm) -> Outcome {
         // The file goes as a message with its reference.
         o.sent.0 += 1;
     }
+    if arm == Arm::LastSeconds {
+        for at in [CHAT_FROM, BOUNDARY - LATE_LEAD] {
+            schedule.push(ScheduledEvent {
+                at_ms: at.as_millis() as u64,
+                action: ScheduledAction::Send {
+                    who: A,
+                    to: B,
+                    payload_bytes: 64,
+                },
+            });
+            o.sent.0 += 1;
+        }
+    }
     let mut at = CHAT_FROM;
     let mut turn = 0u32;
-    while arm != Arm::FileAcross && at < CHAT_TO {
+    while matches!(arm, Arm::Chat | Arm::Pause) && at < CHAT_TO {
         let quiet = arm == Arm::Pause && at + PAUSE > BOUNDARY && at < BOUNDARY + PAUSE;
         if !quiet {
             let (who, to) = if turn % 2 == 0 { (A, B) } else { (B, A) };
@@ -192,21 +233,22 @@ async fn run_scene(arm: Arm) -> Outcome {
     })
     .expect("spawn");
     run.net.tap_wire();
-    let mut before = Vec::new();
-    for until in [BOUNDARY, END] {
+    let mark = BOUNDARY - Duration::from_secs(SPEAK_AHEAD_SECS);
+    let mut taps = Vec::new();
+    for until in [mark, BOUNDARY, END] {
         let _ = tokio::time::timeout_at(start + until, async {
             while let Some((node, at_ms, ev)) = run.next_event().await {
                 note(&run, &mut o, node, at_ms, ev).await;
             }
         })
         .await;
-        if until == BOUNDARY {
-            before = run.net.tapped_wire();
-            run.net.tap_wire();
-        }
+        taps.push(run.net.tapped_wire());
+        run.net.tap_wire();
     }
-    let after = run.net.tapped_wire();
     run.shutdown().await;
+    let after = taps.pop().expect("three taps");
+    let late = taps.pop().expect("three taps");
+    let early = taps.pop().expect("three taps");
 
     let ids = |frames: &[(PktCtx, Vec<u8>)]| -> BTreeSet<[u8; min_packet::LINK_ID_LEN]> {
         frames
@@ -214,7 +256,38 @@ async fn run_scene(arm: Arm) -> Outcome {
             .filter_map(|(_, frame)| min_packet::link_target(frame))
             .collect()
     };
-    let (old, new) = (ids(&before), ids(&after));
+    let requests = |frames: &[(PktCtx, Vec<u8>)]| -> Vec<(
+        [u8; min_packet::LINK_ID_LEN],
+        [u8; min_identity::ADDRESS_LEN],
+    )> {
+        frames
+            .iter()
+            .filter(|(ctx, _)| *ctx == PktCtx::LinkRequest)
+            .filter_map(|(_, frame)| min_packet::LinkRequest::from_bytes(frame).ok())
+            .map(|lr| (min_packet::compute_link_id(&lr), lr.destination_hash))
+            .collect()
+    };
+    let old_addrs: BTreeSet<[u8; min_identity::ADDRESS_LEN]> =
+        requests(&early).into_iter().map(|(_, a)| a).collect();
+    let mut old = ids(&early);
+    old.extend(requests(&early).into_iter().map(|(id, _)| id));
+    let late_requests = requests(&late);
+    o.late_requests = (
+        late_requests.len(),
+        late_requests
+            .iter()
+            .filter(|(_, addr)| old_addrs.contains(addr))
+            .count(),
+    );
+    old.extend(
+        late_requests
+            .iter()
+            .filter(|(_, addr)| old_addrs.contains(addr))
+            .map(|(id, _)| *id),
+    );
+    o.old = old.len();
+    let before: Vec<_> = early.iter().chain(&late).cloned().collect();
+    let new = ids(&after);
     o.link_frames = (
         before
             .iter()
@@ -225,7 +298,7 @@ async fn run_scene(arm: Arm) -> Outcome {
             .filter(|(_, f)| min_packet::link_target(f).is_some())
             .count(),
     );
-    o.links = (old.len(), new.len());
+    o.links = (ids(&before).len(), new.len());
     let shared: BTreeSet<_> = old.intersection(&new).copied().collect();
     o.shared = shared.len();
     for (ctx, frame) in &after {
@@ -270,4 +343,58 @@ async fn measure_pair_link_across_a_period_boundary() {
         file.shared_after.contains_key("ResourcePart"),
         "control: the instrument saw no file crossing: {file:?}"
     );
+}
+
+/// TASK-849 AC#2 (decision 2026-12-20): a pair's Link that carries no
+/// Resource closes before its period ends, so no frame with its id, its
+/// close included, goes on the air after the boundary; the chat across the
+/// boundary all goes through. A file under way still crosses with its Link
+/// (decision 2026-11-27) — the control that the instrument sees a crossing.
+#[tokio::test(start_paused = true)]
+async fn an_active_pair_link_does_not_cross_a_rendezvous_period() {
+    let live = run_scene(Arm::Chat).await;
+    println!("TASK-849 live chat: {live:?}");
+    assert_eq!(
+        live.received, live.sent,
+        "a text did not go through: {live:?}"
+    );
+    assert!(
+        live.link_frames.0 > 0 && live.link_frames.1 > 0,
+        "no Link on the air: {live:?}"
+    );
+    assert_eq!(
+        live.shared, 0,
+        "a Link's id on the air on both sides of the boundary: {live:?}"
+    );
+    let file = run_scene(Arm::FileAcross).await;
+    println!("TASK-849 file across the boundary: {file:?}");
+    assert!(
+        file.file_done_ms.is_some(),
+        "the file did not arrive: {file:?}"
+    );
+    assert!(
+        file.shared_after.contains_key("ResourcePart"),
+        "control: the instrument saw no file crossing: {file:?}"
+    );
+}
+
+/// TASK-849: a text sent in the last [`SPEAK_AHEAD_SECS`] of a period goes to
+/// the next period's address, and the recipient, which listens on the next
+/// period too, takes it before the boundary. No Link of the old address is
+/// on the air after the boundary.
+#[tokio::test(start_paused = true)]
+async fn a_text_in_the_last_seconds_of_a_period_is_delivered() {
+    let o = run_scene(Arm::LastSeconds).await;
+    println!("TASK-849 a text in the last seconds: {o:?}");
+    assert_eq!(o.received, o.sent, "a text did not go through: {o:?}");
+    assert!(
+        o.last_text_ms
+            .is_some_and(|at| at < BOUNDARY.as_millis() as u64),
+        "the late text was not taken before the boundary: {o:?}"
+    );
+    assert!(
+        o.late_requests.0 > 0 && o.late_requests.1 == 0,
+        "the late text did not raise its Link on another address: {o:?}"
+    );
+    assert_eq!(o.shared, 0, "an old Link crossed the boundary: {o:?}");
 }

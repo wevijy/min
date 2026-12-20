@@ -203,12 +203,16 @@ pub struct PairLink {
     pub peer: Option<[u8; min_identity::ADDRESS_LEN]>,
     /// The pair's rendezvous secret the address was derived from.
     pub secret: Zeroizing<[u8; min_ratchet::link_upgrade::PAIR_SECRET_LEN]>,
+    /// TASK-849: the rendezvous period of the address; the Link closes
+    /// before it ends.
+    pub period: u64,
 }
 
 impl std::fmt::Debug for PairLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PairLink")
             .field("peer", &self.peer.map(hex::encode))
+            .field("period", &self.period)
             .finish_non_exhaustive()
     }
 }
@@ -1071,12 +1075,12 @@ impl LinkRegistry {
     }
 
     /// TASK-600: Links on a pair's rendezvous address with no period end
-    /// noted yet, and when each became active.
-    pub fn pair_links_unscheduled(&self) -> Vec<([u8; LINK_ID_LEN], Instant)> {
+    /// noted yet, and the period of each one's address (TASK-849).
+    pub fn pair_links_unscheduled(&self) -> Vec<([u8; LINK_ID_LEN], u64)> {
         self.sessions
             .iter()
-            .filter(|(id, s)| s.pq.pair.is_some() && !self.period_ends.contains_key(*id))
-            .map(|(id, s)| (*id, s.activated_at))
+            .filter(|(id, _)| !self.period_ends.contains_key(*id))
+            .filter_map(|(id, s)| Some((*id, s.pq.pair.as_ref()?.period)))
             .collect()
     }
 

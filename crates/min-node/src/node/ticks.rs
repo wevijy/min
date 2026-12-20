@@ -273,10 +273,18 @@ pub(super) async fn on_watchdog<T: Transport>(
 }
 
 /// TASK-600: a Link on a pair's rendezvous address lives no longer than the
-/// period it was raised in: past it the Link's id would tie the pair's
+/// period of its address: past it the Link's id would tie the pair's
 /// periods together on the air. It closes at the period's end, or as soon
 /// after as nothing is under way on it (decision 2026-11-27); the
 /// next send raises a new one on the new period's address.
+///
+/// TASK-849 (decision 2026-12-20): "at the end" is
+/// [`SPEAK_AHEAD_SECS`] before it, when the node starts speaking the next
+/// period's addresses: a Link closed at the end itself put its
+/// `LINKCLOSE` on the air after it, the one frame that tied the periods.
+/// A Link carrying a Resource still crosses and closes after it.
+///
+/// [`SPEAK_AHEAD_SECS`]: crate::rendezvous::SPEAK_AHEAD_SECS
 async fn close_pair_links_past_their_period<T: Transport>(
     clock: Clock,
     events_tx: &Option<EventSink>,
@@ -285,12 +293,11 @@ async fn close_pair_links_past_their_period<T: Transport>(
 ) {
     let now = clock.now();
     let now_unix = clock.unix_secs_f64();
-    for (link_id, activated) in state.link_registry.pair_links_unscheduled() {
-        let at_unix = now_unix - now.saturating_duration_since(activated).as_secs_f64();
-        let period = min_crypto::rendezvous::rendezvous_period(at_unix.max(0.0) as u64);
-        let end_unix =
-            (period + 1).saturating_mul(min_crypto::rendezvous::RENDEZVOUS_PERIOD_SECS) as f64;
-        let end = activated + Duration::from_secs_f64((end_unix - at_unix).max(0.0));
+    for (link_id, period) in state.link_registry.pair_links_unscheduled() {
+        let end_unix = (period + 1)
+            .saturating_mul(min_crypto::rendezvous::RENDEZVOUS_PERIOD_SECS)
+            .saturating_sub(crate::rendezvous::SPEAK_AHEAD_SECS) as f64;
+        let end = now + Duration::from_secs_f64((end_unix - now_unix).max(0.0));
         state.link_registry.ends_with_period(link_id, end);
     }
     for link_id in state.link_registry.period_ended(now) {
