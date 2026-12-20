@@ -92,14 +92,57 @@ set_wifi() {  # role on|off
   to_root $1 >/dev/null; return $rc
 }
 
+# Seconds until a line of <role>'s journal matching <regex> is stamped after
+# <after-ms> (a `journal_mark`); sets JSECS and JLINE (the line), exit 1 and
+# both empty on timeout. PC clock from the call, ±1 poll (0.5 s) plus an adb
+# round trip. Not for `$(…)`: the two values are the caller's.
+JSECS=""; JLINE=""
+wait_jline() {  # role regex after-ms timeout-s
+  local r=$1 rx=$2 after=${3:-0} t=$4 t0=$(now) l
+  JSECS=""; JLINE=""
+  while (( EPOCHREALTIME - t0 < t )); do
+    l=$(sh_ $r run-as $PKG tail -n 400 files/logs/diag.log 2>/dev/null \
+      | command grep -E '^[0-9]+ ' | awk -v a=${after:-0} '$1>a' | command grep -m1 -E -- "$rx")
+    if [[ -n $l ]]; then JLINE=$l; JSECS=$(secs_since $t0); return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
+jms() { print -r -- ${1%% *} }  # the ms stamp of a journal line
+
+# Min's own Bluetooth (TASK-821 K2: the debug build's StandReceiver), not the
+# system radio. `am broadcast` reports "completed" with no receiver too (a
+# release build), so the switch counts only when Min's journal writes
+# `stand: ble=<on>`; exit 1 otherwise.
+set_ble() {  # role on|off
+  local r=$1 on=false m
+  [[ $2 == on ]] && on=true
+  m=$(journal_mark $r)
+  sh_ $r am broadcast -a org.min.android.debug.STAND -n $PKG/.debug.StandReceiver \
+    --es cmd ble --ez on $on >/dev/null
+  wait_jline $r "stand: ble=$on " "$m" $(cfg ble_switch_s 15)
+}
+
+# Type <text> in the chat with <name> (Chats tab) and send it. SEC-15: an
+# unverified contact asks once, "Send anyway" answers it.
+send_text() {  # role name text
+  local r=$1
+  open_tab $r @string/tab_chats >/dev/null && ui $r tap "$2" --timeout 5 >/dev/null || return 1
+  ui $r tap @string/chat_input --timeout 5 >/dev/null && sh_ $r input text "$3" && sleep 1
+  ui $r tapdesc @string/chat_send_cd --timeout 5 >/dev/null || return 1
+  sleep 1
+  ui $r tap @string/sec_send_anyway >/dev/null
+  return 0
+}
+
 # Seconds until the row of <name> on the Contacts tab says "nearby" (any link,
-# or `ble`: over Bluetooth); empty on timeout. PC clock, ±1 dump (1–2 s).
-near_secs() {  # role name any|ble timeout-s [t0]
+# or `ble`/`wifi`: over that link); empty on timeout. PC clock, ±1 dump (1–2 s).
+near_secs() {  # role name any|ble|wifi timeout-s [t0]
   local r=$1 name=$2 how=$3 t=$4 t0=${5:-$(now)}
   open_tab $r @string/tab_nearby >/dev/null
   local refs='@string/nearby_presence_near|@string/nearby_presence_near_via'
-  if [[ $how == ble ]]; then
-    ui $r rowhas "$name" @string/nearby_presence_near_via @string/nearby_link_ble --timeout $t >/dev/null || return
+  if [[ $how == ble || $how == wifi ]]; then
+    ui $r rowhas "$name" @string/nearby_presence_near_via @string/nearby_link_$how --timeout $t >/dev/null || return
   else
     ui $r rowhas "$name" $refs --timeout $t >/dev/null || return
   fi
