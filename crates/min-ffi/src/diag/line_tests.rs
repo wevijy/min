@@ -7,7 +7,7 @@ use tracing::subscriber::with_default;
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
-use super::line::{format_event, literal_message, LINE_MAX};
+use super::line::{format_event, format_note, literal_message, LINE_MAX};
 
 fn tag(value: &str) -> String {
     format!("@<{value}>")
@@ -275,4 +275,26 @@ fn a_long_line_is_cut() {
     let long = "x".repeat(2 * LINE_MAX);
     let line = one_line(|| tracing::error!(reason = %long, "too long"));
     assert!(line.len() <= LINE_MAX, "{}", line.len());
+}
+
+/// TASK-821 K4: the stand's lines as the journal writes them. The node's
+/// arrival line (`min-node` `node/app_recv.rs`, `note_arrival`) keeps the
+/// link in its literal and the numbers as they are; the app's start line
+/// (`StandLines.appStart`) keeps the build hash because of its `g`, where a
+/// bare hash becomes a pseudonym (the live control of that rule).
+#[test]
+fn the_stand_lines_keep_what_the_stand_reads() {
+    let line = one_line(|| tracing::info!(hops = 1u8, mail_node = false, "received link=WIFI"));
+    assert!(
+        line.ends_with(": received link=WIFI hops=1 mail_node=false"),
+        "{line}"
+    );
+    assert_eq!(
+        format_note(7, 'I', "app", "app 0.2.0 (20) build g6d04e3a4b", &tag).trim_end(),
+        "7 I app: app 0.2.0 (20) build g6d04e3a4b"
+    );
+    assert_eq!(
+        format_note(7, 'I', "app", "app 0.2.0 (20) build 6d04e3a4b", &tag).trim_end(),
+        "7 I app: app 0.2.0 (20) build @<6d04e3a4b>"
+    );
 }

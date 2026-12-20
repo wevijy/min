@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.service
 
+import org.min.android.diag.LeaveReason
+import org.min.android.diag.StandLines
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.PeerLink
 
@@ -68,6 +70,10 @@ internal fun linksUp(state: NodeUiState): Set<PeerLink> {
  * not nearby, until the link it came over goes down or its lifetime passes.
  * A stranger heard that way is kept nowhere (decision 2026-10-19,
  * option "a"): the list grows with the contacts, not with the network.
+ *
+ * TASK-821 K4: every link a listed neighbour loses is a journal line
+ * ([StandLines.nearbyLeft]) with its cause, so the stand times a departure
+ * from the journal instead of polling the screen.
  *
  * Not thread-safe: the owner calls it from one thread (Main in [NodeViewModel]).
  */
@@ -148,19 +154,23 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
      * contact [hash] (a delete or block on its side), though the link stays;
      * the contact loses that link. `true` if the list changed.
      */
-    fun onContactNotNearby(hash: String, addr: String): Boolean {
+    fun onContactNotNearby(hash: String, addr: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         val h = heard[hash] ?: return false
-        val kept = h.links - linkKey(addr)
-        if (kept.size == h.links.size) return false
+        val key = linkKey(addr)
+        val gone = h.links[key] ?: return false
+        val kept = h.links - key
         if (kept.isEmpty()) heard.remove(hash) else heard[hash] = Heard(h.name, kept)
+        StandLines.nearbyLeft(hash, gone.kind, LeaveReason.UNPAIRED, nowMs - gone.heardAtMs, kept.size)
         return true
     }
 
     /** A transport link went down; `true` if a listed or far peer lost it. */
-    fun onDisconnected(addr: String): Boolean = dropLinks { key, _ -> key == linkKey(addr) }
+    fun onDisconnected(addr: String, nowMs: Long = System.currentTimeMillis()): Boolean =
+        dropLinks(LeaveReason.DISCONNECT, nowMs) { key, _ -> key == linkKey(addr) }
 
     /** Drops links not heard for the lifetime; `true` if the list changed. */
-    fun expire(nowMs: Long): Boolean = dropLinks { _, link -> !link.held && nowMs - link.heardAtMs >= lifetimeMs }
+    fun expire(nowMs: Long): Boolean =
+        dropLinks(LeaveReason.LIFETIME, nowMs) { _, link -> !link.held && nowMs - link.heardAtMs >= lifetimeMs }
 
     fun remove(hash: String) {
         heard.remove(hash)
@@ -179,9 +189,9 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
      * disconnects, so its links leave here at once instead of by the
      * lifetime; `true` if the list changed.
      */
-    fun keepLinksOf(up: Set<PeerLink>): Boolean {
+    fun keepLinksOf(up: Set<PeerLink>, nowMs: Long = System.currentTimeMillis()): Boolean {
         linksUp = up
-        return dropLinks { _, link -> link.kind !in up }
+        return dropLinks(LeaveReason.TRANSPORT_OFF, nowMs) { _, link -> link.kind !in up }
     }
 
     /** The listed peers, each with its links, Wi-Fi first. */
@@ -194,18 +204,30 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
         )
     }
 
-    private fun dropLinks(gone: (String, Link) -> Boolean): Boolean =
-        dropLinks(heard, gone) or dropLinks(far, gone)
+    private fun dropLinks(reason: LeaveReason, nowMs: Long, gone: (String, Link) -> Boolean): Boolean {
+        val nearby = dropLinks(heard, gone) { hash, link, left ->
+            StandLines.nearbyLeft(hash, link.kind, reason, nowMs - link.heardAtMs, left)
+        }
+        return nearby or dropLinks(far, gone) { _, _, _ -> }
+    }
 
-    private fun dropLinks(from: MutableMap<String, Heard>, gone: (String, Link) -> Boolean): Boolean {
+    /** [dropped] hears each link that goes, with the links its peer keeps. */
+    private fun dropLinks(
+        from: MutableMap<String, Heard>,
+        gone: (String, Link) -> Boolean,
+        dropped: (hash: String, link: Link, linksLeft: Int) -> Unit,
+    ): Boolean {
         var changed = false
         val each = from.entries.iterator()
         while (each.hasNext()) {
             val entry = each.next()
-            val kept = entry.value.links.filterNot { (key, link) -> gone(key, link) }
-            if (kept.size == entry.value.links.size) continue
+            val hash = entry.key
+            val links = entry.value.links
+            val kept = links.filterNot { (key, link) -> gone(key, link) }
+            if (kept.size == links.size) continue
             changed = true
             if (kept.isEmpty()) each.remove() else entry.setValue(Heard(entry.value.name, kept))
+            links.forEach { (key, link) -> if (key !in kept) dropped(hash, link, kept.size) }
         }
         return changed
     }

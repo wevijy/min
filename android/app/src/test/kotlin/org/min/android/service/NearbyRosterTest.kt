@@ -5,6 +5,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.diag.DiagTree
+import timber.log.Timber
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.PeerLink
 
@@ -342,5 +344,75 @@ class NearbyRosterTest {
             emptySet<PeerLink>(),
             linksUp(NodeUiState(wifiOn = true, bleOn = true, nodeRunning = false)),
         )
+    }
+
+    /** TASK-821 K4: the departure lines this roster writes, as [DiagTree] passes them on. */
+    private fun departures(body: () -> Unit): List<String> {
+        val self = Thread.currentThread()
+        val lines = mutableListOf<String>()
+        val tree = DiagTree { _, _, text -> if (Thread.currentThread() === self) lines += text }
+        Timber.plant(tree)
+        try {
+            body()
+        } finally {
+            Timber.uproot(tree)
+        }
+        return lines
+    }
+
+    /**
+     * TASK-821 K4: each link a listed neighbour loses is one line with its
+     * cause and how long after the last card it went; `links=0` is the
+     * neighbour leaving the list.
+     */
+    @Test
+    fun a_neighbour_losing_its_links_writes_one_line_per_link_with_the_cause() {
+        val roster = NearbyRoster()
+        roster.hear(announce(ANYA, 0, WIFI, PeerLink.WIFI), T0)
+        roster.hear(announce(ANYA, 0, BLE, PeerLink.BLE), T0 + 1_000)
+        val lines = departures {
+            roster.onDisconnected(WIFI_GONE, T0 + 23_000)
+            roster.expire(T0 + 1_000 + NEARBY_LIFETIME_MS)
+        }
+        assertEquals(
+            listOf(
+                "nearby left $ANYA link=WIFI reason=DISCONNECT after_ms=23000 links=1",
+                "nearby left $ANYA link=BLE reason=LIFETIME after_ms=$NEARBY_LIFETIME_MS links=0",
+            ),
+            lines,
+        )
+        assertEquals("the lines and the list agree", 0, roster.listed(ANYA))
+    }
+
+    @Test
+    fun a_transport_switched_off_and_a_pair_withdrawn_name_their_cause() {
+        val roster = NearbyRoster()
+        roster.hear(announce(ANYA, 0, BLE, PeerLink.BLE), T0)
+        roster.onContactNearby(MISHA, "Миша", BLE_2, PeerLink.BLE, T0)
+        val lines = departures {
+            roster.onContactNotNearby(MISHA, BLE_2, T0 + 5)
+            roster.keepLinksOf(setOf(PeerLink.WIFI), T0 + 7)
+        }
+        assertEquals(
+            listOf(
+                "nearby left $MISHA link=BLE reason=UNPAIRED after_ms=5 links=0",
+                "nearby left $ANYA link=BLE reason=TRANSPORT_OFF after_ms=7 links=0",
+            ),
+            lines,
+        )
+    }
+
+    /** Neither a stranger nor a contact heard through a node is on Nearby: no line. */
+    @Test
+    fun a_peer_not_on_nearby_writes_no_departure() {
+        val roster = NearbyRoster()
+        roster.hearContact(announce(MISHA, 2, NODE, PeerLink.TCP), T0)
+        roster.hearStranger(announce(ANYA, 0, BLE, PeerLink.BLE), T0)
+        assertEquals("execution proof: Misha is online through the node", setOf(MISHA), roster.farKeys)
+        val lines = departures {
+            assertTrue("the node link going down changed the list", roster.onDisconnected(NODE, T0 + 1))
+            roster.onDisconnected(BLE, T0 + 1)
+        }
+        assertEquals(emptyList<String>(), lines)
     }
 }

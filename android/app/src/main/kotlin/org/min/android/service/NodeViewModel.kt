@@ -3,6 +3,7 @@ package org.min.android.service
 
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import androidx.annotation.StringRes
 import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.AndroidViewModel
@@ -43,6 +44,7 @@ import org.min.android.store.PropagationNodeInfo
 import org.min.android.store.PropagationNodeStore
 import org.min.android.security.sealedContactPrefs
 import org.min.android.di.AppContainer
+import org.min.android.diag.StandLines
 import org.min.android.R
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
@@ -296,6 +298,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // Nearby here, from the toggles the switch sets (in the app or in the shade).
         viewModelScope.launch {
             _state.map(::linksUp).distinctUntilChanged().collect { up ->
+                StandLines.linksUp(up)
                 if (nearbyRoster.keepLinksOf(up)) publish()
             }
         }
@@ -758,8 +761,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadHistory(only: String? = null) {
         val identity = getApplication<MinApp>().activeIdentity ?: return
         val load = viewModelScope.launch(Dispatchers.IO) {
+            // TASK-821 K4: the last read's start, after any wait for the unlock.
+            var readAt = 0L
+            var readMs = 0L
             val items = loadOnceUnlocked(getApplication<MinApp>().dekUnlocks) {
+                readAt = SystemClock.elapsedRealtime()
                 getApplication<MinApp>().nodeRepository.history(identity, HISTORY_LIMIT)
+                    .also { readMs = SystemClock.elapsedRealtime() - readAt }
             } ?: return@launch
             // MSGR-BLOCK: hydrate state.blocked from the persistent pref +
             // filter right away — a blocked peer does not get into
@@ -841,6 +849,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             seedContactChats(chatMap, seeded, blockedContacts, ::nameFor)
             contacts.refreshContacts()
             publish()
+            if (only == null) StandLines.history(items.size, SystemClock.elapsedRealtime() - readAt, readMs)
             }
         }
         if (only == null) historyLoad = load

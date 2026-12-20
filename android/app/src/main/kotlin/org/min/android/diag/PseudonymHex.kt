@@ -8,8 +8,9 @@ package org.min.android.diag
  * [DiagTree.HIDDEN_ARG], so lines about one BLE link could not be told from
  * lines about another.
  *
- * Only built from a MAC address: twelve hex digits, which the scrub takes as
- * an identifier whatever the digits are.
+ * Built from a MAC address ([ofMac]) or a destination hash ([ofHash]): at
+ * least twelve hex digits, which the scrub takes as an identifier whatever
+ * the digits are.
  */
 class PseudonymHex private constructor(private val hex: String) {
 
@@ -22,6 +23,16 @@ class PseudonymHex private constructor(private val hex: String) {
         fun ofMac(mac: String?): Any {
             val hex = mac?.filter { it != ':' }?.lowercase() ?: return DiagTree.HIDDEN_ARG
             val whole = hex.length == MAC_HEX_DIGITS && hex.all { it in '0'..'9' || it in 'a'..'f' }
+            return if (whole) PseudonymHex(hex) else DiagTree.HIDDEN_ARG
+        }
+
+        /**
+         * TASK-821 K4: a destination hash in hex, as the node events carry
+         * it; anything shorter than [MAC_HEX_DIGITS] or not hex hides.
+         */
+        fun ofHash(hash: String?): Any {
+            val hex = hash?.lowercase() ?: return DiagTree.HIDDEN_ARG
+            val whole = hex.length >= MAC_HEX_DIGITS && hex.all { it in '0'..'9' || it in 'a'..'f' }
             return if (whole) PseudonymHex(hex) else DiagTree.HIDDEN_ARG
         }
     }
