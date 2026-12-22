@@ -66,9 +66,21 @@ sealed interface NfcNotice {
 
     /**
      * TASK-584: a pasted link's card passed every check and nothing of it
-     * was written; "Add [name]?" asks the user before the import.
+     * was written; "Add [name]?" asks the user before the import. [link] is
+     * the text it was read from; [blocked] — the user blocked its owner.
      */
-    class LinkPeeked(val name: String, val hashHex: String) : NfcNotice
+    class LinkPeeked(
+        val link: String,
+        val name: String,
+        val hashHex: String,
+        val blocked: Boolean = false,
+    ) : NfcNotice
+
+    /**
+     * TASK-863: the link's owner is a contact the user blocked. Taking the
+     * card in would give them back the way to this phone that blocking erased.
+     */
+    data object BlockedContact : NfcNotice
 
     /** The other phone is not on the exchange screen (or, on an older build, has not pressed "Show"). */
     data object NotArmed : NfcNotice
@@ -455,7 +467,10 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { app.nodeRepository.introCardPeek(identity, card) }
             }
             peer.fold(
-                onSuccess = { p -> _state.update { it.copy(notice = NfcNotice.LinkPeeked(p.displayName, p.destHashHex)) } },
+                onSuccess = { p ->
+                    val peeked = NfcNotice.LinkPeeked(raw, p.displayName, p.destHashHex, contacts.isBlocked(p.destHashHex))
+                    _state.update { it.copy(notice = peeked) }
+                },
                 onFailure = { e ->
                     Timber.w(e, "link: card rejected")
                     _state.update { it.copy(notice = importFailureNotice(e)) }

@@ -109,7 +109,7 @@ class LinkContactConfirmTest {
         paste()
         assertEquals(listOf(CardSheetEffect.PeekLink(link)), host.effects)
 
-        compose.runOnIdle { host.dispatch(CardSheetEvent.LinkRead("Bob", bob)) }
+        compose.runOnIdle { host.dispatch(CardSheetEvent.LinkRead(link, "Bob", bob)) }
         compose.onNodeWithText(app.getString(R.string.intro_link_confirm, "Bob")).assertExists()
         compose.onNodeWithText(app.getString(R.string.intro_link_confirm_id, shortId(bob))).assertExists()
         compose.onNodeWithText(app.getString(R.string.card_link_paused)).assertExists()

@@ -180,6 +180,7 @@ internal fun ScanFailure(notice: NfcNotice, source: CardSource) {
     val text = when (notice) {
         is NfcNotice.Expired -> stringResource(R.string.nfc_err_expired)
         is NfcNotice.OwnCard -> stringResource(R.string.nfc_err_own)
+        is NfcNotice.BlockedContact -> stringResource(R.string.intro_link_blocked)
         is NfcNotice.ImportFailed -> stringResource(R.string.nfc_err_import)
         is NfcNotice.NeedsNewerApp -> stringResource(R.string.err_needs_newer_app)
         is NfcNotice.ExportFailed -> stringResource(exportFailureText(notice))

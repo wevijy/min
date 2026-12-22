@@ -75,7 +75,7 @@ class CardSheetModelTest {
         val (asking, effects) = run(
             CardSheetState(CardSheetMode.SCAN),
             CardSheetEvent.Paste(link),
-            CardSheetEvent.LinkRead("Bob", bob),
+            CardSheetEvent.LinkRead(link, "Bob", bob),
         )
         assertEquals(CardLink.Confirm(link, "Bob", bob), asking.link)
         assertEquals("the link is checked, nothing written", listOf(CardSheetEffect.PeekLink(link)), effects)
@@ -94,7 +94,7 @@ class CardSheetModelTest {
         val (state, effects) = run(
             CardSheetState(CardSheetMode.SCAN),
             CardSheetEvent.Paste(link),
-            CardSheetEvent.LinkRead("Bob", bob),
+            CardSheetEvent.LinkRead(link, "Bob", bob),
             CardSheetEvent.ConfirmLink,
             CardSheetEvent.LinkRefused(NfcNotice.Expired),
         )
@@ -111,7 +111,7 @@ class CardSheetModelTest {
         val (state, effects) = run(
             CardSheetState(CardSheetMode.SCAN),
             CardSheetEvent.Paste(link),
-            CardSheetEvent.LinkRead("Bob", bob, known = true),
+            CardSheetEvent.LinkRead(link, "Bob", bob, known = true),
         )
         assertEquals(CardLink.Added(link, "Bob", bob), state.link)
         assertNull(effects.filterIsInstance<CardSheetEffect.AddContact>().firstOrNull())
@@ -127,7 +127,7 @@ class CardSheetModelTest {
         val (_, effects) = run(
             CardSheetState(CardSheetMode.SCAN),
             CardSheetEvent.Paste(link),
-            CardSheetEvent.LinkRead("Bob", bob, known = true),
+            CardSheetEvent.LinkRead(link, "Bob", bob, known = true),
         )
         assertEquals(listOf(CardSheetEffect.PeekLink(link), CardSheetEffect.ImportLink(link)), effects)
     }
@@ -137,7 +137,7 @@ class CardSheetModelTest {
         val (asking, imported) = run(
             CardSheetState(CardSheetMode.SCAN),
             CardSheetEvent.Paste(link),
-            CardSheetEvent.LinkRead("Bob", bob),
+            CardSheetEvent.LinkRead(link, "Bob", bob),
             CardSheetEvent.CardImported(bob, CardSource.LINK),
         )
         assertEquals("the check seeds nothing", listOf(CardSheetEffect.PeekLink(link)), imported)
@@ -159,7 +159,7 @@ class CardSheetModelTest {
         val (state, effects) = run(
             CardSheetState(CardSheetMode.SCAN),
             CardSheetEvent.Paste(link),
-            CardSheetEvent.LinkRead("Bob", bob),
+            CardSheetEvent.LinkRead(link, "Bob", bob),
             CardSheetEvent.ClearLink,
             CardSheetEvent.Back,
         )
@@ -190,7 +190,7 @@ class CardSheetModelTest {
             CardSheetState(CardSheetMode.SCAN),
             CardSheetEvent.Paste(link),
             CardSheetEvent.ClearLink,
-            CardSheetEvent.LinkRead("Bob", bob),
+            CardSheetEvent.LinkRead(link, "Bob", bob),
             CardSheetEvent.ConfirmLink,
         )
         assertEquals(CardLink.Empty, state.link)
@@ -209,6 +209,39 @@ class CardSheetModelTest {
     }
 
     /**
+     * TASK-863: blocking erases the pair's secret, and the next card would
+     * bring it back. A blocked contact's link writes nothing; the same link
+     * of a contact not blocked does (live control).
+     */
+    @Test
+    fun a_link_of_a_blocked_contact_is_not_taken_in() {
+        fun effectsOf(blocked: Boolean): Pair<CardLink, List<CardSheetEffect>> {
+            val answer = linkAnswer(NfcNotice.LinkPeeked(link, "Bob", bob, blocked)) { "Bob" }!!
+            val (state, effects) = run(CardSheetState(CardSheetMode.SCAN), CardSheetEvent.Paste(link), answer)
+            return state.link to effects
+        }
+        val (shown, effects) = effectsOf(blocked = true)
+        assertEquals(CardLink.Refused(link, NfcNotice.BlockedContact), shown)
+        assertEquals(listOf<CardSheetEffect>(CardSheetEffect.PeekLink(link)), effects)
+        assertEquals(CardSheetEffect.ImportLink(link), effectsOf(blocked = false).second.last())
+    }
+
+    /**
+     * TASK-863: a saved contact's card is taken in without asking, so the
+     * answer about a link pasted before must not let this one in.
+     */
+    @Test
+    fun the_answer_about_another_link_takes_nothing_in() {
+        val (state, effects) = run(
+            CardSheetState(CardSheetMode.SCAN),
+            CardSheetEvent.Paste(link),
+            CardSheetEvent.LinkRead("min://intro/other", "Bob", bob, known = true),
+        )
+        assertEquals(CardLink.Reading(link), state.link)
+        assertEquals(listOf<CardSheetEffect>(CardSheetEffect.PeekLink(link)), effects)
+    }
+
+    /**
      * TASK-632: the link of a saved contact said «Other is in your contacts»
      * — the name its card carried — while the contact is saved as «Peer». The
      * sheet names a saved contact by the name it is shown by; a stranger and
@@ -216,19 +249,19 @@ class CardSheetModelTest {
      */
     @Test
     fun the_link_of_a_saved_contact_names_its_saved_name() {
-        val peeked = NfcNotice.LinkPeeked("Other", bob)
+        val peeked = NfcNotice.LinkPeeked(link, "Other", bob)
         assertEquals(
-            CardSheetEvent.LinkRead("Peer", bob, known = true),
+            CardSheetEvent.LinkRead(link, "Peer", bob, known = true),
             linkAnswer(peeked) { "Peer" },
         )
         assertEquals(
             "a contact saved without a name",
-            CardSheetEvent.LinkRead("Other", bob, known = true),
+            CardSheetEvent.LinkRead(link, "Other", bob, known = true),
             linkAnswer(peeked) { "" },
         )
         assertEquals(
             "a stranger",
-            CardSheetEvent.LinkRead("Other", bob, known = false),
+            CardSheetEvent.LinkRead(link, "Other", bob, known = false),
             linkAnswer(peeked) { null },
         )
     }

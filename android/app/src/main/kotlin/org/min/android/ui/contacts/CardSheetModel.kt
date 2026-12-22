@@ -54,8 +54,13 @@ internal sealed interface CardSheetEvent {
     data object OpenTap : CardSheetEvent
     data object Back : CardSheetEvent
     data class Paste(val raw: String) : CardSheetEvent
-    /** The link's card is good; [known] — its owner is a saved contact already. */
-    data class LinkRead(val name: String, val hash: String, val known: Boolean = false) : CardSheetEvent
+    /** The card of [link] is good; [known] — its owner is a saved contact already. */
+    data class LinkRead(
+        val link: String,
+        val name: String,
+        val hash: String,
+        val known: Boolean = false,
+    ) : CardSheetEvent
     data class LinkRefused(val reason: NfcNotice) : CardSheetEvent
     data object ClearLink : CardSheetEvent
     data object ConfirmLink : CardSheetEvent
@@ -100,7 +105,8 @@ internal fun reduce(state: CardSheetState, event: CardSheetEvent): CardSheetStep
                 CardSheetStep(state.copy(link = CardLink.Reading(event.raw)), CardSheetEffect.PeekLink(event.raw))
             }
         is CardSheetEvent.LinkRead ->
-            if (link is CardLink.Reading) {
+            // The answer about a link pasted before this one says nothing of this one.
+            if (link is CardLink.Reading && link.text == event.link) {
                 if (event.known) {
                     // TASK-863: the user added this person before, so nothing is
                     // asked — but the card is taken in: a pair whose one-time link
