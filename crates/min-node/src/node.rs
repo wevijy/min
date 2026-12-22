@@ -60,6 +60,7 @@ mod delivery;
 mod event_sink;
 mod file_pull;
 mod file_put;
+mod first_session;
 mod group_meta_recv;
 mod group_meta_send;
 mod held_queues;
@@ -1429,6 +1430,7 @@ pub async fn node_loop<T: Transport>(
             on_sync_debt(&env, &transport, &mut state).await;
             visible::tick(&transport, &events_tx, &mut state).await;
             nearby::tick(&transport, &mut state).await;
+            first_session::tick(&transport, &mut state).await;
         }
 
         _ = watchdog_tick.tick() => {

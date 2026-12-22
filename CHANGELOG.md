@@ -19,6 +19,8 @@ a user or a packager would care about.
 
 ### Fixed
 
+- A contact added from a card is shown as nearby as soon as you are next to each other, without a first message.
+- "N more Min devices nearby" counted connections, so two phones could read as six: the app now says only that other Min devices are nearby.
 - The "read" tick now reaches the sender when the contact was added only from a card (link, QR or a tap of the phones), with no earlier chat.
 - A first message to a new contact no longer stalls for minutes when the link drops for a few seconds while the secure session is being set up.
 - A message lost right after the secure session with a contact comes up is sent again within about 40 seconds, not after four minutes.

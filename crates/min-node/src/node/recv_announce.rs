@@ -144,7 +144,10 @@ pub(super) async fn on_announce<T: Transport>(
         {
             // TASK-602: a packet outside a Link asked only so that the relays
             // learn the key; nothing is raised for it.
-            if found.for_link {
+            // TASK-860: or the quiet one to the neighbours, for a card contact.
+            if found.for_link
+                || super::first_session::raises(&found, &from, announce.relayed, state)
+            {
                 super::secure_establish::rendezvous_found(found, me, transport, events_tx, state)
                     .await;
             }

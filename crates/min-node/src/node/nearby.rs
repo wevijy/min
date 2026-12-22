@@ -173,6 +173,8 @@ pub(crate) struct Nearby {
     checked: VecDeque<Instant>,
     /// TASK-854: the pairs as the last [`tick`] saw them, and since when.
     seen: Option<(Basis, tokio::time::Instant)>,
+    /// TASK-860: the contacts asked for to raise their first session.
+    pub(super) first_sessions: super::first_session::FirstSessions,
 }
 
 impl Nearby {

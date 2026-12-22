@@ -194,7 +194,10 @@ improving on the analysis is:
   connection. Recognition needs the pair's secret on both sides, so a
   contact deleted or blocked on either side stops it both ways. A pair still on the secret of the
   card it met by is not marked until it moves to a secret of its own in its first session: anyone
-  who saw the card, every holder of a public link among them, knows that secret. A relay that carries the
+  who saw the card, every holder of a public link among them, knows that secret. When the two are
+  next to each other, that session comes up before either writes: the node asks its direct Wi-Fi and
+  Bluetooth neighbours for the contact, so the owner of a card in the same room learns who took it —
+  a public link's owner too — while one further away learns it only from the first message. A relay that carries the
   exchange between two distant phones would make them see each other as
   near. A changing address for strangers
   (`ADDRESS-ROTATION-FOR-STRANGERS`) and consent before a stranger's

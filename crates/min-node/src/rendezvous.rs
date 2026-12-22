@@ -116,6 +116,16 @@ struct Sought {
     /// TASK-595: the address is derived from the secret the pair keeps
     /// beside its current one, not from the current.
     beside: bool,
+    /// TASK-860: only the direct neighbours were asked. Such a request
+    /// stands in for no other: a message still has its own sent everywhere.
+    near_only: bool,
+}
+
+impl Sought {
+    /// Whether a request sent everywhere is younger than `window` at `now`.
+    fn in_flight(&self, now: Instant, window: Duration) -> bool {
+        !self.near_only && now.duration_since(self.asked_at) < window
+    }
 }
 
 /// TASK-604: where a Link to a contact of a pair with a secret is asked.
@@ -153,6 +163,9 @@ pub struct Found {
     /// Whether a `LinkRequest` waits for this answer. `false`: only a packet
     /// outside a Link asked, and nothing is to be raised (TASK-602).
     pub for_link: bool,
+    /// TASK-860: only the direct neighbours were asked for this answer
+    /// ([`Rendezvous::seek_near`]).
+    pub near: bool,
 }
 
 /// TASK-618 measurement lever: mailbox addresses node `who` also walks,
@@ -762,7 +775,7 @@ impl Rendezvous {
         self.sought
             .retain(|_, s| s.period.saturating_add(1) >= period);
         if let Some(sought) = self.sought.get_mut(&addr) {
-            if now.duration_since(sought.asked_at) < in_flight {
+            if sought.in_flight(now, in_flight) {
                 // A packet's request may be the one in flight: its answer
                 // must raise the Link too.
                 sought.for_link = true;
@@ -777,6 +790,7 @@ impl Rendezvous {
                 asked_at: now,
                 for_link: true,
                 beside,
+                near_only: false,
             },
         );
         Some(Seek::Ask(addr))
@@ -824,7 +838,7 @@ impl Rendezvous {
             return None;
         }
         if let Some(sought) = self.sought.get(&addr) {
-            if now.duration_since(sought.asked_at) < PACKET_SEEK_IN_FLIGHT {
+            if sought.in_flight(now, PACKET_SEEK_IN_FLIGHT) {
                 return None;
             }
         }
@@ -836,6 +850,7 @@ impl Rendezvous {
                 asked_at: now,
                 for_link: false,
                 beside: false,
+                near_only: false,
             },
         );
         Some(addr)
@@ -859,6 +874,39 @@ impl Rendezvous {
         let period = speaking_period(self.clock.unix_secs());
         let addr = memo_addr(&self.memo, secret, peer, period);
         let for_link = match self.sought.get(&addr) {
+            Some(sought) if sought.in_flight(now, in_flight) => return None,
+            // A Link's request that got no answer keeps its claim on one.
+            Some(sought) => sought.for_link,
+            None => false,
+        };
+        self.sought.insert(
+            addr,
+            Sought {
+                peer: *peer,
+                period,
+                asked_at: now,
+                for_link,
+                beside: false,
+                near_only: false,
+            },
+        );
+        Some(addr)
+    }
+
+    /// TASK-860: the address to ask the direct neighbours for `peer` on, a
+    /// contact next to this node that nothing is sent to yet. `None` when the
+    /// pair has no secret or any request younger than `in_flight` is out: an
+    /// answer to one sent everywhere does as well.
+    pub fn seek_near(
+        &mut self,
+        peer: &[u8; ADDRESS_LEN],
+        in_flight: Duration,
+    ) -> Option<[u8; ADDRESS_LEN]> {
+        let now = Instant::now();
+        let secret = &self.secrets.get(peer)?.current;
+        let period = speaking_period(self.clock.unix_secs());
+        let addr = memo_addr(&self.memo, secret, peer, period);
+        let for_link = match self.sought.get(&addr) {
             Some(sought) if now.duration_since(sought.asked_at) < in_flight => return None,
             // A Link's request that got no answer keeps its claim on one.
             Some(sought) => sought.for_link,
@@ -872,9 +920,20 @@ impl Rendezvous {
                 asked_at: now,
                 for_link,
                 beside: false,
+                near_only: true,
             },
         );
         Some(addr)
+    }
+
+    /// TASK-860: the contacts whose pair still lives on the secret of the
+    /// card it met by, but one on a revoked public card's.
+    pub fn on_card_secret(&self) -> Vec<[u8; ADDRESS_LEN]> {
+        self.secrets
+            .iter()
+            .filter(|(_, held)| held.card_born && !held.muted)
+            .map(|(peer, _)| *peer)
+            .collect()
     }
 
     /// A path answer for `addr` carrying `public_key`: the contact it finds,
@@ -891,6 +950,7 @@ impl Rendezvous {
             return None;
         }
         let (peer, period, for_link) = (sought.peer, sought.period, sought.for_link);
+        let near = sought.near_only;
         self.sought.remove(addr);
         self.reached.insert(*addr, period);
         Some(Found {
@@ -898,6 +958,7 @@ impl Rendezvous {
             addr: *addr,
             key: expected,
             for_link,
+            near,
         })
     }
 
@@ -1056,6 +1117,7 @@ mod tests {
                 addr,
                 key: answer,
                 for_link: true,
+                near: false,
             })
         );
         assert_eq!(bob.found(&addr, &answer), None, "the request is spent");
