@@ -14,7 +14,7 @@ CONNECTED='min_node::node: peer connected addr=Ble'
 scene_run() {
   local m t0 s txt T=$(cfg connect_s 120)
   local items=(478-reach 478-away 478-back 478-delivered 478-walk)
-  if ! on_phones A B; then skip_rows "нужен телефон (BLE, A и B)" $items; return; fi
+  if ! ble_ready A B; then skip_rows "нужен телефон (BLE, A и B)" $items; return; fi
   if ! has_cfg peer_A; then skip_rows "нужен --set peer_A=…" $items; return; fi
   typeset -A was
   for r in A B; do was[$r]=$(wifi_state $r); set_wifi $r off >/dev/null; done

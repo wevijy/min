@@ -16,7 +16,7 @@
 CONNECTED='min_node::node: peer connected'
 scene_run() {
   local items=(643-a-to-b 643-b-to-a) r m s txt want=$(cfg hops 1)
-  if ! on_phones A B R; then
+  if ! ble_ready A B R; then
     skip_rows "нужен телефон: A, B и ретранслятор R (ПК не мост BLE↔Wi-Fi: min-cli main.rs:92)" $items
     return
   fi

@@ -15,7 +15,7 @@ scene_run() {
     s=$(near_secs $r "$(cfg peer_$r)" any $T)
     judge 854-wifi-$r "$s" le $T "Contacts: row '$(cfg peer_$r)' nearby, s from opening the tab"
   done
-  if on_phones A B; then
+  if ble_ready A B; then
     for r in A B; do set_wifi $r off >/dev/null; done
     for r in A B; do
       s=$(near_secs $r "$(cfg peer_$r)" ble $T)

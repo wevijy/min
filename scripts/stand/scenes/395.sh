@@ -17,7 +17,7 @@ scene_run() {
   typeset -A was
   for r in A B; do was[$r]=$(wifi_state $r); done
   for mode in wifi ble; do
-    if [[ $mode == ble ]] && ! on_phones A B; then skip_rows "нужен телефон (BLE)" 395-ble; continue; fi
+    if [[ $mode == ble ]] && ! ble_ready A B; then skip_rows "нужен телефон (BLE)" 395-ble; continue; fi
     for r in A B; do set_wifi $r $([[ $mode == wifi ]] && echo on || echo off) >/dev/null; done
     vals=(); bad=0
     for i in {1..$N}; do

@@ -17,7 +17,7 @@ STOPPED='BLE radio stopped'
 LATE='BLE central: (MTU|[A-Z_]+ written|AUTH_RESPONSE|peer connected)'
 scene_run() {
   local i m stop_ms dial_ms f n late caught=0
-  if ! on_phones A B; then skip_rows "нужен телефон (BLE, A и B)" 641-14a; return; fi
+  if ! ble_ready A B; then skip_rows "нужен телефон (BLE, A и B)" 641-14a; return; fi
   typeset -A was
   for r in A B; do was[$r]=$(wifi_state $r); set_wifi $r off >/dev/null; done
   for i in {1..$(cfg n 5)}; do

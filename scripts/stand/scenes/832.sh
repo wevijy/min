@@ -20,7 +20,7 @@ wait_line() {  # role regex after-ms timeout -> seconds, empty on timeout
 }
 scene_run() {
   local m1 m2 s1 s2 r
-  if ! on_phones A B; then skip_rows "нужен телефон (BLE, A и B)" 832-caught 832-refusal 832-reconnect; return; fi
+  if ! ble_ready A B; then skip_rows "нужен телефон (BLE, A и B)" 832-caught 832-refusal 832-reconnect; return; fi
   typeset -A was
   for r in A B; do was[$r]=$(wifi_state $r); set_wifi $r off >/dev/null; done
   min_stop B; sleep 2

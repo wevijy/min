@@ -83,7 +83,7 @@ scene_run() {
   fi
   local was_b=$(wifi_state B)
   for arm in $arms; do
-    if [[ $arm == ble ]] && ! on_phones A B; then skip_rows "нужен телефон (BLE)" 424-ble; continue; fi
+    if [[ $arm == ble ]] && ! ble_ready A B; then skip_rows "нужен телефон (BLE)" 424-ble; continue; fi
     # B starts the arm gone, so the first try's return is a new connection:
     # wait for A's departure line (or pre_wait_s, if B was not listed).
     local m0=$(journal_mark A)
@@ -95,5 +95,5 @@ scene_run() {
   done
   min_start B; sleep 2
   [[ -n $was_b ]] && set_wifi B $was_b >/dev/null
-  on_phones B && set_ble B on
+  ble_ready B && set_ble B on
 }

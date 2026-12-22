@@ -81,6 +81,18 @@ min_stop() { sh_ $1 am force-stop $PKG }
 have() { (( ${+SER[$1]} )) }
 # Every role a real phone (BLE, the personal profile); emulators are not.
 on_phones() { local r; for r in "$@"; do have $r && ! is_emu $r || return 1; done }
+# Every role has a Bluetooth air to share: phones, or emulators (netsim's
+# virtual air, scripts/stand/emu.sh). Phones and emulators do not mix.
+ble_ready() {
+  local r emu=0
+  for r in "$@"; do
+    have $r || return 1
+    is_emu $r || continue
+    emu=$((emu + 1))
+    sh_ $r dumpsys bluetooth_manager | command grep -qE '^ *enabled: true' || return 1
+  done
+  (( emu == 0 || emu == $# ))
+}
 # Every role attached (an emulator will do).
 attached() { local r; for r in "$@"; do have $r || return 1; done }
 skip_rows() { local why=$1 i; shift; for i in "$@"; do vrow $i SKIP "$why" - -; done }
@@ -347,6 +359,7 @@ fi
 for r in ${(ko)SER}; do mkdir -p $(dir_of $r); done
 {
   echo "scene=$SCENE out=$OUT start=$(date -Is)"
+  for r in ${(ko)SER}; do is_emu $r && { echo "air=virtual (netsim): not a phone verdict"; break; }; done
   for r in ${(ko)SER}; do echo "$r=${SER[$r]}"; done
   for k in ${(ko)CFG}; do echo "set $k=${CFG[$k]}"; done
 } > $OUT/meta.txt
