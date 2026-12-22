@@ -7,8 +7,9 @@
 # with `requestMtu`. The system Bluetooth switch is the user's (plan §7,
 # question 1: no), so the stop goes through Min (hook K2) — the same
 # `BleRadioManager.stop()`; the verdict is marked as the stand-in.
-# A try: Wi-Fi in Min off at both, B's Bluetooth off, then on; at the first
-# `BLE central: dial` in A's journal after that, A's Bluetooth off at once.
+# A try: Wi-Fi in Min off at both, Bluetooth off at both, then on at B and
+# last at A — the side that starts its scan last is the one that dials; at the
+# first `BLE central: dial` in A's journal after that, A's Bluetooth off at once.
 # A try whose link came up before the stop missed the window: SKIP, not a
 # verdict. --set n (5), watch_s (15), connect_s (120).
 # Arm that must go red: --set after_rx='BLE radio stopped' (the stop line itself).
@@ -21,9 +22,10 @@ scene_run() {
   typeset -A was
   for r in A B; do was[$r]=$(wifi_state $r); set_wifi $r off >/dev/null; done
   for i in {1..$(cfg n 5)}; do
-    set_ble B off; set_ble A on; sleep 3
+    set_ble A off; set_ble B off; sleep 3
+    set_ble B on; sleep 3
     m=$(journal_mark A)
-    set_ble B on
+    set_ble A on
     if ! wait_jline A "$DIAL" "$m" $(cfg connect_s 120); then
       vrow 641-14a-$i FAIL "нет контроля: '$DIAL' у A" "набор номера перед остановкой" "A journal"
       continue

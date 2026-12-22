@@ -7,16 +7,17 @@
 #        scripts/stand/emu.sh install <apk>   Min from scratch on every one that is up
 #        scripts/stand/emu.sh onboard         new accounts StandA, StandB, StandR
 #        scripts/stand/emu.sh pair            every two exchange cards, both ways
+#        scripts/stand/emu.sh near            after `pair`, before any message: everybody
+#                                             sees everybody nearby, no request, no stranger
 #        scripts/stand/emu.sh hello           every two write one message
-#        scripts/stand/emu.sh all <apk> [N]   the five steps
+#        scripts/stand/emu.sh all <apk> [N]   the six steps
 #        scripts/stand/emu.sh down            stop these emulators only
 #
 # Bluetooth is netsim's virtual air: emulators of one netsimd scan, connect
 # and exchange GATT like phones side by side. It has no distance, no loss and
 # no vendor stack, so a PASS here does not replace the phone run.
-# `hello` gives every pair a chat for the scenes that send into one. The mark
-# "nearby" does not need it (TASK-860): after `pair` alone the contacts must
-# show as nearby, and `hello` fails if one does not.
+# `hello` gives every pair a chat for the scenes that send into one; the mark
+# "nearby" does not need it (TASK-860), and `near` checks that.
 # The emulators run `-read-only` off one AVD: everything in them, the accounts
 # included, is gone after `down`.
 set -u
@@ -105,6 +106,22 @@ pair() {
   return $rc
 }
 
+near_one() {  # port
+  local p=$1 q rc=0
+  $A -s emulator-$p shell am start -n $PKG/.MainActivity
+  for q in 1 2 3; do ui $p has @string/tab_settings && break; $A -s emulator-$p shell input keyevent 4; sleep 1; done
+  ui $p tap @string/tab_nearby --timeout 5 || return 1
+  for q in $(up_ports); do
+    [[ $q == $p ]] && continue
+    ui $p rowhas $NAME[$q] '@string/nearby_presence_near|@string/nearby_presence_near_via' --timeout 45 \
+      || { echo "$NAME[$q] is not nearby at $NAME[$p]"; rc=1; }
+  done
+  # The live control for the two absences: the rows above were found on this screen.
+  ui $p has @string/nearby_strangers --timeout 1 && { echo "strangers at $NAME[$p]"; rc=1; }
+  ui $p has @string/request_accept --timeout 1 && { echo "an open request at $NAME[$p]"; rc=1; }
+  return $rc
+}
+
 hello() {
   local -a ps=($(up_ports)); local i j a b n rc=0
   for (( i = 1; i < ${#ps}; i++ )); do for (( j = i + 1; j <= ${#ps}; j++ )); do
@@ -127,8 +144,9 @@ case ${1:-} in
   install) each install_one ${2:?apk} ;;
   onboard) each onboard_one ;;
   pair) pair ;;
+  near) each near_one ;;
   hello) hello ;;
-  all) up ${3:-2} && each install_one ${2:?apk} && each onboard_one && pair && hello ;;
+  all) up ${3:-2} && each install_one ${2:?apk} && each onboard_one && pair && each near_one && hello ;;
   down) for p in $(up_ports); do $A -s emulator-$p emu kill; done ;;
   *) sed -n '3,25p' $0; exit 2 ;;
 esac
