@@ -19,6 +19,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- When someone else has already used the one-time link of a saved contact, adding the new link they send brings the chat back to life and delivers what was waiting; the new link was accepted on screen but had no effect.
 - A message to a contact who walked out of direct range now goes round through a relay within about 15 seconds; it could wait for minutes on the dead direct link.
 - A contact whose Min was stopped (not just minimised) leaves "nearby" within a minute; it used to stay there as long as the phones were in Bluetooth range.
 - A contact added from a card is shown as nearby as soon as you are next to each other, without a first message.

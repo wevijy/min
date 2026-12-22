@@ -29,7 +29,7 @@ internal sealed interface CardLink {
     /** The card is good; "Add [name]?" waits for the user. */
     data class Confirm(override val text: String, val name: String, val hash: String) : CardLink
 
-    /** The user confirmed; the import runs, and the contact joins the list once it is in. */
+    /** The user confirmed, or added this person before; the import runs, and the contact joins the list once it is in. */
     data class Added(override val text: String, val name: String, val hash: String) : CardLink
 }
 
@@ -70,7 +70,7 @@ internal sealed interface CardSheetEffect {
     /** TASK-584: check a pasted link's card; nothing is written. */
     data class PeekLink(val raw: String) : CardSheetEffect
 
-    /** TASK-584: the user confirmed — take the link's card in. */
+    /** TASK-584: the user confirmed, or its owner is a contact already — take the link's card in. */
     data class ImportLink(val raw: String) : CardSheetEffect
     data class AddContact(val hash: String) : CardSheetEffect
 
@@ -101,12 +101,16 @@ internal fun reduce(state: CardSheetState, event: CardSheetEvent): CardSheetStep
             }
         is CardSheetEvent.LinkRead ->
             if (link is CardLink.Reading) {
-                val read = if (event.known) {
-                    CardLink.Added(link.text, event.name, event.hash)
+                if (event.known) {
+                    // TASK-863: the user added this person before, so nothing is
+                    // asked — but the card is taken in: a pair whose one-time link
+                    // somebody else used works again only with the new card. The
+                    // core leaves a working pair as it is.
+                    val added = CardLink.Added(link.text, event.name, event.hash)
+                    CardSheetStep(state.copy(link = added), CardSheetEffect.ImportLink(link.text))
                 } else {
-                    CardLink.Confirm(link.text, event.name, event.hash)
+                    CardSheetStep(state.copy(link = CardLink.Confirm(link.text, event.name, event.hash)))
                 }
-                CardSheetStep(state.copy(link = read))
             } else {
                 CardSheetStep(state)
             }
@@ -118,7 +122,7 @@ internal fun reduce(state: CardSheetState, event: CardSheetEvent): CardSheetStep
                 CardSheetStep(state)
             }
         CardSheetEvent.ClearLink -> CardSheetStep(state.copy(link = CardLink.Empty))
-        // TASK-584: only "Add" takes the card in; the contact follows the import.
+        // TASK-584: only "Add" takes a stranger's card in; the contact follows the import.
         CardSheetEvent.ConfirmLink ->
             if (link is CardLink.Confirm) {
                 CardSheetStep(

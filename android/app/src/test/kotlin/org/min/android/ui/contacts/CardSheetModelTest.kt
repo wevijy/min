@@ -114,7 +114,22 @@ class CardSheetModelTest {
             CardSheetEvent.LinkRead("Bob", bob, known = true),
         )
         assertEquals(CardLink.Added(link, "Bob", bob), state.link)
-        assertEquals("nothing is written a second time", listOf(CardSheetEffect.PeekLink(link)), effects)
+        assertNull(effects.filterIsInstance<CardSheetEffect.AddContact>().firstOrNull())
+    }
+
+    /**
+     * TASK-863: a saved contact whose one-time link somebody else used is
+     * told to send a new one; that link was only checked, never taken in, so
+     * the chat stayed dead. Asking nothing must not mean importing nothing.
+     */
+    @Test
+    fun a_new_link_of_a_saved_contact_is_taken_in() {
+        val (_, effects) = run(
+            CardSheetState(CardSheetMode.SCAN),
+            CardSheetEvent.Paste(link),
+            CardSheetEvent.LinkRead("Bob", bob, known = true),
+        )
+        assertEquals(listOf(CardSheetEffect.PeekLink(link), CardSheetEffect.ImportLink(link)), effects)
     }
 
     @Test
