@@ -14,7 +14,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -39,23 +38,23 @@ import org.min.android.ui.theme.minColors
  * for Bluetooth always, and the Bluetooth gate stands while it is missing.
  */
 internal sealed interface LandingLine {
-    /** [count] Min devices next to the phone, by Wi-Fi or Bluetooth; who they are is theirs to tell (TASK-593). */
-    data class Near(val count: Int) : LandingLine
+    /** A Min device next to the phone, by Wi-Fi or Bluetooth; who it is is theirs to tell (TASK-593), and how many is not known (TASK-861). */
+    data object Near : LandingLine
 
     /** Nobody nearby: the norm of a mesh messenger, said quietly. */
     data object Nobody : LandingLine
 }
 
-internal fun landingLine(nearbyDevices: Int): LandingLine =
-    if (nearbyDevices > 0) LandingLine.Near(nearbyDevices) else LandingLine.Nobody
+internal fun landingLine(someoneNear: Boolean): LandingLine =
+    if (someoneNear) LandingLine.Near else LandingLine.Nobody
 
 /**
- * The Min devices next to the phone now: the contacts heard nearby plus the
- * strangers among the Wi-Fi and Bluetooth links, as the Contacts tab counts
+ * Whether a Min device is next to the phone now: a contact heard nearby or a
+ * stranger among the Wi-Fi and Bluetooth links, as the Contacts tab tells
  * them ([splitNearby]); a TCP link is a server, not a device in the room.
  */
-internal fun nearbyDevices(ui: NodeUiState): Int =
-    splitNearby(ui.nearby, ui.contacts, ui.blocked, ui.peers).let { it.contacts.size + it.strangers }
+internal fun someoneNear(ui: NodeUiState): Boolean =
+    splitNearby(ui.nearby, ui.contacts, ui.blocked, ui.peers).let { it.contacts.isNotEmpty() || it.strangers }
 
 /**
  * The empty Chats a new account lands on (TASK-676's empty state): the
@@ -100,12 +99,12 @@ private fun LandingLineView(line: LandingLine) {
             Icon(
                 MinIcons.Nearby,
                 contentDescription = null,
-                tint = if (line is LandingLine.Near) MaterialTheme.minColors.accent else MaterialTheme.minColors.text3,
+                tint = if (line == LandingLine.Near) MaterialTheme.minColors.accent else MaterialTheme.minColors.text3,
                 modifier = Modifier.size(LineGlyph),
             )
             Text(
                 text = when (line) {
-                    is LandingLine.Near -> pluralStringResource(R.plurals.chats_empty_near, line.count, line.count)
+                    LandingLine.Near -> stringResource(R.string.chats_empty_near)
                     LandingLine.Nobody -> stringResource(R.string.chats_empty_nobody)
                 },
                 color = MaterialTheme.minColors.text2,
@@ -113,7 +112,7 @@ private fun LandingLineView(line: LandingLine) {
                 textAlign = TextAlign.Center,
             )
         }
-        if (line is LandingLine.Near) {
+        if (line == LandingLine.Near) {
             // The arrow to the existing button below (decided 2026-12-13: "at most an arrow").
             Icon(
                 MinIcons.Chevron,
@@ -133,7 +132,7 @@ private const val QUARTER_TURN = 90f
 private fun ChatsEmptyLandingPreview() {
     MinPreviewSurface {
         Column {
-            ChatsEmptyLanding(line = LandingLine.Near(1), onAddContact = {})
+            ChatsEmptyLanding(line = LandingLine.Near, onAddContact = {})
             ChatsEmptyLanding(line = LandingLine.Nobody, onAddContact = {})
         }
     }

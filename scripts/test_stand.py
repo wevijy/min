@@ -115,10 +115,10 @@ class Lookup(unittest.TestCase):
         self.assertEqual(per["ru"], per["default"])
 
     def test_format_arguments_match_any_value(self):
-        m = ui.Matcher("@plurals/nearby_strangers", locales=self.locales)
-        self.assertTrue(m("2 more Min devices nearby"))
-        self.assertTrue(m("Рядом ещё 5 устройств Min"))
-        self.assertFalse(m("more Min devices nearby"))
+        m = ui.Matcher("@plurals/svc_people_nearby", locales=self.locales)
+        self.assertTrue(m("2 people nearby"))
+        self.assertTrue(m("Рядом 5 человек"))
+        self.assertFalse(m("people nearby"))
         sub = ui.Matcher("@string/nearby_link_ble", whole=False, locales=self.locales)
         self.assertTrue(sub("nearby · Bluetooth"))
 

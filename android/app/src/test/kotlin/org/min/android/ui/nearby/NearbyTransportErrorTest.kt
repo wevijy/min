@@ -27,7 +27,7 @@ class NearbyTransportErrorTest {
 
     private fun str(id: Int) = RuntimeEnvironment.getApplication().getString(id)
 
-    private val noone = NearbySplit(contacts = emptyList(), strangers = 0)
+    private val noone = NearbySplit(contacts = emptyList(), strangers = false)
 
     private fun showPane(ui: NodeUiState) {
         compose.setContent {

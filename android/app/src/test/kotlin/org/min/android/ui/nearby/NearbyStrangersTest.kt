@@ -18,7 +18,7 @@ import uniffi.min_ffi.PeerLink
 
 /**
  * TASK-580 AC#1, as TASK-593 carried it out: a stranger next to the phone
- * is a number on "Nearby", with no row, no name and nothing to tap — a
+ * is one line on "Nearby", with no row, no name and nothing to tap — a
  * contact comes only from a card (QR, NFC, link).
  */
 @RunWith(RobolectricTestRunner::class)
@@ -47,10 +47,10 @@ class NearbyStrangersTest {
 
     private fun checkPane() {
         val anna = NearbyPeer("a0a0".repeat(12), "Anna", listOf(PeerLink.WIFI))
-        show(NearbySplit(contacts = listOf(anna), strangers = 2))
+        show(NearbySplit(contacts = listOf(anna), strangers = true))
 
         compose.onNodeWithText("Anna").assertIsDisplayed()
-        compose.onNodeWithText(res.getQuantityString(R.plurals.nearby_strangers, 2, 2)).assertIsDisplayed()
+        compose.onNodeWithText(res.getString(R.string.nearby_strangers)).assertIsDisplayed()
         compose.onNodeWithText(res.getString(R.string.btn_add)).assertDoesNotExist()
     }
 

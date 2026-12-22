@@ -49,12 +49,12 @@ class ChatsLandingTest {
 
         // A Wi-Fi neighbour as the node reports it: an AutoInterface link, no contacts yet.
         val ui = NodeUiState(peers = setOf(WIFI_LINK))
-        val line = landingLine(nearbyDevices(ui))
-        assertEquals(LandingLine.Near(1), line)
+        val line = landingLine(someoneNear(ui))
+        assertEquals(LandingLine.Near, line)
 
         var adds = 0
         compose.setContent { MinTheme { ChatsEmptyLanding(line = line, onAddContact = { adds++ }) } }
-        val near = app.resources.getQuantityString(R.plurals.chats_empty_near, 1, 1)
+        val near = app.getString(R.string.chats_empty_near)
         assertTrue("the empty Chats say a Min device is nearby", shown(near))
         compose.onNode(hasText(app.getString(R.string.nearby_add_contact)) and hasClickAction()).performClick()
         compose.waitForIdle()
@@ -63,9 +63,9 @@ class ChatsLandingTest {
 
     @Test
     fun a_server_link_is_not_a_neighbour() {
-        // Control for the count above: a TCP link is a node somewhere, not a device in the room.
-        assertEquals(LandingLine.Nobody, landingLine(nearbyDevices(NodeUiState(peers = setOf(TCP_LINK)))))
-        assertEquals(LandingLine.Nobody, landingLine(nearbyDevices(NodeUiState())))
+        // Control for the line above: a TCP link is a node somewhere, not a device in the room.
+        assertEquals(LandingLine.Nobody, landingLine(someoneNear(NodeUiState(peers = setOf(TCP_LINK)))))
+        assertEquals(LandingLine.Nobody, landingLine(someoneNear(NodeUiState())))
         compose.setContent { MinTheme { ChatsEmptyLanding(line = LandingLine.Nobody, onAddContact = {}) } }
         assertTrue(shown(app.getString(R.string.chats_empty_nobody)))
     }

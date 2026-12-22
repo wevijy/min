@@ -1090,10 +1090,7 @@
     <!-- TASK-676: chats, contacts and the contact card redesigned (design page chats-v1). -->
     <string name="chats_empty_title_direct">Your chats will be here</string>
     <!-- TASK-690/570: the empty Chats say only "someone nearby / nobody". -->
-    <plurals name="chats_empty_near">
-        <item quantity="one">%1$d Min device nearby. Swap cards — the button is below</item>
-        <item quantity="other">%1$d Min devices nearby. Swap cards — the button is below</item>
-    </plurals>
+    <string name="chats_empty_near">Someone with Min is nearby. Swap cards — the button is below</string>
     <string name="chats_empty_nobody">Nobody with Min nearby yet</string>
     <string name="chats_empty_title_all">Your chats, groups and channels will be here</string>
     <string name="chats_empty_body">Add your first contact: show your card or scan a friend\'s.</string>
@@ -1161,10 +1158,7 @@
     <string name="nearby_pill_down">not working</string>
     <string name="nearby_hero_open_net">open network settings</string>
     <!-- TASK-593: other Min devices next to the phone, never listed by name. -->
-    <plurals name="nearby_strangers">
-        <item quantity="one">%1$d more Min device nearby</item>
-        <item quantity="other">%1$d more Min devices nearby</item>
-    </plurals>
+    <string name="nearby_strangers">Other Min devices are nearby</string>
     <!-- TASK-581: requests for a conversation, on Contacts. -->
     <string name="requests_title">Want to add you · %1$d</string>
     <string name="request_subtitle">Not verified · came by your contact card</string>

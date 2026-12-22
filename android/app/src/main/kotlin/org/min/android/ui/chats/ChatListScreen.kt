@@ -344,7 +344,7 @@ fun ChatListScreen(
                     // TASK-676 (1.2, P6): the action under the hand, not a sentence naming "+".
                     // TASK-690/570: and whether anyone with Min is nearby.
                     ChatsEmptyLanding(
-                        line = landingLine(nearbyDevices(ui)),
+                        line = landingLine(someoneNear(ui)),
                         onAddContact = { cardSheet = CardSheetState.ADD_CONTACT },
                         modifier = Modifier.padding(top = MinSpacing.s32).placeTag(ChatsPlace.EMPTY_STATE),
                     )

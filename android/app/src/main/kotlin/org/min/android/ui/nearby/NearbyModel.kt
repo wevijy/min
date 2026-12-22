@@ -39,19 +39,20 @@ fun presenceOf(hash: String, nearby: List<NearbyPeer>, far: Set<String>, lastMs:
 data class ContactRow(val hash: String, val name: String, val presence: Presence)
 
 /**
- * TASK-593: who is next to the phone — the contacts, by name, and how many
- * other Min devices: a stranger is counted, never listed.
+ * TASK-593: who is next to the phone — the contacts, by name, and whether
+ * other Min devices are: a stranger is said to be there, never listed. Not
+ * how many (TASK-861): the node sees connections, up to three a device, and
+ * strangers do not tell which are one device's.
  */
-data class NearbySplit(val contacts: List<NearbyPeer>, val strangers: Int)
+data class NearbySplit(val contacts: List<NearbyPeer>, val strangers: Boolean)
 
 private val collator: Collator = Collator.getInstance().apply { strength = Collator.PRIMARY }
 private val byName: Comparator<String> = Comparator { a, b -> collator.compare(a, b) }
 
 /**
  * TASK-593: [nearby] narrowed to [contacts] but not [blocked], by name, and
- * the strangers among [links] — the transport links up now, in the
- * `PeerConnected` format: every Wi-Fi or Bluetooth neighbour no contact
- * was found on. A TCP link is a server, not a device in the room.
+ * whether [links] — the transport links up now, in the `PeerConnected`
+ * format — hold a Wi-Fi or Bluetooth neighbour no contact was found on. A TCP link is a server, not a device in the room.
  */
 fun splitNearby(
     nearby: List<NearbyPeer>,
@@ -63,7 +64,7 @@ fun splitNearby(
         .filter { it.hashHex in contacts && it.hashHex !in blocked }
         .sortedWith(compareBy(byName) { it.name })
     val onContacts = known.flatMap { it.linkKeys }.toSet()
-    val strangers = links.count { !it.startsWith(TCP_LINK) && peerLinkKey(it) !in onContacts }
+    val strangers = links.any { !it.startsWith(TCP_LINK) && peerLinkKey(it) !in onContacts }
     return NearbySplit(known, strangers)
 }
 

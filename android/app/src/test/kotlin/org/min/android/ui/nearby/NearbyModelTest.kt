@@ -2,6 +2,8 @@
 package org.min.android.ui.nearby
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.min.android.service.NearbyPeer
 import org.min.android.service.peerLinkKey
@@ -22,8 +24,8 @@ class NearbyModelTest {
     private val blockedPeer = "e0e0".repeat(12)
 
     /**
-     * TASK-593: contacts next to the phone by name, everyone else only as a
-     * count — every Wi-Fi or Bluetooth link no contact was found on. A TCP
+     * TASK-593: contacts next to the phone by name, everyone else only as
+     * "there are others" (TASK-861) — any Wi-Fi or Bluetooth link no contact was found on. A TCP
      * node is not a device in the room, and a blocked contact is not listed.
      */
     @Test
@@ -46,7 +48,10 @@ class NearbyModelTest {
         val split = splitNearby(nearby, setOf(anna, misha, blockedPeer), setOf(blockedPeer), links)
 
         assertEquals(listOf("Аня", "Миша"), split.contacts.map { it.name })
-        assertEquals("two radio links carry no contact", 2, split.strangers)
+        assertTrue("two radio links carry no contact", split.strangers)
+        val known = setOf(annaBle, mishaWifi, "tcp://192.0.2.1:4242")
+        val none = splitNearby(nearby, setOf(anna, misha, blockedPeer), setOf(blockedPeer), known)
+        assertFalse("every radio link is a contact's", none.strangers)
     }
 
     @Test

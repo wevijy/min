@@ -1103,12 +1103,7 @@
     <!-- TASK-676: чаты, контакты и карточка собеседника по новому дизайну (страница chats-v1). -->
     <string name="chats_empty_title_direct">Здесь будут ваши чаты</string>
     <!-- TASK-690/570: на пустых «Чатах» — только «кто-то рядом / никого». -->
-    <plurals name="chats_empty_near">
-        <item quantity="one">Рядом %1$d устройство Min. Обменяйтесь визитками — кнопка ниже</item>
-        <item quantity="few">Рядом %1$d устройства Min. Обменяйтесь визитками — кнопка ниже</item>
-        <item quantity="many">Рядом %1$d устройств Min. Обменяйтесь визитками — кнопка ниже</item>
-        <item quantity="other">Рядом %1$d устройства Min. Обменяйтесь визитками — кнопка ниже</item>
-    </plurals>
+    <string name="chats_empty_near">Рядом есть кто-то с Min. Обменяйтесь визитками — кнопка ниже</string>
     <string name="chats_empty_nobody">Рядом пока никого с Min</string>
     <string name="chats_empty_title_all">Здесь будут ваши чаты, группы и каналы</string>
     <string name="chats_empty_body">Добавьте первый контакт: покажите свою визитку или отсканируйте чужую.</string>
@@ -1173,12 +1168,7 @@
     <string name="nearby_pill_down">не работает</string>
     <string name="nearby_hero_open_net">открыть настройки сети</string>
     <!-- TASK-593: другие устройства Min рядом с телефоном, без имён. -->
-    <plurals name="nearby_strangers">
-        <item quantity="one">Рядом ещё %1$d устройство Min</item>
-        <item quantity="few">Рядом ещё %1$d устройства Min</item>
-        <item quantity="many">Рядом ещё %1$d устройств Min</item>
-        <item quantity="other">Рядом ещё %1$d устройства Min</item>
-    </plurals>
+    <string name="nearby_strangers">Рядом есть другие устройства Min</string>
     <!-- TASK-581: запросы на переписку, на экране «Контакты». -->
     <string name="requests_title">Хотят добавиться · %1$d</string>
     <string name="request_subtitle">Не проверен · пришёл по вашей визитке</string>

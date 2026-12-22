@@ -35,7 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -178,12 +177,12 @@ internal fun ContactsList(
                 )
             }
         }
-        // TASK-593: other Min devices next to the phone are a number, never
+        // TASK-593: other Min devices next to the phone are one line, never
         // rows: who they are is theirs to tell, by a card.
-        if (!searching && split.strangers > 0) {
+        if (!searching && split.strangers) {
             item(key = "strangers") {
                 Text(
-                    pluralStringResource(R.plurals.nearby_strangers, split.strangers, split.strangers),
+                    stringResource(R.string.nearby_strangers),
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier
@@ -476,7 +475,7 @@ private val ROW_TEXT_INSET = MinSpacing.s16 + AVATAR + MinSpacing.s16
 private val anya = NearbyPeer("a3f91c278e40aa01", "Аня", listOf(PeerLink.WIFI, PeerLink.BLE))
 private val misha = NearbyPeer("b7c2d1e0f9a8b7c6", "Миша", listOf(PeerLink.BLE))
 
-/** 2.1: two contacts nearby, three strangers, and the others. */
+/** 2.1: two contacts nearby, strangers, and the others. */
 @MinPreviews
 @Composable
 private fun ContactsListPreview() {
@@ -488,7 +487,7 @@ private fun ContactsListPreview() {
                 ContactRow("c1d2e3f4a5b6c7d8", "Константин Константинопольский из соседнего двора", Presence.Away(1_700_000_000_000L)),
                 ContactRow("e9f8a7b6c5d4e3f2", "Мама", Presence.Far),
             ),
-            split = NearbySplit(contacts = listOf(anya, misha), strangers = 3),
+            split = NearbySplit(contacts = listOf(anya, misha), strangers = true),
             hero = SearchHeroModel(PillState.ON, PillState.ON, HeroHint.Searching),
             onOpenChat = { _, _ -> },
             onOpenNet = {},
@@ -506,7 +505,7 @@ private fun ContactsListBleDownPreview() {
                 ContactRow("c1d2e3f4a5b6c7d8", "Дима", Presence.Far),
                 ContactRow("e9f8a7b6c5d4e3f2", "Мама", Presence.Away(0L)),
             ),
-            split = NearbySplit(contacts = emptyList(), strangers = 0),
+            split = NearbySplit(contacts = emptyList(), strangers = false),
             hero = searchHero(wifiOn = true, bleBlocker = BleBlocker.NO_PERMISSION),
             onOpenChat = { _, _ -> },
             onOpenNet = {},
@@ -522,7 +521,7 @@ private fun ContactsListEmptyPreview() {
     MinPreviewSurface {
         ContactsList(
             contacts = emptyList(),
-            split = NearbySplit(contacts = emptyList(), strangers = 0),
+            split = NearbySplit(contacts = emptyList(), strangers = false),
             hero = SearchHeroModel(PillState.ON, PillState.ON, HeroHint.Searching),
             onOpenChat = { _, _ -> },
             onOpenNet = {},
