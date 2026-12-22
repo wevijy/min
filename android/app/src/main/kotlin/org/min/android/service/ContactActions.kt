@@ -345,8 +345,17 @@ class ContactActions internal constructor(
  * an NFC tap (decision 2026-10-19, TASK-398). A link writes nothing;
  * the user's "Add to contacts" does, and it never verifies.
  * Returns whether the verified flag was set.
+ *
+ * TASK-860: the open request of [hash] leaves [requests] with any source —
+ * the core accepted it as it took the card in.
  */
-internal fun recordIntroducedContact(store: ContactStore, hash: String, source: CardSource): Boolean {
+internal fun recordIntroducedContact(
+    store: ContactStore,
+    hash: String,
+    source: CardSource,
+    requests: ContactRequests = AppContainer.requests,
+): Boolean {
+    requests.settle(hash)
     if (source == CardSource.LINK) return false
     store.addContact(hash)
     store.setVerified(hash, true)

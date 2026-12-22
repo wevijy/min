@@ -289,6 +289,8 @@ impl NodeApi {
     /// TASK-595: the card's secret becomes the secret of the pair with its
     /// owner unless the pair has one, and a running node is told, so the
     /// first message already seeks the owner on the pair's address.
+    /// An owner whose request for a conversation is still open is accepted
+    /// by this (TASK-860).
     /// Synchronous and waits for the node state lock, as
     /// [`Self::intro_card_export`] does.
     ///
@@ -326,6 +328,23 @@ impl NodeApi {
                 peer_hash: bound.dest_hash,
                 secret: (*held.current).into(),
             })?;
+        }
+        // TASK-860: whoever asked with this side's card and is now taken in by
+        // its own card is a contact, not a request.
+        if store
+            .is_contact_request(&bound.dest_hash)
+            .map_err(FfiError::from)?
+        {
+            match guard.as_ref() {
+                Some(running) => running.send_command(CoreCommand::AcceptContactRequest {
+                    peer_hash: bound.dest_hash,
+                })?,
+                None => {
+                    store
+                        .contact_request_accept(&bound.dest_hash)
+                        .map_err(FfiError::from)?;
+                }
+            }
         }
         drop(guard);
         Ok(IntroCardPeer {

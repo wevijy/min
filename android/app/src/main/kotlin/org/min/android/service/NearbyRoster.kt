@@ -99,8 +99,8 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
     /** The hashes listed now. */
     val keys: Set<String> get() = heard.keys
 
-    /** The name a listed peer announced, `null` if it is not listed. */
-    fun nameOf(hash: String): String? = heard[hash]?.name
+    /** The name a listed peer announced, `null` if it is not listed or was only marked by its tags. */
+    fun nameOf(hash: String): String? = heard[hash]?.name?.ifEmpty { null }
 
     /** TASK-574: contacts whose secure session rides a live Link now. */
     private val onLink = linkedSetOf<String>()
@@ -141,12 +141,13 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
 
     /**
      * TASK-593: the neighbour at [addr] is the contact [hash], as their
-     * exchange of tags showed; listed until that link goes down.
+     * exchange of tags showed; listed until that link goes down. Tags carry
+     * no name: a peer never heard by an announce is listed with an empty one.
      */
-    fun onContactNearby(hash: String, name: String, addr: String, link: PeerLink, nowMs: Long) {
+    fun onContactNearby(hash: String, addr: String, link: PeerLink, nowMs: Long) {
         if (link !in linksUp || link == PeerLink.TCP) return
         val entry = linkKey(addr) to Link(link, nowMs, held = true)
-        heard[hash] = Heard(heard[hash]?.name ?: name, heard[hash]?.links.orEmpty() + entry)
+        heard[hash] = Heard(heard[hash]?.name.orEmpty(), heard[hash]?.links.orEmpty() + entry)
     }
 
     /**

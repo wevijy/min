@@ -8,6 +8,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.MinApp
+import org.min.android.di.AppContainer
 import org.min.android.security.PrefSealer
 import org.min.android.security.cachedMasterKey
 import org.min.android.security.forgetMasterKey
@@ -57,5 +58,32 @@ class ContactNotNearbyReduceTest {
 
         vm.reduce(NodeEvent.More(NodeEventMore.ContactNotNearby(peerHashHex = misha, addr = bleAnya)))
         assertEquals("another link's mark is not this contact's", setOf(misha), nearby(vm))
+    }
+
+    /**
+     * TASK-860: whoever took this phone's card is marked by the core while it
+     * is still a request, and the mark is told once. It is not shown then
+     * (control), and shows with the acceptance, under the name known by then
+     * and not the address it was marked with.
+     */
+    @Test
+    fun a_request_marked_nearby_shows_once_it_is_a_contact() {
+        val requests = AppContainer.requests
+        val vm = NodeViewModel(RuntimeEnvironment.getApplication() as MinApp)
+        ShadowLooper.idleMainLooper()
+        try {
+            requests.onEvent(NodeEvent.ContactRequest(anya))
+            vm.reduce(NodeEvent.ContactNearby(peerHashHex = anya, addr = bleAnya, link = PeerLink.BLE))
+            ShadowLooper.idleMainLooper()
+            assertEquals("control: a request is not shown nearby", emptySet<String>(), nearby(vm))
+
+            vm.reduce(NodeEvent.ProfileReceived(anya, "Аня", "", 1_000))
+            vm.contacts.addContact(anya)
+            requests.settle(anya)
+            ShadowLooper.idleMainLooper()
+            assertEquals(listOf(anya to "Аня"), vm.state.value.nearby.map { it.hashHex to it.name })
+        } finally {
+            requests.settle(anya)
+        }
     }
 }

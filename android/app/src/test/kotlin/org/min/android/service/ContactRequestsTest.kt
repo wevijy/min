@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
+import org.min.android.ui.nfc.CardSource
 import uniffi.min_ffi.NodeEvent
 
 /** TASK-581: the holder of the open requests for a conversation. */
@@ -137,5 +138,32 @@ class ContactRequestsTest {
         val (accepted, none) = splitRequests(chats, messages, emptySet(), name)
         assertEquals("accepted: the chat is back", 2, accepted.size)
         assertTrue(none.isEmpty())
+    }
+
+    /**
+     * TASK-860: taking the card of whoever asked is the acceptance (the core
+     * takes the mark off in `intro_card_import`), whatever carried the card.
+     * Somebody else's request stays (control).
+     */
+    @Test
+    fun taking_a_requesters_card_settles_its_request() {
+        val prefs = object : org.min.android.store.ContactPrefs {
+            val map = HashMap<String, String>()
+            override fun getString(key: String): String? = map[key]
+            override fun putString(key: String, value: String) {
+                map[key] = value
+            }
+            override fun remove(key: String) {
+                map.remove(key)
+            }
+        }
+        val contacts = org.min.android.store.ContactStore(prefs)
+        for (source in CardSource.entries) {
+            val requests = ContactRequests()
+            requests.onEvent(NodeEvent.ContactRequest(misha))
+            requests.onEvent(NodeEvent.ContactRequest(anna))
+            recordIntroducedContact(contacts, misha, source, requests)
+            assertEquals("$source", setOf(anna.lowercase()), requests.peers.value)
+        }
     }
 }

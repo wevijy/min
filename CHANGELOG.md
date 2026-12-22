@@ -20,6 +20,7 @@ a user or a packager would care about.
 ### Fixed
 
 - A contact added from a card is shown as nearby as soon as you are next to each other, without a first message.
+- Swapping cards both ways no longer leaves the other person's request waiting: taking their card accepts it.
 - "N more Min devices nearby" counted connections, so two phones could read as six: the app now says only that other Min devices are nearby.
 - The "read" tick now reaches the sender when the contact was added only from a card (link, QR or a tap of the phones), with no earlier chat.
 - A first message to a new contact no longer stalls for minutes when the link drops for a few seconds while the secure session is being set up.

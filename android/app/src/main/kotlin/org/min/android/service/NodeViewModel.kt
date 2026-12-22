@@ -912,10 +912,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun publish() {
         // TASK-581: an open request's chat is under Contacts, not in Chats.
-        val (chats, requests) = splitRequests(chatMap.values, msgMap, AppContainer.requests.peers.value, ::nameFor)
+        val asking = AppContainer.requests.peers.value
+        val (chats, requests) = splitRequests(chatMap.values, msgMap, asking, ::nameFor)
         _state.update {
             it.copy(
-                nearby = nearbyRoster.peers(),
+                // TASK-860: a mark carries no name, so the row takes the one known now.
+                nearby = nearbyRoster.peers()
+                    .filter { p -> p.hashHex !in asking }
+                    .map { p -> p.copy(name = nameFor(p.hashHex)) },
                 farContacts = nearbyRoster.farKeys,
                 chats = chats.sortedByDescending { c -> c.lastMs },
                 messages = msgMap.mapValues { e -> e.value.toList() },
@@ -933,11 +937,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             is NodeEvent.ContactNearby -> {
                 // TASK-593: a contact next to the phone, found by the exchange
                 // of tags; its link's disconnect takes the mark off.
+                // TASK-860: the core tells it once, so an open request's mark is
+                // kept too; [publish] shows it when the request is accepted.
                 val st = _state.value
-                if (ev.peerHashHex !in st.contacts || ev.peerHashHex in st.blocked) return
+                val known = ev.peerHashHex in st.contacts || AppContainer.requests.isRequest(ev.peerHashHex)
+                if (!known || ev.peerHashHex in st.blocked) return
                 nearbyRoster.onContactNearby(
                     ev.peerHashHex,
-                    nameFor(ev.peerHashHex),
                     ev.addr,
                     ev.link,
                     System.currentTimeMillis(),

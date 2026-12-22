@@ -207,7 +207,7 @@ class NearbyRosterTest {
         assertTrue("a new session", roster.onSession(ANYA, up = true))
         assertEquals(setOf(ANYA), roster.farKeys)
         assertTrue(roster.isHeard(ANYA))
-        roster.onContactNearby(ANYA, "Аня", BLE, PeerLink.BLE, T0)
+        roster.onContactNearby(ANYA, BLE, PeerLink.BLE, T0)
         assertEquals("online while nearby", emptySet<String>(), roster.farKeys)
         roster.onDisconnected(BLE)
         assertEquals("online again once it walked away", setOf(ANYA), roster.farKeys)
@@ -222,7 +222,7 @@ class NearbyRosterTest {
     @Test
     fun a_contact_found_by_tags_stays_until_its_link_goes() {
         val roster = NearbyRoster()
-        roster.onContactNearby(ANYA, "Аня", BLE, PeerLink.BLE, T0)
+        roster.onContactNearby(ANYA, BLE, PeerLink.BLE, T0)
         assertEquals(1, roster.listed(ANYA))
         assertEquals(setOf(peerLinkKey(BLE)), roster.peers().single().linkKeys)
         roster.expire(T0 + 10 * NEARBY_LIFETIME_MS)
@@ -388,7 +388,7 @@ class NearbyRosterTest {
     fun a_transport_switched_off_and_a_pair_withdrawn_name_their_cause() {
         val roster = NearbyRoster()
         roster.hear(announce(ANYA, 0, BLE, PeerLink.BLE), T0)
-        roster.onContactNearby(MISHA, "Миша", BLE_2, PeerLink.BLE, T0)
+        roster.onContactNearby(MISHA, BLE_2, PeerLink.BLE, T0)
         val lines = departures {
             roster.onContactNotNearby(MISHA, BLE_2, T0 + 5)
             roster.keepLinksOf(setOf(PeerLink.WIFI), T0 + 7)
