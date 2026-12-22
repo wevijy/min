@@ -575,6 +575,7 @@ fn pair_admits(
         peer = %hex::encode(peer),
         "TASK-595: first contact on an own card — its secret is the pair's now"
     );
+    state.profile_push.begin_anew(&peer);
     PairAdmission::Admitted
 }
 
@@ -652,5 +653,6 @@ fn adopt_card_locked(
         peer = %hex::encode(peer),
         "TASK-620: first contact on an own card while locked — adopted in memory, spooled"
     );
+    state.profile_push.begin_anew(&peer);
     PairAdmission::Admitted
 }

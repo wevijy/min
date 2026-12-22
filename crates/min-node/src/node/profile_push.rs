@@ -48,6 +48,14 @@ impl ProfilePush {
         self.due.insert(peer);
     }
 
+    /// TASK-864: `peer` was deleted here, or its pair began anew by a card:
+    /// the other side may have deleted this node and its name with it, so
+    /// what `peer` was told before counts no more. Its next Link tells it.
+    pub(super) fn begin_anew(&mut self, peer: &[u8; ADDRESS_LEN]) {
+        self.told.remove(peer);
+        self.avatars.remove(peer);
+    }
+
     /// Send `peer` the avatar once its pair can carry it; a later one
     /// replaces it.
     pub(super) fn avatar(&mut self, peer: [u8; ADDRESS_LEN], avatar: Vec<u8>) {

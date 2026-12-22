@@ -43,6 +43,7 @@ pub(super) fn forget(
     state.rendezvous.forget(&peer_hash);
     let path_removed = state.paths.path_table.remove(&peer_hash);
     let ratchet_removed = state.ratchet_registry.remove(&peer_hash);
+    state.profile_push.begin_anew(&peer_hash);
     info!(
         peer = %hex::encode(peer_hash),
         inbox = ?store_stats.map(|s| s.inbox_deleted),

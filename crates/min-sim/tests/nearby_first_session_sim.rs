@@ -92,6 +92,8 @@ struct Seen {
     requests_at_b: u32,
     /// Texts received at B.
     texts_at_b: u32,
+    /// Profiles received at A and at B (TASK-864).
+    profiles: (u32, u32),
 }
 
 async fn watch(run: &mut SimRun, seen: &mut Seen, span: Duration) {
@@ -102,6 +104,8 @@ async fn watch(run: &mut SimRun, seen: &mut Seen, span: Duration) {
                 NodeEvent::ContactNearby { .. } if node == B => seen.marked.1 += 1,
                 NodeEvent::ContactRequest { .. } if node == B => seen.requests_at_b += 1,
                 NodeEvent::LxmfReceived { .. } if node == B => seen.texts_at_b += 1,
+                NodeEvent::ProfileReceived { .. } if node == A => seen.profiles.0 += 1,
+                NodeEvent::ProfileReceived { .. } if node == B => seen.profiles.1 += 1,
                 _ => {}
             }
         }
@@ -126,6 +130,17 @@ async fn takes_card(run: &SimRun, holder: NodeId, owner: NodeId, secret: u8) {
         })
         .await
         .expect("SetRendezvousSecretFromCard accepted");
+}
+
+/// `who` deleted `peer` from its contacts.
+async fn forgets(run: &SimRun, who: NodeId, peer: NodeId) {
+    run.nodes[who.0 as usize]
+        .cmd_tx
+        .send(NodeCommand::ForgetContact {
+            peer_hash: run.nodes[peer.0 as usize].dest_hash,
+        })
+        .await
+        .expect("ForgetContact accepted");
 }
 
 /// Path requests `who` put on the air since the wire was tapped.
@@ -165,6 +180,60 @@ async fn contacts_by_cards_are_marked_when_they_meet_later() {
     watch(&mut run, &mut seen, MARK_WITHIN).await;
     run.shutdown().await;
     assert!(seen.marked.0 > 0 && seen.marked.1 > 0, "{seen:?}");
+}
+
+/// TASK-864: a contact deleted and added again by a new card hears the
+/// profile again. Deleting it wiped the name the other side had sent, and a
+/// node that counted its peer as told in this run left it nameless: on the
+/// stand the owner of a card saw a request from "9e1de5fc".
+#[tokio::test(start_paused = true)]
+async fn a_contact_added_again_hears_the_profile_again() {
+    /// A lock that never comes: it keeps A's store on disk for the scene.
+    const NEVER_MS: u64 = 1_000_000_000;
+    for both_forget in [true, false] {
+        let mut run = spawn(vec![ScheduledEvent {
+            at_ms: NEVER_MS,
+            action: ScheduledAction::NodeLock { id: A },
+        }]);
+        let mut seen = Seen::default();
+        run.net.connect_via(A, B, radio(), InterfaceKind::Ble);
+        watch(&mut run, &mut seen, BEFORE_CARDS).await;
+        takes_card(&run, A, B, 0x2B).await;
+        takes_card(&run, B, A, 0x1A).await;
+        watch(&mut run, &mut seen, 2 * MARK_WITHIN).await;
+        assert!(
+            seen.profiles.0 > 0 && seen.profiles.1 > 0,
+            "scene: {seen:?}"
+        );
+
+        let store = run.open_store(A).expect("A is durable").expect("store");
+        let owner = run.nodes[B.0 as usize].dest_hash;
+        let identity = store.known_dest_get(owner).unwrap().expect("B is known");
+        forgets(&run, A, B).await;
+        if both_forget {
+            forgets(&run, B, A).await;
+        }
+        watch(&mut run, &mut Seen::default(), MARK_WITHIN).await;
+        // The new card brings the owner's identity back, as its import does.
+        store.known_dest_upsert(&identity).unwrap();
+        takes_card(&run, A, B, 0x3C).await;
+        let mut again = Seen::default();
+        watch(&mut run, &mut again, 2 * MARK_WITHIN).await;
+        drop(store);
+        run.shutdown().await;
+        assert_eq!(again.requests_at_b, u32::from(both_forget), "{again:?}");
+        assert!(
+            again.profiles.1 > 0,
+            "B, both_forget={both_forget}: {again:?}"
+        );
+        // With both forgetting, A is a request at B, and hears nothing until
+        // it is accepted (TASK-619).
+        assert_eq!(
+            again.profiles.0 > 0,
+            !both_forget,
+            "A, both_forget={both_forget}: {again:?}"
+        );
+    }
 }
 
 /// Only A took a card: B, next to it, is told of one request.
