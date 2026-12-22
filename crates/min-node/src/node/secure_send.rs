@@ -615,7 +615,13 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
         // The move to in_flight is needed for rows from the `pending_secure_send` queue
         // (they have stayed pending since they were enqueued); for freshly promoted ones it
         // is a no-op by `WHERE status='pending'`.
-        let deadline = delivery.ack_deadline_at(clock.unix_ms_i64());
+        let now_ms = clock.unix_ms_i64();
+        // TASK-643: see `delivery_tick`, which raises the session again.
+        let deadline = if link_registry.lost_its_neighbour(&link_id) {
+            delivery.lost_neighbour_ack_deadline_at(now_ms)
+        } else {
+            delivery.ack_deadline_at(now_ms)
+        };
         match store.outbox_promote_to_in_flight_until(id, deadline) {
             Ok(true) => {}
             // TASK-350: an `in_flight` row keeps whatever deadline it had, and

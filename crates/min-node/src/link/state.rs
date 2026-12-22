@@ -644,6 +644,20 @@ impl LinkRegistry {
         links
     }
 
+    /// TASK-643: the neighbour `link_id` was bound to left and nothing has
+    /// come over the Link since: no packet bound it again
+    /// ([`Self::note_inbound`]) and the neighbour is not back
+    /// ([`Self::take_stranded`]). What goes on it goes to every neighbour,
+    /// and one that never relayed it drops it.
+    pub fn lost_its_neighbour(&self, link_id: &[u8; LINK_ID_LEN]) -> bool {
+        self.sessions.contains_key(link_id)
+            && self.routes.get(link_id).is_none()
+            && self
+                .stranded
+                .iter()
+                .any(|(_, links)| links.contains(link_id))
+    }
+
     /// TASK-345: `peer` is gone; the sessions bound to it go to every
     /// neighbour until a packet binds them again.
     pub fn forget_peer(&mut self, peer: &TransportAddr) {

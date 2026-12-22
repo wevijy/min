@@ -19,6 +19,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- A message to a contact who walked out of direct range now goes round through a relay within about 15 seconds; it could wait for minutes on the dead direct link.
 - A contact added from a card is shown as nearby as soon as you are next to each other, without a first message.
 - Swapping cards both ways no longer leaves the other person's request waiting: taking their card accepts it.
 - "N more Min devices nearby" counted connections, so two phones could read as six: the app now says only that other Min devices are nearby.

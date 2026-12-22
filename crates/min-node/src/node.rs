@@ -356,6 +356,11 @@ pub(crate) struct DeliveryPolicy {
     waiting_status_after_ms: i64,
 }
 
+/// TASK-643: how long a send on a Link that lost its neighbour waits for its
+/// ACK. Long enough for a round trip over BLE, where a neighbour back under a
+/// new label answers on the old Link; the delivery tick comes on top.
+const LOST_NEIGHBOUR_ACK_WAIT_MS: i64 = 5_000;
+
 impl DeliveryPolicy {
     pub(crate) fn from_config(c: &crate::config::OutboxConfig) -> Self {
         Self {
@@ -370,6 +375,13 @@ impl DeliveryPolicy {
     /// The moment after which silence counts as the loss of the send.
     fn ack_deadline_at(&self, now_ms: i64) -> i64 {
         now_ms.saturating_add(self.unacked_deadline_ms)
+    }
+
+    /// TASK-643: [`Self::ack_deadline_at`] for a send on a Link that lost its
+    /// neighbour: the peer is likelier gone than slow, so the answer is
+    /// waited for no longer than [`LOST_NEIGHBOUR_ACK_WAIT_MS`].
+    fn lost_neighbour_ack_deadline_at(&self, now_ms: i64) -> i64 {
+        now_ms.saturating_add(self.unacked_deadline_ms.min(LOST_NEIGHBOUR_ACK_WAIT_MS))
     }
 
     /// Whether the queue TTL has run out for a row enqueued at `created_at_ms`.

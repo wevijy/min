@@ -712,7 +712,8 @@ pub(super) fn note_prekey_intent(
 /// Left alone: a TCP or UDP neighbour gone from every interface (a TCP one
 /// is handled when it is back, [`relink_returned_sessions`]); a peer heard
 /// directly, whose frames reach it over any other radio the two share; a
-/// peer of unknown distance.
+/// peer of unknown distance. A peer heard directly that is out of reach is
+/// found by the first send left unanswered (TASK-643, `delivery_tick`).
 pub(super) async fn relink_stranded_sessions<T: Transport>(
     gone: &TransportAddr,
     stays: bool,

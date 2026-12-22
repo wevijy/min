@@ -1044,6 +1044,35 @@ fn a_peer_narrowed_again_waits_out_a_doubling_backoff() {
     assert_eq!(reg.take_narrowed(late), vec![third]);
 }
 
+/// TASK-643: a Link counts as having lost its neighbour from the neighbour's
+/// leaving until a packet comes over it or the neighbour is back.
+#[test]
+fn a_link_lost_its_neighbour_until_heard_again_or_the_neighbour_is_back() {
+    let t0 = Instant::now();
+    let ours = link_id_of(1);
+    let lose = || {
+        let mut reg = LinkRegistry::new();
+        assert!(reg
+            .insert(wide_link(1, LinkRole::Initiator, t0, PEER))
+            .is_none());
+        assert!(!reg.lost_its_neighbour(&ours), "never bound");
+        heard(&mut reg, wire(), &[ours], t0);
+        assert!(!reg.lost_its_neighbour(&ours), "bound");
+        reg.forget_peer(&radio().0);
+        assert!(!reg.lost_its_neighbour(&ours), "another neighbour left");
+        reg.forget_peer(&wire().0);
+        assert!(reg.lost_its_neighbour(&ours));
+        reg
+    };
+    let mut heard_again = lose();
+    heard(&mut heard_again, radio(), &[ours], t0);
+    assert!(!heard_again.lost_its_neighbour(&ours));
+
+    let mut back = lose();
+    back.take_stranded(&wire().0);
+    assert!(!back.lost_its_neighbour(&ours));
+}
+
 /// TASK-709: the Links bound to a neighbour when it left are named once
 /// when it is back, and not for another neighbour.
 #[test]

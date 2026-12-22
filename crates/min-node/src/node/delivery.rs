@@ -271,6 +271,30 @@ pub(super) async fn delivery_tick<T: Transport>(
             }
         }
 
+        // TASK-643: the row was sent on a Link whose neighbour left, and no
+        // answer came. A Link to the neighbour itself has no transit at any
+        // relay, so with that neighbour gone every frame on it is dropped,
+        // and the keepalive finds that out only in minutes (up to 725 s on a
+        // Link raised at BLE's RTT). The session is unbound as at a Link's
+        // teardown, and the branch below asks for a restore-Link, which goes
+        // by whatever path there is now. Asked here and not when the
+        // neighbour leaves (TASK-654): a passer-by costs no air unless there
+        // is something to say to them.
+        if row.has_retry_frame && !resource_in_flight {
+            let lost = registry
+                .established_link_id(&row.dest_hash)
+                .filter(|link_id| state.link_registry.lost_its_neighbour(link_id));
+            if let Some(link_id) = lost {
+                info!(
+                    outbox_id = row.id,
+                    peer = %hex::encode(row.dest_hash),
+                    link_id = %hex::encode(link_id),
+                    "TASK-643: no answer on a Link whose neighbour left — session raised again",
+                );
+                ratchet_link::note_ratchet_link_closed(&mut registry, &link_id, events_tx);
+                state.delivery.relinked_from.insert(row.dest_hash, link_id);
+            }
+        }
         // A repeat RE-ENCRYPTS rather than resending the saved frame, when the key is
         // available. The reason is not convenience: a saved ciphertext occupies a fixed
         // ratchet generation, and while the message sits in the queue, new messages go to
