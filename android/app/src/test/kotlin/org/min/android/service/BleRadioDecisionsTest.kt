@@ -548,5 +548,21 @@ class BleRadioDecisionsTest {
             centralLabelHeldElsewhere(mapOf("bb".repeat(BleRadioManager.ID_LEN) to held), emptyMap(), label, fresh),
         )
     }
-}
 
+    /** TASK-862: a link is asked about once it is quiet, and again only a quiet spell after the answer. */
+    @Test
+    fun a_quiet_link_is_asked_about_and_an_answer_buys_another_spell() {
+        val quiet = 40_000L
+        val heard = mapOf("talking" to 100_000L, "silent" to 50_000L)
+        assertEquals(emptyList<String>(), linksToAsk(heard, emptyMap(), 89_999L, quiet))
+        assertEquals(listOf("silent"), linksToAsk(heard, emptyMap(), 90_000L, quiet))
+        val answered = mapOf("silent" to 90_000L)
+        assertEquals("answered just now", emptyList<String>(), linksToAsk(heard, answered, 129_999L, quiet))
+        assertEquals(setOf("talking", "silent"), linksToAsk(heard, answered, 140_000L, quiet).toSet())
+        assertEquals(
+            "data after the answer counts",
+            emptyList<String>(),
+            linksToAsk(mapOf("silent" to 120_000L), answered, 140_000L, quiet),
+        )
+    }
+}

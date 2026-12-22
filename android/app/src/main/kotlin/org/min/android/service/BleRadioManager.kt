@@ -101,6 +101,10 @@ class BleRadioManager(
     private val centralGatts = ConcurrentHashMap<String, BluetoothGatt>()
     /** TASK-494: when each central link (label hex) last delivered data, or was claimed. */
     private val centralLastInbound = ConcurrentHashMap<String, Long>()
+
+    /** TASK-862: peer label (hex) → when its Min last answered [askQuietLinks]. */
+    private val centralLastAlive = ConcurrentHashMap<String, Long>()
+    private var aliveJob: Job? = null
     private val centralTx = ConcurrentHashMap<String, BluetoothGattCharacteristic>()
     private val centralMtu = ConcurrentHashMap<String, Int>()
     // peripheral side: device address → peer identity (after handshake).
@@ -207,6 +211,7 @@ class BleRadioManager(
                 startGattServerAndAdvertise(ad)
                 startScan(ad)
                 startOutboundPump()
+                askQuietLinks()
             },
             rollBack = ::stop,
         )
@@ -225,6 +230,8 @@ class BleRadioManager(
         started = false
         outboundJob?.cancel()
         outboundJob = null
+        aliveJob?.cancel()
+        aliveJob = null
         runCatching { scanner?.stopScan(scanCallback) }
         runCatching { advertiser?.stopAdvertising(advCallback) }
         // TASK-473: the node may outlive the radio (Bluetooth off in the system), and a
@@ -240,6 +247,7 @@ class BleRadioManager(
         gatts.forEach { runCatching { it.close() } }
         centralGatts.clear()
         centralLastInbound.clear()
+        centralLastAlive.clear()
         centralTx.clear()
         centralMtu.clear()
         centralLabelByAddr.clear()
@@ -340,6 +348,59 @@ class BleRadioManager(
                 Timber.d("BLE: no connection for %s — chunk dropped", idHex)
             }
         }
+    }
+
+    /**
+     * TASK-862: ask the peers of quiet central links whether their Min still
+     * runs ([linksToAsk]), and drop the links nobody answers on. The question
+     * writes the AUTH_RESPONSE subscription again with the value it has: it
+     * changes nothing at a running peer and, unlike an Identity-char read, is
+     * not a sign of a second connection there (TASK-472). It takes its turn in
+     * the link's queue, so it does not get in the way of data.
+     */
+    @SuppressLint("MissingPermission")
+    private fun askQuietLinks() {
+        aliveJob = scope.launch {
+            while (started) {
+                delay(ALIVE_CHECK_MS)
+                linksToAsk(centralLastInbound, centralLastAlive, SystemClock.elapsedRealtime(), ALIVE_QUIET_MS)
+                    .forEach(::askIfAlive)
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun askIfAlive(peerHex: String) {
+        val gatt = centralGatts[peerHex] ?: return
+        val queue = centralQueues[gatt.device.address] ?: return
+        // Operations under way: their own callbacks tell whether the link lives.
+        if (queue.size() > 0) return
+        val ch = gatt.getService(SERVICE_UUID)?.getCharacteristic(AUTH_RESPONSE_CHAR_UUID)
+        val cccd = ch?.getDescriptor(CCCD_UUID)
+        if (ch == null || cccd == null) {
+            Timber.i("BLE central: no Min service on a quiet link — disconnect addr=%s", pseud(gatt.device.address))
+            dropCentralLinkOf(gatt, queue)
+            return
+        }
+        // A question this side's stack did not take says nothing about the peer.
+        var asked = false
+        val ask = { enableNotify(gatt, ch, cccd).also { asked = it == GattOpQueue.ISSUED } }
+        queue.enqueue(
+            GattOpQueue.Op(GattOpKind.WRITE_DESCRIPTOR, AUTH_RESPONSE_CHAR_UUID, ask) { status ->
+                when {
+                    status == GattOpQueue.CLOSED || !asked -> Unit
+                    status == BluetoothGatt.GATT_SUCCESS ->
+                        if (centralGatts[peerHex] === gatt) centralLastAlive[peerHex] = SystemClock.elapsedRealtime()
+                    else -> {
+                        Timber.i(
+                            "BLE central: nobody answers on a quiet link — disconnect addr=%s status=%d",
+                            pseud(gatt.device.address), status,
+                        )
+                        dropCentralLinkOf(gatt, queue)
+                    }
+                }
+            },
+        )
     }
 
     /**
@@ -820,6 +881,9 @@ class BleRadioManager(
             }
             if (descriptor.uuid == CCCD_UUID) {
                 val enabled = value.isNotEmpty() && value[0].toInt() != 0
+                // TASK-862: a held central asks this way whether Min runs; not a line each time.
+                val asked = descriptor.characteristic?.uuid == AUTH_RESPONSE_CHAR_UUID &&
+                    serverAuthRespSubscribed[device.address] == enabled
                 val step = when (descriptor.characteristic?.uuid) {
                     TX_CHAR_UUID -> {
                         serverSubscribed[device.address] = enabled
@@ -831,10 +895,12 @@ class BleRadioManager(
                     }
                     else -> null
                 }
-                Timber.i(
-                    "BLE peripheral: %s received addr=%s enabled=%b authed=%b",
-                    step, pseud(device.address), enabled, auth.peripheralIsAuthed(device.address),
-                )
+                if (!asked) {
+                    Timber.i(
+                        "BLE peripheral: %s received addr=%s enabled=%b authed=%b",
+                        step, pseud(device.address), enabled, auth.peripheralIsAuthed(device.address),
+                    )
+                }
             }
             if (responseNeeded) {
                 gattServer?.sendResponse(
@@ -1232,6 +1298,7 @@ class BleRadioManager(
                         centralTx.remove(peerHex)
                         centralMtu.remove(peerHex)
                         centralLastInbound.remove(peerHex)
+                        centralLastAlive.remove(peerHex)
                         hexToBytes(peerHex)?.let { pid ->
                             scope.launch {
                                 runCatching { nodeApi.blePeerDisconnected(pid) }
@@ -1747,6 +1814,16 @@ class BleRadioManager(
          * such gaps, as Nearby's lifetime.
          */
         const val HELD_LINK_QUIET_MS = NEARBY_LIFETIME_MS
+
+        /**
+         * TASK-862: how long a central link may be quiet before its peer is asked
+         * whether Min still runs there, and how often that is looked at. Together with
+         * the answer they stay under the minute within which a neighbour that went
+         * leaves Nearby (TASK-424 AC#2); a question is one small write and its
+         * response on a connection that is up anyway.
+         */
+        const val ALIVE_QUIET_MS = 40_000L
+        const val ALIVE_CHECK_MS = 10_000L
 
         /** Bytes of a CCCD value (`ENABLE_NOTIFICATION_VALUE`), for the log. */
         private const val CCCD_LEN = 2

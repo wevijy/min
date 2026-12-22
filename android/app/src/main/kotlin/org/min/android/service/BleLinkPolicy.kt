@@ -161,6 +161,25 @@ internal fun quietLinkToEvict(lastInboundMs: Map<String, Long>, nowMs: Long, qui
         .minByOrNull { it.value }
         ?.key
 
+/**
+ * TASK-862: the central links to ask "is Min still there": quiet for [quietMs],
+ * counted from the last inbound data or the last answered question
+ * ([lastAliveMs], same key), whichever is later.
+ *
+ * A Min that was stopped takes its GATT service with it but not the
+ * connection, which belongs to the two Bluetooth stacks: a link this side
+ * opened stays up with nobody behind it, and the contact stays "nearby". A
+ * write with response tells the two apart on every Android version: a running
+ * Min, minimised or not, answers it, a missing service is an ATT error.
+ */
+internal fun linksToAsk(
+    lastInboundMs: Map<String, Long>,
+    lastAliveMs: Map<String, Long>,
+    nowMs: Long,
+    quietMs: Long,
+): List<String> =
+    lastInboundMs.filter { (peer, at) -> nowMs - maxOf(at, lastAliveMs[peer] ?: at) >= quietMs }.keys.toList()
+
 /** `BLE-PREPARED-WRITE-UNHANDLED`: what to do with a fragment of an ATT write. */
 internal enum class BleWriteDisposition {
     /** A normal write: we run the protocol. */
