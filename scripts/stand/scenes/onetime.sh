@@ -6,7 +6,9 @@
 #   onetime-second  B takes the SAME link and writes: nothing arrives at R in
 #                   quiet_s (90), and R's Chats tab has no B;
 #   onetime-fresh   B takes a NEW link and writes: it arrives — the live
-#                   control: B and the instrument were able to deliver.
+#                   control: B and the instrument were able to deliver;
+#   onetime-names   R's requests name A and B, though R had deleted both
+#                   (TASK-864): the name comes over the pair, once more.
 # Emulators only: it deletes contacts. Leaves A and B without each other's
 # chat with R as it was; run it last.
 # Arm that must go red: --set fresh=1 (the "second" step gets a new link).
@@ -45,7 +47,7 @@ join_and_write() {  # role link text timeout
   wait_jline R 'received link=' "$m" $4; JOINED=$JSECS
 }
 scene_run() {
-  local r l l2 items=(onetime-first onetime-second onetime-fresh)
+  local r l l2 items=(onetime-first onetime-second onetime-fresh onetime-names)
   for r in A B R; do { have $r && is_emu $r } || { skip_rows "нужны три эмулятора" $items; return; }; done
   for r in A B; do
     del_contact $r $NAME[R] && del_contact R $NAME[$r] || { vrow onetime-setup FAIL "контакт не удалён ($r, R)" "контакты удалены" "Chats"; return; }
@@ -65,4 +67,7 @@ scene_run() {
   l=$(one_link R)
   join_and_write B "$l" onetimefresh $(cfg deliver_s 90)
   judge onetime-fresh "$JOINED" le $(cfg deliver_s 90) "R journal 'received link=' after B took a new link and wrote (control)"
+  open_tab R @string/tab_nearby >/dev/null
+  ui R has $NAME[B] --timeout 20 >/dev/null
+  judge onetime-names "$(( $(ui R count $NAME[A]) + $(ui R count $NAME[B]) ))" eq 2 "R Contacts tab: requests named $NAME[A] and $NAME[B]"
 }
