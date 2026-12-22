@@ -199,7 +199,9 @@ improving on the analysis is:
   Bluetooth neighbours for the contact, so the owner of a card in the same room learns who took it —
   a public link's owner too — while one further away learns it only from the first message. A relay that carries the
   exchange between two distant phones would make them see each other as
-  near. A changing address for strangers
+  near. An honest relay marks the answer it passes on, and a marked one raises no session; a
+  neighbour that strips the mark can still have the first session with a distant card owner come
+  up before the first message. A changing address for strangers
   (`ADDRESS-ROTATION-FOR-STRANGERS`) and consent before a stranger's
   message is shown (`MESSAGE-REQUESTS-FOR-STRANGERS`) are open. This
   change has had no full review pass.
