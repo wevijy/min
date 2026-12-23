@@ -330,6 +330,9 @@ class BleRadioManager(
                 // the GATT server can set it.
                 val dev = serverDeviceById[idHex]
                 val srv = gattServer
+                // Read before the gate: a session that ends after it makes the chunk stale.
+                val queue = dev?.let { serverQueues[it.address] }
+                val session = queue?.session ?: 0
                 if (dev != null && srv != null &&
                     egressToSubscribedCentralAllowed(
                         auth,
@@ -338,7 +341,6 @@ class BleRadioManager(
                     )
                 ) {
                     val ch = srv.getService(SERVICE_UUID)?.getCharacteristic(TX_CHAR_UUID)
-                    val queue = serverQueues[dev.address]
                     if (ch != null && queue != null) {
                         queue.enqueueWithRoom(
                             GattOpQueue.Op(GattOpKind.NOTIFY, null, { notifyChar(srv, dev, ch, out.chunk) }) { status ->
@@ -346,6 +348,7 @@ class BleRadioManager(
                                     dropServerLinkOf(dev, queue)
                                 }
                             },
+                            forSession = session,
                         )
                         continue
                     }
@@ -419,7 +422,7 @@ class BleRadioManager(
      */
     private fun dataEnded(step: BleStep, addr: String, len: Int, status: Int, drop: () -> Unit) {
         when (status) {
-            BluetoothGatt.GATT_SUCCESS -> Unit
+            BluetoothGatt.GATT_SUCCESS, GattOpQueue.STALE -> Unit
             GattOpQueue.CLOSED -> drop()
             GattOpQueue.TIMEOUT -> {
                 Timber.w("BLE: %s timed out addr=%s len=%d — drop the link", step, pseud(addr), len)
@@ -1089,8 +1092,9 @@ class BleRadioManager(
     /**
      * TASK-867: the central on [device] starts over on the connection it already has. The
      * old session ends as at a disconnect, ingest and egress included, until the new
-     * proof; what belongs to the connection stays: its queue, its MTU, its label and the
-     * subscriptions, which the central has just written ahead of its challenge.
+     * proof; what belongs to the connection stays: its queue (less the data waiting in
+     * it), its MTU, its label and the subscriptions, which the central has just written
+     * ahead of its challenge.
      */
     private fun restartServerSession(device: BluetoothDevice) {
         val addr = device.address
@@ -1098,6 +1102,7 @@ class BleRadioManager(
         val labelCame = heldLinks.secondLabelTaken(addr)
         heldLinks.forget(addr)
         auth.forgetPeripheral(addr)
+        serverQueues[addr]?.newSession()
         val announced = serverAnnounced.remove(addr)
         val peer = serverPeerByAddr[addr] ?: return
         serverDeviceById.remove(peer.toHex(), device)

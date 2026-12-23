@@ -80,6 +80,21 @@ internal class GattOpQueue(
     private var timeout: Cancel? = null
     private var closed = false
 
+    /** TASK-867: the authenticated session this connection carries now; see [newSession]. */
+    @Volatile
+    var session: Int = 0
+        private set
+
+    /**
+     * TASK-867: the session on this connection ended and the connection goes on. What
+     * [enqueueWithRoom] took for the old one and the stack has not is never issued: it
+     * ends with [STALE]. Call it once the old session is no longer authenticated, so
+     * that who reads [session] and then passes the gate holds the right one.
+     */
+    fun newSession() {
+        synchronized(lock) { session++ }
+    }
+
     /** Queue [op]; it is issued at once when nothing is in flight. */
     fun enqueue(op: Op) {
         val refused = synchronized(lock) {
@@ -100,11 +115,12 @@ internal class GattOpQueue(
     /**
      * [enqueue] once fewer than `backlog` operations queued this way are not yet
      * ended; suspends until one ends otherwise. Order on the link is kept.
+     * [forSession]: the [session] the data was let out for.
      */
-    suspend fun enqueueWithRoom(op: Op) {
+    suspend fun enqueueWithRoom(op: Op, forSession: Int = session) {
         room.acquire()
         enqueue(
-            Op(op.kind, op.target, op.issue) { status ->
+            Op(op.kind, op.target, { if (session == forSession) op.issue() else STALE }) { status ->
                 room.release()
                 op.done(status)
             },
@@ -214,6 +230,9 @@ internal class GattOpQueue(
 
         /** The queue was closed before the operation ended. */
         const val CLOSED = -4
+
+        /** The session the operation was queued for ended first ([newSession]). */
+        const val STALE = -5
 
         /**
          * Operations [enqueueWithRoom] lets wait on one link: no less than one worst-case

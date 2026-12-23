@@ -263,4 +263,30 @@ class GattOpQueueTest {
         assertEquals(listOf("proof"), issued)
         assertEquals("late" to GattOpQueue.CLOSED, ended.last())
     }
+
+    /**
+     * TASK-867: a handshake again on the held connection starts a new session. Data that
+     * waited for the old one is never issued, the operation the stack already has ends as
+     * usual, and the queue goes on.
+     */
+    @Test
+    fun data_queued_for_an_ended_session_is_never_issued() = runTest {
+        val old = queue.session
+        queue.enqueueWithRoom(op("old1", GattOpKind.NOTIFY, null), old)
+        queue.enqueueWithRoom(op("old2", GattOpKind.NOTIFY, null), old)
+        queue.newSession()
+        // Passed the gate before the session ended, reached the queue after.
+        queue.enqueueWithRoom(op("late", GattOpKind.NOTIFY, null), old)
+        queue.enqueue(op("answer", GattOpKind.NOTIFY, null))
+        queue.enqueueWithRoom(op("new", GattOpKind.NOTIFY, null))
+        assertEquals(listOf("old1"), issued)
+        assertTrue(queue.complete(GattOpKind.NOTIFY, null, 0))
+        assertTrue(queue.complete(GattOpKind.NOTIFY, null, 0))
+        assertTrue(queue.complete(GattOpKind.NOTIFY, null, 0))
+        assertEquals(listOf("old1", "answer", "new"), issued)
+        assertEquals(
+            listOf("old1" to 0, "old2" to GattOpQueue.STALE, "late" to GattOpQueue.STALE, "answer" to 0, "new" to 0),
+            ended,
+        )
+    }
 }
