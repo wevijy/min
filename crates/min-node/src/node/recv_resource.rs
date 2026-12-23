@@ -186,7 +186,10 @@ pub(super) async fn on_resource_data<T: Transport>(
     // the Link's traffic goes, and a forged one must not move it.
     if r.opened {
         state.link_registry.note_inbound(&link_id, clock.now());
-        super::note_link_life(&link_id, state);
+        // A copy says nothing of the peer now.
+        if r.duplicate_drops == 0 {
+            super::note_link_life(&link_id, state);
+        }
     }
     // TASK-336: the node asking for parts of a segment keeps the upload
     // alive, as arriving parts keep a pull alive.

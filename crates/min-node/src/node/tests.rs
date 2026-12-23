@@ -13090,6 +13090,43 @@ mod bundle_relay_node_tests {
         }
     }
 
+    /// TASK-866: a copy of a Resource frame taken before the mark went — over
+    /// a second interface, or replayed — says nothing of the peer now.
+    #[tokio::test]
+    async fn a_repeated_resource_frame_is_no_sign_of_life() {
+        let (peer, peer_dest) = identity();
+        let mut node = Node::new(false);
+        node.link(
+            SYNC_LINK,
+            crate::link::state::LinkTargetKind::Delivery,
+            Some((&peer, peer_dest.hash)),
+        );
+        let mut far = ResourceLinkContext::new(
+            KEY,
+            SYNC_LINK,
+            crate::events::LinkRole::Initiator,
+            min_packet::RNS_MTU,
+        );
+        let (ctx, payload) = far
+            .start_send_untracked(&[0x5A; 2_000], &random4(), &random4())
+            .expect("start")
+            .expect("an ADV");
+        let frame = DataPacket::new_for_link(SYNC_LINK, payload, ctx).to_bytes();
+        let dead_after = |node: &mut Node| {
+            let due = tokio::time::Instant::now() + crate::pair::proof::PAIR_PROOF_WAIT;
+            node.state.pairs.proofs.verdict(due).len()
+        };
+        assert!(node.deliver(SYNC_LINK, &frame).await, "scene: a frame");
+        node.state
+            .pairs
+            .proofs
+            .record_service(peer_dest.hash, tokio::time::Instant::now());
+        assert!(node.deliver(SYNC_LINK, &frame).await, "scene: its copy");
+        assert_eq!(dead_after(&mut node), 0, "a copy is no life");
+        node.take_push(&[0x5B; 2_000]).await;
+        assert_eq!(dead_after(&mut node), 1, "control: a new frame is");
+    }
+
     /// `a` and `b` run what they send each other on `link_id` to its end;
     /// what either sent elsewhere.
     async fn exchange(a: &mut Node, b: &mut Node, link_id: [u8; 16]) -> Vec<Vec<u8>> {
