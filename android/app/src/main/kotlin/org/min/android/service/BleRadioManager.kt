@@ -172,6 +172,12 @@ class BleRadioManager(
     /** TASK-832: dials paused to peers whose service was missing. */
     private val missingService = MissingServiceBackoff(MISSING_SERVICE_BASE_MS, MISSING_SERVICE_CAP_MS)
 
+    /** TASK-867: peers whose last dials ended short of a finished handshake. */
+    private val failedHandshakes = MissingServiceBackoff(FAILED_HANDSHAKE_BASE_MS, FAILED_HANDSHAKE_CAP_MS)
+
+    /** TASK-867: the core being told that a peer left, for the next `blePeerConnected` of its label. */
+    private val serverDownReports = ConcurrentHashMap<String, Job>()
+
     @Volatile
     private var started = false
 
@@ -265,6 +271,8 @@ class BleRadioManager(
         refreshedLinks.clear()
         discoveryAskedAt.clear()
         missingService.clear()
+        failedHandshakes.clear()
+        serverDownReports.clear()
         scanSeenPeer.set(false)
         pendingChallengeNonce.clear()
         pendingPeerId.clear()
@@ -657,7 +665,7 @@ class BleRadioManager(
             // one-off connection label, NOT the node's real identity hash.
             val full = if (characteristic.uuid == IDENTITY_CHAR_UUID) {
                 Timber.i("BLE peripheral: IDENTITY read addr=%s offset=%d", pseud(device.address), offset)
-                if (offset == 0) secondConnectionSeen(device, "identity read")
+                if (offset == 0) secondConnectionSeen(device, "identity read", newConnection = false)
                 linkLabel(device.address, ::mintLinkLabel, serverLabelByAddr)
             } else {
                 ByteArray(0)
@@ -724,7 +732,23 @@ class BleRadioManager(
                         "BLE peripheral: AUTH_CHALLENGE received addr=%s len=%d label_seen=%b",
                         pseud(device.address), value.size, auth.peripheralLabelSeen(device.address),
                     )
-                    when (val outcome = auth.peripheralOnChallenge(device.address, value)) {
+                    val first = auth.peripheralOnChallenge(device.address, value)
+                    // TASK-472: a challenge on an `Authed` address is a second connection's,
+                    // or (TASK-867) the held connection's own, starting over.
+                    val rehandshake = if (first is BleChallengeStateMachine.ChallengeOutcome.Reject &&
+                        first.state == BleChallengeStateMachine.StateName.AUTHED
+                    ) {
+                        heldLinks.onRehandshake(device.address, SystemClock.elapsedRealtime())
+                    } else {
+                        null
+                    }
+                    val outcome = if (rehandshake == HeldCentralLinks.Rehandshake.RESTART) {
+                        restartServerSession(device)
+                        auth.peripheralOnChallenge(device.address, value)
+                    } else {
+                        first
+                    }
+                    when (outcome) {
                         is BleChallengeStateMachine.ChallengeOutcome.Respond -> WriteReply(handshakeWriteStatus(true)) {
                             // TASK-461: a challenge before the label — the routing key is
                             // our own label of the connection either way.
@@ -736,11 +760,8 @@ class BleRadioManager(
                             armProofTimeout(device)
                         }
                         is BleChallengeStateMachine.ChallengeOutcome.Reject -> {
-                            // TASK-472: a challenge on an `Authed` address is a second
-                            // connection's; only that attempt is refused.
-                            val keepHeld = outcome.state == BleChallengeStateMachine.StateName.AUTHED &&
-                                heldLinks.onRehandshake(device.address, SystemClock.elapsedRealtime()) ==
-                                HeldCentralLinks.Rehandshake.KEEP_HELD
+                            // TASK-472: only the second connection's attempt is refused.
+                            val keepHeld = rehandshake == HeldCentralLinks.Rehandshake.KEEP_HELD
                             WriteReply(handshakeWriteStatus(false)) {
                                 Timber.w(
                                     "BLE peripheral: challenge rejected addr=%s reason=%s state=%s",
@@ -1032,15 +1053,18 @@ class BleRadioManager(
         if (!serverAnnounced.add(addr)) return
         val mtu = negotiatedMtu(device)
         Timber.i("BLE peripheral: peer connected addr=%s mtu=%d", pseud(addr), mtu)
+        // TASK-867: a session started over keeps its label, so "left" must be told first.
+        val before = serverDownReports.remove(addr)
         scope.launch {
+            before?.join()
             runCatching { nodeApi.blePeerConnected(peer, mtu.toUShort()) }
                 .onFailure { Timber.w(it, "BLE peripheral: blePeerConnected failed") }
         }
     }
 
     /** TASK-472: a sign of a new connection from [device]; logged when it marks a second one. */
-    private fun secondConnectionSeen(device: BluetoothDevice, sign: String) {
-        if (heldLinks.onConnectionSign(device.address)) {
+    private fun secondConnectionSeen(device: BluetoothDevice, sign: String, newConnection: Boolean = true) {
+        if (heldLinks.onConnectionSign(device.address, newConnection)) {
             Timber.i("BLE peripheral: second connection from a held central addr=%s sign=%s", pseud(device.address), sign)
         }
     }
@@ -1062,6 +1086,30 @@ class BleRadioManager(
         serverLinkGone(device)
     }
 
+    /**
+     * TASK-867: the central on [device] starts over on the connection it already has. The
+     * old session ends as at a disconnect, ingest and egress included, until the new
+     * proof; what belongs to the connection stays: its queue, its MTU, its label and the
+     * subscriptions, which the central has just written ahead of its challenge.
+     */
+    private fun restartServerSession(device: BluetoothDevice) {
+        val addr = device.address
+        Timber.i("BLE peripheral: handshake again on the held connection, session starts over addr=%s", pseud(addr))
+        val labelCame = heldLinks.secondLabelTaken(addr)
+        heldLinks.forget(addr)
+        auth.forgetPeripheral(addr)
+        val announced = serverAnnounced.remove(addr)
+        val peer = serverPeerByAddr[addr] ?: return
+        serverDeviceById.remove(peer.toHex(), device)
+        if (labelCame) auth.peripheralOnIdWrite(addr, peer)
+        if (announced) {
+            serverDownReports[addr] = scope.launch {
+                runCatching { nodeApi.blePeerDisconnected(peer) }
+                    .onFailure { Timber.w(it, "BLE peripheral: blePeerDisconnected failed") }
+            }
+        }
+    }
+
     /** Forget a server-side link. Idempotent: a second call finds nothing to report. */
     private fun serverLinkGone(device: BluetoothDevice) {
         val addr = device.address
@@ -1069,6 +1117,7 @@ class BleRadioManager(
         serverQueues.remove(addr)?.close()
         serverProofTimeouts.remove(addr)?.cancel()
         serverTxDropLogged.remove(addr)
+        serverDownReports.remove(addr)
         serverPreAuthDrops.remove(addr)?.let { n ->
             if (n > 1) Timber.i("BLE peripheral: RX writes dropped before auth addr=%s count=%d", pseud(addr), n)
         }
@@ -1162,7 +1211,8 @@ class BleRadioManager(
                 }
                 return
             }
-            if (!missingService.mayDial(addr, SystemClock.elapsedRealtime())) return
+            val now = SystemClock.elapsedRealtime()
+            if (!missingService.mayDial(addr, now) || !failedHandshakes.mayDial(addr, now)) return
             if (dialing.putIfAbsent(addr, true) != null) return
             Timber.i("BLE central: dial addr=%s links=%d", pseud(addr), dialing.size + centralGatts.size)
             // TASK-277: a dial the stack refused leaves no callback to clear
@@ -1294,6 +1344,8 @@ class BleRadioManager(
                         centralGatts,
                     )
                     centralLabelByAddr.remove(gatt.device.address)
+                    // TASK-867: no peer means the dial ended short of a finished handshake.
+                    if (peerHex == null) failedHandshakes.missed(gatt.device.address, SystemClock.elapsedRealtime())
                     if (peerHex != null) {
                         centralTx.remove(peerHex)
                         centralMtu.remove(peerHex)
@@ -1634,6 +1686,10 @@ class BleRadioManager(
                 }
             }
             is BleChallengeStateMachine.AuthResult.Reject -> {
+                if (unaskedAnswer(r)) {
+                    Timber.i("BLE central: AUTH_RESPONSE nobody asked for ignored addr=%s", pseud(addr))
+                    return
+                }
                 Timber.w(
                     "BLE central: auth rejected addr=%s reason=%s state=%s",
                     pseud(addr), r.reason, r.state,
@@ -1686,6 +1742,7 @@ class BleRadioManager(
             runCatching { gatt.disconnect() }
             return
         }
+        failedHandshakes.found(gatt.device.address)
         centralTx[peerHex] = tx
         centralLastInbound[peerHex] = SystemClock.elapsedRealtime()
         val mtu = pendingMtu[gatt.device.address] ?: DEFAULT_MTU
@@ -1846,6 +1903,15 @@ class BleRadioManager(
 
         /** TASK-832: the longest such pause; the peer is still dialled after it. */
         const val MISSING_SERVICE_CAP_MS = 600_000L
+
+        /**
+         * TASK-867: the first pause of dials to a peer after a dial that ended short of a
+         * finished handshake, and the longest one. Short at first, because one failed
+         * connect is ordinary on Android; a peer that keeps refusing is dialled once a
+         * minute, where the stand saw 240.
+         */
+        const val FAILED_HANDSHAKE_BASE_MS = 2_000L
+        const val FAILED_HANDSHAKE_CAP_MS = 60_000L
 
         /**
          * TASK-832: the wait between the GATT cache refresh and the next

@@ -25,6 +25,15 @@ package org.min.android.service
  * [onInbound] once its address is `Authed`, keeps it through a second handshake
  * ([onRehandshake]).
  *
+ * TASK-867: a handshake that comes with none of the signs of a new connection (no
+ * `STATE_CONNECTED`, no MTU exchange) comes over the held link's own connection: the
+ * central closed its side and dialled again, while the connection stayed up under it
+ * (another link of the two phones shares it), so this side heard of no disconnect. The
+ * session the held link stood for is over, and the new handshake replaces it
+ * ([Rehandshake.RESTART]). Kept instead, it refused the central for the whole quiet
+ * window (stand, 2026-12-23). Whoever could fake this could as well connect and
+ * disconnect, which ends the held link already; ingest still waits for a new proof.
+ *
  * A disconnect always ends the held link (the radio calls [forget]): review of
  * `9dee951d`. The signs above come from anyone who can use the central's address,
  * so taking a disconnect as the second connection's would leave the address
@@ -40,10 +49,20 @@ package org.min.android.service
 internal class HeldCentralLinks(private val quietMs: Long) {
 
     /** What a second handshake from a held central does to the held link. */
-    enum class Rehandshake { KEEP_HELD, DROP_HELD }
+    enum class Rehandshake {
+        /** A second connection's: refused, the held link stays. */
+        KEEP_HELD,
+
+        /** The held link is quiet: both go. */
+        DROP_HELD,
+
+        /** The held link's own connection starts over: the new handshake takes its place. */
+        RESTART,
+    }
 
     private class Held(var lastInboundMs: Long) {
         var second = false
+        var newConnection = false
         var secondLabelTaken = false
     }
 
@@ -62,10 +81,13 @@ internal class HeldCentralLinks(private val quietMs: Long) {
     /**
      * An event only a new connection makes (connect, MTU exchange, Identity read) on
      * [addr]; `true` when it marks a second connection beside the held link.
+     * [newConnection] is `false` for the Identity read, which a central dialling again
+     * over the held connection makes too.
      */
     @Synchronized
-    fun onConnectionSign(addr: String): Boolean {
+    fun onConnectionSign(addr: String, newConnection: Boolean = true): Boolean {
         val link = held[addr] ?: return false
+        if (newConnection) link.newConnection = true
         if (link.second) return false
         markSecond(link)
         return true
@@ -87,17 +109,21 @@ internal class HeldCentralLinks(private val quietMs: Long) {
     }
 
     /**
-     * A challenge on [addr] while its link is `Authed`: a second connection's. The held
-     * link stays while its data flows; a held link quiet for [quietMs] gives way, as
+     * A challenge on [addr] while its link is `Authed`: a second connection's, or the
+     * held connection starting over ([Rehandshake.RESTART]). Against a second connection
+     * the held link stays while its data flows; a held link quiet for [quietMs] gives way, as
      * before TASK-472. The second connection's end then ends the held link too.
      */
     @Synchronized
     fun onRehandshake(addr: String, nowMs: Long): Rehandshake {
         val link = held[addr] ?: return Rehandshake.DROP_HELD
         if (!flows(link, nowMs)) return Rehandshake.DROP_HELD
-        if (!link.second) markSecond(link)
-        return Rehandshake.KEEP_HELD
+        return if (link.newConnection) Rehandshake.KEEP_HELD else Rehandshake.RESTART
     }
+
+    /** Whether the label of the handshake now under way on [addr] has come ([takeSecondLabel]). */
+    @Synchronized
+    fun secondLabelTaken(addr: String): Boolean = held[addr]?.secondLabelTaken == true
 
     /** The link on [addr] is gone: disconnected or dropped. */
     @Synchronized

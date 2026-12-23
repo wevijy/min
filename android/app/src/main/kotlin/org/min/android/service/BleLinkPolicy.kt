@@ -453,11 +453,22 @@ internal fun missingServiceStep(refreshedOnThisLink: Boolean, refreshTaken: Bool
     }
 
 /**
+ * TASK-867: an AUTH_RESPONSE on a link whose peripheral already proved itself: nobody
+ * asked for it, the state did not change, and the link is left alone. Cutting it lost
+ * a working link and began a redial storm, 3 times of 3 on the stand (2026-12-23).
+ */
+internal fun unaskedAnswer(answer: BleChallengeStateMachine.AuthResult.Reject): Boolean =
+    answer.reason == BleChallengeStateMachine.RejectReason.OUT_OF_ORDER &&
+        answer.state == BleChallengeStateMachine.StateName.AUTHED
+
+/**
  * TASK-832: dials to a peer whose service is missing pause, [baseMs] after
  * the first miss and twice as long after each miss in a row, up to [capMs];
  * the peer is never cut off for good. A found service ([found]) clears it.
  * Without it the scan redialled such a peer every ~6.5 s (344 dials in 26
  * minutes of the 2026-12-18 run), each an ACL and a GATT client on the air.
+ * TASK-867: a second instance does the same for dials that end short of a finished
+ * handshake, whatever the reason; a finished handshake clears it.
  */
 internal class MissingServiceBackoff(private val baseMs: Long, private val capMs: Long) {
     private class Miss(val streak: Int, val untilMs: Long)

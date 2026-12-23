@@ -92,4 +92,36 @@ class HeldCentralLinksTest {
         links.forget(PC)
         assertFalse("a forgotten link", links.onConnectionSign(PC))
     }
+
+    /**
+     * TASK-867: the soak of 2026-12-23 (`full-1223c`), peripheral side: the central closed
+     * its link and dialled again, but the connection under it stayed up, so this side saw
+     * no disconnect, no connect and no MTU exchange, only an Identity read and a challenge.
+     * The held link was kept for the whole quiet window and the central refused 544 times.
+     */
+    @Test
+    fun a_handshake_again_on_the_same_connection_replaces_the_held_link() {
+        val links = heldAt(T0)
+        links.onInbound(PC, T0 + 200)
+        assertTrue("the Identity read is noticed", links.onConnectionSign(PC, newConnection = false))
+        assertTrue("the new handshake's label is not data", links.takeSecondLabel(PC))
+        assertEquals(
+            HeldCentralLinks.Rehandshake.RESTART,
+            links.onRehandshake(PC, T0 + 230),
+        )
+    }
+
+    /** TASK-472 stays: once a second connection showed itself, its handshake does not take the held link. */
+    @Test
+    fun an_identity_read_does_not_hide_a_second_connection() {
+        val before = heldAt(T0)
+        before.onConnectionSign(PC)
+        before.onConnectionSign(PC, newConnection = false)
+        assertEquals(HeldCentralLinks.Rehandshake.KEEP_HELD, before.onRehandshake(PC, T0 + 230))
+
+        val after = heldAt(T0)
+        after.onConnectionSign(PC, newConnection = false)
+        after.onConnectionSign(PC)
+        assertEquals(HeldCentralLinks.Rehandshake.KEEP_HELD, after.onRehandshake(PC, T0 + 230))
+    }
 }
