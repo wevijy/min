@@ -178,6 +178,9 @@ class BleRadioManager(
     /** TASK-867: the core being told that a peer left, for the next `blePeerConnected` of its label. */
     private val serverDownReports = ConcurrentHashMap<String, Job>()
 
+    /** TASK-473: the GATT clients opened and not closed, finished handshake or not. */
+    private val openGatts = OpenGatts<BluetoothGatt> { it.close() }
+
     @Volatile
     private var started = false
 
@@ -208,6 +211,7 @@ class BleRadioManager(
             return
         }
         started = true
+        openGatts.begin()
 
         // TASK-306: a step that throws (a permission revoked between the
         // check and the call) is rolled back by `stop()`, so the next
@@ -240,9 +244,10 @@ class BleRadioManager(
         aliveJob = null
         runCatching { scanner?.stopScan(scanCallback) }
         runCatching { advertiser?.stopAdvertising(advCallback) }
+        // First, so that no handshake ends after the peers to report are taken.
+        openGatts.closeAll()
         // TASK-473: the node may outlive the radio (Bluetooth off in the system), and a
         // closed GATT sends no disconnect, so the core is told here, once per peer.
-        val gatts = centralGatts.values.toList()
         val down = takePeersDownOnStop(serverAnnounced, serverPeerByAddr, centralGatts)
         down.forEach { peer ->
             scope.launch {
@@ -250,7 +255,6 @@ class BleRadioManager(
                     .onFailure { Timber.w(it, "BLE: blePeerDisconnected on stop failed") }
             }
         }
-        gatts.forEach { runCatching { it.close() } }
         centralGatts.clear()
         centralLastInbound.clear()
         centralLastAlive.clear()
@@ -1222,8 +1226,9 @@ class BleRadioManager(
             Timber.i("BLE central: dial addr=%s links=%d", pseud(addr), dialing.size + centralGatts.size)
             // TASK-277: a dial the stack refused leaves no callback to clear
             // its `dialing` entry, which would hold a link slot for good.
-            if (device.connectGatt(context, false, gattClientCallback) == null) {
-                Timber.w("BLE central: connectGatt refused addr=%s", pseud(addr))
+            // TASK-473: nor does one the stopped radio does not make.
+            if (openGatts.dial { device.connectGatt(context, false, gattClientCallback) } == null) {
+                Timber.w("BLE central: dial not made addr=%s radio=%b", pseud(addr), started)
                 dialing.remove(addr)
             }
         }
@@ -1363,7 +1368,7 @@ class BleRadioManager(
                             }
                         }
                     }
-                    runCatching { gatt.close() }
+                    openGatts.ended(gatt)
                 }
             }
         }
