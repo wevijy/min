@@ -64,6 +64,29 @@ keep_home() {  # port
   print -r -- $h
 }
 
+# Each emulator its own Bluetooth IRK (TASK-867): off one AVD they all have the same
+# one, so a third sees the other two under one device address, and their GATT answers
+# mix. Fixed per port, so a KEEP disk copy already has it on the next boot.
+own_irk() {  # port
+  local irk=$(print -rn "min-stand-irk-$1" | md5sum) i f=/data/misc/bluedroid/bt_config.conf
+  irk=${irk%% *}
+  local has="grep -c '^LE_LOCAL_KEY_IRK = $irk' $f"
+  for i in {1..30}; do
+    [[ $($A -s emulator-$1 shell su 0 "grep -c '^LE_LOCAL_KEY_IRK' $f" 2>/dev/null | tr -d '\r') == 1 ]] && break
+    sleep 1
+  done
+  [[ $($A -s emulator-$1 shell su 0 "$has" | tr -d '\r') == 1 ]] && return 0
+  $A -s emulator-$1 shell "su 0 sh -c 'svc bluetooth disable; sleep 3; \
+    sed -i \"s/^LE_LOCAL_KEY_IRK = .*/LE_LOCAL_KEY_IRK = $irk/\" $f; svc bluetooth enable'"
+  for i in {1..20}; do
+    sleep 1
+    [[ $($A -s emulator-$1 shell settings get global bluetooth_on | tr -d '\r') == 1 ]] || continue
+    # The stack rewrites the file as it comes up; what counts is what it kept.
+    (( i >= 5 )) && [[ $($A -s emulator-$1 shell su 0 "$has" | tr -d '\r') == 1 ]] && return 0
+  done
+  echo "emulator-$1: no Bluetooth IRK of its own"; return 1
+}
+
 up() {
   local p i home; local -a ro
   for p in $KEEP; do keep_home $p >/dev/null || { echo "no disk copy for $p"; return 1; }; done
@@ -84,6 +107,7 @@ up() {
     (( i < 120 )) || { echo "emulator-$p did not boot"; return 1; }
     echo "emulator-$p up"
   done
+  each own_irk
 }
 install_one() {
   $A -s emulator-$1 uninstall $PKG
