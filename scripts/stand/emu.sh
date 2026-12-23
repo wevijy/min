@@ -20,6 +20,9 @@
 # "nearby" does not need it (TASK-860), and `near` checks that.
 # The emulators run `-read-only` off one AVD: everything in them, the accounts
 # included, is gone after `down`.
+# They draw on the host's GPU. With STAND_GPU=swiftshader_indirect (no GPU) a busy
+# host compiles shaders for over 5 s and Android reports Min and System UI as
+# not responding: `am_anr` in `logcat -b events` tells such a run.
 set -u
 cd "${0:A:h}/../.."
 SDK=${STAND_SDK:-/home/user/Android/Sdk}
@@ -48,7 +51,7 @@ up() {
     [[ $($A -s emulator-$p get-state 2>/dev/null) == device ]] && continue
     ANDROID_SDK_ROOT=$SDK ANDROID_HOME=$SDK ANDROID_AVD_HOME=$AVD_HOME setsid nohup \
       $SDK/emulator/emulator -avd $AVD -port $p -no-window -no-audio -no-boot-anim \
-      -gpu swiftshader_indirect -no-snapshot -read-only > $LOGS/boot-$p.log 2>&1 &
+      -gpu ${STAND_GPU:-host} -no-snapshot -read-only > $LOGS/boot-$p.log 2>&1 &
   done
   for p in ${PORTS[1,${1:-2}]}; do
     for i in {1..120}; do
