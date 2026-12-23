@@ -9074,8 +9074,18 @@ mod pair_transfer_node_tests {
     /// A pair body from `a` to `b`, opened under `epoch`: the pair and the
     /// message that rode along, as B's receive path sees them.
     fn opened_at_b(a: &Side, b: &Side, epoch: u32, now: u64) -> (CarriedPair, Vec<u8>) {
+        opened_with_seed(a, b, &SEED, epoch, now)
+    }
+
+    fn opened_with_seed(
+        a: &Side,
+        b: &Side,
+        seed: &[u8; 32],
+        epoch: u32,
+        now: u64,
+    ) -> (CarriedPair, Vec<u8>) {
         let lxmf = min_lxmf::build(&a.me, b.lxmf.hash, now as f64, b"hello with a pair");
-        let body = encode_pair_body(&a.me, &b.lxmf.hash, now, &SEED, &lxmf);
+        let body = encode_pair_body(&a.me, &b.lxmf.hash, now, seed, &lxmf);
         let opened = OpenedOfflineEnvelope {
             epoch,
             dest_hash: b.lxmf.hash,
@@ -9196,6 +9206,109 @@ mod pair_transfer_node_tests {
         );
         assert_eq!(a.metrics.snapshot().pair_ack_confirmed, 1);
         assert_eq!(a.metrics.snapshot().pair_ack_unmatched, 0);
+    }
+
+    /// TASK-866: the wire of a node killed at any moment: it keeps the pair
+    /// sidecar as it was on disk when each frame left.
+    struct DiskAtSend {
+        sidecar: std::path::PathBuf,
+        seen: Mutex<Vec<Option<Vec<u8>>>>,
+    }
+    impl Transport for DiskAtSend {
+        async fn broadcast(&self, _bytes: Vec<u8>) -> usize {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(std::fs::read(&self.sidecar).ok());
+            1
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, bytes: Vec<u8>) -> usize {
+            self.broadcast(bytes).await
+        }
+        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    /// TASK-866: A counts the pair as confirmed from the ack on, so the pair
+    /// is on disk before the ack leaves; a kill right after it loses
+    /// nothing. A burst of pairs costs two writes: the first pair's own, and
+    /// the debounced one that takes the rest.
+    #[tokio::test(start_paused = true)]
+    async fn a_pair_is_on_disk_before_its_ack_and_a_burst_costs_two_writes() {
+        const BURST: u8 = 5;
+        let clock = Clock::real();
+        let now = clock.unix_secs();
+        let db = std::env::temp_dir().join(format!("min-node-pair-ack-{}.db", std::process::id()));
+        let sidecar = min_store::pair_secrets::pair_secrets_path_for(&db);
+        let clean = || {
+            let _ = std::fs::remove_file(&sidecar);
+            let _ = std::fs::remove_file(&db);
+        };
+        clean();
+        let mut b = Side::new();
+        b.state.store = min_store::Store::open(&db, Some([0x3C; 32])).unwrap();
+        b.state.pairs = crate::pair::store::NodePairs::boot(&b.state.store, now);
+        let out = DiskAtSend {
+            sidecar: sidecar.clone(),
+            seen: Mutex::default(),
+        };
+        let held_on_disk = |b: &Side| {
+            let booted = crate::pair::store::NodePairs::boot(&b.state.store, now);
+            (0..BURST)
+                .filter(|n| {
+                    let id = min_crypto::pair_envelope::pair_id(&[n + 1; 32]);
+                    booted.registry.inbound(&id).is_some()
+                })
+                .count()
+        };
+        for n in 0..BURST {
+            let a = Side::new();
+            b.knows(&a);
+            let (pair, _) = opened_with_seed(&a, &b, &[n + 1; 32], 1, now);
+            super::recv_pair::take_carried_pair(
+                pair,
+                Some(a.lxmf.hash),
+                NO_LINK,
+                clock,
+                &out,
+                &b.sink,
+                &mut b.state,
+            )
+            .await;
+            assert_eq!(
+                out.seen.lock().unwrap().len(),
+                usize::from(n) + 1,
+                "scene: each pair is acked at once"
+            );
+            assert_eq!(held_on_disk(&b), 1, "after pair {n}: the first is on disk");
+        }
+        assert!(
+            out.seen.lock().unwrap()[0].is_some(),
+            "the first pair was written before its ack left"
+        );
+        // The node loop: the debounced write takes the rest.
+        let at = tokio::time::Instant::now();
+        b.state.pairs.schedule(at, false);
+        let due = b.state.pairs.flush_deadline().expect("the rest waits");
+        tokio::time::sleep_until(due).await;
+        flush_pairs(clock, &mut b.state).await;
+        assert_eq!(held_on_disk(&b), usize::from(BURST), "the rest is on disk");
+        // A write seals under a new nonce, so each leaves other bytes.
+        let mut writes: Vec<Vec<u8>> = out
+            .seen
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .flatten()
+            .collect();
+        writes.push(std::fs::read(&sidecar).unwrap());
+        writes.dedup();
+        assert_eq!(writes.len(), 2, "two writes for the burst");
+        clean();
     }
 
     #[tokio::test]

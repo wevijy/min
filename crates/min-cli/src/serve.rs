@@ -543,7 +543,7 @@ async fn run(home: &NodeHome, p: Prepared, shutdown: CancellationToken) -> Resul
 /// TASK-628: in a container the node is PID 1, which has no default action
 /// for SIGTERM: a signal before the handler is dropped, and `docker stop`
 /// waits out its timeout and kills.
-fn catch_stop_signals() -> Result<CancellationToken> {
+pub(crate) fn catch_stop_signals() -> Result<CancellationToken> {
     let shutdown = CancellationToken::new();
     let on_signal = shutdown.clone();
     #[cfg(unix)]

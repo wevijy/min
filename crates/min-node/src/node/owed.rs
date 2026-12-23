@@ -626,6 +626,12 @@ pub(super) async fn attempt<T: Transport>(
         // without end).
         if went {
             let ids: Vec<i64> = group.iter().map(|r| r.id).collect();
+            // TASK-866: only what went as a packet, under the pair; a
+            // carrying envelope brings its own.
+            if !sent.packets.is_empty() {
+                let now = tokio::time::Instant::now();
+                state.pairs.proofs.record_service(peer, now);
+            }
             for packet in sent.packets {
                 state.delivery.owed.note(packet, peer, ids.clone());
             }
@@ -1108,20 +1114,27 @@ fn judge_carries(state: &mut NodeLoopState, events_tx: &Option<EventSink>, now_m
         }
     }
     for peer in peers {
-        let Ok(ladders) = state.store.owed_service_ladders(&peer) else {
-            continue;
+        due_now(state, peer, now_ms);
+    }
+}
+
+/// The rows owed to `peer` that went and are not proved are due at `now_ms`:
+/// what carried them is found dead — a Link (TASK-839) or the pair
+/// (TASK-866). Their tries stay, so the ladder keeps its top.
+pub(super) fn due_now(state: &NodeLoopState, peer: Address, now_ms: i64) {
+    let Ok(ladders) = state.store.owed_service_ladders(&peer) else {
+        return;
+    };
+    for (id, l) in ladders
+        .into_iter()
+        .filter(|(_, l)| l.sent && l.next_at_ms > now_ms)
+    {
+        let ladder = OwedLadder {
+            next_at_ms: now_ms,
+            ..l
         };
-        for (id, l) in ladders
-            .into_iter()
-            .filter(|(_, l)| l.sent && l.next_at_ms > now_ms)
-        {
-            let ladder = OwedLadder {
-                next_at_ms: now_ms,
-                ..l
-            };
-            if let Err(e) = state.store.owed_service_set_ladder(id, ladder) {
-                warn!(error = %e, "TASK-836: owed service ladder not kept");
-            }
+        if let Err(e) = state.store.owed_service_set_ladder(id, ladder) {
+            warn!(error = %e, "TASK-836: owed service ladder not kept");
         }
     }
 }
@@ -1167,6 +1180,7 @@ pub(super) fn on_proof(proof: &min_packet::ProofPacket, state: &mut NodeLoopStat
     let Some((_, rows)) = state.delivery.owed.in_flight.remove(&proof.packet_hash) else {
         return false;
     };
+    state.pairs.proofs.on_service_proof(&peer);
     state
         .delivery
         .owed

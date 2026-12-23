@@ -680,3 +680,91 @@ fn a_group_copy_survives_a_failed_direct_leg() {
         "an ack proves a transfer that reached B"
     );
 }
+
+/// TASK-866: owed service packets judge the pair by the oldest unproven one,
+/// under the same rule as a message: life after it, then the wait.
+#[test]
+fn an_unproven_service_packet_ends_the_pair() {
+    let mut proofs = ProofWait::default();
+    let start = Instant::now();
+    proofs.record_service(PEER, start);
+    assert!(!proofs.is_empty());
+    assert_eq!(proofs.unproven(&PEER), 0, "no entry of the cap is taken");
+    assert!(
+        proofs.verdict(start + PAIR_PROOF_WAIT * 3).is_empty(),
+        "silence is no verdict"
+    );
+    let life = start + Duration::from_secs(5);
+    proofs.note_life(&PEER, life);
+    // The ladder sends again: the verdict is not put off.
+    proofs.record_service(PEER, life + Duration::from_secs(20));
+    assert!(proofs
+        .verdict(life + PAIR_PROOF_WAIT - Duration::from_millis(1))
+        .is_empty());
+    let dead = proofs.verdict(life + PAIR_PROOF_WAIT);
+    assert_eq!(dead.len(), 1);
+    assert_eq!(dead[0].peer, PEER);
+    assert!(dead[0].service);
+    assert_eq!((dead[0].resend.len(), dead[0].lost), (0, 0));
+
+    // The backoff holds the next one, as it holds a message's.
+    let again = life + PAIR_PROOF_WAIT;
+    proofs.record_service(PEER, again);
+    proofs.note_announce(&PEER, Some(5), Some(6), again);
+    assert!(proofs.verdict(again + PAIR_PROOF_WAIT / 2).is_empty());
+    assert_eq!(proofs.verdict(again + PAIR_PROOF_WAIT).len(), 1);
+}
+
+/// TASK-866: what shows that B holds the pair ends the probe: a service
+/// proof, the proof of a message sent after it, an ack of a new pair. A
+/// message sent before it shows nothing about it.
+#[test]
+fn a_working_pair_clears_the_service_probe() {
+    let start = Instant::now();
+    let later = start + Duration::from_secs(1);
+    let probed = |sent_at: Instant| {
+        let mut proofs = ProofWait::default();
+        proofs.record_service(PEER, sent_at);
+        proofs.note_life(&PEER, later);
+        proofs
+    };
+    let dead = |mut proofs: ProofWait| proofs.verdict(later + PAIR_PROOF_WAIT).len();
+    assert_eq!(dead(probed(start)), 1, "the control");
+
+    let mut proofs = probed(start);
+    proofs.on_service_proof(&PEER);
+    assert_eq!(dead(proofs), 0, "a service proof");
+
+    let mut proofs = probed(start);
+    proofs.note_ack(&PEER);
+    assert_eq!(dead(proofs), 0, "a new pair");
+
+    let mut proofs = probed(start);
+    proofs.record(PEER, key(1), vec![packet(1)], 1, later);
+    assert!(proofs.on_proof(&packet(1)));
+    assert_eq!(dead(proofs), 0, "a later message proved");
+
+    let mut proofs = ProofWait::default();
+    proofs.record(PEER, key(1), vec![packet(1)], 1, start);
+    proofs.record_service(PEER, later);
+    proofs.note_life(&PEER, later);
+    assert!(proofs.on_proof(&packet(1)));
+    assert_eq!(dead(proofs), 1, "an earlier message proves nothing of it");
+
+    let mut proofs = ProofWait::default();
+    proofs.record_service(PEER, start);
+    proofs.expire(start + PAIR_RESEND_HORIZON);
+    assert!(proofs.is_empty(), "gone at the horizon");
+}
+
+#[test]
+fn service_probes_stop_at_the_peer_cap() {
+    let mut proofs = ProofWait::default();
+    let now = Instant::now();
+    for n in 0..=PAIR_UNPROVEN_PEERS_MAX {
+        let mut peer = [0u8; ADDRESS_LEN];
+        peer[..8].copy_from_slice(&(n as u64).to_be_bytes());
+        proofs.record_service(peer, now);
+    }
+    assert_eq!(proofs.probes.len(), PAIR_UNPROVEN_PEERS_MAX);
+}

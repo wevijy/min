@@ -159,6 +159,7 @@ pub(super) async fn drive_proof_wait<T: Transport>(
             dest = %hex::encode(dead.peer),
             resend = dead.resend.len(),
             lost = dead.lost,
+            service = dead.service,
             "TASK-170: the pair is dead, dropped; its messages go again"
         );
         for taken in &dead.taken {
@@ -172,6 +173,9 @@ pub(super) async fn drive_proof_wait<T: Transport>(
                 "TASK-475: taken by the dead pair"
             );
         }
+        // TASK-866: the marks owed to it went under the same pair; they go
+        // with the new one instead of waiting out their ladder.
+        super::owed::due_now(state, dead.peer, now_ms);
         if dead.resend.is_empty() {
             continue;
         }

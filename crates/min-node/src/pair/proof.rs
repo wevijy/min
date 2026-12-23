@@ -11,6 +11,11 @@
 //! the classes of §5 step 5 keep is sent again, no more often than the
 //! peer's backoff allows.
 //!
+//! TASK-866: an owed service packet (a mark, a reaction) is no entry — it
+//! waits for its proof in the owed rows — but it judges the pair the same
+//! way, or a peer that only gets marks is sealed to under a lost pair for
+//! ever. One [`ServiceProbe`] a peer does that, outside the entry cap.
+//!
 //! A carrying envelope (a transfer) has no packet to prove; B's ack proves
 //! it. Transfers on one SPK unacked while B shows life make that SPK stale
 //! (§7.3 "dead SPK"): B lost the slot and a cache still serves its part B.
@@ -115,6 +120,23 @@ impl Unproven {
     }
 }
 
+/// TASK-866: the first owed service packet to a peer since the last proof
+/// that its pair works.
+struct ServiceProbe {
+    sent_at: Instant,
+    /// As [`Unproven::stamp_before`].
+    stamp_before: Option<u64>,
+    /// As [`Unproven::alive_at`].
+    alive_at: Option<Instant>,
+}
+
+impl ServiceProbe {
+    fn unproven_past_wait(&self, now: Instant) -> bool {
+        self.alive_at
+            .is_some_and(|life| now.saturating_duration_since(life) >= PAIR_PROOF_WAIT)
+    }
+}
+
 /// TASK-245: the group copies to `peer` that go to the storage node.
 #[derive(Debug)]
 pub(crate) struct Parked {
@@ -129,6 +151,8 @@ pub(crate) struct Dead {
     pub(crate) peer: Address,
     pub(crate) resend: Vec<WaitPayload>,
     pub(crate) lost: usize,
+    /// TASK-866: an owed service packet was among what stayed unproven.
+    pub(crate) service: bool,
     /// TASK-475: every message the verdict took, for its debug line.
     pub(crate) taken: Vec<Taken>,
 }
@@ -199,6 +223,8 @@ pub(crate) struct Recorded {
 #[derive(Default)]
 pub(crate) struct ProofWait {
     peers: HashMap<Address, VecDeque<Unproven>>,
+    /// TASK-866: at most [`PAIR_UNPROVEN_PEERS_MAX`], one a peer.
+    probes: HashMap<Address, ServiceProbe>,
     by_packet: HashMap<PacketHash, Address>,
     shared: SharedBytes,
     backoff: HashMap<Address, Backoff>,
@@ -219,6 +245,26 @@ impl ProofWait {
         now: Instant,
     ) -> Recorded {
         self.push(peer, key, packets, need, None, now)
+    }
+
+    /// TASK-866: an owed service packet went to `peer` under its pair at
+    /// `now`. The oldest unproven one stays the probe: a ladder that sends
+    /// again must not put the verdict off.
+    pub(crate) fn record_service(&mut self, peer: Address, now: Instant) {
+        if self.probes.len() >= PAIR_UNPROVEN_PEERS_MAX && !self.probes.contains_key(&peer) {
+            return;
+        }
+        self.probes.entry(peer).or_insert(ServiceProbe {
+            sent_at: now,
+            stamp_before: None,
+            alive_at: None,
+        });
+    }
+
+    /// TASK-866: a checked proof of an owed service packet to `peer` came:
+    /// B holds the pair.
+    pub(crate) fn on_service_proof(&mut self, peer: &Address) {
+        self.probes.remove(peer);
     }
 
     /// `key` went to `peer` at `now` in a carrying envelope on `spk`.
@@ -342,6 +388,15 @@ impl ProofWait {
                 earlier.alive_at.get_or_insert(proved_sent_at);
             }
         }
+        // It opened under the pair, so a service packet sent before it is
+        // lost on the way, not for want of the pair.
+        if self
+            .probes
+            .get(&peer)
+            .is_some_and(|probe| probe.sent_at <= proved_sent_at)
+        {
+            self.probes.remove(&peer);
+        }
         let entry = &mut entries[at];
         entry.packets.retain(|p| p != hash);
         entry.need -= 1;
@@ -398,6 +453,9 @@ impl ProofWait {
                 entry.alive_at.get_or_insert(at);
             }
         }
+        if let Some(probe) = self.probes.get_mut(peer).filter(|p| p.sent_at <= at) {
+            probe.alive_at.get_or_insert(at);
+        }
     }
 
     /// An announce of B went through the path table at `at`, whose stamp of
@@ -411,12 +469,17 @@ impl ProofWait {
         after: Option<u64>,
         at: Instant,
     ) {
-        for entry in self.peers.get_mut(peer).into_iter().flatten() {
+        let entries = self.peers.get_mut(peer).into_iter().flatten();
+        let probe = self.probes.get_mut(peer).into_iter();
+        for (stamp_before, alive_at) in entries
+            .map(|e| (&mut e.stamp_before, &mut e.alive_at))
+            .chain(probe.map(|p| (&mut p.stamp_before, &mut p.alive_at)))
+        {
             // The table moves only on announces, so one unpinned since the
             // send still holds the stamp the send saw.
-            let seen = *entry.stamp_before.get_or_insert(before.unwrap_or(0));
+            let seen = *stamp_before.get_or_insert(before.unwrap_or(0));
             if after.is_some_and(|stamp| stamp > seen) {
-                entry.alive_at.get_or_insert(at);
+                alive_at.get_or_insert(at);
             }
         }
     }
@@ -425,6 +488,7 @@ impl ProofWait {
     /// went on its SPK, so the transfers are proved.
     pub(crate) fn note_ack(&mut self, peer: &Address) {
         self.backoff.remove(peer);
+        self.probes.remove(peer);
         self.take_transfers(peer);
     }
 
@@ -573,21 +637,24 @@ impl ProofWait {
         let mut peers: Vec<Address> = self
             .peers
             .iter()
-            .filter(|(peer, entries)| {
-                entries.iter().any(judged)
-                    && !self.backoff.get(*peer).is_some_and(|b| now < b.until)
-            })
+            .filter(|(_, entries)| entries.iter().any(judged))
             .map(|(peer, _)| *peer)
+            .chain(
+                self.probes
+                    .iter()
+                    .filter(|(_, probe)| probe.unproven_past_wait(now))
+                    .map(|(peer, _)| *peer),
+            )
+            .filter(|peer| !self.backoff.get(peer).is_some_and(|b| now < b.until))
             .collect();
         peers.sort_unstable();
+        peers.dedup();
         let mut dead = Vec::with_capacity(peers.len());
         for peer in peers {
-            let Some(entries) = self.peers.get_mut(&peer) else {
-                continue;
-            };
+            let entries = self.peers.remove(&peer).unwrap_or_default();
             let mut kept = VecDeque::new();
             let mut taken = Vec::new();
-            for mut entry in entries.drain(..) {
+            for mut entry in entries {
                 match entry.spk {
                     None => taken.push(entry),
                     // TASK-653: a lost envelope is no miss of its SPK.
@@ -613,15 +680,14 @@ impl ProofWait {
                     Some(_) => kept.push_back(entry),
                 }
             }
-            if kept.is_empty() {
-                self.peers.remove(&peer);
-            } else {
+            if !kept.is_empty() {
                 self.peers.insert(peer, kept);
             }
             let mut out = Dead {
                 peer,
                 resend: Vec::new(),
                 lost: 0,
+                service: self.probes.remove(&peer).is_some(),
                 taken: Vec::with_capacity(taken.len()),
             };
             for entry in taken {
@@ -668,6 +734,8 @@ impl ProofWait {
             }
             !entries.is_empty()
         });
+        self.probes
+            .retain(|_, p| now.saturating_duration_since(p.sent_at) < PAIR_RESEND_HORIZON);
         // A backoff quiet for a horizon past its step is forgotten.
         self.backoff
             .retain(|_, b| now.saturating_duration_since(b.until) < PAIR_RESEND_HORIZON);
@@ -684,7 +752,7 @@ impl ProofWait {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.peers.is_empty() && self.backoff.is_empty()
+        self.peers.is_empty() && self.probes.is_empty() && self.backoff.is_empty()
     }
 
     /// Resends to `peer` wait for its backoff.

@@ -3,9 +3,11 @@
 //! TASK-170 step 5).
 //!
 //! A change marks the registry dirty; the sidecar is rewritten whole, at most
-//! once per [`PAIR_FLUSH_DEBOUNCE`], and never on the hot path. The store
-//! belongs to the node loop and is not `Sync`, so sealing happens on the loop
-//! and only the atomic write of the sealed blob goes to `spawn_blocking`.
+//! once per [`PAIR_FLUSH_DEBOUNCE`]. A pair about to be acked is written at
+//! once when that spacing allows it ([`NodePairs::seal_before_ack`]), every
+//! other change after the debounce. The store belongs to the node loop and is
+//! not `Sync`, so sealing happens on the loop and only the atomic write of
+//! the sealed blob goes to `spawn_blocking`.
 //!
 //! A locked store keeps the pairs in memory. A node booted locked has not
 //! read the sidecar yet, so it writes nothing until unlock: a write before
@@ -24,7 +26,8 @@ use zeroize::Zeroizing;
 use crate::pair::intake::PairIntake;
 
 /// Minimum spacing of two sidecar writes (§6): a burst of transfers costs
-/// one write, not one per transfer.
+/// two writes, the first pair's own and one for the rest, not one per
+/// transfer.
 pub(crate) const PAIR_FLUSH_DEBOUNCE: Duration = Duration::from_secs(2);
 
 /// Wait after a failed read or write of an open store (I/O error, full disk):
@@ -47,6 +50,9 @@ pub(crate) struct NodePairs {
     /// write would replace the pairs on disk with the ones in memory.
     loaded: bool,
     flush_at: Option<Instant>,
+    /// No write before an ack until then: the spacing after a write, the
+    /// retry wait after a failure.
+    not_before: Option<Instant>,
 }
 
 impl NodePairs {
@@ -115,6 +121,25 @@ impl NodePairs {
         }
     }
 
+    /// TASK-866: the write that goes before the ack of a pair just taken.
+    /// From the ack on the sender seals under the pair, so a pair acked and
+    /// then lost with the process is one it keeps using in vain. `None` when
+    /// the last write is less than [`PAIR_FLUSH_DEBOUNCE`] old, the store is
+    /// locked or the disk just failed: the ack then goes from memory and the
+    /// debounced write follows. What is lost in that window the sender finds
+    /// out by its unproven sends (§7.3).
+    pub(crate) fn seal_before_ack(
+        &mut self,
+        store: &Store,
+        now_secs: u64,
+        now: Instant,
+    ) -> Option<SealedPairSecrets> {
+        if store.is_locked() || self.not_before.is_some_and(|at| now < at) {
+            return None;
+        }
+        self.seal(store, now_secs, now)
+    }
+
     /// The due write's sealed blob, or `None` when there is nothing to
     /// write (or the store cannot take it yet; a retry is then armed).
     pub(crate) fn seal(
@@ -126,7 +151,7 @@ impl NodePairs {
         self.flush_at = None;
         if !self.load(store, now_secs) {
             if !store.is_locked() {
-                self.flush_at = Some(now + PAIR_FLUSH_RETRY);
+                self.retry_later(now);
             }
             return None;
         }
@@ -135,7 +160,10 @@ impl NodePairs {
         }
         let bytes = self.registry.to_bytes();
         match store.pair_secrets_seal(&bytes) {
-            Ok(sealed) => sealed,
+            Ok(sealed) => {
+                self.not_before = Some(now + PAIR_FLUSH_DEBOUNCE);
+                sealed
+            }
             Err(e) => {
                 self.write_failed(&e, now);
                 None
@@ -156,9 +184,14 @@ impl NodePairs {
     fn write_failed(&mut self, e: &StoreError, now: Instant) {
         self.registry.mark_dirty();
         if !matches!(e, StoreError::Locked) {
-            self.flush_at = Some(now + PAIR_FLUSH_RETRY);
+            self.retry_later(now);
         }
         warn!(error = %e, "pair secrets write failed, kept dirty");
+    }
+
+    fn retry_later(&mut self, now: Instant) {
+        self.flush_at = Some(now + PAIR_FLUSH_RETRY);
+        self.not_before = self.flush_at;
     }
 }
 

@@ -19,6 +19,10 @@ a user or a packager would care about.
 
 ### Fixed
 
+- A Bluetooth connection refused by the other phone is tried again after a pause that grows to a minute, and a phone that closed its connection gets a new one at once; Min could redial several times a second for minutes and drain both batteries.
+- Read marks, "downloaded" marks and reactions no longer stop for good when the other person's Min was killed right after the first messages: the keys are saved before they are confirmed, and a lost key is noticed and replaced within about a minute.
+- A person whose contact request you blocked before they wrote anything stays in the blocked list after Min restarts, so they can be unblocked; their link now asks to unblock them first.
+- `min run` finishes on Ctrl-C and SIGTERM by itself and saves its state, as `min serve` does.
 - When someone else has already used the one-time link of a saved contact, adding the new link they send brings the chat back to life and delivers what was waiting; the new link was accepted on screen but had no effect.
 - A contact deleted and added again gets its name back; it was shown as a string of letters and digits until Min was restarted.
 - A message to a contact who walked out of direct range now goes round through a relay within about 15 seconds; it could wait for minutes on the dead direct link.

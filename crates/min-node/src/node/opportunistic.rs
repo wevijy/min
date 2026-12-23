@@ -344,7 +344,8 @@ pub(super) async fn send_opportunistic<T: Transport>(
     // TASK-170 §7.3: what went under the confirmed pair waits for its proof.
     let packets: Vec<_> = min_packet::compute_packet_hash(&wire).into_iter().collect();
     // TASK-836: an owed service packet waits for its proof in the owed
-    // rows, not in `ProofWait`, whose sixteen entries a peer judge the pair.
+    // rows, not among the sixteen entries a peer has in `ProofWait`; the
+    // pair is judged by one probe a peer (`record_service`, TASK-866).
     let service = push.service.is_some();
     if !service {
         note_unproven(push, events_tx, dest_hash, signed_lxmf, packets.clone(), 1);

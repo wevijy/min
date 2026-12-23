@@ -81,6 +81,13 @@ pub(super) async fn take_carried_pair<T: Transport>(
             ack
         }
     };
+    // TASK-866: on disk before the ack leaves, or a kill right after it
+    // loses a pair the sender counts as confirmed.
+    let now = tokio::time::Instant::now();
+    let pairs = &mut state.pairs;
+    if let Some(sealed) = pairs.seal_before_ack(&state.store, clock.unix_secs(), now) {
+        pairs.write(sealed, now).await;
+    }
     let (wire, sent) = pair_ack_packet(
         &ack,
         &sender,

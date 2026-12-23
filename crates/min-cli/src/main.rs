@@ -623,6 +623,9 @@ async fn run_node_with_chat(
     let (commands_tx, commands_rx) = tokio::sync::mpsc::channel(CHAT_COMMANDS_BUFFER);
     ctx.events_tx = Some(EventSink::test(events_tx));
     ctx.commands = Some(commands_rx);
+    // TASK-866: a stop signal ends the loop, which then writes the pairs that
+    // still wait for their debounce; its default action would lose them.
+    ctx.shutdown = Some(serve::catch_stop_signals()?);
     let identity = ctx.identity_name.clone();
     let contacts = contacts::path_for(&identity_path(&identity)?);
     let open: chat::StoreOpener = std::sync::Arc::new(move || open_node_store(&identity));
