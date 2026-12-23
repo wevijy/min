@@ -833,8 +833,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             if (only == null) contactStore.purgeStrangerNames(keep = AppContainer.requests.peers.value)
             val stored = contactStore.contacts()
             val blockedContacts = stored.filter { contactStore.isBlocked(it) }.toSet()
-            // TASK-631: a contact blocked before it wrote stays in «Blocked».
-            val startBlocked = blockedAtLoad(blockedPeers, stored, contactStore::isBlocked)
+            // TASK-631, TASK-865: whoever is blocked stays in «Blocked», in a chat or not.
+            val startBlocked = contactStore.blocked()
             if (startBlocked.isNotEmpty()) _state.update { it.copy(blocked = it.blocked + startBlocked) }
             withContext(Dispatchers.Main) {
             mergeHistory(

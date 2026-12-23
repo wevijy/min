@@ -393,18 +393,6 @@ internal fun seedIntroducedChat(
 }
 
 /**
- * TASK-631: who is blocked when the UI starts — the peers of the history and
- * the contacts on the list alike. From the history alone a contact blocked
- * before it ever wrote fell out of «Blocked» at the next start, with nothing
- * left to unblock it, and came back to «Contacts» named by its address.
- */
-internal fun blockedAtLoad(
-    historyPeers: Iterable<String>,
-    contacts: Iterable<String>,
-    isBlocked: (String) -> Boolean,
-): Set<String> = (historyPeers.asSequence() + contacts.asSequence()).filter(isBlocked).toSet()
-
-/**
  * TASK-396: on start the contacts come back as chat rows, the way an
  * imported card seeds one ([seedIntroducedChat]); without this a contact
  * who never wrote was gone from the feed after a restart. Returns whether

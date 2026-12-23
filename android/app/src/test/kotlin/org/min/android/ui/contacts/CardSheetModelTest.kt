@@ -226,6 +226,14 @@ class CardSheetModelTest {
         assertEquals(CardSheetEffect.ImportLink(link), effectsOf(blocked = false).second.last())
     }
 
+    /** TASK-865: nor is the link of somebody blocked who never was a contact offered for adding. */
+    @Test
+    fun a_link_of_a_blocked_stranger_is_refused_too() {
+        fun answer(blocked: Boolean) = linkAnswer(NfcNotice.LinkPeeked(link, "Bob", bob, blocked)) { null }
+        assertEquals(CardSheetEvent.LinkRefused(NfcNotice.BlockedContact), answer(blocked = true))
+        assertEquals(CardSheetEvent.LinkRead(link, "Bob", bob, known = false), answer(blocked = false))
+    }
+
     /**
      * TASK-863: a saved contact's card is taken in without asking, so the
      * answer about a link pasted before must not let this one in.

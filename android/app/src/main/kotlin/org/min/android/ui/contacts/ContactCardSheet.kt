@@ -245,9 +245,10 @@ internal fun linkAnswer(notice: NfcNotice?, knownAs: (String) -> String?): CardS
     null, is NfcNotice.LinkReady, is NfcNotice.PublicRevokeFailed, is NfcNotice.Added -> null
     // TASK-584: the peek, which wrote nothing, answers the paste.
     is NfcNotice.LinkPeeked -> {
+        // TASK-863: a saved contact's card is taken in without asking, a blocked one's never;
+        // TASK-865: whether or not they are a contact.
+        if (notice.blocked) return CardSheetEvent.LinkRefused(NfcNotice.BlockedContact)
         val saved = knownAs(notice.hashHex)
-        // TASK-863: a saved contact's card is taken in without asking, a blocked one's never.
-        if (saved != null && notice.blocked) return CardSheetEvent.LinkRefused(NfcNotice.BlockedContact)
         // TASK-632: a saved contact is named as the user sees it, not by the card.
         CardSheetEvent.LinkRead(
             notice.link,

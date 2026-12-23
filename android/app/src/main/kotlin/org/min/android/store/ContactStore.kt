@@ -309,6 +309,13 @@ class ContactStore(private val prefs: ContactPrefs) {
      */
     fun isBlocked(hash: String): Boolean = prefs.getString(blockedKey(hash)) == "1"
 
+    /**
+     * TASK-865: everybody blocked, read from the marks themselves: a request blocked
+     * before its first message is in no chat and on no contact list.
+     */
+    fun blocked(): Set<String> =
+        prefs.keys().mapNotNull { BLOCK_MARK.matchEntire(it)?.groupValues?.get(1) }.filter(::isBlocked).toSet()
+
     /** Mark/unmark block for a dest-hash. Stored sealed (SEC-1c). */
     fun setBlocked(hash: String, blocked: Boolean) {
         if (blocked) {
@@ -497,6 +504,7 @@ class ContactStore(private val prefs: ContactPrefs) {
         }
 
         /** The keys an announce wrote: [cachedNameKey] and [cachedStatusKey]. */
+        val BLOCK_MARK = Regex("""contact\.([0-9a-f]+)\.blocked""")
         val STRANGER_HEARD = Regex("""contact\.([0-9a-f]+)\.(cached_name|cached_status|profile_at)""")
     }
 }
