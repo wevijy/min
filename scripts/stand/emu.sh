@@ -20,6 +20,12 @@
 # "nearby" does not need it (TASK-860), and `near` checks that.
 # The emulators run `-read-only` off one AVD: everything in them, the accounts
 # included, is gone after `down`.
+# Except the ports in STAND_KEEP: each boots off its own writable copy of the AVD
+# (target/stand/keep/<port>, the AVD itself is not touched), so its accounts
+# outlive a kill. The scene `walk` needs one:
+#   STAND_PORTS="5570 5572" STAND_KEEP=5572 scripts/stand/emu.sh all <apk> 2
+# A second stand next to a running one also needs its own air: another
+# XDG_RUNTIME_DIR (mode 700) and TMPDIR.
 # They draw on the host's GPU. With STAND_GPU=swiftshader_indirect (no GPU) a busy
 # host compiles shaders for over 5 s and Android reports Min and System UI as
 # not responding: `am_anr` in `logcat -b events` tells such a run.
@@ -31,8 +37,9 @@ AVD=${STAND_AVD:-min_test}
 A=$SDK/platform-tools/adb
 PKG=org.min.android
 LOGS=target/stand/emu; mkdir -p $LOGS
-PORTS=(5560 5562 5564)
-typeset -A NAME; NAME=(5560 StandA 5562 StandB 5564 StandR)
+PORTS=(${=STAND_PORTS:-5560 5562 5564})
+KEEP=(${=STAND_KEEP:-})
+typeset -A NAME; NAME=(5560 StandA 5562 StandB 5564 StandR 5570 WalkA 5572 WalkB)
 
 ui() { local p=$1; shift; timeout 60 python3 scripts/stand/ui.py emulator-$p "$@" }
 up_ports() { local p; for p in $PORTS; do [[ $($A -s emulator-$p get-state 2>/dev/null) == device ]] && echo $p; done }
@@ -45,13 +52,28 @@ each() { local f=$1 p rc=0; shift; local -a pids
   return $rc
 }
 
+# A writable copy of the AVD for one port -> its AVD home. Copy-on-write where the
+# file system can (btrfs); made once, later boots go on from it.
+keep_home() {  # port
+  local h=$PWD/target/stand/keep/$1
+  if [[ ! -f $h/$AVD.ini ]]; then
+    # Only what a boot needs: the rest is a running emulator's and may vanish mid-copy.
+    mkdir -p $h/$AVD.avd && cp -a --reflink=auto $AVD_HOME/$AVD.avd/{config.ini,*.img,*.qcow2} $h/$AVD.avd/ || return 1
+    print -l avd.ini.encoding=UTF-8 path=$h/$AVD.avd target=android-35 > $h/$AVD.ini
+  fi
+  print -r -- $h
+}
+
 up() {
-  local p i
+  local p i home; local -a ro
+  for p in $KEEP; do keep_home $p >/dev/null || { echo "no disk copy for $p"; return 1; }; done
   for p in ${PORTS[1,${1:-2}]}; do
     [[ $($A -s emulator-$p get-state 2>/dev/null) == device ]] && continue
-    ANDROID_SDK_ROOT=$SDK ANDROID_HOME=$SDK ANDROID_AVD_HOME=$AVD_HOME setsid nohup \
+    home=$AVD_HOME ro=(-read-only)
+    (( ${KEEP[(Ie)$p]} )) && { home=$(keep_home $p) || return 1; ro=(); }
+    ANDROID_SDK_ROOT=$SDK ANDROID_HOME=$SDK ANDROID_AVD_HOME=$home setsid nohup \
       $SDK/emulator/emulator -avd $AVD -port $p -no-window -no-audio -no-boot-anim \
-      -gpu ${STAND_GPU:-host} -no-snapshot -read-only > $LOGS/boot-$p.log 2>&1 &
+      -gpu ${STAND_GPU:-host} -no-snapshot $ro > $LOGS/boot-$p.log 2>&1 &
   done
   for p in ${PORTS[1,${1:-2}]}; do
     for i in {1..120}; do
