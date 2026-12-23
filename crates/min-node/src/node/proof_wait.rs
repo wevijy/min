@@ -52,6 +52,21 @@ pub(super) fn note_transfer(
     }
 }
 
+/// TASK-170 §7.3: a frame that opened on an upgraded Link of B is B's sign of
+/// life. A propagation node's Link proves the node, not B.
+///
+/// TASK-866: whatever the frame carries. A file and a long message come as
+/// Resource parts and nothing else, and they used to count for nothing: a
+/// peer that only sends files and never announces kept its dead pair.
+pub(super) fn note_link_life(link_id: &[u8; 16], state: &mut NodeLoopState) {
+    if let Some(peer) = state.link_registry.verified_peer(link_id) {
+        state
+            .pairs
+            .proofs
+            .note_life(&peer.address, tokio::time::Instant::now());
+    }
+}
+
 /// TASK-170 §7.3: a proof of a packet that went under a pair, checked
 /// against the peer it went to.
 pub(super) fn prove_unproven(

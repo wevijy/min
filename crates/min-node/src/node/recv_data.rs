@@ -50,16 +50,8 @@ pub(super) async fn on_link_data<T: Transport>(
     if let Some(ack) = &ld_outcome.pair_ack {
         take_pair_ack(ack, events_tx, state);
     }
-    // TASK-170 §7.3: a frame that opened on an upgraded Link of B is B's
-    // sign of life. A propagation node's Link proves the node, not B.
-    if let Some(peer) = ld_outcome
-        .opened
-        .and_then(|link_id| state.link_registry.verified_peer(&link_id))
-    {
-        state
-            .pairs
-            .proofs
-            .note_life(&peer.address, tokio::time::Instant::now());
+    if let Some(link_id) = ld_outcome.opened {
+        super::note_link_life(&link_id, state);
     }
     if let Some((link_id, pubkey64)) = ld_outcome.identified {
         // `LINK-PQ-UPGRADE` rule E (§5.4): decided once, when the core is
@@ -947,6 +939,7 @@ pub(super) async fn on_ratchet_data<T: Transport>(
                     state.nonce_tracker.record(id, now_ms);
                 }
                 state.link_registry.note_inbound(&link_id, clock.now());
+                super::note_link_life(&link_id, state);
                 apply_ratchet_actions(
                     actions, my_dir, &dk, None, clock, me, transport, events_tx, state,
                 )

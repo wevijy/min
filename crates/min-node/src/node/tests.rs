@@ -13058,6 +13058,38 @@ mod bundle_relay_node_tests {
         }
     }
 
+    /// TASK-866 (the stand, 2026-12-24): a peer that lost the pair sent a file
+    /// and nothing else. Its Resource frames on the proved Link are its sign
+    /// of life, so the mark it left unproven ends the pair. A classical Link
+    /// proves nobody, and silence judges nothing.
+    #[tokio::test]
+    async fn resource_frames_on_a_proved_link_are_a_sign_of_life() {
+        let delivery = crate::link::state::LinkTargetKind::Delivery;
+        let (peer, peer_dest) = identity();
+        for (proved, sends, want) in [(true, true, 1), (true, false, 0), (false, true, 0)] {
+            let mut node = Node::new(false);
+            node.link(
+                SYNC_LINK,
+                delivery,
+                proved.then_some((&peer, peer_dest.hash)),
+            );
+            let sent_at = tokio::time::Instant::now();
+            node.state
+                .pairs
+                .proofs
+                .record_service(peer_dest.hash, sent_at);
+            if sends {
+                node.take_push(&[0x5A; 2_000]).await;
+            }
+            let dead = node
+                .state
+                .pairs
+                .proofs
+                .verdict(tokio::time::Instant::now() + crate::pair::proof::PAIR_PROOF_WAIT);
+            assert_eq!(dead.len(), want, "proved {proved}, sends {sends}");
+        }
+    }
+
     /// `a` and `b` run what they send each other on `link_id` to its end;
     /// what either sent elsewhere.
     async fn exchange(a: &mut Node, b: &mut Node, link_id: [u8; 16]) -> Vec<Vec<u8>> {
