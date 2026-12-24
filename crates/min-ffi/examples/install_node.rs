@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use min_ffi::node_link::parse_node_link_roads;
 use min_ffi::{
-    node_server_key, probe_node, NodeInstallListener, NodeInstallRequest, NodeInstallStep,
-    NodeInstaller, NodeServerLogin, TcpPeer,
+    node_server_key, probe_node, NodeInstallListener, NodeInstallOutcome, NodeInstallRequest,
+    NodeInstallStep, NodeInstaller, NodeServerLogin, TcpPeer,
 };
 use min_provision::Release;
 use min_transport::tls::OpensslConnector;
@@ -110,7 +110,14 @@ async fn main() {
         cancel_at: var("CANCEL_AT"),
     };
     match installer.install(request, release, Arc::new(steps)).await {
-        Ok(node) => {
+        Ok(outcome) => {
+            let node = match outcome {
+                NodeInstallOutcome::Ready { node } => node,
+                NodeInstallOutcome::OtherAddress { hosts, node } => {
+                    println!("other {}", hosts.join(" "));
+                    node
+                }
+            };
             for a in &node.advice {
                 println!("advice {:?} {:?} {:?}", a.topic, a.good, a.package_manager);
             }

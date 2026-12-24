@@ -145,6 +145,7 @@ def installed(s: Vps, said: Said, already: bool = False) -> str:
     link = said.one("link")
     assert said.all("error") == [], said.lines
     assert said.one("already").startswith(str(already).lower()), said.lines
+    assert said.all("other") == [], f"another address: {said.lines}"
     assert said.one("answers") == "true", "the node of the link does not answer"
     assert link == s.link() and f"h=127.0.0.1&p={s.node_port}&" in link, link
     return link
@@ -272,6 +273,17 @@ def changed_key(s: Vps) -> str:
     return "refused before a login; the new key, confirmed, installs"
 
 
+def other_address(s: Vps) -> str:
+    """A node that was there under another address is not passed off as this one."""
+    s.sh(f"MIN_NODE_URL=file:///rel MIN_NODE_KEY='{s.key}' bash /rel/install.sh install --yes "
+         f"--host node.example.org --port {s.node_port}")
+    said = s.install()
+    assert said.one("other") == "node.example.org" and said.one("already").startswith("true"), said.lines
+    s.purge()
+    installed(s, s.install())
+    return "the person is told of node.example.org; without the earlier node it is a plain install"
+
+
 def cut(s: Vps) -> str:
     """The connection goes in the middle: the install ends whole, a repeat gives the link."""
     print_steps = {"download": "Download", "start": "Start"}
@@ -317,7 +329,7 @@ def classical(s: Vps) -> str:
     return "refused before a login; allowed, it installs over curve25519-sha256"
 
 
-SCENES = [by_password, by_key, by_sudo, refusals, changed_key, cut, classical]
+SCENES = [by_password, by_key, by_sudo, refusals, changed_key, other_address, cut, classical]
 
 
 def on_system(system: str):

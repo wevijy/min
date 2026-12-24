@@ -138,8 +138,8 @@ pub use identity_files::account_store_path;
 use identity_files::*;
 pub use node_install::{
     node_server_key, InstalledNode, NodeAdvice, NodeAdviceTopic, NodeInstallError,
-    NodeInstallListener, NodeInstallRequest, NodeInstallStep, NodeInstaller, NodePackageManager,
-    NodeServerKey, NodeServerLogin,
+    NodeInstallListener, NodeInstallOutcome, NodeInstallRequest, NodeInstallStep, NodeInstaller,
+    NodePackageManager, NodeServerKey, NodeServerLogin,
 };
 use pending_drain::*;
 use tcp_peer::*;

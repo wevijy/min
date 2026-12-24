@@ -3,6 +3,7 @@
 //! `min-provision`; here are its types for the foreign side and the last check
 //! of the link, by the same parser a QR goes through.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use min_provision as provision;
@@ -267,6 +268,27 @@ pub struct InstalledNode {
     pub advice: Vec<NodeAdvice>,
 }
 
+/// How an installation ended well.
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NodeInstallOutcome {
+    /// The node answers at the address the person typed: save it.
+    Ready {
+        /// The node.
+        node: InstalledNode,
+    },
+    /// The server says a node was there before, and its link leads to other
+    /// addresses than the one the person typed. It may be the node's domain
+    /// name; it may be somebody else's node, handed out by a server that was
+    /// taken over. Show the addresses and ask before saving.
+    OtherAddress {
+        /// Where the link leads besides the typed address: 1 to 8 checked
+        /// hosts, no text of the server.
+        hosts: Vec<String>,
+        /// The node, not to be saved without the person's word.
+        node: InstalledNode,
+    },
+}
+
 /// Learn the host key of a server, for the person to confirm. Neither a login
 /// nor a password is sent.
 #[uniffi::export(async_runtime = "tokio")]
@@ -303,7 +325,7 @@ impl NodeInstaller {
         &self,
         request: NodeInstallRequest,
         listener: Arc<dyn NodeInstallListener>,
-    ) -> Result<InstalledNode, NodeInstallError> {
+    ) -> Result<NodeInstallOutcome, NodeInstallError> {
         self.install(request, None, listener).await
     }
 
@@ -323,7 +345,7 @@ impl NodeInstaller {
         request: NodeInstallRequest,
         release: Option<provision::Release>,
         listener: Arc<dyn NodeInstallListener>,
-    ) -> Result<InstalledNode, NodeInstallError> {
+    ) -> Result<NodeInstallOutcome, NodeInstallError> {
         let host = request.host.clone();
         let keep_messages = request.keep_messages;
         let request = provision::InstallRequest {
@@ -358,20 +380,37 @@ impl NodeInstaller {
         };
         let on_step = |step| listener.on_step(convert_step(step));
         let done = provision::install(request, on_step, self.cancel.clone()).await?;
-        if !link_is_ours(&done.link, (!done.already).then_some(&host)) {
-            return Err(NodeInstallError::BadAnswer);
-        }
-        Ok(InstalledNode {
-            link: done.link,
-            already: done.already,
-            keeps_messages: if done.already {
-                done.role.map(|r| r == provision::Role::Mail)
-            } else {
-                Some(keep_messages)
-            },
-            advice: done.advice.into_iter().map(convert_advice).collect(),
-        })
+        judge(done, &host, keep_messages)
     }
+}
+
+/// The last check of what the server said. Only a node that was there before
+/// may be known under another address, and that goes to the person: `already`
+/// is the server's own word, so it never makes a link pass unseen.
+fn judge(
+    done: provision::Installed,
+    host: &str,
+    keep_messages: bool,
+) -> Result<NodeInstallOutcome, NodeInstallError> {
+    let hosts = other_hosts(&done.link, host).ok_or(NodeInstallError::BadAnswer)?;
+    if !hosts.is_empty() && !done.already {
+        return Err(NodeInstallError::BadAnswer);
+    }
+    let node = InstalledNode {
+        link: done.link,
+        already: done.already,
+        keeps_messages: if done.already {
+            done.role.map(|r| r == provision::Role::Mail)
+        } else {
+            Some(keep_messages)
+        },
+        advice: done.advice.into_iter().map(convert_advice).collect(),
+    };
+    Ok(if hosts.is_empty() {
+        NodeInstallOutcome::Ready { node }
+    } else {
+        NodeInstallOutcome::OtherAddress { hosts, node }
+    })
 }
 
 fn server(host: String, port: u16, allow_classical: bool) -> provision::Server {
@@ -383,16 +422,39 @@ fn server(host: String, port: u16, allow_classical: bool) -> provision::Server {
     }
 }
 
-/// A link the installer may give: it parses as one from a QR, every road is
-/// wrapped, and a node just installed answers at the address it was installed
-/// at — else a server taken over could hand out somebody else's node.
-fn link_is_ours(link: &str, installed_at: Option<&String>) -> bool {
-    let bare = |host: &str| host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
-    parse_node_link_roads(link).is_some_and(|roads| {
-        roads.iter().all(|road| {
-            road.wrapper.is_some() && installed_at.is_none_or(|host| bare(host) == bare(&road.host))
-        })
-    })
+/// The hosts of `link` that are not `typed`, each once. `None` — not a link
+/// our installer gives: one that parses as one from a QR, with every road
+/// wrapped and pinned to the node's certificate, and without a label: that
+/// would be the server's own words on the screen.
+fn other_hosts(link: &str, typed: &str) -> Option<Vec<String>> {
+    let roads = parse_node_link_roads(link)?;
+    if link.split(['?', '&']).any(|field| field.starts_with("n=")) {
+        return None;
+    }
+    if roads.iter().any(|r| r.wrapper.is_none() || r.pin.is_none()) {
+        return None;
+    }
+    let mut hosts: Vec<String> = Vec::new();
+    for road in roads {
+        if !same_host(&road.host, typed) && !hosts.iter().any(|h| same_host(h, &road.host)) {
+            hosts.push(road.host);
+        }
+    }
+    Some(hosts)
+}
+
+/// One address in two spellings: brackets, letter case, the final dot of a
+/// name, the zeros of an IPv6.
+fn same_host(a: &str, b: &str) -> bool {
+    let plain = |host: &str| {
+        let host = host.trim().trim_matches(['[', ']']);
+        host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase()
+    };
+    let (a, b) = (plain(a), plain(b));
+    match (a.parse::<IpAddr>(), b.parse::<IpAddr>()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 fn convert_step(step: provision::Step) -> NodeInstallStep {
@@ -428,35 +490,90 @@ fn convert_advice(advice: provision::Advice) -> NodeAdvice {
 
 #[cfg(test)]
 mod tests {
-    use super::link_is_ours;
+    use super::*;
+
+    const TYPED: &str = "203.0.113.7";
+
+    fn wrapper() -> String {
+        format!("t1.{}.16-64.0-32.0-2.15-60", "ab".repeat(32))
+    }
+
+    fn link(host: &str) -> String {
+        let pin = "9f".repeat(32);
+        format!("min://node?h={host}&p=7001&w={}&k={pin}", wrapper())
+    }
+
+    /// What the app gets when the server says `already` and gives `link`.
+    fn told(link: String, already: bool, typed: &str) -> Result<Vec<String>, NodeInstallError> {
+        let said = provision::Installed {
+            link: link.clone(),
+            already,
+            role: Some(provision::Role::Relay),
+            advice: Vec::new(),
+        };
+        judge(said, typed, true).map(|outcome| {
+            let (hosts, node) = match outcome {
+                NodeInstallOutcome::Ready { node } => (Vec::new(), node),
+                NodeInstallOutcome::OtherAddress { hosts, node } => {
+                    assert!(!hosts.is_empty(), "nothing to ask about");
+                    (hosts, node)
+                }
+            };
+            assert_eq!((node.link, node.already), (link, already));
+            assert_eq!(node.keeps_messages, Some(!already), "whose role");
+            hosts
+        })
+    }
 
     #[test]
-    fn only_a_wrapped_link_to_the_same_server_is_ours() {
-        let link = |host: &str| {
-            let w = format!("t1.{}.16-64.0-32.0-2.15-60", "ab".repeat(32));
-            format!("min://node?h={host}&p=7001&w={w}&k={}", "9f".repeat(32))
-        };
-        let at = |host: &str| Some(host.to_owned());
-        assert!(link_is_ours(
-            &link("203.0.113.7"),
-            at("203.0.113.7").as_ref()
-        ));
-        assert!(link_is_ours(
-            &link("[2001:db8::1]"),
-            at("2001:DB8::1").as_ref()
-        ));
-        assert!(!link_is_ours(
-            &link("198.51.100.9"),
-            at("203.0.113.7").as_ref()
-        ));
-        // The way the installer writes it.
-        assert!(link_is_ours(
-            &link("%5B2001%3Adb8%3A%3A1%5D"),
-            at("[2001:db8::1]").as_ref()
-        ));
-        // A node that was there may be known under another name.
-        assert!(link_is_ours(&link("node.example.org"), None));
-        assert!(!link_is_ours("min://node?h=203.0.113.7&p=7001", None));
-        assert!(!link_is_ours("min://node?h=203.0.113.7", None));
+    fn a_fresh_node_is_at_the_typed_address() {
+        assert_eq!(told(link(TYPED), false, TYPED), Ok(vec![]));
+        let foreign = told(link("198.51.100.9"), false, TYPED);
+        assert_eq!(foreign, Err(NodeInstallError::BadAnswer));
+        for (said, typed) in [
+            ("[2001:db8::1]", "2001:DB8:0::1"),
+            // The way the installer writes it.
+            ("%5B2001%3Adb8%3A%3A1%5D", "[2001:db8::1]"),
+            ("Node.example.org", "node.example.org."),
+        ] {
+            assert_eq!(told(link(said), false, typed), Ok(vec![]), "{said}");
+        }
+    }
+
+    #[test]
+    fn an_earlier_node_at_another_address_is_for_the_person_to_judge() {
+        assert_eq!(told(link(TYPED), true, TYPED), Ok(vec![]));
+        let foreign = told(link("198.51.100.9"), true, TYPED);
+        assert_eq!(foreign, Ok(vec!["198.51.100.9".to_owned()]));
+        // One road of ours does not cover for a foreign one, in either place.
+        let mixed = |a: &str, b: &str| format!("{}&h1={b}&p1=7002", link(a));
+        for both in [mixed(TYPED, "example.net"), mixed("example.net", TYPED)] {
+            assert_eq!(
+                told(both.clone(), true, TYPED),
+                Ok(vec!["example.net".into()])
+            );
+            assert_eq!(told(both, false, TYPED), Err(NodeInstallError::BadAnswer));
+        }
+        let twice = mixed("example.net", "EXAMPLE.net");
+        assert_eq!(told(twice, true, TYPED), Ok(vec!["example.net".into()]));
+    }
+
+    #[test]
+    fn a_link_our_installer_never_gives_is_refused() {
+        let bare = format!("min://node?h={TYPED}&p=7001");
+        let no_pin = format!("{bare}&w={}", wrapper());
+        let no_wrapper = format!("{bare}&k={}", "9f".repeat(32));
+        for bad in [
+            bare,
+            no_pin,
+            no_wrapper,
+            link("a%1Bb"),
+            format!("{}&n=Call%20me", link(TYPED)),
+        ] {
+            for already in [false, true] {
+                let got = told(bad.clone(), already, TYPED);
+                assert_eq!(got, Err(NodeInstallError::BadAnswer), "{bad}");
+            }
+        }
     }
 }
