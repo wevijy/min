@@ -329,8 +329,8 @@ private fun AboutHeader() {
     }
 }
 
-/** How often the counters are read again while "About" is open. */
-private const val COUNTERS_REFRESH_MS = 2_000L
+/** How often the counters are read again while "About" is open: seldom, to spare the battery. */
+private const val COUNTERS_REFRESH_MS = 10_000L
 
 private val LogoTile = 68.dp
 private val LogoMark = 52.dp
