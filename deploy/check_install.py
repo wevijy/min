@@ -5,10 +5,12 @@ the server image and starts containers with systemd inside).
 
     podman build -f deploy/Containerfile -t min-node .
     python3 deploy/check_install.py [--image localhost/min-node:latest] [SCENE ...]
-    python3 deploy/check_install.py --release OUT_DIR --key SIGNING_KEY [SCENE ...]
+    python3 deploy/check_install.py --release OUT_DIR --key PUBLIC_KEY [SCENE ...]
 
 The first form tries the working tree's install.sh with the program of an
-image; the second a finished directory of deploy/release.sh, as it is.
+image; the second a finished directory of deploy/release.sh, as it is. The
+key that signed it is never asked for: `updates`, which signs releases of its
+own, runs on a copy signed with a throwaway key.
 Every scene runs in a fresh Debian with systemd, three at a time; each
 prints what it saw. Exit code 1 — some scene failed.
 """
@@ -281,18 +283,26 @@ def trial_release(out: Path, key: Path, image: str) -> None:
     sums = "".join(f"{hashlib.sha256((out / f).read_bytes()).hexdigest()}  {f}\n"
                    for f in ("install.sh", program.name))
     (out / "SHA256SUMS").write_text(f"release {time.strftime('%Y%m%d%H%M%S', time.gmtime())}\n{sums}")
-    run("ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", "min-node", str(out / "SHA256SUMS"))
+    sign(out, key)
+
+
+def sign(release: Path, key: Path) -> None:
+    (release / "SHA256SUMS.sig").unlink(missing_ok=True)
+    run("ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", "min-node", str(release / "SHA256SUMS"))
+    shutil.copy(f"{key}.pub", release / "key.pub")
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--image", default="localhost/min-node:latest")
     ap.add_argument("--release", type=Path, help="a directory made by deploy/release.sh")
-    ap.add_argument("--key", type=Path, help="the private key it is signed with")
+    ap.add_argument("--key", type=Path, help="the public key it is signed with")
     ap.add_argument("scenes", nargs="*", metavar="SCENE", help=", ".join(f.__name__ for f in SCENES))
     a = ap.parse_args()
     if (a.release is None) != (a.key is None):
         ap.error("--release and --key go together")
+    if a.key and not a.key.read_text().startswith("ssh-ed25519 "):
+        ap.error("--key takes the public key (.pub), not the private one")
     chosen = [f for f in SCENES if not a.scenes or f.__name__ in a.scenes]
     if not chosen:
         sys.exit("no such scene")
@@ -300,23 +310,21 @@ def main() -> None:
         run("podman", "build", "-t", SYSTEMD_IMAGE, "-", stdin=SYSTEMD_CONTAINERFILE)
 
     with tempfile.TemporaryDirectory() as tmp:
-        release, key = Path(tmp) / "rel", Path(tmp) / "key"
+        release, resigned, key = Path(tmp) / "rel", Path(tmp) / "resigned", Path(tmp) / "key"
+        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(key))
         if a.release:
             shutil.copytree(a.release, release)
-            key.write_text(a.key.read_text())
-            key.chmod(0o600)
-            Path(f"{key}.pub").write_text(run("ssh-keygen", "-y", "-f", str(key)).stdout)
+            shutil.copy(a.key, release / "key.pub")
         else:
-            run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(key))
             trial_release(release, key, a.image)
-        (release / "key").write_text(key.read_text())  # to sign other releases in a scene
-        (release / "key").chmod(0o600)
-        (release / "key.pub").write_text(Path(f"{key}.pub").read_text())
+        shutil.copytree(release, resigned)
+        sign(resigned, key)
+        shutil.copy(key, resigned / "key")  # the throwaway one, for the scene's own releases
 
         def play(scene) -> bool:
             began, server = time.monotonic(), None
             try:
-                server = Server(release)
+                server = Server(resigned if scene is updates else release)
                 said = scene(server)
                 print(f"ok   {scene.__name__} ({time.monotonic() - began:.0f} s): {said}", flush=True)
                 return True
