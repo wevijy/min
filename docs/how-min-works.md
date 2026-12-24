@@ -920,6 +920,15 @@ Measure on the side where the mechanism lives.
   announced name is no longer written to disk. Blocking a contact erases the
   pair's meeting secret. A tag shared by several contacts (a public card's
   secret not replaced yet) marks none of them.
+- **Contacts whose clocks differ still meet.** A pair's address is a function
+  of the hour, by the clock of the one who listens on it, so a contact is
+  sought by its own clock (TASK-871). It tells that clock where it is proved:
+  in a fourth packet of the exchange above, sealed for the pair and random
+  for a stranger, and on the pair's Link. A phone whose own clock was set
+  goes on answering by its former ones. A card's secret also has one address
+  without an hour, tried after the usual one stays silent; it is constant
+  while that secret is in use, so two such requests can be told to seek the
+  same card. No message, key or lifetime is judged by a contact's clock.
 - **A storage node is not told whose mail it holds.** Mail of a pair made
   through a card is filed under a per-pair mailbox address that changes
   daily (TASK-594). The node lists the first 8 bytes of the mailbox

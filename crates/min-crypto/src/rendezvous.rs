@@ -76,6 +76,16 @@ pub const NEARBY_NONCE_LEN: usize = 16;
 /// connection is about `contacts × set / 2^32`: 1.5·10⁻⁵ at 256 × 258.
 pub const NEARBY_TAG_LEN: usize = 4;
 
+/// HKDF info prefix of [`nearby_clock_key`].
+const NEARBY_CLOCK_LABEL: &[u8] = b"min/rendezvous/nearby-clock/v1";
+
+/// TASK-871: the period of the address a contact card's secret also answers
+/// on, whatever the hour: two people who never met cannot know that their
+/// clocks differ, and the hourly address would then never bring them
+/// together. No clock reaches it. Only a card's secret has this address; a
+/// pair on a secret of its own never speaks it.
+pub const FIRST_CONTACT_PERIOD: u64 = u64::MAX;
+
 /// HKDF info prefix of [`card_commitment`]. v2 (TASK-584): the card's name
 /// follows it, so the owner signs the name as well as the secret.
 const CARD_COMMITMENT_LABEL: &[u8] = b"min/rendezvous/card-commit/v2";
@@ -247,6 +257,22 @@ pub fn nearby_tag(
     info.extend_from_slice(listener_nonce);
     info.extend_from_slice(speaker_nonce);
     *derive_array::<NEARBY_TAG_LEN>(secret, None, &info)
+}
+
+/// TASK-871: the key under which the side that drew `speaker_nonce` tells the
+/// contact that drew `listener_nonce` its clock, on one direct connection.
+/// The numbers are those of [`nearby_tag`], so a telling replayed on another
+/// connection does not open.
+pub fn nearby_clock_key(
+    secret: &[u8; RENDEZVOUS_SECRET_LEN],
+    listener_nonce: &[u8; NEARBY_NONCE_LEN],
+    speaker_nonce: &[u8; NEARBY_NONCE_LEN],
+) -> Zeroizing<[u8; 32]> {
+    let mut info = Vec::with_capacity(NEARBY_CLOCK_LABEL.len() + 2 * NEARBY_NONCE_LEN);
+    info.extend_from_slice(NEARBY_CLOCK_LABEL);
+    info.extend_from_slice(listener_nonce);
+    info.extend_from_slice(speaker_nonce);
+    derive_array::<32>(secret, None, &info)
 }
 
 /// The part of `addr` a node lists ([`MAILBOX_PREFIX_LEN`]).

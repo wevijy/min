@@ -2270,7 +2270,12 @@ async fn relay_verifies_link_proof_by_path_answer_key() {
         "control: no path answer, no responder key"
     );
 
-    let answer = crate::handlers::build_rendezvous_path_response(&key, addr, DELIVERY_NAME, clock);
+    let answer = crate::handlers::build_rendezvous_path_response(
+        &key,
+        addr,
+        DELIVERY_NAME,
+        clock.unix_secs(),
+    );
     crate::handlers::handle_incoming_announce(clock, &answer, &mut table, None)
         .expect("the path answer is recorded");
     assert!(matches!(
@@ -2297,9 +2302,18 @@ async fn a_forged_answer_does_not_hold_a_rendezvous_address() {
     let store = min_store::Store::open_in_memory().unwrap();
     let mut table = min_path::PathTable::new();
     let stranger = PrivateIdentity::generate();
-    let forged =
-        crate::handlers::build_rendezvous_path_response(&stranger, addr, DELIVERY_NAME, clock);
-    let genuine = crate::handlers::build_rendezvous_path_response(&key, addr, DELIVERY_NAME, clock);
+    let forged = crate::handlers::build_rendezvous_path_response(
+        &stranger,
+        addr,
+        DELIVERY_NAME,
+        clock.unix_secs(),
+    );
+    let genuine = crate::handlers::build_rendezvous_path_response(
+        &key,
+        addr,
+        DELIVERY_NAME,
+        clock.unix_secs(),
+    );
     let held = |table: &min_path::PathTable| table.get(&addr).map(|e| e.public_identity.to_bytes());
 
     crate::handlers::handle_incoming_announce(clock, &forged, &mut table, Some(&store))
@@ -2320,9 +2334,18 @@ async fn a_forged_answer_does_not_hold_a_rendezvous_address() {
     );
 
     let other = [0x77; ADDRESS_LEN];
-    let first =
-        crate::handlers::build_rendezvous_path_response(&stranger, other, DELIVERY_NAME, clock);
-    let later = crate::handlers::build_rendezvous_path_response(&key, other, DELIVERY_NAME, clock);
+    let first = crate::handlers::build_rendezvous_path_response(
+        &stranger,
+        other,
+        DELIVERY_NAME,
+        clock.unix_secs(),
+    );
+    let later = crate::handlers::build_rendezvous_path_response(
+        &key,
+        other,
+        DELIVERY_NAME,
+        clock.unix_secs(),
+    );
     crate::handlers::handle_incoming_announce(clock, &first, &mut table, Some(&store))
         .expect("scene: the first answer for the other address");
     assert!(
@@ -2339,7 +2362,12 @@ async fn a_forged_answer_does_not_hold_a_rendezvous_address() {
 async fn a_rendezvous_path_lives_one_period() {
     let (clock, key, addr) = rendezvous_scene();
     let mut table = min_path::PathTable::new();
-    let answer = crate::handlers::build_rendezvous_path_response(&key, addr, DELIVERY_NAME, clock);
+    let answer = crate::handlers::build_rendezvous_path_response(
+        &key,
+        addr,
+        DELIVERY_NAME,
+        clock.unix_secs(),
+    );
     crate::handlers::handle_incoming_announce(clock, &answer, &mut table, None)
         .expect("the path answer is recorded");
     let card = fake_announce(1);

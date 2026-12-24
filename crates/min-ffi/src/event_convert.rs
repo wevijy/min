@@ -52,6 +52,7 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::PeerConnected { .. }
         | CoreEvent::ContactNearby { .. }
         | CoreEvent::ContactNotNearby { .. }
+        | CoreEvent::ContactClock { .. }
         | CoreEvent::VisibleWindow { .. }
         | CoreEvent::VisibleWindowEnded
         | CoreEvent::VisibleNearby { .. }
@@ -366,6 +367,12 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             event: NodeEventMore::ContactNotNearby {
                 peer_hash_hex: hex::encode(peer),
                 addr: fmt_transport_addr(&addr),
+            },
+        },
+        CoreEvent::ContactClock { peer, off_secs } => NodeEvent::More {
+            event: NodeEventMore::ContactClock {
+                peer_hash_hex: hex::encode(peer),
+                off_secs,
             },
         },
         CoreEvent::VisibleWindow {

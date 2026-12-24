@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.min.android.service.ContactRequests
 import org.min.android.service.MinBinder
+import org.min.android.service.PeerClocks
 import org.min.android.ui.components.FeedPositions
 
 /**
@@ -66,6 +67,9 @@ object AppContainer {
      * service (it silences their notifications) and the screens.
      */
     val requests = ContactRequests()
+
+    /** TASK-871: the contacts whose clocks differ from this phone's. */
+    val peerClocks = PeerClocks()
 
     /**
      * TASK-730: how many times a restore put an account in place in this

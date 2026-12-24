@@ -532,13 +532,19 @@ pub(super) async fn intercept<T: Transport>(
             if is_resource_context(data.context) {
                 return false;
             }
-            let (consumed, first, rekey) =
+            let (consumed, first, message) =
                 on_upgraded_packet(data, link_id, clock, events_tx, state);
             if first {
                 reack_after_switch(link_id, clock, transport, events_tx, state).await;
             }
-            if let Some(message) = rekey {
-                on_pair_rekey(message, link_id, clock, transport, state).await;
+            match message {
+                Some(PairMessage::Rekey(message)) => {
+                    on_pair_rekey(message, link_id, clock, transport, state).await;
+                }
+                Some(PairMessage::Clock(unix_secs)) => {
+                    on_pair_clock(unix_secs, link_id, clock, transport, events_tx, state).await;
+                }
+                None => {}
             }
             consumed
         }
@@ -630,15 +636,15 @@ fn is_m4(plain: &[u8]) -> bool {
 }
 
 /// After the switch (§5.3 item 4, §3.2 item 6): whether the packet is
-/// consumed, whether it was I's first under `base'` at R, and the pair-rekey
-/// message it carried (TASK-595).
+/// consumed, whether it was I's first under `base'` at R, and the message of
+/// the pair it carried (TASK-595, TASK-871).
 fn on_upgraded_packet(
     data: &DataPacket,
     link_id: [u8; 16],
     clock: Clock,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
-) -> (bool, bool, Option<lu::PairRekey>) {
+) -> (bool, bool, Option<PairMessage>) {
     let Some((key, rx_dir, role)) = link_keys(state, &link_id) else {
         return (false, false, None);
     };
@@ -654,7 +660,8 @@ fn on_upgraded_packet(
         state.link_registry.note_inbound(&link_id, clock.now());
         let first = note_peer_packet(&link_id, state);
         // I: R's M4 resend that came after the switch. R: the only `0x13`
-        // I sends after `Upgraded` is the offer of a pair secret.
+        // I sends after `Upgraded` are the offer of a pair secret and its
+        // clock.
         if role == crate::link::state::LinkRole::Initiator && is_m4(&plain) {
             note(events_tx, LinkPqCounter::StaleDuplicate);
         }
@@ -664,13 +671,62 @@ fn on_upgraded_packet(
             let offered_to_r = role == crate::link::state::LinkRole::Responder;
             (*message == lu::PairRekey::Offer) == offered_to_r
         });
-        return (true, first, rekey);
+        let message = rekey
+            .map(PairMessage::Rekey)
+            .or_else(|| lu::parse_pair_clock(&plain).map(PairMessage::Clock));
+        return (true, first, message);
     }
     if open(&key, &link_id, rx_dir, data).is_some() {
         return (false, note_peer_packet(&link_id, state), None);
     }
     note(events_tx, LinkPqCounter::UnopenedAfterSwitch);
     (true, false, None)
+}
+
+/// What the ends of an upgraded pair Link say to each other in a `0x13`
+/// packet.
+enum PairMessage {
+    /// TASK-595: the pair moves to a secret of its own.
+    Rekey(lu::PairRekey),
+    /// TASK-871: the sender's clock, Unix seconds.
+    Clock(u64),
+}
+
+/// TASK-871: this node's clock to the proved contact of a pair Link.
+async fn tell_clock<T: Transport>(
+    link_id: [u8; 16],
+    clock: Clock,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    if pair_of_upgraded_link(&link_id, state).is_none() {
+        return;
+    }
+    let told = lu::encode_pair_clock(lu::LINK_PQ_UPGRADE_V1, clock.unix_secs());
+    send_0x13(transport, link_id, &told, state).await;
+}
+
+/// TASK-871: the contact's clock, told on a Link of the pair. I tells first,
+/// after the switch; R answers with its own.
+async fn on_pair_clock<T: Transport>(
+    unix_secs: u64,
+    link_id: [u8; 16],
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some((peer, ..)) = pair_of_upgraded_link(&link_id, state) else {
+        return;
+    };
+    super::peer_clock::heard(peer, unix_secs, events_tx, state);
+    let is_r = state
+        .link_registry
+        .get(&link_id)
+        .is_some_and(|session| session.role == crate::link::state::LinkRole::Responder);
+    if is_r {
+        tell_clock(link_id, clock, transport, state).await;
+    }
 }
 
 /// The proved contact of the pair Link `link_id`, the secret the Link was
@@ -1114,6 +1170,7 @@ async fn on_await_done<T: Transport>(
                 super::recv_pair::reack_on_link(link_id, peer, clock, transport, events_tx, state)
                     .await;
                 offer_pair_rekey(link_id, transport, state).await;
+                tell_clock(link_id, clock, transport, state).await;
             }
             Ok(lu::DoneStep::NotM4(done)) => {
                 flight.stage = Stage::AwaitDone { done };

@@ -404,6 +404,79 @@ impl Store {
         Ok(rows > 0)
     }
 
+    /// TASK-871: the clock of `peer` is `off_secs` ahead of this phone's
+    /// (behind, when negative). `false` when the peer has no secret.
+    pub fn rendezvous_set_clock_off(
+        &self,
+        peer: &[u8; ADDRESS_LEN],
+        off_secs: i64,
+    ) -> Result<bool> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let rows = self.conn.execute(
+            "UPDATE rendezvous_secrets SET clock_off_secs = ?2 WHERE peer = ?1",
+            params![peer.as_slice(), off_secs],
+        )?;
+        Ok(rows > 0)
+    }
+
+    /// TASK-871: this phone's clock was moved by `by_secs` (back, when
+    /// negative): every difference to it changes by as much, and the old
+    /// clock joins those kept, the newest `keep` of them.
+    pub fn rendezvous_own_clock_set(&self, by_secs: i64, keep: usize) -> Result<()> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE rendezvous_secrets SET clock_off_secs = clock_off_secs - ?1",
+            [by_secs],
+        )?;
+        tx.execute("UPDATE own_clocks SET off_secs = off_secs - ?1", [by_secs])?;
+        tx.execute("INSERT INTO own_clocks (off_secs) VALUES (-?1)", [by_secs])?;
+        tx.execute(
+            "DELETE FROM own_clocks WHERE id NOT IN
+                 (SELECT id FROM own_clocks ORDER BY id DESC LIMIT ?1)",
+            [keep as i64],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// TASK-871: this phone's former clocks minus its present one, seconds,
+    /// newest first ([`Self::rendezvous_own_clock_set`]).
+    pub fn rendezvous_own_clocks(&self) -> Result<Vec<i64>> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT off_secs FROM own_clocks ORDER BY id DESC")?;
+        let offs = stmt.query_map([], |row| row.get(0))?;
+        Ok(offs.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// TASK-871: the contacts whose clocks are known to differ from this
+    /// phone's, with [`Self::rendezvous_set_clock_off`]'s value.
+    pub fn rendezvous_clock_offs(&self) -> Result<Vec<([u8; ADDRESS_LEN], i64)>> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT peer, clock_off_secs FROM rendezvous_secrets WHERE clock_off_secs != 0",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get(1)?)))?;
+        let mut offs = Vec::new();
+        for row in rows {
+            let (peer, off) = row?;
+            if let Ok(peer) = <[u8; ADDRESS_LEN]>::try_from(peer.as_slice()) {
+                offs.push((peer, off));
+            }
+        }
+        Ok(offs)
+    }
+
     /// Erase the secrets of `peer` — the block action. `true` when there
     /// was a row. A locked store refuses it like every write.
     pub fn rendezvous_forget(&self, peer: &[u8; ADDRESS_LEN]) -> Result<bool> {
@@ -765,6 +838,31 @@ mod tests {
     /// side is a request until accepted — on a one-shot card and on the
     /// public one. A contact already paired who takes a card is no request,
     /// and the mark goes with the pair's row.
+    /// TASK-871: a contact's clock is kept with its secret, moves with this
+    /// phone's own, and a replaced secret does not lose it.
+    #[test]
+    fn peer_clocks_move_with_the_phones_own() {
+        let s = store();
+        assert!(!s.rendezvous_set_clock_off(&PEER, 7_200).unwrap(), "no row");
+        s.rendezvous_set(&PEER, &K1, 1).unwrap();
+        s.rendezvous_set(&OTHER, &K2, 1).unwrap();
+        assert!(s.rendezvous_set_clock_off(&PEER, 7_200).unwrap());
+        s.rendezvous_set(&PEER, &K3, 2).unwrap();
+        assert_eq!(s.rendezvous_clock_offs().unwrap(), vec![(PEER, 7_200)]);
+
+        s.rendezvous_own_clock_set(7_200, 2).unwrap();
+        assert_eq!(s.rendezvous_clock_offs().unwrap(), vec![(OTHER, -7_200)]);
+        assert_eq!(s.rendezvous_own_clocks().unwrap(), vec![-7_200]);
+
+        s.rendezvous_own_clock_set(-600, 2).unwrap();
+        s.rendezvous_own_clock_set(100, 2).unwrap();
+        assert_eq!(
+            s.rendezvous_own_clocks().unwrap(),
+            vec![-100, 500],
+            "the newest two, counted from the present clock"
+        );
+    }
+
     #[test]
     fn a_card_taken_by_a_stranger_is_a_request_until_accepted() {
         const THIRD: [u8; ADDRESS_LEN] = [0x33; ADDRESS_LEN];

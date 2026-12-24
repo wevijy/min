@@ -804,9 +804,9 @@ mod rendezvous_answer_tests {
             panic!("scene: Alice asks for Bob");
         };
         let stranger = PrivateIdentity::generate();
-        let forged = build_rendezvous_path_response(&stranger, addr, NAME, clock);
+        let forged = build_rendezvous_path_response(&stranger, addr, NAME, clock.unix_secs());
         let key = bob.answer_key(&addr).expect("scene: Bob listens on it");
-        let genuine = build_rendezvous_path_response(&key, addr, NAME, clock);
+        let genuine = build_rendezvous_path_response(&key, addr, NAME, clock.unix_secs());
 
         // Asked for: the foreign key is refused before anything is recorded.
         assert!(!admit_rendezvous_answer(
@@ -830,7 +830,8 @@ mod rendezvous_answer_tests {
         );
 
         // An address this node does not seek is none of the gate's business.
-        let other = build_rendezvous_path_response(&stranger, [0x77; ADDRESS_LEN], NAME, clock);
+        let other =
+            build_rendezvous_path_response(&stranger, [0x77; ADDRESS_LEN], NAME, clock.unix_secs());
         assert!(admit_rendezvous_answer(&alice, &store, &mut table, &other));
     }
 }

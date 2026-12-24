@@ -271,6 +271,17 @@ pub enum NodeEvent {
         /// Transport address of the neighbour.
         addr: PeerAddr,
     },
+    /// TASK-871: the clock of the contact `peer` is `off_secs` seconds ahead
+    /// of this node's (behind, when negative). Told each time the contact
+    /// shows its clock and the two differ by
+    /// [`crate::rendezvous::CLOCK_OFF_TOLD_SECS`] or more, and once when they
+    /// no longer do. Which of the two is wrong is not known here.
+    ContactClock {
+        /// The contact's address.
+        peer: [u8; ADDRESS_LEN],
+        /// The contact's clock minus this node's, seconds.
+        off_secs: i64,
+    },
     /// TASK-657: this node's visible window is open: its temporary address
     /// and the code the screen shows, until `until_unix_ms`.
     VisibleWindow {

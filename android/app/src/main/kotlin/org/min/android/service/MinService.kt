@@ -152,6 +152,12 @@ class MinService : Service() {
         }
     }
 
+    // TASK-871: this phone's clock set by hand or by the network.
+    private val clockSet = ClockSetReceiver { scope.launch { checkOwnClock() } }
+    private val ownClock by lazy {
+        OwnClockWatch.of(this, getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE))
+    }
+
     // FT-net2 bug-2-discovery: Wi-Fi link-local multicast reception is filtered in hardware
     // by the Wi-Fi chip without a held MulticastLock (sending is not).
     // the SERVICE (FGS) holds the lock, NOT the Activity-scoped NodeViewModel: the node lives
@@ -430,6 +436,8 @@ class MinService : Service() {
             transportUp = true
             applied = AppliedTransport(identity, target.copy(tcpNodes = tcpNodes - refused.toSet()))
         }
+        // TASK-871: a clock set while the node was down.
+        if (transportUp) checkOwnClock()
         // else off: we stay stopped
         Timber.i("transport applied up=%b wifi=%b ble=%b", transportUp, effectiveWifi, ble)
         // PROD-ANDROID-FGS: the FGS type = active work (BLE ⇒ +connectedDevice).
@@ -647,7 +655,23 @@ class MinService : Service() {
             IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
             ContextCompat.RECEIVER_EXPORTED,
         )
+        // TASK-871: sent by the system only, like the one above.
+        ContextCompat.registerReceiver(
+            this,
+            clockSet,
+            IntentFilter(Intent.ACTION_TIME_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
         scope.launch { diagMetricsLoop() }
+    }
+
+    /**
+     * TASK-871: tells the node that this phone's clock was set since the last
+     * look. A node that is not running keeps the change for its start.
+     */
+    private suspend fun checkOwnClock() {
+        runCatching { ownClock.check { nodeApi.ownClockSet(it) } }
+            .onFailure { Timber.d(it, "own clock not told — told at the next start") }
     }
 
     /**
@@ -887,6 +911,8 @@ class MinService : Service() {
             // TASK-581: a request for a conversation is quiet — no
             // notification, only the count on the Contacts tab.
             AppContainer.requests.onEvent(ev)
+            // TASK-871: kept while no chat is open; the chats read it there.
+            AppContainer.peerClocks.onEvent(ev)
             if (ev is NodeEvent.LxmfReceived) loadRequests()
             // TASK-619: a profile is sent once per change and Link — kept here
             // so it is not lost while no screen listens.
@@ -1187,6 +1213,7 @@ class MinService : Service() {
         }
         networkCallback = null
         runCatching { unregisterReceiver(bluetoothState) }
+        runCatching { unregisterReceiver(clockSet) }
         scope.cancel()
         super.onDestroy()
     }

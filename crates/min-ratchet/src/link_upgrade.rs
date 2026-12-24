@@ -126,6 +126,13 @@ pub const MSG_PAIR_REKEY: u8 = 0x07;
 /// pair to the offered secret.
 pub const MSG_PAIR_REKEY_ACK: u8 = 0x08;
 
+/// Message type `PAIR_CLOCK` (TASK-871): after the switch, header and the
+/// sender's clock, Unix seconds. I tells first, R answers with its own.
+pub const MSG_PAIR_CLOCK: u8 = 0x09;
+
+/// Length of a `PAIR_CLOCK`.
+const PAIR_CLOCK_LEN: usize = HEADER_LEN + 8;
+
 /// Reason of an `UPG_REFUSED`: the Link was opened with the secret of a
 /// contact card somebody else has already used.
 pub const REFUSAL_CARD_TAKEN: u8 = 0x01;
@@ -995,6 +1002,24 @@ pub fn parse_pair_rekey(plain: &[u8]) -> Option<PairRekey> {
         MSG_PAIR_REKEY_ACK => Some(PairRekey::Ack),
         _ => None,
     }
+}
+
+/// TASK-871: the `PAIR_CLOCK` plaintext of a node whose clock says
+/// `unix_secs`; the node seals it under the Link's upgraded key.
+pub fn encode_pair_clock(version: u8, unix_secs: u64) -> Vec<u8> {
+    let mut out = encode_header(version, MSG_PAIR_CLOCK).to_vec();
+    out.extend_from_slice(&unix_secs.to_be_bytes());
+    out
+}
+
+/// TASK-871: the clock a `PAIR_CLOCK` tells; `None` when `plain` is none.
+pub fn parse_pair_clock(plain: &[u8]) -> Option<u64> {
+    if plain.len() != PAIR_CLOCK_LEN
+        || plain[..HEADER_LEN] != encode_header(LINK_PQ_UPGRADE_V1, MSG_PAIR_CLOCK)
+    {
+        return None;
+    }
+    Some(u64::from_be_bytes(plain[HEADER_LEN..].try_into().ok()?))
 }
 
 /// The reason of an `UPG_REFUSED` of `version`. A reason this codec does not

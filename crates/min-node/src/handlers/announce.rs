@@ -30,9 +30,14 @@ pub fn generate_random_hash() -> [u8; 10] {
 
 /// [`generate_random_hash`] stamped on `clock` (TASK-230).
 pub fn random_hash_at(clock: Clock) -> [u8; 10] {
+    random_hash_stamped(emission_now_secs(clock))
+}
+
+/// [`generate_random_hash`] with the emission stamp `secs`.
+fn random_hash_stamped(secs: u64) -> [u8; 10] {
     let mut out = [0u8; 10];
     rand::rng().fill_bytes(&mut out[..5]);
-    let bytes = emission_now_secs(clock).to_be_bytes();
+    let bytes = secs.to_be_bytes();
     out[5..].copy_from_slice(&bytes[3..8]);
     out
 }
@@ -88,13 +93,20 @@ pub fn build_path_response_announce(
 /// one you look for is here" to the one contact who can derive `key`, and to
 /// everyone else it is a fresh key on a fresh address. `name_hash` is the
 /// one every `lxmf.delivery` address shares.
+///
+/// TASK-871: `stamp` is not the hour but [`Rendezvous::answer_stamp`]: a
+/// relay refuses a stamp ahead of its own clock, and an owner whose clock is
+/// fast would have no path.
+///
+/// [`Rendezvous::answer_stamp`]: crate::rendezvous::Rendezvous::answer_stamp
 pub fn build_rendezvous_path_response(
     key: &PrivateIdentity,
     addr: [u8; ADDRESS_LEN],
     name_hash: [u8; min_identity::NAME_HASH_LEN],
-    clock: Clock,
+    stamp: u64,
 ) -> AnnouncePacket {
-    let mut answer = AnnouncePacket::build_for(key, addr, name_hash, random_hash_at(clock), &[]);
+    let mut answer =
+        AnnouncePacket::build_for(key, addr, name_hash, random_hash_stamped(stamp), &[]);
     answer.is_path_response = true;
     answer
 }

@@ -207,9 +207,13 @@ and your contact list are not in what neighbours hear.
   work out the past meeting addresses of you and your contacts, and recognise
   the two of you in old recordings of the traffic; the messages in those
   recordings stay closed.
-- **Meeting with a wrong clock.** The meeting address depends on the time. If
-  two phones' clocks differ by two hours or more, they do not find each other,
-  and Min does not say why yet.
+- **Meeting with a wrong clock.** The meeting address depends on the time.
+  Contacts side by side tell each other their clocks and meet however far
+  apart these are, a link works whatever the clocks say, and the chat warns
+  when the clocks differ. One case is left: a clock went wrong while Min was
+  not running and the phone was restarted, and the two of you are connected
+  only over the internet. Then messages wait until the clock is right again
+  or you are side by side.
 - **A connection always and everywhere.** Without the internet a message
   arrives only if there is a chain of phones between you, or you both end up
   nearby. Over the internet at least one node is needed.

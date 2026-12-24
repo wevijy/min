@@ -1702,6 +1702,14 @@ pub enum NodeEventMore {
         /// The neighbour's transport address, in the `PeerConnected` format.
         addr: String,
     },
+    /// TASK-871: the contact's clock differs from this phone's by half an
+    /// hour or more, or, with a smaller `off_secs`, no longer does.
+    ContactClock {
+        /// The contact, LXMF address hex.
+        peer_hash_hex: String,
+        /// The contact's clock minus this phone's, seconds.
+        off_secs: i64,
+    },
 }
 
 /// MSGR-REACT: which of the two reaction slots in the row. A mirror of

@@ -2050,9 +2050,9 @@ static BARE_WORDS: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(
 
 /// A frame carrying a short word of the Link upgrade — a header with little
 /// or nothing after it — past the second such word of its Link. A responder
-/// on a clean line sends three: the answer to the announce, M4, and the
-/// answer to a pair-secret offer; the last looks like M4 on the air, so it
-/// is told by its place. Counts every word in [`BARE_WORDS`]; `true`, losing
+/// on a clean line sends four: the answer to the announce, M4, the answer to
+/// a pair-secret offer and its clock (TASK-871); the third looks like M4 on
+/// the air, so it is told by its place, and the clock is lost with it. Counts every word in [`BARE_WORDS`]; `true`, losing
 /// the frame, only under [`LOSE_THE_ANSWER`].
 fn late_short_upgrade_word(wire: &[u8]) -> bool {
     /// A sealed header with a few bytes is far below this; M1–M3 far above.
@@ -2208,14 +2208,14 @@ async fn lost_answer_round(lose_answer: bool) -> ((u32, u32), Vec<u32>) {
 /// moves when the owner is proved on that address.
 #[tokio::test(start_paused = true)]
 async fn a_lost_answer_to_the_offer_does_not_part_the_pair() {
-    // Control: on a clean line the owner's first Link carries three short
-    // words, the answer to the offer last — the third is what the scene
-    // loses.
+    // Control: on a clean line the owner's first Link carries four short
+    // words, the answer to the offer third and the owner's clock after it —
+    // from the third on the scene loses them.
     let (clean, words) = lost_answer_round(false).await;
     assert_eq!(clean, (2, 2), "scene: texts on a clean line");
     assert_eq!(
         words.first(),
-        Some(&3),
+        Some(&4),
         "scene: the short words of the owner's first Link: {words:?}"
     );
 

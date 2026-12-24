@@ -53,8 +53,10 @@ const SEND_AT_MS: u64 = 10_000;
 /// Virtual time watched after the cards: the session and what follows it.
 const WATCH: Duration = Duration::from_secs(90);
 /// A nearby frame at least this long is a part of a set; a hello is 17
-/// bytes of payload, a part 378.
+/// bytes of payload, a clock (TASK-871) over 80, a part 378.
 const PART_FRAME_FLOOR: usize = 200;
+/// A nearby frame at least this long, below [`PART_FRAME_FLOOR`], is a clock.
+const CLOCK_FRAME_FLOOR: usize = 80;
 /// Virtual time watched after an erase.
 const AFTER_ERASE: Duration = Duration::from_secs(30);
 
@@ -108,6 +110,8 @@ struct Outcome {
     drops_at_a: u32,
     /// Nearby hellos A and B sent from the cards to the end of the watch.
     hellos: (u32, u32),
+    /// Clocks A and B sent in the same time (TASK-871).
+    clocks: (u32, u32),
     /// Nearby set parts A and B sent in the same time.
     parts: (u32, u32),
 }
@@ -200,13 +204,15 @@ async fn run_scene(arm: Arm) -> Outcome {
         if ctx != PktCtx::Nearby {
             continue;
         }
-        let (hellos, parts) = if from == A {
-            (&mut o.hellos.0, &mut o.parts.0)
+        let (hellos, clocks, parts) = if from == A {
+            (&mut o.hellos.0, &mut o.clocks.0, &mut o.parts.0)
         } else {
-            (&mut o.hellos.1, &mut o.parts.1)
+            (&mut o.hellos.1, &mut o.clocks.1, &mut o.parts.1)
         };
-        if frame.len() < PART_FRAME_FLOOR {
+        if frame.len() < CLOCK_FRAME_FLOOR {
             *hellos += 1;
+        } else if frame.len() < PART_FRAME_FLOOR {
+            *clocks += 1;
         } else {
             *parts += 1;
         }
@@ -270,6 +276,7 @@ async fn contact_made_on_a_live_connection_is_marked_nearby() {
     // The pair's move is one change of the pairs at each end: one
     // exchange each way, as on a new connection.
     assert_eq!(o.hellos, (1, 1), "{o:?}");
+    assert_eq!(o.clocks, (1, 1), "{o:?}");
     assert_eq!(o.parts, (3, 3), "{o:?}");
 }
 
@@ -373,13 +380,15 @@ async fn a_burst_of_new_pairs_costs_one_exchange_per_neighbour() {
         if ctx != PktCtx::Nearby {
             continue;
         }
-        let (hellos, parts) = if from == A {
-            (&mut o.hellos.0, &mut o.parts.0)
+        let (hellos, clocks, parts) = if from == A {
+            (&mut o.hellos.0, &mut o.clocks.0, &mut o.parts.0)
         } else {
-            (&mut o.hellos.1, &mut o.parts.1)
+            (&mut o.hellos.1, &mut o.clocks.1, &mut o.parts.1)
         };
-        if frame.len() < PART_FRAME_FLOOR {
+        if frame.len() < CLOCK_FRAME_FLOOR {
             *hellos += 1;
+        } else if frame.len() < PART_FRAME_FLOOR {
+            *clocks += 1;
         } else {
             *parts += 1;
         }
@@ -387,5 +396,6 @@ async fn a_burst_of_new_pairs_costs_one_exchange_per_neighbour() {
     run.shutdown().await;
     assert_eq!(o.unmarked, (false, false), "a mark went: {o:?}");
     assert_eq!(o.hellos, (1, 0), "hellos after the burst: {o:?}");
+    assert_eq!(o.clocks, (1, 1), "clocks after the burst: {o:?}");
     assert_eq!(o.parts, (3, 3), "set parts after the burst: {o:?}");
 }

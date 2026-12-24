@@ -526,6 +526,15 @@ impl NodeApi {
         Ok(())
     }
 
+    /// TASK-871: this phone's clock was set, `by_secs` ahead (back, when
+    /// negative). The contacts whose clocks now differ from it, or no longer
+    /// do, come as `NodeEventMore::ContactClock`. Needs the running node.
+    pub async fn own_clock_set(&self, by_secs: i64) -> Result<(), FfiError> {
+        let guard = self.state.lock().await;
+        let running = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        running.send_command(CoreCommand::OwnClockSet { by_secs })
+    }
+
     /// TASK-657: «Быть видимым»: open a window of `minutes` (1 to 60) in
     /// which the direct neighbours see a short code; the core answers with
     /// `NodeEvent::VisibleWindow`. Needs the running node.

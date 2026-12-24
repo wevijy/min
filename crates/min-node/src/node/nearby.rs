@@ -32,9 +32,17 @@
 //! within [`SETTLE`]. A contact the new exchange no longer shows loses its
 //! mark ([`NodeEvent::ContactNotNearby`]). The cost per neighbour and side is
 //! that of a connection: a hello and one set, about 1.2 KB.
+//!
+//! TASK-871: a node that has checked a neighbour's whole set answers with one
+//! more packet ([`KIND_CLOCK`]): its clock, sealed for the contact it found
+//! there, or random bytes of the same length when it found none. A contact
+//! whose clock is wrong is thereafter sought by that clock; a stranger sees a
+//! packet that every neighbour sends.
 
 use super::*;
-use min_crypto::rendezvous::{nearby_tag, NEARBY_NONCE_LEN, NEARBY_TAG_LEN};
+use min_crypto::aead::{self, AEAD_MIN_WIRE_LEN};
+use min_crypto::rendezvous::{nearby_clock_key, nearby_tag, NEARBY_NONCE_LEN, NEARBY_TAG_LEN};
+use min_crypto::suite::CryptoSuite;
 use std::collections::{HashSet, VecDeque};
 use std::time::Instant;
 
@@ -43,6 +51,17 @@ pub(crate) const KIND_HELLO: u8 = 0x01;
 /// A part of the tag set: `kind || part || listener nonce || speaker nonce
 /// || tags`.
 pub(crate) const KIND_TAGS: u8 = 0x02;
+
+/// TASK-871: the clock of the side whose number is the second one: `kind ||
+/// listener nonce || speaker nonce || sealed Unix seconds`.
+pub(crate) const KIND_CLOCK: u8 = 0x04;
+
+/// Length of the sealed clock.
+const CLOCK_SEALED_LEN: usize = AEAD_MIN_WIRE_LEN + 8;
+/// Bytes of a clock packet before the sealed clock.
+const CLOCK_HEADER: usize = 1 + 2 * NEARBY_NONCE_LEN;
+/// Length of a clock packet.
+pub(crate) const CLOCK_LEN: usize = CLOCK_HEADER + CLOCK_SEALED_LEN;
 
 /// Length of a hello.
 pub(crate) const HELLO_LEN: usize = 1 + NEARBY_NONCE_LEN;
@@ -70,9 +89,9 @@ pub(crate) const NEARBY_DEST: [u8; ADDRESS_LEN] = [0x15; ADDRESS_LEN];
 const EXCHANGES_MAX: usize = 64;
 /// Tag sets sent a minute, all neighbours together.
 const SETS_PER_MINUTE: usize = 30;
-/// Parts checked a minute, all neighbours together: each costs one
-/// derivation per secret this node holds.
-const CHECKS_PER_MINUTE: usize = 3 * SETS_PER_MINUTE;
+/// Parts and clocks checked a minute, all neighbours together: each costs
+/// one derivation per secret this node holds.
+const CHECKS_PER_MINUTE: usize = (PARTS as usize + 1) * SETS_PER_MINUTE;
 /// The window both budgets count in.
 const BUDGET_WINDOW: Duration = Duration::from_secs(60);
 /// TASK-854: how long the pairs must stay unchanged before the exchanges
@@ -106,6 +125,8 @@ struct Exchange {
     /// TASK-854: the neighbour's set for this node's number, as far as it
     /// has been checked.
     round: Option<Round>,
+    /// TASK-871: the neighbour's number this node's clock went out for.
+    clock_told: Option<[u8; NEARBY_NONCE_LEN]>,
     /// TASK-657: the neighbour's visible-window beacons.
     heard: super::visible::Heard,
 }
@@ -139,6 +160,7 @@ impl Exchange {
             told_on: None,
             expected_on: None,
             round: None,
+            clock_told: None,
             heard: Default::default(),
         }
     }
@@ -161,6 +183,7 @@ impl Exchange {
         self.told_on = None;
         self.expected_on = None;
         self.round = None;
+        self.clock_told = None;
     }
 }
 
@@ -363,6 +386,77 @@ pub(crate) fn expected(
         .collect()
 }
 
+/// TASK-871: the packet that tells this node's clock, `unix_secs`, to the
+/// contact that shares `secret`; without one, random bytes that look alike.
+pub(crate) fn clock_packet(
+    secret: Option<&min_crypto::rendezvous::RendezvousSecret>,
+    theirs: &[u8; NEARBY_NONCE_LEN],
+    own: &[u8; NEARBY_NONCE_LEN],
+    unix_secs: u64,
+) -> Vec<u8> {
+    let key = match secret {
+        Some(secret) => nearby_clock_key(secret, theirs, own),
+        None => zeroize::Zeroizing::new(rand::random()),
+    };
+    let mut packet = Vec::with_capacity(CLOCK_LEN);
+    packet.push(KIND_CLOCK);
+    packet.extend_from_slice(theirs);
+    packet.extend_from_slice(own);
+    let sealed = aead::seal(
+        CryptoSuite::XChaChaPqHybrid,
+        &key,
+        &[KIND_CLOCK],
+        &unix_secs.to_be_bytes(),
+    );
+    packet.extend_from_slice(&sealed);
+    packet
+}
+
+/// TASK-871: whose clock `sealed` tells and what it shows; `None` when it is
+/// no contact's.
+pub(crate) fn open_clock(
+    rendezvous: &crate::rendezvous::Rendezvous,
+    own: &[u8; NEARBY_NONCE_LEN],
+    theirs: &[u8; NEARBY_NONCE_LEN],
+    sealed: &[u8],
+) -> Option<([u8; ADDRESS_LEN], u64)> {
+    rendezvous
+        .nearby_listening()
+        .into_iter()
+        .find_map(|(peer, secret)| {
+            let key = nearby_clock_key(secret, own, theirs);
+            let plain = aead::open(&key, &[KIND_CLOCK], sealed).ok()?;
+            Some((peer, u64::from_be_bytes(plain.try_into().ok()?)))
+        })
+}
+
+/// TASK-871: once the neighbour's whole set is checked, this node's clock to
+/// it, once per number of the neighbour's.
+async fn tell_clock<T: Transport>(
+    addr: TransportAddr,
+    clock: Clock,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let Some(exchange) = state.nearby.peers.get_mut(&addr) else {
+        return;
+    };
+    let Some(round) = exchange.round.as_ref().filter(|r| r.parts == ALL_PARTS) else {
+        return;
+    };
+    if exchange.clock_told == Some(round.theirs) {
+        return;
+    }
+    exchange.clock_told = Some(round.theirs);
+    let secret = round
+        .hits
+        .iter()
+        .min()
+        .and_then(|peer| state.rendezvous.nearby_secret_of(peer));
+    let packet = clock_packet(secret, &round.theirs, &exchange.own, clock.unix_secs());
+    send(addr, packet, transport).await;
+}
+
 /// A neighbour connected: a fresh number to it.
 pub(super) async fn on_connected<T: Transport>(
     addr: TransportAddr,
@@ -429,6 +523,18 @@ pub(super) async fn tick<T: Transport>(transport: &T, state: &mut NodeLoopState)
     }
 }
 
+/// TASK-871: this node's clock was set: the exchange with every neighbour
+/// runs again, so that the contacts among them hear the new one.
+pub(super) async fn on_own_clock_set<T: Transport>(transport: &T, state: &mut NodeLoopState) {
+    for addr in state.nearby.neighbours() {
+        if let Some(exchange) = state.nearby.peers.get_mut(&addr) {
+            exchange.renew();
+            let own = exchange.own;
+            send_hello(addr, own, transport).await;
+        }
+    }
+}
+
 /// Send this node's set to `addr` for its number `theirs`, once per number
 /// and within the budget.
 async fn tell<T: Transport>(
@@ -463,6 +569,7 @@ async fn tell<T: Transport>(
 pub(super) async fn on_packet<T: Transport>(
     from: TransportAddr,
     payload: &[u8],
+    clock: Clock,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -506,6 +613,26 @@ pub(super) async fn on_packet<T: Transport>(
                 events_tx,
                 state,
             );
+            tell_clock(from, clock, transport, state).await;
+        }
+        // TASK-871: the neighbour's clock, if it is a contact's.
+        Some(&KIND_CLOCK) if payload.len() == CLOCK_LEN => {
+            let mine: [u8; NEARBY_NONCE_LEN] = payload[1..1 + NEARBY_NONCE_LEN]
+                .try_into()
+                .expect("length checked");
+            let theirs: [u8; NEARBY_NONCE_LEN] = payload[1 + NEARBY_NONCE_LEN..CLOCK_HEADER]
+                .try_into()
+                .expect("length checked");
+            let held = state.nearby.peers.get(&from).map(|exchange| exchange.own);
+            if held != Some(mine)
+                || !spend(&mut state.nearby.checked, CHECKS_PER_MINUTE, Instant::now())
+            {
+                return;
+            }
+            let told = open_clock(&state.rendezvous, &mine, &theirs, &payload[CLOCK_HEADER..]);
+            if let Some((peer, unix_secs)) = told {
+                super::peer_clock::heard(peer, unix_secs, events_tx, state);
+            }
         }
         // TASK-657: a neighbour's visible window.
         Some(&super::visible::KIND_BEACON) => {
@@ -671,6 +798,36 @@ mod tests {
             "control: the pair's own secret is told"
         );
         assert_eq!(own.nearby_listening().len(), 1, "control: and listened for");
+    }
+
+    /// TASK-871: a clock opens for the contact it is told to, on this
+    /// connection only, and looks the same to a stranger as the one sent
+    /// when nobody was recognised.
+    #[test]
+    fn a_clock_opens_for_the_contact_on_this_connection_only() {
+        let (alice, bob) = ([0xAA; ADDRESS_LEN], [0xB0; ADDRESS_LEN]);
+        let alice_side = rendezvous_with(&[(bob, 7)]);
+        let mut bob_side = crate::rendezvous::Rendezvous::new(bob, Clock::real());
+        bob_side.set(alice, zeroize::Zeroizing::new([7u8; 32]));
+        let (a_nonce, b_nonce) = ([1u8; NEARBY_NONCE_LEN], [2u8; NEARBY_NONCE_LEN]);
+        let secret = alice_side.nearby_secret_of(&bob);
+
+        let told = clock_packet(secret, &b_nonce, &a_nonce, 1_000);
+        let nobody = clock_packet(None, &b_nonce, &a_nonce, 1_000);
+        assert_eq!((told.len(), nobody.len()), (CLOCK_LEN, CLOCK_LEN));
+        assert_eq!(
+            told[..=CLOCK_HEADER],
+            nobody[..=CLOCK_HEADER],
+            "nothing but the sealed bytes differs"
+        );
+
+        let open =
+            |who, own, packet: &[u8]| open_clock(who, own, &a_nonce, &packet[CLOCK_HEADER..]);
+        assert_eq!(open(&bob_side, &b_nonce, &told), Some((alice, 1_000)));
+        assert_eq!(open(&bob_side, &b_nonce, &nobody), None);
+        assert_eq!(open(&bob_side, &[3u8; NEARBY_NONCE_LEN], &told), None);
+        let stranger = rendezvous_with(&[(alice, 9)]);
+        assert_eq!(open(&stranger, &b_nonce, &told), None);
     }
 
     /// A tag shared by two contacts — a public card's secret not replaced

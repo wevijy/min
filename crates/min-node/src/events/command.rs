@@ -396,6 +396,13 @@ pub enum NodeCommand {
         /// The secret the card carries.
         secret: SecretBytes,
     },
+    /// TASK-871: this device's clock was set, `by_secs` ahead (back, when
+    /// negative): the contacts are sought by their own clocks still, and
+    /// answered by the old one until they hear of the new.
+    OwnClockSet {
+        /// By how much the clock moved, seconds.
+        by_secs: i64,
+    },
     /// TASK-657: «Быть видимым»: open a window of `minutes` (up to 60; `0`
     /// for the default, 10) in
     /// which the direct neighbours see a short code under a temporary

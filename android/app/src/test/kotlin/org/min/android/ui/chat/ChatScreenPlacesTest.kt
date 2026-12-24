@@ -46,6 +46,7 @@ class ChatScreenPlacesTest {
             "DETAILS_REASON", // TASK-711: the same in «Подробнее о сообщении»
             "FILE_PICTURE", // TASK-710: a picture sent as a file, drawn as a picture
             "DETAILS_ARRIVAL", // TASK-812: how an incoming message came
+            "CLOCK_OFF", // TASK-871: the two phones' clocks differ
             "ATTACHMENT_FREED", // TASK-855: an attachment freed from «Данные и память»
         )
     }
@@ -120,7 +121,7 @@ class ChatScreenPlacesTest {
         ChatPlace.HEADER to listOf("ui/chat/ChatHeader.kt"),
         ChatPlace.HEADER_MENU to listOf("ui/chat/ChatHeader.kt"),
         ChatPlace.PROFILE to listOf("ui/verify/VerifyScreen.kt"),
-        ChatPlace.BANNER to listOf("ui/chat/ChatScreen.kt", "ui/chat/CardTakenNote.kt"),
+        ChatPlace.BANNER to listOf("ui/chat/ChatScreen.kt", "ui/chat/CardTakenNote.kt", "ui/chat/ClockOffNote.kt"),
         ChatPlace.FEED to listOf("ui/chat/ChatScreen.kt", "ui/chat/ChatSearch.kt"),
         ChatPlace.BUBBLE to listOf("ui/chat/Bubble.kt", "ui/chat/FileRefChip.kt"),
         ChatPlace.MESSAGE_MENU to listOf("ui/chat/MessageActionSheet.kt"),

@@ -105,7 +105,7 @@ pub(super) async fn on_path_request<T: Transport>(
                 key,
                 pr.target_hash,
                 my_lxmf_dest.name_hash,
-                clock,
+                crate::rendezvous::clockless_stamp(clock),
             ),
             "path-response",
         );
@@ -152,7 +152,7 @@ pub(super) async fn on_path_request<T: Transport>(
                 &key,
                 pr.target_hash,
                 my_lxmf_dest.name_hash,
-                clock,
+                state.rendezvous.answer_stamp(&pr.target_hash),
             ),
             "path-response",
         );
@@ -572,8 +572,15 @@ pub(super) async fn on_packet<T: Transport>(
                     .await;
                 }
             } else if data.context == min_packet::CONTEXT_NEARBY {
-                super::nearby::on_packet(from, &data.encrypted_token, transport, events_tx, state)
-                    .await;
+                super::nearby::on_packet(
+                    from,
+                    &data.encrypted_token,
+                    clock,
+                    transport,
+                    events_tx,
+                    state,
+                )
+                .await;
             } else if !config.announce.answers_permanent
                 && data.target.as_single().is_some_and(|dest| {
                     OwnDests::of(my_lxmf_dest, my_propagation_dest.as_ref()).kind(dest)

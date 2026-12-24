@@ -226,3 +226,22 @@ fn a_contact_not_nearby_reaches_the_app_like_its_mark() {
         other => panic!("expected More(ContactNotNearby), got {other:?}"),
     }
 }
+
+/// TASK-871: how far a contact's clock is off reaches the app, sign kept.
+#[test]
+fn a_contacts_clock_reaches_the_app() {
+    let peer = [0x44u8; ADDRESS_LEN];
+    match convert_core_event(CoreEvent::ContactClock {
+        peer,
+        off_secs: -18_000,
+    }) {
+        Some(NodeEvent::More {
+            event:
+                NodeEventMore::ContactClock {
+                    peer_hash_hex,
+                    off_secs,
+                },
+        }) => assert_eq!((peer_hash_hex, off_secs), (hex::encode(peer), -18_000)),
+        other => panic!("expected More(ContactClock), got {other:?}"),
+    }
+}

@@ -25,6 +25,7 @@ use std::time::Duration;
 use min_crypto::rendezvous::{
     listened_periods, mailbox_addr, mailbox_period, rendezvous_addr, rendezvous_key,
     rendezvous_link_psk, rendezvous_period, RendezvousLinkPsk, RendezvousSecret,
+    FIRST_CONTACT_PERIOD,
 };
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
 use min_store::rendezvous::{one_time_card_expired, RendezvousSecrets, CARD_SECRETS_MAX};
@@ -71,6 +72,19 @@ pub fn speaking_period(unix_secs: u64) -> u64 {
     rendezvous_period(unix_secs.saturating_add(SPEAK_AHEAD_SECS))
 }
 
+/// TASK-871: from what difference between a contact's clock and this
+/// phone's the app is told ([`crate::NodeEvent::ContactClock`]): the pair
+/// still meets on an hour's difference, but the times under its messages are
+/// already wrong for a person to notice.
+pub const CLOCK_OFF_TOLD_SECS: i64 = 30 * 60;
+
+/// TASK-871: a change of a contact's clock smaller than this is the way of
+/// the packet and the crystal's drift, not another clock.
+const CLOCK_OFF_STEP_SECS: i64 = 60;
+
+/// TASK-871: how many of this node's former clocks it still answers by.
+const FORMER_CLOCKS_KEPT: usize = 4;
+
 /// Width of the core public key an address answers with.
 pub const RENDEZVOUS_KEY_LEN: usize = 64;
 
@@ -103,6 +117,8 @@ struct Listened {
     peer: Option<[u8; ADDRESS_LEN]>,
     secret: RendezvousSecret,
     period: u64,
+    /// TASK-871: how far the clock the period is of is off this node's.
+    clock_off: i64,
 }
 
 /// One address this node asked a path for.
@@ -126,6 +142,34 @@ impl Sought {
     fn in_flight(&self, now: Instant, window: Duration) -> bool {
         !self.near_only && now.duration_since(self.asked_at) < window
     }
+}
+
+/// TASK-871: what [`Rendezvous::heard_clock`] made of a contact's clock:
+/// seconds it is ahead of this node's (behind, when negative).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeardClock {
+    /// As known now.
+    pub off_secs: i64,
+    /// As known before.
+    pub was_secs: i64,
+}
+
+impl HeardClock {
+    /// Whether the app is told: the clocks differ, or no longer do.
+    pub fn is_told(&self) -> bool {
+        [self.off_secs, self.was_secs]
+            .iter()
+            .any(|off| off.saturating_abs() >= CLOCK_OFF_TOLD_SECS)
+    }
+}
+
+/// TASK-871: one way to look for a contact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Way {
+    /// TASK-595: on the secret the pair keeps beside its current one.
+    beside: bool,
+    /// The period of the address.
+    period: u64,
 }
 
 /// TASK-604: where a Link to a contact of a pair with a secret is asked.
@@ -227,17 +271,29 @@ pub struct Rendezvous {
     built_for: Option<u64>,
     listened: HashMap<[u8; ADDRESS_LEN], Listened>,
     sought: HashMap<[u8; ADDRESS_LEN], Sought>,
-    /// TASK-602: the addresses a path answer was verified for, with their
-    /// period: the relays on the way hold the key, and a packet outside a
-    /// Link asks no more.
-    reached: HashMap<[u8; ADDRESS_LEN], u64>,
+    /// TASK-602: the addresses a path answer was verified for, and when:
+    /// the relays on the way hold the key ([`RENDEZVOUS_PATH_TTL`]), and a
+    /// packet outside a Link asks no more.
+    reached: HashMap<[u8; ADDRESS_LEN], Instant>,
+    /// TASK-871: how far each contact's clock is ahead of this node's,
+    /// seconds, for those known to differ. A contact is sought by its own
+    /// clock; what it says reaches the addresses of its own pair only.
+    clock_off: HashMap<[u8; ADDRESS_LEN], i64>,
+    /// TASK-871: this node's former clocks minus its present one, seconds:
+    /// a contact not told yet that the clock was set seeks it by the old one.
+    former_clocks: Vec<i64>,
+    /// TASK-871: the stored differences were handed to the app
+    /// ([`Rendezvous::stored_clocks_once`]); `None` before the first read.
+    clocks_told: Option<bool>,
+    /// TASK-871: by how much the clock was set while the store refused.
+    unsettled_secs: i64,
     /// Contacts forgotten while the store may still hold their secret (it
     /// refused the wipe, locked): [`Rendezvous::load`] must not bring them
     /// back and erases their rows once the store lets it.
     forgotten: HashSet<[u8; ADDRESS_LEN]>,
-    /// TASK-595: contacts whose last Link on the pair's current secret got
-    /// no answer: the next one is asked on the secret kept beside it.
-    beside_next: HashSet<[u8; ADDRESS_LEN]>,
+    /// TASK-595, TASK-871: contacts not found the first way, with the place
+    /// in [`Rendezvous::ways`] the next search takes.
+    turn: HashMap<[u8; ADDRESS_LEN], usize>,
     /// TASK-600: the addresses derived so far, see [`memo_addr`].
     memo: AddrMemo,
 }
@@ -298,7 +354,11 @@ impl Rendezvous {
             sought: HashMap::new(),
             reached: HashMap::new(),
             forgotten: HashSet::new(),
-            beside_next: HashSet::new(),
+            clock_off: HashMap::new(),
+            former_clocks: Vec::new(),
+            clocks_told: None,
+            unsettled_secs: 0,
+            turn: HashMap::new(),
             memo: AddrMemo::default(),
         }
     }
@@ -326,6 +386,13 @@ impl Rendezvous {
                 .inspect_err(|e| tracing::debug!(error = %e, "rendezvous: revoked card not erased"))
                 .is_err()
         });
+        if self.unsettled_secs != 0
+            && store
+                .rendezvous_own_clock_set(self.unsettled_secs, FORMER_CLOCKS_KEPT)
+                .is_ok()
+        {
+            self.unsettled_secs = 0;
+        }
         match store.rendezvous_all() {
             Ok(rows) => {
                 let forgotten = &self.forgotten;
@@ -344,6 +411,32 @@ impl Rendezvous {
                         )
                         .is_err()
                 });
+                match store.rendezvous_clock_offs() {
+                    // What this node heard since it started is newer.
+                    // What it heard while the store refused is written now.
+                    Ok(offs) => {
+                        let kept: HashMap<_, _> = offs.into_iter().collect();
+                        let secrets = &self.secrets;
+                        self.clock_off.retain(|peer, _| secrets.contains_key(peer));
+                        for (peer, off) in &self.clock_off {
+                            if kept.get(peer).copied().unwrap_or(0) != *off {
+                                if let Err(e) = store.rendezvous_set_clock_off(peer, *off) {
+                                    tracing::warn!(error = %e, "rendezvous: peer clock not stored");
+                                }
+                            }
+                        }
+                        for (peer, off) in kept {
+                            self.clock_off.entry(peer).or_insert(off);
+                        }
+                        self.clocks_told.get_or_insert(false);
+                    }
+                    Err(e) => tracing::warn!(error = %e, "rendezvous: peer clocks unreadable"),
+                }
+                match store.rendezvous_own_clocks() {
+                    Ok(former) if self.unsettled_secs == 0 => self.former_clocks = former,
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(error = %e, "rendezvous: own clocks unreadable"),
+                }
                 match store.card_secrets_dated() {
                     Ok(cards) => {
                         let revoked = &self.revoked_cards;
@@ -543,7 +636,203 @@ impl Rendezvous {
         self.forgotten.insert(*peer);
         self.listened.retain(|_, l| l.peer != Some(*peer));
         self.sought.retain(|_, s| s.peer != *peer);
-        self.beside_next.remove(peer);
+        self.turn.remove(peer);
+        self.clock_off.remove(peer);
+    }
+
+    /// TASK-871: `peer` said on a connection it is proved on that its clock
+    /// shows `unix_secs` now. It is sought by that clock from now on.
+    /// `None`: not a contact with a secret.
+    pub fn heard_clock(&mut self, peer: &[u8; ADDRESS_LEN], unix_secs: u64) -> Option<HeardClock> {
+        if !self.secrets.contains_key(peer) {
+            return None;
+        }
+        let own = i64::try_from(self.clock.unix_secs()).unwrap_or(i64::MAX);
+        let off = i64::try_from(unix_secs)
+            .unwrap_or(i64::MAX)
+            .saturating_sub(own);
+        let known = self.clock_off.get(peer).copied().unwrap_or(0);
+        let changed = off.saturating_sub(known).saturating_abs() >= CLOCK_OFF_STEP_SECS;
+        if changed {
+            self.clock_off.insert(*peer, off);
+            self.turn.remove(peer);
+        }
+        Some(HeardClock {
+            off_secs: if changed { off } else { known },
+            was_secs: known,
+        })
+    }
+
+    /// TASK-871: this node's clock was set, `by_secs` ahead (back, when
+    /// negative). Every contact is now as much further off, and those not
+    /// told yet still seek this node by the old clock, so it answers by that
+    /// one too. The contacts the app is to be told of, as
+    /// [`Rendezvous::heard_clock`] would.
+    pub fn own_clock_set(
+        &mut self,
+        by_secs: i64,
+        store: &min_store::Store,
+    ) -> Vec<([u8; ADDRESS_LEN], HeardClock)> {
+        if by_secs.saturating_abs() < CLOCK_OFF_STEP_SECS {
+            return Vec::new();
+        }
+        let mut told = Vec::new();
+        for peer in self.secrets.keys() {
+            let off = self.clock_off.entry(*peer).or_insert(0);
+            let was_secs = *off;
+            *off = off.saturating_sub(by_secs);
+            let heard = HeardClock {
+                off_secs: *off,
+                was_secs,
+            };
+            if heard.is_told() {
+                told.push((*peer, heard));
+            }
+        }
+        for off in &mut self.former_clocks {
+            *off = off.saturating_sub(by_secs);
+        }
+        self.former_clocks.insert(0, by_secs.saturating_neg());
+        self.former_clocks.truncate(FORMER_CLOCKS_KEPT);
+        self.turn.clear();
+        self.unsettled_secs = self.unsettled_secs.saturating_add(by_secs);
+        self.rebuild();
+        self.load(store);
+        told
+    }
+
+    /// TASK-871: the contacts whose clocks were known to differ when the
+    /// store was first read, for an app that has just started; once.
+    pub fn stored_clocks_once(&mut self) -> Vec<([u8; ADDRESS_LEN], i64)> {
+        if self.clocks_told != Some(false) {
+            return Vec::new();
+        }
+        self.clocks_told = Some(true);
+        self.clock_off
+            .iter()
+            .filter(|(_, off)| off.saturating_abs() >= CLOCK_OFF_TOLD_SECS)
+            .map(|(peer, off)| (*peer, *off))
+            .collect()
+    }
+
+    /// TASK-871: how far the clocks this node answers by are off its present
+    /// one: that one, and the former ones that differ from it.
+    fn own_clocks(&self) -> Vec<i64> {
+        let mut offs: Vec<i64> = vec![0];
+        for off in &self.former_clocks {
+            if offs
+                .iter()
+                .all(|held| held.abs_diff(*off) >= CLOCK_OFF_STEP_SECS as u64)
+            {
+                offs.push(*off);
+            }
+        }
+        offs
+    }
+
+    /// TASK-871: the emission stamp of an answer on the listened `addr`. It
+    /// has only to grow from one answer on the address to the next. The
+    /// hour itself would tell every relay this node's clock, and a relay
+    /// whose clock is behind it would refuse the answer; so the stamp counts
+    /// from when the address was first listened on. The address no clock
+    /// reaches has no such time: there it is half of the Unix time, past by
+    /// any clock.
+    pub fn answer_stamp(&self, addr: &[u8; ADDRESS_LEN]) -> u64 {
+        let now = self.clock.unix_secs();
+        match self.listened.get(addr) {
+            Some(listened) if listened.period != FIRST_CONTACT_PERIOD => {
+                let since = listened.period.saturating_sub(1) * RENDEZVOUS_PERIOD_SECS;
+                now.saturating_add_signed(listened.clock_off)
+                    .saturating_sub(since)
+            }
+            _ => clockless_stamp(self.clock),
+        }
+    }
+
+    /// TASK-871: what the clock of `peer` shows now, as far as this node
+    /// knows it; its own when it does not.
+    pub fn clock_of(&self, peer: &[u8; ADDRESS_LEN]) -> u64 {
+        let off = self.clock_off.get(peer).copied().unwrap_or(0);
+        self.clock.unix_secs().saturating_add_signed(off)
+    }
+
+    /// TASK-871: the ways to look for `peer`, in the order they are tried:
+    /// by its clock; by this node's, when the two differ — the contact may
+    /// have set its clock right since; without a clock, while the pair lives
+    /// on a card's secret ([`FIRST_CONTACT_PERIOD`]); and on the secret kept
+    /// beside the current one.
+    fn ways(&self, peer: &[u8; ADDRESS_LEN]) -> Vec<Way> {
+        let Some(secrets) = self.secrets.get(peer) else {
+            return Vec::new();
+        };
+        let by_peer = speaking_period(self.clock_of(peer));
+        let by_own = speaking_period(self.clock.unix_secs());
+        let way = |beside, period| Way { beside, period };
+        let mut ways = vec![way(false, by_peer)];
+        if by_own != by_peer {
+            ways.push(way(false, by_own));
+        }
+        if secrets.card_born {
+            ways.push(way(false, FIRST_CONTACT_PERIOD));
+        }
+        if secrets.candidate.is_some() {
+            ways.push(way(true, by_peer));
+        }
+        ways
+    }
+
+    /// The way the next search for `peer` takes.
+    fn way(&self, peer: &[u8; ADDRESS_LEN]) -> Option<Way> {
+        let ways = self.ways(peer);
+        let turn = self.turn.get(peer).copied().unwrap_or(0);
+        ways.get(turn).or(ways.first()).copied()
+    }
+
+    /// The period a packet to `peer` is addressed in now: that of the way
+    /// it is looked for, on the pair's current secret.
+    fn period_to(&self, peer: &[u8; ADDRESS_LEN]) -> Option<u64> {
+        match self.way(peer)? {
+            Way { beside: true, .. } => Some(self.ways(peer).first()?.period),
+            way => Some(way.period),
+        }
+    }
+
+    /// TASK-871: a path request for `peer` on `addr` that nobody answered
+    /// within `in_flight` hands the turn to the next way. Not to the secret
+    /// kept beside: silence is what a contact that is merely away gives,
+    /// and that address is the card's, which others know.
+    fn turn_on_silence(&mut self, peer: &[u8; ADDRESS_LEN], now: Instant, in_flight: Duration) {
+        let Some(way) = self.way(peer) else {
+            return;
+        };
+        let Some(secrets) = self.secrets.get(peer) else {
+            return;
+        };
+        if way.beside {
+            return;
+        }
+        let addr = memo_addr(&self.memo, &secrets.current, peer, way.period);
+        let silent = self
+            .sought
+            .get(&addr)
+            .is_some_and(|sought| now.duration_since(sought.asked_at) >= in_flight);
+        if !silent {
+            return;
+        }
+        let plain = self.ways(peer).iter().filter(|way| !way.beside).count();
+        let turn = self.turn.get(peer).copied().unwrap_or(0);
+        self.turn.insert(*peer, (turn + 1) % plain.max(1));
+        // The next round asks this address anew.
+        self.sought.remove(&addr);
+    }
+
+    /// The periods an address of `peer` may be of: around now by its clock
+    /// and by this node's, and the one no clock reaches.
+    fn periods_of(&self, peer: &[u8; ADDRESS_LEN]) -> impl Iterator<Item = u64> {
+        listened_periods(self.clock_of(peer))
+            .into_iter()
+            .chain(listened_periods(self.clock.unix_secs()))
+            .chain([FIRST_CONTACT_PERIOD])
     }
 
     /// This node's delivery address.
@@ -615,12 +904,10 @@ impl Rendezvous {
         addr: &[u8; ADDRESS_LEN],
     ) -> Option<(&RendezvousSecret, u64)> {
         let secrets = self.secrets.get(peer)?;
-        let periods = listened_periods(self.clock.unix_secs());
         std::iter::once(&secrets.current)
             .chain(secrets.candidate.as_ref())
             .find_map(|secret| {
-                periods
-                    .into_iter()
+                self.periods_of(peer)
                     .find(|period| memo_addr(&self.memo, secret, peer, *period) == *addr)
                     .map(|period| (secret, period))
             })
@@ -654,7 +941,7 @@ impl Rendezvous {
     /// secret, and the packet names the contact's own address.
     pub fn wire_address(&self, peer: &[u8; ADDRESS_LEN]) -> Option<[u8; ADDRESS_LEN]> {
         let secret = &self.secrets.get(peer)?.current;
-        let period = speaking_period(self.clock.unix_secs());
+        let period = self.period_to(peer)?;
         Some(memo_addr(&self.memo, secret, peer, period))
     }
 
@@ -664,7 +951,7 @@ impl Rendezvous {
     /// secret, and the envelope names the contact's own address.
     pub fn mailbox_to(&self, peer: &[u8; ADDRESS_LEN]) -> Option<[u8; ADDRESS_LEN]> {
         let secret = &self.secrets.get(peer)?.current;
-        let period = mailbox_period(self.clock.unix_secs());
+        let period = mailbox_period(self.clock_of(peer));
         Some(mailbox_addr(secret, peer, period))
     }
 
@@ -697,6 +984,12 @@ impl Rendezvous {
             .collect()
     }
 
+    /// TASK-871: the secret this node's clock is told to the direct neighbour
+    /// `peer` under: one only the pair knows.
+    pub fn nearby_secret_of(&self, peer: &[u8; ADDRESS_LEN]) -> Option<&RendezvousSecret> {
+        self.secrets.get(peer).and_then(Self::own_current)
+    }
+
     /// The pair's current secret when nobody else can hold it.
     fn own_current(secrets: &RendezvousSecrets) -> Option<&RendezvousSecret> {
         (!secrets.muted && !secrets.card_born).then_some(&secrets.current)
@@ -707,8 +1000,13 @@ impl Rendezvous {
     /// rendezvous addresses, see [`Self::rebuild`]) in each period an
     /// envelope may still be held from.
     pub fn own_mailboxes(&self) -> Vec<[u8; ADDRESS_LEN]> {
-        let today = mailbox_period(self.clock.unix_secs());
-        let periods = today.saturating_sub(MAILBOX_PERIODS_BACK)..=today + MAILBOX_PERIODS_AHEAD;
+        let now = self.clock.unix_secs();
+        let periods: std::collections::BTreeSet<u64> = self
+            .own_clocks()
+            .into_iter()
+            .map(|off| mailbox_period(now.saturating_add_signed(off)))
+            .flat_map(|day| day.saturating_sub(MAILBOX_PERIODS_BACK)..=day + MAILBOX_PERIODS_AHEAD)
+            .collect();
         let pairs = self.secrets.values().flat_map(|secrets| {
             (!secrets.muted)
                 .then_some(&secrets.current)
@@ -723,8 +1021,8 @@ impl Rendezvous {
             .chain(self.public_card.as_ref())
             .flat_map(|secret| {
                 periods
-                    .clone()
-                    .map(move |period| mailbox_addr(secret, &self.me, period))
+                    .iter()
+                    .map(move |period| mailbox_addr(secret, &self.me, *period))
             })
             .chain(peeked_mailboxes(&self.me))
             .collect()
@@ -736,7 +1034,7 @@ impl Rendezvous {
     /// `LinkProof`. `None` when the pair has no secret.
     pub fn dial(&self, peer: &[u8; ADDRESS_LEN]) -> Option<Dial> {
         let secret = &self.secrets.get(peer)?.current;
-        let period = speaking_period(self.clock.unix_secs());
+        let period = self.period_to(peer)?;
         Some(Dial {
             addr: memo_addr(&self.memo, secret, peer, period),
             key: key(secret, peer, period).public_bytes(),
@@ -751,8 +1049,7 @@ impl Rendezvous {
         let Some(secrets) = self.secrets.get(peer) else {
             return false;
         };
-        listened_periods(self.clock.unix_secs())
-            .into_iter()
+        self.periods_of(peer)
             .any(|period| proof.verify(&key(&secrets.current, peer, period).public()))
     }
 
@@ -762,18 +1059,20 @@ impl Rendezvous {
     /// TASK-595: after a Link nobody answered ([`Rendezvous::unanswered`])
     /// a pair that keeps a secret beside its current one is asked on that
     /// one, and back, in turn, until a Link proves the contact
-    /// ([`Rendezvous::answered`]).
+    /// ([`Rendezvous::answered`]). TASK-871: so are the other ways to look
+    /// for it ([`Rendezvous::ways`]), after a request nobody answered too.
     pub fn seek(&mut self, peer: &[u8; ADDRESS_LEN], in_flight: Duration) -> Option<Seek> {
         let now = Instant::now();
+        self.turn_on_silence(peer, now, in_flight);
+        let Way { beside, period } = self.way(peer)?;
         let secrets = self.secrets.get(peer)?;
-        let (secret, beside) = match &secrets.candidate {
-            Some(kept) if self.beside_next.contains(peer) => (kept, true),
-            _ => (&secrets.current, false),
+        let secret = match &secrets.candidate {
+            Some(kept) if beside => kept,
+            _ => &secrets.current,
         };
-        let period = speaking_period(self.clock.unix_secs());
         let addr = memo_addr(&self.memo, secret, peer, period);
         self.sought
-            .retain(|_, s| s.period.saturating_add(1) >= period);
+            .retain(|_, s| now.duration_since(s.asked_at) < 2 * RENDEZVOUS_PATH_TTL);
         if let Some(sought) = self.sought.get_mut(&addr) {
             if sought.in_flight(now, in_flight) {
                 // A packet's request may be the one in flight: its answer
@@ -806,21 +1105,25 @@ impl Rendezvous {
         let Some(secrets) = self.secrets.get(peer) else {
             return;
         };
-        let on_current = self
-            .secret_at(peer, addr)
-            .is_none_or(|(secret, _)| *secret == secrets.current);
-        if on_current && secrets.candidate.is_some() {
-            self.beside_next.insert(*peer);
-        } else {
-            self.beside_next.remove(peer);
-        }
+        let ways = self.ways(peer);
+        let asked = ways
+            .iter()
+            .position(|way| {
+                let secret = match &secrets.candidate {
+                    Some(kept) if way.beside => kept,
+                    _ => &secrets.current,
+                };
+                memo_addr(&self.memo, secret, peer, way.period) == *addr
+            })
+            .unwrap_or(0);
+        self.turn.insert(*peer, (asked + 1) % ways.len());
     }
 
     /// TASK-595: a Link's upgrade proved `peer` at its other end: it is
     /// sought on the pair's current secret again. Not on a `LinkProof`: the
     /// key of an address of a card's secret is known to all who saw the card.
     pub fn answered(&mut self, peer: &[u8; ADDRESS_LEN]) {
-        self.beside_next.remove(peer);
+        self.turn.remove(peer);
     }
 
     /// TASK-602: the address to ask a path for before a packet outside a
@@ -831,9 +1134,10 @@ impl Rendezvous {
     pub fn seek_for_packet(&mut self, peer: &[u8; ADDRESS_LEN]) -> Option<[u8; ADDRESS_LEN]> {
         let now = Instant::now();
         let secret = &self.secrets.get(peer)?.current;
-        let period = speaking_period(self.clock.unix_secs());
+        let period = self.period_to(peer)?;
         let addr = memo_addr(&self.memo, secret, peer, period);
-        self.reached.retain(|_, p| p.saturating_add(1) >= period);
+        self.reached
+            .retain(|_, at| now.duration_since(*at) < RENDEZVOUS_PATH_TTL);
         if self.reached.contains_key(&addr) {
             return None;
         }
@@ -870,8 +1174,9 @@ impl Rendezvous {
         in_flight: Duration,
     ) -> Option<[u8; ADDRESS_LEN]> {
         let now = Instant::now();
+        self.turn_on_silence(peer, now, in_flight);
         let secret = &self.secrets.get(peer)?.current;
-        let period = speaking_period(self.clock.unix_secs());
+        let period = self.period_to(peer)?;
         let addr = memo_addr(&self.memo, secret, peer, period);
         let for_link = match self.sought.get(&addr) {
             Some(sought) if sought.in_flight(now, in_flight) => return None,
@@ -903,8 +1208,9 @@ impl Rendezvous {
         in_flight: Duration,
     ) -> Option<[u8; ADDRESS_LEN]> {
         let now = Instant::now();
+        self.turn_on_silence(peer, now, in_flight);
         let secret = &self.secrets.get(peer)?.current;
-        let period = speaking_period(self.clock.unix_secs());
+        let period = self.period_to(peer)?;
         let addr = memo_addr(&self.memo, secret, peer, period);
         let for_link = match self.sought.get(&addr) {
             Some(sought) if now.duration_since(sought.asked_at) < in_flight => return None,
@@ -949,10 +1255,10 @@ impl Rendezvous {
         if expected != *public_key {
             return None;
         }
-        let (peer, period, for_link) = (sought.peer, sought.period, sought.for_link);
+        let (peer, for_link) = (sought.peer, sought.for_link);
         let near = sought.near_only;
         self.sought.remove(addr);
-        self.reached.insert(*addr, period);
+        self.reached.insert(*addr, Instant::now());
         Some(Found {
             peer,
             addr: *addr,
@@ -987,8 +1293,16 @@ impl Rendezvous {
     fn rebuild(&mut self) {
         let unix_secs = self.clock.unix_secs();
         self.listened.clear();
-        // Nothing asks for a period before the previous one.
-        let oldest = rendezvous_period(unix_secs).saturating_sub(1);
+        // A period is asked for by the clocks this node answers by and by
+        // those of its contacts; nothing asks for one before the previous.
+        let own_clocks = self.own_clocks();
+        let oldest = own_clocks
+            .iter()
+            .chain(self.clock_off.values())
+            .map(|off| rendezvous_period(unix_secs.saturating_add_signed(*off)))
+            .min()
+            .unwrap_or(0)
+            .saturating_sub(1);
         self.memo
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1000,13 +1314,14 @@ impl Rendezvous {
             .retain(|card| !one_time_card_expired(card.created_at_ms, now_ms));
         // Cards first: a pair that took a card's secret owns its addresses.
         for Card { secret, .. } in &self.cards {
-            for period in listened_periods(unix_secs) {
+            for period in card_periods(unix_secs) {
                 self.listened.insert(
                     memo_addr(&self.memo, secret, &self.me, period),
                     Listened {
                         peer: None,
                         secret: secret.clone(),
                         period,
+                        clock_off: 0,
                     },
                 );
             }
@@ -1014,19 +1329,31 @@ impl Rendezvous {
         for (peer, secrets) in &self.secrets {
             // A muted secret is a revoked public card's: sought with, not
             // answered on.
+            // TASK-871: a card's secret, the current one or the one the pair
+            // moved off, also on the address no clock reaches: the contact
+            // may not know yet that the pair moved.
             let heard = (!secrets.muted)
-                .then_some(&secrets.current)
+                .then_some((&secrets.current, secrets.card_born))
                 .into_iter()
-                .chain(secrets.candidate.as_ref())
-                .chain(secrets.pending.as_ref());
-            for secret in heard {
-                for period in listened_periods(unix_secs) {
+                .chain(secrets.candidate.as_ref().map(|kept| (kept, true)))
+                .chain(secrets.pending.as_ref().map(|next| (next, false)));
+            for (secret, of_card) in heard {
+                let fixed = of_card.then_some((0, FIRST_CONTACT_PERIOD));
+                let periods = own_clocks
+                    .iter()
+                    .flat_map(|off| {
+                        listened_periods(unix_secs.saturating_add_signed(*off))
+                            .map(|period| (*off, period))
+                    })
+                    .chain(fixed);
+                for (clock_off, period) in periods {
                     self.listened.insert(
                         memo_addr(&self.memo, secret, &self.me, period),
                         Listened {
                             peer: Some(*peer),
                             secret: secret.clone(),
                             period,
+                            clock_off,
                         },
                     );
                 }
@@ -1035,19 +1362,33 @@ impl Rendezvous {
         // The public card last: its addresses are for whoever holds the
         // card, the pairs born on it included.
         if let Some(secret) = &self.public_card {
-            for period in listened_periods(unix_secs) {
+            for period in card_periods(unix_secs) {
                 self.listened.insert(
                     memo_addr(&self.memo, secret, &self.me, period),
                     Listened {
                         peer: None,
                         secret: secret.clone(),
                         period,
+                        clock_off: 0,
                     },
                 );
             }
         }
         self.built_for = Some(rendezvous_period(unix_secs));
     }
+}
+
+/// TASK-871: the emission stamp of an answer on an address that has no hour of
+/// its own ([`Rendezvous::answer_stamp`]).
+pub fn clockless_stamp(clock: Clock) -> u64 {
+    clock.unix_secs() / 2
+}
+
+/// The periods a contact card's secret is listened on at `unix_secs`.
+fn card_periods(unix_secs: u64) -> impl Iterator<Item = u64> {
+    listened_periods(unix_secs)
+        .into_iter()
+        .chain([FIRST_CONTACT_PERIOD])
 }
 
 /// The key pair `listener` answers with in `period` of the pair `secret`.
@@ -1058,7 +1399,7 @@ fn key(secret: &RendezvousSecret, listener: &[u8; ADDRESS_LEN], period: u64) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use min_crypto::rendezvous::{RENDEZVOUS_PERIOD_SECS, RENDEZVOUS_SECRET_LEN};
+    use min_crypto::rendezvous::RENDEZVOUS_SECRET_LEN;
     use zeroize::Zeroizing;
 
     const ALICE: [u8; ADDRESS_LEN] = [0xA1; ADDRESS_LEN];
@@ -1090,6 +1431,106 @@ mod tests {
             Some(Seek::Ask(addr)) => addr,
             other => panic!("expected a fresh request, got {other:?}"),
         }
+    }
+
+    const HOUR: i64 = RENDEZVOUS_PERIOD_SECS as i64;
+
+    /// Bob's side of [`pair`] with a clock `off` seconds from Alice's.
+    fn bob_off(off: i64) -> Rendezvous {
+        let theirs = Clock::virtual_paused(T0.saturating_add_signed(off) * 1000);
+        let mut bob = Rendezvous::new(BOB, theirs);
+        bob.set(ALICE, secret(7));
+        bob
+    }
+
+    /// TASK-871: a contact is sought by the clock it told, by this node's
+    /// when that one is not answered, and by its own again.
+    #[tokio::test(start_paused = true)]
+    async fn a_contact_is_sought_by_its_own_clock_then_by_this_nodes() {
+        let (mut alice, bob_on_time) = pair();
+        let bob = bob_off(5 * HOUR);
+        assert!(!bob.listens(&ask(&mut alice, &BOB)), "scene");
+        let heard = alice
+            .heard_clock(&BOB, bob.clock.unix_secs())
+            .expect("a contact");
+        assert_eq!((heard.off_secs, heard.was_secs), (5 * HOUR, 0));
+        assert!(heard.is_told());
+        assert!(alice.heard_clock(&CAROL, 0).is_none(), "no contact");
+
+        for turn in 0..2 {
+            assert!(bob.listens(&ask(&mut alice, &BOB)), "{turn}");
+            tokio::time::advance(IN_FLIGHT).await;
+            assert!(bob_on_time.listens(&ask(&mut alice, &BOB)), "{turn}");
+            tokio::time::advance(IN_FLIGHT).await;
+        }
+    }
+
+    /// TASK-871: only a pair on a card's secret speaks and hears the address
+    /// no clock reaches.
+    #[tokio::test(start_paused = true)]
+    async fn only_a_cards_secret_has_an_address_without_an_hour() {
+        let fixed = rendezvous_addr(&secret(7), &ALICE, FIRST_CONTACT_PERIOD);
+        let (alice, mut bob) = pair();
+        assert!(!alice.listens(&fixed), "a pair on its own secret");
+        for _ in 0..3 {
+            assert_ne!(ask(&mut bob, &ALICE), fixed);
+            tokio::time::advance(IN_FLIGHT).await;
+        }
+
+        let mut owner = Rendezvous::new(ALICE, clock());
+        owner.set_public_card(secret(7));
+        assert!(owner.listens(&fixed));
+        let mut holder = Rendezvous::new(BOB, clock());
+        holder.set_from_card(ALICE, secret(7));
+        assert_ne!(ask(&mut holder, &ALICE), fixed, "the hour's address first");
+        tokio::time::advance(IN_FLIGHT).await;
+        assert_eq!(ask(&mut holder, &ALICE), fixed);
+    }
+
+    /// TASK-871: an answer's stamp grows with time, is in the past by any
+    /// clock and does not tell this node's.
+    #[tokio::test(start_paused = true)]
+    async fn an_answers_stamp_does_not_tell_the_clock() {
+        let stamp_at = |off: i64| {
+            let clock = Clock::virtual_paused(T0.saturating_add_signed(off) * 1000);
+            let period = rendezvous_period(clock.unix_secs());
+            let mut alice = Rendezvous::new(ALICE, clock);
+            alice.set(BOB, secret(7));
+            let addr = rendezvous_addr(&secret(7), &ALICE, period);
+            assert!(alice.listens(&addr));
+            alice.answer_stamp(&addr)
+        };
+        assert_eq!(stamp_at(0), stamp_at(5 * HOUR));
+        assert_eq!(stamp_at(60), stamp_at(0) + 60);
+        assert!(stamp_at(0) < 3 * RENDEZVOUS_PERIOD_SECS);
+    }
+
+    /// TASK-871: after its clock is set a node answers by the old one too,
+    /// seeks its contacts where it did, and a restart keeps both.
+    #[tokio::test(start_paused = true)]
+    async fn a_node_whose_clock_was_set_answers_by_the_old_one() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        store.rendezvous_set(&ALICE, &secret(7), 1).unwrap();
+        let (mut alice, _) = pair();
+        let old = ask(&mut alice, &BOB);
+
+        // Bob's node, its clock moved five hours ahead already.
+        let mut bob = bob_off(5 * HOUR);
+        bob.load(&store);
+        assert!(!bob.listens(&old), "scene");
+        let told = bob.own_clock_set(5 * HOUR, &store);
+        assert_eq!(told.len(), 1, "the app hears of Alice's clock");
+        assert_eq!(told[0].1.off_secs, -5 * HOUR);
+        assert!(bob.listens(&old));
+        assert!(alice.listens(&ask(&mut bob, &ALICE)));
+
+        let mut again = bob_off(5 * HOUR);
+        again.load(&store);
+        assert!(again.listens(&old), "lost in a restart");
+        assert_eq!(again.clock_of(&ALICE), T0);
+        assert_eq!(again.stored_clocks_once(), vec![(ALICE, -5 * HOUR)]);
+        assert!(again.stored_clocks_once().is_empty(), "told twice");
+        assert!(again.own_clock_set(30, &store).is_empty(), "the drift");
     }
 
     #[tokio::test(start_paused = true)]

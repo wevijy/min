@@ -293,7 +293,22 @@ async fn close_pair_links_past_their_period<T: Transport>(
 ) {
     let now = clock.now();
     let now_unix = clock.unix_secs_f64();
-    for (link_id, period) in state.link_registry.pair_links_unscheduled() {
+    for (link_id, period, dialled) in state.link_registry.pair_links_unscheduled() {
+        // TASK-871: the period is of the clock of the address's owner. A
+        // period out of that clock's reach (the owner's clock is not known
+        // yet, or the address is the one no clock reaches) says nothing of
+        // when to close: the Link then ends with this node's own period.
+        let owner_secs = dialled.map_or(clock.unix_secs(), |peer| state.rendezvous.clock_of(&peer));
+        let (period, now_unix) =
+            if min_crypto::rendezvous::listened_periods(owner_secs).contains(&period) {
+                let ahead = owner_secs as f64 - clock.unix_secs() as f64;
+                (period, now_unix + ahead)
+            } else {
+                (
+                    crate::rendezvous::speaking_period(clock.unix_secs()),
+                    now_unix,
+                )
+            };
         let end_unix = (period + 1)
             .saturating_mul(min_crypto::rendezvous::RENDEZVOUS_PERIOD_SECS)
             .saturating_sub(crate::rendezvous::SPEAK_AHEAD_SECS) as f64;

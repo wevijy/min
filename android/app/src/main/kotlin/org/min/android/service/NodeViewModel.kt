@@ -969,6 +969,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // block on its side); the link stays, the mark goes.
                 is NodeEventMore.ContactNotNearby ->
                     if (nearbyRoster.onContactNotNearby(more.peerHashHex, more.addr)) publish()
+                // TASK-871: the service keeps it (`AppContainer.peerClocks`).
+                is NodeEventMore.ContactClock -> Unit
             }
             is NodeEvent.VisibleNearby -> _state.update {
                 it.copy(

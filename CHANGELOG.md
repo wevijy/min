@@ -19,6 +19,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- Contacts whose phones' clocks differ find each other, however far apart the clocks are, and one-time and public links work with a wrong clock too; two hours used to be enough to keep them apart without a word. The chat now says that the clocks differ.
 - When Min stops or the phone's Bluetooth goes off, no Bluetooth connection stays open behind it; now and then one did, and the other person went on seeing you nearby.
 - A Bluetooth connection refused by the other phone is tried again after a pause that grows to a minute, and a phone that closed its connection gets a new one at once; Min could redial several times a second for minutes and drain both batteries.
 - Read marks, "downloaded" marks and reactions no longer stop for good when the other person's Min was killed right after the first messages: the keys are saved before they are confirmed, and a lost key is noticed and replaced within about a minute.

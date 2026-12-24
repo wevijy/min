@@ -537,6 +537,7 @@ fun ChatScreen(
         }
 
         if (pqBinding == uniffi.min_ffi.PqBinding.CARD_TAKEN) CardTakenNote(peerName)
+        if (!isSaved) ClockOffNote(peerHashHex, peerName)
 
         // TASK-564: the list area also holds the "N new" pill and the Undo snackbar.
         // TASK-644: the feed runs under the input bar, whose glass blurs it.

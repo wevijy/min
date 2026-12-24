@@ -1917,3 +1917,15 @@ fn a_pair_lane_ticket_is_one_per_link_and_pair() {
     assert_ne!(ticket, pair_lane_ticket(&OTHER_PAIR, &LINK_ID));
     assert_ne!(ticket, [0u8; LANE_TICKET_LEN]);
 }
+
+/// TASK-871: a clock comes back as it was told, and nothing else reads as one.
+#[test]
+fn a_pair_clock_reads_back_and_nothing_else_does() {
+    let told = encode_pair_clock(LINK_PQ_UPGRADE_V1, 1_750_000_000);
+    assert_eq!(parse_pair_clock(&told), Some(1_750_000_000));
+    assert_eq!(parse_pair_rekey(&told), None);
+    assert_eq!(parse_pair_clock(&told[..told.len() - 1]), None);
+    assert_eq!(parse_pair_clock(&[&told[..], &[0]].concat()), None);
+    let offer = encode_pair_rekey(LINK_PQ_UPGRADE_V1, PairRekey::Offer);
+    assert_eq!(parse_pair_clock(&offer), None);
+}

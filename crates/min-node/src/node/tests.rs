@@ -16036,7 +16036,7 @@ mod owed_path_answer_tests {
             &key,
             addr,
             my_dest.name_hash,
-            Clock::real(),
+            Clock::real().unix_secs(),
         );
         state.paths.path_table.record(&answer, key.public());
         let askers = [

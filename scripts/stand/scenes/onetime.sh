@@ -11,6 +11,9 @@
 #                   (TASK-864): the name comes over the pair, once more.
 # Emulators only: it deletes contacts. Leaves A and B without each other's
 # chat with R as it was; run it last.
+# --set skew_s=259200: R's clock is that many seconds ahead all through
+# (TASK-871: a link works whatever the clocks say). Ahead only: this scene
+# reads R's journal, whose old lines must stay in the past.
 # Arm that must go red: --set fresh=1 (the "second" step gets a new link).
 typeset -A NAME; NAME=(A StandA B StandB R StandR)
 del_contact() {  # role name
@@ -49,6 +52,8 @@ join_and_write() {  # role link text timeout
 scene_run() {
   local r l l2 items=(onetime-first onetime-second onetime-fresh onetime-names)
   for r in A B R; do { have $r && is_emu $r } || { skip_rows "нужны три эмулятора" $items; return; }; done
+  set_clock R $(cfg skew_s 0) || { vrow onetime-setup FAIL "часы R не переставлены" "$(cfg skew_s 0) с" "date at R"; return; }
+  sleep 5
   for r in A B; do
     del_contact $r $NAME[R] && del_contact R $NAME[$r] || { vrow onetime-setup FAIL "контакт не удалён ($r, R)" "контакты удалены" "Chats"; return; }
   done

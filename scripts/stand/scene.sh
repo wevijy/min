@@ -78,6 +78,15 @@ min_pid() { sh_ $1 pidof $PKG }
 min_start() { sh_ $1 am start -n $PKG/.MainActivity >/dev/null }
 min_stop() { sh_ $1 am force-stop $PKG }
 
+# An emulator's clock to the PC's plus <off-s>; fails if it did not take.
+set_clock() {  # role off-s
+  is_emu $1 || return 1
+  sh_ $1 settings put global auto_time 0
+  sh_ $1 su 0 date @$(( EPOCHSECONDS + $2 )) >/dev/null
+  local got=$(( $(sh_ $1 date +%s) - EPOCHSECONDS - $2 ))
+  (( got >= -5 && got <= 5 ))
+}
+
 have() { (( ${+SER[$1]} )) }
 # Every role a real phone (BLE, the personal profile); emulators are not.
 on_phones() { local r; for r in "$@"; do have $r && ! is_emu $r || return 1; done }

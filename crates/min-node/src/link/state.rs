@@ -192,6 +192,14 @@ pub enum LinkSecurity {
     Upgraded(Box<min_ratchet::link_upgrade::VerifiedPeer>),
 }
 
+/// A row of [`LinkRegistry::pair_links_unscheduled`]: the Link, the period of
+/// its address, the contact this node dialled.
+pub type UnscheduledPairLink = (
+    [u8; LINK_ID_LEN],
+    u64,
+    Option<[u8; min_identity::ADDRESS_LEN]>,
+);
+
 /// The contact pair a Link serves: it was opened on one of the pair's
 /// rendezvous addresses (TASK-599). Its upgrade seals the responder's
 /// signature under `secret`, so that only the pair's other half reads it.
@@ -1089,12 +1097,17 @@ impl LinkRegistry {
     }
 
     /// TASK-600: Links on a pair's rendezvous address with no period end
-    /// noted yet, and the period of each one's address (TASK-849).
-    pub fn pair_links_unscheduled(&self) -> Vec<([u8; LINK_ID_LEN], u64)> {
+    /// noted yet, the period of each one's address (TASK-849), and, when this
+    /// node dialled it, the contact whose address it is (TASK-871).
+    pub fn pair_links_unscheduled(&self) -> Vec<UnscheduledPairLink> {
         self.sessions
             .iter()
             .filter(|(id, _)| !self.period_ends.contains_key(*id))
-            .filter_map(|(id, s)| Some((*id, s.pq.pair.as_ref()?.period)))
+            .filter_map(|(id, s)| {
+                let pair = s.pq.pair.as_ref()?;
+                let dialled = pair.peer.filter(|_| s.role == LinkRole::Initiator);
+                Some((*id, pair.period, dialled))
+            })
             .collect()
     }
 

@@ -74,6 +74,7 @@ mod outgoing_rows;
 mod owed;
 mod path_retry;
 mod peer_channel;
+mod peer_clock;
 mod peer_sync;
 mod photo;
 #[cfg(test)]
@@ -1442,6 +1443,7 @@ pub async fn node_loop<T: Transport>(
             on_sync_debt(&env, &transport, &mut state).await;
             visible::tick(&transport, &events_tx, &mut state).await;
             nearby::tick(&transport, &mut state).await;
+            peer_clock::tell_stored(&events_tx, &mut state);
             first_session::tick(&transport, &mut state).await;
         }
 
