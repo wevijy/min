@@ -15,6 +15,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.journeyapps.barcodescanner.BarcodeView
 import com.journeyapps.barcodescanner.DefaultDecoderFactory
+import com.journeyapps.barcodescanner.camera.CameraSettings
 
 /**
  * TASK-396: the camera inside the card sheet — zxing's [BarcodeView] without
@@ -23,6 +24,10 @@ import com.journeyapps.barcodescanner.DefaultDecoderFactory
  * call. A [android.view.TextureView] preview, because a SurfaceView punches
  * through the sheet's window and ignores the rounded clip. The camera follows
  * the lifecycle (paused in the background) and is released with the view.
+ *
+ * TASK-642: the focus is continuous. The library's default refocuses every
+ * two seconds for as long as the camera is open, and the picture is out of
+ * focus while it does; a card is read over many frames, not one.
  */
 @Composable
 internal fun CardScanner(onFrame: (String) -> Unit, modifier: Modifier = Modifier) {
@@ -33,6 +38,7 @@ internal fun CardScanner(onFrame: (String) -> Unit, modifier: Modifier = Modifie
         BarcodeView(context).apply {
             setUseTextureView(true)
             marginFraction = SCAN_MARGIN
+            cameraSettings = CameraSettings().apply { isContinuousFocusEnabled = true }
             decoderFactory = DefaultDecoderFactory(listOf(BarcodeFormat.QR_CODE))
             decodeContinuous { result -> result.text?.let { latest(it) } }
         }

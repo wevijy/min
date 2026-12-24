@@ -155,7 +155,7 @@ internal fun CardShowPane(
         modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
-        CardButton(MinIcons.Tap, stringResource(R.string.card_tap), onTap, Modifier.weight(1f).fillMaxHeight().placeTag(ChatsPlace.CARD_TAP))
+        CardButton(MinIcons.Tap, stringResource(R.string.card_tap), onTap, Modifier.weight(1f).fillMaxHeight().placeTag(ChatsPlace.CARD_TAP), iconAbove = true)
         CardButton(
             MinIcons.Link,
             // TASK-719 (design audit №7): "Link copied" is the snackbar's; the label stays.
@@ -163,6 +163,7 @@ internal fun CardShowPane(
             onLink,
             Modifier.weight(1f).fillMaxHeight().copyPulse(feedback).placeTag(ChatsPlace.CARD_LINK),
             detail = stringResource(R.string.card_link_detail),
+            iconAbove = true,
         )
     }
     // TASK-807: an unused one-time link stops working after 7 days; the
@@ -297,6 +298,8 @@ private fun PublicQuestion(text: String, confirm: String, onConfirm: () -> Unit,
 /**
  * A 48 dp secondary button of the card sheet (artboard `Card`); [detail], if
  * given, is a muted line under the label (TASK-806: whom a link is for).
+ * [iconAbove] leaves the whole width to the label: beside the icon a long word
+ * of a half-width button broke in the middle at large text.
  */
 @Composable
 internal fun CardButton(
@@ -305,18 +308,16 @@ internal fun CardButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     detail: String? = null,
+    iconAbove: Boolean = false,
 ) {
-    Row(
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(MinShapes.button)
-            .background(MaterialTheme.minColors.surface2)
-            .border(BorderStroke(1.dp, MaterialTheme.minColors.border), MinShapes.button)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8),
-        horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    val box = modifier
+        .heightIn(min = 48.dp)
+        .clip(MinShapes.button)
+        .background(MaterialTheme.minColors.surface2)
+        .border(BorderStroke(1.dp, MaterialTheme.minColors.border), MinShapes.button)
+        .clickable(role = Role.Button, onClick = onClick)
+        .padding(horizontal = MinSpacing.s12, vertical = MinSpacing.s8)
+    val content = @Composable {
         if (icon != null) {
             Icon(icon, contentDescription = null, tint = MaterialTheme.minColors.accent, modifier = Modifier.size(20.dp))
         }
@@ -340,6 +341,19 @@ internal fun CardButton(
                 )
             }
         }
+    }
+    if (iconAbove) {
+        Column(
+            modifier = box,
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(MinSpacing.s4, Alignment.CenterVertically),
+        ) { content() }
+    } else {
+        Row(
+            modifier = box,
+            horizontalArrangement = Arrangement.spacedBy(MinSpacing.s8, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) { content() }
     }
 }
 

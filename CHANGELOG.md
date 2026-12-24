@@ -27,6 +27,8 @@ a user or a packager would care about.
 
 ### Fixed
 
+- With large text the buttons of a contact request and of the contact card no longer break in the middle of a word.
+- The camera keeps its focus while it reads a contact card from another screen.
 - "Delete all data" removes the Downloads/Min folder too, as it says; when files stay there that Android does not let Min delete, it says so before erasing and offers to open the folder.
 - A node added from its link before the first start is finished is connected by itself afterwards; it used to be saved but left off.
 - A node can be switched on over mobile data without a Wi-Fi network; Min used to answer "Wi-Fi is off".

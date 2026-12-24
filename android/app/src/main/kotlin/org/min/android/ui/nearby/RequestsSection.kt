@@ -5,13 +5,11 @@ import androidx.compose.foundation.background
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -171,8 +169,12 @@ private fun RequestItem(
                 Quote(row.firstText.ifBlank { stringResource(R.string.request_no_text) })
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.width(REQUEST_AVATAR + MinSpacing.s4))
+        // A row that wraps: with large text the three do not fit one line, and
+        // the last was squeezed into a column of letters.
+        FlowRow(
+            modifier = Modifier.padding(start = REQUEST_AVATAR + MinSpacing.s4),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
             TonalButton(
                 stringResource(R.string.request_accept),
                 onAccept,
@@ -181,7 +183,6 @@ private fun RequestItem(
             TextButton(onClick = onDecline, modifier = Modifier.placeTag(ChatsPlace.REQUEST_DECLINE)) {
                 Text(stringResource(R.string.request_decline))
             }
-            Box(modifier = Modifier.weight(1f))
             TextButton(onClick = onBlock, modifier = Modifier.placeTag(ChatsPlace.REQUEST_BLOCK)) {
                 Text(stringResource(R.string.request_block), color = MaterialTheme.minColors.text2)
             }
