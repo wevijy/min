@@ -37,12 +37,13 @@ SYSTEMS = {  # name: (base image, how to install)
                                 "openssh-client"),
     "debian12": ("docker.io/library/debian:bookworm-slim", APT.format("")),
     "ubuntu2204": ("docker.io/library/ubuntu:22.04", APT.format("")),
+    "ubuntu2404": ("docker.io/library/ubuntu:24.04", APT.format("")),
     "ubuntu2604": ("docker.io/library/ubuntu:26.04", APT.format("sudo-rs")),
     "alma9": ("docker.io/library/almalinux:9", "dnf install -y systemd openssh-server openssh-clients sudo "
                                                "iproute procps-ng util-linux"),
 }
 # What the distributions offer, checked with `sshd -T` in clean images.
-HYBRID = {"debian13", "ubuntu2604"}
+ML_KEM, SNTRUP = {"debian13", "ubuntu2604"}, {"debian12", "ubuntu2204", "ubuntu2404"}
 STEPS = ["Connect", "Login", "Prepare", "Download", "Verify", "Start", "Firewall"]
 
 
@@ -318,7 +319,7 @@ def cut(s: Vps) -> str:
 
 def classical(s: Vps) -> str:
     """A server without the hybrid is refused until the person agrees."""
-    s.sh("echo 'KexAlgorithms curve25519-sha256,sntrup761x25519-sha512@openssh.com' "
+    s.sh("echo 'KexAlgorithms curve25519-sha256' "
          "> /etc/ssh/sshd_config.d/00-kex.conf; systemctl restart ssh")
     assert s.ask(LOGIN="").one("error") == "NoPostQuantum"
     s.refuses("NoPostQuantum", FINGERPRINT="SHA256:x")
@@ -335,10 +336,12 @@ SCENES = [by_password, by_key, by_sudo, refusals, changed_key, other_address, cu
 def on_system(system: str):
     """An installation on another system: as root, then by sudo of its own kind."""
     def scene(s: Vps) -> str:
-        flag = {} if system in HYBRID else {"CLASSICAL": 1}
+        flag = {} if system in ML_KEM | SNTRUP else {"CLASSICAL": 1}
         if flag:
             assert s.ask(LOGIN="").one("error") == "NoPostQuantum"
         key = s.ask(LOGIN="", **flag).one("key").split()
+        exchange = "mlkem768x25519" if system in ML_KEM else "sntrup761x25519" if system in SNTRUP else "curve25519"
+        assert key[2].startswith(exchange), key
         said = s.install(FINGERPRINT=key[0], **flag)
         installed(s, said)
         s.purge()

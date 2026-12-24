@@ -361,6 +361,45 @@ async fn the_host_key_and_a_hybrid_exchange_are_told_without_a_login() {
     assert!(s.heard.lock().unwrap().logins.is_empty());
 }
 
+/// Ubuntu 22.04 and 24.04, Debian 12: no ML-KEM yet, and no consent is needed.
+#[tokio::test]
+async fn an_older_server_is_logged_in_to_over_sntrup761() {
+    for name in [
+        kex::SNTRUP761X25519_SHA512,
+        kex::SNTRUP761X25519_SHA512_OPENSSH,
+    ] {
+        let s = start(Manner {
+            kex: Box::leak(Box::new([kex::CURVE25519, name])),
+            ..Manner::default()
+        })
+        .await;
+        let key = server_key(&s.server).await.unwrap();
+        assert_eq!(
+            (key.key_exchange.as_str(), key.post_quantum),
+            (name.as_ref(), true)
+        );
+        assert!(s.install().await.is_ok());
+    }
+}
+
+#[tokio::test]
+async fn ml_kem_goes_before_sntrup761() {
+    let mut s = start(Manner {
+        kex: &[
+            kex::CURVE25519,
+            kex::SNTRUP761X25519_SHA512,
+            kex::MLKEM768X25519_SHA256,
+        ],
+        ..Manner::default()
+    })
+    .await;
+    for allow_classical in [false, true] {
+        s.server.allow_classical = allow_classical;
+        let key = server_key(&s.server).await.unwrap();
+        assert_eq!(key.key_exchange, "mlkem768x25519-sha256");
+    }
+}
+
 #[tokio::test]
 async fn a_classical_server_is_refused_until_the_caller_agrees() {
     let mut s = start(Manner {
@@ -389,7 +428,7 @@ async fn a_classical_server_is_refused_until_the_caller_agrees() {
 #[tokio::test]
 async fn allowing_a_classical_exchange_still_prefers_the_hybrid() {
     let mut s = start(Manner {
-        kex: &[kex::CURVE25519, kex::MLKEM768X25519_SHA256],
+        kex: &[kex::CURVE25519, kex::SNTRUP761X25519_SHA512],
         ..Manner::default()
     })
     .await;

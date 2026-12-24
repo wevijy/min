@@ -99,8 +99,10 @@ hex = "0.4"
 dirs = "7.0"
 
 # SSH client that puts a node on a person's server (TASK-877). Only what such
-# a login needs: no compression, SHA-1, DSA or DH groups.
-russh = { version = "0.67.1", default-features = false, features = ["ring", "kex-mlkem", "cipher-aes-gcm", "key-rsa", "key-ecdsa", "key-encryption"] }
+# a login needs: no compression, SHA-1, DSA or DH groups. `kex-sntrup` brings
+# the pre-release `sntrup-kem` (decided 2026-12-24): servers of 2022-2024 have no
+# ML-KEM. X25519 stands beside it, so a fault in it leaves a classical exchange.
+russh = { version = "0.67.1", default-features = false, features = ["ring", "kex-mlkem", "kex-sntrup", "cipher-aes-gcm", "key-rsa", "key-ecdsa", "key-encryption"] }
 
 # Persistence
 # META-1: SQLCipher encrypts messages.db as a whole. Host builds link the

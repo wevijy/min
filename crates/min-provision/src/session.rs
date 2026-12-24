@@ -16,16 +16,20 @@ use zeroize::Zeroizing;
 
 use crate::{Login, ProvisionError, Secret, Server};
 
-/// The one post-quantum exchange OpenSSH and `russh` share without a
-/// pre-release crate.
+/// Both halves have to fall before the session opens. ML-KEM first; `sntrup761`
+/// is what OpenSSH had before 9.9, under two names.
 const HYBRID_KEX: &[kex::Name] = &[
     kex::MLKEM768X25519_SHA256,
+    kex::SNTRUP761X25519_SHA512,
+    kex::SNTRUP761X25519_SHA512_OPENSSH,
     kex::EXTENSION_SUPPORT_AS_CLIENT,
     kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
 ];
 /// Offered only when the person agreed to it.
 const HYBRID_THEN_CLASSICAL_KEX: &[kex::Name] = &[
     kex::MLKEM768X25519_SHA256,
+    kex::SNTRUP761X25519_SHA512,
+    kex::SNTRUP761X25519_SHA512_OPENSSH,
     kex::CURVE25519,
     kex::CURVE25519_PRE_RFC_8731,
     kex::EXTENSION_SUPPORT_AS_CLIENT,
@@ -67,7 +71,7 @@ pub struct ServerKey {
     pub fingerprint: String,
     /// `ssh-ed25519` and the like.
     pub algorithm: String,
-    /// The negotiated exchange, `mlkem768x25519-sha256` by default.
+    /// The negotiated exchange: `mlkem768x25519-sha256` where the server has it.
     pub key_exchange: String,
     /// Whether it has a post-quantum half.
     pub post_quantum: bool,
@@ -202,7 +206,7 @@ impl Session {
         else {
             return Err(ProvisionError::NotSsh);
         };
-        let post_quantum = key_exchange == kex::MLKEM768X25519_SHA256;
+        let post_quantum = HYBRID_KEX.contains(&key_exchange);
         tracing::info!(
             key_exchange = key_exchange.as_ref(),
             post_quantum,
