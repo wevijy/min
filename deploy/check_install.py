@@ -5,7 +5,10 @@ the server image and starts containers with systemd inside).
 
     podman build -f deploy/Containerfile -t min-node .
     python3 deploy/check_install.py [--image localhost/min-node:latest] [SCENE ...]
+    python3 deploy/check_install.py --release OUT_DIR --key SIGNING_KEY [SCENE ...]
 
+The first form tries the working tree's install.sh with the program of an
+image; the second a finished directory of deploy/release.sh, as it is.
 Every scene runs in a fresh Debian with systemd, three at a time; each
 prints what it saw. Exit code 1 — some scene failed.
 """
@@ -13,10 +16,13 @@ prints what it saw. Exit code 1 — some scene failed.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
+import platform
 import pty
 import re
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -262,11 +268,31 @@ def by_hand(s: Server) -> str:
 SCENES = [install_and_reboot, tampered, settings, copy_and_move, updates, by_hand]
 
 
+def trial_release(out: Path, key: Path, image: str) -> None:
+    """What release.sh makes, for this machine only and without its long build."""
+    out.mkdir()
+    program = out / f"min-linux-{platform.machine()}"
+    box = run("podman", "create", image).stdout.strip()
+    try:
+        run("podman", "cp", f"{box}:/min", str(program))
+    finally:
+        run("podman", "rm", "-f", "-v", box)
+    shutil.copy(HERE / "install.sh", out / "install.sh")
+    sums = "".join(f"{hashlib.sha256((out / f).read_bytes()).hexdigest()}  {f}\n"
+                   for f in ("install.sh", program.name))
+    (out / "SHA256SUMS").write_text(f"release {time.strftime('%Y%m%d%H%M%S', time.gmtime())}\n{sums}")
+    run("ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", "min-node", str(out / "SHA256SUMS"))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--image", default="localhost/min-node:latest")
+    ap.add_argument("--release", type=Path, help="a directory made by deploy/release.sh")
+    ap.add_argument("--key", type=Path, help="the private key it is signed with")
     ap.add_argument("scenes", nargs="*", metavar="SCENE", help=", ".join(f.__name__ for f in SCENES))
     a = ap.parse_args()
+    if (a.release is None) != (a.key is None):
+        ap.error("--release and --key go together")
     chosen = [f for f in SCENES if not a.scenes or f.__name__ in a.scenes]
     if not chosen:
         sys.exit("no such scene")
@@ -275,8 +301,14 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         release, key = Path(tmp) / "rel", Path(tmp) / "key"
-        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(key))
-        run(str(HERE / "release.sh"), str(release), str(key), a.image)
+        if a.release:
+            shutil.copytree(a.release, release)
+            key.write_text(a.key.read_text())
+            key.chmod(0o600)
+            Path(f"{key}.pub").write_text(run("ssh-keygen", "-y", "-f", str(key)).stdout)
+        else:
+            run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(key))
+            trial_release(release, key, a.image)
         (release / "key").write_text(key.read_text())  # to sign other releases in a scene
         (release / "key").chmod(0o600)
         (release / "key.pub").write_text(Path(f"{key}.pub").read_text())

@@ -1,58 +1,64 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# TASK-876: the files `install.sh` downloads, in one directory to upload.
+# TASK-876: a whole release in one run, as a directory to upload.
 #
-#   deploy/release.sh OUT_DIR SIGNING_KEY [IMAGE]
+#   deploy/release.sh OUT_DIR SIGNING_KEY
 #
-# The program is taken out of the image built from deploy/Containerfile on
-# this machine's architecture; SIGNING_KEY is an ssh-ed25519 private key.
-# For a second architecture run it there with the same OUT_DIR and the same
-# install.sh: what is already in it is signed again only if it is still what
-# the first run signed, under the number it got then: old files never pass for
-# a new release. A new release takes an empty OUT_DIR.
+# Builds the node for every architecture from the last commit, on this one
+# machine, then signs the lot once: the programs, install.sh, the version, the
+# commit and the release number. Uncommitted changes stop it, and OUT_DIR must
+# be new or empty: it is filled only when everything has succeeded.
+# SIGNING_KEY is an ssh-ed25519 private key. JOBS=N limits the compile jobs.
 set -euo pipefail
 
-[ $# -ge 2 ] || { sed -n '3,14p' "$0" >&2; exit 2; }
-OUT="$1" KEY="$2" IMAGE="${3:-localhost/min-node:latest}"
-ENGINE="$(command -v podman || command -v docker)"
-HERE="$(cd "$(dirname "$0")" && pwd)"
+[ $# -eq 2 ] || { sed -n '3,12p' "$0" >&2; exit 2; }
+OUT="$1" KEY="$2"
+ARCHES="x86_64 aarch64"
+JOBS="${JOBS:-$(( ($(nproc) + 1) / 2 ))}"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
 
 die() { echo "release: $1" >&2; exit 1; }
 
-mkdir -p "$OUT"
+# Everything that can be refused is refused before the long build.
+ENGINE="$(command -v podman || command -v docker)" || die "podman or docker is needed"
+case "$(ssh-keygen -l -f "$KEY" 2>&1)" in *"(ED25519)") ;; *) die "$KEY is not an ssh-ed25519 key" ;; esac
+grep -q "PRIVATE KEY" "$KEY" || die "$KEY is not a private key"
+[ ! -e "$OUT" ] || { [ -d "$OUT" ] && [ -z "$(ls -A "$OUT")" ]; } || die "$OUT is not empty: a release takes a new directory"
+[ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] || die "there are uncommitted changes: commit them first"
+COMMIT="$(git -C "$REPO" rev-parse HEAD)"
+
+WORK="$(mktemp -d)" BOX=""
+trap '[ -z "$BOX" ] || "$ENGINE" rm -f -v "$BOX" > /dev/null; rm -rf "$WORK"' EXIT
+# The build sees the commit, not the working tree, so an edit made while it
+# runs or a file never added to git cannot get in.
+mkdir "$WORK/src" "$WORK/rel"
+git -C "$REPO" archive "$COMMIT" | tar -x -C "$WORK/src"
+
+VERSION=""
+for arch in $ARCHES; do
+  echo "release: building $arch from ${COMMIT:0:12}" >&2
+  "$ENGINE" build -f "$WORK/src/deploy/Containerfile" --target release --iidfile "$WORK/image" \
+    --build-arg "ARCH=$arch" --build-arg "JOBS=$JOBS" "$WORK/src" >&2
+  BOX="$("$ENGINE" create "$(cat "$WORK/image")" /min)"
+  "$ENGINE" cp "$BOX:/min" "$WORK/rel/min-linux-$arch"
+  "$ENGINE" cp "$BOX:/version" "$WORK/version"
+  "$ENGINE" rm -f -v "$BOX" > /dev/null; BOX=""
+  # The program itself said this, run by the build on its architecture.
+  said="$(awk '{ print $2 }' "$WORK/version")"
+  [ -n "$said" ] || die "the $arch program does not tell its version"
+  [ "${VERSION:=$said}" = "$said" ] || die "the $arch program is $said, the first one $VERSION"
+done
+
+cp "$WORK/src/deploy/install.sh" "$WORK/rel/install.sh"
+cd "$WORK/rel"
 # The number only grows: `install.sh` refuses a release below the installed.
-NUMBER="$(date -u +%Y%m%d%H%M%S)"
-SIGNED_VERSION=""
-if [ -n "$(ls -A "$OUT")" ]; then
-  [ -f "$OUT/SHA256SUMS" ] && [ -f "$OUT/SHA256SUMS.sig" ] || die "$OUT is neither empty nor a signed release"
-  (
-    cd "$OUT"
-    ssh-keygen -Y verify -f <(echo "min-release $(ssh-keygen -y -f "$KEY")") -I min-release \
-      -n min-node -s SHA256SUMS.sig < SHA256SUMS > /dev/null || die "the signature in $OUT is not of this key"
-    grep -Ev '^(release|version) ' SHA256SUMS | sha256sum --strict --quiet -c || die "a file in $OUT was changed after signing"
-    for f in min-linux-*; do
-      grep -F "  $f" SHA256SUMS > /dev/null || die "$f in $OUT was never signed"
-    done
-  )
-  cmp -s "$HERE/install.sh" "$OUT/install.sh" || die "install.sh differs from the one in $OUT: another release"
-  NUMBER="$(awk '$1 == "release" { print $2 }' "$OUT/SHA256SUMS")"
-  SIGNED_VERSION="$(awk '$1 == "version" { print $2 }' "$OUT/SHA256SUMS")"
-  [ -n "$NUMBER" ] && [ -n "$SIGNED_VERSION" ] || die "the release in $OUT has no number or version"
-fi
-BOX="$("$ENGINE" create "$IMAGE")"
-NEW="$(mktemp -d)"
-trap '"$ENGINE" rm -f -v "$BOX" > /dev/null; rm -rf "$NEW"' EXIT
-"$ENGINE" cp "$BOX:/min" "$NEW/min"
-VERSION="$("$NEW/min" --version | awk '{ print $2 }')"
-[ -n "$VERSION" ] || die "the program does not tell its version"
-[ "${SIGNED_VERSION:-$VERSION}" = "$VERSION" ] || die "$OUT holds version $SIGNED_VERSION, the image $VERSION"
-PROGRAM="$OUT/min-linux-$(uname -m)"
-[ ! -e "$PROGRAM" ] || cmp -s "$NEW/min" "$PROGRAM" || die "$PROGRAM is another build: a new release takes an empty directory"
-cp "$NEW/min" "$PROGRAM"
-cp "$HERE/install.sh" "$OUT/install.sh"
-cd "$OUT"
-rm -f SHA256SUMS SHA256SUMS.sig
-{ echo "release $NUMBER"; echo "version $VERSION"; sha256sum install.sh min-linux-*; } > SHA256SUMS
+{
+  echo "release $(date -u +%Y%m%d%H%M%S)"; echo "version $VERSION"; echo "commit $COMMIT"
+  sha256sum install.sh min-linux-*
+} > SHA256SUMS
 # The namespace is `SIGN_NAMESPACE` of install.sh.
 ssh-keygen -Y sign -f "$KEY" -n min-node SHA256SUMS
-cat SHA256SUMS
+cd - > /dev/null
+mkdir -p "$OUT"
+cp "$WORK/rel"/* "$OUT/"
+cat "$OUT/SHA256SUMS"

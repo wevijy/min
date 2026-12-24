@@ -8,7 +8,7 @@
 # own OpenSSL (`static-openssl`).
 
 ARG RUST_VERSION=1.97.1
-FROM docker.io/library/rust:${RUST_VERSION}-alpine AS build
+FROM docker.io/library/rust:${RUST_VERSION}-alpine AS base
 ARG RUST_VERSION
 # Parallel compile jobs; lower it on a small machine.
 ARG JOBS=4
@@ -18,6 +18,38 @@ RUN apk add --no-cache build-base perl make linux-headers
 # `rust-toolchain.toml` names the channel; the image's own toolchain is it.
 ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
 WORKDIR /src
+
+# TASK-876: the program for one architecture of a release, whatever machine
+# builds it. Only deploy/release.sh asks for these two stages.
+FROM base AS release-build
+ARG ARCH
+# For another architecture: clang compiles the C parts against that
+# architecture's own musl headers (its packages are checked against its own
+# Alpine keys), Rust's lld links, and qemu runs the result once.
+RUN [ "$ARCH" = "$(uname -m)" ] || { \
+      apk add --no-cache clang llvm "qemu-$ARCH" \
+      && rustup target add "$ARCH-unknown-linux-musl" \
+      && mkdir /sysroot \
+      && apk add --root /sysroot --initdb --no-cache --no-scripts --arch "$ARCH" \
+           --keys-dir "/usr/share/apk/keys/$ARCH" --repositories-file /etc/apk/repositories \
+           musl-dev linux-headers; }
+COPY . .
+RUN set -eu; target="$ARCH-unknown-linux-musl"; run=""; \
+    if [ "$ARCH" != "$(uname -m)" ]; then \
+      run="qemu-$ARCH"; name="$(echo "$target" | tr - _)"; \
+      export "CC_$name=clang" "AR_$name=llvm-ar" "RANLIB_$name=llvm-ranlib" \
+        "CFLAGS_$name=--target=$ARCH-alpine-linux-musl --sysroot=/sysroot" \
+        "CARGO_TARGET_$(echo "$name" | tr a-z A-Z)_LINKER=rust-lld" \
+        "CARGO_TARGET_$(echo "$name" | tr a-z A-Z)_RUSTFLAGS=-Clinker-flavor=ld.lld -Clink-self-contained=yes"; \
+    fi; \
+    cargo build --release --locked --target "$target" -p min-cli --no-default-features --features static-openssl; \
+    mkdir /out; cp "target/$target/release/min" /out/min; \
+    $run /out/min --version > /out/version; cat /out/version
+
+FROM scratch AS release
+COPY --from=release-build /out/ /
+
+FROM base AS build
 COPY . .
 RUN cargo build --release --locked -p min-cli --no-default-features --features static-openssl \
  && mkdir -p /out/data /out/tmp \
