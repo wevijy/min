@@ -16,20 +16,21 @@ experience on top of a mesh that needs no carrier, no server, and no account.
 Encryption always on; metadata minimised, and where it cannot be minimised,
 documented honestly.
 
-## Where we are — 2026-09-28
+## Where we are — 2026-12-24
 
 The foundation is built and tested end to end: the Reticulum protocol
 (identity, packet, transport, Link, AutoInterface, IFAC, propagation nodes,
 Channel/Buffer, Resource), forward secrecy through MLS for 1:1 and groups,
-key-at-rest in three tiers, BLE and Wi-Fi transports, and an Android messenger
-with the full feature set — chats, groups, channels, attachments, voice,
-ephemeral messages, reactions, blocking, backup.
+key-at-rest in three tiers, BLE and Wi-Fi transports, and an Android messenger:
+chats, attachments, voice, ephemeral messages, reactions, blocking, backup.
+**v0.1 is one-to-one conversations** (decision of 2026-11-17): groups and
+channels work in the core and are hidden in the app until their addressing is
+rebuilt.
 
 The v1 release cut was worked through as a closed loop of 18 units in
 August 2026, and the last of them shipped avatars over the wire. **What
-remains before v1 is not more features, and it is no longer a defect list.**
-Every blocking line is closed or accepted; what is left is the human
-acceptance run on real hardware.
+remains before the release is the human acceptance run on real phones, the
+release signing key, and a short list of open items.**
 
 Internally, every open line carries a milestone label (`→v0.1` / `→v0.2` /
 `→v0.3` / `→v1.0` / `→post-v1`), so the split below is checked against the
@@ -44,16 +45,16 @@ document repeating it turns false at once, so the push checklist includes
 fixing what that lists — starting here.
 
 Honest limits as of today: no external audit, no published build, no field
-validation, and group traffic distinguishable from one-to-one traffic — by the
+validation beyond the author's own phones, and group traffic distinguishable from one-to-one traffic — by the
 frame class in byte `[0]`, not by packet size. The earlier wording here ("by
 packet size alone") was wrong, and it is corrected rather than quietly
 dropped: 189-byte and 388-byte frames fall in the same class, so length is not
 the discriminator and padding alone would never have closed it.
 
-**Update 2026-11-16 — unlinkable addresses, in progress.** A sensor in radio
-range can recognise a person by the permanent address and name a node
-announces, and a former contact can do the same. The design that removes this
-(`plans/unlinkable-addresses.md`) is partly built: contacts made through a
+**Unlinkable addresses — built for one-to-one conversations.** A sensor in
+radio range could recognise a person by the permanent address and name a node
+announced, and a former contact could do the same. The design that removes this
+is `plans/unlinkable-addresses.md`: contacts made through a
 card look for each other on per-pair addresses that change hourly; the Links
 and the single packets between them name those addresses and are proved with
 keys derived from the pair's secret; the secret is erased with the contact.
@@ -62,10 +63,10 @@ permanent address unasked, and a phone pulls its mail from a storage node
 when a neighbour connects instead of waiting to be pushed.
 The app and the client do not answer on the permanent address either: a path
 request, a Link request and a single packet sent there get nothing back.
-**Not built yet, so the limitation stands:** storage nodes still file mail
-under the permanent address, and group members and contacts added by a bare
-address are still addressed by it — they are not reached directly until they
-move to per-pair addresses.
+Mail between such contacts lies on a storage node under a per-pair mailbox
+address that changes daily. **Not built:** group members and contacts added by
+a bare address have no per-pair address, so they are not reached at all. What
+stays visible is listed in `SECURITY.md`.
 
 ## Milestones
 
@@ -133,8 +134,8 @@ other people. This is the milestone that gates publication.*
     requester has not received, and neither available mechanism (LRRTT,
     LINKIDENTIFY) supplies that hash, so the port would serve neither of the
     two consumers named in the backlog line.
-  - **`PKT-F13`** — `min-channel` is byte-exact against the reference and
-    wired to nothing.
+  - ~~**`PKT-F13`**~~ — **done**: `min-channel` is wired to the Link
+    (`a1c5bfce`); no feature opens a channel yet.
 
   `PROP-PEER-SYNC-ABSENT` is closed: propagation nodes now peer and push their
   queue to configured peers over a post-quantum-upgraded Link
@@ -203,8 +204,8 @@ other people. This is the milestone that gates publication.*
   contact: the two sides find each other on addresses derived from it instead
   of on the permanent address. A card link is one-shot — its first user takes
   it — and the owner can also make one public link that works until revoked.
-- **`ONBOARD-1-NFC`** — exchange by tapping phones. Code-complete since
-  2026-08-05, waiting on two devices with NFC hardware to verify.
+- ~~**`ONBOARD-1-NFC`**~~ — **done**: exchange by tapping phones, both ways at
+  once, checked on two phones on 2026-11-29.
 - ~~**`ONBOARD-2`**~~ — **withdrawn as a task** by decision. Meeting
   through a propagation node needs the recipient's ML-KEM prekey, and that
   only travels in a bundle from a live peer; the case "one side is attached to
@@ -223,13 +224,14 @@ other people. This is the milestone that gates publication.*
 
 *Only at this point does the project become public.*
 
-- **`AUDIT-PRE-RELEASE`** — supply chain, fuzzing of the wire parsers, an
-  external cryptography review, an `unsafe`/panic sweep of the hot path, and a
-  refresh of the threat model.
+- ~~**`AUDIT-PRE-RELEASE`**~~ — **done internally** (October 2026): supply chain,
+  a fuzz smoke run of the wire parsers, an `unsafe`/panic sweep, the threat model. The
+  external cryptography review is not planned for now (decision of
+  2026-10-09), so "audited" in this milestone's name means by ourselves.
 - **Field validation** — BLE radio behaviour, battery cost, and mesh
   convergence measured on real devices rather than in the simulator.
-- **`WIRE-CRYPTO-2` remainder** — the hybrid post-quantum suite verified
-  on-device between two phones.
+- ~~**`WIRE-CRYPTO-2` remainder**~~ — **done**: the hybrid post-quantum suite
+  verified between two phones on 2026-12-20, one-to-one conversations only.
 - **Publication** — a git remote (`OPS-1`, also the answer to the current
   bus-factor risk of a repository that exists on one machine), CI running the
   same gate contributors run, and a first tagged release.
@@ -254,8 +256,11 @@ These do not move without an explicit decision, recorded with a date.
   implements the protocol itself — no Beechat code, no dependency (verified:
   zero hits in `Cargo.lock`), no interface to their hardware, no patches
   upstream. Detail: `docs/threat-model-and-defense-layers.md`.
-- **Relaying is opt-in.** A user's phone does not carry other people's traffic
-  by default.
+- **Relaying is never silent.** A phone carries other people's traffic by
+  default and cannot read it; the app says so at first launch and lets the
+  owner limit it by battery and mobile data. Until 2026-12-07 this line read
+  "relaying is opt-in"; it was changed by an explicit decision, because a mesh
+  whose phones do not relay does not connect people.
 - **No military, surveillance, tactical, or AI-training features.** No
   telemetry.
 - **Wire changes are not done without golden vectors.**

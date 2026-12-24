@@ -212,8 +212,9 @@ requests and packets:
 - it rewrites the header to carry its own transport id;
 - it deduplicates path requests by (target, tag).
 
-A phone that only chats does not carry other people's traffic unless its
-owner turns this on. The app asks once, during onboarding.
+The Android app writes `mode = "on"` at every start (`MinApp.relayForwarding`),
+so a phone relays within the limits below. Onboarding says so; there is no full
+off (decision of 2026-12-07, TASK-579).
 
 **The power gate** (`min_node::power`, called from `node/recv.rs`). On a
 node with a battery, `transport.mode = "on"` is not enough. Each relayed
@@ -890,8 +891,8 @@ Measure on the side where the mechanism lives.
   sender when the recipient has collected it.
 - **No per-post forward secrecy in channels.** A private channel rotates its
   content key on removal and weekly, not per post.
-- **Relaying is opt-in.** By default a node does not relay. A mesh needs
-  some nodes with transport on.
+- **A node run from the library or the CLI does not relay by default.** The
+  Android app does, within its battery and mobile-data limits (§3.3).
 - **A person's node is silent on its permanent address.** The app and the
   command-line client do not announce the permanent address and the
   display name unasked, and do not answer there either: a path request, a

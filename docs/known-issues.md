@@ -9,7 +9,7 @@
 
 Release APK, build `9b663875`, several phones. Phone models and Android versions
 were not recorded with the report. Status lives in the named tasks; as of
-2026-11-16 four of the five are closed in code and one is open. None of the
+2026-12-24 four of the five are closed in code and one is open. None of the
 closures has been re-checked on a phone.
 
 - **[FT-12]** (P2) The launcher icon is the old greenish one, not the dark-orange

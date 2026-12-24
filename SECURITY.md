@@ -201,10 +201,30 @@ improving on the analysis is:
   exchange between two distant phones would make them see each other as
   near. An honest relay marks the answer it passes on, and a marked one raises no session; a
   neighbour that strips the mark can still have the first session with a distant card owner come
-  up before the first message. A changing address for strangers
-  (`ADDRESS-ROTATION-FOR-STRANGERS`) and consent before a stranger's
-  message is shown (`MESSAGE-REQUESTS-FOR-STRANGERS`) are open. This
-  change has had no full review pass.
+  up before the first message. Someone who took the card is a request until
+  the owner accepts it: no chat in the list, no notification, no read mark
+  (`MESSAGE-REQUESTS-FOR-STRANGERS`). This change has had no full review pass;
+  it was compared point by point with the published protocol specifications
+  of Briar (`plans/unlinkable-addresses.md` §8).
+- **The holder of a public link sees whether you are online** and can write to
+  you, until you revoke the link. A one-time link, the default, stops working
+  once its first user takes it, or after 7 days.
+- **A seized phone gives away the past addresses of its pairs.** The secret a
+  pair's addresses come from is kept unchanged for as long as the contact
+  exists. Whoever takes it from an unlocked phone or an opened backup can work
+  out every past meeting and mailbox address of that pair and recognise the
+  two in recorded traffic. It does not open the messages. Tracked as
+  `PAIR-SECRET-NEVER-MOVES-ON`.
+- **Being near still tells something.** Bluetooth advertising carries Min's
+  constant service UUID, so any scanner can tell that a phone runs Min
+  (`BLE-ADVERT-SERVICE-UUID-REVEALS-MIN`). The phone's Bluetooth address
+  changes: in a 35-minute measurement of two phones none was held longer than
+  11 minutes (`BLE-ADVERT-ADDRESS-ROTATION-ON-PHONE`). But whoever stays in
+  range can join the old address to the new one by the continuity of the
+  signal, and a transmitter's radio fingerprint is out of an app's reach. A
+  relay close to a pair that writes without a pause across the change of the
+  hour can join its two addresses by timing
+  (`UNLINK-PERIOD-BOUNDARY-TIMING-LINKAGE-SCENE`).
 - **Key material crossing the Kotlin/Rust FFI boundary as a `String` cannot be
   zeroed.** Several FFI entry points take or return sensitive material as
   `String` — the recovery mnemonic, wrap/unwrap passphrases, backup export and

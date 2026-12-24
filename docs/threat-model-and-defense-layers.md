@@ -100,9 +100,17 @@ Instrument: `grep -n 'fn ifac_enabled' -A 3 crates/min-node/src/config.rs`.
 
 ### Layer 2 — Transport mode off by default
 
+> **Changed on 2026-12-07 (decision, TASK-579): in the Android app this
+> layer no longer holds.** The app sets `mode = "on"` for everyone, says so at
+> onboarding and offers limits instead of an off switch: battery charge and
+> megabytes a day over mobile data. The library and CLI default is still `off`.
+> What stands against a foreign network using our phones as relays is IFAC
+> (Layer 1) and the wire format, which no Reticulum node speaks. The text below
+> describes the default the library keeps.
+
 **What it is:** `[transport] mode = "off"` by default (`TransportMode`, `crates/min-node/src/config.rs`). The user routes **only their own** packets, not other people's.
 
-**UX consequence:** A "Help neighbors" toggle in settings (default: off), with the description:
+**UX consequence:** A "Help neighbors" toggle in settings (default: off; removed on 2026-12-07), with the description:
 > "Your phone will relay other users' messages through itself. This helps people who have no internet and are out of range of the person they are talking to. Extra battery use: ~5-10%."
 
 **Conditions instead of an auto mode.** `mode = "auto"` was removed; the modes are `off` and `on`. With relaying on, a phone still relays only while a battery condition holds, judged per outgoing interface (`crates/min-node/src/power.rs`): charging, or above a threshold the owner sets (50 % by default); over TCP also only on an unmetered network unless the owner allows mobile data. The app asks about relaying once, at onboarding.
@@ -432,9 +440,9 @@ exchange frames directly, without the internet and without a relay. For §1 this
 matters twice.
 
 **What BLE does NOT change.** Layers 1–4 and 6 apply to it as to any interface:
-IFAC (Layer 1) sits on the interface, not on the carrier; transport mode is off
-by default (Layer 2), so a phone does not become a relay just because a foreign
-node happens to be nearby; there is no bridge to mainline over any carrier (Layer 3 is superseded);
+IFAC (Layer 1) sits on the interface, not on the carrier; a phone relays by
+default since 2026-12-07 (Layer 2), a foreign node nearby included if it speaks
+Min's wire format; there is no bridge to mainline over any carrier (Layer 3 is superseded);
 the featureset prohibitions (Layer 4) do not depend on the carrier at all.
 Zero-Beechat is intact: the port is clean-room from an MIT reference, and there
 is no interface to their hardware and there will not be.
@@ -774,7 +782,7 @@ and two `OwnedFd::from_raw_fd` for a file descriptor handed over the FFI
 **Seven layers, implemented in parallel**, protect against accidental use of the network for military and harm-related purposes:
 
 1. **IFAC** — cryptographic isolation of a network segment (opt-in per interface)
-2. **Transport off** — users are not relays by default (UX)
+2. **Transport off** — the library and CLI default; the Android app relays by default since 2026-12-07 (Layer 2)
 3. ~~**Opt-in bridge** — the bridge to mainline only by conscious choice~~ — **superseded**: no bridge is possible after the wire cutover
 4. **Featureset prohibitions** — no MAVLink/ATAK/tactical integrations (documentation)
 5. ~~**License** — anti-harm/AI/military/intelligence clauses~~ — **cancelled**, the project is under Apache-2.0 (Layer 5)

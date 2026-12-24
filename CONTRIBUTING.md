@@ -122,7 +122,8 @@ Keep pull requests small and focused on one thing.
 - Replacing the post-quantum hybrid on the wire with a classical-only suite
   for compatibility. The hybrid is the baseline.
 - Telemetry or analytics of any kind.
-- Anything that makes relaying other people's traffic the default.
+- Relaying other people's traffic without telling the user, or without the
+  battery and mobile-data limits. The app relays by default and says so.
 
 ## Licensing of contributions
 

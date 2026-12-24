@@ -19,7 +19,7 @@ a user or a packager would care about.
 
 ### Fixed
 
-- With Bluetooth switched off in Min no connection stays open behind it; now and then one did, and the other person went on seeing you nearby over Bluetooth.
+- When Min stops or the phone's Bluetooth goes off, no Bluetooth connection stays open behind it; now and then one did, and the other person went on seeing you nearby.
 - A Bluetooth connection refused by the other phone is tried again after a pause that grows to a minute, and a phone that closed its connection gets a new one at once; Min could redial several times a second for minutes and drain both batteries.
 - Read marks, "downloaded" marks and reactions no longer stop for good when the other person's Min was killed right after the first messages: the keys are saved before they are confirmed, and a lost key is noticed and replaced within about a minute.
 - A person whose contact request you blocked before they wrote anything stays in the blocked list after Min restarts, so they can be unblocked; their link now asks to unblock them first.

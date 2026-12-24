@@ -11,7 +11,8 @@ attack surface, not an afterthought.
 > **Status: pre-release.** The protocol stack, the crypto, and the Android app
 > are implemented and covered by tests, but Min has **not** been through an
 > external security audit, has no published builds (`git tag` carries no
-> release tag), and has not been validated in the field. Do not rely on it
+> release tag), and has been tried only by its author on a few phones, not in
+> the field at large. Do not rely on it
 > where the consequence of a leak is serious.
 > See [Security](#security) and `docs/known-issues.md`.
 
@@ -26,8 +27,10 @@ attack surface, not an afterthought.
 | **At rest** | Identity keys, message bodies, and the address book sealed under a device key held by the Android Keystore; the message database encrypted as a whole with SQLCipher |
 | **Recovery** | Encrypted profile backup with a passphrase **and** a BIP-39 mnemonic |
 
-Relaying other people's traffic is **opt-in and off by default** — your phone
-does not become an unwitting node for someone else's traffic unless you say so.
+**Your phone also relays other people's messages.** It cannot read them, the
+app says so at first launch, and there is no full off: in Settings → Network
+you limit it by battery charge and by megabytes a day over mobile data. A node
+run from the command line does not relay until its config says so.
 
 ## How it is built
 
@@ -142,6 +145,14 @@ are stated there rather than glossed over. Notable open items are tracked as
 GitHub issues once this repository is published; for example, a relay can
 tell group traffic from one-to-one traffic by the frame class in byte `[0]` —
 without key material and without measuring a length.
+
+Two things worth knowing before you use it:
+
+- **A public link shows whether you are online.** Anyone who holds it can write
+  to you and can tell whether you are online until you revoke it. A one-time
+  link, the default, works until the first person takes it, or for 7 days.
+- **People next to you can tell that a phone runs Min.** They do not see your
+  name or your permanent address. The rest of the list is in `SECURITY.md`.
 
 To report a vulnerability, see `SECURITY.md`.
 

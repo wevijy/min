@@ -25,8 +25,7 @@ never leaves it.
 
 ## 2. How phones find each other
 
-Min has three ways to connect. Each can be turned on separately in
-"Settings → Network".
+Min has three ways to connect.
 
 - **Bluetooth.** Works with no internet and no router, at about the range of
   a room or a yard. It is the slowest way: text and photos get through, a
@@ -39,9 +38,9 @@ Min has three ways to connect. Each can be turned on separately in
   a link given by the person who runs it. People in different cities connect
   through a node. A node passes messages on and cannot read them.
 
-Today, right after installation, Wi-Fi and Bluetooth are off in Min and you
-turn them on yourself. It is decided that they will be on from the first
-launch; that is in progress.
+Wi-Fi and Bluetooth are on in Min from the first launch. Wi-Fi can be turned
+off in "Settings → Network". Bluetooth cannot: Min asks you to allow it and to
+switch it on in the phone.
 
 **Your phone carries other people's messages too**, so it helps people who
 cannot reach each other directly. It cannot read them. Min says so at first
@@ -155,7 +154,7 @@ one-to-one chats.
 
 ## 9. What people near you can see
 
-This is worth knowing before you turn Bluetooth on in a crowded place.
+This is worth knowing before you use Min in a crowded place.
 
 - **That you have Min.** Min's Bluetooth signal differs from others, and any
   device nearby can see that.
@@ -171,8 +170,15 @@ This is worth knowing before you turn Bluetooth on in a crowded place.
   short tags by which only contacts know each other. Anyone else sees random
   numbers, new every time: not who you are, not how many contacts you have,
   not that this is the phone from yesterday. The Contacts screen shows
-  strangers as one line, "N more Min devices nearby", without names, and
+  strangers as one line, "Other Min devices are nearby", without names, and
   their names are not kept on the phone.
+- **Whoever walks beside you can follow the signal.** The phone changes its
+  Bluetooth address every few minutes, but someone who stays near sees the old
+  one go and the new one appear. A radio transmitter also has a "handwriting"
+  of its own, and no app can change that.
+- **Whoever holds your public link sees whether you are online**, until you
+  revoke the link. A one-time link stops working after the first person takes
+  it.
 - **A storage node does not learn whose mail it holds.** Mail from your
   contacts waits there in a box that only the two of you can name, and your
   phone collects it without saying who it is. The node does see that
@@ -181,8 +187,9 @@ This is worth knowing before you turn Bluetooth on in a crowded place.
 People you add by a card or a link find you at meeting addresses that only
 the two of you can work out and that change every hour. For the same reason
 groups do not work for now, and messages to people added by a bare address without
-a card do not go through. Asking for your consent before a
-stranger's message is shown is under discussion.
+a card do not go through. Someone new who took your card comes as a request:
+until you accept it, there is no chat in the list, no notification, and they
+do not learn whether you read it.
 
 What neighbours do not get: Min does not send your location, and the app
 itself does not show the distance to a person. Your phone number, your email
@@ -196,7 +203,13 @@ and your contact list are not in what neighbours hear.
   to people nearby, and *who you are* to someone who knows your address
   (section 9).
 - **Protection against a compromised phone.** If the phone runs malware with
-  full rights, it sees what you see.
+  full rights, it sees what you see. Whoever takes the phone unlocked can also
+  work out the past meeting addresses of you and your contacts, and recognise
+  the two of you in old recordings of the traffic; the messages in those
+  recordings stay closed.
+- **Meeting with a wrong clock.** The meeting address depends on the time. If
+  two phones' clocks differ by two hours or more, they do not find each other,
+  and Min does not say why yet.
 - **A connection always and everywhere.** Without the internet a message
   arrives only if there is a chain of phones between you, or you both end up
   nearby. Over the internet at least one node is needed.
