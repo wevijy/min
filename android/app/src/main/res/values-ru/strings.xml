@@ -1650,7 +1650,7 @@
     <string name="node_setup_install">Установить узел</string>
     <string name="node_setup_back_to_form">Вернуться к форме</string>
     <string name="node_setup_old_title">На сервере старая программа входа</string>
-    <string name="node_setup_old_body">Она не защищает соединение от компьютеров будущего: кто запишет его сегодня, сможет прочесть через годы. Пока ничего не отправлено.</string>
+    <string name="node_setup_old_body">Она не защищает соединение от компьютеров будущего: кто запишет его сегодня, сможет прочесть через годы. При проверке ни логин, ни пароль не отправляются.</string>
     <string name="node_setup_old_password">Если продолжите с паролем, смените его на сервере после установки.</string>
     <string name="node_setup_old_key">Вы входите по ключу, а он не отправляется и раскрыт не будет. По этому соединению пройдут ссылка узла и пароль для sudo, если он есть.</string>
     <string name="node_setup_old_go_on">Всё равно продолжить</string>

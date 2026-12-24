@@ -130,7 +130,7 @@ internal fun NodeSetupFlow(
             onEdit = setup::edit,
             onSubmit = { setup.submit(login.forServer(), russian) },
             onCheckAgain = setup::checkAgain,
-            onAllowOld = setup::allowOldServer,
+            onAllowOld = { setup.allowOldServer(login.forServer()) },
             onConfirm = { setup.confirm(login.forServer(), russian) },
             onBackToForm = setup::backToForm,
             onStop = setup::stop,
@@ -286,7 +286,10 @@ private fun OldServerPage(login: NodeLoginInput, actions: NodeSetupActions) {
     SetupText(
         stringResource(R.string.node_setup_old_title),
         stringResource(R.string.node_setup_old_body),
-        stringResource(if (login.byKey) R.string.node_setup_old_key else R.string.node_setup_old_password),
+        *listOfNotNull(
+            R.string.node_setup_old_key.takeIf { login.byKey },
+            R.string.node_setup_old_password.takeIf { login.sendsPassword },
+        ).map { stringResource(it) }.toTypedArray(),
     )
     SetupButtons {
         if (!login.byKey) {
@@ -323,7 +326,7 @@ private fun ConfirmKeyPage(key: NodeSetupState.ConfirmKey, login: NodeLoginInput
         val notes = buildList {
             add(R.string.node_setup_key_unknown)
             add(if (login.byKey) R.string.node_setup_key_advice_key else R.string.node_setup_key_advice_password)
-            if (!key.postQuantum && !login.byKey) add(R.string.node_setup_old_password)
+            if (!key.postQuantum && login.sendsPassword) add(R.string.node_setup_old_password)
         }
         notes.forEach {
             Text(stringResource(it), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.minColors.text2)

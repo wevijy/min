@@ -115,6 +115,24 @@ class NodeSetupPageTest {
         assertEquals(2, server.requests.size)
     }
 
+    /** A key with a password for `sudo` is told of that password on both pages about an old server. */
+    @Test
+    fun an_old_server_warns_of_the_sudo_password() {
+        val login = NodeLoginInput().apply { user = "anna"; byKey = true; key = "k" }
+        var state by mutableStateOf<NodeSetupState>(NodeSetupState.OldServer)
+        compose.setContent {
+            MinTheme { NodeSetupPage(state, NodeSetupPlace("h"), login, null, null, NodeSetupActions()) }
+        }
+        val warning = s(R.string.node_setup_old_password)
+        for (page in listOf(NodeSetupState.OldServer, NodeSetupState.ConfirmKey("SHA256:old", "ssh-ed25519", false))) {
+            state = page
+            login.sudoPassword = ""
+            compose.onNodeWithText(warning).assertDoesNotExist()
+            login.sudoPassword = SECRET
+            compose.onNodeWithText(warning).assertExists()
+        }
+    }
+
     @Test
     fun leaving_drops_the_password_and_keeps_the_address() {
         show()

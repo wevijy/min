@@ -1634,7 +1634,7 @@
     <string name="node_setup_install">Install the node</string>
     <string name="node_setup_back_to_form">Back to the form</string>
     <string name="node_setup_old_title">The server is out of date</string>
-    <string name="node_setup_old_body">It cannot protect the connection from computers of the future: someone who records it today may read it years from now. Nothing has been sent yet.</string>
+    <string name="node_setup_old_body">It cannot protect the connection from computers of the future: someone who records it today may read it years from now. The check itself sends neither the login nor the password.</string>
     <string name="node_setup_old_password">If you go on with a password, change it on the server after the installation.</string>
     <string name="node_setup_old_key">You log in with a key, and it is not sent, so it will not be exposed. The node’s link and the sudo password, if there is one, will pass through this connection.</string>
     <string name="node_setup_old_go_on">Continue anyway</string>

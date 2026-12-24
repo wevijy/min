@@ -54,6 +54,9 @@ data class NodeSetupPlace(
 /** How to log in. Without `toString` of its fields: they are secrets. */
 class NodeSetupLogin(val user: String, val login: NodeServerLogin, val sudoPassword: String?) {
     val byKey: Boolean get() = login is NodeServerLogin.Key
+
+    /** A password goes to the server: to log in or for `sudo`. A key and its passphrase do not. */
+    val sendsPassword: Boolean get() = !byKey || sudoPassword != null
 }
 
 /** Why a node was not installed, for the app to word. */
@@ -107,7 +110,7 @@ data class SetUpNode(
     val byKey: Boolean,
     /** The SSH port the phone itself came in by. */
     val sshPort: Int,
-    /** The password went over a classical key exchange. */
+    /** A password, to log in or for `sudo`, went over a classical key exchange. */
     val passwordExposed: Boolean,
 )
 
@@ -142,7 +145,17 @@ class NodeSetup internal constructor(
     private val server: NodeSetupServer = SshNodeSetupServer,
 ) {
     /** The server whose key the person has confirmed. */
-    private class Confirmed(val host: String, val port: UShort, val fingerprint: String, val classical: Boolean)
+    private class Confirmed(
+        val host: String,
+        val port: UShort,
+        val fingerprint: String,
+        val classical: Boolean,
+        /** The person agreed to a classical exchange knowing that a password goes over it. */
+        val forPassword: Boolean,
+    ) {
+        /** Whether [login] exposes nothing the person has not agreed to. */
+        fun covers(login: NodeSetupLogin) = !classical || forPassword || !login.sendsPassword
+    }
 
     /** What [NodeSetupState.OtherAddress] waits to save. */
     private class Pending(val node: InstalledNode, val finish: (InstalledNode) -> NodeSetupState)
@@ -166,29 +179,30 @@ class NodeSetup internal constructor(
 
     /**
      * The form is sent: install at once if the key of this very server is
-     * confirmed already, else ask for it first.
+     * confirmed already for such a login, else ask for it first.
      */
     fun submit(login: NodeSetupLogin, russian: Boolean) {
         if (_state.value !is NodeSetupState.Form) return
         val (host, port) = target() ?: return
-        val known = confirmed?.takeIf { it.host == host && it.port == port }
-        if (known != null) install(known, login, russian) else ask(allowClassical = false)
+        val known = confirmed?.takeIf { it.host == host && it.port == port && it.covers(login) }
+        if (known != null) install(known, login, russian) else ask()
     }
 
     /** The person has seen [NodeSetupState.ConfirmKey] and goes on. */
     fun confirm(login: NodeSetupLogin, russian: Boolean) {
         if (_state.value !is NodeSetupState.ConfirmKey) return
-        confirmed?.let { install(it, login, russian) }
+        val known = confirmed ?: return
+        if (known.covers(login)) install(known, login, russian) else ask()
     }
 
-    /** The person accepts a server without a post-quantum key exchange. */
-    fun allowOldServer() {
-        if (_state.value == NodeSetupState.OldServer) ask(allowClassical = true)
+    /** The person accepts a server without a post-quantum key exchange, for a [login] like this one. */
+    fun allowOldServer(login: NodeSetupLogin) {
+        if (_state.value == NodeSetupState.OldServer) ask(allowClassical = true, forPassword = login.sendsPassword)
     }
 
     /** Asks for the server's key anew: the person says the server was set up again. */
     fun checkAgain() {
-        if (_state.value is NodeSetupState.Form) ask(allowClassical = false)
+        if (_state.value is NodeSetupState.Form) ask()
     }
 
     /** Back to the form from a question or from the check of the key. */
@@ -243,14 +257,14 @@ class NodeSetup internal constructor(
         return host to port
     }
 
-    private fun ask(allowClassical: Boolean) {
+    private fun ask(allowClassical: Boolean = false, forPassword: Boolean = false) {
         val (host, port) = target() ?: return
         confirmed = null
         _state.value = NodeSetupState.Checking
         job = scope.launch {
             _state.value = try {
                 val key = server.key(host, port, allowClassical)
-                confirmed = Confirmed(host, port, key.fingerprint, classical = !key.postQuantum)
+                confirmed = Confirmed(host, port, key.fingerprint, classical = !key.postQuantum, forPassword = forPassword)
                 NodeSetupState.ConfirmKey(key.fingerprint, key.algorithm, key.postQuantum)
             } catch (e: CancellationException) {
                 throw e
@@ -286,6 +300,8 @@ class NodeSetup internal constructor(
             )
             val asRoot = login.user == ROOT
             val byKey = login.byKey
+            // A Boolean of its own: `done` may wait for an answer and must not hold the login.
+            val passwordExposed = at.classical && login.sendsPassword
             val done = { node: InstalledNode ->
                 NodeSetupState.Ready(
                     SetUpNode(
@@ -296,7 +312,7 @@ class NodeSetup internal constructor(
                         asRoot = asRoot,
                         byKey = byKey,
                         sshPort = at.port.toInt(),
-                        passwordExposed = at.classical && !byKey,
+                        passwordExposed = passwordExposed,
                     ),
                 )
             }

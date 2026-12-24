@@ -70,6 +70,8 @@ internal class NodeLoginInput {
     val isRoot: Boolean get() = user.trim() == ROOT
     val hasSecret: Boolean get() = listOf(password, key, passphrase, sudoPassword).any { it.isNotEmpty() }
 
+    val sendsPassword: Boolean get() = forServer().sendsPassword
+
     fun clear() {
         user = ROOT
         password = ""

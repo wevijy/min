@@ -169,11 +169,107 @@ class NodeSetupTest {
         setup.confirm(login(), russian = true)
         assertEquals(emptyList<NodeInstallRequest>(), server.requests)
 
-        setup.allowOldServer()
+        setup.allowOldServer(login())
         setup.confirm(login(), russian = true)
         assertTrue(server.requests.single().allowClassical)
         server.ready()
         assertTrue((setup.state.value as NodeSetupState.Ready).node.passwordExposed)
+    }
+
+    private fun key(sudo: String? = null) = NodeSetupLogin("anna", NodeServerLogin.Key("key", null), sudo)
+
+    private fun oldServer() {
+        server.keyAnswer = { classical ->
+            if (!classical) throw NodeInstallException.NoPostQuantum()
+            NodeServerKey("SHA256:old", "ssh-ed25519", "curve25519", false)
+        }
+    }
+
+    /** Agrees to an old server for [first], is refused, then sends [second] and expects both questions anew. */
+    private fun asksAgain(first: NodeSetupLogin, second: NodeSetupLogin) {
+        oldServer()
+        setup.submit(first, russian = true)
+        setup.allowOldServer(first)
+        setup.confirm(first, russian = true)
+        server.fail(NodeInstallException.SudoPasswordNeeded())
+        setup.submit(first, russian = true)
+        assertEquals("the same login needs no second question", 2, server.requests.size)
+        server.fail(NodeInstallException.SudoPasswordNeeded())
+
+        setup.submit(second, russian = true)
+        assertEquals("a password went over the old exchange unasked", 2, server.requests.size)
+        assertEquals(NodeSetupState.OldServer, setup.state.value)
+        setup.allowOldServer(second)
+        assertTrue(setup.state.value is NodeSetupState.ConfirmKey)
+        assertEquals(2, server.requests.size)
+        setup.confirm(second, russian = true)
+        assertEquals(3, server.requests.size)
+        server.ready()
+        assertTrue((setup.state.value as NodeSetupState.Ready).node.passwordExposed)
+    }
+
+    @Test
+    fun a_word_given_for_a_key_does_not_cover_a_password() = asksAgain(key(), login())
+
+    @Test
+    fun a_word_given_for_a_key_does_not_cover_a_sudo_password() = asksAgain(key(), key(sudo = SECRET))
+
+    @Test
+    fun a_post_quantum_server_is_confirmed_for_any_login() {
+        setup.submit(key(), russian = true)
+        setup.confirm(key(), russian = true)
+        server.fail(NodeInstallException.KeyRejected())
+        setup.submit(login(), russian = true)
+        server.fail(NodeInstallException.WrongPassword())
+        setup.submit(key(sudo = SECRET), russian = true)
+        assertEquals(3, server.requests.size)
+        assertEquals(1, server.keysAsked.size)
+        server.ready()
+        assertFalse((setup.state.value as NodeSetupState.Ready).node.passwordExposed)
+    }
+
+    /** The login may change between the question and "Install". */
+    @Test
+    fun a_password_that_comes_with_the_answer_is_asked_about_too() {
+        oldServer()
+        setup.submit(key(), russian = true)
+        setup.allowOldServer(key())
+        setup.confirm(login(), russian = true)
+        assertEquals(emptyList<NodeInstallRequest>(), server.requests)
+        assertEquals(NodeSetupState.OldServer, setup.state.value)
+    }
+
+    @Test
+    fun a_key_alone_exposes_no_password_and_a_sudo_password_does() {
+        for ((login, exposed) in listOf(key() to false, key(sudo = SECRET) to true)) {
+            oldServer()
+            server.outcome = CompletableDeferred()
+            setup.submit(login, russian = true)
+            setup.allowOldServer(login)
+            setup.confirm(login, russian = true)
+            server.ready()
+            assertEquals(exposed, (setup.state.value as NodeSetupState.Ready).node.passwordExposed)
+            setup.finish()
+        }
+    }
+
+    /** A server checked anew, or another port of it, starts without the word given before. */
+    @Test
+    fun a_word_for_a_password_is_not_carried_to_another_check() {
+        oldServer()
+        setup.submit(login(), russian = true)
+        setup.allowOldServer(login())
+        setup.confirm(login(), russian = true)
+        server.fail(NodeInstallException.WrongPassword())
+        setup.checkAgain()
+        assertEquals(NodeSetupState.OldServer, setup.state.value)
+        setup.allowOldServer(login())
+        setup.confirm(login(), russian = true)
+        server.fail(NodeInstallException.WrongPassword())
+        setup.edit(setup.place.value.copy(port = "2222"))
+        setup.submit(login(), russian = true)
+        assertEquals(NodeSetupState.OldServer, setup.state.value)
+        assertEquals(2, server.requests.size)
     }
 
     @Test
