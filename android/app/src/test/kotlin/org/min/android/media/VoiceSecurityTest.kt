@@ -47,11 +47,13 @@ class VoiceSecurityTest {
     @Test
     fun the_decode_budget_ends_on_length_and_on_the_clock() {
         var clock = 0L
-        val budget = DecodeBudget(maxFrames = 1_000, graceMs = 50, rate = 1_000, nowMs = { clock })
-        assertFalse(budget.exhausted(frames = 999))
-        assertTrue("past the longest voice", budget.exhausted(frames = 1_001))
-        clock = 51
-        assertTrue("nothing decoded within the grace", budget.exhausted(frames = 0))
+        val budget = DecodeBudget { clock }
+        assertFalse(budget.exhausted(decodedMs = VOICE_MAX_DURATION_MS))
+        assertTrue("past the longest voice", budget.exhausted(decodedMs = VOICE_MAX_DURATION_MS + 1))
+        clock = VOICE_ANALYSIS_GRACE_MS + 1
+        assertTrue("nothing decoded within the grace", budget.exhausted(decodedMs = 0))
+        clock = VOICE_ANALYSIS_LIMIT_MS + 1
+        assertTrue("past the limit, however much came out", budget.exhausted(decodedMs = VOICE_MAX_DURATION_MS))
     }
 
     /**
@@ -62,14 +64,13 @@ class VoiceSecurityTest {
     @Test
     fun a_long_voice_on_a_slow_phone_is_measured_to_its_end() {
         var clock = 0L
-        val rate = 48_000
-        val budget = DecodeBudget(DecodeBudget.maxFramesAt(rate), VOICE_ANALYSIS_GRACE_MS, rate) { clock }
-        for (second in 1..VOICE_RECORD_LIMIT_MS / 1000) {
-            clock += 100 // ten times faster than it plays
-            assertFalse("stopped at second $second of the clip", budget.exhausted(second * rate))
+        val budget = DecodeBudget { clock }
+        for (decodedMs in 1_000..VOICE_RECORD_LIMIT_MS step 1_000) {
+            clock += 1_000 / VOICE_ANALYSIS_MIN_SPEED
+            assertFalse("stopped at $decodedMs ms of the clip", budget.exhausted(decodedMs))
         }
-        clock += VOICE_RECORD_LIMIT_MS
-        assertTrue("a decoder that stalls is stopped", budget.exhausted(VOICE_RECORD_LIMIT_MS / 1000 * rate))
+        clock += VOICE_ANALYSIS_GRACE_MS + 1
+        assertTrue("a decoder that stalls is stopped", budget.exhausted(VOICE_RECORD_LIMIT_MS))
     }
 
     /** TASK-882: a clip given up on still tells its length, when the file names a sane one. */
@@ -79,11 +80,6 @@ class VoiceSecurityTest {
         assertEquals(0L, namedDurationMs(null))
         assertEquals(0L, namedDurationMs(-1L))
         assertEquals(0L, namedDurationMs((VOICE_MAX_DURATION_MS + 1) * 1000))
-    }
-
-    @Test
-    fun the_frame_ceiling_is_the_longest_voice_at_the_clip_rate() {
-        assertEquals(VOICE_MAX_DURATION_MS * 16, DecodeBudget.maxFramesAt(16_000))
     }
 
     @Test

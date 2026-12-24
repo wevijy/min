@@ -110,28 +110,29 @@ const val VOICE_ANALYSIS_GRACE_MS = 5_000L
 const val VOICE_ANALYSIS_MIN_SPEED = 8
 
 /**
- * When the decode of a received clip stops: past [maxFrames] (the longest
- * voice), or when [nowMs] is past [graceMs] and the decoded audio at [rate] Hz
- * came slower than [VOICE_ANALYSIS_MIN_SPEED]. A malformed clip that decodes
- * forever or claims hours of audio ends as "no wave".
+ * How long one analysis may run whatever it decodes: the longest voice our
+ * recorder makes, at [VOICE_ANALYSIS_MIN_SPEED], and some to spare. The clips
+ * are measured one at a time, so a crafted one holds back the rest no longer.
  */
-class DecodeBudget(
-    private val maxFrames: Long,
-    private val graceMs: Long,
-    private val rate: Int,
-    private val nowMs: () -> Long,
-) {
+const val VOICE_ANALYSIS_LIMIT_MS = 90_000L
+
+/**
+ * When the decode of a received clip stops: past [VOICE_MAX_DURATION_MS] of
+ * audio, past [VOICE_ANALYSIS_LIMIT_MS] by [nowMs], or past
+ * [VOICE_ANALYSIS_GRACE_MS] with audio decoded slower than
+ * [VOICE_ANALYSIS_MIN_SPEED]. A malformed clip that decodes forever or claims
+ * hours of audio ends as "no wave".
+ */
+class DecodeBudget(private val nowMs: () -> Long) {
     private val startMs = nowMs()
 
     val spentMs: Long get() = nowMs() - startMs
 
-    fun exhausted(frames: Long): Boolean =
-        frames > maxFrames || spentMs > graceMs + frames * 1000 / rate / VOICE_ANALYSIS_MIN_SPEED
-
-    companion object {
-        /** [VOICE_MAX_DURATION_MS] in frames at [rate] Hz. */
-        fun maxFramesAt(rate: Int): Long = VOICE_MAX_DURATION_MS * rate / 1000
-    }
+    /** [decodedMs] — how much audio has come out of the decoder. */
+    fun exhausted(decodedMs: Long): Boolean =
+        decodedMs > VOICE_MAX_DURATION_MS ||
+            spentMs > VOICE_ANALYSIS_LIMIT_MS ||
+            spentMs > VOICE_ANALYSIS_GRACE_MS + decodedMs / VOICE_ANALYSIS_MIN_SPEED
 }
 
 /** The length a file names for itself, in ms; `0` when it names none or an impossible one. */
