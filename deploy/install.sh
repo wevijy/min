@@ -18,6 +18,9 @@
 # pipefail: hence `grep > /dev/null` below and no `grep -q` after a pipe — it
 # leaves early, and the writer dies of SIGPIPE.
 set -euo pipefail
+# The service user has to read the program and its settings, whatever root's
+# own umask is; what is secret sits in directories closed by their mode.
+umask 022
 
 # Where the releases are and the key they are signed with (an `ssh-ed25519 …`
 # line). Empty until the first release (TASK-63, TASK-79): then only --file

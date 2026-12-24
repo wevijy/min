@@ -55,11 +55,11 @@ def run(*cmd: str, check: bool = True, stdin: str | None = None) -> subprocess.C
 class Server:
     """A Debian with systemd; the release is in /rel, signed with KEY."""
 
-    def __init__(self, release: Path) -> None:
+    def __init__(self, release: Path, *flags: str, image: str = SYSTEMD_IMAGE) -> None:
         self.name = f"min-t876-{uuid.uuid4().hex[:8]}"
         self.key = (release / "key.pub").read_text().strip()
         run("podman", "run", "-d", "--name", self.name, "--systemd=always", "--privileged",
-            SYSTEMD_IMAGE)
+            *flags, image)
         run("podman", "cp", f"{release}/.", f"{self.name}:/rel")
         self.wait_boot()
 
@@ -327,6 +327,14 @@ def again(s: Server) -> str:
     return "the same link; a stopped node is started; of two at once the second waits"
 
 
+def tight_umask(s: Server) -> str:
+    """Root's umask may hide new files from others; the node runs as one of them."""
+    done = s.sh(f"umask 077; MIN_NODE_URL=file:///rel MIN_NODE_KEY='{s.key}' "
+                f"bash /rel/install.sh install --yes --host {HOST}")
+    assert done.stdout == s.link() + "\n" and s.active(), "the node does not work"
+    return "installed under umask 077, the node works"
+
+
 def machine(s: Server) -> str:
     """--machine: events on stdout, and every refusal by its name."""
     def lines(flags: str, key: str | None = None, lang: str = "ru") -> list[str]:
@@ -476,7 +484,7 @@ def by_hand(s: Server) -> str:
 
 
 SCENES = [install_and_reboot, tampered, settings, copy_and_move, updates, client_killed, installer_killed,
-          again, machine, planted, by_hand]
+          again, tight_umask, machine, planted, by_hand]
 
 
 def trial_release(out: Path, key: Path, image: str) -> None:
