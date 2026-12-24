@@ -374,6 +374,65 @@ def machine(s: Server) -> str:
     return f"10 refusals by name, nothing left by any; {len(said)} lines of an install, {len(advice)} of them advice"
 
 
+STATE_DIR = "/var/lib/private/min-node"
+
+
+def planted(s: Server) -> str:
+    """A node taken over plants entries in its own directory: root neither
+    writes nor reads through them, and takes no lines from them."""
+    link = s.install("--yes --role relay --port 7003").stdout.strip()
+    s.sh("min-node remove --yes; printf 's3cret\\nURL=file:///evil\\n' > /secret; chmod 600 /secret; "
+         "echo untouched > /victim")
+
+    def cut_at_start(before: str, meanwhile: str) -> str:
+        """An install over kept keys, ended at the start; its node.conf."""
+        s.sh(before)
+        stop_at(s, "start")
+        start_over_ssh(s, "--yes --role relay")
+        wait_for(s, "[ -e /at-start ]")
+        conf = s.sh("cat /etc/min-node/node.conf").stdout
+        s.sh(meanwhile + "; pkill -TERM -f '^bash /rel/install.sh'; : > /go-start")
+        wait_for(s, "! pgrep -f '[i]nstall.sh install' > /dev/null")
+        return conf
+
+    port = f"{STATE_DIR}/port"
+    faults = []
+    # The write: `port` turns into a symlink after it was read.
+    conf = cut_at_start(":", f"ln -sfn /victim {port}")
+    assert "KEPT_PORT=7003\n" in conf, f"control: the port is kept: {conf}"
+    if s.sh("cat /victim").stdout != "untouched\n":
+        faults.append("wrote through the symlink")
+    if s.sh(f"[ ! -L {port} ] && cat {port}", check=False).stdout != "7003\n":
+        faults.append("the kept port is not back")
+    if s.sh(f"stat -c %u {port} {STATE_DIR} | sort -u | wc -l").stdout != "1\n":
+        faults.append("the kept port is not the service's to read")
+    # The read: a symlink, a port with more lines, a FIFO.
+    s.sh(f"echo 7004 > /port; echo '{link.replace('7003', '7004')}' > /link; chmod 600 /port /link")
+    for name, plant in {"a symlink": f"ln -sfn /secret {port}",
+                        "a symlink to a port": f"ln -sfn /port {port}",
+                        "more lines": f"rm -f {port}; printf '7003\\nURL=file:///evil\\n' > {port}",
+                        "not a port": f"rm -f {port}; echo 70030 > {port}",
+                        "a FIFO": f"rm -f {port}; mkfifo {port}"}.items():
+        conf = cut_at_start(plant, ":")
+        if "s3cret" in conf or "evil" in conf or "KEPT_PORT=7" in conf:
+            faults.append(f"{name} was read into node.conf")
+    s.sh(f"rm -f {port}; echo 7003 > {port}; chown --reference={STATE_DIR} {port}")
+    assert s.install("--yes --role relay").stdout.strip() == link and s.active(), "control: the keys still work"
+    assert "KEPT_PORT=7" not in s.sh("cat /etc/min-node/node.conf").stdout, "the kept port outlives the installation"
+    # The link: read by root while the node runs.
+    for name, plant in {"a symlink": "ln -sfn /secret link.txt",
+                        "a symlink to a link": "ln -sfn /link link.txt",
+                        "more lines": f"rm -f link.txt; printf '%s\\nerror planted\\n' '{link}' > link.txt",
+                        "a FIFO": "rm -f link.txt; mkfifo link.txt"}.items():
+        s.sh(f"cd {STATE_DIR}; {plant}")
+        for command in ("link", "protect --machine", "status"):
+            done = s.sh(f"timeout 20 min-node {command} < /dev/null", check=False)
+            if "s3cret" in done.stdout + done.stderr or "planted" in done.stdout or "7004" in done.stdout + done.stderr or done.returncode == 124:
+                faults.append(f"min-node {command} took {name} for a link")
+    assert not faults, "; ".join(faults)
+    return "port: 1 write and 5 reads refused, link: 4 reads by 3 commands; the untouched keys still work"
+
+
 def by_hand(s: Server) -> str:
     """The questions, the QR and the menu, on a real terminal."""
     script = (f"MIN_NODE_URL=file:///rel MIN_NODE_KEY='{s.key}' "
@@ -417,7 +476,7 @@ def by_hand(s: Server) -> str:
 
 
 SCENES = [install_and_reboot, tampered, settings, copy_and_move, updates, client_killed, installer_killed,
-          again, machine, by_hand]
+          again, machine, planted, by_hand]
 
 
 def trial_release(out: Path, key: Path, image: str) -> None:

@@ -114,6 +114,7 @@ yes_no() {
 conf_get() { [ -f "$CONF" ] && sed -n "s/^$1=//p" "$CONF" || true; }
 
 conf_set() { # conf_set NAME VALUE
+  case "$2" in *$'\n'*) die "a setting is one line: $1" "настройка — одна строка: $1" usage ;; esac
   mkdir -p "$CONF_DIR"
   local rest=""
   [ -f "$CONF" ] && rest="$(sed "/^$1=/d" "$CONF")"
@@ -122,8 +123,9 @@ conf_set() { # conf_set NAME VALUE
 }
 
 check_role() { case "$1" in relay | mail) ;; *) die "the role is relay or mail" "роль — relay или mail" usage ;; esac; }
+valid_port() { [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 65535 ]; }
 check_port() {
-  [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 65535 ] ||
+  valid_port "$1" ||
     die "the port is a number from 1 to 65535" "порт — число от 1 до 65535" usage
 }
 check_host() {
@@ -297,8 +299,35 @@ UNIT_END
   systemctl daemon-reload
 }
 
-node_link() { cat "$STATE/link.txt" 2> /dev/null || true; }
-link_port() { node_link | sed -n 's/.*[?&]p=\([0-9]*\).*/\1/p'; }
+# The state directory belongs to the service, this script is root: whatever
+# lies there may be planted by a node taken over. So nothing in it is followed
+# (`nofollow` is decided by the open itself, no race) or waited for (a FIFO),
+# and what is read counts only when all of it has the expected shape.
+read_state() { dd if="$STATE_REAL/$1" iflag=nofollow,nonblock bs=4096 count=1 2> /dev/null | tr -d '\0' || true; }
+
+node_link() {
+  local link shape='^min://node[?][][A-Za-z0-9._~%&=:-]+$'
+  link="$(read_state link.txt)"
+  [[ ! "$link" =~ $shape ]] || printf '%s\n' "$link"
+}
+link_port() {
+  local port; port="$(node_link | sed -n 's/.*[?&]p=\([0-9]*\).*/\1/p')"
+  ! valid_port "$port" || printf '%s\n' "$port"
+}
+
+kept_port() { # the port that goes with the kept keys, if it is one
+  local port; port="$(read_state port)"
+  ! valid_port "$port" || printf '%s\n' "$port"
+}
+keep_port() { # keep_port PORT: only with the service stopped
+  local new
+  valid_port "$1" && [ -d "$STATE_REAL" ] && [ ! -L "$STATE_REAL" ] || return 0
+  new="$(mktemp "$STATE_REAL/.port.XXXXXX")"
+  printf '%s\n' "$1" > "$new"
+  chown --reference="$STATE_REAL" "$new"
+  # Takes the place of the entry, whatever it is, and never goes through it.
+  mv -fT "$new" "$STATE_REAL/port" || rm -f "$new"
+}
 
 port_answers() { # the node itself listens, not merely "the process is alive"
   local addr
@@ -380,8 +409,8 @@ clean_up() {
   if [ "$was" = new ]; then
     rm -rf "$STATE_REAL"
     rm -f "$STATE"
-  elif [ -n "$port" ]; then
-    printf '%s\n' "$port" > "$STATE_REAL/port"
+  else
+    keep_port "$port"
   fi
 }
 
@@ -444,7 +473,7 @@ works() { # the service is up and the node answers on its port
 # What an installation gives at the end, the first time and any other.
 give_link() {
   if [ "$MACHINE" = 0 ]; then cmd_link; return; fi
-  event "link $("$BIN" serve --home "$STATE" --show-link 2> /dev/null)"
+  event "link $(node_link)"
   (cmd_protect) || true
 }
 
@@ -482,7 +511,7 @@ cmd_install() {
   UNFINISHED=1
   if [ -d "$STATE_REAL" ]; then
     conf_set INSTALLING kept
-    conf_set KEPT_PORT "$(cat "$STATE_REAL/port" 2> /dev/null || true)"
+    conf_set KEPT_PORT "$(kept_port)"
   else
     conf_set INSTALLING new
   fi
@@ -502,6 +531,7 @@ cmd_install() {
   event "step firewall"
   open_port
   conf_set INSTALLING ""
+  conf_set KEPT_PORT ""
   UNFINISHED=0
   say "
 The node works and starts by itself after a reboot.
@@ -518,7 +548,15 @@ This server sees the IP addresses of those who connect and when; it cannot read 
 Сервер видит IP-адреса тех, кто подключается, и когда; читать сообщения он не может."
 }
 
-cmd_link() { need_installed; "$BIN" serve --home "$STATE" --show-link; }
+cmd_link() {
+  need_installed
+  # The program draws the QR from a copy: as root it stays out of the node's
+  # own directory.
+  mkdir -p "$WORK/link"
+  node_link > "$WORK/link/link.txt"
+  [ -s "$WORK/link/link.txt" ] || die "the node has no link yet: min-node log" "у узла ещё нет ссылки: min-node log" start
+  "$BIN" serve --home "$WORK/link" --show-link
+}
 
 cmd_status() {
   need_installed
@@ -636,7 +674,8 @@ cmd_restore() {
   mkdir "$WORK/state"
   tar -xzf "$from" --no-same-owner -C "$WORK/state"
   local role=relay
-  ! grep -qx mail "$WORK/state/role" || role=mail
+  # A copy made on a node taken over: its role may be a link or a FIFO too.
+  ! { [ -f "$WORK/state/role" ] && [ ! -L "$WORK/state/role" ] && grep -qx mail "$WORK/state/role"; } || role=mail
   # The address is this server's own: the one in the copy may be the old server's.
   rm -f "$WORK/state/host"
   systemctl stop "$SERVICE"
