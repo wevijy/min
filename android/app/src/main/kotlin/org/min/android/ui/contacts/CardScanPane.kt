@@ -282,7 +282,7 @@ internal fun CardPrimaryButton(icon: ImageVector, label: String, onClick: () -> 
  * in place.
  */
 @Composable
-private fun Viewfinder(running: Boolean, done: Boolean, linked: Boolean, onFrame: (String) -> Unit) {
+internal fun Viewfinder(running: Boolean, done: Boolean, linked: Boolean, onFrame: (String) -> Unit) {
     val context = LocalContext.current
     val hasCamera = {
         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED

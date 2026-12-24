@@ -5,7 +5,6 @@ import androidx.compose.foundation.rememberScrollState
 import org.min.android.ui.components.MinTextField
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.verticalScroll
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,19 +19,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
 import org.min.android.identity.AddressWidth
 import org.min.android.identity.ContactHash
-import org.min.android.qr.PortraitCaptureActivity
 import org.min.android.uri.ContactUri
 import org.min.android.uri.InviteUri
+import org.min.android.ui.contacts.QrScanSheet
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinSheet
@@ -67,8 +65,8 @@ fun NewChatDialog(
     val normalized = ContactHash.normalize(hashInput)
     val showInvalid = hashInput.isNotBlank() && normalized == null && !staleInvite
     val scanPrompt = stringResource(R.string.newchat_scan_prompt)
-    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
-        val scanned = result.contents ?: return@rememberLauncherForActivityResult
+    var scanning by rememberSaveable { mutableStateOf(false) }
+    val onScanned = { scanned: String ->
         when (val code = classifyScanned(scanned)) {
             // F10 S4b: an invite QR takes priority — if the scanner read an invite to a group
             // (not a contact), pass it to the host without substituting
@@ -144,19 +142,7 @@ fun NewChatDialog(
                 textStyle = MaterialTheme.typography.bodyMedium
                     .copy(fontFamily = FontFamily.Monospace),
                 trailingIcon = {
-                    IconButton(onClick = {
-                        scanLauncher.launch(
-                            ScanOptions()
-                                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                                .setBeepEnabled(false)
-                                // FT-2: portrait capture + lock — otherwise the
-                                // default CaptureActivity flips the screen to landscape
-                                // (even without autorotate).
-                                .setCaptureActivity(PortraitCaptureActivity::class.java)
-                                .setOrientationLocked(true)
-                                .setPrompt(scanPrompt),
-                        )
-                    }) {
+                    IconButton(onClick = { scanning = true }) {
                         Icon(
                             MinIcons.Qr,
                             contentDescription = stringResource(R.string.newchat_scan),
@@ -214,5 +200,17 @@ fun NewChatDialog(
                 )
             }
         }
+    }
+    if (scanning) {
+        QrScanSheet(
+            title = stringResource(R.string.newchat_scan),
+            hint = scanPrompt,
+            onCode = {
+                scanning = false
+                onScanned(it)
+                null
+            },
+            onDismiss = { scanning = false },
+        )
     }
 }

@@ -149,10 +149,8 @@ fun ChatListScreen(
     LaunchedEffect(Unit) { (appCtx as? MinApp)?.let { DirectDrafts.refresh(it) } }
     // TASK-677: the row's ✓✓ follows the bubble's switch (ChatScreen's `showRead`).
     val showRead = (appCtx as? MinApp)?.sendReadReceipts ?: true
-    // rememberSaveable: the scan-QR hands off to an external CaptureActivity → under
-    // "Don't keep activities" / memory pressure MainActivity is recreated;
-    // the dialog must reopen so that the re-registered launcher accepts the
-    // re-delivered scan result (ActivityResultRegistry survives the recreate).
+    // rememberSaveable: the dialog and the scan sheet over it reopen when
+    // MainActivity is recreated (a rotation, memory pressure).
     // TASK-455: nothing opens it since "+" lists the contacts. Kept, not deleted:
     // NewChatDialog is the only scanner of a group-invite QR (`min://invite`),
     // and groups are paused, not gone (GROUPS_AND_CHANNELS_SHOWN).
@@ -171,8 +169,7 @@ fun ChatListScreen(
     // a `Bundle` has no business with it (the analysis is in
     // `draft` in `ChatScreen`). The neighbouring `showNewChat` / `searchOpen` /
     // `folderIdx` stay saveable on purpose: they are flags and an index, not
-    // content, and `showNewChat` must survive leaving for an external
-    // CaptureActivity.
+    // content, and `showNewChat` must survive a recreated activity.
     var searchQuery by remember { mutableStateOf("") }
     // UI-REDESIGN M1: search collapsed under an icon (design track); the folder-tabs filter.
     var searchOpen by rememberSaveable { mutableStateOf(false) }

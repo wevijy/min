@@ -302,6 +302,7 @@
     <string name="net_node_unverified_note">This node is not verified — there is no way to check it is really that server. Messages are encrypted either way. Filters recognise the connection to this node as an unknown protocol.</string>
     <string name="net_node_scan">Scan QR</string>
     <string name="net_node_scan_prompt">Point at the node\'s QR code</string>
+    <string name="net_node_scan_invalid">This is not a node\'s QR code</string>
     <string name="net_add_confirm">Add</string>
     <string name="net_node_delete_title">Remove node?</string>
     <string name="net_node_delete_body">You will stop communicating through it. Other people\'s link to this node keeps working — it cannot be revoked.</string>
@@ -1220,7 +1221,7 @@
     <string name="card_scan_done_cd">Contact card collected</string>
     <string name="card_scan_in_contacts">%1$s · in contacts</string>
     <string name="card_scan_another">Another one</string>
-    <string name="card_scan_camera_needed">Min needs the camera to read your friend\'s QR.</string>
+    <string name="card_scan_camera_needed">Min needs the camera to read a QR code.</string>
     <string name="card_scan_camera_allow">Allow camera</string>
     <string name="card_scan_camera_off">Camera is off for Min. Turn it on in the app settings.</string>
     <string name="card_scan_camera_settings">Open settings</string>

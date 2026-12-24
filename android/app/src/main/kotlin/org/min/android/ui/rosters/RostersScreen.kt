@@ -2,7 +2,6 @@
 package org.min.android.ui.rosters
 
 import androidx.compose.ui.semantics.Role
-import androidx.activity.compose.rememberLauncherForActivityResult
 import org.min.android.service.newerAppNotice
 import org.min.android.ui.theme.MinSpacing
 import androidx.annotation.StringRes
@@ -30,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,11 +37,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.launch
 import org.min.android.MinApp
-import org.min.android.qr.PortraitCaptureActivity
+import org.min.android.ui.contacts.QrScanSheet
 import org.min.android.R
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.ErrorNote
@@ -103,13 +101,8 @@ fun RostersScreen(
     LaunchedEffect(activeIdentity, state.rostersChangedTick) { reload() }
 
     val scanPrompt = stringResource(R.string.rosters_scan_prompt)
-    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
-        val scanned = result.contents ?: return@rememberLauncherForActivityResult
-        val bytes = parseRosterUri(scanned)
-        if (bytes == null) {
-            loadError = R.string.rosters_scan_invalid
-            return@rememberLauncherForActivityResult
-        }
+    var scanning by rememberSaveable { mutableStateOf(false) }
+    val accept = { bytes: ByteArray ->
         scope.launch {
             try {
                 nodeVm.rosters.rosterAccept(activeIdentity, bytes)
@@ -119,6 +112,25 @@ fun RostersScreen(
                 loadError = newerAppNotice(t, R.string.rosters_err_accept)
             }
         }
+        Unit
+    }
+
+    if (scanning) {
+        QrScanSheet(
+            title = stringResource(R.string.rosters_scan),
+            hint = scanPrompt,
+            onCode = { text ->
+                val bytes = parseRosterUri(text)
+                if (bytes == null) {
+                    R.string.rosters_scan_invalid
+                } else {
+                    scanning = false
+                    accept(bytes)
+                    null
+                }
+            },
+            onDismiss = { scanning = false },
+        )
     }
 
     Column(
@@ -130,19 +142,7 @@ fun RostersScreen(
             title = stringResource(R.string.rosters_title),
             onBack = onBack,
             right = {
-                IconButton(onClick = {
-                    scanLauncher.launch(
-                        ScanOptions()
-                            .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                            .setBeepEnabled(false)
-                            // FT-2: portrait capture + lock; otherwise the default
-                            // CaptureActivity rotates the screen to landscape
-                            // (channels/groups; mirror of NewChatDialog).
-                            .setCaptureActivity(PortraitCaptureActivity::class.java)
-                            .setOrientationLocked(true)
-                            .setPrompt(scanPrompt),
-                    )
-                }) {
+                IconButton(onClick = { scanning = true }) {
                     Icon(
                         MinIcons.Qr,
                         contentDescription = stringResource(R.string.rosters_scan),

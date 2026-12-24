@@ -19,6 +19,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- Scanning a node's QR code opens the same viewfinder as a contact card, not the old full-screen scanner, and says at once when the code is not a node's.
 - A file coming in through a relay no longer hangs when Wi-Fi drops and the relay missed one Bluetooth packet; it could stand still for up to an hour.
 - Contacts whose phones' clocks differ find each other, however far apart the clocks are, and one-time and public links work with a wrong clock too; two hours used to be enough to keep them apart without a word. The chat now says that the clocks differ.
 - A contact request shows the person's name as soon as it arrives; it could stay a string of letters and digits until something else happened in the app.

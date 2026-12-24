@@ -301,6 +301,7 @@
     <string name="net_node_unverified_note">Узел не подтверждён — проверить, что это именно тот сервер, невозможно. Сообщения зашифрованы в любом случае. Соединение с этим узлом фильтры распознают как неизвестный протокол.</string>
     <string name="net_node_scan">Сканировать QR</string>
     <string name="net_node_scan_prompt">Наведите на QR-код узла</string>
+    <string name="net_node_scan_invalid">Это не QR-код узла</string>
     <string name="net_add_confirm">Добавить</string>
     <string name="net_node_delete_title">Удалить узел?</string>
     <string name="net_node_delete_body">Вы перестанете через него связываться. У других людей ссылка на этот узел продолжит работать — отозвать её нельзя.</string>
@@ -1226,7 +1227,7 @@
     <string name="card_scan_done_cd">Визитка собрана</string>
     <string name="card_scan_in_contacts">%1$s · в контактах</string>
     <string name="card_scan_another">Ещё один</string>
-    <string name="card_scan_camera_needed">Чтобы прочитать QR друга, Min нужна камера.</string>
+    <string name="card_scan_camera_needed">Чтобы прочитать QR-код, Min нужна камера.</string>
     <string name="card_scan_camera_allow">Разрешить камеру</string>
     <string name="card_scan_camera_off">Камера для Min выключена. Включите её в настройках приложения.</string>
     <string name="card_scan_camera_settings">Открыть настройки</string>

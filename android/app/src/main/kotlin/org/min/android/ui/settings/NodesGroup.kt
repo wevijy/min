@@ -14,8 +14,6 @@ import kotlinx.coroutines.launch
 
 import androidx.compose.runtime.rememberCoroutineScope
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-
 import androidx.compose.foundation.clickable
 
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +57,8 @@ import androidx.compose.runtime.mutableStateOf
 
 import androidx.compose.runtime.remember
 
+import androidx.compose.runtime.saveable.rememberSaveable
+
 import androidx.compose.runtime.setValue
 
 import androidx.compose.ui.Alignment
@@ -81,10 +81,6 @@ import androidx.compose.ui.text.input.KeyboardType
 
 import androidx.compose.ui.unit.dp
 
-import com.journeyapps.barcodescanner.ScanContract
-
-import com.journeyapps.barcodescanner.ScanOptions
-
 import java.net.InetAddress
 
 import kotlinx.coroutines.Dispatchers
@@ -101,10 +97,9 @@ import org.min.android.MinApp
 
 import org.min.android.uri.NodeUri
 
-import org.min.android.qr.PortraitCaptureActivity
-
 import org.min.android.store.PropagationNodeInfo
 
+import org.min.android.ui.contacts.QrScanSheet
 import org.min.android.R
 
 import org.min.android.uri.nodeDisplayName
@@ -568,11 +563,7 @@ private fun AddDialog(
     // the field after a press, and stays live while it is corrected.
     var tried by remember { mutableStateOf(false) }
     val reason = refusal(value)
-    // §3.8.8: `min node-link` prints the link as a QR — scanning spares
-    // retyping a 64-hex pin.
-    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
-        result.contents?.let { value = it }
-    }
+    var scanning by rememberSaveable { mutableStateOf(false) }
     MinDialog(
         onDismissRequest = onDismiss,
         discardGuard = value.isNotEmpty(),
@@ -593,16 +584,7 @@ private fun AddDialog(
                     },
                     modifier = Modifier.fillMaxWidth(),
                     trailingIcon = {
-                        IconButton(onClick = {
-                            scanLauncher.launch(
-                                ScanOptions()
-                                    .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                                    .setBeepEnabled(false)
-                                    .setCaptureActivity(PortraitCaptureActivity::class.java)
-                                    .setOrientationLocked(true)
-                                    .setPrompt(scanPrompt),
-                            )
-                        }) {
+                        IconButton(onClick = { scanning = true }) {
                             Icon(
                                 MinIcons.Qr,
                                 contentDescription = stringResource(R.string.net_node_scan),
@@ -635,6 +617,24 @@ private fun AddDialog(
             DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     )
+    // §3.8.8: `min node-link` prints the link as a QR — scanning spares
+    // retyping a 64-hex pin.
+    if (scanning) {
+        QrScanSheet(
+            title = stringResource(R.string.net_node_scan),
+            hint = scanPrompt,
+            onCode = { text ->
+                if (NodeUri.parse(text.trim()) == null) {
+                    R.string.net_node_scan_invalid
+                } else {
+                    value = text.trim()
+                    scanning = false
+                    null
+                }
+            },
+            onDismiss = { scanning = false },
+        )
+    }
 }
 
 /** TASK-718: the server rows in their states — connected with mail, waiting, off. */
