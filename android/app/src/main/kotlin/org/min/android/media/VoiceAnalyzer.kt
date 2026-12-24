@@ -50,7 +50,8 @@ private class ByteArrayMediaSource(private val data: ByteArray) : MediaDataSourc
 
 /**
  * What the receiver measured of a voice note (TASK-415, wave variant A):
- * [durationMs] is `0` and [wave] is `null` when the clip did not decode.
+ * [durationMs] is `0` and [wave] is `null` when the clip did not decode. A
+ * clip given up on for time keeps the length its file names, without a wave.
  */
 class VoiceInfo(val key: String, val durationMs: Long, val wave: FloatArray?)
 
@@ -176,9 +177,10 @@ internal object VoiceAnalyzer {
         var rate = input.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         var channels = input.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         if (!plausible(rate, channels)) return none
-        val budget = DecodeBudget(DecodeBudget.maxFramesAt(rate), VOICE_ANALYSIS_DEADLINE_MS) {
+        val budget = DecodeBudget(DecodeBudget.maxFramesAt(rate), VOICE_ANALYSIS_GRACE_MS, rate) {
             System.nanoTime() / NANOS_PER_MS
         }
+        val named = if (input.containsKey(MediaFormat.KEY_DURATION)) input.getLong(MediaFormat.KEY_DURATION) else null
         var collector: PeakCollector? = null
         val info = MediaCodec.BufferInfo()
         var inputDone = false
@@ -186,19 +188,23 @@ internal object VoiceAnalyzer {
         var idle = 0
         while (idle < MAX_IDLE_POLLS) {
             // A clip that claims hours of audio or decodes forever ends without a wave.
-            if (budget.exhausted(collector?.frames ?: 0)) return none
-            if (!inputDone) {
-                val inIx = dec.dequeueInputBuffer(TIMEOUT_US)
-                if (inIx >= 0) {
-                    val buf = checkNotNull(dec.getInputBuffer(inIx))
-                    val n = extractor.readSampleData(buf, 0)
-                    if (n < 0) {
-                        dec.queueInputBuffer(inIx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        inputDone = true
-                    } else {
-                        dec.queueInputBuffer(inIx, 0, n, extractor.sampleTime, 0)
-                        extractor.advance()
-                    }
+            if (budget.exhausted(collector?.frames ?: 0)) {
+                Timber.w("voice given up on: decoded_ms=%d took_ms=%d", (collector?.frames ?: 0) * 1000 / rate, budget.spentMs)
+                return VoiceInfo(key, namedDurationMs(named), null)
+            }
+            // TASK-882: every free input buffer at once, or the decoder idles
+            // between packets of 20 ms while this thread waits for each.
+            while (!inputDone) {
+                val inIx = dec.dequeueInputBuffer(0)
+                if (inIx < 0) break
+                val buf = checkNotNull(dec.getInputBuffer(inIx))
+                val n = extractor.readSampleData(buf, 0)
+                if (n < 0) {
+                    dec.queueInputBuffer(inIx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    inputDone = true
+                } else {
+                    dec.queueInputBuffer(inIx, 0, n, extractor.sampleTime, 0)
+                    extractor.advance()
                 }
             }
             val outIx = dec.dequeueOutputBuffer(info, TIMEOUT_US)
@@ -234,6 +240,8 @@ internal object VoiceAnalyzer {
         }
         val sink = collector ?: return none
         val wave = sink.wave(VOICE_WAVE_POINTS) ?: return none
-        return VoiceInfo(key, sink.frames * 1000 / rate, wave)
+        val lengthMs = sink.frames * 1000 / rate
+        Timber.d("voice measured: length_ms=%d took_ms=%d", lengthMs, budget.spentMs)
+        return VoiceInfo(key, lengthMs, wave)
     }
 }

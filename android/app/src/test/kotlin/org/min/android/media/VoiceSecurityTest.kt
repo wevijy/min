@@ -47,11 +47,38 @@ class VoiceSecurityTest {
     @Test
     fun the_decode_budget_ends_on_length_and_on_the_clock() {
         var clock = 0L
-        val budget = DecodeBudget(maxFrames = 1_000, deadlineMs = 50, nowMs = { clock })
+        val budget = DecodeBudget(maxFrames = 1_000, graceMs = 50, rate = 1_000, nowMs = { clock })
         assertFalse(budget.exhausted(frames = 999))
         assertTrue("past the longest voice", budget.exhausted(frames = 1_001))
         clock = 51
-        assertTrue("past the wall-clock deadline", budget.exhausted(frames = 0))
+        assertTrue("nothing decoded within the grace", budget.exhausted(frames = 0))
+    }
+
+    /**
+     * TASK-882: a 66 s voice took a Redmi Note 8 Pro over 5 s, and the fixed
+     * limit left it without a wave and a length. The limit grows with the
+     * audio decoded, so only a decoder that crawls is stopped.
+     */
+    @Test
+    fun a_long_voice_on_a_slow_phone_is_measured_to_its_end() {
+        var clock = 0L
+        val rate = 48_000
+        val budget = DecodeBudget(DecodeBudget.maxFramesAt(rate), VOICE_ANALYSIS_GRACE_MS, rate) { clock }
+        for (second in 1..VOICE_RECORD_LIMIT_MS / 1000) {
+            clock += 100 // ten times faster than it plays
+            assertFalse("stopped at second $second of the clip", budget.exhausted(second * rate))
+        }
+        clock += VOICE_RECORD_LIMIT_MS
+        assertTrue("a decoder that stalls is stopped", budget.exhausted(VOICE_RECORD_LIMIT_MS / 1000 * rate))
+    }
+
+    /** TASK-882: a clip given up on still tells its length, when the file names a sane one. */
+    @Test
+    fun the_length_a_file_names_is_taken_only_within_the_longest_voice() {
+        assertEquals(66_000L, namedDurationMs(66_000_000L))
+        assertEquals(0L, namedDurationMs(null))
+        assertEquals(0L, namedDurationMs(-1L))
+        assertEquals(0L, namedDurationMs((VOICE_MAX_DURATION_MS + 1) * 1000))
     }
 
     @Test

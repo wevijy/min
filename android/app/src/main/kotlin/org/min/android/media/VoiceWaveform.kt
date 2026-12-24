@@ -99,26 +99,41 @@ const val VOICE_MAX_DURATION_MS = 15 * 60 * 1000L
  */
 const val VOICE_RECORD_LIMIT_MS = 10 * 60 * 1000L
 
-/** How long one clip's analysis may run before it ends without a wave. */
-const val VOICE_ANALYSIS_DEADLINE_MS = 5_000L
+/** How long one clip's analysis may run before it has to show decoded audio for it. */
+const val VOICE_ANALYSIS_GRACE_MS = 5_000L
+
+/**
+ * TASK-882: the slowest decode still worth waiting for, in seconds of audio
+ * per second. A slow phone (Redmi Note 8 Pro) decodes above it; with a fixed
+ * limit instead, its voices from about a minute on had no wave.
+ */
+const val VOICE_ANALYSIS_MIN_SPEED = 8
 
 /**
  * When the decode of a received clip stops: past [maxFrames] (the longest
- * voice) or past [deadlineMs] from its creation by [nowMs]. A malformed clip
- * that decodes forever or claims hours of audio ends as "no wave".
+ * voice), or when [nowMs] is past [graceMs] and the decoded audio at [rate] Hz
+ * came slower than [VOICE_ANALYSIS_MIN_SPEED]. A malformed clip that decodes
+ * forever or claims hours of audio ends as "no wave".
  */
 class DecodeBudget(
     private val maxFrames: Long,
-    private val deadlineMs: Long,
+    private val graceMs: Long,
+    private val rate: Int,
     private val nowMs: () -> Long,
 ) {
     private val startMs = nowMs()
 
+    val spentMs: Long get() = nowMs() - startMs
+
     fun exhausted(frames: Long): Boolean =
-        frames > maxFrames || nowMs() - startMs > deadlineMs
+        frames > maxFrames || spentMs > graceMs + frames * 1000 / rate / VOICE_ANALYSIS_MIN_SPEED
 
     companion object {
         /** [VOICE_MAX_DURATION_MS] in frames at [rate] Hz. */
         fun maxFramesAt(rate: Int): Long = VOICE_MAX_DURATION_MS * rate / 1000
     }
 }
+
+/** The length a file names for itself, in ms; `0` when it names none or an impossible one. */
+fun namedDurationMs(durationUs: Long?): Long =
+    durationUs?.div(1000)?.takeIf { it in 1..VOICE_MAX_DURATION_MS } ?: 0
