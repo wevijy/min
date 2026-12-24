@@ -502,6 +502,7 @@ cmd_update() {
   local old new
   old="$(version_of "$BIN")"; new="$(version_of "$WORK/min")"
   if cmp -s "$WORK/min" "$BIN" && { [ ! -f "$WORK/install.sh" ] || cmp -s "$WORK/install.sh" "$CMD"; }; then
+    [ -z "$RELEASE" ] || conf_set RELEASE "$RELEASE"
     say "The latest version is already here: $old." "Уже стоит последняя версия: $old."
     return
   fi

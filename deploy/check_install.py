@@ -188,6 +188,10 @@ def updates(s: Server) -> str:
     version = s.sh("min-node status").stderr
     same = s.sh("min-node update")
     assert "already here" in same.stderr, same.stderr
+    # The number is taken in even when there is nothing to install.
+    s.sh("sed -i 's/^RELEASE=.*/RELEASE=1/' /etc/min-node/node.conf; min-node update")
+    kept = s.sh("sed -n 's/^RELEASE=//p' /etc/min-node/node.conf").stdout.strip()
+    assert int(kept) > 1, kept
     # The same version in an older release, then a newer one with a new script only.
     sign = ("cd /rel && echo 'release %s' > SHA256SUMS && sha256sum install.sh min-linux-* >> SHA256SUMS "
             "&& rm SHA256SUMS.sig && ssh-keygen -q -Y sign -f key -n min-node SHA256SUMS")
