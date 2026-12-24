@@ -90,7 +90,8 @@ ufw или firewalld, если они включены, и показывает 
   запуск найдёт новый.
   `--label` — кто раздаёт ссылку; `--plain` (без TLS-обёртки) — для проверок.
 - Проверить собранный образ: `python3 deploy/check_server_build.py`; скрипт
-  установки: `python3 deploy/check_install.py` (Podman).
+  установки: `python3 deploy/check_install.py` (Podman). То же по SSH, как это
+  делает приложение: `python3 deploy/check_provision.py`.
 - После сборки в кэше остаётся образ сборки Rust (около 1 ГБ); он нужен
   только для следующей сборки. Освободить место:
   `podman rmi docker.io/library/rust:1.97.1-alpine` и `podman image prune`

@@ -91,7 +91,8 @@ The same commands with `podman` in place of `docker`; it runs without root.
   changes, the next start finds the new one. `--label`
   names who hands out the link; `--plain` (no TLS wrapper) is for tests.
 - Check a built image: `python3 deploy/check_server_build.py`; the install
-  script: `python3 deploy/check_install.py` (Podman).
+  script: `python3 deploy/check_install.py` (Podman). The same over SSH, the way
+  the app does it: `python3 deploy/check_provision.py`.
 - The build leaves the Rust build image (about 1 GB) in the engine's cache;
   it is only needed to build again. Free the space with
   `podman rmi docker.io/library/rust:1.97.1-alpine` and `podman image prune`
