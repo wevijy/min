@@ -67,7 +67,7 @@ enum Arm {
 /// match).
 fn build_schedule(crowd_size: usize) -> toml::Value {
     assert!(
-        crowd_size % 2 == 0 && crowd_size > 0,
+        crowd_size.is_multiple_of(2) && crowd_size > 0,
         "crowd_size must be a positive even number (consecutive meet_over_air pairs)"
     );
     let meets = crowd_size / 2;

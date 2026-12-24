@@ -300,8 +300,8 @@ fn base64url_encode(bytes: &[u8], out: &mut String) {
 fn base64url_decode(text: &str) -> Option<Vec<u8>> {
     let text = text.as_bytes();
     let body = match text {
-        [rest @ .., b'=', b'='] if text.len() % 4 == 0 => rest,
-        [rest @ .., b'='] if text.len() % 4 == 0 => rest,
+        [rest @ .., b'=', b'='] if text.len().is_multiple_of(4) => rest,
+        [rest @ .., b'='] if text.len().is_multiple_of(4) => rest,
         _ => text,
     };
     if body.len() % 4 == 1 {

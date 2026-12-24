@@ -193,7 +193,11 @@ async fn run_scene(arm: Arm) -> Outcome {
     while matches!(arm, Arm::Chat | Arm::Pause) && at < CHAT_TO {
         let quiet = arm == Arm::Pause && at + PAUSE > BOUNDARY && at < BOUNDARY + PAUSE;
         if !quiet {
-            let (who, to) = if turn % 2 == 0 { (A, B) } else { (B, A) };
+            let (who, to) = if turn.is_multiple_of(2) {
+                (A, B)
+            } else {
+                (B, A)
+            };
             if who == A {
                 o.sent.0 += 1;
             } else {

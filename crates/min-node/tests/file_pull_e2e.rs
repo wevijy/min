@@ -260,7 +260,7 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
     // progress ends on a segment's boundary. A part's never does: it is short
     // of the segment's end and past its start by at least one part.
     let segment_plain = min_node::file_pull::SEGMENT_CHUNKS * u64::from(sent.chunk_len);
-    let written = |received: u64| received % segment_plain == 0;
+    let written = |received: u64| received.is_multiple_of(segment_plain);
     let mut progress = Vec::new();
     // TASK-420: what each tap is answered with at once, before a segment.
     let mut tap_answers = Vec::new();

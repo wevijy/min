@@ -581,7 +581,7 @@ mod tests {
         let mut running_until: Option<Instant> = None;
         for s in 0..secs {
             let now = start + Duration::from_secs(s);
-            if flap.is_some_and(|f| s >= phase && (s - phase) % f == 0) {
+            if flap.is_some_and(|f| s >= phase && (s - phase).is_multiple_of(f)) {
                 debt.neighbour_came(now);
             }
             if running_until.is_some_and(|end| now >= end) {

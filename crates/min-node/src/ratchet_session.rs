@@ -276,7 +276,7 @@ pub fn decode_delivery_acks(
 ) -> Result<Vec<[u8; DELIVERY_ACK_LEN]>, RatchetSessionError> {
     let count = plain.len() / DELIVERY_ACK_LEN;
     if plain.is_empty()
-        || plain.len() % DELIVERY_ACK_LEN != 0
+        || !plain.len().is_multiple_of(DELIVERY_ACK_LEN)
         || count > DELIVERY_ACKS_PER_FRAME_MAX
     {
         return Err(RatchetSessionError::Wrap(format!(

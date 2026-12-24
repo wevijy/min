@@ -173,13 +173,13 @@ fn pad_len_for_bucket(bucket: usize, wire_len: impl Fn(usize) -> usize) -> usize
     let mut pad = 0usize;
     for _ in 0..PAD_ROUNDS_MAX {
         let len = wire_len(pad);
-        if len % bucket == 0 {
+        if len.is_multiple_of(bucket) {
             return pad;
         }
         pad += len.div_ceil(bucket) * bucket - len;
     }
     debug_assert!(
-        wire_len(pad) % bucket == 0,
+        wire_len(pad).is_multiple_of(bucket),
         "padding did not converge in {PAD_ROUNDS_MAX} rounds",
     );
     pad

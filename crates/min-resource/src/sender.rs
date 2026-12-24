@@ -428,7 +428,7 @@ impl ResourceSender {
                 }
                 self.receiver_min_consecutive_height = part_index.saturating_sub(1 + WINDOW_MAX);
 
-                if part_index % HASHMAP_MAX_LEN == 0 {
+                if part_index.is_multiple_of(HASHMAP_MAX_LEN) {
                     let segment = part_index / HASHMAP_MAX_LEN;
                     // A segment past the map has nothing to update (an honest
                     // receiver never asks for one), and a segment past its cap

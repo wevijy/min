@@ -104,7 +104,7 @@ fn drain(requests: &mut mpsc::UnboundedReceiver<u64>) -> Vec<u64> {
 /// chunks: a segment written, not one in flight.
 fn written(chunk_len: u32, received: u64) -> bool {
     let segment_plain = min_node::file_pull::SEGMENT_CHUNKS * u64::from(chunk_len);
-    received > 0 && received % segment_plain == 0
+    received > 0 && received.is_multiple_of(segment_plain)
 }
 
 /// Two nodes over loopback TCP, Alice's file sent to Bob and his first

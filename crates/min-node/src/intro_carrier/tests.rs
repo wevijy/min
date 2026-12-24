@@ -177,7 +177,7 @@ fn card_assembles_with_missed_frames() {
     let frames = qr_fountain_frames(&card).unwrap();
     let needed = qr_fountain_needed(card.len());
     assert_eq!(frames.len(), QR_FOUNTAIN_LOOP_FACTOR * needed, "the loop");
-    let missed = |i: usize| i % 3 == 0;
+    let missed = |i: usize| i.is_multiple_of(3);
 
     let mut asm = QrFountainAssembler::default();
     let mut assembled_at = None;

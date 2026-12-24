@@ -115,7 +115,7 @@ fn text_at_ms(i: u64) -> u64 {
 }
 
 fn text_ends(i: u64) -> (NodeId, NodeId) {
-    if i % 2 == 0 {
+    if i.is_multiple_of(2) {
         (NodeId(0), NodeId(1))
     } else {
         (NodeId(1), NodeId(0))
