@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.store.ChannelHideStore
+import org.min.android.ui.settings.addNode
 import org.min.android.uri.ChannelUri
 import org.min.android.store.ChatMuteStore
 import org.min.android.store.ChatPinStore
@@ -178,6 +179,20 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Transports: the Wi-Fi, BLE and TCP node set, endpoint hints (TASK-323). */
     val transport = TransportActions(getApplication(), viewModelScope, _state, nearbyRoster)
+
+    /** TASK-877: a node put on the person's own server, saved and dialled as one from a link. */
+    val nodeSetup = NodeSetup(viewModelScope, add = ::addOwnNode, onUnseenEnd = { getApplication<MinApp>().noticeOf(it) })
+
+    private fun addOwnNode(link: String): String {
+        val app = getApplication<MinApp>()
+        val nodes = app.nodeAddresses
+        savedNodeOf(nodes, link)?.let {
+            transport.connect(it)
+            return it
+        }
+        addNode(nodes, link, save = { app.nodeAddresses = it }, connect = transport::connect)
+        return link
+    }
 
     /** Contact labels, pins, mutes, blocks and forgetting (TASK-323). */
     val contacts = ContactActions(

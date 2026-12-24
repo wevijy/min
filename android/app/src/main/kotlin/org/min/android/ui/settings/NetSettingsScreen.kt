@@ -115,6 +115,8 @@ fun NetSettingsScreen(
     onIncomingLinkTaken: () -> Unit = {},
     /** TASK-878: a tap on a saved node opens its page. */
     onOpenNode: (String) -> Unit = {},
+    /** TASK-877: put a node on the person's own server. */
+    onOwnServer: () -> Unit = {},
 ) {
     val ui by nodeVm.state.collectAsState()
     val ctx = LocalContext.current
@@ -194,6 +196,7 @@ fun NetSettingsScreen(
                 incomingLink = incomingLink,
                 onIncomingLinkTaken = onIncomingLinkTaken,
                 onOpenNode = onOpenNode,
+                onOwnServer = onOwnServer,
             )
 
             Spacer(Modifier.height(MinSpacing.s20))

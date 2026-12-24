@@ -39,6 +39,9 @@ fun SecretField(
     modifier: Modifier = Modifier,
     digits: Boolean = false,
     enabled: Boolean = true,
+    isError: Boolean = false,
+    /** Said under the field. */
+    hint: String? = null,
 ) {
     var shown by remember { mutableStateOf(false) }
     MinTextField(
@@ -47,6 +50,8 @@ fun SecretField(
         label = { Text(label) },
         singleLine = true,
         enabled = enabled,
+        isError = isError,
+        supportingText = hint?.let { { Text(it) } },
         visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = if (digits) KeyboardType.NumberPassword else KeyboardType.Password),
         trailingIcon = if (digits) null else {

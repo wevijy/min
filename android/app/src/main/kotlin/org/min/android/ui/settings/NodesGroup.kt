@@ -99,6 +99,7 @@ import org.min.android.uri.endpointHostPort
 import org.min.android.uri.tcpPeerIs
 
 import org.min.android.service.NodePing
+import org.min.android.service.NodeSetupState
 
 import org.min.android.service.NodeViewModel
 
@@ -163,12 +164,17 @@ internal fun NodesGroup(
     onIncomingLinkTaken: () -> Unit = {},
     /** TASK-878: a tap on a saved node opens its page. */
     onOpenNode: (String) -> Unit = {},
+    /** TASK-877: put a node on the person's own server, or see how it goes. */
+    onOwnServer: () -> Unit = {},
 ) {
     val ui by nodeVm.state.collectAsState()
+    val setup by nodeVm.nodeSetup.state.collectAsState()
     val ctx = LocalContext.current
     val app = remember { MinApp.from(ctx) }
 
     var nodes by remember { mutableStateOf(app.nodeAddresses) }
+    // An installation that went on without its screen adds to the list by itself.
+    LaunchedEffect(setup) { if (setup is NodeSetupState.Ready) nodes = app.nodeAddresses }
     // TASK-633 п.9: the dialog and its text outlive a rotation.
     val addNode = rememberKeptInput("add-node")
     // TASK-718: the opened link the add dialog shows. Plain `remember`: the
@@ -245,6 +251,7 @@ internal fun NodesGroup(
                 onMailHere = { on -> mail.keepOn(if (on) node.idHex else null) },
             )
         }
+        NodeSetupRow(setup, onOwnServer)
         AddRow(stringResource(R.string.net_node_add)) { addNode.open = true }
         // TASK-813: how sent files go to the mail node, moved here from
         // "Data and storage → More". The store takes its defaults from the
@@ -313,6 +320,10 @@ internal fun NodesGroup(
             },
             scanPrompt = stringResource(R.string.net_node_scan_prompt),
             kept = addNode,
+            onOwnServer = {
+                addNode.clear()
+                onOwnServer()
+            },
             onDismiss = { addNode.clear() },
             onConfirm = { v ->
                 nodes = addNode(
@@ -461,6 +472,7 @@ private fun AddDialog(
     note: (String) -> String?,
     scanPrompt: String,
     kept: KeptInput,
+    onOwnServer: () -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
@@ -509,6 +521,8 @@ private fun AddDialog(
                         )
                     }
                 }
+                // TASK-877: the third way in, for a person with no link yet.
+                OwnServerEntry(onOwnServer, Modifier.padding(top = MinSpacing.s16))
             }
         },
         confirmButton = {

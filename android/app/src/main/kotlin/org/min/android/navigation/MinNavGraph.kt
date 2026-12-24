@@ -65,6 +65,7 @@ import org.min.android.ui.settings.WallpaperSettingsScreen
 import org.min.android.ui.components.rememberKeptInput
 import org.min.android.ui.settings.NetSettingsScreen
 import org.min.android.ui.settings.NodeScreen
+import org.min.android.ui.settings.NodeSetupScreen
 import org.min.android.ui.settings.SettingsScreen
 import org.min.android.ui.settings.SettingsSearchScreen
 import androidx.compose.runtime.collectAsState
@@ -78,6 +79,7 @@ object Routes {
     const val IDENTITY = "identity"
     const val NET = "net"
     const val NODE = "node" // TASK-878: one saved node; which one is not in the route
+    const val NODE_SETUP = "node_setup" // TASK-877: a node on the person's own server
     const val APPLOCK = "applock"
     const val PRIVACY = "privacy" // U6 FT-9: hub (applock + blocked + scrsec)
     const val INTERFACE = "interface" // UI-REDESIGN M4: appearance (design-first shell)
@@ -464,6 +466,22 @@ fun MinNavGraph(
                 onOpenNode = { node ->
                     openNode.target = node
                     navController.navigate(Routes.NODE) { launchSingleTop = true }
+                },
+                onOwnServer = { navController.navigate(Routes.NODE_SETUP) { launchSingleTop = true } },
+            )
+        }
+        composable(Routes.NODE_SETUP) {
+            val activity = LocalActivity.current as ComponentActivity
+            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
+            NodeSetupScreen(
+                nodeVm = nodeVm,
+                onBack = { navController.popBackStack(Routes.NODE_SETUP, inclusive = true) },
+                onOpenNode = { node ->
+                    openNode.target = node
+                    navController.navigate(Routes.NODE) {
+                        popUpTo(Routes.NODE_SETUP) { inclusive = true }
+                        launchSingleTop = true
+                    }
                 },
             )
         }
