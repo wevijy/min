@@ -187,6 +187,7 @@ pub(super) async fn on_path_retry<T: Transport>(
     // no proof in time go to the storage node; a proved one that is gone is
     // forgotten.
     for carry in state.pairs.carry.expire(now) {
+        state.rendezvous.unproved(&carry.dest);
         super::carry_via_node(
             carry.dest,
             carry.envelopes,
@@ -249,7 +250,10 @@ pub(super) async fn on_path_retry<T: Transport>(
             // parts were thrown away. The premise "almost
             // assembled 7 KB" is verifiable only this way.
             let discarded = match p.phase {
-                BundlePullPhase::AwaitingLinkProof(_) => None,
+                BundlePullPhase::AwaitingLinkProof(_) => {
+                    state.rendezvous.unproved(&p.peer);
+                    None
+                }
                 BundlePullPhase::AwaitingBundle { .. } => Some(
                     state
                         .resources

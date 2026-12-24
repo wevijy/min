@@ -162,6 +162,7 @@ pub(super) async fn drive_proof_wait<T: Transport>(
     }
     for dead in dead {
         state.pairs.registry.drop_outbound(&dead.peer);
+        state.rendezvous.unproved(&dead.peer);
         // TASK-231: B lives and did not answer, so the Links A holds to it
         // are suspect — B forgets its Links when it restarts, and A would
         // learn that only from the watchdog, `STALE_TIME` later. The resend

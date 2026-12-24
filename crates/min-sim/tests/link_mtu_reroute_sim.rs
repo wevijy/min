@@ -530,10 +530,9 @@ async fn a_pull_over_a_wire_that_stays_keeps_its_link() {
 /// and is back in the set.
 ///
 /// TASK-871 (two more packets on the pair's Link) moved the loss draw: over
-/// seeds 1..=16 the Link dies on 2, 3, 11, 13 and 14. Seed 13 is left out: its
-/// pull never ends, the relay has no keys of the sender and drops every
-/// answer to a new Link (TASK-872). That is not of TASK-871: over seeds
-/// 1..=100 it is 7 pulls without the two packets and 5 with them.
+/// seeds 1..=16 the Link dies on 2, 3, 11, 13 and 14. Seed 13 is not here but
+/// in [`LOST_KEYS_SEEDS`]: its relay has no key of the sender at first, so
+/// the pull waits out one more Link (TASK-872).
 const DEAD_LINK_SEEDS: [u64; 4] = [2, 3, 11, 14];
 
 /// TASK-701: how much longer than the mean of the Link born on BLE a pull
@@ -610,6 +609,34 @@ async fn a_pull_does_not_ride_a_link_that_stopped_answering() {
             "seed {seed}: {secs:.1} s from the send against born {born_mean:.1} s"
         );
     }
+}
+
+/// TASK-872: the seeds of 1..=100 whose pull never ended: the relay lost the
+/// sender's path answer on BLE, the recipient had its copy off the wire and
+/// asked no more, so the relay dropped the proof of every new Link.
+const LOST_KEYS_SEEDS: [u64; 5] = [13, 34, 40, 60, 95];
+
+/// TASK-872: a relay that missed the key of the sender's address gets it with
+/// the next Link, and the pull ends. The bound is under the 900 s pause a
+/// pull takes after its quick tries ran out.
+#[tokio::test(start_paused = true)]
+async fn a_pull_over_a_relay_that_lost_the_keys_ends() {
+    let mut left = Vec::new();
+    for seed in LOST_KEYS_SEEDS {
+        let m = measure(
+            seed,
+            Shape::Relay,
+            Arm::Moved,
+            FILE_BYTES,
+            DEAD_LINK_DEADLINE,
+        )
+        .await;
+        print(Shape::Relay, Arm::Moved, seed, FILE_BYTES, &m);
+        if m.secs_from_send().is_none_or(|secs| secs > 900.0) {
+            left.push((seed, m.secs_from_send()));
+        }
+    }
+    assert!(left.is_empty(), "pulls that did not end in time: {left:?}");
 }
 
 /// TASK-766: runs of one seed in the determinism test. Three, not two: on

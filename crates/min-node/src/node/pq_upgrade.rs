@@ -1631,6 +1631,7 @@ pub(super) async fn on_tick<T: Transport>(
         .collect();
     for id in unproved {
         if let Some(p) = state.link_pq.pending.remove(&id) {
+            state.rendezvous.unproved(&p.link.dest_hash);
             report_failure(
                 events_tx,
                 Some(p.link.dest_hash),

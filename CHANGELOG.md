@@ -19,6 +19,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- A file coming in through a relay no longer hangs when Wi-Fi drops and the relay missed one Bluetooth packet; it could stand still for up to an hour.
 - Contacts whose phones' clocks differ find each other, however far apart the clocks are, and one-time and public links work with a wrong clock too; two hours used to be enough to keep them apart without a word. The chat now says that the clocks differ.
 - A contact request shows the person's name as soon as it arrives; it could stay a string of letters and digits until something else happened in the app.
 - When Min stops or the phone's Bluetooth goes off, no Bluetooth connection stays open behind it; now and then one did, and the other person went on seeing you nearby.

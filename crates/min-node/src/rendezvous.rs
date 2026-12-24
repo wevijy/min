@@ -1160,6 +1160,20 @@ impl Rendezvous {
         Some(addr)
     }
 
+    /// TASK-872: what went to `peer` past [`Rendezvous::seek_for_packet`] got
+    /// no proof in time. The path answer this node holds may have come by
+    /// another way, and a relay that missed its own copy has no key and drops
+    /// every proof; the next send asks the path again.
+    pub fn unproved(&mut self, peer: &[u8; ADDRESS_LEN]) {
+        let Some(addr) = self.dial(peer).map(|dial| dial.addr) else {
+            return;
+        };
+        self.reached.remove(&addr);
+        if self.sought.get(&addr).is_some_and(|s| !s.for_link) {
+            self.sought.remove(&addr);
+        }
+    }
+
     /// TASK-592: the address to ask a path for when something is owed to
     /// `peer` that nothing else sends — a read or "heard" receipt — and the
     /// contact no longer says by an announce that it is back. The verified
@@ -1577,6 +1591,26 @@ mod tests {
         assert!(!found.for_link, "only a packet asked");
         assert_eq!(bob.seek_for_packet(&ALICE), None, "answered for");
         assert_eq!(bob.seek_for_packet(&[9u8; ADDRESS_LEN]), None, "no secret");
+    }
+
+    /// TASK-872: a send nobody proved makes the next one ask the path again,
+    /// whether the request was answered or is still out; a Link's own request
+    /// keeps its claim on the answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_send_without_a_proof_asks_the_path_again() {
+        let (alice, mut bob) = pair();
+        let addr = bob.seek_for_packet(&ALICE).expect("asked");
+        bob.unproved(&ALICE);
+        assert_eq!(bob.seek_for_packet(&ALICE), Some(addr), "was in flight");
+        let answer = alice.answer_key(&addr).expect("listened").public_bytes();
+        bob.found(&addr, &answer).expect("answered");
+        assert_eq!(bob.seek_for_packet(&ALICE), None, "answered for");
+        bob.unproved(&ALICE);
+        assert_eq!(bob.seek_for_packet(&ALICE), Some(addr), "asked again");
+        assert_eq!(bob.seek(&ALICE, IN_FLIGHT), Some(Seek::InFlight(addr)));
+        bob.unproved(&ALICE);
+        assert!(bob.found(&addr, &answer).expect("answered").for_link);
+        bob.unproved(&[9u8; ADDRESS_LEN]);
     }
 
     /// TASK-602: a Link asked while the packet's request is in flight takes
