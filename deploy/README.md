@@ -6,8 +6,38 @@ who are offline. It cannot read anyone's messages, but it does see the IP
 addresses of the devices that connect and when they are online.
 
 You need a server with a public IP address (any cheap VPS will do; a domain
-is not needed). Pick one of the three ways below; all of them print the
-same thing — a `min://node?…` link and a QR code to add the node in the app.
+is not needed). Every way below ends the same — with a `min://node?…` link
+and a QR code to add the node in the app.
+
+## The install script (recommended)
+
+It needs a Linux with systemd (Debian, Ubuntu, Fedora and the like) and root:
+
+    sudo bash install.sh --file ./min
+
+`install.sh` is next to this file; the next section builds `min`. From the
+first release on the build is downloaded, in one line; what is downloaded runs
+only if the release signature and the checksum are right.
+
+The script asks whether to keep messages for those who are offline, sets up a
+service (without root, starts by itself after a reboot), opens the port in ufw
+or firewalld if one of them is on, and shows the QR. From then on `min-node`
+runs the node: alone it is a menu, with a word it does the thing at once:
+
+| | |
+|---|---|
+| `min-node link` | the link and the QR |
+| `min-node status`, `min-node log` | state and log |
+| `min-node update` | update; if the new version does not start, the old one returns |
+| `min-node role mail` or `relay` | keep messages, or only relay |
+| `min-node host …`, `min-node port …` | change the address or the port in the link |
+| `min-node backup`, `min-node restore …` | a copy of the keys, a move to another server |
+| `min-node protect` | advice on protecting the server; it changes nothing |
+| `min-node remove` | remove the node |
+
+Without questions: `sudo bash install.sh --yes --role mail --file ./min`; the
+link is all that goes to stdout. If the hosting has a firewall of its own,
+open the port in its panel too. The three ways below do without the script.
 
 ## 1. Just the program
 
@@ -56,7 +86,8 @@ The same commands with `podman` in place of `docker`; it runs without root.
   An address the node found by itself is not: if the server's address
   changes, the next start finds the new one. `--label`
   names who hands out the link; `--plain` (no TLS wrapper) is for tests.
-- Check a built image: `python3 deploy/check_server_build.py`.
+- Check a built image: `python3 deploy/check_server_build.py`; the install
+  script: `python3 deploy/check_install.py` (Podman).
 - The build leaves the Rust build image (about 1 GB) in the engine's cache;
   it is only needed to build again. Free the space with
   `podman rmi docker.io/library/rust:1.97.1-alpine` and `podman image prune`

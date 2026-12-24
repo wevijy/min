@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""TASK-876 acceptance of install.sh, run by hand (not in the gate: it needs
+the server image and starts containers with systemd inside).
+
+    podman build -f deploy/Containerfile -t min-node .
+    python3 deploy/check_install.py [--image localhost/min-node:latest] [SCENE ...]
+
+Every scene runs in a fresh Debian with systemd, three at a time; each
+prints what it saw. Exit code 1 — some scene failed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import pty
+import re
+import select
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+HOST = "203.0.113.7"
+SYSTEMD_IMAGE = "localhost/min-t876-systemd:latest"
+SYSTEMD_CONTAINERFILE = """
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \\
+    systemd systemd-sysv openssh-server curl ca-certificates ufw iproute2 procps
+CMD ["/sbin/init"]
+"""
+BOOT_SECS = 30
+
+
+def run(*cmd: str, check: bool = True, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    done = subprocess.run(cmd, capture_output=True, text=True, input=stdin)
+    if check and done.returncode != 0:
+        raise AssertionError(f"{cmd}: exit {done.returncode}\n{done.stdout}{done.stderr}")
+    return done
+
+
+class Server:
+    """A Debian with systemd; the release is in /rel, signed with KEY."""
+
+    def __init__(self, release: Path) -> None:
+        self.name = f"min-t876-{uuid.uuid4().hex[:8]}"
+        self.key = (release / "key.pub").read_text().strip()
+        run("podman", "run", "-d", "--name", self.name, "--systemd=always", "--privileged",
+            SYSTEMD_IMAGE)
+        run("podman", "cp", f"{release}/.", f"{self.name}:/rel")
+        self.wait_boot()
+
+    def wait_boot(self) -> None:
+        deadline = time.monotonic() + BOOT_SECS
+        while time.monotonic() < deadline:
+            state = self.sh("systemctl is-system-running", check=False).stdout.strip()
+            if state in ("running", "degraded"):
+                return
+            time.sleep(0.3)
+        raise AssertionError(f"systemd did not boot: {state}")
+
+    def sh(self, script: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return run("podman", "exec", self.name, "bash", "-c", script, check=check)
+
+    def install(self, flags: str = "--yes --role relay", key: str | None = None,
+                check: bool = True) -> subprocess.CompletedProcess[str]:
+        """As a person does it: the script comes through a pipe, not a file."""
+        key = self.key if key is None else key
+        return self.sh(f"MIN_NODE_URL=file:///rel MIN_NODE_KEY='{key}' "
+                       f"bash <(cat /rel/install.sh) install --host {HOST} {flags}", check)
+
+    def refused(self, done: subprocess.CompletedProcess[str], why: str) -> None:
+        assert done.returncode != 0, "the install went through"
+        assert why in done.stderr, f"another reason: {done.stderr}"
+        left = self.sh("ls -d /usr/local/lib/min-node /usr/local/bin/min-node /etc/min-node "
+                       "/etc/systemd/system/min-node.service 2>/dev/null", check=False).stdout
+        assert left == "", f"left behind: {left}"
+
+    def link(self) -> str:
+        link = self.sh("min-node link").stdout.strip()
+        assert link.startswith("min://node?") and "\n" not in link, link
+        return link
+
+    def active(self) -> bool:
+        port = port_of(self.link())
+        return self.sh(f"systemctl is-active --quiet min-node && exec 3<>/dev/tcp/127.0.0.1/{port}",
+                       check=False).returncode == 0
+
+    def close(self) -> None:
+        run("podman", "rm", "-f", "-v", "-t", "0", self.name, check=False)
+
+
+def port_of(link: str) -> str:
+    return re.search(r"[?&]p=(\d+)", link).group(1)
+
+
+def install_and_reboot(s: Server) -> str:
+    """AC 2: one command to a link; the node is there after a reboot, without root."""
+    s.sh("ufw allow 22/tcp && ufw --force enable")
+    link = s.install("--yes --role mail").stdout.strip()
+    assert link == s.link() and f"h={HOST}&" in link and "&id=" in link, link
+    port = port_of(link)
+    assert s.active()
+    user = s.sh("ps -o user= -p $(systemctl show -p MainPID --value min-node)").stdout.strip()
+    assert user != "root", user
+    rules = s.sh("ufw status").stdout
+    assert f"{port}/tcp" in rules, rules
+    boot = s.sh("systemctl show -p MainPID --value min-node; uptime -s").stdout
+    run("podman", "restart", "-t", "10", s.name)
+    s.wait_boot()
+    time.sleep(2)
+    assert s.active(), s.sh("journalctl -u min-node --no-pager").stdout
+    assert s.link() == link
+    s.sh("min-node remove --yes --purge")
+    assert port not in s.sh("ufw status").stdout, "the port stayed open"
+    left = s.sh("find / -xdev -name '*min-node*' -not -path '/proc/*' -not -path '/sys/*' "
+                "-not -path '/rel/*' 2>/dev/null", check=False).stdout
+    assert left == "", f"left after purge: {left}"
+    return f"user {user}, port {port} in ufw and gone after remove; before reboot: {boot.split()}"
+
+
+def tampered(s: Server) -> str:
+    """AC 3: a build is run only when its sum and the signature are right."""
+    s.refused(s.install(key="", check=False), "no published builds yet")
+    s.sh("cp /rel/min-linux-$(uname -m) /good && printf x >> /rel/min-linux-$(uname -m)")
+    s.refused(s.install(check=False), "checksum of the file does not match")
+    s.sh("cd /rel && sha256sum install.sh min-linux-* > SHA256SUMS")
+    s.refused(s.install(check=False), "signature of the release is wrong")
+    s.sh("ssh-keygen -q -t ed25519 -N '' -f /other && rm /rel/SHA256SUMS.sig "
+         "&& ssh-keygen -Y sign -f /other -n min-node /rel/SHA256SUMS")
+    s.refused(s.install(check=False), "signature of the release is wrong")
+    done = s.sh("bash /rel/install.sh install --yes --file /good --sha256 00", check=False)
+    s.refused(done, "checksum of the file does not match")
+    done = s.sh("bash /rel/install.sh install --yes --file /good", check=False)
+    s.refused(done, "pass --host")
+    # Control: the same file, untouched, installs.
+    s.sh(f"bash /rel/install.sh install --yes --file /good --host {HOST}")
+    assert s.active()
+    return "6 refusals, each for its own reason and with nothing left; control installs"
+
+
+def settings(s: Server) -> str:
+    first = s.install().stdout.strip()
+    assert "&id=" not in first, first
+    mail = s.sh("min-node role mail").stdout.strip()
+    assert "&id=" in mail and port_of(mail) == port_of(first), mail
+    # sshd answers on 22: the node cannot, and the old port returns.
+    s.sh("systemctl start ssh")
+    taken = s.sh("min-node port 22", check=False)
+    assert taken.returncode != 0 and "back as it was" in taken.stderr, taken.stderr
+    assert s.link() == mail and s.active()
+    moved = s.sh("min-node port 443").stdout.strip()
+    assert port_of(moved) == "443" and s.active(), moved
+    bad = s.sh("min-node host 'x --plain'", check=False)
+    assert bad.returncode != 0 and s.link() == moved
+    return "role, a taken port, port 443 without root, an argument smuggled in the address"
+
+
+def copy_and_move(s: Server) -> str:
+    link = s.install("--yes --role mail").stdout.strip()
+    s.sh("min-node backup /root/copy.tgz")
+    assert s.sh("stat -c %a /root/copy.tgz").stdout.strip() == "600"
+    assert s.active()
+    s.sh("min-node remove --yes --purge")
+    other = s.install("--yes --role relay").stdout.strip()
+    assert other != link, "control: a new node has another link"
+    s.sh("min-node restore /root/copy.tgz --yes")
+    assert s.link() == link and s.active(), (s.link(), link)
+    s.sh("min-node remove --yes")
+    again = s.install("--yes --role mail").stdout.strip()
+    assert again == link, "the kept keys give the same link"
+    return "the link survives a copy to a new node and a removal that keeps the keys"
+
+
+FAKE = """#!/bin/sh
+[ "$1" = --version ] && { echo "min %s"; exit; }
+exit 1
+"""
+
+
+def updates(s: Server) -> str:
+    link = s.install().stdout.strip()
+    version = s.sh("min-node status").stderr
+    same = s.sh("min-node update")
+    assert "already here" in same.stderr, same.stderr
+    for name, number in (("old", "0.0.1"), ("broken", "99.0.0")):
+        run("podman", "exec", "-i", s.name, "bash", "-c", f"cat > /{name}; chmod +x /{name}",
+            stdin=FAKE % number)
+    old = s.sh("min-node update --file /old", check=False)
+    assert old.returncode != 0 and "older than" in old.stderr, old.stderr
+    broken = s.sh("min-node update --file /broken", check=False)
+    assert broken.returncode != 0 and "is back" in broken.stderr, broken.stderr
+    assert s.active() and s.link() == link and s.sh("min-node status").stderr == version
+    s.sh("min-node protect")
+    return "the same, an older and a broken version; the node goes on with the old one"
+
+
+def by_hand(s: Server) -> str:
+    """The questions, the QR and the menu, on a real terminal."""
+    script = (f"MIN_NODE_URL=file:///rel MIN_NODE_KEY='{s.key}' "
+              f"bash <(cat /rel/install.sh)")
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp("podman", ["podman", "exec", "-it", "-e", "LANG=C.UTF-8", s.name, "bash", "-c", script])
+    seen = ""
+
+    def until(what: str, answer: str | None) -> None:
+        nonlocal seen
+        deadline, start = time.monotonic() + 45, len(seen)
+        while what not in seen[start:]:
+            assert time.monotonic() < deadline, f"no {what!r} in:\n{seen}"
+            if select.select([fd], [], [], 0.5)[0]:
+                try:
+                    seen += os.read(fd, 65536).decode(errors="replace")
+                except OSError:
+                    assert what in seen[start:], f"ended without {what!r}:\n{seen}"
+        if answer is not None:
+            os.write(fd, (answer + "\n").encode())
+
+    until("[1] ", "2")
+    until("[Y/n]", "")
+    until("панели хостинга: ", HOST)
+    until("min://node?", None)
+    until("читать сообщения он не может", None)
+    os.waitpid(pid, 0)
+    assert seen.count("█") > 100, "no QR"
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp("podman", ["podman", "exec", "-it", s.name, "min-node"])
+    until("> ", "2")
+    until("Узел работает", None)
+    until("> ", "6")
+    until("Защита сервера", None)
+    until("> ", "0")
+    os.waitpid(pid, 0)
+    Path(os.environ.get("MIN_T876_TRANSCRIPT", "/dev/null")).write_text(seen)
+    return "language, one question, the address behind NAT, QR, the menu"
+
+
+SCENES = [install_and_reboot, tampered, settings, copy_and_move, updates, by_hand]
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--image", default="localhost/min-node:latest")
+    ap.add_argument("scenes", nargs="*", metavar="SCENE", help=", ".join(f.__name__ for f in SCENES))
+    a = ap.parse_args()
+    chosen = [f for f in SCENES if not a.scenes or f.__name__ in a.scenes]
+    if not chosen:
+        sys.exit("no such scene")
+    if run("podman", "image", "exists", SYSTEMD_IMAGE, check=False).returncode != 0:
+        run("podman", "build", "-t", SYSTEMD_IMAGE, "-", stdin=SYSTEMD_CONTAINERFILE)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        release, key = Path(tmp) / "rel", Path(tmp) / "key"
+        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(key))
+        run(str(HERE / "release.sh"), str(release), str(key), a.image)
+        (release / "key.pub").write_text(Path(f"{key}.pub").read_text())
+
+        def play(scene) -> bool:
+            began, server = time.monotonic(), None
+            try:
+                server = Server(release)
+                said = scene(server)
+                print(f"ok   {scene.__name__} ({time.monotonic() - began:.0f} s): {said}", flush=True)
+                return True
+            except Exception as e:  # a scene's failure must not hide the others
+                print(f"FAIL {scene.__name__}: {type(e).__name__}: {e}", flush=True)
+                return False
+            finally:
+                if server:
+                    server.close()
+
+        # The scene with a terminal forks, so it runs before the threads start.
+        results = [play(f) for f in chosen if f is by_hand]
+        with ThreadPoolExecutor(3) as pool:
+            results += pool.map(play, [f for f in chosen if f is not by_hand])
+    print(f"{sum(results)}/{len(chosen)} scenes ok")
+    sys.exit(0 if all(results) else 1)
+
+
+if __name__ == "__main__":
+    main()

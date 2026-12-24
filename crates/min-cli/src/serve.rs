@@ -62,7 +62,8 @@ pub(crate) struct ServeArgs {
     /// The `n=` label of the link: who hands it out, not the node's name.
     #[arg(long)]
     label: Option<String>,
-    /// Print the link of the node in `--home` and exit, without running.
+    /// Print the link of the node in `--home`, with its QR on a terminal,
+    /// and exit without running.
     #[arg(long, default_value_t = false)]
     show_link: bool,
 }
@@ -190,6 +191,10 @@ pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
         let link = std::fs::read_to_string(home.link()).with_context(|| {
             format!("read {} — start the node once first", home.link().display())
         })?;
+        // TASK-876: the QR too, as a start shows it — on a terminal only.
+        if std::io::stderr().is_terminal() {
+            eprintln!("{}", super::render_link_qr(link.trim())?);
+        }
         println!("{}", link.trim());
         return Ok(());
     }

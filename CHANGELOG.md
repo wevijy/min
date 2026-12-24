@@ -17,6 +17,11 @@ a user or a packager would care about.
 
 ## [Unreleased]
 
+### Added
+
+- `deploy/install.sh` sets a node up on a server with one command: it asks one question, installs a service that survives a reboot, opens the firewall port and shows the QR. The `min-node` menu then shows the link, updates, copies the keys, moves the node, advises on protecting the server and removes it.
+- `min serve --show-link` shows the QR code as well as the link.
+
 ### Fixed
 
 - Scanning a node's QR code opens the same viewfinder as a contact card, not the old full-screen scanner, and says at once when the code is not a node's.
