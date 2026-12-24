@@ -1437,6 +1437,7 @@
     <string name="iface_preview_time_them">18:02</string>
     <string name="iface_preview_time_me">18:03</string>
     <string name="about_counters">Счётчики</string>
+    <string name="about_counters_note">Счёт не сбрасывается при перезапуске Min. В двух последних строках норма — ноль.</string>
     <string name="about_report_label">Отчёт об ошибке</string>
     <!-- TASK-809: постоянный адрес, только для разбора проблем -->
     <string name="about_address_label">Постоянный адрес</string>

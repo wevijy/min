@@ -1429,6 +1429,7 @@
     <string name="iface_preview_time_them">18:02</string>
     <string name="iface_preview_time_me">18:03</string>
     <string name="about_counters">Counters</string>
+    <string name="about_counters_note">The counts go on after Min restarts. In the last two rows zero is normal.</string>
     <string name="about_report_label">Bug report</string>
     <!-- TASK-809: the permanent address, for troubleshooting only -->
     <string name="about_address_label">Permanent address</string>

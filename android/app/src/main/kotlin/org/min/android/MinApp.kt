@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.min.android.diag.CounterTotals
 import org.min.android.di.AppContainer
 import org.min.android.diag.CrashLog
 import org.min.android.diag.DiagExits
@@ -238,6 +239,9 @@ class MinApp : Application() {
         sealedContactPrefs(prefs)
     }
 
+    /** TASK-875: the counters "About" shows, kept across restarts. */
+    val counterTotals = CounterTotals({ scalarPrefs.getString(KEY_COUNTERS) }, { putSealed(KEY_COUNTERS, it) })
+
     private fun putSealed(key: String, value: String?) {
         if (value == null) scalarPrefs.remove(key) else scalarPrefs.putString(key, value)
     }
@@ -338,6 +342,7 @@ class MinApp : Application() {
     /** Reset the holder (logout). The next access creates a fresh NodeApi. */
     fun resetNode() {
         synchronized(nodeApiLock) { _nodeApi = null }
+        counterTotals.clear()
         // TASK-548: a model read still waiting for the old key gives up.
         dekUnlocks.reset()
         // Logout, restore and its rollback all pass here: the voice of the
@@ -1149,6 +1154,7 @@ class MinApp : Application() {
         const val KEY_INTERNET_CHOSEN = "internet_chosen" // TASK-690 (no default: asked at onboarding)
         const val KEY_NODE_ADDRS = "node_addresses" // NET-REDESIGN (newline list)
         const val KEY_NODE_ROADS = "node_roads" // TASK-776 (sealed lines node|network\thost:port)
+        const val KEY_COUNTERS = "counter_totals" // TASK-875 (sealed)
         const val KEY_ACTIVE_NODES = "active_nodes" // several active nodes (newline list)
         const val KEY_NODE_STOPPED = "node_stopped_by_user" // TASK-428 (default OFF)
         const val KEY_NOTIF_CONTENT = "notif_content" // TASK-428 (default NOTHING)
@@ -1179,6 +1185,7 @@ class MinApp : Application() {
             KEY_NODE_ADDRS,
             KEY_NODE_ROADS,
             KEY_ACTIVE_NODES,
+            KEY_COUNTERS,
             RecoverySession.KEY_RECOVERY_BLOB,
             DiagJournal.KEY_SECRET,
         )

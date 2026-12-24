@@ -31,11 +31,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.BuildConfig
 import org.min.android.R
+import org.min.android.diag.Counters
 import org.min.android.diag.DiagJournal
 import org.min.android.service.notice
 import org.min.android.ui.components.DialogGhostButton
@@ -70,16 +75,23 @@ import org.min.android.ui.verify.addressLines
 fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
     val ctx = LocalContext.current
 
-    // PROD-OBS-CRASH Part 2: a snapshot of the node's lifetime counters (rx/tx/dropped/
-    // spooled) for on-device diagnosis of silent loss (FT-net4-2/7). The read is
-    // cheap (atomics, no I/O) — a snapshot at the moment the screen opens.
-    // TASK-213: but the first FFI touch can build the whole NodeApi, so the
-    // snapshot is taken off the main thread.
-    val metrics by produceState<uniffi.min_ffi.NodeMetrics?>(null) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                (ctx.applicationContext as org.min.android.MinApp).nodeRepository.metrics()
-            }.getOrNull()
+    // PROD-OBS-CRASH Part 2: the node's lifetime counters (rx/tx/dropped/
+    // spooled) for on-device diagnosis of silent loss (FT-net4-2/7).
+    // TASK-875: totals across restarts, re-read while the screen is in view.
+    // TASK-213: the first FFI touch can build the whole NodeApi, so the
+    // read is off the main thread.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val counters by produceState<Counters?>(null, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val app = ctx.applicationContext as org.min.android.MinApp
+                        app.counterTotals.take(Counters.of(app.nodeRepository.metrics()))
+                    }.getOrNull()
+                }?.let { value = it }
+                delay(COUNTERS_REFRESH_MS)
+            }
         }
     }
 
@@ -139,17 +151,18 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
             }
             // PROD-OBS-CRASH Part 2: lifetime counters (diagnosis of silent
             // loss). `null` (NodeApi unavailable) ⇒ the block is hidden.
-            metrics?.let { m ->
+            counters?.let { m ->
                 SettingsGroup(
                     modifier = Modifier.settingTag(Setting.COUNTERS),
                     label = stringResource(R.string.about_counters),
+                    footer = stringResource(R.string.about_counters_note),
                     dividerInset = MinSpacing.s16,
                 ) {
-                    InfoRow(stringResource(R.string.about_metric_rx), m.rxMessages.toString())
-                    InfoRow(stringResource(R.string.about_metric_tx), m.txMessages.toString())
-                    InfoRow(stringResource(R.string.about_metric_spooled), m.spooledMessages.toString())
-                    InfoRow(stringResource(R.string.about_metric_dropped), m.droppedEvents.toString())
-                    InfoRow(stringResource(R.string.about_metric_ble_dropped), m.bleChunksDropped.toString())
+                    InfoRow(stringResource(R.string.about_metric_rx), m.rx.toString())
+                    InfoRow(stringResource(R.string.about_metric_tx), m.tx.toString())
+                    InfoRow(stringResource(R.string.about_metric_spooled), m.spooled.toString())
+                    InfoRow(stringResource(R.string.about_metric_dropped), m.dropped.toString())
+                    InfoRow(stringResource(R.string.about_metric_ble_dropped), m.bleDropped.toString())
                 }
             }
             // Licences: the way into the full list of bundled components with their
@@ -315,6 +328,9 @@ private fun AboutHeader() {
         )
     }
 }
+
+/** How often the counters are read again while "About" is open. */
+private const val COUNTERS_REFRESH_MS = 2_000L
 
 private val LogoTile = 68.dp
 private val LogoMark = 52.dp

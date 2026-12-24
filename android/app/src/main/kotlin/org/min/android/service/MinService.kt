@@ -63,6 +63,7 @@ import org.min.android.security.AnchorTags
 import org.min.android.security.AndroidKeystoreTagKey
 import org.min.android.security.NodeAnchorFile
 import org.min.android.di.AppContainer
+import org.min.android.diag.Counters
 import org.min.android.diag.DiagJournal
 import org.min.android.diag.DiagLineGate
 import org.min.android.diag.DiagState
@@ -807,8 +808,10 @@ class MinService : Service() {
                 if (stateGate.pass(state.key, DiagJournal.generation())) state.note()
             }
             delay(DIAG_METRICS_INTERVAL_MS)
-            val line = runCatching { DiagJournal.metricsLine(MinApp.from(this).nodeApi.metrics()) }
-                .getOrNull()
+            val metrics = runCatching { MinApp.from(this).nodeApi.metrics() }.getOrNull()
+            // TASK-875: "About" goes on counting from here after a restart.
+            metrics?.let { runCatching { MinApp.from(this).counterTotals.take(Counters.of(it)) } }
+            val line = metrics?.let(DiagJournal::metricsLine)
             if (line != null && gate.pass(line, DiagJournal.generation())) {
                 runCatching { diagNote("I", "metrics", line) }
             }
