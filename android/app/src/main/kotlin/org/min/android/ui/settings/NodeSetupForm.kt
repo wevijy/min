@@ -220,15 +220,21 @@ internal fun NodeSetupForm(
                 color = MaterialTheme.minColors.text2,
                 modifier = Modifier.padding(start = MinSpacing.s28, end = MinSpacing.s28, top = MinSpacing.s16),
             )
+            Text(
+                stringResource(R.string.node_setup_system),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.minColors.text2,
+                modifier = Modifier.padding(start = MinSpacing.s28, end = MinSpacing.s28, top = MinSpacing.s8),
+            )
         }
     }
 
     ServerFields(place, login, marks, actions.onEdit)
     MoreFields(place, login, marks, actions.onEdit)
     SetupButtons {
-        PillButton(stringResource(R.string.node_setup_go_on), send, Modifier.fillMaxWidth(), primary = true)
+        PillButton(stringResource(R.string.node_setup_go_on), send, Modifier.fillMaxWidth(), primary = true, enabled = published)
         // After a refusal the server's key may be confirmed already, and the password goes at once.
-        if (problem == null && state.stopped == null) {
+        if (published && problem == null && state.stopped == null) {
             Text(
                 stringResource(R.string.node_setup_go_on_hint),
                 style = MaterialTheme.typography.bodySmall,

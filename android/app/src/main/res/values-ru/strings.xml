@@ -1603,8 +1603,9 @@
     <string name="node_setup_entry">Поставить на свой сервер</string>
     <string name="node_setup_entry_body">Ссылки ещё нет? Min сам поставит узел на сервер, который вы арендуете.</string>
     <string name="node_setup_intro">Нужен арендованный сервер с Linux. Min войдёт на него, установит узел и добавит его в ваш список.</string>
+    <string name="node_setup_system">Ещё не выбрали систему? Берите Debian 13 или Ubuntu 26.04: они лучше всего защищают вход.</string>
     <string name="node_setup_unpublished">Устанавливать пока нечего</string>
-    <string name="node_setup_unpublished_body">Первая сборка узла ещё не вышла. Min проверит сервер и войдёт на него, но на этом установка остановится.</string>
+    <string name="node_setup_unpublished_body">Первая сборка узла ещё не вышла. До неё Min не входит на сервер и не отправляет пароль.</string>
     <string name="node_setup_host">Адрес сервера</string>
     <string name="node_setup_host_hint">IP-адрес или имя из письма хостинга</string>
     <string name="node_setup_user">Логин</string>
@@ -1651,6 +1652,7 @@
     <string name="node_setup_back_to_form">Вернуться к форме</string>
     <string name="node_setup_old_title">На сервере старая программа входа</string>
     <string name="node_setup_old_body">Она не защищает соединение от компьютеров будущего: кто запишет его сегодня, сможет прочесть через годы. При проверке ни логин, ни пароль не отправляются.</string>
+    <string name="node_setup_old_reinstall">Если сервер новый и пустой, лучше переустановить на нём систему: выберите у хостинга Debian 13 или Ubuntu 26.04.</string>
     <string name="node_setup_old_password">Если продолжите с паролем, смените его на сервере после установки.</string>
     <string name="node_setup_old_key">Вы входите по ключу, а он не отправляется и раскрыт не будет. По этому соединению пройдут ссылка узла и пароль для sudo, если он есть.</string>
     <string name="node_setup_old_go_on">Всё равно продолжить</string>

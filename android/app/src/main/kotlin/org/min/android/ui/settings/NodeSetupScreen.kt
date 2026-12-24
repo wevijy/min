@@ -91,6 +91,7 @@ internal fun NodeSetupFlow(
     keepMailOn: (String?) -> Unit,
     onBack: () -> Unit,
     onOpenNode: (String) -> Unit,
+    published: Boolean = NODE_RELEASE_PUBLISHED,
 ) {
     val state by setup.state.collectAsState()
     val place by setup.place.collectAsState()
@@ -125,6 +126,7 @@ internal fun NodeSetupFlow(
         login = login,
         ping = ping,
         mailHere = mailId?.let(isMailOn),
+        published = published,
         actions = NodeSetupActions(
             onBack = onBack,
             onEdit = setup::edit,
@@ -287,6 +289,7 @@ private fun OldServerPage(login: NodeLoginInput, actions: NodeSetupActions) {
         stringResource(R.string.node_setup_old_title),
         stringResource(R.string.node_setup_old_body),
         *listOfNotNull(
+            R.string.node_setup_old_reinstall,
             R.string.node_setup_old_key.takeIf { login.byKey },
             R.string.node_setup_old_password.takeIf { login.sendsPassword },
         ).map { stringResource(it) }.toTypedArray(),

@@ -8,6 +8,7 @@ import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -56,6 +57,7 @@ class NodeSetupPageTest {
     }, server = server)
     private var open by mutableStateOf(true)
     private var left = 0
+    private var published = true
     private val registry = SaveableStateRegistry(null) { true }
 
     private fun s(id: Int, vararg args: Any) = RuntimeEnvironment.getApplication().getString(id, *args)
@@ -64,7 +66,7 @@ class NodeSetupPageTest {
         CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
             MinTheme {
                 rememberSaveable { "control" }
-                if (open) NodeSetupFlow(setup, { false }, {}, onBack = { left++ }, onOpenNode = {})
+                if (open) NodeSetupFlow(setup, { false }, {}, onBack = { left++ }, onOpenNode = {}, published = published)
             }
         }
     }
@@ -99,6 +101,20 @@ class NodeSetupPageTest {
         press(R.string.node_setup_done)
         assertEquals(1, left)
         assertEquals(NodeSetupState.Form(), setup.state.value)
+    }
+
+    /** Before the first release there is nothing to log in for, so no password leaves the phone. */
+    @Test
+    fun nothing_is_sent_before_the_first_release() {
+        published = false
+        show()
+        said(R.string.node_setup_unpublished)
+        type(R.string.node_setup_host, "203.0.113.7")
+        type(R.string.node_setup_password, SECRET)
+        compose.onNode(hasText(s(R.string.node_setup_go_on)) and hasClickAction()).performScrollTo().assertIsNotEnabled()
+        press(R.string.node_setup_go_on)
+        assertEquals(NodeSetupState.Form(), setup.state.value)
+        assertEquals(0, server.requests.size)
     }
 
     @Test
