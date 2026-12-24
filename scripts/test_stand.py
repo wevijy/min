@@ -163,6 +163,24 @@ class Screen(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("REFUSED", out.getvalue())
 
+    def test_android_11_names_the_top_activity_another_way(self):
+        min_, other = "u0 org.min.android/.MainActivity t1}", "u0 org.example.other/.Main t2}"
+        self.assertTrue(ui.min_is_top(f"  topResumedActivity=ActivityRecord{{1 {min_}\n"))
+        self.assertTrue(ui.min_is_top(f"    mResumedActivity: ActivityRecord{{1 {min_}\n  ResumedActivity: ActivityRecord{{1 {min_}\n"))
+        # Split screen: Min is resumed, but the top one is another app.
+        self.assertFalse(ui.min_is_top(f"  topResumedActivity=ActivityRecord{{2 {other}\n  ResumedActivity: ActivityRecord{{1 {min_}\n"))
+        self.assertFalse(ui.min_is_top(f"    mResumedActivity: ActivityRecord{{1 {min_}\n  ResumedActivity: ActivityRecord{{2 {other}\n"))
+        self.assertFalse(ui.min_is_top(""))
+
+    def test_on_a_phone_only_nodes_of_min_are_kept(self):
+        xml = (
+            '<hierarchy><node package="com.android.systemui" text="private"/>'
+            '<node package="org.min.android" text="a"><node package="org.min.android" text="b"/>'
+            '<node package="org.example.other" text="private"/></node></hierarchy>'
+        )
+        self.assertEqual([n[0]["text"] for n in ui.parse(xml, only=ui.PKG)], ["a", "b"])
+        self.assertEqual(len(ui.parse(xml)), 4)
+
     def test_phone_serials_are_always_guarded(self):
         self.assertTrue(ui.guarded("1A2B3C", any_fg=False))
         self.assertTrue(ui.guarded("192.168.1.5:5555", any_fg=False))

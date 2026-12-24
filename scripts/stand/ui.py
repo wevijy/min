@@ -34,8 +34,9 @@ Coordinates come from `uiautomator dump` bounds (the screenshot is scaled,
 AGENTS.md §Gotchas).
 
 Personal phones (TASK-821 plan §1.1): before every dump the script checks that
-Min is the top resumed activity, counting on the phone so that only a number
-leaves it; when it is not, nothing is dumped and the exit code is 3. Emulator
+Min is the top resumed activity, and the phone hides the name of any other app
+before it answers; when Min is not on top, nothing is dumped and the exit code
+is 3. Of a dump only Min's own nodes are kept. Emulator
 serials (`emulator-*`) skip the check unless STAND_STRICT_FG=1, so a scene can
 tap a system permission dialog there; `--any-foreground` is refused on any
 other serial.
@@ -143,14 +144,14 @@ def center(b: str):
     return (x1 + x2) // 2, (y1 + y2) // 2
 
 
-def parse(xml: str):
-    """`[(attrs, parent_index)]` in document order."""
+def parse(xml: str, only: str = ""):
+    """`[(attrs, parent_index)]` in document order; with `only`, that package's nodes alone."""
     root = ET.fromstring(xml)
     nodes = []
 
     def walk(el, parent):
         idx = parent
-        if el.tag == "node":
+        if el.tag == "node" and only in ("", el.get("package")):
             nodes.append((dict(el.attrib), parent))
             idx = len(nodes) - 1
         for ch in el:
@@ -171,10 +172,26 @@ def adb(serial, *args, **kw):
     return subprocess.run([ADB, "-s", serial, *args], capture_output=True, text=True, **kw)
 
 
+def min_is_top(records: str) -> bool:
+    """Whether the top resumed activity is Min's.
+
+    Android 11 has no `topResumedActivity`; there it is the bare
+    `ResumedActivity:` line, which later versions print too, for less.
+    """
+    lines = [ln.strip() for ln in records.splitlines()]
+    top = [ln for ln in lines if ln.startswith("topResumedActivity")]
+    top = top or [ln for ln in lines if ln.startswith("ResumedActivity:")]
+    return any(f" {PKG}/" in ln for ln in top)
+
+
 def min_on_top(serial) -> int:
-    """How many top-resumed records are Min's; counted on the device."""
-    out = adb(serial, "shell", f"dumpsys activity activities | grep -c 'topResumedActivity.*{PKG}'").stdout
-    return int(out.strip() or 0)
+    """1 when Min is on top. The phone hides every other app's name before it answers."""
+    keep = (
+        f"s/^( *[A-Za-z]*ResumedActivity[=:]).* {PKG}[/].*/\\1 {PKG}\\//p; t; "
+        "s/^( *[A-Za-z]*ResumedActivity[=:]).*/\\1 other/p"
+    )
+    out = adb(serial, "shell", f"dumpsys activity activities | sed -nE '{keep}'").stdout
+    return int(min_is_top(out))
 
 
 DUMP_PATH = "/data/local/tmp/min-ui.xml"
@@ -187,7 +204,8 @@ def guarded(serial, any_fg: bool) -> bool:
 
 
 def dump(serial, any_fg=False):
-    if guarded(serial, any_fg) and min_on_top(serial) == 0:
+    own = guarded(serial, any_fg)
+    if own and min_on_top(serial) == 0:
         print("NOT FOREGROUND: Min is not the top activity, nothing dumped")
         sys.exit(3)
     # The dump holds Min's screen (names, message text): keep it out of shared
@@ -197,7 +215,7 @@ def dump(serial, any_fg=False):
             adb(serial, "shell", "uiautomator", "dump", DUMP_PATH)
             x = adb(serial, "exec-out", "cat", DUMP_PATH).stdout
             if "<hierarchy" in x:
-                return parse(x[x.index("<?xml") if "<?xml" in x else 0:])
+                return parse(x[x.index("<?xml") if "<?xml" in x else 0:], only=PKG if own else "")
             time.sleep(0.5)
         return []
     finally:
