@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.service
 
+import android.content.Context
 import javax.crypto.spec.SecretKeySpec
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -12,6 +15,8 @@ import org.min.android.di.AppContainer
 import org.min.android.security.PrefSealer
 import org.min.android.security.cachedMasterKey
 import org.min.android.security.forgetMasterKey
+import org.min.android.store.ContactStore
+import org.min.android.security.sealedContactPrefs
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.shadows.ShadowLooper
@@ -84,6 +89,35 @@ class ContactNotNearbyReduceTest {
             assertEquals(listOf(anya to "Аня"), vm.state.value.nearby.map { it.hashHex to it.name })
         } finally {
             requests.settle(anya)
+        }
+    }
+
+    /**
+     * TASK-873: the service keeps a profile before the screens hear of it, so
+     * the screens' own keeping finds nothing new. The request shows the name
+     * all the same, and not only after some later event.
+     */
+    @Test
+    fun a_request_shows_the_name_the_service_kept_first() {
+        val requests = AppContainer.requests
+        val app = RuntimeEnvironment.getApplication() as MinApp
+        val prefs = app.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
+        val serviceBook = ContactStore(sealedContactPrefs(prefs))
+        val vm = NodeViewModel(app)
+        ShadowLooper.idleMainLooper()
+        try {
+            requests.onEvent(NodeEvent.ContactRequest(misha))
+            ShadowLooper.idleMainLooper()
+            fun shown() = vm.state.value.requests.map { it.name }
+            assertEquals("control: the request is shown, unnamed", 1, shown().size)
+            assertFalse("Миша" in shown())
+
+            val profile = NodeEvent.ProfileReceived(misha, "Миша", "", 1_000)
+            assertTrue("the service", keepPeerProfile(serviceBook, profile))
+            vm.reduce(profile)
+            assertEquals(listOf("Миша"), shown())
+        } finally {
+            requests.settle(misha)
         }
     }
 }

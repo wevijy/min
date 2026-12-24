@@ -1223,12 +1223,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             is NodeEvent.ProfileReceived -> {
                 // TASK-619: a contact's name and status over the pair (the
                 // service keeps them in the background too; the later wins).
+                // TASK-873: the service mostly keeps it first, and nothing is
+                // new here then: the rows take the name known now either way.
                 val peer = ev.peerHashHex
-                if (keepPeerProfile(contactStore, ev)) {
-                    chatMap[peer]?.let { chatMap[peer] = it.copy(name = nameFor(peer)) }
-                    contacts.refreshContacts()
-                    publish()
-                }
+                keepPeerProfile(contactStore, ev)
+                chatMap[peer]?.let { chatMap[peer] = it.copy(name = nameFor(peer)) }
+                contacts.refreshContacts()
+                publish()
             }
             is NodeEvent.AvatarReceived -> {
                 // MSGR-PROFILE: the contact's photo lives in their card, not in
