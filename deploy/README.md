@@ -36,7 +36,11 @@ runs the node: alone it is a menu, with a word it does the thing at once:
 | `min-node remove` | remove the node |
 
 Without questions: `sudo bash install.sh --yes --role mail --file ./min`; the
-link is all that goes to stdout. If the hosting has a firewall of its own,
+link is all that goes to stdout. An installation cut short by a lost connection
+goes on to the end; stopped any other way, it leaves nothing behind. Run again
+on a server that has a node, it gives that node's link. `--machine` is for a
+program that starts it: stdout then has a line for every step, for each piece
+of advice and for the reason of a failure. If the hosting has a firewall of its own,
 open the port in its panel too. The three ways below do without the script.
 
 ## 1. Just the program

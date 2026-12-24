@@ -225,6 +225,155 @@ def updates(s: Server) -> str:
     return "the same, an older release, a new script, an older and a broken version; the node goes on with the old one"
 
 
+# A program of the server that waits at the wanted moment: `/at-NAME` tells
+# that the install has reached it, `/go-NAME` lets it go on.
+STOP_AT = """
+cat > /usr/local/sbin/{prog} << 'END'
+#!/bin/sh
+case "$*" in *{word}*) if [ -e /stop-{name} ]; then rm /stop-{name}; : > /at-{name}
+  while [ ! -e /go-{name} ]; do sleep 0.1; done; fi ;; esac
+exec /usr/bin/{prog} "$@"
+END
+chmod +x /usr/local/sbin/{prog}; : > /stop-{name}
+"""
+LEFT = ("ls -d /usr/local/lib/min-node /usr/local/bin/min-node /etc/min-node "
+        "/etc/systemd/system/min-node.service /var/lib/private/min-node 2>/dev/null")
+
+
+def stop_at(s: Server, name: str) -> None:
+    prog, word = {"download": ("curl", "min-linux"), "start": ("systemctl", "restart")}[name]
+    s.sh(f"rm -f /at-{name} /go-{name}; " + STOP_AT.format(prog=prog, word=word, name=name))
+
+
+def wait_for(s: Server, test: str, secs: float = 40) -> None:
+    done = s.sh(f"for _ in $(seq {int(secs * 10)}); do if {test}; then exit 0; fi; sleep 0.1; done; exit 1", check=False)
+    assert done.returncode == 0, f"never came: {test}\n{s.sh('cat /out /err 2>/dev/null', check=False).stdout}"
+
+
+def start_over_ssh(s: Server, flags: str) -> None:
+    """The install as the app runs it: a command of an SSH session, no terminal."""
+    s.sh("[ -e /root/.ssh/id ] || { mkdir -p -m 700 /root/.ssh; ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/id; "
+         "cp /root/.ssh/id.pub /root/.ssh/authorized_keys; systemctl start ssh; }")
+    s.sh("rm -f /out /err; setsid ssh -i /root/.ssh/id -o StrictHostKeyChecking=no -o BatchMode=yes root@127.0.0.1 "
+         f"\"MIN_NODE_URL=file:///rel MIN_NODE_KEY='{s.key}' bash /rel/install.sh install --host {HOST} {flags}\" "
+         "> /out 2> /err < /dev/null & echo $! > /client")
+
+
+def client_killed(s: Server) -> str:
+    """The phone loses the server in the middle: the install still ends whole."""
+    for stage in ("download", "start"):
+        stop_at(s, stage)
+        start_over_ssh(s, "--yes --role relay")
+        wait_for(s, f"[ -e /at-{stage} ]")
+        s.sh("kill -9 $(cat /client)")
+        wait_for(s, "! pgrep -f '^sshd.*root@notty' > /dev/null")
+        assert s.sh("cat /out").stdout == "", "control: the client died before the link"
+        s.sh(f": > /go-{stage}")
+        wait_for(s, "! pgrep -f '[i]nstall.sh install' > /dev/null")
+        assert s.active(), f"cut at {stage}: half an install"
+        again = s.install()
+        assert again.stdout.strip() == s.link(), again.stdout
+        s.sh("min-node remove --yes --purge")
+    return "the client killed at the download and at the start; both ended whole, the next run gives the link"
+
+
+def installer_killed(s: Server) -> str:
+    """Stopped, it cleans up; killed outright, the next run does."""
+    s.sh("ufw allow 22/tcp && ufw --force enable")
+    stop_at(s, "start")
+    start_over_ssh(s, "--yes --role relay")
+    wait_for(s, "[ -e /at-start ]")
+    assert s.sh(LEFT, check=False).stdout.count("\n") == 4, "control: it is half done"
+    s.sh("pkill -TERM -f '^bash /rel/install.sh'; : > /go-start")
+    wait_for(s, "! pgrep -f '[i]nstall.sh install' > /dev/null")
+    left = s.sh(LEFT, check=False).stdout
+    assert left == "", f"left behind: {left}"
+    stop_at(s, "start")
+    start_over_ssh(s, "--yes --role relay --port 7001")
+    wait_for(s, "[ -e /at-start ]")
+    s.sh("pkill -KILL -f '[i]nstall.sh install'; pkill -KILL -f 'sbin/[s]ystemctl'")
+    assert s.sh(LEFT, check=False).stdout.count("\n") == 4, "control: killed half done"
+    link = s.install("--yes --role mail --port 7002").stdout.strip()
+    assert port_of(link) == "7002" and "&id=" in link and s.active(), link
+    # Kept keys: a port that failed is not remembered with them.
+    s.sh("min-node remove --yes")
+    taken = s.install("--yes --role mail --port 22", check=False)
+    assert taken.returncode != 0 and "did not start" in taken.stderr, taken.stderr
+    assert s.install("--yes --role mail").stdout.strip() == link and s.active(), "the kept keys are stuck on port 22"
+    return "TERM leaves nothing; after KILL the next install starts anew with its own settings"
+
+
+def again(s: Server) -> str:
+    """A second install gives the link of the node that is there."""
+    link = s.install("--yes --role mail").stdout
+    second = s.install("--yes --role relay")
+    assert second.stdout == link and link.count("\n") == 1, second.stdout
+    assert "already installed" in second.stderr, second.stderr
+    s.sh("systemctl stop min-node")
+    assert not s.active(), "control: the node is stopped"
+    assert s.install().stdout == link and s.active(), "a stopped node was not started"
+    s.sh("min-node remove --yes --purge")
+    # Two at once: the second waits for the first.
+    stop_at(s, "start")
+    start_over_ssh(s, "--yes --role relay")
+    wait_for(s, "[ -e /at-start ]")
+    s.sh(f"MIN_NODE_URL=file:///rel MIN_NODE_KEY='{s.key}' setsid bash /rel/install.sh install --yes "
+         f"--host {HOST} > /out2 2> /err2 < /dev/null & sleep 2; : > /go-start")
+    wait_for(s, "[ -s /out ] && [ -s /out2 ]")
+    first, second = s.sh("cat /out").stdout, s.sh("cat /out2").stdout
+    assert first == second == s.link() + "\n" and s.active(), (first, second)
+    said = s.sh("cat /err2").stdout
+    assert "waiting for it" in said and "already installed" in said, f"it did not wait: {said}"
+    return "the same link; a stopped node is started; of two at once the second waits"
+
+
+def machine(s: Server) -> str:
+    """--machine: events on stdout, and every refusal by its name."""
+    def lines(flags: str, key: str | None = None, lang: str = "ru") -> list[str]:
+        done = s.install(f"--machine --lang {lang} {flags}", key, check=False)
+        said = done.stdout.splitlines()
+        assert said[0] == "min-node 1" and (done.returncode == 0) == (said[-1] == "done"), done.stdout
+        return said[1:]
+
+    def refuses(name: str, said: list[str]) -> None:
+        assert said[-1] == f"error {name}" and sum(l.startswith("error") for l in said) == 1, (name, said)
+        left = s.sh(LEFT, check=False).stdout
+        assert left == "", f"left behind: {left}"
+
+    refuses("no-release", lines("", key=""))
+    refuses("usage", lines("--role wrong"))
+    refuses("usage", lines("--port 99999"))
+    program = "/rel/min-linux-$(uname -m)"
+    s.sh(f"cp {program} /good; printf x >> {program}")
+    refuses("checksum", lines(""))
+    s.sh(f"rm {program}")
+    refuses("download", lines(""))
+    s.sh(f"cp /good {program}; cp /rel/SHA256SUMS /sums; echo >> /rel/SHA256SUMS")
+    refuses("signature", lines(""))
+    s.sh("cp /sums /rel/SHA256SUMS; printf '#!/bin/sh\\nexit 1\\n' > /bad; systemctl start ssh")
+    refuses("does-not-run", lines("--file /bad"))
+    refuses("start", lines("--port 22"))
+    s.sh("printf '#!/bin/sh\\necho riscv64\\n' > /usr/local/sbin/uname; chmod +x /usr/local/sbin/uname")
+    refuses("arch", lines(""))
+    s.sh("rm /usr/local/sbin/uname; useradd -m nobody2")
+    assert s.sh("su nobody2 -c 'bash /rel/install.sh install --machine'", check=False).stdout == "min-node 1\nerror root\n"
+
+    said = lines("--role mail")
+    assert [l for l in said if l.startswith("step")] == ["step download", "step verify", "step start", "step firewall"], said
+    assert f"link {s.link()}" in said and not any(l.startswith("already") for l in said), said
+    advice = [l for l in said if l.startswith("advice")]
+    port = port_of(s.link())
+    assert advice[:3] == ["advice ssh password", "advice guessing open pkg=apt",
+                          f"advice firewall off pkg=apt ssh_port=22 node_port={port}"], advice
+    assert not any(ord(c) > 126 or ord(c) < 32 for l in said for c in l), said
+    twice = lines("--role relay", lang="en")
+    assert twice[0] == "already mail" and f"link {s.link()}" in twice, twice
+    s.sh("printf 'PasswordAuthentication no\\n' > /etc/ssh/sshd_config.d/00-a.conf; ufw allow 22/tcp; ufw --force enable")
+    alone = s.sh("min-node protect --machine").stdout.splitlines()
+    assert alone[:3] == ["min-node 1", "advice ssh key", "advice firewall on"], alone
+    return f"10 refusals by name, nothing left by any; {len(said)} lines of an install, {len(advice)} of them advice"
+
+
 def by_hand(s: Server) -> str:
     """The questions, the QR and the menu, on a real terminal."""
     script = (f"MIN_NODE_URL=file:///rel MIN_NODE_KEY='{s.key}' "
@@ -267,7 +416,8 @@ def by_hand(s: Server) -> str:
     return "language, one question, the address behind NAT, QR, the menu"
 
 
-SCENES = [install_and_reboot, tampered, settings, copy_and_move, updates, by_hand]
+SCENES = [install_and_reboot, tampered, settings, copy_and_move, updates, client_killed, installer_killed,
+          again, machine, by_hand]
 
 
 def trial_release(out: Path, key: Path, image: str) -> None:

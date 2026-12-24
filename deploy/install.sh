@@ -13,7 +13,8 @@
 #
 # A downloaded build runs only after its checksum is found in SHA256SUMS and
 # that file carries a signature of the release key below. The words go to
-# stderr; stdout carries the node's link and nothing else.
+# stderr; stdout carries the node's link and nothing else. With --machine it
+# carries lines for a program instead (plans/node-install-from-app.md §3).
 # pipefail: hence `grep > /dev/null` below and no `grep -q` after a pipe — it
 # leaves early, and the writer dies of SIGPIPE.
 set -euo pipefail
@@ -38,9 +39,15 @@ SERVICE=min-node
 UNIT="/etc/systemd/system/$SERVICE.service"
 # How long a started node may take to answer on its port.
 START_WAIT_SECS=30
+# One installation at a time; a second one waits this long for the first.
+LOCK=/run/min-node-install.lock
+LOCK_WAIT_SECS=300
 
 UI=en
 ASSUME_YES=0
+MACHINE=0
+# 1 while an installation has put something in place and has not ended.
+UNFINISHED=0
 FILE=""
 FILE_SHA256=""
 ROLE=""
@@ -53,8 +60,30 @@ WORK=""
 # ---- words ------------------------------------------------------------
 
 t() { if [ "$UI" = ru ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
-say() { t "$1" "$2" >&2; echo >&2; }
-die() { printf '\n' >&2; say "Error: $1" "Ошибка: $2"; exit 1; }
+# Nobody may be listening any more; that is no reason to stop.
+say() { { t "$1" "$2"; echo; } >&2 || true; }
+
+# A line for the program that started this, on the real stdout (8): it reaches
+# there from a `$(…)` too.
+event() { [ "$MACHINE" = 0 ] || printf '%s\n' "$1" >&8 || true; }
+
+# die EN RU [NAME]: the name of the reason is for a program and never changes.
+die() {
+  printf '\n' >&2 || true
+  say "Error: $1" "Ошибка: $2"
+  event "error ${3:-other}"
+  [ -z "$WORK" ] || : > "$WORK/said"
+  exit 1
+}
+
+# Whatever ends the script: an installation cut short is taken back whole.
+finish() {
+  local rc=$?
+  trap '' HUP INT TERM PIPE
+  if [ "$UNFINISHED" = 1 ]; then clean_up; fi || true
+  [ $rc = 0 ] || [ -e "$WORK/said" ] || event "error other"
+  rm -rf "$WORK"
+}
 
 # The script itself may come through a pipe, so answers are read from the
 # terminal and never from stdin.
@@ -92,16 +121,16 @@ conf_set() { # conf_set NAME VALUE
   mv "$CONF.new" "$CONF"
 }
 
-check_role() { case "$1" in relay | mail) ;; *) die "the role is relay or mail" "роль — relay или mail" ;; esac; }
+check_role() { case "$1" in relay | mail) ;; *) die "the role is relay or mail" "роль — relay или mail" usage ;; esac; }
 check_port() {
   [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 65535 ] ||
-    die "the port is a number from 1 to 65535" "порт — число от 1 до 65535"
+    die "the port is a number from 1 to 65535" "порт — число от 1 до 65535" usage
 }
 check_host() {
   # It becomes an argument of the service: no spaces, no leading dash.
   local shape='^[][A-Za-z0-9:][][A-Za-z0-9.:_-]*$'
   [[ "$1" =~ $shape ]] ||
-    die "this is not an IP address or a domain name: $1" "это не IP-адрес и не домен: $1"
+    die "this is not an IP address or a domain name: $1" "это не IP-адрес и не домен: $1" usage
 }
 
 # The service reads its flags from here; `min serve` remembers the rest.
@@ -134,15 +163,15 @@ fetch() { # fetch URL FILE
   elif command -v wget > /dev/null; then
     wget -q -T 15 -O "$2" "$1"
   else
-    die "curl or wget is needed" "нужен curl или wget"
-  fi || die "could not download $1" "не скачалось: $1"
+    die "curl or wget is needed" "нужен curl или wget" no-tool
+  fi || die "could not download $1" "не скачалось: $1" download
 }
 
 arch() {
   case "$(uname -m)" in
     x86_64 | amd64) echo x86_64 ;;
     aarch64 | arm64) echo aarch64 ;;
-    *) die "there is no build for $(uname -m)" "для $(uname -m) сборки нет" ;;
+    *) die "there is no build for $(uname -m)" "для $(uname -m) сборки нет" arch ;;
   esac
 }
 
@@ -152,14 +181,14 @@ check_sum() { # check_sum FILE EXPECTED
   local got; got="$(sha256sum "$1" | cut -d' ' -f1)"
   [ -n "$2" ] && [ "$got" = "$2" ] ||
     die "the checksum of the file does not match, nothing is installed" \
-      "контрольная сумма файла не совпала, ничего не установлено"
+      "контрольная сумма файла не совпала, ничего не установлено" checksum
 }
 
 # The program to install in $WORK/min, and this script in $WORK/install.sh
 # when there is one: from --file, or downloaded and checked.
 get_program() {
   if [ -n "$FILE" ]; then
-    [ -f "$FILE" ] || die "no such file: $FILE" "нет такого файла: $FILE"
+    [ -f "$FILE" ] || die "no such file: $FILE" "нет такого файла: $FILE" usage
     cp -- "$FILE" "$WORK/min"
     [ -z "$FILE_SHA256" ] || check_sum "$WORK/min" "$FILE_SHA256"
     # Run as `bash install.sh`, the script is a file; from a pipe it is not.
@@ -167,26 +196,28 @@ get_program() {
   else
     [ -n "$RELEASE_URL" ] && [ -n "$RELEASE_KEY" ] ||
       die "there are no published builds yet; build the program (deploy/README.md) and pass --file ./min" \
-        "готовых сборок пока нет; соберите программу (deploy/README.ru.md) и укажите --file ./min"
+        "готовых сборок пока нет; соберите программу (deploy/README.ru.md) и укажите --file ./min" no-release
     command -v ssh-keygen > /dev/null ||
       die "ssh-keygen is needed to check the signature (package openssh-client)" \
-        "для проверки подписи нужен ssh-keygen (пакет openssh-client)"
+        "для проверки подписи нужен ssh-keygen (пакет openssh-client)" no-tool
     local name; name="min-linux-$(arch)"
     say "Downloading…" "Скачиваю…"
+    event "step download"
     fetch "$RELEASE_URL/SHA256SUMS" "$WORK/SHA256SUMS"
     fetch "$RELEASE_URL/SHA256SUMS.sig" "$WORK/SHA256SUMS.sig"
     printf '%s %s\n' "$SIGN_IDENTITY" "$RELEASE_KEY" > "$WORK/signers"
     ssh-keygen -Y verify -f "$WORK/signers" -I "$SIGN_IDENTITY" -n "$SIGN_NAMESPACE" \
       -s "$WORK/SHA256SUMS.sig" < "$WORK/SHA256SUMS" > /dev/null 2>&1 ||
       die "the signature of the release is wrong, nothing is installed" \
-        "подпись сборки неверна, ничего не установлено"
+        "подпись сборки неверна, ничего не установлено" signature
     # The signed number of the release: an old one, signed as rightly as the
     # new, must not bring an old hole back.
     RELEASE="$(awk '$1 == "release" { print $2 }' "$WORK/SHA256SUMS")"
-    [[ "$RELEASE" =~ ^[0-9]{1,18}$ ]] || die "the release has no number" "у выпуска нет номера"
+    [[ "$RELEASE" =~ ^[0-9]{1,18}$ ]] || die "the release has no number" "у выпуска нет номера" signature
     [ "$RELEASE" -ge "$(conf_get RELEASE | grep . || echo 0)" ] ||
-      die "this release is older than the installed one" "этот выпуск старше установленного"
+      die "this release is older than the installed one" "этот выпуск старше установленного" old-release
     fetch "$RELEASE_URL/$name" "$WORK/min"
+    event "step verify"
     check_sum "$WORK/min" "$(listed_sum "$name")"
     fetch "$RELEASE_URL/install.sh" "$WORK/install.sh"
     check_sum "$WORK/install.sh" "$(listed_sum install.sh)"
@@ -194,7 +225,7 @@ get_program() {
   fi
   chmod 755 "$WORK/min"
   version_of "$WORK/min" > /dev/null ||
-    die "this file does not run on this server" "этот файл не запускается на этом сервере"
+    die "this file does not run on this server" "этот файл не запускается на этом сервере" does-not-run
 }
 
 version_of() { "$1" --version 2> /dev/null | awk '{ print $2 }' | grep .; }
@@ -316,8 +347,7 @@ start_or_die() {
     say "This server does not know its own public address (it is behind NAT)." \
       "Сервер не знает своего внешнего адреса (он за NAT)."
     if ! interactive; then
-      remove_files
-      die "pass --host <address of the server>" "укажите --host <адрес сервера>"
+      die "pass --host <address of the server>" "укажите --host <адрес сервера>" needs-host
     fi
     ask "Its IP address or domain, as in the hosting panel: " "Его IP-адрес или домен, как в панели хостинга: "
     check_host "$REPLY"
@@ -326,11 +356,9 @@ start_or_die() {
     rc=0
     start_node || rc=$?
   fi
-  [ $rc = 0 ] || {
-    remove_files
+  [ $rc = 0 ] ||
     die "the node did not start, nothing is left installed; its log is above" \
-      "узел не запустился, установка отменена; его журнал выше"
-  }
+      "узел не запустился, установка отменена; его журнал выше" start
 }
 
 # Everything the installation put here, except the node's own directory.
@@ -340,6 +368,21 @@ remove_files() {
   systemctl daemon-reload
   rm -rf "$LIB_DIR" "$CONF_DIR"
   rm -f "$CMD"
+}
+
+# After an installation that did not end. The node remembers its port, so a bad
+# one must not stay: a new node goes with its directory, kept keys get back the
+# port they had.
+clean_up() {
+  local was port; was="$(conf_get INSTALLING)"; port="$(conf_get KEPT_PORT)"
+  close_port
+  remove_files
+  if [ "$was" = new ]; then
+    rm -rf "$STATE_REAL"
+    rm -f "$STATE"
+  elif [ -n "$port" ]; then
+    printf '%s\n' "$port" > "$STATE_REAL/port"
+  fi
 }
 
 # ---- the firewall -----------------------------------------------------
@@ -367,11 +410,12 @@ open_port() {
   close_port
   [ -n "$fw" ] || return 0
   ! port_allowed "$fw" "$port" || return 0
+  # Written down first: cut between the two, the port is still closed later.
+  conf_set OPENED_PORT "$port"
   case "$fw" in
     ufw) ufw allow "$port/tcp" comment 'Min node' > /dev/null ;;
     firewalld) firewall-cmd --permanent --quiet --add-port="$port/tcp"; firewall-cmd --quiet --reload ;;
   esac
-  conf_set OPENED_PORT "$port"
   say "Opened port $port in $fw." "Порт $port открыт в $fw."
 }
 
@@ -390,12 +434,41 @@ close_port() {
 # ---- commands ---------------------------------------------------------
 
 installed() { [ -x "$BIN" ] && [ -f "$UNIT" ]; }
-need_installed() { installed || die "the node is not installed" "узел не установлен"; }
+need_installed() { installed || die "the node is not installed" "узел не установлен" not-installed; }
+
+works() { # the service is up and the node answers on its port
+  local port; port="$(link_port)"
+  systemctl is-active --quiet "$SERVICE" && [ -n "$port" ] && port_answers "$port"
+}
+
+# What an installation gives at the end, the first time and any other.
+give_link() {
+  if [ "$MACHINE" = 0 ]; then cmd_link; return; fi
+  event "link $("$BIN" serve --home "$STATE" --show-link 2> /dev/null)"
+  (cmd_protect) || true
+}
+
+already_installed() {
+  event "already $(conf_get ROLE)"
+  say "The node is already installed; its menu: min-node" "Узел уже установлен; его меню: min-node"
+  works || start_node ||
+    die "the node is installed but does not start; its log is above" \
+      "узел установлен, но не запускается; его журнал выше" start
+  give_link
+}
 
 cmd_install() {
-  if installed; then
-    die "the node is already installed; its menu: min-node" "узел уже установлен; его меню: min-node"
+  # Started by a program or over a line that broke, it goes on to the end: the
+  # next run then finds the node and gives its link.
+  interactive || trap '' HUP PIPE
+  exec 9> "$LOCK"
+  if ! flock -n 9; then
+    say "Another installation is running, waiting for it…" "Уже идёт другая установка, жду её…"
+    flock -w "$LOCK_WAIT_SECS" 9 || die "another installation is still running" "другая установка всё ещё идёт" busy
   fi
+  # Killed outright, the last one could not clean up after itself.
+  if [ -n "$(conf_get INSTALLING)" ]; then clean_up; fi
+  if installed; then already_installed; return; fi
   [ -z "$ROLE" ] || check_role "$ROLE"
   [ -z "$HOST" ] || check_host "$HOST"
   [ -z "$PORT" ] || check_port "$PORT"
@@ -405,6 +478,13 @@ cmd_install() {
   if [ -z "$ROLE" ]; then
     if yes_no y "Keep sealed messages for people who are offline?" \
       "Хранить запечатанные сообщения для тех, кто не в сети?"; then ROLE=mail; else ROLE=relay; fi
+  fi
+  UNFINISHED=1
+  if [ -d "$STATE_REAL" ]; then
+    conf_set INSTALLING kept
+    conf_set KEPT_PORT "$(cat "$STATE_REAL/port" 2> /dev/null || true)"
+  else
+    conf_set INSTALLING new
   fi
   conf_set UI "$UI"
   conf_set ROLE "$ROLE"
@@ -417,14 +497,18 @@ cmd_install() {
   write_args
   put_program
   write_unit
+  event "step start"
   start_or_die
+  event "step firewall"
   open_port
+  conf_set INSTALLING ""
+  UNFINISHED=0
   say "
 The node works and starts by itself after a reboot.
 Scan the code in Min: Settings → Network → Add node → QR." "
 Узел работает и сам запускается после перезагрузки.
 Отсканируйте код в Min: Настройки → Сеть → Добавить узел → QR."
-  cmd_link
+  give_link
   say "
 If the phone does not connect, open TCP port $(link_port) in the hosting panel.
 The node's menu: min-node. How to protect the server: min-node protect.
@@ -439,7 +523,7 @@ cmd_link() { need_installed; "$BIN" serve --home "$STATE" --show-link; }
 cmd_status() {
   need_installed
   local port role; port="$(link_port)"; role="$(conf_get ROLE)"
-  if systemctl is-active --quiet "$SERVICE" && [ -n "$port" ] && port_answers "$port"; then
+  if works; then
     say "The node works." "Узел работает."
   else
     say "The node does NOT work: min-node log" "Узел НЕ работает: min-node log"
@@ -616,25 +700,32 @@ cmd_protect() {
     "Защита сервера (ничего не меняю, только советы):"
 
   if [ -z "$ssh_conf" ]; then
+    event "advice ssh unknown"
     bad "SSH settings could not be read" "настройки SSH прочитать не удалось"
   elif printf '%s\n' "$ssh_conf" | grep -Ex '(passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication) yes' > /dev/null; then
+    event "advice ssh password"
     bad "SSH lets in by password: guessing robots try day and night. Set up a key, check that it lets you in, then:" \
       "SSH пускает по паролю: его круглосуточно подбирают роботы. Настройте вход по ключу, проверьте его, затем:"
     hint "printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication no\\n' > /etc/ssh/sshd_config.d/00-keys-only.conf && systemctl reload ssh || systemctl reload sshd"
     if systemctl is-active --quiet fail2ban || systemctl is-active --quiet crowdsec || systemctl is-active --quiet sshguard; then
+      event "advice guessing blocked"
       good "password guessing is blocked (fail2ban or the like)" "подбор пароля блокируется (fail2ban или подобное)"
     else
+      event "advice guessing open pkg=${pkg%% *}"
       bad "until then block the guessing with fail2ban:" "а до тех пор блокируйте подбор с fail2ban:"
       [ -z "$pkg" ] || hint "$pkg fail2ban && systemctl enable --now fail2ban"
     fi
   else
+    event "advice ssh key"
     good "SSH lets in by key only" "SSH пускает только по ключу"
   fi
 
   fw="$(firewall)"
   if [ -n "$fw" ]; then
+    event "advice firewall on"
     good "the firewall is on ($fw)" "файрвол включён ($fw)"
   else
+    event "advice firewall off pkg=${pkg%% *} ssh_port=$ssh_port node_port=$(link_port)"
     bad "ufw and firewalld are off. First let SSH in, or you lock yourself out:" \
       "ufw и firewalld выключены. Сначала разрешите SSH, иначе закроете вход себе:"
     if [ "$pkg" = "dnf install" ]; then
@@ -646,14 +737,18 @@ cmd_protect() {
   fi
 
   if systemctl is-enabled --quiet unattended-upgrades 2> /dev/null || systemctl is-enabled --quiet dnf-automatic.timer 2> /dev/null; then
+    event "advice updates auto"
     good "security updates install themselves" "обновления безопасности ставятся сами"
   else
+    event "advice updates manual pkg=${pkg%% *}"
     bad "security updates do not install themselves:" "обновления безопасности сами не ставятся:"
     if [ "$pkg" = "dnf install" ]; then hint "dnf install dnf-automatic && systemctl enable --now dnf-automatic.timer"
     else hint "${pkg:-apt install} unattended-upgrades && dpkg-reconfigure -plow unattended-upgrades"; fi
   fi
-  [ ! -e /var/run/reboot-required ] ||
+  if [ -e /var/run/reboot-required ]; then
+    event "advice reboot needed"
     bad "an update waits for a reboot: reboot" "обновление ждёт перезагрузки: reboot"
+  fi
 }
 
 cmd_menu() {
@@ -705,14 +800,16 @@ usage() {
   role [relay|mail] | host ADDRESS | port PORT
   backup [FILE] | restore FILE
   remove [--purge]
-  --yes: no questions, --lang en|ru" "Команды:
+  --yes: no questions, --lang en|ru
+  --machine: install or protect started by a program: no questions, stdout has its lines" "Команды:
   install [--role relay|mail] [--host АДРЕС] [--port ПОРТ] [--file MIN [--sha256 СУММА]]
   link | status | log [СТРОК] | protect
   update [--file MIN [--sha256 СУММА]]
   role [relay|mail] | host АДРЕС | port ПОРТ
   backup [ФАЙЛ] | restore ФАЙЛ
   remove [--purge]
-  --yes: без вопросов, --lang en|ru"
+  --yes: без вопросов, --lang en|ru
+  --machine: install или protect из программы: без вопросов, в stdout строки для неё"
 }
 
 # ---- start ------------------------------------------------------------
@@ -724,13 +821,15 @@ DEFAULT_KEY="$RELEASE_KEY"
 # middle does nothing.
 main() {
   local cmd="" lang="" words=()
+  exec 8>&1
   while [ $# -gt 0 ]; do
     case "$1" in
       --yes | -y) ASSUME_YES=1 ;;
+      --machine) MACHINE=1; ASSUME_YES=1; event "min-node 1" ;;
       --purge) PURGE=1 ;;
       --help | -h) cmd=help ;;
       --file | --sha256 | --role | --host | --port | --lang)
-        [ $# -ge 2 ] || die "$1 needs a value" "$1: нужно значение"
+        [ $# -ge 2 ] || die "$1 needs a value" "$1: нужно значение" usage
         case "$1" in
           --file) FILE="$2" ;;
           --sha256) FILE_SHA256="$2" ;;
@@ -740,27 +839,28 @@ main() {
           --lang) lang="$2" ;;
         esac
         shift ;;
-      -*) die "unknown option $1" "неизвестный ключ $1" ;;
+      -*) die "unknown option $1" "неизвестный ключ $1" usage ;;
       *) if [ -z "$cmd" ]; then cmd="$1"; else words+=("$1"); fi ;;
     esac
     shift
   done
-  case "$lang" in "" | en | ru) ;; *) die "--lang is en or ru" "--lang: en или ru" ;; esac
+  case "$lang" in "" | en | ru) ;; *) die "--lang is en or ru" "--lang: en или ru" usage ;; esac
   if [ -n "$lang" ]; then UI="$lang"; fi
   if [ "$cmd" = help ]; then usage; return; fi
-  [ "$(id -u)" = 0 ] || die "run it as root: sudo" "запустите от root: sudo"
+  [ "$(id -u)" = 0 ] || die "run it as root: sudo" "запустите от root: sudo" root
   [ -d /run/systemd/system ] ||
     die "this server has no systemd; use Docker (deploy/README.md)" \
-      "на этом сервере нет systemd; используйте Docker (deploy/README.ru.md)"
+      "на этом сервере нет systemd; используйте Docker (deploy/README.ru.md)" systemd
   [ -n "$lang" ] || pick_language
   [ -n "$cmd" ] || { if installed; then cmd=menu; else cmd=install; fi; }
   WORK="$(mktemp -d)"
-  trap 'rm -rf "$WORK"' EXIT
+  trap finish EXIT
   case "$cmd" in
     install | link | status | update | protect | remove | menu) "cmd_$cmd" ;;
     role | host | port | backup | restore | log) "cmd_$cmd" "${words[0]:-}" ;;
     *) usage; exit 2 ;;
   esac
+  event "done"
 }
 
 main "$@"

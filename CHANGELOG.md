@@ -19,7 +19,7 @@ a user or a packager would care about.
 
 ### Added
 
-- `deploy/install.sh` sets a node up on a server with one command: it asks one question, installs a service that survives a reboot, opens the firewall port and shows the QR. The `min-node` menu then shows the link, updates, copies the keys, moves the node, advises on protecting the server and removes it.
+- `deploy/install.sh` sets a node up on a server with one command: it asks one question, installs a service that survives a reboot, opens the firewall port and shows the QR. The `min-node` menu then shows the link, updates, copies the keys, moves the node, advises on protecting the server and removes it. A lost connection does not leave the node half installed, and a second run gives the link of the node that is already there.
 - `min serve --show-link` shows the QR code as well as the link.
 - A tap on a node in Settings → Network opens its page: change the server and port, share the node as a QR code or a link, keep mail on it, remove it. The list shows how fast a connected node answers and has a switch to connect each one.
 - `deploy/release.sh` builds the node for x86_64 and ARM from one commit in one run and signs both together.
