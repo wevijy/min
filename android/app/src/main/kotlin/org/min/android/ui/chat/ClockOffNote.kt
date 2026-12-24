@@ -13,7 +13,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -23,8 +22,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import org.min.android.R
 import org.min.android.di.AppContainer
 import org.min.android.service.RoughUnit
@@ -38,12 +35,9 @@ import org.min.android.ui.theme.minColors
 /** TASK-871: [ClockOffNote] for [peerHashHex] while its phone's clock differs from this one's. */
 @Composable
 internal fun ClockOffNote(peerHashHex: String, peerName: String) {
-    val peer = peerHashHex.lowercase()
-    val clocks = AppContainer.peerClocks.off
-    val offSecs by remember(peer) { clocks.map { it[peer] }.distinctUntilChanged() }
-        .collectAsStateWithLifecycle(clocks.value[peer])
+    val clocks by AppContainer.peerClocks.off.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    offSecs?.let { secs ->
+    clocks[peerHashHex.lowercase()]?.let { secs ->
         ClockOffNote(secs, peerName) {
             runCatching { context.startActivity(Intent(Settings.ACTION_DATE_SETTINGS)) }
         }
