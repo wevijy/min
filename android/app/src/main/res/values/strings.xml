@@ -1286,6 +1286,9 @@
     <string name="wipe_all_confirm">Erase everything</string>
     <string name="wipe_all_downloads">Also delete the Downloads/Min folder</string>
     <string name="wipe_all_downloads_sub">Copies of files you shared or saved from Min</string>
+    <string name="wipe_left_title">Some files will stay in Downloads/Min</string>
+    <string name="wipe_left_body">Android does not let Min delete them: another app put them there, or Min did before it was reinstalled or erased. Open the folder and delete them yourself, or go on without that.</string>
+    <string name="wipe_left_open">Open the folder</string>
     <string name="wipe_all_failed">Could not erase the data. Clear Min\'s storage in the system settings.</string>
     <string name="s_delete_all">Delete all data</string>
     <string name="privacy_sec_lock">This phone</string>

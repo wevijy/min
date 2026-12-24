@@ -21,13 +21,22 @@ import timber.log.Timber
  * does not stop the wipe; it goes to the log.
  */
 fun wipeAllData(context: Context, eraseDownloads: Boolean): Boolean {
-    if (eraseDownloads) {
-        runCatching { MinDownloads.eraseOwn(context.contentResolver, context.packageName) }
-            .onSuccess { Timber.i("wipe: %d copies erased from Download/Min", it) }
-            .onFailure { Timber.w(it, "wipe: erasing Download/Min failed") }
-    }
+    if (eraseDownloads) clearDownloadsFolder(context)
     val am = context.getSystemService(ActivityManager::class.java) ?: return false
     return runCatching { am.clearApplicationUserData() }
         .onFailure { Timber.w(it, "wipe: clearApplicationUserData failed") }
         .getOrDefault(false)
+}
+
+/**
+ * Erase Min's copies in `Download/Min`, then the folder; whether the folder is gone.
+ * TASK-879: false means files stay that Android does not count as Min's.
+ */
+fun clearDownloadsFolder(context: Context): Boolean {
+    runCatching { MinDownloads.eraseOwn(context.contentResolver, context.packageName) }
+        .onSuccess { Timber.i("wipe: %d copies erased from Download/Min", it) }
+        .onFailure { Timber.w(it, "wipe: erasing Download/Min failed") }
+    val gone = MinDownloads.removeFolder()
+    Timber.i("wipe: Download/Min gone=%b", gone)
+    return gone
 }

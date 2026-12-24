@@ -1292,6 +1292,9 @@
     <string name="wipe_all_confirm">Стереть всё</string>
     <string name="wipe_all_downloads">Удалить и папку «Загрузки/Min»</string>
     <string name="wipe_all_downloads_sub">Копии файлов, которыми вы делились или которые сохранили из Min</string>
+    <string name="wipe_left_title">В «Загрузки/Min» останутся файлы</string>
+    <string name="wipe_left_body">Android не даёт Min удалить их: их положило другое приложение или сам Min до переустановки или стирания. Откройте папку и удалите их сами или продолжите без этого.</string>
+    <string name="wipe_left_open">Открыть папку</string>
     <string name="wipe_all_failed">Не удалось стереть данные. Очистите хранилище Min в настройках системы.</string>
     <string name="s_delete_all">Удалить все данные</string>
     <string name="privacy_sec_lock">Этот телефон</string>

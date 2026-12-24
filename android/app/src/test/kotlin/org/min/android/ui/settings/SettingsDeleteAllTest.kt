@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -110,5 +111,45 @@ class SettingsDeleteAllTest {
         confirm.performClick()
         compose.waitForIdle()
         assertEquals("unticked: Download/Min stays", listOf(true, false), asked)
+    }
+
+    /**
+     * TASK-879 (decided 2026-12-25: the folder stayed): files Android no longer counts
+     * as Min's cannot be erased by Min. It says so before the wipe, which closes Min.
+     */
+    @Test
+    fun filesMinCannotEraseAreNamedBeforeTheWipe() {
+        val asked = mutableListOf<Boolean>()
+        var left = true
+        compose.setContent {
+            MinTheme {
+                DeleteAllDataRow(
+                    wipeAll = { _, eraseDownloads ->
+                        asked += eraseDownloads
+                        true
+                    },
+                    clearDownloads = { !left },
+                )
+            }
+        }
+        val row = compose.onNode(hasText(s(R.string.s_delete_all)) and hasClickAction())
+        val confirm = compose.onNode(hasText(s(R.string.wipe_all_confirm)) and hasClickAction())
+
+        row.performClick()
+        confirm.performClick()
+        compose.waitForIdle()
+        assertTrue("it says what stays", shown(s(R.string.wipe_left_title)))
+        assertEquals("and has erased nothing yet", emptyList<Boolean>(), asked)
+        confirm.performClick()
+        compose.waitForIdle()
+        assertEquals("the second word erases", listOf(true), asked)
+
+        // Control: nothing left behind, no second question.
+        left = false
+        row.performClick()
+        confirm.performClick()
+        compose.waitForIdle()
+        assertFalse(shown(s(R.string.wipe_left_title)))
+        assertEquals(listOf(true, true), asked)
     }
 }

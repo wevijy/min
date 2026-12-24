@@ -52,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.recovery.clearDownloadsFolder
 import org.min.android.recovery.wipeAllData
 import org.min.android.ui.recovery.WipeAllDialog
 import uniffi.min_ffi.NameRefusal
@@ -660,7 +661,11 @@ private fun rememberProfileStore(): ProfileStore {
  * said in place. A test hands in a counter as [wipeAll].
  */
 @Composable
-internal fun DeleteAllDataRow(modifier: Modifier = Modifier, wipeAll: (Context, Boolean) -> Boolean = ::wipeAllData) {
+internal fun DeleteAllDataRow(
+    modifier: Modifier = Modifier,
+    wipeAll: (Context, Boolean) -> Boolean = ::wipeAllData,
+    clearDownloads: (Context) -> Boolean = ::clearDownloadsFolder,
+) {
     val ctx = LocalContext.current
     var asking by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
@@ -688,6 +693,7 @@ internal fun DeleteAllDataRow(modifier: Modifier = Modifier, wipeAll: (Context, 
                 failed = !wipeAll(ctx, eraseDownloads)
             },
             onDismiss = { asking = false },
+            clearDownloads = clearDownloads,
         )
     }
 }

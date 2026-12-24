@@ -27,6 +27,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- "Delete all data" removes the Downloads/Min folder too, as it says; when files stay there that Android does not let Min delete, it says so before erasing and offers to open the folder.
 - A node added from its link before the first start is finished is connected by itself afterwards; it used to be saved but left off.
 - A node can be switched on over mobile data without a Wi-Fi network; Min used to answer "Wi-Fi is off".
 - Scanning a node's QR code opens the same viewfinder as a contact card, not the old full-screen scanner, and says at once when the code is not a node's.
