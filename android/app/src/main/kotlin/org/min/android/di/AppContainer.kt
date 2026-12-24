@@ -19,8 +19,22 @@ object AppContainer {
     private val _binder = MutableStateFlow<MinBinder?>(null)
     val binder: StateFlow<MinBinder?> = _binder.asStateFlow()
 
-    fun setBinder(b: MinBinder?) {
+    /** Who bound the [binder] now published. */
+    private var binderOwner: Any? = null
+
+    /** Main thread. [owner] is who bound [b]; see [releaseBinder]. */
+    fun setBinder(b: MinBinder?, owner: Any? = null) {
+        binderOwner = owner.takeIf { b != null }
         _binder.value = b
+    }
+
+    /**
+     * [owner] is done with the service. TASK-881: a new activity may already
+     * have bound it — the old one's stop comes after the new one's start —
+     * and then the binder stays with the new one.
+     */
+    fun releaseBinder(owner: Any) {
+        if (binderOwner === owner) setBinder(null)
     }
 
     /**

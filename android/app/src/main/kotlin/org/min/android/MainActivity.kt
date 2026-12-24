@@ -95,11 +95,11 @@ class MainActivity : FragmentActivity() {
     private var bound = false
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            AppContainer.setBinder(service as? MinBinder)
+            AppContainer.setBinder(service as? MinBinder, owner = this)
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            AppContainer.setBinder(null)
+            AppContainer.releaseBinder(this)
         }
     }
 
@@ -633,7 +633,7 @@ class MainActivity : FragmentActivity() {
         if (bound) {
             unbindService(connection)
             bound = false
-            AppContainer.setBinder(null)
+            AppContainer.releaseBinder(connection)
         }
     }
 
