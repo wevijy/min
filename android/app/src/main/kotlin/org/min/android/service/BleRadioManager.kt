@@ -179,6 +179,7 @@ class BleRadioManager(
     private val serverDownReports = ConcurrentHashMap<String, Job>()
 
     /** TASK-473: the GATT clients opened and not closed, finished handshake or not. */
+    @SuppressLint("MissingPermission") // OpenGatts catches what close throws.
     private val openGatts = OpenGatts<BluetoothGatt> { it.close() }
 
     @Volatile
