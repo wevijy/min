@@ -158,9 +158,9 @@ pub fn ingest_link_lxmf_proved(
     // its own life and may be updated after the Link is already up. An update to a shorter
     // path on a relayed Link gives a false negative, which is safe (no icon where it would
     // have been appropriate); an update to a longer one on a direct Link gives a false
-    // positive and contradicts the rule below. Only remembering `hops` at establish time
-    // fixes this; it is not filed as a separate item, because the case is rare and the
-    // cost is state on the Link.
+    // positive (TASK-880, seen on two phones side by side). So it stands only for a
+    // message with no recorded arrival: `emit_lxmf_or_apply_receipt` prefers the hops
+    // of the packet that delivered it.
     //
     // If the path is unknown (`None`), leave `false`: the icon must mean
     // 'certainly via relay', not 'possibly'.

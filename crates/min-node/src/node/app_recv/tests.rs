@@ -707,3 +707,45 @@ async fn a_kept_message_and_its_copy_await_an_ack_meta_does_not() {
         "(locked, message, first copy awaits an ACK, second copy does)"
     );
 }
+
+/// TASK-880: the "via a relay" mark says how the message came, not how far
+/// the path table puts its sender. On two phones side by side a message
+/// handed over straight by Wi-Fi was marked as relayed, by the table's
+/// estimate. Without a recorded arrival the estimate still stands.
+#[tokio::test(start_paused = true)]
+async fn the_relay_mark_follows_the_arrival_not_the_path_table() {
+    let me = PrivateIdentity::generate();
+    let alice = PrivateIdentity::generate();
+    let arrived = |hops| {
+        Some(min_store::inbox::Arrival {
+            link: min_store::inbox::ArrivalLink::Wifi,
+            hops,
+            mail_node: false,
+        })
+    };
+    for (arrival, estimate, expected) in [
+        (arrived(0), true, false),
+        (arrived(2), false, true),
+        (None, true, true),
+        (None, false, false),
+    ] {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let wire = min_lxmf::build(&alice, delivery_hash(&me), MSG_TS, b"hi");
+        let parsed = min_lxmf::parse(&wire).expect("parse message");
+        let mut lxmf = crate::events::LxmfOutcome::from_parsed(parsed, true);
+        lxmf.via_relay = estimate;
+        lxmf.arrival = arrival;
+        let marks: Vec<bool> = told_for(&store, &me, lxmf)
+            .into_iter()
+            .filter_map(|ev| match ev {
+                NodeEvent::LxmfReceived { via_relay, .. } => Some(via_relay),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            marks,
+            [expected],
+            "arrival {arrival:?}, estimate {estimate}"
+        );
+    }
+}

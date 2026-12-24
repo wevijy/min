@@ -428,7 +428,9 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             file_name: referenced_file_name(store, lxmf.file_id),
             voice: lxmf.voice,
             resource_rhash_hex: lxmf.resource_rhash_hex,
-            via_relay: lxmf.via_relay,
+            // TASK-880: the packet that delivered it is the fact; the path
+            // table is an estimate for when none was recorded.
+            via_relay: lxmf.arrival.map_or(lxmf.via_relay, |a| a.hops > 0),
             // TASK-511: the row's time; a path that wrote none takes now.
             received_at_ms: lxmf.received_at_ms.unwrap_or_else(|| clock.unix_ms_i64()),
             attachments_dropped: lxmf.attachments_dropped,
