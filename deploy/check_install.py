@@ -129,7 +129,7 @@ def tampered(s: Server) -> str:
     s.refused(s.install(key="", check=False), "no published builds yet")
     s.sh("cp /rel/min-linux-$(uname -m) /good && printf x >> /rel/min-linux-$(uname -m)")
     s.refused(s.install(check=False), "checksum of the file does not match")
-    s.sh("cd /rel && sha256sum install.sh min-linux-* > SHA256SUMS")
+    s.sh("cd /rel && sed -i /^release/!d SHA256SUMS && sha256sum install.sh min-linux-* >> SHA256SUMS")
     s.refused(s.install(check=False), "signature of the release is wrong")
     s.sh("ssh-keygen -q -t ed25519 -N '' -f /other && rm /rel/SHA256SUMS.sig "
          "&& ssh-keygen -Y sign -f /other -n min-node /rel/SHA256SUMS")
@@ -188,6 +188,15 @@ def updates(s: Server) -> str:
     version = s.sh("min-node status").stderr
     same = s.sh("min-node update")
     assert "already here" in same.stderr, same.stderr
+    # The same version in an older release, then a newer one with a new script only.
+    sign = ("cd /rel && echo 'release %s' > SHA256SUMS && sha256sum install.sh min-linux-* >> SHA256SUMS "
+            "&& rm SHA256SUMS.sig && ssh-keygen -q -Y sign -f key -n min-node SHA256SUMS")
+    s.sh("cp -r /rel /rel.new; printf x >> /rel/min-linux-$(uname -m); " + sign % "1")
+    older = s.sh("min-node update", check=False)
+    assert older.returncode != 0 and "older than the installed one" in older.stderr, older.stderr
+    s.sh("rm -r /rel; mv /rel.new /rel; echo '# new' >> /rel/install.sh; " + sign % "99990101000000")
+    s.sh("min-node update")
+    assert s.sh("tail -n 1 /usr/local/bin/min-node").stdout == "# new\n", "the script stayed old"
     for name, number in (("old", "0.0.1"), ("broken", "99.0.0")):
         run("podman", "exec", "-i", s.name, "bash", "-c", f"cat > /{name}; chmod +x /{name}",
             stdin=FAKE % number)
@@ -196,8 +205,12 @@ def updates(s: Server) -> str:
     broken = s.sh("min-node update --file /broken", check=False)
     assert broken.returncode != 0 and "is back" in broken.stderr, broken.stderr
     assert s.active() and s.link() == link and s.sh("min-node status").stderr == version
-    s.sh("min-node protect")
-    return "the same, an older and a broken version; the node goes on with the old one"
+    # Passwords off, but the keyboard way in is still a password.
+    s.sh("printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication yes\\n' > /etc/ssh/sshd_config.d/00-a.conf")
+    assert "by password" in s.sh("min-node protect").stderr
+    s.sh("sed -i s/yes/no/ /etc/ssh/sshd_config.d/00-a.conf")
+    assert "by key only" in s.sh("min-node protect").stderr
+    return "the same, an older release, a new script, an older and a broken version; the node goes on with the old one"
 
 
 def by_hand(s: Server) -> str:
@@ -260,6 +273,8 @@ def main() -> None:
         release, key = Path(tmp) / "rel", Path(tmp) / "key"
         run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(key))
         run(str(HERE / "release.sh"), str(release), str(key), a.image)
+        (release / "key").write_text(key.read_text())  # to sign other releases in a scene
+        (release / "key").chmod(0o600)
         (release / "key.pub").write_text(Path(f"{key}.pub").read_text())
 
         def play(scene) -> bool:

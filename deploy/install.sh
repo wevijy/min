@@ -47,6 +47,7 @@ ROLE=""
 HOST=""
 PORT=""
 PURGE=0
+RELEASE=""
 WORK=""
 
 # ---- words ------------------------------------------------------------
@@ -179,6 +180,12 @@ get_program() {
       -s "$WORK/SHA256SUMS.sig" < "$WORK/SHA256SUMS" > /dev/null 2>&1 ||
       die "the signature of the release is wrong, nothing is installed" \
         "подпись сборки неверна, ничего не установлено"
+    # The signed number of the release: an old one, signed as rightly as the
+    # new, must not bring an old hole back.
+    RELEASE="$(awk '$1 == "release" { print $2 }' "$WORK/SHA256SUMS")"
+    [[ "$RELEASE" =~ ^[0-9]{1,18}$ ]] || die "the release has no number" "у выпуска нет номера"
+    [ "$RELEASE" -ge "$(conf_get RELEASE | grep . || echo 0)" ] ||
+      die "this release is older than the installed one" "этот выпуск старше установленного"
     fetch "$RELEASE_URL/$name" "$WORK/min"
     check_sum "$WORK/min" "$(listed_sum "$name")"
     fetch "$RELEASE_URL/install.sh" "$WORK/install.sh"
@@ -406,6 +413,7 @@ cmd_install() {
   # A mirror given for the installation serves the updates too.
   conf_set URL "${MIN_NODE_URL:-}"
   conf_set KEY "${MIN_NODE_KEY:-}"
+  conf_set RELEASE "$RELEASE"
   write_args
   put_program
   write_unit
@@ -493,11 +501,11 @@ cmd_update() {
   get_program
   local old new
   old="$(version_of "$BIN")"; new="$(version_of "$WORK/min")"
-  if cmp -s "$WORK/min" "$BIN"; then
+  if cmp -s "$WORK/min" "$BIN" && { [ ! -f "$WORK/install.sh" ] || cmp -s "$WORK/install.sh" "$CMD"; }; then
     say "The latest version is already here: $old." "Уже стоит последняя версия: $old."
     return
   fi
-  # A signed but old release must not bring an old hole back.
+  # A file given by hand has no release number, only its version.
   if [ "$old" != "$new" ] && [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -n 1)" = "$old" ]; then
     die "version $new is older than the installed $old" "версия $new старше установленной $old"
   fi
@@ -512,6 +520,7 @@ cmd_update() {
     start_node || true
     die "the new version did not start; $old is back" "новая версия не запустилась; вернул $old"
   fi
+  [ -z "$RELEASE" ] || conf_set RELEASE "$RELEASE"
   say "Updated: $old → $new. The link is the same." "Обновлено: $old → $new. Ссылка прежняя."
 }
 
@@ -607,10 +616,10 @@ cmd_protect() {
 
   if [ -z "$ssh_conf" ]; then
     bad "SSH settings could not be read" "настройки SSH прочитать не удалось"
-  elif printf '%s\n' "$ssh_conf" | grep -x 'passwordauthentication yes' > /dev/null; then
+  elif printf '%s\n' "$ssh_conf" | grep -Ex '(passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication) yes' > /dev/null; then
     bad "SSH lets in by password: guessing robots try day and night. Set up a key, check that it lets you in, then:" \
       "SSH пускает по паролю: его круглосуточно подбирают роботы. Настройте вход по ключу, проверьте его, затем:"
-    hint "echo 'PasswordAuthentication no' > /etc/ssh/sshd_config.d/00-keys-only.conf && systemctl reload ssh || systemctl reload sshd"
+    hint "printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication no\\n' > /etc/ssh/sshd_config.d/00-keys-only.conf && systemctl reload ssh || systemctl reload sshd"
     if systemctl is-active --quiet fail2ban || systemctl is-active --quiet crowdsec || systemctl is-active --quiet sshguard; then
       good "password guessing is blocked (fail2ban or the like)" "подбор пароля блокируется (fail2ban или подобное)"
     else
