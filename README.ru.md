@@ -36,7 +36,7 @@ Min работает по своему протоколу, выросшему и
 ## Как устроено
 
 ```
-crates/                        Rust-workspace, 14 крейтов
+crates/                        Rust-workspace, 15 крейтов
   min-identity   Ed25519 + X25519 + ML-DSA-65, хеширование личности и адресата
   min-packet     wire-формат, унаследованный от Reticulum (адреса 24 байта), HDLC-кадрирование
   min-crypto     AEAD-сюиты, HKDF, примитивы ратчета
@@ -50,6 +50,7 @@ crates/                        Rust-workspace, 14 крейтов
   min-node       цикл узла и шина событий — то, что связывает всё вместе
   min-cli        headless-узел и релей
   min-ffi        UniFFI-биндинги для Android
+  min-provision  Ставит узел на сервер человека по SSH
   min-sim        детерминированный сетевой симулятор
 
 android/                       Приложение на Kotlin + Jetpack Compose

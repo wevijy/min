@@ -92,6 +92,7 @@ mod events;
 mod history;
 mod identity_files;
 mod intro_qr;
+mod node_install;
 pub mod node_link;
 mod pending_drain;
 mod tcp_peer;
@@ -135,6 +136,11 @@ pub use history::{
 };
 pub use identity_files::account_store_path;
 use identity_files::*;
+pub use node_install::{
+    node_server_key, InstalledNode, NodeAdvice, NodeAdviceTopic, NodeInstallError,
+    NodeInstallListener, NodeInstallRequest, NodeInstallStep, NodeInstaller, NodePackageManager,
+    NodeServerKey, NodeServerLogin,
+};
 use pending_drain::*;
 use tcp_peer::*;
 pub use tcp_peer::{probe_node, EndpointHint, TcpPeer, TcpProfile};

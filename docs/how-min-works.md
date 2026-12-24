@@ -39,7 +39,7 @@ Section 7 lists the places where only the classical half is used today.
 
 ## 2. Crate map
 
-The Rust workspace has 14 member crates (`Cargo.toml`, `[workspace] members`).
+The Rust workspace has 15 member crates (`Cargo.toml`, `[workspace] members`).
 They are listed bottom-up.
 
 | Crate | What it holds |
@@ -57,6 +57,7 @@ They are listed bottom-up.
 | `min-node` | The node: one event loop that ties everything together, plus sans-io engines for each feature. |
 | `min-cli` | The desktop/server binary (`clap`). |
 | `min-ffi` | The UniFFI bridge that exposes `min-node` to Kotlin. |
+| `min-provision` | Puts a node on a person's server over SSH, with `deploy/install.sh` inside; depends on no other crate of ours. |
 | `min-sim` | A deterministic network simulator. Every behavioural measurement is taken here. |
 
 **Android.** The Android side lives in `android/`:

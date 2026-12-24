@@ -14,6 +14,7 @@ members = [
     "crates/min-node",
     "crates/min-cli",
     "crates/min-ffi",
+    "crates/min-provision",
     "crates/min-sim",
 ]
 
@@ -96,6 +97,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 hex = "0.4"
 dirs = "7.0"
+
+# SSH client that puts a node on a person's server (TASK-877). Only what such
+# a login needs: no compression, SHA-1, DSA or DH groups.
+russh = { version = "0.67.1", default-features = false, features = ["ring", "kex-mlkem", "cipher-aes-gcm", "key-rsa", "key-ecdsa", "key-encryption"] }
 
 # Persistence
 # META-1: SQLCipher encrypts messages.db as a whole. Host builds link the

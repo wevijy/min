@@ -43,6 +43,14 @@ note = """OpenSSL 3, vendored by openssl-src and statically linked on \
 Android, where SQLCipher uses it for its page cipher."""
 
 [[component]]
+name = "ring"
+crate = "ring"
+license = "Apache-2.0 AND ISC"
+files = ["LICENSE", "LICENSE-BoringSSL", "LICENSE-other-bits"]
+note = """C and assembly derived from BoringSSL, statically linked: the \
+ciphers of the SSH client that puts a node on a person's server."""
+
+[[component]]
 name = "UniFFI Kotlin bindings"
 crate = "uniffi_bindgen"
 license = "MPL-2.0"

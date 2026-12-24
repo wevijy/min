@@ -35,7 +35,7 @@ run from the command line does not relay until its config says so.
 ## How it is built
 
 ```
-crates/                        Rust workspace, 14 members
+crates/                        Rust workspace, 15 members
   min-identity   Ed25519 + X25519 + ML-DSA-65, identity and destination hashing
   min-packet     wire format inherited from Reticulum (24-byte addresses), HDLC framing
   min-crypto     AEAD suites, HKDF, ratchet primitives
@@ -49,6 +49,7 @@ crates/                        Rust workspace, 14 members
   min-node       node loop, event bus — the thing that ties it together
   min-cli        headless node and relay
   min-ffi        UniFFI bindings consumed by Android
+  min-provision  Puts a node on a person's server over SSH
   min-sim        deterministic network simulator
 
 android/                       Kotlin + Jetpack Compose app

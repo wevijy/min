@@ -19,6 +19,7 @@ min-node = { path = "../min-node" }
 min-packet = { path = "../min-packet" }
 min-transport = { path = "../min-transport" }
 min-store = { path = "../min-store" }
+min-provision = { path = "../min-provision" } # TASK-877: a node on the person's server
 
 uniffi = { workspace = true, features = ["tokio"] }
 # explicit features (hygiene) — we do not rely on the workspace default
