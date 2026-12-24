@@ -4,7 +4,9 @@ package org.min.android.service
 import android.content.Intent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -40,10 +42,19 @@ class TransportActions internal constructor(
     private val scope: CoroutineScope,
     private val state: MutableStateFlow<NodeUiState>,
     private val nearbyRoster: NearbyRoster,
-    // Seams for tests: whether the service is bound with an identity, and
-    // the Wi-Fi interface lookup (a blocking syscall, hence IO).
+    // Seams for tests: whether the service is bound with an identity, the
+    // Wi-Fi interface lookup (a blocking syscall, hence IO), the saved nodes
+    // and those of them in use (sealed with a Keystore key), and the wait for
+    // the service.
     private val ready: () -> Boolean = { AppContainer.binder.value != null && app.activeIdentity != null },
     private val wifiInterface: suspend () -> String? = { withContext(Dispatchers.IO) { pickWifiInterface() } },
+    private val loadNodes: () -> List<String> = { app.nodeAddresses },
+    private val saveNodes: (List<String>) -> Unit = { app.nodeAddresses = it },
+    private val saveActive: (List<String>) -> Unit = {
+        app.activeNodes = it
+        app.tcpOn = it.isNotEmpty()
+    },
+    private val whenReady: suspend () -> Unit = { AppContainer.binder.first { it != null } },
 ) {
     // Endpoint hints already probed, as `key@host:port`.
     private val triedHints = mutableSetOf<String>()
@@ -52,6 +63,9 @@ class TransportActions internal constructor(
     // waited for the Wi-Fi lookup while a later one was made is dropped, so
     // the last tap wins. Read and written on the main thread.
     private var latestIntent = 0L
+
+    // The node set changed before the service was up waits here for it.
+    private var owedNodes: Job? = null
 
     /**
      * ANDROID-TCP-CLIENT: connect to a node at host:port via an outgoing
@@ -92,14 +106,20 @@ class TransportActions internal constructor(
         tcpNodes: List<String>,
     ) {
         if (!ready()) {
-            state.update { it.copy(error = R.string.err_service_connecting) }
+            if (tcpNodes == state.value.activeNodes) {
+                state.update { it.copy(error = R.string.err_service_connecting) }
+            } else {
+                oweNodes(tcpNodes)
+            }
             return
         }
         val ticket = ++latestIntent
         scope.launch {
             val device: String? = if (wifi) wifiInterface() else null
             if (ticket != latestIntent) return@launch
-            if (wifi && device == null) {
+            // Only switching Wi-Fi on is refused without a network: a node must
+            // work on mobile data, and the service leaves the Wi-Fi half out.
+            if (wifi && device == null && !state.value.wifiOn) {
                 state.update { it.copy(error = R.string.err_wifi_iface_missing) }
                 return@launch
             }
@@ -122,6 +142,22 @@ class TransportActions internal constructor(
                     error = null,
                 )
             }
+        }
+    }
+
+    /**
+     * TASK-878: a node's link is often opened during onboarding, before the
+     * service runs. The set is saved, so a start of the service brings it up
+     * even in another process, and sent once the service is bound.
+     */
+    private fun oweNodes(tcpNodes: List<String>) {
+        saveActive(tcpNodes)
+        state.update { it.copy(tcpOn = tcpNodes.isNotEmpty(), activeNodes = tcpNodes, error = null) }
+        if (owedNodes?.isActive == true) return
+        owedNodes = scope.launch {
+            whenReady()
+            val s = state.value
+            applyTransportIntent(wifi = s.wifiOn, ble = s.bleOn, tcpNodes = s.activeNodes)
         }
     }
 
@@ -189,19 +225,28 @@ class TransportActions internal constructor(
                 Timber.i("endpoint hint not confirmed by the node key")
                 return@launch
             }
-            val nodes = app.nodeAddresses
-            if (saved !in nodes) return@launch
-            app.nodeAddresses = nodes.map { if (it == saved) moved else it }
-            Timber.i("saved node moved to its hinted endpoint")
-            val s = state.value
-            if (saved in s.activeNodes) {
-                applyTransportIntent(
-                    wifi = s.wifiOn,
-                    ble = s.bleOn,
-                    tcpNodes = s.activeNodes.map { if (it == saved) moved else it },
-                )
-            }
+            if (replace(saved, moved)) Timber.i("saved node moved to its hinted endpoint")
         }
+    }
+
+    /**
+     * The saved node [old] becomes [new], in its place in the list; one that is
+     * in use is dialled at its new address at once. `false` — [old] is no
+     * longer saved, nothing changed.
+     */
+    fun replace(old: String, new: String): Boolean {
+        val nodes = loadNodes()
+        if (old !in nodes) return false
+        saveNodes(nodes.map { if (it == old) new else it })
+        val s = state.value
+        if (old in s.activeNodes) {
+            applyTransportIntent(
+                wifi = s.wifiOn,
+                ble = s.bleOn,
+                tcpNodes = s.activeNodes.map { if (it == old) new else it },
+            )
+        }
+        return true
     }
 
     fun disconnect(entry: String) {

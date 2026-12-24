@@ -1252,8 +1252,6 @@
     <string name="net_node_link_broken_title">Ссылка не открылась</string>
     <string name="net_node_link_known_title">Узел уже добавлен</string>
     <string name="net_node_seen">в сети %1$s назад</string>
-    <string name="net_node_connect">Подключить</string>
-    <string name="net_node_disconnect">Отключить</string>
     <string name="card_scan_rejected">Код не прошёл проверку. Отсканируйте его снова или попросите друга показать его заново.</string>
     <string name="card_link_rejected">Ссылка не прошла проверку. Попросите друга прислать её заново.</string>
     <string name="onb_restore">У меня уже есть аккаунт</string>
@@ -1578,4 +1576,25 @@
         <item quantity="other">видим ещё %1$d мин</item>
     </plurals>
     <string name="visible_failed">Не получилось стать видимым: сеть выключена.</string>
+
+    <!-- TASK-878: a node's row and its page -->
+    <string name="net_node_ping">пинг %1$d мс</string>
+    <string name="net_node_available">Доступен</string>
+    <string name="net_node_silent">Не отвечает</string>
+    <string name="net_node_keeps_mail">хранит мою почту</string>
+    <string name="net_node_switch_cd">Подключение к %1$s</string>
+    <string name="node_title">Узел</string>
+    <string name="node_address">Адрес</string>
+    <string name="node_server">Сервер</string>
+    <string name="node_port">Порт</string>
+    <string name="node_address_invalid">Введите имя или IP-адрес и порт от 1 до 65535.</string>
+    <string name="node_address_footer">Меняйте адрес, если сервер переехал. Min проверяет узел по ключу, поэтому чужой сервер за него себя не выдаст.</string>
+    <string name="node_save">Сохранить</string>
+    <string name="node_key">Ключ узла</string>
+    <string name="node_spare">Запасные адреса</string>
+    <string name="node_share">Поделиться узлом</string>
+    <string name="node_share_body">Любой, у кого есть этот код или ссылка, сможет подключиться к узлу. Отозвать их нельзя.</string>
+    <string name="node_share_send">Отправить ссылку</string>
+    <string name="node_share_copy">Скопировать ссылку</string>
+    <string name="node_share_failed">Не удалось открыть меню «Поделиться»</string>
 </resources>

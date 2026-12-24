@@ -62,7 +62,9 @@ import org.min.android.ui.rosters.RostersScreen
 import org.min.android.ui.settings.DataStorageSettingsScreen
 import org.min.android.ui.settings.InterfaceSettingsScreen
 import org.min.android.ui.settings.WallpaperSettingsScreen
+import org.min.android.ui.components.rememberKeptInput
 import org.min.android.ui.settings.NetSettingsScreen
+import org.min.android.ui.settings.NodeScreen
 import org.min.android.ui.settings.SettingsScreen
 import org.min.android.ui.settings.SettingsSearchScreen
 import androidx.compose.runtime.collectAsState
@@ -75,6 +77,7 @@ object Routes {
     const val MAIN = "main"
     const val IDENTITY = "identity"
     const val NET = "net"
+    const val NODE = "node" // TASK-878: one saved node; which one is not in the route
     const val APPLOCK = "applock"
     const val PRIVACY = "privacy" // U6 FT-9: hub (applock + blocked + scrsec)
     const val INTERFACE = "interface" // UI-REDESIGN M4: appearance (design-first shell)
@@ -177,6 +180,9 @@ fun MinNavGraph(
     // Consumed as `deepLinkIntro` above; the link waits in plain `remember`
     // until the Network screen takes it.
     var nodeLink by remember { mutableStateOf<String?>(null) }
+    // TASK-878: the node whose page is open. Its link stays out of the route,
+    // which is saved in the clear with the back stack.
+    val openNode = rememberKeptInput("open-node")
     LaunchedEffect(deepLinkNode) {
         val raw = deepLinkNode ?: return@LaunchedEffect
         if (isOnboarded) {
@@ -455,6 +461,20 @@ fun MinNavGraph(
                 onBack = { navController.popBackStack() },
                 incomingLink = nodeLink,
                 onIncomingLinkTaken = { nodeLink = null },
+                onOpenNode = { node ->
+                    openNode.target = node
+                    navController.navigate(Routes.NODE) { launchSingleTop = true }
+                },
+            )
+        }
+        composable(Routes.NODE) {
+            val activity = LocalActivity.current as ComponentActivity
+            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
+            NodeScreen(
+                node = openNode.target,
+                nodeVm = nodeVm,
+                onBack = { navController.popBackStack(Routes.NODE, inclusive = true) },
+                onMoved = { openNode.target = it },
             )
         }
         composable("${Routes.CHAT}/{hash}/{name}") { entry ->

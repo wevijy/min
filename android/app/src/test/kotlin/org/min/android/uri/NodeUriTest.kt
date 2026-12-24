@@ -396,6 +396,31 @@ class NodeUriTest {
         assertEquals(null, nodeMovedTo(link, "not an endpoint"))
     }
 
+    /** TASK-878: an address typed on the node's page moves the node and nothing else. */
+    @Test
+    fun a_typed_address_moves_the_node() {
+        val link = "min://node?h=203.0.113.7&p=443&w=$w&k=$pin&n=Kolya"
+        assertEquals("min://node?h=node.example.org&p=8443&w=$w&k=$pin&n=Kolya", nodeWithAddress(link, " node.example.org ", "8443"))
+        assertEquals("[2001:db8::1]:443", nodeEndpointOf(nodeWithAddress(link, "2001:db8::1", "443")!!))
+        assertEquals(link, nodeWithAddress(link, "203.0.113.7", "443"))
+        // A plain address stays plain.
+        assertEquals("[2001:db8::1]:443", nodeWithAddress("10.0.0.1:4242", "2001:db8::1", "443"))
+
+        for ((host, port) in listOf("" to "443", "a b" to "443", "203.0.113.7" to "0", "203.0.113.7" to "", "h&id=1" to "443")) {
+            assertEquals("$host $port", null, nodeWithAddress(link, host, port))
+            assertEquals("$host $port", null, nodeWithAddress("10.0.0.1:4242", host, port))
+        }
+    }
+
+    /** TASK-878: what is shared is what the other phone's "Add node" takes. */
+    @Test
+    fun a_saved_node_is_shared_as_a_link() {
+        val link = "min://node?h=203.0.113.7&p=443&w=$w&n=Kolya"
+        assertEquals(link, nodeShareLink(link))
+        assertEquals("[2001:db8::1]:4242", NodeUri.parse(nodeShareLink("[2001:db8::1]:4242")!!)?.endpoint())
+        assertEquals(null, nodeShareLink("no port"))
+    }
+
     // ── TASK-776: a list of profiles (plans/transport-candidates-2026-12.md §7) ──
 
     private val w = "t1.${"ab".repeat(32)}.16-64.0-32.0-2.15-60"

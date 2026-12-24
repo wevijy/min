@@ -18,8 +18,6 @@ import androidx.compose.foundation.clickable
 
 import androidx.compose.foundation.layout.Arrangement
 
-import androidx.compose.foundation.layout.Box
-
 import androidx.compose.foundation.layout.Column
 
 import androidx.compose.foundation.layout.Row
@@ -31,10 +29,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 
 import androidx.compose.foundation.layout.padding
-
-import androidx.compose.foundation.layout.size
-
-import androidx.compose.foundation.shape.CircleShape
 
 import androidx.compose.material3.Icon
 
@@ -65,13 +59,9 @@ import androidx.compose.ui.Alignment
 
 import androidx.compose.ui.Modifier
 
-import androidx.compose.ui.draw.clip
-
 import androidx.compose.ui.platform.LocalContext
 
 import androidx.compose.ui.res.stringResource
-
-import androidx.compose.ui.semantics.Role
 
 import androidx.compose.ui.semantics.contentDescription
 
@@ -79,13 +69,7 @@ import androidx.compose.ui.semantics.semantics
 
 import androidx.compose.ui.text.input.KeyboardType
 
-import androidx.compose.ui.unit.dp
-
 import java.net.InetAddress
-
-import kotlinx.coroutines.Dispatchers
-
-import kotlinx.coroutines.withContext
 
 import org.min.android.ui.components.textOrEmpty
 
@@ -114,7 +98,11 @@ import org.min.android.uri.endpointHostPort
 
 import org.min.android.uri.tcpPeerIs
 
+import org.min.android.service.NodePing
+
 import org.min.android.service.NodeViewModel
+
+import org.min.android.service.pingNode
 
 import org.min.android.ui.components.DialogGhostButton
 
@@ -127,10 +115,6 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.SettingsGroup
 
 import org.min.android.ui.components.SettingsRow
-
-import org.min.android.ui.components.SettingsTextInset
-
-import org.min.android.ui.components.TonalButton
 
 import org.min.android.ui.chat.Age
 
@@ -151,8 +135,6 @@ import org.min.android.store.FileLimitsStore
 import uniffi.min_ffi.FileUploadMode
 
 import timber.log.Timber
-
-import org.min.android.ui.theme.MinDimens
 
 import org.min.android.ui.theme.MinPreviewSurface
 
@@ -179,6 +161,8 @@ internal fun NodesGroup(
     incomingLink: String? = null,
     /** Called once [incomingLink] is taken, so it does not open the dialog twice. */
     onIncomingLinkTaken: () -> Unit = {},
+    /** TASK-878: a tap on a saved node opens its page. */
+    onOpenNode: (String) -> Unit = {},
 ) {
     val ui by nodeVm.state.collectAsState()
     val ctx = LocalContext.current
@@ -197,38 +181,20 @@ internal fun NodesGroup(
             onIncomingLinkTaken()
         }
     }
-    // §3.8.2 item 4: removing a node is confirmed — the others keep the link.
-    var nodeToDelete by remember { mutableStateOf<String?>(null) }
-    // TASK-190: the chosen mail node is snapshot state, unsealed once off the
-    // main thread; a tap moves the switch at once.
-    var propagationNode by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        propagationNode = withContext(Dispatchers.IO) { app.propagationNodeHex }
-    }
+    val mail = rememberMailNodeChoice(app, nodeVm)
     val scope = rememberCoroutineScope()
     val now = rememberMinuteClock()
 
     // Several nodes can be active at once. An active node shows
-    // "Connected" only while its TCP link is up; the node reports the peer as
-    // a resolved `tcp://ip:port`, so the saved host is resolved off the main
-    // thread and matched by address.
-    var linked by remember { mutableStateOf(emptySet<String>()) }
-    LaunchedEffect(ui.activeNodes, ui.peers) {
-        linked = withContext(Dispatchers.IO) { linkedNodes(ui.activeNodes, ui.peers) }
+    // "Connected" only while its TCP link is up.
+    val linked = rememberLinkedNodes(ui.activeNodes, ui.peers)
+    // TASK-878: measured once per link that comes up, not on a timer. Nodes
+    // the person switched off are not contacted from the list.
+    var pings by remember { mutableStateOf(emptyMap<String, NodePing>()) }
+    LaunchedEffect(linked) {
+        pings = pings.filterKeys { it in linked }
+        (linked - pings.keys).forEach { node -> launch { pings = pings + (node to pingNode(node)) } }
     }
-
-    /** My mail is kept on [id], or on no node ([id] null); the node restarts to read it. */
-    fun keepMailOn(id: String?) {
-        propagationNode = id
-        scope.launch {
-            withContext(Dispatchers.IO) { app.propagationNodeHex = id }
-            // `start_combined` rereads config.toml.
-            if (ui.wifiOn || ui.bleOn || ui.tcpOn) {
-                nodeVm.transport.setTransport(wifi = ui.wifiOn, ble = ui.bleOn)
-            }
-        }
-    }
-    fun isChosen(id: String) = propagationNode?.equals(id, ignoreCase = true) == true
 
     SettingsGroup(
         modifier = Modifier.settingTag(Setting.NODES),
@@ -252,7 +218,8 @@ internal fun NodesGroup(
                 verified = nodeIsVerified(addr),
                 active = active,
                 linked = addr in linked,
-                onConnect = {
+                onOpen = { onOpenNode(addr) },
+                onToggle = {
                     if (active) {
                         nodeVm.transport.disconnect(addr)
                     } else if (nodeEndpointOf(addr) != null) {
@@ -262,21 +229,20 @@ internal fun NodesGroup(
                         nodeVm.transport.connect(addr)
                     }
                 },
-                onDelete = { nodeToDelete = addr },
-                mailHere = id != null && isChosen(id),
-                onMailHere = id?.let { i -> { on: Boolean -> keepMailOn(if (on) i else null) } },
+                mailHere = mail.isChosen(id),
+                ping = pings[addr],
                 seen = heard?.let { ageOf(now - it.lastSeenMs) },
             )
         }
         // `PROP-ACK-MVP`: mail nodes heard by their announces
         // (`NodeEvent.PropagationNodeAnnounced`); none is chosen by
         // itself — only by its switch.
-        mailOnlyNodes(nodes, ui.propagationNodes, propagationNode).forEach { node ->
+        mailOnlyNodes(nodes, ui.propagationNodes, mail.chosen).forEach { node ->
             MailNodeRow(
                 node = node,
-                mailHere = isChosen(node.idHex),
+                mailHere = mail.isChosen(node.idHex),
                 seen = node.lastSeenMs?.let { ageOf(now - it) },
-                onMailHere = { on -> keepMailOn(if (on) node.idHex else null) },
+                onMailHere = { on -> mail.keepOn(if (on) node.idHex else null) },
             )
         }
         AddRow(stringResource(R.string.net_node_add)) { addNode.open = true }
@@ -306,10 +272,7 @@ internal fun NodesGroup(
                 scope.launch {
                     // The mail node is set before the connect restarts the
                     // node, which reads it on start.
-                    mailNodeChoice(offer.link, mailHere)?.let { id ->
-                        propagationNode = id
-                        withContext(Dispatchers.IO) { app.propagationNodeHex = id }
-                    }
+                    mailNodeChoice(offer.link, mailHere)?.let { mail.save(it) }
                     nodes = addNode(
                         nodes = nodes,
                         entry = offer.link,
@@ -321,27 +284,6 @@ internal fun NodesGroup(
         )
         NodeLinkOffer.Broken, NodeLinkOffer.Known -> NodeLinkRefusal(offer) { offeredLink = null }
         null -> Unit
-    }
-
-    nodeToDelete?.let { addr ->
-        MinDialog(
-            onDismissRequest = { nodeToDelete = null },
-            title = { Text(stringResource(R.string.net_node_delete_title)) },
-            text = { Text(stringResource(R.string.net_node_delete_body)) },
-            confirmButton = {
-                DialogPrimaryButton(stop = true, onClick = {
-                    if (addr in ui.activeNodes) nodeVm.transport.disconnect(addr)
-                    nodes = nodes.filterNot { it == addr }
-                    app.nodeAddresses = nodes
-                    nodeToDelete = null
-                }) { Text(stringResource(R.string.net_node_delete_confirm)) }
-            },
-            dismissButton = {
-                DialogGhostButton(onClick = { nodeToDelete = null }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-        )
     }
 
     if (addNode.open) {
@@ -404,11 +346,10 @@ internal fun addNode(
 }
 
 /**
- * One saved server (TASK-718, design review 21–22): built on [SettingsRow],
- * its state said in words — connected or not, and when it was last [seen]
- * on contact; TASK-720: "Keep my mail here" under it when it can. Connecting and
- * disconnecting is the button's job, not a tap anywhere on the row. The
- * name and state read as one focus stop; the two buttons are their own.
+ * One saved server: its state in words (TASK-718) and a switch that connects
+ * it. TASK-878 (decided 2026-12-24, as Telegram's proxy list): a tap on the row
+ * opens the node's page, where the rest is — address, mail, sharing, removal;
+ * it connects nothing. The row and the switch are two focus stops.
  */
 @Composable
 internal fun NodeRow(
@@ -416,48 +357,28 @@ internal fun NodeRow(
     verified: Boolean,
     active: Boolean,
     linked: Boolean,
-    onConnect: () -> Unit,
-    onDelete: () -> Unit,
+    onOpen: () -> Unit,
+    onToggle: () -> Unit,
     mailHere: Boolean = false,
-    /** TASK-720: set for a node whose link names its `id` — it can keep my mail. */
-    onMailHere: ((Boolean) -> Unit)? = null,
+    ping: NodePing? = null,
     seen: Age? = null,
 ) {
-    val isLocal = addr.substringBefore(':').let {
-        it == "localhost" || it == "::1" || it.startsWith("127.")
-    }
-    val connected = active && linked
-    val state = when {
-        connected -> stringResource(R.string.net_node_connected)
-        active -> stringResource(R.string.net_node_no_link)
-        isLocal -> stringResource(R.string.net_node_local_saved)
-        else -> stringResource(R.string.net_node_saved)
-    }
-    val parts = buildList {
-        add(state)
-        if (!connected && seen != null) add(stringResource(R.string.net_node_seen, ageText(seen)))
-        if (!verified) add(stringResource(R.string.net_node_unverified))
-    }
-    Column {
-        SettingsRow(
-            title = addr,
-            modifier = Modifier.semantics(mergeDescendants = true) {},
-            subtitle = parts.joinToString(" · "),
-            icon = MinIcons.Globe,
-            subtitleColor = if (connected) MaterialTheme.minColors.okInk else MaterialTheme.minColors.text2,
-            end = { DeleteButton(onDelete) },
-        )
-        // Under the text, not beside it: beside it the button took the width
-        // the server's name needs (render 2026-12-13, one character a line).
-        if (onMailHere != null) MailHereSwitch(mailHere, onMailHere)
-        TonalButton(
-            text = stringResource(if (active) R.string.net_node_disconnect else R.string.net_node_connect),
-            onClick = onConnect,
-            modifier = Modifier.padding(start = SettingsTextInset, top = MinSpacing.s4, bottom = MinSpacing.s12),
-        )
-    }
+    val connect = stringResource(R.string.net_node_switch_cd, addr)
+    SettingsRow(
+        title = addr,
+        subtitle = nodeStateText(isLocalNode(addr), verified, active, linked, ping, seen, mailHere),
+        icon = MinIcons.Globe,
+        subtitleColor = if (active && linked) MaterialTheme.minColors.okInk else MaterialTheme.minColors.text2,
+        end = {
+            Switch(
+                checked = active,
+                onCheckedChange = { onToggle() },
+                modifier = Modifier.semantics { contentDescription = connect },
+            )
+        },
+        onClick = onOpen,
+    )
 }
-
 
 /**
  * A mail node that is not one of the saved [nodes]: heard by its announce
@@ -510,21 +431,6 @@ private fun MailHereSwitch(on: Boolean, onChange: (Boolean) -> Unit) {
         dependent = true,
         onToggle = onChange,
     )
-}
-
-@Composable
-internal fun DeleteButton(onClick: () -> Unit) {
-    val label = stringResource(R.string.net_node_delete_cd)
-    Box(
-        modifier = Modifier
-            .size(MinDimens.touchTarget)
-            .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(MinIcons.X, contentDescription = null, tint = MaterialTheme.minColors.text3, modifier = Modifier.size(20.dp))
-    }
 }
 
 @Composable
@@ -652,19 +558,19 @@ private fun ServerRowsPreview() {
                 active = true,
                 linked = true,
                 mailHere = true,
-                onMailHere = {},
-                onConnect = {},
-                onDelete = {},
+                ping = NodePing.Answered(48),
+                onOpen = {},
+                onToggle = {},
             )
-            NodeRow(addr = "relay.example.org:4242", verified = false, active = true, linked = false, onConnect = {}, onDelete = {})
+            NodeRow(addr = "relay.example.org:4242", verified = false, active = true, linked = false, onOpen = {}, onToggle = {})
             NodeRow(
                 addr = "198.51.100.9:443",
                 verified = true,
                 active = false,
                 linked = false,
                 seen = Age(3, org.min.android.ui.chat.AgeUnit.HOUR),
-                onConnect = {},
-                onDelete = {},
+                onOpen = {},
+                onToggle = {},
             )
             MailNodeRow(
                 node = MailOnlyNode("ab".repeat(16), "Library node", takesMail = true, lastSeenMs = 0L),

@@ -150,6 +150,7 @@ class SettingsPlacesTest {
             "ui/settings/NetSettingsScreen.kt",
             "ui/settings/RelayConditionsRows.kt",
             "ui/settings/NodesGroup.kt",
+            "ui/settings/NodeScreen.kt",
         ),
         SettingsPage.PRIVACY to listOf("ui/privacy/PrivacySettingsScreen.kt"),
         SettingsPage.NOTIFICATIONS to listOf("ui/settings/NotificationsSettingsScreen.kt"),

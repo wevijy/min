@@ -113,6 +113,8 @@ fun NetSettingsScreen(
     incomingLink: String? = null,
     /** Called once [incomingLink] is taken, so it does not open the dialog twice. */
     onIncomingLinkTaken: () -> Unit = {},
+    /** TASK-878: a tap on a saved node opens its page. */
+    onOpenNode: (String) -> Unit = {},
 ) {
     val ui by nodeVm.state.collectAsState()
     val ctx = LocalContext.current
@@ -187,7 +189,12 @@ fun NetSettingsScreen(
             }
 
             // ── NODES ───────────────────────────────────────────────────
-            NodesGroup(nodeVm = nodeVm, incomingLink = incomingLink, onIncomingLinkTaken = onIncomingLinkTaken)
+            NodesGroup(
+                nodeVm = nodeVm,
+                incomingLink = incomingLink,
+                onIncomingLinkTaken = onIncomingLinkTaken,
+                onOpenNode = onOpenNode,
+            )
 
             Spacer(Modifier.height(MinSpacing.s20))
         }

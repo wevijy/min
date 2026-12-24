@@ -42,8 +42,8 @@ class NodeRowHeightTest {
                             verified = false,
                             active = false,
                             linked = false,
-                            onConnect = {},
-                            onDelete = {},
+                            onOpen = {},
+                            onToggle = {},
                         )
                     }
                 }

@@ -21,9 +21,13 @@ a user or a packager would care about.
 
 - `deploy/install.sh` sets a node up on a server with one command: it asks one question, installs a service that survives a reboot, opens the firewall port and shows the QR. The `min-node` menu then shows the link, updates, copies the keys, moves the node, advises on protecting the server and removes it.
 - `min serve --show-link` shows the QR code as well as the link.
+- A tap on a node in Settings → Network opens its page: change the server and port, share the node as a QR code or a link, keep mail on it, remove it. The list shows how fast a connected node answers and has a switch to connect each one.
+- `deploy/release.sh` builds the node for x86_64 and ARM from one commit in one run and signs both together.
 
 ### Fixed
 
+- A node added from its link before the first start is finished is connected by itself afterwards; it used to be saved but left off.
+- A node can be switched on over mobile data without a Wi-Fi network; Min used to answer "Wi-Fi is off".
 - Scanning a node's QR code opens the same viewfinder as a contact card, not the old full-screen scanner, and says at once when the code is not a node's.
 - The counters in "About" keep counting after Min restarts and move while the screen is open; they started from zero every time.
 - A file coming in through a relay no longer hangs when Wi-Fi drops and the relay missed one Bluetooth packet; it could stand still for up to an hour.

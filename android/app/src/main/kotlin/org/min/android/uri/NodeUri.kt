@@ -426,6 +426,33 @@ fun nodeMovedTo(stored: String, endpoint: String): String? {
     return "$base?$moved".takeIf { NodeUri.parse(it)?.endpoint() == endpoint }
 }
 
+/**
+ * TASK-878: the saved node at the address a person typed. An IPv6 [host] may
+ * come without brackets. Everything else of the link stays, the node key too,
+ * so a wrong address never passes for the node. `null` — not an address.
+ */
+fun nodeWithAddress(stored: String, host: String, port: String): String? {
+    val typed = host.trim()
+    val h = if (':' in typed && !typed.startsWith("[")) "[$typed]" else typed
+    // The parser of links is the one judge of a host and a port.
+    val uri = NodeUri.parse(nodeLinkTo(h, port.trim())) ?: return null
+    return when {
+        !stored.startsWith("min://") -> uri.endpoint()
+        nodeEndpointOf(stored) == uri.endpoint() -> stored
+        else -> nodeMovedTo(stored, uri.endpoint())
+    }
+}
+
+/** TASK-878: the link that gives the saved node to another phone; a plain `host:port` becomes one. */
+fun nodeShareLink(stored: String): String? {
+    if (stored.startsWith("min://")) return stored
+    val port = stored.substringAfterLast(':', "")
+    return nodeLinkTo(stored.substringBeforeLast(':'), port).takeIf { NodeUri.parse(it) != null }
+}
+
+private fun nodeLinkTo(host: String, port: String) =
+    "min://node?h=${URLEncoder.encode(host, "UTF-8")}&p=${URLEncoder.encode(port, "UTF-8")}"
+
 /** `k` of the same stored string — the SPKI pin of a `t1` node. */
 fun nodePinOf(stored: String): String? =
     if (stored.startsWith("min://")) NodeUri.parse(stored)?.pin else null

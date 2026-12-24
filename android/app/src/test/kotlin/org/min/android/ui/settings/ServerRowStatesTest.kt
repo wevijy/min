@@ -2,20 +2,18 @@
 package org.min.android.ui.settings
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.ui.test.assertHasNoClickAction
-import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
-import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.R
+import org.min.android.service.NodePing
 import org.min.android.ui.chat.Age
 import org.min.android.ui.chat.AgeUnit
 import org.min.android.ui.theme.MinTheme
@@ -24,9 +22,8 @@ import org.robolectric.RuntimeEnvironment
 
 /**
  * TASK-718 (design review findings 21–22): the server row says its state in
- * words — connected or not, when it was last on contact — and connects only
- * by its own button, not by a tap anywhere on the row. TASK-720: whether it
- * keeps my mail is a switch under it, and only a node that can has one.
+ * words and connects only by its own control. TASK-878: that control is a
+ * switch, and a tap on the row opens the node's page without connecting.
  */
 @RunWith(RobolectricTestRunner::class)
 class ServerRowStatesTest {
@@ -38,50 +35,49 @@ class ServerRowStatesTest {
 
     @Test
     fun server_row_states_are_named() {
-        var taps = 0
-        val mailSwitched = mutableListOf<Boolean>()
+        val toggled = mutableListOf<String>()
+        val opened = mutableListOf<String>()
+        val kolya = "Kolya · 203.0.113.7:4242"
+        val relay = "relay.example.org:4242"
         compose.setContent {
             MinTheme {
                 Column {
                     NodeRow(
-                        addr = "Kolya · 203.0.113.7:4242",
+                        addr = kolya,
                         verified = true,
                         active = true,
                         linked = true,
                         mailHere = true,
-                        onMailHere = { mailSwitched += it },
-                        onConnect = { taps++ },
-                        onDelete = {},
+                        ping = NodePing.Answered(48),
+                        onOpen = { opened += kolya },
+                        onToggle = { toggled += kolya },
                     )
                     NodeRow(
-                        addr = "relay.example.org:4242",
+                        addr = relay,
                         verified = true,
                         active = false,
                         linked = false,
                         seen = Age(5, AgeUnit.MIN),
-                        onConnect = { taps += 10 },
-                        onDelete = {},
+                        onOpen = { opened += relay },
+                        onToggle = { toggled += relay },
                     )
                 }
             }
         }
-        val connected = s(R.string.net_node_connected)
-        compose.onNodeWithText(connected).assertExists()
-        // One switch, under the node that names its `id`; the other has none.
-        compose.onAllNodesWithText(s(R.string.nodes_mail_here)).assertCountEquals(1)
-        compose.onNodeWithText(s(R.string.nodes_mail_here)).assertIsOn().performClick()
-        assertEquals(listOf(false), mailSwitched)
+        val state = listOf(s(R.string.net_node_connected), s(R.string.net_node_ping, 48), s(R.string.net_node_keeps_mail))
+        compose.onNodeWithText(state.joinToString(" · ")).assertExists()
         val seen = s(R.string.net_node_seen, "5 min")
         compose.onNodeWithText("${s(R.string.net_node_saved)} · $seen").assertExists()
 
-        // The row itself is not a button: a tap on the name connects nothing.
-        compose.onNodeWithText("Kolya · 203.0.113.7:4242").assertHasNoClickAction()
-        compose.onNodeWithText("relay.example.org:4242").assertHasNoClickAction()
+        // A tap on the row opens the page and connects nothing.
+        compose.onNodeWithText(relay).performClick()
+        assertEquals(listOf(relay), opened)
+        assertEquals(emptyList<String>(), toggled)
 
-        // The explicit buttons say what they do, and do it.
-        compose.onNode(hasText(s(R.string.net_node_disconnect)) and hasClickAction()).performClick()
-        assertEquals(1, taps)
-        compose.onNode(hasText(s(R.string.net_node_connect)) and hasClickAction()).performClick()
-        assertEquals(11, taps)
+        // The switch is named after its node, and does not open the page.
+        compose.onNodeWithContentDescription(s(R.string.net_node_switch_cd, kolya)).assertIsOn().performClick()
+        compose.onNodeWithContentDescription(s(R.string.net_node_switch_cd, relay)).assertIsOff().performClick()
+        assertEquals(listOf(kolya, relay), toggled)
+        assertEquals(listOf(relay), opened)
     }
 }
