@@ -17,6 +17,11 @@ pub const MAX_CENTRAL_LINKS: usize = 4;
 /// opcode(1) ‖ handle(2).
 pub const ATT_VALUE_OVERHEAD: u16 = 3;
 
+/// The longest attribute value (Bluetooth Core, Vol 3 Part F §3.2.9). At the
+/// maximum ATT MTU 517 it is less than `ATT_MTU − 3`; Android throws on a
+/// longer write (TASK-885).
+pub const MAX_ATT_VALUE: u16 = 512;
+
 /// `BLE-GATT-READ-IGNORES-OFFSET`: the tail of a characteristic value for ATT
 /// READ_BLOB. `None` means the offset is past the end of the value, so the
 /// response is `InvalidOffset`, not the start of the buffer again.
@@ -64,19 +69,21 @@ pub fn write_disposition(offset: u16, prepared: bool) -> WriteDisposition {
 }
 
 /// TASK-459, `plans/cli-ble-peer-linux.md` §1.6 (2): the size of the chunks
-/// the desktop radio asks the fragmenter for, the largest value that fits
-/// one ATT write or notification at `att_mtu`, further capped by the
-/// transport's own limit (`io_limit`, BlueZ's file descriptor) when known.
+/// a radio asks the fragmenter for, the largest value that fits one ATT
+/// write or notification at `att_mtu`, further capped by the transport's own
+/// limit (`io_limit`, BlueZ's file descriptor) when known.
 ///
 /// **Not ATT_MTU.** The fragmenter cuts chunks of exactly the number it is
-/// given, and an ATT value is at most `ATT_MTU − 3`; the Android radio hands
-/// over the raw ATT_MTU, so below MTU 508 its full fragment does not fit a
-/// write (that finding is its own task). The PC does not repeat it.
+/// given, and an ATT value is at most `ATT_MTU − 3` and [`MAX_ATT_VALUE`].
+/// The Android radio reports the raw ATT_MTU, so the FFI border passes it
+/// through here; until TASK-885 it did not, and every full chunk was refused.
 ///
 /// `None` when not even a fragment header fits — the fragmenter would panic
 /// on it, and no link can carry data then.
 pub fn chunk_capacity(att_mtu: u16, io_limit: Option<usize>) -> Option<u16> {
-    let att = att_mtu.saturating_sub(ATT_VALUE_OVERHEAD);
+    let att = att_mtu
+        .saturating_sub(ATT_VALUE_OVERHEAD)
+        .min(MAX_ATT_VALUE);
     let cap = match io_limit {
         Some(limit) => att.min(u16::try_from(limit).unwrap_or(u16::MAX)),
         None => att,
@@ -138,10 +145,13 @@ mod tests {
     /// §1.6 (2): a chunk never exceeds what one ATT value carries.
     #[test]
     fn a_chunk_fits_one_att_value() {
-        for att in [23u16, 25, 185, 247, 507, 512, 517] {
+        for att in [23u16, 25, 185, 247, 507, 512, 515] {
             let cap = chunk_capacity(att, None).expect("a header fits");
             assert_eq!(cap, att - ATT_VALUE_OVERHEAD, "att {att}");
         }
+        // TASK-885: past MTU 515 the longest attribute value is the limit.
+        assert_eq!(chunk_capacity(516, None), Some(512));
+        assert_eq!(chunk_capacity(517, None), Some(512));
         assert_eq!(chunk_capacity(185, Some(180)), Some(180));
         assert_eq!(chunk_capacity(185, Some(4000)), Some(182));
         assert_eq!(chunk_capacity(8, None), None);

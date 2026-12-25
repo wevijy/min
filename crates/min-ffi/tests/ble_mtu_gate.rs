@@ -72,6 +72,40 @@ fn the_ffi_border_refuses_an_mtu_outside_the_ble_range() {
     });
 }
 
+/// TASK-885: a chunk is what one ATT write or notification carries, not the
+/// raw ATT MTU the radio reports: MTU less the 3-byte ATT header, and never
+/// over 512, the longest attribute value. Android throws on a longer one.
+#[test]
+fn a_chunk_to_the_radio_fits_one_att_value() {
+    let dir = temp_dir("chunk");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        api.start_combined("alice".into(), vec![], false, true, None, "delivery".into())
+            .await
+            .expect("start_combined");
+        const ATT_MTU: u16 = 30;
+        api.ble_peer_connected(vec![0x5A_u8; ADDRESS_LEN], ATT_MTU)
+            .await
+            .expect("ble peer up");
+        // The node greets a new peer with a packet longer than one chunk: its
+        // first chunk is a full one.
+        let chunk =
+            tokio::time::timeout(std::time::Duration::from_secs(10), api.recv_ble_outbound())
+                .await
+                .expect("a chunk came")
+                .expect("BLE is up");
+        assert_eq!(chunk.chunk.len(), usize::from(ATT_MTU) - 3);
+        api.stop().await.expect("stop");
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A literal tripwire: the bounds of the range must leave room for the
 /// BLE header of the fragment. The test guards the NUMBER, not the constant's name,
 /// otherwise it would follow the constant and would not turn red when the value changes.

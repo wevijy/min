@@ -323,7 +323,7 @@ impl NodeApi {
     /// accepts 16B as the first packet — that is how the `ble-reticulum` connect flow is built).
     pub async fn ble_peer_connected(&self, peer_id: Vec<u8>, mtu: u16) -> Result<(), FfiError> {
         let peer = ble_peer_id(&peer_id)?;
-        let mtu = ble_mtu(mtu)?;
+        let mtu = ble_chunk_size(mtu)?;
         self.push_ble_inbound(BleInbound::PeerConnected { peer, mtu })
             .await
     }

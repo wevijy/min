@@ -1322,13 +1322,17 @@ fn ble_peer_id(bytes: &[u8]) -> Result<[u8; ADDRESS_LEN], FfiError> {
 /// but validation living only on the far half of the seam is not validation:
 /// the exported `ble_peer_connected` is called from outside Kotlin by the same tests and
 /// any future FFI client.
-fn ble_mtu(mtu: u16) -> Result<u16, FfiError> {
+///
+/// TASK-885: the answer is the chunk size for the fragmenter, not the MTU:
+/// Kotlin reports the raw ATT MTU, and one write carries less than that.
+fn ble_chunk_size(mtu: u16) -> Result<u16, FfiError> {
     if !(MIN_BLE_MTU..=MAX_BLE_MTU).contains(&mtu) {
         return Err(FfiError::InvalidArgument(format!(
             "ble mtu must be {MIN_BLE_MTU}..={MAX_BLE_MTU}, got {mtu}"
         )));
     }
-    Ok(mtu)
+    min_transport::ble::link_policy::chunk_capacity(mtu, None)
+        .ok_or_else(|| FfiError::InvalidArgument(format!("ble mtu {mtu} leaves no room for data")))
 }
 
 /// Generate a pseudo-unique `send_id`. Not cryptographically strong — only
