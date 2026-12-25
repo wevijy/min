@@ -141,6 +141,9 @@ class BleRadioManager(
     /** TASK-461 review: the wait for a central's proof after our AUTH_RESPONSE, by address. */
     private val serverProofTimeouts = ConcurrentHashMap<String, Job>()
 
+    /** TASK-887: connections left by the process before this one, until they speak. */
+    private val inheritedLinks = InheritedLinks(INHERITED_WINDOW_MS)
+
     /** TASK-461 review: RX writes dropped before auth, by address — logged once, counted. */
     private val serverPreAuthDrops = ConcurrentHashMap<String, Int>()
 
@@ -292,6 +295,7 @@ class BleRadioManager(
         serverTxDropLogged.clear()
         centralPreClaimDropLogged.clear()
         heldLinks.clear()
+        inheritedLinks.clear()
         Timber.i("BLE radio stopped peers_down=%d", down.size)
     }
 
@@ -522,6 +526,7 @@ class BleRadioManager(
             Timber.w("BLE: advertise not supported — central-only mode")
             return
         }
+        inheritedLinks.serverOpened(SystemClock.elapsedRealtime())
         val srv = btManager?.openGattServer(context, gattServerCallback) ?: run {
             Timber.w("BLE: openGattServer returned null")
             BleRadioHealth.refused()
@@ -646,6 +651,9 @@ class BleRadioManager(
                     serverQueues.put(device.address, newQueue())?.close()
                     // TASK-494: a central that never challenges must not hold the slot for good.
                     armProofTimeout(device)
+                    if (inheritedLinks.onConnected(device.address, SystemClock.elapsedRealtime())) {
+                        dropInheritedIfSilent(device)
+                    }
                 }
             }
             // TASK-472 review: every disconnect ends the held link, a second connection or not.
@@ -669,6 +677,7 @@ class BleRadioManager(
             offset: Int,
             characteristic: BluetoothGattCharacteristic,
         ) {
+            inheritedLinks.onRequest(device.address)
             // `BLE-IDENTITY-CHAR-WORLD-READABLE`: the Identity-char READ returns a
             // one-off connection label, NOT the node's real identity hash.
             val full = if (characteristic.uuid == IDENTITY_CHAR_UUID) {
@@ -704,6 +713,7 @@ class BleRadioManager(
             offset: Int,
             value: ByteArray,
         ) {
+            inheritedLinks.onRequest(device.address)
             // `BLE-PREPARED-WRITE-UNHANDLED`: a prepared write queues in the controller
             // and is applied on EXECUTE. The previous code executed such a fragment at once,
             // as a plain write — so the protocol ran twice and in the wrong order, and on
@@ -895,6 +905,7 @@ class BleRadioManager(
             offset: Int,
             value: ByteArray,
         ) {
+            inheritedLinks.onRequest(device.address)
             // `BLE-PREPARED-WRITE-UNHANDLED`, descriptor leg — see above.
             if (preparedWriteDisposition(preparedWrite) == BleWriteDisposition.REJECT_UNSUPPORTED) {
                 if (responseNeeded) {
@@ -957,6 +968,7 @@ class BleRadioManager(
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
             Timber.i("BLE peripheral: MTU mtu=%d addr=%s", mtu, pseud(device.address))
+            inheritedLinks.onRequest(device.address)
             // TASK-472: ATT exchanges the MTU once per connection.
             secondConnectionSeen(device, "mtu")
             serverMtu[device.address] = mtu
@@ -1022,6 +1034,17 @@ class BleRadioManager(
             }
         }
         serverProofTimeouts.put(addr, job)?.cancel()
+    }
+
+    /** TASK-887: an inherited connection that says nothing is dropped, so the scan dials. */
+    private fun dropInheritedIfSilent(device: BluetoothDevice) {
+        val queue = serverQueues[device.address]
+        scope.launch {
+            delay(INHERITED_SILENT_MS)
+            if (serverQueues[device.address] !== queue || !inheritedLinks.takeSilent(device.address)) return@launch
+            Timber.i("BLE peripheral: silent connection from before the start — disconnect addr=%s", pseud(device.address))
+            dropServerLink(device)
+        }
     }
 
     /** The central proved its pair: route to it, and tell the core once it can be notified. */
@@ -1124,6 +1147,7 @@ class BleRadioManager(
     private fun serverLinkGone(device: BluetoothDevice) {
         val addr = device.address
         heldLinks.forget(addr)
+        inheritedLinks.gone(addr)
         serverQueues.remove(addr)?.close()
         serverProofTimeouts.remove(addr)?.cancel()
         serverTxDropLogged.remove(addr)
@@ -1873,6 +1897,12 @@ class BleRadioManager(
          * itself follows the response within a connection interval or two.
          */
         const val PROOF_TIMEOUT_MS = 15_000L
+
+        /** TASK-887: a connection reported this soon after the server opened was there before. */
+        const val INHERITED_WINDOW_MS = 1_000L
+
+        /** TASK-887: how long such a connection may say nothing ([InheritedLinks]). */
+        const val INHERITED_SILENT_MS = 2_000L
 
         /**
          * TASK-472: how long a held central link may carry no data and still count as

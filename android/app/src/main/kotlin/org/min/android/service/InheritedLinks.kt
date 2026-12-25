@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.service
+
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * TASK-887: connections the GATT server got from the stack at its start.
+ *
+ * Android keeps the connection of a process that is gone and reports it to the
+ * next one within milliseconds of the server's opening. No neighbour is behind it
+ * most of the time, but it counts as a link ([linkedInEitherRole]), so the
+ * neighbour was not dialled until the proof timeout, 15 s after every restart. A
+ * live central does speak on such a connection, most often at once (the journals
+ * of the stand and the phones: 231 of 282 within 2 s), so only a silent one is
+ * given up early.
+ *
+ * Thread-safe: GATT callbacks come on binder threads, the timer on a coroutine.
+ */
+internal class InheritedLinks(private val windowMs: Long) {
+    private val silent: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    @Volatile
+    private var openedAtMs: Long? = null
+
+    fun serverOpened(nowMs: Long) {
+        silent.clear()
+        openedAtMs = nowMs
+    }
+
+    /** `true` if the connection of [addr] was there before the server. */
+    fun onConnected(addr: String, nowMs: Long): Boolean {
+        val opened = openedAtMs ?: return false
+        return nowMs - opened <= windowMs && silent.add(addr)
+    }
+
+    /** The central on [addr] asked for something: a neighbour is there. */
+    fun onRequest(addr: String) {
+        silent.remove(addr)
+    }
+
+    fun gone(addr: String) {
+        silent.remove(addr)
+    }
+
+    /** `true`, once, if [addr] is inherited and has said nothing. */
+    fun takeSilent(addr: String): Boolean = silent.remove(addr)
+
+    fun clear() {
+        silent.clear()
+        openedAtMs = null
+    }
+}
