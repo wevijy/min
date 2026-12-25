@@ -1368,7 +1368,7 @@
     <string name="net_relay_info_1">Your phone passes on messages of people nearby, so they reach further than a direct link. It cannot read them.</string>
     <string name="net_relay_info_2">Talking without the internet rests on this, so it does not turn off. You can limit it by battery and mobile data.</string>
     <string name="net_relay_threshold_value">%1$d%%</string>
-    <string name="net_relay_metered_row_sub">Per day · today %1$s MB</string>
+    <string name="net_relay_metered_row_sub">Per day · today %1$s\u00A0MB</string>
     <string name="net_relay_metered_wifi_only">Wi-Fi only</string>
     <string name="data_summary_files">on this phone · files: %1$d</string>
     <string name="data_cache_part">Cache · %1$s</string>

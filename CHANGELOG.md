@@ -35,6 +35,8 @@ a user or a packager would care about.
 - After Min restarts, a neighbour comes back over Bluetooth sooner: Min no longer waits 15 seconds on a connection left from before the restart.
 - An open chat no longer stands still, with new messages coming only as notifications, after Android starts Min over a Min already on screen.
 - A message that came straight from a phone nearby is no longer marked as relayed.
+- Contacts, the "+" list, Forward and search show a contact's photo instead of a letter, as the chat list does.
+- With large text the ways a contact is reachable, the amount of data used and the line under the name in About are no longer cut, split or pushed aside.
 - With large text the buttons of a contact request and of the contact card no longer break in the middle of a word.
 - The camera keeps its focus while it reads a contact card from another screen.
 - "Delete all data" removes the Downloads/Min folder too, as it says; when files stay there that Android does not let Min delete, it says so before erasing and offers to open the folder.

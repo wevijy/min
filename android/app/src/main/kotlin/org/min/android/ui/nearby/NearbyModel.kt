@@ -6,7 +6,9 @@ import java.text.Collator
 import org.min.android.R
 import org.min.android.service.BleBlocker
 import org.min.android.service.NearbyPeer
+import org.min.android.service.NodeUiState
 import org.min.android.service.peerLinkKey
+import org.min.android.service.photoOf
 import org.min.android.ui.chat.ChatPreview
 import uniffi.min_ffi.PeerLink
 
@@ -35,8 +37,13 @@ fun presenceOf(hash: String, nearby: List<NearbyPeer>, far: Set<String>, lastMs:
     nearby.firstOrNull { it.hashHex == hash }?.let { Presence.Near(it.links) }
         ?: if (hash in far) Presence.Far else Presence.Away(lastMs)
 
-/** One row of the Contacts pane. */
-data class ContactRow(val hash: String, val name: String, val presence: Presence)
+/** One row of the Contacts pane; without a [photo] it shows the letter. */
+data class ContactRow(val hash: String, val name: String, val presence: Presence, val photo: ByteArray? = null)
+
+/** Every contact with its photo: the Contacts pane, the "+" sheet, Forward. */
+fun NodeUiState.contactRows(): List<ContactRow> =
+    contactRows(contacts, blocked, nearby, farContacts, chats, query = "")
+        .map { it.copy(photo = photoOf(it.hash)) }
 
 /**
  * TASK-593: who is next to the phone — the contacts, by name, and whether

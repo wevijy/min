@@ -971,7 +971,7 @@ private fun ForwardHost(
         return
     }
     val contacts = remember(saved, ui.contacts, ui.blocked, ui.nearby, ui.farContacts, ui.chats) {
-        forwardTargets(saved, contactRows(ui.contacts, ui.blocked, ui.nearby, ui.farContacts, ui.chats, query = "")) {
+        forwardTargets(saved, ui.contactRows()) {
             it.hash
         }
     }

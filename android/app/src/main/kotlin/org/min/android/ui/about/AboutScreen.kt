@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -324,7 +325,9 @@ private fun AboutHeader() {
             stringResource(R.string.about_tagline),
             color = MaterialTheme.minColors.text2,
             style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(top = MinSpacing.s2),
+            // Two lines at a large text size.
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = MinSpacing.s2, start = MinSpacing.s16, end = MinSpacing.s16),
         )
     }
 }

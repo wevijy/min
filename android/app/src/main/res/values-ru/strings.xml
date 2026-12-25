@@ -1376,7 +1376,7 @@
     <string name="net_relay_info_1">Ваш телефон передаёт сообщения людей рядом, и они доходят туда, куда напрямую не достать. Прочитать их он не может.</string>
     <string name="net_relay_info_2">На этом держится связь без интернета, поэтому это не выключается. Ограничить можно по заряду и мобильному трафику.</string>
     <string name="net_relay_threshold_value">%1$d %%</string>
-    <string name="net_relay_metered_row_sub">В сутки · сегодня %1$s МБ</string>
+    <string name="net_relay_metered_row_sub">В сутки · сегодня %1$s\u00A0МБ</string>
     <string name="net_relay_metered_wifi_only">Только Wi-Fi</string>
     <string name="data_summary_files">на телефоне · файлов: %1$d</string>
     <string name="data_cache_part">Кэш · %1$s</string>

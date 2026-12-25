@@ -218,7 +218,7 @@ fun ChatListScreen(
         // TASK-455: "+" lists the contacts and adds one through the Nearby card
         // sheet; it no longer opens NewChatDialog.
         NewConversationFlow(
-            contacts = contactRows(ui.contacts, ui.blocked, ui.nearby, ui.farContacts, ui.chats, query = ""),
+            contacts = ui.contactRows(),
             onClose = { showNewConv = false },
             onOpenChat = { hash, name ->
                 showNewConv = false
@@ -329,6 +329,7 @@ fun ChatListScreen(
                             itemsIndexed(searchResults, key = { i, _ -> keys[i] }) { _, hit ->
                                 SearchResultRow(
                                     hit = hit,
+                                    photo = ui.photoOf(hit.peerHashHex),
                                     onOpen = { onOpenChat(hit.peerHashHex, hit.peerName) },
                                 )
                             }
@@ -1070,6 +1071,7 @@ private val BADGE_MIN = 22.dp
 @Composable
 private fun SearchResultRow(
     hit: MsgSearchResult,
+    photo: ByteArray?,
     onOpen: () -> Unit,
 ) {
     val snippet = if (hit.mine) {
@@ -1086,7 +1088,7 @@ private fun SearchResultRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
     ) {
-        Avatar(name = hit.peerName, size = ROW_AVATAR)
+        Avatar(name = hit.peerName, size = ROW_AVATAR, photo = photo)
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

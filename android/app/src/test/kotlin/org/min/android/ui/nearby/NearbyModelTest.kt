@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.min.android.service.NearbyPeer
+import org.min.android.service.NodeUiState
 import org.min.android.service.peerLinkKey
 import org.min.android.ui.chat.ChatPreview
 import uniffi.min_ffi.PeerLink
@@ -52,6 +53,14 @@ class NearbyModelTest {
         val known = setOf(annaBle, mishaWifi, "tcp://192.0.2.1:4242")
         val none = splitNearby(nearby, setOf(anna, misha, blockedPeer), setOf(blockedPeer), known)
         assertFalse("every radio link is a contact's", none.strangers)
+    }
+
+    /** On a phone the chat list showed the contact's photo, Contacts a letter. */
+    @Test
+    fun a_contact_row_carries_the_photo_the_chat_list_shows() {
+        val photo = byteArrayOf(1)
+        val rows = NodeUiState(contacts = setOf(anna, vera), peerAvatars = mapOf(anna to photo)).contactRows()
+        assertEquals(mapOf(anna to photo, vera to null), rows.associate { it.hash to it.photo })
     }
 
     @Test

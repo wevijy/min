@@ -95,6 +95,7 @@ internal fun ContactsList(
     val near = split.contacts.filter { !searching || it.name.contains(needle, ignoreCase = true) }
     val others = contacts.filter { it.presence !is Presence.Near && (!searching || it.name.contains(needle, ignoreCase = true)) }
     val none = contacts.isEmpty() && split.contacts.isEmpty()
+    val photos = contacts.associate { it.hash to it.photo }
     val nearMoves = rememberRowMoves(near.map { it.hashHex })
     val otherMoves = rememberRowMoves(others.map { it.hash })
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = FAB_CLEARANCE)) {
@@ -164,7 +165,7 @@ internal fun ContactsList(
                 PeerRow(
                     name = p.name,
                     subtitle = presenceLabel(Presence.Near(p.links)),
-                    avatar = { Avatar(name = p.name, size = AVATAR) },
+                    avatar = { Avatar(name = p.name, size = AVATAR, photo = photos[p.hashHex]) },
                     action = {
                         PillAction(
                             label = stringResource(R.string.btn_write),
@@ -232,7 +233,7 @@ internal fun ContactsListPane(
     requests: @Composable () -> Unit = {},
 ) {
     ContactsList(
-        contacts = contactRows(ui.contacts, ui.blocked, ui.nearby, ui.farContacts, ui.chats, query = ""),
+        contacts = ui.contactRows(),
         split = split,
         hero = searchHero(ui.wifiOn, bleBlocker, wifiCarrier),
         onOpenChat = onOpenChat,
@@ -350,7 +351,7 @@ internal fun ContactListRow(row: ContactRow, onClick: () -> Unit, modifier: Modi
     PeerRow(
         name = row.name,
         subtitle = presenceLabel(row.presence),
-        avatar = { Avatar(name = row.name, size = AVATAR) },
+        avatar = { Avatar(name = row.name, size = AVATAR, photo = row.photo) },
         action = null,
         onClick = onClick,
         modifier = modifier,
@@ -429,7 +430,7 @@ private fun PeerRow(
                     subtitle,
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
