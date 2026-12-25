@@ -169,6 +169,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
             pending_secure_establish: HashMap::new(),
             pending_secure_send: HashMap::new(),
             delivery_kick: false,
+            ack_waits: Default::default(),
             ack_batch: Vec::new(),
             ack_flush_at: None,
             backoff_rng: rand::SeedableRng::seed_from_u64(0),

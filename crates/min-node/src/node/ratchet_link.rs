@@ -449,7 +449,12 @@ pub(super) async fn apply_ratchet_actions<T: Transport>(
                 msg_hashes,
             } => {
                 for msg_hash in msg_hashes {
-                    apply_incoming_delivery_ack(events_tx, &state.store, dest_hash, msg_hash);
+                    let row =
+                        apply_incoming_delivery_ack(events_tx, &state.store, dest_hash, msg_hash);
+                    if let Some(row) = row {
+                        let now = tokio::time::Instant::now();
+                        state.delivery.ack_waits.acked(row, dest_hash, now);
+                    }
                 }
             }
         }

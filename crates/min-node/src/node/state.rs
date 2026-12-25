@@ -192,6 +192,9 @@ pub(super) struct DeliveryState {
     pub(super) pending_secure_establish: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
     pub(super) pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
     pub(super) delivery_kick: bool,
+    /// TASK-889: how soon a lost message frame goes again; a wait that ran
+    /// out is a [`Self::delivery_kick`].
+    pub(super) ack_waits: super::ack_wait::AckWaits,
     /// TASK-352: delivery ACKs held for [`super::delivery::ACK_BATCH_WINDOW`],
     /// so a burst of texts is ACKed with one frame per peer.
     pub(super) ack_batch: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])>,

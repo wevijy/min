@@ -171,6 +171,14 @@ pub(super) async fn delivery_tick<T: Transport>(
             );
         }
 
+        // TASK-889: read before the sends below, which may be the row's first
+        // in this process and open a wait of their own.
+        let early_retry_of =
+            state
+                .delivery
+                .ack_waits
+                .take_early(row.id, tokio::time::Instant::now(), now_ms);
+
         // TASK-374: the bubble's verdict for this row, surfaced after the
         // sends below so that a retry's `Sending` does not take it back. An
         // old enough row reads "waiting" whatever the legs do; a refused
@@ -437,6 +445,13 @@ pub(super) async fn delivery_tick<T: Transport>(
                 attempts = row.attempts,
                 "TASK-837: first frame on the session — its ACK window stands",
             );
+            continue;
+        }
+        // TASK-889: the early retry is on top of the schedule, not a step of it.
+        if let Some(deadline) = early_retry_of {
+            if let Err(e) = store.outbox_restart_ack_window(row.id, deadline) {
+                warn!(error = %e, outbox_id = row.id, "TASK-889: ACK window not put back");
+            }
             continue;
         }
         // Defer in any case: both after resending (we wait for an ACK) and when there is

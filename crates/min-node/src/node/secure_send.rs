@@ -617,8 +617,24 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
         // is a no-op by `WHERE status='pending'`.
         let now_ms = clock.unix_ms_i64();
         // TASK-643: see `delivery_tick`, which raises the session again.
-        let deadline = if link_registry.lost_its_neighbour(&link_id) {
+        // TASK-889: a Resource repairs its own losses, a single frame has only
+        // this row to be sent again by.
+        let lost_neighbour = link_registry.lost_its_neighbour(&link_id);
+        let short_wait = if via_resource || lost_neighbour {
+            None
+        } else {
+            state.delivery.ack_waits.sent(
+                id,
+                &recipient_hash,
+                tokio::time::Instant::now(),
+                delivery.unacked_deadline(),
+                delivery.ack_deadline_at(now_ms),
+            )
+        };
+        let deadline = if lost_neighbour {
             delivery.lost_neighbour_ack_deadline_at(now_ms)
+        } else if let Some(wait) = short_wait {
+            now_ms.saturating_add(wait.as_millis() as i64)
         } else {
             delivery.ack_deadline_at(now_ms)
         };

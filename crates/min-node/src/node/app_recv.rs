@@ -550,6 +550,8 @@ pub(super) fn parse_roster_id_hex_node(s: &str) -> Option<[u8; 16]> {
 ///
 /// An unknown `msg_hash` (the row was cleaned by retention, or an ACK for someone else's) —
 /// debug and exit, without an error: this is not an anomaly but a normal race with the GC.
+///
+/// Returns the row the ACK closed.
 /// `RATCHET-RX-SNAPSHOTS-PATH-TABLE-PRE-AUTH`: the snapshot of pubkey halves for
 /// `on_link_message`, which the `spawn_blocking` closure must carry
 /// `'static`.
@@ -643,12 +645,12 @@ pub(super) fn apply_incoming_delivery_ack(
     store: &min_store::Store,
     peer_hash: [u8; ADDRESS_LEN],
     msg_hash: [u8; 16],
-) {
+) -> Option<i64> {
     let found = match store.outbox_by_msg_hash(&msg_hash, &peer_hash) {
         Ok(v) => v,
         Err(e) => {
             warn!(error = %e, "MSGR-DELIVERY: lookup by msg_hash failed — ACK lost");
-            return;
+            return None;
         }
     };
     let Some((outbox_id, send_id)) = found else {
@@ -657,11 +659,11 @@ pub(super) fn apply_incoming_delivery_ack(
             msg_hash = %hex::encode(msg_hash),
             "MSGR-DELIVERY: ACK for an unknown row (retention/foreign) — ignored",
         );
-        return;
+        return None;
     };
     if let Err(e) = store.outbox_mark_delivered(outbox_id, min_store::outbox::ProofKind::Lxmf) {
         warn!(error = %e, outbox_id, "MSGR-DELIVERY: mark_delivered failed");
-        return;
+        return None;
     }
     debug!(
         peer = %hex::encode(peer_hash),
@@ -679,6 +681,7 @@ pub(super) fn apply_incoming_delivery_ack(
             },
         );
     }
+    Some(outbox_id)
 }
 
 /// TASK-508 (3): the peer's reaction, sent at `stamp` (its LXMF stamp,

@@ -47,6 +47,7 @@ use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use min_packet::ProofKind;
 use min_ratchet::pq_bundle::PqBundleWant;
 
+mod ack_wait;
 mod announce_diag;
 mod app_recv;
 mod bundle_relay;
@@ -383,6 +384,11 @@ impl DeliveryPolicy {
     /// waited for no longer than [`LOST_NEIGHBOUR_ACK_WAIT_MS`].
     fn lost_neighbour_ack_deadline_at(&self, now_ms: i64) -> i64 {
         now_ms.saturating_add(self.unacked_deadline_ms.min(LOST_NEIGHBOUR_ACK_WAIT_MS))
+    }
+
+    /// [`Self::ack_deadline_at`] as a span.
+    fn unacked_deadline(&self) -> Duration {
+        Duration::from_millis(self.unacked_deadline_ms.max(0) as u64)
     }
 
     /// Whether the queue TTL has run out for a row enqueued at `created_at_ms`.
@@ -1227,6 +1233,7 @@ pub async fn node_loop<T: Transport>(
             pending_secure_establish,
             pending_secure_send,
             delivery_kick,
+            ack_waits: Default::default(),
             ack_batch: Vec::new(),
             ack_flush_at: None,
             backoff_rng: state::delivery_backoff_rng(&config),

@@ -1044,7 +1044,12 @@ pub(super) async fn on_secure_flush<T: Transport>(
     // here, and not via the `outbox_tick` period. A flag, not an
     // unconditional run: SELECTs over the outbox four times a second
     // on a phone are a cost without a reason.
-    if state.delivery.delivery_kick {
+    // TASK-889: so is a short ACK wait that ran out.
+    let wait_ran_out = state
+        .delivery
+        .ack_waits
+        .take_due(tokio::time::Instant::now());
+    if state.delivery.delivery_kick || wait_ran_out {
         state.delivery.delivery_kick = false;
         let (st, reg, _needs) = delivery_tick(
             clock,
