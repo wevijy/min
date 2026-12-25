@@ -127,17 +127,28 @@ internal fun linkedInEitherRole(addr: String, centralAddrs: Collection<String>, 
  * the handshake twice; the peer refused the second challenge
  * (`OUT_OF_ORDER`) and the central's disconnect took the shared ACL down.
  * [connected] is `true` for the first report of an address, until [gone].
+ *
+ * TASK-890: the repeated state brings its own MTU report, and that one began
+ * the discovery again, so the handshake ran twice all the same. [mtuKnown] is
+ * `true` for the first MTU report of a connection.
  */
 internal class CentralConnects {
     private val up: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val withMtu: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     fun connected(addr: String): Boolean = up.add(addr)
 
+    fun mtuKnown(addr: String): Boolean = withMtu.add(addr)
+
     fun gone(addr: String) {
         up.remove(addr)
+        withMtu.remove(addr)
     }
 
-    fun clear() = up.clear()
+    fun clear() {
+        up.clear()
+        withMtu.clear()
+    }
 }
 
 /**
@@ -160,6 +171,17 @@ internal fun quietLinkToEvict(lastInboundMs: Map<String, Long>, nowMs: Long, qui
         .filter { nowMs - it.value >= quietMs }
         .minByOrNull { it.value }
         ?.key
+
+/**
+ * TASK-890: whether the question of [linksToAsk] comes from a central whose
+ * session ended with the previous process of this Min. The connection outlives
+ * the process, so that central goes on sending data, all of it dropped here
+ * ([droppedBeforeAuth]), while the new process answers "Min runs" and keeps the
+ * dead link up. Refused, the central lets the link go. A central that starts a
+ * handshake sends no data ahead of it.
+ */
+internal fun asksOnDeadSession(authed: Boolean, awaitsProof: Boolean, droppedBeforeAuth: Int): Boolean =
+    !authed && !awaitsProof && droppedBeforeAuth > 0
 
 /**
  * TASK-862: the central links to ask "is Min still there": quiet for [quietMs],

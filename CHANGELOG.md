@@ -31,6 +31,7 @@ a user or a packager would care about.
 - The contact card QR code has larger squares, so a weaker camera reads it more easily.
 - The screen no longer goes out while a QR code is shown or scanned.
 - Messages and files no longer get stuck for a minute when they go over Bluetooth while Wi-Fi is on too: Min cut the data into pieces larger than Bluetooth takes, and Android dropped them.
+- After Min is updated or restarted on one phone, messages go over Bluetooth again: the other phone kept a dead connection, and some phones broke off every new one.
 - After Min restarts, a neighbour comes back over Bluetooth sooner: Min no longer waits 15 seconds on a connection left from before the restart.
 - An open chat no longer stands still, with new messages coming only as notifications, after Android starts Min over a Min already on screen.
 - A message that came straight from a phone nearby is no longer marked as relayed.

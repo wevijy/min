@@ -919,6 +919,21 @@ class BleRadioManager(
                 }
                 return
             }
+            if (descriptor.uuid == CCCD_UUID && descriptor.characteristic?.uuid == AUTH_RESPONSE_CHAR_UUID &&
+                asksOnDeadSession(
+                    authed = auth.peripheralIsAuthed(device.address),
+                    awaitsProof = auth.peripheralAwaitsProof(device.address),
+                    droppedBeforeAuth = serverPreAuthDrops[device.address] ?: 0,
+                )
+            ) {
+                // Once: the same central may dial again on the connection it has.
+                serverPreAuthDrops.remove(device.address)
+                Timber.i("BLE peripheral: a session from before the start, refused addr=%s", pseud(device.address))
+                if (responseNeeded) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+                }
+                return
+            }
             if (descriptor.uuid == CCCD_UUID) {
                 val enabled = value.isNotEmpty() && value[0].toInt() != 0
                 // TASK-862: a held central asks this way whether Min runs; not a line each time.
@@ -1401,6 +1416,10 @@ class BleRadioManager(
         @SuppressLint("MissingPermission")
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
             Timber.i("BLE central: MTU mtu=%d status=%d addr=%s", mtu, status, pseud(gatt.device.address))
+            if (!centralConnects.mtuKnown(gatt.device.address)) {
+                Timber.i("BLE central: repeated MTU ignored addr=%s", pseud(gatt.device.address))
+                return
+            }
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 pendingMtu[gatt.device.address] = mtu.coerceIn(MIN_MTU, MAX_MTU)
                 discover(gatt)

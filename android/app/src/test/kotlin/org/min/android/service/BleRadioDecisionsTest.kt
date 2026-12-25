@@ -519,6 +519,36 @@ class BleRadioDecisionsTest {
     }
 
     /**
+     * TASK-890: Min on the Redmi was updated; the Pixel kept its link, sent data
+     * into it and showed "nearby · Bluetooth", for the new process answered its
+     * question.
+     */
+    @Test
+    fun a_link_of_the_previous_process_is_refused_its_question() {
+        assertTrue(asksOnDeadSession(authed = false, awaitsProof = false, droppedBeforeAuth = 3))
+        assertFalse("a live link", asksOnDeadSession(authed = true, awaitsProof = false, droppedBeforeAuth = 0))
+        assertFalse("a new handshake", asksOnDeadSession(authed = false, awaitsProof = false, droppedBeforeAuth = 0))
+        assertFalse("a handshake under way", asksOnDeadSession(authed = false, awaitsProof = true, droppedBeforeAuth = 1))
+    }
+
+    /**
+     * TASK-890: the repeated connected state comes with an MTU report of its own
+     * (Redmi Note 8 Pro, 0.1 s into the handshake, every dial). A second discovery
+     * sends a second challenge, which the peer refuses, and the link never comes up.
+     */
+    @Test
+    fun a_second_mtu_report_does_not_restart_the_handshake() {
+        val connects = CentralConnects()
+        val pixel = "AA:BB:CC:DD:EE:06"
+        connects.connected(pixel)
+        assertTrue("the first report starts the discovery", connects.mtuKnown(pixel))
+        assertFalse("a repeat on the same connection starts nothing", connects.mtuKnown(pixel))
+        connects.gone(pixel)
+        connects.connected(pixel)
+        assertTrue("a new connection starts again", connects.mtuKnown(pixel))
+    }
+
+    /**
      * TASK-635: the label read on IDENTITY decides before any handshake step. The same
      * label as a live central link means the same phone under another address; a label
      * our server gave out is someone presenting it. Counterfactual: a check that

@@ -360,6 +360,10 @@ class BleChallengeStateMachine(
     fun peripheralIsAuthed(deviceAddr: String): Boolean =
         peripheralStates[deviceAddr] is PeripheralState.Authed
 
+    /** TASK-890: the central on [deviceAddr] is in the middle of its handshake. */
+    fun peripheralAwaitsProof(deviceAddr: String): Boolean =
+        peripheralStates[deviceAddr] is PeripheralState.AwaitingPeerProof
+
     sealed interface CentralState {
         /** Got the claimed id, sent the challenge, waiting for the response. */
         data class AwaitingResponse(val claimedIdHex: String, val nonce: ByteArray) : CentralState
