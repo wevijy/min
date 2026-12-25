@@ -178,10 +178,25 @@ internal fun quietLinkToEvict(lastInboundMs: Map<String, Long>, nowMs: Long, qui
  * the process, so that central goes on sending data, all of it dropped here
  * ([droppedBeforeAuth]), while the new process answers "Min runs" and keeps the
  * dead link up. Refused, the central lets the link go. A central that starts a
- * handshake sends no data ahead of it.
+ * handshake sends no data ahead of it and reads the label first: one this
+ * process gave no label ([labelGiven]) is of the previous one even if it has
+ * sent nothing yet.
  */
-internal fun asksOnDeadSession(authed: Boolean, awaitsProof: Boolean, droppedBeforeAuth: Int): Boolean =
-    !authed && !awaitsProof && droppedBeforeAuth > 0
+internal fun asksOnDeadSession(
+    authed: Boolean,
+    awaitsProof: Boolean,
+    droppedBeforeAuth: Int,
+    labelGiven: Boolean,
+): Boolean = !authed && !awaitsProof && (droppedBeforeAuth > 0 || !labelGiven)
+
+/**
+ * TASK-890: our central link (peer label, hex) to [addr], which has just
+ * connected to our server. A peer whose Min started anew dials us while we
+ * still hold the link to its previous process: that link is asked now, not
+ * after the quiet time of [linksToAsk]. A peer that runs on answers it.
+ */
+internal fun <T> linkToAskAtOnce(links: Map<String, T>, addr: String, addrOf: (T) -> String): String? =
+    links.entries.firstOrNull { addrOf(it.value) == addr }?.key
 
 /**
  * TASK-862: the central links to ask "is Min still there": quiet for [quietMs],

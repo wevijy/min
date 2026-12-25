@@ -525,10 +525,24 @@ class BleRadioDecisionsTest {
      */
     @Test
     fun a_link_of_the_previous_process_is_refused_its_question() {
-        assertTrue(asksOnDeadSession(authed = false, awaitsProof = false, droppedBeforeAuth = 3))
-        assertFalse("a live link", asksOnDeadSession(authed = true, awaitsProof = false, droppedBeforeAuth = 0))
-        assertFalse("a new handshake", asksOnDeadSession(authed = false, awaitsProof = false, droppedBeforeAuth = 0))
-        assertFalse("a handshake under way", asksOnDeadSession(authed = false, awaitsProof = true, droppedBeforeAuth = 1))
+        fun asks(authed: Boolean = false, awaitsProof: Boolean = false, dropped: Int = 0, labelGiven: Boolean = true) =
+            asksOnDeadSession(authed, awaitsProof, droppedBeforeAuth = dropped, labelGiven = labelGiven)
+        assertTrue("it went on sending data", asks(dropped = 3))
+        assertTrue("it sent nothing and never took this process's label", asks(labelGiven = false))
+        assertFalse("a live link", asks(authed = true))
+        assertFalse("a new handshake: the label is read first", asks())
+        assertFalse("a handshake under way", asks(awaitsProof = true, dropped = 1))
+    }
+
+    /**
+     * TASK-890: Min updated on the Pixel dialled the Redmi, which still held its own
+     * link to the previous process and would ask on it only 40 s later.
+     */
+    @Test
+    fun a_peer_that_connects_anew_is_asked_at_once() {
+        val links = mapOf("aa11" to "AA:BB:CC:DD:EE:07", "bb22" to "AA:BB:CC:DD:EE:08")
+        assertEquals("bb22", linkToAskAtOnce(links, "AA:BB:CC:DD:EE:08") { it })
+        assertNull("no link of ours to it", linkToAskAtOnce(links, "AA:BB:CC:DD:EE:09") { it })
     }
 
     /**

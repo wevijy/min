@@ -655,6 +655,7 @@ class BleRadioManager(
                         dropInheritedIfSilent(device)
                     }
                 }
+                linkToAskAtOnce(centralGatts, device.address) { it.device.address }?.let(::askIfAlive)
             }
             // TASK-472 review: every disconnect ends the held link, a second connection or not.
             if (newState == BluetoothProfile.STATE_DISCONNECTED) serverLinkGone(device)
@@ -924,6 +925,7 @@ class BleRadioManager(
                     authed = auth.peripheralIsAuthed(device.address),
                     awaitsProof = auth.peripheralAwaitsProof(device.address),
                     droppedBeforeAuth = serverPreAuthDrops[device.address] ?: 0,
+                    labelGiven = serverLabelByAddr.containsKey(device.address),
                 )
             ) {
                 // Once: the same central may dial again on the connection it has.
