@@ -78,7 +78,7 @@ pub(crate) fn own_address(me: &PrivateIdentity) -> Result<[u8; min_identity::ADD
 
 /// One QR frame for the terminal. Level L keeps a 420-byte frame at
 /// version 14 (81 columns with the quiet zone): the logo the phone keeps
-/// room for with level H is not drawn here. Light modules are drawn, as for
+/// room for with level M is not drawn here. Light modules are drawn, as for
 /// `node-link`, so it reads on a dark terminal.
 fn draw(code: &qrcode::QrCode) -> String {
     use qrcode::render::unicode::Dense1x2;

@@ -51,7 +51,7 @@ const val QR_FRAME_INTERVAL_MS = 200L
 
 /**
  * A loop of QR frames (a contact card split by `IntroQr`), in the branded
- * look of TASK-397 ([brandedQrPixels], level H). Each frame is rasterized
+ * look of TASK-397 ([brandedQrPixels], level M). Each frame is rasterized
  * once, off the main thread, and joins the loop as soon as it is ready, so
  * the first frame shows without waiting for all 17. All frames share one
  * QR version and one raster side, at most [sizePx] ([qrLoopShape]). RGB_565: the raster has

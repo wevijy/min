@@ -28,6 +28,7 @@ a user or a packager would care about.
 ### Fixed
 
 - A voice message longer than about a minute shows its wave and length on slower phones too.
+- The contact card QR code has larger squares, so a weaker camera reads it more easily.
 - An open chat no longer stands still, with new messages coming only as notifications, after Android starts Min over a Min already on screen.
 - A message that came straight from a phone nearby is no longer marked as relayed.
 - With large text the buttons of a contact request and of the contact card no longer break in the middle of a word.

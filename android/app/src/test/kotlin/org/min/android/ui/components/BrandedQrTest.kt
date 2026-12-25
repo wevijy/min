@@ -20,19 +20,23 @@ import org.min.android.qr.IntroQr
 import org.min.android.ui.theme.QrFinder
 import org.min.android.ui.theme.QrLogoGround
 import org.min.android.ui.theme.QrPaper
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.sin
 import kotlin.random.Random
 
 /**
  * TASK-397: the contact card QR in Min colours with the logo in the middle.
- * The logo covers modules, so the code is encoded at level H; the
+ * The logo covers modules, so the code is encoded at level M; the
  * instrument is zxing reading the branded raster back, the way the camera
  * reads it off the other phone's screen.
  *
  * Pre-registered: every frame of the largest card (7090 B fixed + 64 B
- * name) reads back to itself at H within version 23 (TASK-414: frames
- * of 420 B, 18 of them since TASK-595; was 15 of 500 B within 25); the same raster at
- * level L does not read — the logo really erases data, so H is what
- * carries it.
+ * name) reads back to itself at M within version 16 (TASK-414: frames
+ * of 420 B, 18 of them since TASK-595; TASK-883: level M, was H within
+ * version 23); the same raster at level L does not read — the logo really
+ * erases data, so M is what carries it.
  *
  * TASK-414: every frame of one card is drawn at one QR version and one
  * width, a whole number of pixels per module, so the code on screen does
@@ -70,9 +74,11 @@ class BrandedQrTest {
      * app's own read-back, with this test's paper margin, so the two do not
      * share a mistake.
      */
-    private fun scannerRead(pixels: IntArray, rasterSide: Int): String? = try {
+    private fun scannerRead(pixels: IntArray, rasterSide: Int): String? = scannerDecode(paperBitmap(pixels, rasterSide))
+
+    private fun scannerDecode(picture: BinaryBitmap): String? = try {
         val reader = MultiFormatReader().apply { setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE))) }
-        reader.decodeWithState(paperBitmap(pixels, rasterSide)).text
+        reader.decodeWithState(picture).text
     } catch (_: ReaderException) {
         null
     }
@@ -110,19 +116,16 @@ class BrandedQrTest {
     /**
      * TASK-524: a card assembles only from all of its frames, so one frame
      * the scanner cannot read off a clean raster is a card that never
-     * assembles. Seeds 18 and 34 of 7058 + 64 random bytes (`Random(seed)`;
-     * the largest card when the search ran, before TASK-595 added 32 B —
-     * the scene is the frame, not the card's length, so it stays as found)
-     * each have one: frame 16 and frame 3, at the
-     * encoder's own mask, out of a search over seeds 0..199 that found 18
-     * such cards. The loop draws each frame read back and, failing that,
+     * assembles. Seed 180 of 7090 + 64 random bytes (`Random(seed)`) has
+     * one, frame 1, at the encoder's own mask: the only such card of seeds
+     * 0..199 at level M (TASK-883; at level H there were 18). The loop draws each frame read back and, failing that,
      * with another mask; every frame then reads, at the loop's one version
      * and one width.
      */
     @Test
     fun every_card_frame_decodes_from_its_own_raster() {
-        for (seed in listOf(18, 34)) {
-            val frames = IntroQr.frames(Random(seed).nextBytes(7058 + 64))
+        for (seed in listOf(180)) {
+            val frames = IntroQr.frames(Random(seed).nextBytes(7090 + 64))
             val shape = qrLoopShape(frames, size)
             val atEncodersMask = frames.indices.filter { i ->
                 scannerRead(brandedQrPixels(frames[i], shape.sidePx, version = shape.version), shape.sidePx) != frames[i]
@@ -136,7 +139,7 @@ class BrandedQrTest {
 
             val modules = drawn.map { modulesOnRaster(it, shape.sidePx) }.toSet()
             val widths = drawn.map { drawnWidth(it, shape.sidePx) }.toSet()
-            assertEquals("card $seed: modules per frame", setOf(VERSION_23_MODULES), modules)
+            assertEquals("card $seed: modules per frame", setOf(VERSION_16_MODULES), modules)
             assertEquals("card $seed: drawn width per frame", setOf(shape.sidePx), widths)
         }
     }
@@ -154,18 +157,21 @@ class BrandedQrTest {
     @Test
     fun every_frame_of_the_largest_card_reads_back_from_the_branded_raster() {
         val frames = largestCardFrames()
+        // The loop's one version: a short last frame on its own would be so
+        // small a code that the logo covers what M cannot repair.
+        val version = qrLoopShape(frames, size).version
         for ((i, f) in frames.withIndex()) {
-            assertEquals("frame $i", f, read(brandedQrPixels(f, size)))
+            assertEquals("frame $i", f, read(brandedQrPixels(f, size, version = version)))
         }
     }
 
     @Test
-    fun a_frame_fits_version_23_at_level_h() {
+    fun a_frame_fits_version_16_at_level_m() {
         val frames = largestCardFrames()
         assertEquals("frames of the largest card", 18, frames.size)
         for (f in frames) {
-            val v = Encoder.encode(f, ErrorCorrectionLevel.H).version.versionNumber
-            assertTrue("version $v of ${f.length} characters", v <= 23)
+            val v = Encoder.encode(f, ErrorCorrectionLevel.M).version.versionNumber
+            assertTrue("version $v of ${f.length} characters", v <= 16)
         }
     }
 
@@ -177,8 +183,8 @@ class BrandedQrTest {
     }
 
     /**
-     * The control: without level H the logo is fatal, so the test above
-     * measures H. Its own control: the same level-L raster without the logo
+     * The control: without level M the logo is fatal, so the test above
+     * measures M. Its own control: the same level-L raster without the logo
      * reads, so what breaks it is the logo and not the renderer.
      */
     @Test
@@ -203,8 +209,67 @@ class BrandedQrTest {
         assertTrue("level L read through the logo on every frame — the logo erases nothing", broken > 0)
     }
 
+    /**
+     * TASK-883: a camera a little out of focus still reads the frames. The
+     * Redmi Note 8 Pro caught 26 of ~140 frames off a Pixel 6a at level H.
+     * The look: the code 600 px wide in the picture, turned by 4 degrees,
+     * blurred by 1 px, with sensor noise. Control: at level H most of the
+     * frames are lost in the same look. Calibrated on the PC; how a real
+     * camera gains is measured on the phones (TASK-883).
+     */
+    @Test
+    fun a_slightly_blurred_frame_still_reads() {
+        val frames = largestCardFrames()
+        fun readAt(level: ErrorCorrectionLevel, seed: Int): Int {
+            val shape = qrLoopShape(frames, size, level)
+            val noise = Random(seed)
+            return frames.count { f ->
+                val raster = brandedQrPixels(f, shape.sidePx, level, version = shape.version)
+                val (picture, side) = blurredLook(raster, shape.sidePx, noise)
+                scannerDecode(BinaryBitmap(HybridBinarizer(RGBLuminanceSource(side, side, picture)))) == f
+            }
+        }
+        val seeds = 1..4
+        val shown = frames.size * seeds.count()
+        val now = seeds.sumOf { readAt(CARD_QR_LEVEL, it) }
+        val before = seeds.sumOf { readAt(ErrorCorrectionLevel.H, it) }
+        println("QR_BLURRED now=$now level_h=$before of $shown")
+        assertTrue("read $now of $shown blurred frames", now >= shown * 9 / 10)
+        assertTrue("control: level H read $before of $shown", before < shown / 2)
+    }
+
+    /** [raster] as a camera slightly out of focus sees it, and the picture's side. */
+    private fun blurredLook(raster: IntArray, rasterSide: Int, noise: Random): Pair<IntArray, Int> {
+        val side = 1_000
+        val scale = rasterSide / 600.0
+        val (cos, sin) = Math.toRadians(4.0).let { cos(it) to sin(it) }
+        fun luminance(c: Int) = 0.299 * (c shr 16 and 255) + 0.587 * (c shr 8 and 255) + 0.114 * (c and 255)
+        val sharp = DoubleArray(side * side) { i ->
+            val u = i % side + 0.5 - side / 2
+            val v = i / side + 0.5 - side / 2
+            val x = floor((u * cos - v * sin) * scale + rasterSide / 2.0).toInt()
+            val y = floor((u * sin + v * cos) * scale + rasterSide / 2.0).toInt()
+            if (x in 0 until rasterSide && y in 0 until rasterSide) luminance(raster[y * rasterSide + x]) else 245.0
+        }
+        val kernel = DoubleArray(11) { exp(-(it - 5.0) * (it - 5.0) / (2 * 1.0 * 1.0)) }.let { k -> k.map { it / k.sum() } }
+        fun blur(src: DoubleArray, dx: Int, dy: Int) = DoubleArray(side * side) { i ->
+            kernel.indices.sumOf { k ->
+                val x = (i % side + (k - 5) * dx).coerceIn(0, side - 1)
+                val y = (i / side + (k - 5) * dy).coerceIn(0, side - 1)
+                kernel[k] * src[y * side + x]
+            }
+        }
+        val soft = blur(blur(sharp, 1, 0), 0, 1)
+        val grain = java.util.Random(noise.nextLong())
+        val picture = IntArray(side * side) { i ->
+            val grey = (40 + soft[i] * 0.7 + grain.nextGaussian() * 7).toInt().coerceIn(0, 255)
+            (255 shl 24) or grey * 0x010101
+        }
+        return picture to side
+    }
+
     private companion object {
-        /** Modules across a version 23 code, the version the largest card's loop shares. */
-        const val VERSION_23_MODULES = 109
+        /** Modules across a version 16 code, the version the largest card's loop shares. */
+        const val VERSION_16_MODULES = 81
     }
 }

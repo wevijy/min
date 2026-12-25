@@ -192,16 +192,16 @@ class IntroQrTest {
      * The instrument the screen depends on: the encoder picks the
      * alphanumeric mode, the frame decodes back to itself through zxing, and
      * its version is read off the encoder. The ceiling is pre-registered:
-     * version 23 at level H (109 modules, TASK-397: the logo needs H;
-     * TASK-414: 420 B frames), 5 px per module on a 640 px image.
+     * version 16 at level M (81 modules, TASK-883: the logo needs M;
+     * TASK-414: 420 B frames), 7 px per module on a 640 px image.
      */
     @Test
-    fun a_frame_survives_zxing_and_stays_within_version_23_at_level_h() {
+    fun a_frame_survives_zxing_and_stays_within_version_16_at_level_m() {
         val frames = IntroQr.frames(card(8))
         for (f in frames) {
-            val code = Encoder.encode(f, ErrorCorrectionLevel.H)
+            val code = Encoder.encode(f, ErrorCorrectionLevel.M)
             assertEquals(Mode.ALPHANUMERIC, code.mode)
-            assertTrue("version ${code.version.versionNumber} of ${f.length} characters", code.version.versionNumber <= 23)
+            assertTrue("version ${code.version.versionNumber} of ${f.length} characters", code.version.versionNumber <= 16)
         }
         val size = 640
         val matrix = QRCodeWriter().encode(frames[0], BarcodeFormat.QR_CODE, size, size)

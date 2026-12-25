@@ -23,7 +23,7 @@ object IntroQr {
     const val PREFIX = "MINC1:"
 
     /**
-     * Card bytes per frame: keeps a frame within QR version 23 at level H,
+     * Card bytes per frame: keeps a frame within QR version 16 at level M,
      * which the logo in the middle needs (TASK-397). The largest card is 17
      * frames (TASK-414, on trial: a module 7 % larger than at 500 B and
      * version 25, a loop of 3.4 s instead of 3); at 900 B and level L it was 8.

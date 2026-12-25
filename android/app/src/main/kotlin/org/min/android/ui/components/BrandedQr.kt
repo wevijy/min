@@ -30,7 +30,7 @@ import kotlin.math.sqrt
  * TASK-397 (artboard `Card`): the contact-card QR in Min colours — paper
  * ground, rounded ink modules, finder squares in the finder tone and the
  * Min logo on a dark plate in the middle. The plate covers modules, so the
- * code is encoded at level H by default; `BrandedQrTest` reads every frame
+ * code is encoded at [CARD_QR_LEVEL] by default; `BrandedQrTest` reads every frame
  * back through zxing.
  *
  * Plain Kotlin over an ARGB array (one bulk `setPixels` on Android), so the
@@ -45,7 +45,7 @@ import kotlin.math.sqrt
 internal fun brandedQrPixels(
     content: String,
     sizePx: Int,
-    level: ErrorCorrectionLevel = ErrorCorrectionLevel.H,
+    level: ErrorCorrectionLevel = CARD_QR_LEVEL,
     logo: Boolean = true,
     version: Int? = null,
     mask: Int? = null,
@@ -121,6 +121,14 @@ private fun scannerReadsAt(pixels: IntArray, shape: QrLoopShape, content: String
     }
 }
 
+/**
+ * The error correction of a card's frames. M repairs what the logo plate
+ * covers and leaves a frame of 420 B at version 16, 81 modules across. H,
+ * used until TASK-883, made it 109: modules a third smaller, which a camera
+ * out of perfect focus mostly failed to read (`BrandedQrTest`).
+ */
+internal val CARD_QR_LEVEL = ErrorCorrectionLevel.M
+
 /** The quiet zone of the QR standard, in modules. */
 private const val QUIET_ZONE_MODULES = 4
 
@@ -141,7 +149,7 @@ internal data class QrLoopShape(val version: Int, val sidePx: Int)
 internal fun qrLoopShape(
     frames: List<String>,
     maxPx: Int,
-    level: ErrorCorrectionLevel = ErrorCorrectionLevel.H,
+    level: ErrorCorrectionLevel = CARD_QR_LEVEL,
 ): QrLoopShape {
     val version = frames.maxOf { Encoder.encode(it, level).version.versionNumber }
     val modules = Version.getVersionForNumber(version).dimensionForVersion

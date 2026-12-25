@@ -31,8 +31,8 @@ pub const LINK_PREFIX: &str = "min://intro?c=";
 /// stays in the QR alphanumeric mode.
 pub const QR_PREFIX: &str = "MINC1:";
 
-/// Card bytes per frame — `IntroQr.CHUNK_BYTES`: a frame within QR version 23
-/// at level H on the phone, version 14 at level L in a terminal.
+/// Card bytes per frame — `IntroQr.CHUNK_BYTES`: a frame within QR version 16
+/// at level M on the phone, version 14 at level L in a terminal.
 pub const QR_CHUNK_BYTES: usize = 420;
 
 /// Bytes of the card's SHA-256 that name it in every frame.
@@ -46,7 +46,7 @@ pub const QR_FOUNTAIN_PREFIX: &str = "MINC2:";
 
 /// TASK-637: card bytes per fountain frame (one RaptorQ symbol). With the
 /// header the frame holds 430 B, as many as a [`QR_PREFIX`] frame, so it
-/// stays within QR version 23 at level H.
+/// stays within QR version 16 at level M.
 pub const QR_SYMBOL_BYTES: u16 = 416;
 
 /// RFC 6330 symbol alignment; [`QR_SYMBOL_BYTES`] is a multiple of it.
