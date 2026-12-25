@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.res.stringResource
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
@@ -28,7 +29,7 @@ import org.min.android.R
  * Encoding + rasterization (640² pixels) run on [Dispatchers.Default], and
  * not in the composition: otherwise ~410k `setPixel` JNI calls would block the main thread
  * (jank/ANR when the QR dialog opens). `remember(content,sizePx)` caches the
- * result until the input changes.
+ * result until the input changes. The screen stays on while the code is shown (TASK-884).
  */
 @Composable
 fun QrImage(content: String, modifier: Modifier = Modifier, sizePx: Int = 640) {
@@ -39,7 +40,7 @@ fun QrImage(content: String, modifier: Modifier = Modifier, sizePx: Int = 640) {
         }
     }
     bmp?.let {
-        Image(bitmap = it.asImageBitmap(), contentDescription = stringResource(R.string.qr_image_cd), modifier = modifier)
+        Image(bitmap = it.asImageBitmap(), contentDescription = stringResource(R.string.qr_image_cd), modifier = modifier.keepScreenOn())
     }
 }
 
@@ -57,7 +58,7 @@ const val QR_FRAME_INTERVAL_MS = 200L
  * QR version and one raster side, at most [sizePx] ([qrLoopShape]). RGB_565: the raster has
  * no alpha, and 17 frames at 640 px cost half of ARGB_8888 (~14 MB, what 8
  * plain frames cost before). [onShown] hears the index of the frame on
- * screen (TASK-396: the frame dots).
+ * screen (TASK-396: the frame dots). The screen stays on while the loop is shown (TASK-884).
  */
 @Composable
 fun AnimatedQr(
@@ -92,7 +93,7 @@ fun AnimatedQr(
         Image(
             bitmap = it.asImageBitmap(),
             contentDescription = stringResource(R.string.qr_image_cd),
-            modifier = modifier,
+            modifier = modifier.keepScreenOn(),
             // Nearest pixel: a smoothed upscale blurs the module edges.
             filterQuality = FilterQuality.None,
         )

@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -28,6 +29,8 @@ import com.journeyapps.barcodescanner.camera.CameraSettings
  * TASK-642: the focus is continuous. The library's default refocuses every
  * two seconds for as long as the camera is open, and the picture is out of
  * focus while it does; a card is read over many frames, not one.
+ *
+ * TASK-884: the screen stays on while the camera reads.
  */
 @Composable
 internal fun CardScanner(onFrame: (String) -> Unit, modifier: Modifier = Modifier) {
@@ -58,7 +61,7 @@ internal fun CardScanner(onFrame: (String) -> Unit, modifier: Modifier = Modifie
             view.pause()
         }
     }
-    AndroidView(factory = { view }, modifier = modifier)
+    AndroidView(factory = { view }, modifier = modifier.keepScreenOn())
 }
 
 /** Share of the preview left outside the decode window on each side. */
