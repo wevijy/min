@@ -32,6 +32,7 @@ a user or a packager would care about.
 - The screen no longer goes out while a QR code is shown or scanned.
 - Messages and files no longer get stuck for a minute when they go over Bluetooth while Wi-Fi is on too: Min cut the data into pieces larger than Bluetooth takes, and Android dropped them.
 - After Min is updated or restarted on one phone, messages go over Bluetooth again: the other phone kept a dead connection, and some phones broke off every new one.
+- Messages over Bluetooth no longer wait 10 to 50 seconds now and then: Min could mix up the order of the pieces it received, and then the whole message had to be sent again.
 - After Min restarts, a neighbour comes back over Bluetooth sooner: Min no longer waits 15 seconds on a connection left from before the restart.
 - A short message lost on the way goes again in a few seconds instead of 40.
 - An open chat no longer stands still, with new messages coming only as notifications, after Android starts Min over a Min already on screen.

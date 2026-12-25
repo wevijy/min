@@ -97,6 +97,10 @@ class BleRadioManager(
     private var gattServer: BluetoothGattServer? = null
     private var outboundJob: Job? = null
 
+    /** TASK-893: what the radio received, in order, on its way to the core. */
+    @Volatile
+    private var inbound: BleInboundPipe? = null
+
     // identity hash (hex) → active connection / context.
     private val centralGatts = ConcurrentHashMap<String, BluetoothGatt>()
     /** TASK-494: when each central link (label hex) last delivered data, or was claimed. */
@@ -216,6 +220,7 @@ class BleRadioManager(
         }
         started = true
         openGatts.begin()
+        inbound = BleInboundPipe(scope) { peer, chunk -> nodeApi.ingestBleChunk(peer, chunk) }
 
         // TASK-306: a step that throws (a permission revoked between the
         // check and the call) is rolled back by `stop()`, so the next
@@ -244,6 +249,8 @@ class BleRadioManager(
         started = false
         outboundJob?.cancel()
         outboundJob = null
+        inbound?.close()
+        inbound = null
         aliveJob?.cancel()
         aliveJob = null
         runCatching { scanner?.stopScan(scanCallback) }
@@ -877,10 +884,7 @@ class BleRadioManager(
             when (val d = auth.peripheralOnDataChunk(device.address)) {
                 is BleChallengeStateMachine.PeripheralIngestDecision.Forward -> {
                     heldLinks.onInbound(device.address, SystemClock.elapsedRealtime())
-                    scope.launch {
-                        runCatching { nodeApi.ingestBleChunk(d.peerId, value) }
-                            .onFailure { Timber.w(it, "BLE peripheral: ingestBleChunk failed") }
-                    }
+                    inbound?.put(d.peerId, value)
                 }
                 BleChallengeStateMachine.PeripheralIngestDecision.Drop -> {
                     // TASK-461: not silent — a wrong-length label lands here. Once per link:
@@ -1828,12 +1832,7 @@ class BleRadioManager(
             return
         }
         centralLastInbound[peerHex] = SystemClock.elapsedRealtime()
-        hexToBytes(peerHex)?.let { pid ->
-            scope.launch {
-                runCatching { nodeApi.ingestBleChunk(pid, data) }
-                    .onFailure { Timber.w(it, "BLE central: ingestBleChunk failed") }
-            }
-        }
+        hexToBytes(peerHex)?.let { pid -> inbound?.put(pid, data) }
     }
 
     // ---- utilities ----
