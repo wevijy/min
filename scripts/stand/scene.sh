@@ -257,7 +257,7 @@ to_root() {
 }
 open_tab() { to_root $1 && ui $1 tap $2 >/dev/null && settle $1 1.5 }
 open_settings() {  # role row-ref
-  open_tab $1 @string/tab_settings && ui $1 tap $2 --timeout 5 >/dev/null && sleep 1.5
+  open_tab $1 @string/tab_settings && ui $1 tap $2 --timeout 5 --scroll 4 >/dev/null && sleep 1.5
 }
 
 # Journal of Min: older segment first. `--set journal=a,b` names other files
