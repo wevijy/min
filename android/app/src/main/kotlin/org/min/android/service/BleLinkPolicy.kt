@@ -218,16 +218,6 @@ internal fun linksToAsk(
     lastInboundMs.filter { (peer, at) -> nowMs - maxOf(at, lastAliveMs[peer] ?: at) >= quietMs }.keys.toList()
 
 /**
- * TASK-894: what the peripheral notifies on AUTH_RESPONSE instead of a response when it
- * holds a connection from before its start: the session on it is gone. The length alone
- * tells it from a response, which a peer mid-handshake must not mistake it for.
- */
-internal val STARTED_ANEW: ByteArray = byteArrayOf(0)
-
-/** TASK-894: [payload] on AUTH_RESPONSE says the peer's Min was started anew ([STARTED_ANEW]). */
-internal fun saysStartedAnew(payload: ByteArray): Boolean = payload.contentEquals(STARTED_ANEW)
-
-/**
  * TASK-894: whether data going out to [peer] takes the question of [linksToAsk] with it.
  *
  * A data write asks for no answer, so a Min that was restarted gets what is meant for

@@ -45,23 +45,12 @@ class BleOldLinkAskedOnceMoreTest {
         assertTrue(bodyOf("private fun askIfAlive(").contains("if (!evenIfBusy && queue.size() > 0) return"))
     }
 
-    /** Dropping the inherited connection does not end it: its peer has to hear that the session is gone. */
+    /** The system tells when the services over there changed: at once when Min stops or starts. */
     @Test
-    fun a_min_started_anew_tells_the_peer_of_the_old_session() {
-        val silent = bodyOf("private fun dropInheritedIfSilent(")
-        assertTrue(silent.contains("sayStartedAnew(device)"))
-        assertTrue("told before it is dropped", silent.indexOf("sayStartedAnew(") < silent.indexOf("dropServerLink("))
-        val heard = bodyOf("private fun handleAuthResponse(")
-        assertTrue(heard.contains("if (saysStartedAnew(payload))"))
-        assertTrue("a handshake under way is left alone", heard.contains("takeIf { auth.centralIsAuthed(addr) }"))
-        assertTrue(heard.contains("dropCentralLinkOf(gatt, queue)"))
-    }
-
-    @Test
-    fun the_notice_is_no_auth_response() {
-        assertTrue(saysStartedAnew(STARTED_ANEW))
-        assertFalse(saysStartedAnew(ByteArray(BleChallengeStateMachine.COMBINED_RESPONSE_LEN)))
-        assertFalse(saysStartedAnew(ByteArray(0)))
+    fun changed_services_have_the_old_link_asked() {
+        val heard = bodyOf("override fun onServiceChanged(")
+        assertTrue(heard.contains("askOldLinkTo(gatt.device, GATT_OP_TIMEOUT_MS)"))
+        assertFalse("another app there changes services too", heard.contains("disconnect") || heard.contains("dropCentral"))
     }
 
     /** The link may be dead with no new handshake at all: then only our own data can find out. */
@@ -78,7 +67,7 @@ class BleOldLinkAskedOnceMoreTest {
         val rx = bodyOf("private fun onRxWrite(")
         val dropped = rx.substring(rx.indexOf("PeripheralIngestDecision.Drop"))
         assertTrue(dropped.contains("inheritedLinks.takeStaleOnData("))
-        assertTrue("the peer is told, then dropped", dropped.contains("sayStartedAnew(device) { dropServerLink(device) }"))
+        assertTrue(dropped.contains("dropServerLink(device)"))
         assertTrue(
             bodyOf("override fun onCharacteristicWriteRequest(")
                 .contains("if (characteristic.uuid != RX_CHAR_UUID) inheritedLinks.onRequest("),
