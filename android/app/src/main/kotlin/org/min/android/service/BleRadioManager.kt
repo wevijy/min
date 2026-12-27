@@ -166,6 +166,9 @@ class BleRadioManager(
     /** TASK-832: central links (address) whose GATT cache was refreshed after a miss. */
     private val refreshedLinks: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /** TASK-894: Identity reads the peer has not answered yet. */
+    private val identityReads = ReadDeadlines(scope, IDENTITY_ANSWER_MS)
+
     /** TASK-832: when each central link's discovery was asked for, for the miss line. */
     private val discoveryAskedAt = ConcurrentHashMap<String, Long>()
 
@@ -284,6 +287,7 @@ class BleRadioManager(
         dialing.clear()
         centralConnects.clear()
         refreshedLinks.clear()
+        identityReads.clear()
         discoveryAskedAt.clear()
         missingService.clear()
         failedHandshakes.clear()
@@ -1403,6 +1407,7 @@ class BleRadioManager(
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     centralConnects.gone(gatt.device.address)
                     refreshedLinks.remove(gatt.device.address)
+                    identityReads.ended(gatt.device.address)
                     discoveryAskedAt.remove(gatt.device.address)
                     centralQueues.remove(gatt.device.address)?.close()
                     centralPreClaimDropLogged.remove(gatt.device.address)
@@ -1485,6 +1490,13 @@ class BleRadioManager(
             missingService.found(gatt.device.address)
             // Android central: an explicit read of the Identity char (there is no
             // analogue: without it the peripheral's identity is unknown at connect).
+            identityReads.asked(gatt.device.address) {
+                Timber.w(
+                    "BLE central: identity read unanswered for %d ms addr=%s — disconnect",
+                    IDENTITY_ANSWER_MS, pseud(gatt.device.address),
+                )
+                runCatching { gatt.disconnect() }
+            }
             gatt.readCharacteristic(idCh)
         }
 
@@ -1496,6 +1508,7 @@ class BleRadioManager(
             status: Int,
         ) {
             if (characteristic.uuid != IDENTITY_CHAR_UUID) return
+            identityReads.ended(gatt.device.address)
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 Timber.w("BLE central: identity read failed status=%d — disconnect", status)
                 runCatching { gatt.disconnect() }
@@ -1520,6 +1533,7 @@ class BleRadioManager(
             status: Int,
         ) {
             if (characteristic.uuid != IDENTITY_CHAR_UUID) return
+            identityReads.ended(gatt.device.address)
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 Timber.w("BLE central: identity read failed status=%d — disconnect", status)
                 runCatching { gatt.disconnect() }
@@ -1935,6 +1949,12 @@ class BleRadioManager(
          * A wrong verdict costs one dial.
          */
         const val ALIVE_ANSWER_MS = 3_000L
+
+        /**
+         * TASK-894: how long a peer has to answer the Identity read ([ReadDeadlines]):
+         * twice the slowest good one. A wrong verdict costs one dial.
+         */
+        const val IDENTITY_ANSWER_MS = 4_000L
 
         /**
          * TASK-461 review: how long the peripheral waits for the central's proof after its

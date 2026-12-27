@@ -22,6 +22,17 @@ class InheritedLinksTest {
         assertFalse("given up once", links.takeSilent(redmi))
     }
 
+    /** TASK-894: each report replaces the connection's queue, and the wait of the first goes with it. */
+    @Test
+    fun an_inherited_connection_reported_twice_is_waited_for_again() {
+        val links = InheritedLinks(windowMs = 1_000)
+        links.serverOpened(0)
+        assertTrue(links.onConnected("a", 5))
+        assertTrue("the second report starts a wait of its own", links.onConnected("a", 10))
+        assertTrue(links.takeSilent("a"))
+        assertFalse("given up once", links.takeSilent("a"))
+    }
+
     @Test
     fun a_connection_that_spoke_is_kept() {
         val links = InheritedLinks(windowMs = 1_000)

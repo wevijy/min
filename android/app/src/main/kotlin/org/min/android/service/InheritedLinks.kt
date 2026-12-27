@@ -27,10 +27,16 @@ internal class InheritedLinks(private val windowMs: Long) {
         openedAtMs = nowMs
     }
 
-    /** `true` if the connection of [addr] was there before the server. */
+    /**
+     * `true` if the connection of [addr] was there before the server. TASK-894: also
+     * when the stack reports it again, as a Redmi Note 8 Pro does: the report replaces
+     * the link's queue and with it the wait the first one started.
+     */
     fun onConnected(addr: String, nowMs: Long): Boolean {
         val opened = openedAtMs ?: return false
-        return nowMs - opened <= windowMs && silent.add(addr)
+        if (nowMs - opened > windowMs) return false
+        silent.add(addr)
+        return true
     }
 
     /** The central on [addr] asked for something: a neighbour is there. */
