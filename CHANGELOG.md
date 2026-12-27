@@ -36,6 +36,7 @@ a user or a packager would care about.
 - After Min restarts or a Bluetooth connection breaks, the first message no longer waits half a minute or longer: Min notices a dead connection at once and asks for the contact again as soon as they are nearby.
 - Messages over Bluetooth no longer wait 10 to 50 seconds now and then: Min could mix up the order of the pieces it received, and then the whole message had to be sent again.
 - After Min restarts, a neighbour comes back over Bluetooth sooner: Min no longer waits 15 seconds on a connection left from before the restart.
+- A contact next to you on the same Wi-Fi shows as nearby even when the network loses packets; one lost packet used to hide them until the phones reconnected.
 - A short message lost on the way goes again in a few seconds instead of 40.
 - A contact nearby is still shown as nearby after Min is closed with Back and opened again.
 - An open chat no longer stands still, with new messages coming only as notifications, after Android starts Min over a Min already on screen.

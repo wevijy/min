@@ -35,6 +35,10 @@ const PHASE: Duration = Duration::from_secs(20);
 /// How soon after a connection the mark must come.
 const MARK_WITHIN: Duration = Duration::from_secs(5);
 
+/// TASK-395: the share of packets the lossy Wi-Fi arm loses, and its runs.
+const LOSS: f64 = 0.25;
+const LOSSY_SEEDS: u64 = 20;
+
 fn hidden(_: NodeId) -> Config {
     let mut c = Config::default();
     c.announce.personal = false;
@@ -42,11 +46,11 @@ fn hidden(_: NodeId) -> Config {
     c
 }
 
-fn wifi() -> LinkModel {
+fn wifi(loss: f64) -> LinkModel {
     LinkModel {
         latency_ms: 5,
         bandwidth_bps: 10_000_000,
-        loss: LossModel::Uniform { p: 0.0 },
+        loss: LossModel::Uniform { p: loss },
         dup_p: 0.0,
         reorder_p: 0.0,
         mtu: 65_536,
@@ -83,16 +87,14 @@ async fn watch(run: &mut min_sim::SimRun, since: Instant) -> Phase {
     phase
 }
 
-/// AC#2 (TASK-574): marked within [`MARK_WITHIN`] of the first connection
-/// and of the reconnection, both ways.
-#[tokio::test(start_paused = true)]
-async fn contact_marked_on_connect_and_again_after_reconnect() {
+/// The two contacts, apart, [`MEET_AT`] after their start.
+async fn apart(seed: u64) -> min_sim::SimRun {
     let pair = |who, peer| KnownPeer { who, peer };
     let scenario = Scenario {
-        seed: 574,
+        seed,
         nodes: 2,
         topology: Topology::Graph { edges: Vec::new() },
-        default_link: wifi(),
+        default_link: wifi(0.0),
         link_overrides: Vec::new(),
         schedule: Vec::new(),
         medium: None,
@@ -110,14 +112,22 @@ async fn contact_marked_on_connect_and_again_after_reconnect() {
     .expect("spawn");
     let _ =
         tokio::time::timeout(MEET_AT, async { while run.next_event().await.is_some() {} }).await;
+    run
+}
 
-    run.net.connect_via(A, B, wifi(), InterfaceKind::Auto);
+/// AC#2 (TASK-574): marked within [`MARK_WITHIN`] of the first connection
+/// and of the reconnection, both ways.
+#[tokio::test(start_paused = true)]
+async fn contact_marked_on_connect_and_again_after_reconnect() {
+    let mut run = apart(574).await;
+
+    run.net.connect_via(A, B, wifi(0.0), InterfaceKind::Auto);
     let first = watch(&mut run, Instant::now()).await;
 
     run.net.disconnect(A, B);
     let _ = tokio::time::timeout(PHASE, async { while run.next_event().await.is_some() {} }).await;
 
-    run.net.connect_via(A, B, wifi(), InterfaceKind::Auto);
+    run.net.connect_via(A, B, wifi(0.0), InterfaceKind::Auto);
     let again = watch(&mut run, Instant::now()).await;
     run.shutdown().await;
 
@@ -131,4 +141,28 @@ async fn contact_marked_on_connect_and_again_after_reconnect() {
             assert!(at <= MARK_WITHIN, "{name}: marked late: {phase:?}");
         }
     }
+}
+
+/// TASK-395: Wi-Fi loses packets (the phones, 2026-12-27: up to 10 of 15 parts of
+/// a voice sent again while Bluetooth is on), and each packet of the exchange used
+/// to go once: a lost one left the contact unmarked for as long as the connection
+/// held. The exchange runs again until the neighbour's whole set has come.
+#[tokio::test(start_paused = true)]
+async fn contact_marked_over_a_lossy_wifi() {
+    let mut late = Vec::new();
+    for seed in 0..LOSSY_SEEDS {
+        let mut run = apart(seed).await;
+        run.net.connect_via(A, B, wifi(LOSS), InterfaceKind::Auto);
+        let phase = watch(&mut run, Instant::now()).await;
+        run.shutdown().await;
+        assert!(phase.connected, "seed {seed}: the edge did not come up");
+        if phase.a_marked_b.is_none() || phase.b_marked_a.is_none() {
+            late.push((seed, phase));
+        }
+    }
+    assert!(
+        late.is_empty(),
+        "{} of {LOSSY_SEEDS} not marked both ways in {PHASE:?}: {late:?}",
+        late.len()
+    );
 }

@@ -38,6 +38,12 @@
 //! there, or random bytes of the same length when it found none. A contact
 //! whose clock is wrong is thereafter sought by that clock; a stranger sees a
 //! packet that every neighbour sends.
+//!
+//! TASK-395: Wi-Fi loses packets, and each of these goes once. A node that
+//! has not checked a Wi-Fi neighbour's whole set draws a new number and says
+//! hello again ([`Exchange::ask_again_due`]), a few times. The number is new
+//! so that the set it brings is new as well: two sets for one number would
+//! show by their overlap which tags are real.
 
 use super::*;
 use min_crypto::aead::{self, AEAD_MIN_WIRE_LEN};
@@ -100,6 +106,13 @@ const BUDGET_WINDOW: Duration = Duration::from_secs(60);
 /// own), and each neighbour should pay one exchange for the lot.
 pub(crate) const SETTLE: Duration = Duration::from_secs(2);
 
+/// TASK-395: how long a Wi-Fi neighbour has to show its whole set before the
+/// exchange runs again. A set takes milliseconds over Wi-Fi.
+const REASK_AFTER: Duration = Duration::from_secs(2);
+/// TASK-395: how many times the exchange runs again on one connection. A
+/// neighbour that never answers costs that many hellos.
+const REASKS_MAX: u32 = 8;
+
 /// TASK-854: a digest of the secrets the tags are made of, told and
 /// listened for; it changes when the pairs do.
 type Basis = [u8; 32];
@@ -127,6 +140,9 @@ struct Exchange {
     round: Option<Round>,
     /// TASK-871: the neighbour's number this node's clock went out for.
     clock_told: Option<[u8; NEARBY_NONCE_LEN]>,
+    /// TASK-395: when this node last said hello, and how many times it did
+    /// so because the neighbour's set had not come whole.
+    asked: (tokio::time::Instant, u32),
     /// TASK-657: the neighbour's visible-window beacons.
     heard: super::visible::Heard,
 }
@@ -161,6 +177,7 @@ impl Exchange {
             expected_on: None,
             round: None,
             clock_told: None,
+            asked: (tokio::time::Instant::now(), 0),
             heard: Default::default(),
         }
     }
@@ -174,6 +191,14 @@ impl Exchange {
             .any(|held| held != now)
     }
 
+    /// TASK-395: whether the neighbour's set is still not whole and it is
+    /// time to say hello again.
+    fn ask_again_due(&self, now: tokio::time::Instant) -> bool {
+        let (at, times) = self.asked;
+        let whole = self.round.as_ref().is_some_and(|r| r.parts == ALL_PARTS);
+        !whole && times < REASKS_MAX && now.duration_since(at) >= REASK_AFTER
+    }
+
     /// TASK-854: a new number for the exchange to run again under; the
     /// marks stay until the new set shows who is still next to it.
     fn renew(&mut self) {
@@ -184,6 +209,7 @@ impl Exchange {
         self.expected_on = None;
         self.round = None;
         self.clock_told = None;
+        self.asked = (tokio::time::Instant::now(), 0);
     }
 }
 
@@ -486,6 +512,7 @@ pub(super) async fn tick<T: Transport>(transport: &T, state: &mut NodeLoopState)
     if state.nearby.peers.is_empty() {
         return;
     }
+    ask_again_on_wifi(transport, state).await;
     let now = basis(&state.rendezvous);
     let at = tokio::time::Instant::now();
     match state.nearby.seen {
@@ -519,6 +546,26 @@ pub(super) async fn tick<T: Transport>(transport: &T, state: &mut NodeLoopState)
         exchange.renew();
         let own = exchange.own;
         tracing::debug!(?addr, "TASK-854: the pairs changed, nearby exchange again");
+        send_hello(addr, own, transport).await;
+    }
+}
+
+/// TASK-395: the exchange once more with each Wi-Fi neighbour whose set has
+/// not come whole. Bluetooth keeps its packets, and its air is narrow.
+async fn ask_again_on_wifi<T: Transport>(transport: &T, state: &mut NodeLoopState) {
+    let at = tokio::time::Instant::now();
+    for addr in state.nearby.neighbours() {
+        let Some(exchange) = state.nearby.peers.get_mut(&addr) else {
+            continue;
+        };
+        if !matches!(addr, TransportAddr::Udp { .. }) || !exchange.ask_again_due(at) {
+            continue;
+        }
+        let times = exchange.asked.1 + 1;
+        exchange.renew();
+        exchange.asked.1 = times;
+        let own = exchange.own;
+        tracing::debug!(?addr, times, "TASK-395: no whole set yet, hello again");
         send_hello(addr, own, transport).await;
     }
 }
