@@ -35,7 +35,7 @@ scene_run() {
   if has_cfg pc_name; then
     txt="stand476$(date +%s)"
     if open_tab A @string/tab_chats >/dev/null && ui A tap "$(cfg pc_name)" --timeout 5 >/dev/null; then
-      ui A tap @string/chat_input --timeout 5 >/dev/null && sh_ A input text $txt && sleep 1
+      ui A tap @string/chat_input --timeout 5 >/dev/null && ui A type $txt >/dev/null && settle A 1
       ui A tapdesc @string/chat_send_cd --timeout 5 >/dev/null; sleep 1
       ui A tap @string/sec_send_anyway >/dev/null  # SEC-15: an unverified contact asks once
     fi

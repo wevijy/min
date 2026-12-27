@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests of the stand runner's judge and of ui.py's resource lookup (TASK-821)."""
 import io
+import json
 import os
+import socket
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "stand"))
 import ui  # noqa: E402
@@ -186,6 +190,93 @@ class Screen(unittest.TestCase):
         self.assertTrue(ui.guarded("192.168.1.5:5555", any_fg=False))
         os.environ.pop("STAND_STRICT_FG", None)
         self.assertFalse(ui.guarded("emulator-5554", any_fg=False))
+
+
+class FakeAdb:
+    """An adb server with one phone; `answers` are the finger's, `None` when Min has no socket."""
+
+    def __init__(self, answers):
+        self.answers, self.asked = answers, []
+        self.srv = socket.create_server(("127.0.0.1", 0))
+        self.port = self.srv.getsockname()[1]
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def loop(self):
+        while True:
+            try:
+                c, _ = self.srv.accept()
+            except OSError:
+                return
+            with c, c.makefile("rb") as f:
+                for want in ("host:transport:PHONE", f"localabstract:{ui.APP_SOCKET}"):
+                    got = f.read(int(f.read(4), 16)).decode()
+                    if got != want or (self.answers is None and want.startswith("local")):
+                        c.sendall(b"FAIL0000")
+                        break
+                    c.sendall(b"OKAY")
+                else:
+                    q = json.loads(f.readline())
+                    self.asked.append(q)
+                    c.sendall((json.dumps(self.answers.get(q["cmd"], {"ok": True})) + "\n").encode())
+
+
+class Finger(unittest.TestCase):
+    """ui.py through the finger inside Min (TASK-821)."""
+
+    NODES = {"ok": True, "nodes": [
+        {"parent": None, "text": "", "content-desc": "", "clickable": False, "checkable": False, "checked": False, "bounds": "[0,0][1000,2000]"},
+        {"parent": 0, "text": "", "content-desc": "", "clickable": True, "checkable": True, "checked": True, "bounds": "[0,100][1000,200]"},
+        {"parent": 1, "text": "Wi-Fi", "content-desc": "", "clickable": False, "checkable": False, "checked": False, "bounds": "[20,120][200,180]"},
+    ]}
+
+    def call(self, answers, *argv, way=""):
+        fake = FakeAdb(answers)
+        self.addCleanup(fake.srv.close)
+        ui._VIA.clear()
+        shell = mock.Mock(return_value=mock.Mock(stdout=""))
+        out = io.StringIO()
+        env = {"ANDROID_ADB_SERVER_PORT": str(fake.port), "STAND_UI": way}
+        with mock.patch.dict(os.environ, env), mock.patch.object(ui, "adb", shell), redirect_stdout(out):
+            try:
+                rc = ui.main(["PHONE", *argv])
+            except SystemExit as e:
+                rc = e.code
+        return rc, out.getvalue(), fake.asked, shell
+
+    def test_a_tap_goes_to_min_and_not_to_the_shell(self):
+        rc, _, asked, shell = self.call({"dump": self.NODES}, "tap", "Wi-Fi")
+        self.assertEqual(rc, 0)
+        self.assertEqual(asked[-1], {"cmd": "tap", "x": 110, "y": 150})
+        shell.assert_not_called()
+
+    def test_the_switch_state_reads_the_same_as_from_uiautomator(self):
+        rc, out, _, _ = self.call({"dump": self.NODES}, "state", "Wi-Fi")
+        self.assertEqual((rc, out), (0, "on\n"))
+
+    def test_a_refused_touch_is_a_failure(self):
+        no = {"ok": False, "error": "1,2 is under the keyboard"}
+        rc, out, _, _ = self.call({"dump": self.NODES, "tap": no}, "tap", "Wi-Fi")
+        self.assertEqual(rc, 1)
+        self.assertIn("under the keyboard", out)
+
+    def test_min_not_in_front_on_a_phone_stops_the_scene(self):
+        rc, _, _, shell = self.call({"dump": {"ok": False, "error": ui.NOT_FOREGROUND}}, "has", "Wi-Fi")
+        self.assertEqual(rc, 3)
+        shell.assert_not_called()
+
+    def test_cyrillic_is_typed_by_min_and_refused_by_adb(self):
+        rc, _, asked, _ = self.call({}, "type", "Привет, мир")
+        self.assertEqual((rc, asked[-1]["text"]), (0, "Привет, мир"))
+        rc, out, _, shell = self.call({}, "type", "Привет", way="adb")
+        self.assertEqual(rc, 1)
+        shell.assert_not_called()
+
+    def test_without_the_finger_it_is_adb_unless_the_finger_was_demanded(self):
+        rc, out, _, _ = self.call(None, "via")
+        self.assertEqual((rc, out), (0, "adb\n"))
+        rc, out, _, shell = self.call(None, "tap", "Wi-Fi", way="app")
+        self.assertEqual(rc, 1)
+        shell.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -18,6 +18,11 @@ usage: ui.py <serial> <cmd> [arg] [--timeout S] [--any-foreground]
   rows                 print every tappable row with two texts or more, one per line
   count <text>         print how many nodes carry <text>
   resolve <ref>        print what a reference matches (no device needed)
+  long <text>          press and hold the node whose text is <text>
+  type <text>          type into the focused field; `--replace` clears it first
+  back                 system Back (closes the keyboard first)
+  swipe up|down        move the content by 40% of the screen
+  via                  print which way the screen is reached: `app` or `adb`
   fg                   print 1 when Min is the top resumed activity, else 0
 
 <text> is either literal text or a resource reference — `@string/net_wifi_title`
@@ -30,7 +35,17 @@ scene written once runs on an English and a Russian phone. Format arguments
 (default 0: one look). --scroll N swipes the screen up to N times while the
 element is not found (a row below the fold). Exit 1 when it is not there.
 
-Coordinates come from `uiautomator dump` bounds (the screenshot is scaled,
+Two ways to the screen, same nodes and same coordinates:
+  app  the finger inside a debug build of Min (`debug/StandServer.kt`): Min
+       reads and touches its own windows. Fast, and MIUI, which refuses
+       `adb shell input`, has nothing to refuse. It cannot see system dialogs,
+       the shade or the keyboard.
+  adb  `uiautomator dump` and `adb shell input`; types ASCII only.
+STAND_UI=app or STAND_UI=adb picks one; by default it is `app` when Min
+answers, else `adb`. On an emulator a system dialog over Min also goes to
+`adb`, as before.
+
+Coordinates come from the nodes' bounds (the screenshot is scaled,
 AGENTS.md §Gotchas).
 
 Personal phones (TASK-821 plan §1.1): before every dump the script checks that
@@ -41,8 +56,11 @@ serials (`emulator-*`) skip the check unless STAND_STRICT_FG=1, so a scene can
 tap a system permission dialog there; `--any-foreground` is refused on any
 other serial.
 """
+import json
 import os
 import re
+import shlex
+import socket
 import subprocess
 import sys
 import time
@@ -52,7 +70,11 @@ ADB = os.environ.get("ADB", "/home/user/Android/Sdk/platform-tools/adb")
 PKG = "org.min.android"
 RES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../android/app/src/main/res")
 FMT = re.compile(r"%(?:\d+\$)?[-#+ 0,(]*\d*(?:\.\d+)?([sdfxXc%])")
-POLL_S = 1.0
+POLL_S = {"app": 0.2, "adb": 1.0}
+APP_SOCKET = f"{PKG}.stand"
+APP_TIMEOUT_S = 15.0
+NOT_FOREGROUND = "NOT FOREGROUND"
+LONG_MS = 800
 
 
 def unescape(raw: str) -> str:
@@ -194,6 +216,82 @@ def min_on_top(serial) -> int:
     return int(min_is_top(out))
 
 
+class NoFinger(Exception):
+    """Min does not answer on its stand socket: not running, or not a debug build with it."""
+
+
+class Refused(Exception):
+    """The finger did not act; the message says why."""
+
+
+def adb_service(serial, service: str, payload: bytes, port: int = None) -> bytes:
+    """One exchange with a service of the phone through the running adb server."""
+
+    def recv(n):
+        got = b""
+        while len(got) < n:
+            chunk = c.recv(n - len(got))
+            if not chunk:
+                raise NoFinger("adb closed the line")
+            got += chunk
+        return got
+
+    port = port or int(os.environ.get("ANDROID_ADB_SERVER_PORT", "5037"))
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=APP_TIMEOUT_S) as c:
+            for req in (f"host:transport:{serial}", service):
+                c.sendall(f"{len(req):04x}{req}".encode())
+                if recv(4) != b"OKAY":
+                    raise NoFinger(f"adb refused {req}")
+            c.sendall(payload)
+            out = b""
+            while not out.endswith(b"\n"):
+                chunk = c.recv(65536)
+                if not chunk:
+                    break
+                out += chunk
+            return out
+    except OSError as e:
+        raise NoFinger(str(e)) from e
+
+
+def app(serial, cmd, **args) -> dict:
+    """Ask the finger inside Min. A refusal is an exception, never a silent miss."""
+    raw = adb_service(serial, f"localabstract:{APP_SOCKET}", (json.dumps({"cmd": cmd, **args}) + "\n").encode())
+    if not raw.strip():
+        raise NoFinger("no answer")
+    answer = json.loads(raw)
+    if not answer.get("ok"):
+        raise Refused(answer.get("error", "?"))
+    return answer
+
+
+_VIA = {}
+
+
+def via(serial) -> str:
+    """`app` or `adb`, decided once per call of the script."""
+    if serial not in _VIA:
+        way = os.environ.get("STAND_UI", "")
+        if way not in ("app", "adb"):
+            try:
+                app(serial, "version")
+                way = "app"
+            except (NoFinger, Refused):
+                way = "adb"
+        _VIA[serial] = way
+    return _VIA[serial]
+
+
+def app_nodes(answer: dict):
+    """The finger's nodes in the shape [parse] gives: string attributes and a parent index."""
+    nodes = []
+    for n in answer["nodes"]:
+        a = {k: ("true" if v else "false") if isinstance(v, bool) else v for k, v in n.items() if k != "parent"}
+        nodes.append(({**a, "package": PKG}, n["parent"]))
+    return nodes
+
+
 DUMP_PATH = "/data/local/tmp/min-ui.xml"
 
 
@@ -205,6 +303,16 @@ def guarded(serial, any_fg: bool) -> bool:
 
 def dump(serial, any_fg=False):
     own = guarded(serial, any_fg)
+    if via(serial) == "app" and not any_fg:
+        try:
+            return app_nodes(app(serial, "dump"))
+        except Refused as e:
+            if str(e) != NOT_FOREGROUND:
+                raise
+            if own:
+                print("NOT FOREGROUND: Min is not the top activity, nothing dumped")
+                sys.exit(3)
+            _VIA[serial] = "adb"  # an emulator's system dialog over Min
     if own and min_on_top(serial) == 0:
         print("NOT FOREGROUND: Min is not the top activity, nothing dumped")
         sys.exit(3)
@@ -284,12 +392,55 @@ def tappable_rows(nodes):
     return out
 
 
-def tap(serial, x, y):
-    adb(serial, "shell", "input", "tap", str(x), str(y))
+def tap(serial, x, y, ms=None):
+    if via(serial) == "app":
+        app(serial, "tap", x=x, y=y, **({"ms": ms} if ms else {}))
+    elif ms:
+        adb(serial, "shell", "input", "swipe", *map(str, (x, y, x, y, ms)))
+    else:
+        adb(serial, "shell", "input", "tap", str(x), str(y))
+
+
+def scroll(serial, nodes, up=True):
+    """Moves the content by 40% of the screen, up or down."""
+    x1, y1, x2, y2 = bounds(nodes[0][0]["bounds"])
+    x, low, high = (x1 + x2) // 2, y1 + (y2 - y1) * 7 // 10, y1 + (y2 - y1) * 3 // 10
+    a, b = (low, high) if up else (high, low)
+    if via(serial) == "app":
+        app(serial, "swipe", x=x, y=a, x2=x, y2=b, ms=400)
+    else:
+        adb(serial, "shell", "input", "swipe", *map(str, (x, a, x, b, 400)))
+
+
+def type_text(serial, text, replace=False):
+    if via(serial) == "app":
+        app(serial, "type", text=text, replace=replace)
+        return
+    if not text.isascii():
+        raise Refused("adb types ASCII only")
+    if replace:
+        adb(serial, "shell", "input", "keyevent", "KEYCODE_MOVE_END")
+        adb(serial, "shell", "input", "keyevent", *["KEYCODE_DEL"] * 40)
+    adb(serial, "shell", "input", "text", shlex.quote(text.replace(" ", "%s")))
+
+
+def back(serial):
+    if via(serial) == "app":
+        app(serial, "back")
+    else:
+        adb(serial, "shell", "input", "keyevent", "4")
 
 
 def main(argv) -> int:
-    args, timeout, any_fg, scrolls = [], 0.0, False, 0
+    try:
+        return run(argv)
+    except (NoFinger, Refused) as e:
+        print(f"REFUSED: {e}")
+        return 3 if str(e) == NOT_FOREGROUND else 1
+
+
+def run(argv) -> int:
+    args, timeout, any_fg, scrolls, replace = [], 0.0, False, 0, False
     it = iter(argv)
     for a in it:
         if a == "--timeout":
@@ -298,6 +449,8 @@ def main(argv) -> int:
             scrolls = int(next(it))
         elif a == "--any-foreground":
             any_fg = True
+        elif a == "--replace":
+            replace = True
         else:
             args.append(a)
     if len(args) < 2:
@@ -319,6 +472,18 @@ def main(argv) -> int:
         return 0
     if cmd == "fg":
         print(1 if min_on_top(s) else 0)
+        return 0
+    if cmd == "via":
+        print(via(s))
+        return 0
+    if cmd == "type":
+        type_text(s, arg, replace)
+        return 0
+    if cmd == "back":
+        back(s)
+        return 0
+    if cmd == "swipe":
+        scroll(s, dump(s, any_fg), up=arg != "down")
         return 0
     if cmd == "rows":
         nodes = dump(s, any_fg)
@@ -350,9 +515,9 @@ def main(argv) -> int:
             return 0
         if hits and cmd != "gone":
             a = nodes[hits[0]][0]
-            if cmd in ("tap", "tapdesc", "tapsub"):
+            if cmd in ("tap", "tapdesc", "tapsub", "long"):
                 X, Y = center(a["bounds"])
-                tap(s, X, Y)
+                tap(s, X, Y, LONG_MS if cmd == "long" else None)
                 print(f"tapped {arg!r} ({a.get(key)!r}) at {X},{Y}")
                 return 0
             if cmd == "has":
@@ -382,7 +547,7 @@ def main(argv) -> int:
                 x1, y1, x2, y2 = bounds(nodes[sw][0]["bounds"])
                 # The switch sits at the right edge; the left part may hold an info button.
                 tap(s, x2 - 90, (y1 + y2) // 2)
-                time.sleep(1.5)
+                time.sleep(0.3 if via(s) == "app" else 1.5)
                 n2 = dump(s, any_fg)
                 h2 = find(n2, key, m)
                 sw2 = switch_of(n2, h2[0]) if h2 else None
@@ -391,14 +556,12 @@ def main(argv) -> int:
                 return 0 if now == want else 1
         if not hits and scrolls > 0 and nodes:
             scrolls -= 1
-            x1, y1, x2, y2 = bounds(nodes[0][0]["bounds"])
-            adb(s, "shell", "input", "swipe", str((x1 + x2) // 2), str(y1 + (y2 - y1) * 7 // 10),
-                str((x1 + x2) // 2), str(y1 + (y2 - y1) * 3 // 10), "400")
-            time.sleep(1.0)
+            scroll(s, nodes)
+            time.sleep(0.3 if via(s) == "app" else 1.0)
             continue
         if time.monotonic() >= deadline:
             break
-        time.sleep(POLL_S)
+        time.sleep(POLL_S[via(s)])
     if cmd == "gone":
         print(f"STILL THERE {arg!r}")
     elif cmd == "rowhas" and hits:

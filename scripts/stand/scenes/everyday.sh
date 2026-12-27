@@ -21,9 +21,7 @@ rename_to() {  # role shown-name new-name
   ui $r tap @string/chat_rename_contact --timeout 5 --scroll 4 >/dev/null || ui $r tapdesc @string/chat_rename_contact --timeout 3 >/dev/null || return 1
   # The dialog opens with no keyboard: without a tap on its field the text goes nowhere.
   sleep 1; ui $r tap "$2" --timeout 5 >/dev/null || return 1
-  sleep 1; sh_ $r input keyevent KEYCODE_MOVE_END
-  sh_ $r input keyevent ${(z)$(printf 'KEYCODE_DEL %.0s' {1..40})}
-  sh_ $r input text "$3"; sleep 1
+  sleep 1; ui $r type "$3" --replace >/dev/null; sleep 1
   ui $r has "$3" --timeout 5 >/dev/null || return 1  # typed, before Save
   ui $r tap @string/chat_rename_save --timeout 5 >/dev/null
 }

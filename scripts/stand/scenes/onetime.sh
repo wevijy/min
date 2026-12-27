@@ -32,13 +32,13 @@ one_link() {  # role -> min://intro?…; the clipboard is read back through the 
   ui $1 tap @string/card_tab_scan --timeout 5 >/dev/null
   ui $1 tap @string/card_link_paste --timeout 8 >/dev/null; sleep 1
   ui $1 dump | command grep -oE "min://intro\?[^']+" | sed -n 1p
-  sh_ $1 input keyevent 4
+  ui $1 back >/dev/null
 }
 take_link() {  # role link
   sh_ $1 am start -a android.intent.action.VIEW -d "'$2'" $PKG >/dev/null
   # Somebody already saved is taken without the question.
   ui $1 tap @string/intro_link_confirm_add --timeout 8 >/dev/null; ui $1 has @string/intro_link_confirmed --timeout 15 >/dev/null
-  local rc=$?; sh_ $1 input keyevent 4; return $rc
+  local rc=$?; ui $1 back >/dev/null; return $rc
 }
 # <role> takes the link and writes to R -> seconds until R's journal has a message.
 JOINED=""

@@ -74,6 +74,11 @@ is_emu() { [[ ${SER[$1]} == emulator-* ]] }
 dir_of() { print -r -- $OUT/${SER[$1]//[:\/]/_} }
 now() { print -r -- $EPOCHREALTIME }
 secs_since() { printf '%.1f' $(( EPOCHREALTIME - $1 )) }
+# A pause for the screen to redraw: <s> through adb; the finger inside Min looks
+# until the screen stands still, so there it is only the start of the redraw.
+typeset -A VIA
+via() { [[ -n ${VIA[$1]:-} ]] || VIA[$1]=$(ui $1 via); REPLY=${VIA[$1]} }
+settle() { via $1; if [[ $REPLY == app ]]; then sleep 0.15; else sleep $2; fi }
 min_pid() { sh_ $1 pidof $PKG }
 min_start() { sh_ $1 am start -n $PKG/.MainActivity >/dev/null }
 min_stop() { sh_ $1 am force-stop $PKG }
@@ -149,7 +154,7 @@ set_ble() {  # role on|off
 send_text() {  # role name text
   local r=$1
   open_tab $r @string/tab_chats >/dev/null && ui $r tap "$2" --timeout 5 >/dev/null || return 1
-  ui $r tap @string/chat_input --timeout 5 >/dev/null && sh_ $r input text "$3" && sleep 1
+  ui $r tap @string/chat_input --timeout 5 >/dev/null && ui $r type "$3" >/dev/null && settle $r 1
   ui $r tapdesc @string/chat_send_cd --timeout 5 >/dev/null || return 1
   sleep 1
   ui $r tap @string/sec_send_anyway >/dev/null
@@ -246,11 +251,11 @@ to_root() {
     if [[ $(ui $r fg) == 1 ]] || is_emu $r; then
       ui $r has @string/tab_settings >/dev/null && ui $r has @string/tab_chats >/dev/null && return 0
     fi
-    if [[ $(ui $r fg) != 1 ]]; then min_start $r; sleep 3; else sh_ $r input keyevent 4 >/dev/null; sleep 1; fi
+    if [[ $(ui $r fg) != 1 ]]; then min_start $r; sleep 3; else ui $r back >/dev/null; settle $r 1; fi
   done
   echo "to_root: tabs not reached on ${SER[$r]}"; return 1
 }
-open_tab() { to_root $1 && ui $1 tap $2 >/dev/null && sleep 1.5 }
+open_tab() { to_root $1 && ui $1 tap $2 >/dev/null && settle $1 1.5 }
 open_settings() {  # role row-ref
   open_tab $1 @string/tab_settings && ui $1 tap $2 --timeout 5 >/dev/null && sleep 1.5
 }

@@ -10,7 +10,7 @@
 # (typed into Min's field), checks, and turns it off again with the same PIN;
 # without a PIN it skips. A lock that is already on is left as it is.
 enter_pin() {  # role field-ref pin
-  ui $1 tap $2 --timeout 5 >/dev/null && sh_ $1 input text $3 && sleep 0.5
+  ui $1 tap $2 --timeout 5 >/dev/null && ui $1 type $3 >/dev/null && sleep 0.5
 }
 lock_on() {  # role pin
   open_settings $1 @string/s_privacy >/dev/null; ui $1 tap @string/s_applock --timeout 5 >/dev/null; sleep 1.5

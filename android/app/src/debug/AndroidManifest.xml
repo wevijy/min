@@ -15,5 +15,12 @@
                 <action android:name="org.min.android.debug.STAND" />
             </intent-filter>
         </receiver>
+
+        <!-- TASK-821: starts the stand's finger (StandServer) with the process.
+             It holds no data and no other app can open it. -->
+        <provider
+            android:name=".debug.StandProvider"
+            android:authorities="${applicationId}.stand"
+            android:exported="false" />
     </application>
 </manifest>
