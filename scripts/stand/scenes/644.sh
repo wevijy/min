@@ -19,6 +19,11 @@ PY
 }
 scroll() {  # role seconds
   local r=$1 t0=$(now) w h
+  # MIUI refuses `adb shell input`: with the finger in Min, Min swipes itself.
+  if [[ $(ui $r via) == app ]]; then
+    while (( EPOCHREALTIME - t0 < $2 )); do ui $r swipe up >/dev/null; ui $r swipe down >/dev/null; done
+    return
+  fi
   read w h <<< "$(sh_ $r wm size | awk -F'[ x]' '/Physical/{print $3, $4}')"
   while (( EPOCHREALTIME - t0 < $2 )); do
     sh_ $r input swipe $((w/2)) $((h*7/10)) $((w/2)) $((h*3/10)) 250
