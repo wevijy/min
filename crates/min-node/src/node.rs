@@ -1691,6 +1691,16 @@ pub async fn node_loop<T: Transport>(
                         &mut state,
                     )
                     .await;
+                    if matches!(addr, TransportAddr::Ble(_)) && !stays {
+                        pq_upgrade::give_up_on_lost_neighbour(
+                            &stranded,
+                            env.me,
+                            &transport,
+                            &events_tx,
+                            &mut state,
+                        )
+                        .await;
+                    }
                     emit(&events_tx, NodeEvent::PeerDisconnected { addr });
                 }
                 TransportEvent::Packet { from, packet } => {

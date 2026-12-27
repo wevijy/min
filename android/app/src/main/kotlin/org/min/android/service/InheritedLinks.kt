@@ -45,6 +45,14 @@ internal class InheritedLinks(private val windowMs: Long) {
     /** `true`, once, if [addr] is inherited and has said nothing. */
     fun takeSilent(addr: String): Boolean = silent.remove(addr)
 
+    /**
+     * TASK-894: data came on [addr] that no proof allows yet. With no label before
+     * it ([labelSeen]) on an inherited connection that asked for nothing, it is meant
+     * for the process that is gone: the peer still holds its link to that one and will
+     * never prove itself here. `true`, once: the connection is to be dropped.
+     */
+    fun takeStaleOnData(addr: String, labelSeen: Boolean): Boolean = !labelSeen && silent.remove(addr)
+
     fun clear() {
         silent.clear()
         openedAtMs = null

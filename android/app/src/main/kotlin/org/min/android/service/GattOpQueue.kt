@@ -64,12 +64,13 @@ internal class GattOpQueue(
      * [done] gets the callback's status, the refusal code, or one of the
      * codes below when there is no callback. [target] is the characteristic
      * the callback names; `null` for a notification, whose callback names
-     * none.
+     * none. [timeoutMs]: a wait of its own in place of the queue's.
      */
     class Op(
         val kind: GattOpKind,
         val target: UUID?,
         val issue: () -> Int,
+        val timeoutMs: Long? = null,
         val done: (status: Int) -> Unit,
     )
 
@@ -120,7 +121,7 @@ internal class GattOpQueue(
     suspend fun enqueueWithRoom(op: Op, forSession: Int = session) {
         room.acquire()
         enqueue(
-            Op(op.kind, op.target, { if (session == forSession) op.issue() else STALE }) { status ->
+            Op(op.kind, op.target, { if (session == forSession) op.issue() else STALE }, op.timeoutMs) { status ->
                 room.release()
                 op.done(status)
             },
@@ -197,7 +198,7 @@ internal class GattOpQueue(
     private fun arm(op: Op) {
         synchronized(lock) {
             if (inFlight !== op) return
-            timeout = timer.schedule(timeoutMs) { onTimeout(op) }
+            timeout = timer.schedule(op.timeoutMs ?: timeoutMs) { onTimeout(op) }
         }
     }
 

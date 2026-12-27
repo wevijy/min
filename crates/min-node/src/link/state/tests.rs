@@ -926,7 +926,7 @@ fn copies_over_a_narrow_hop_beside_a_live_wire_do_not_narrow_the_link() {
     for n in 0..30 {
         if n == 10 {
             // A keepalive probe drops the route before it goes out.
-            reg.routes().forget(&ours);
+            reg.routes().loosen(&ours);
         }
         at += Duration::from_secs(1);
         heard(&mut reg, radio(), &[ours], at);

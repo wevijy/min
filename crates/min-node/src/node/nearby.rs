@@ -570,6 +570,7 @@ pub(super) async fn on_packet<T: Transport>(
     from: TransportAddr,
     payload: &[u8],
     clock: Clock,
+    me: &PrivateIdentity,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -605,7 +606,7 @@ pub(super) async fn on_packet<T: Transport>(
             }
             // Its hello may have been lost; the set carries its number.
             tell(from, theirs, transport, state).await;
-            check(
+            let came = check(
                 from,
                 theirs,
                 payload[1],
@@ -613,6 +614,10 @@ pub(super) async fn on_packet<T: Transport>(
                 events_tx,
                 state,
             );
+            for peer in came {
+                raise_again(peer, me, transport, events_tx, state).await;
+                ask_again(peer, from, transport, state).await;
+            }
             tell_clock(from, clock, transport, state).await;
         }
         // TASK-871: the neighbour's clock, if it is a contact's.
@@ -642,7 +647,82 @@ pub(super) async fn on_packet<T: Transport>(
     }
 }
 
-/// Match a part's tags against this node's contacts; report each new one.
+/// How long after a request for a contact its coming next to this node asks
+/// again: two rungs of the queue's ladder, so a request the queue's next
+/// attempt would only repeat much later is not forgotten in between.
+const SOUGHT_MEMORY: Duration = Duration::from_secs(60);
+
+/// TASK-894: `peer` is next to this node on the connection `from`, and a
+/// Link to it still waits for the answer to a path request. The request went
+/// out before this connection was known to lead to it, maybe into one
+/// already dead, and the queue pulls itself up for new neighbours only once
+/// per [`super::delivery::NEIGHBOUR_REDRIVE_MIN_GAP`]. So the contact itself
+/// is asked, on this connection alone: one small packet per meeting, and
+/// only while somebody waits.
+async fn ask_again<T: Transport>(
+    peer: [u8; ADDRESS_LEN],
+    from: TransportAddr,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let Some(addr) = state.rendezvous.sought_for_link(&peer, SOUGHT_MEMORY) else {
+        return;
+    };
+    state
+        .announce
+        .neighbour_announces
+        .note_path_request(addr, tokio::time::Instant::now());
+    let request = PathRequest::new(addr, random_tag()).to_bytes();
+    match transport.try_send_to(from, request).await {
+        Ok(()) => tracing::info!(?from, "TASK-894: the contact sought is nearby, asked again"),
+        Err(e) => tracing::debug!(?from, error = %e, "TASK-894: path request not sent"),
+    }
+}
+
+/// TASK-894: `peer` is next to this node on a new connection, while its
+/// session still runs on a Link whose own connection is gone, and something
+/// sent on it is unanswered. That is what a Min restarted right after the
+/// send looks like from here. The session is raised on a new Link now, and
+/// the unanswered rows go again when it is up ([`relinked_from`]), rather
+/// than at their deadline (37 s in `nearby_live_connection_sim`). Nothing to
+/// say costs no air, as in TASK-643; a row that did arrive is a copy the
+/// peer drops by `msg_hash`.
+///
+/// [`relinked_from`]: super::state::DeliveryState::relinked_from
+async fn raise_again<T: Transport>(
+    peer: [u8; ADDRESS_LEN],
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some(link_id) = state
+        .ratchet_registry
+        .established_link_id(&peer)
+        .filter(|link_id| state.link_registry.lost_its_neighbour(link_id))
+    else {
+        return;
+    };
+    match state.store.outbox_has_unacked(peer) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            tracing::warn!(error = %e, "TASK-894: unanswered rows not read");
+            return;
+        }
+    }
+    tracing::info!(
+        peer = %hex::encode(peer),
+        link_id = %hex::encode(link_id),
+        "TASK-894: back on a new connection, no answer on the old one, session raised again"
+    );
+    super::ratchet_link::note_ratchet_link_closed(&mut state.ratchet_registry, &link_id, events_tx);
+    state.delivery.relinked_from.insert(peer, link_id);
+    super::command::request_secure_session(peer, me, transport, events_tx, state).await;
+}
+
+/// Match a part's tags against this node's contacts; report each new one,
+/// and return them.
 /// TASK-854: once every part of the set is checked, a contact marked on
 /// this connection that the set no longer shows loses its mark.
 fn check(
@@ -652,13 +732,14 @@ fn check(
     tags: &[u8],
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
-) {
+) -> Vec<[u8; ADDRESS_LEN]> {
+    let mut came = Vec::new();
     if !spend(&mut state.nearby.checked, CHECKS_PER_MINUTE, Instant::now()) {
         tracing::debug!(?from, "TASK-593: nearby check budget spent");
-        return;
+        return came;
     }
     let Some(exchange) = state.nearby.peers.get_mut(&from) else {
-        return;
+        return came;
     };
     if exchange.expected.as_ref().map(|(n, _)| *n) != Some(theirs) {
         let map = expected(&state.rendezvous, &exchange.own, &theirs);
@@ -666,7 +747,7 @@ fn check(
         exchange.expected_on = Some(basis(&state.rendezvous));
     }
     let Some((_, map)) = &exchange.expected else {
-        return;
+        return came;
     };
     let hits: Vec<[u8; ADDRESS_LEN]> = tags
         .chunks_exact(NEARBY_TAG_LEN)
@@ -686,10 +767,11 @@ fn check(
         if exchange.found.insert(peer) {
             tracing::info!(?from, "TASK-593: a contact is next to this node");
             emit(events_tx, NodeEvent::ContactNearby { peer, addr: from });
+            came.push(peer);
         }
     }
     if round.parts != ALL_PARTS {
-        return;
+        return came;
     }
     let mut gone: Vec<[u8; ADDRESS_LEN]> = exchange
         .found
@@ -706,6 +788,7 @@ fn check(
         );
         emit(events_tx, NodeEvent::ContactNotNearby { peer, addr: from });
     }
+    came
 }
 
 #[cfg(test)]

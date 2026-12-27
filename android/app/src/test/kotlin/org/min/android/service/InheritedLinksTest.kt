@@ -48,4 +48,25 @@ class InheritedLinksTest {
         assertFalse(links.onConnected(redmi, nowMs = 51_500))
         assertFalse(links.takeSilent(redmi))
     }
+
+    /** TASK-894: the peer writes to the process that is gone; nothing it says will be a proof. */
+    @Test
+    fun data_with_no_label_on_a_connection_from_before_the_start_is_for_the_dead_process() {
+        val links = InheritedLinks(windowMs = 1_000)
+        links.serverOpened(nowMs = 50_000)
+        links.onConnected(redmi, nowMs = 50_003)
+        assertTrue(links.takeStaleOnData(redmi, labelSeen = false))
+        assertFalse("given up once", links.takeStaleOnData(redmi, labelSeen = false))
+    }
+
+    @Test
+    fun data_before_the_proof_of_a_handshake_under_way_drops_nothing() {
+        val links = InheritedLinks(windowMs = 1_000)
+        links.serverOpened(nowMs = 50_000)
+        links.onConnected(redmi, nowMs = 50_003)
+        assertFalse(links.takeStaleOnData(redmi, labelSeen = true))
+        links.onRequest(redmi)
+        assertFalse("it asked for something", links.takeStaleOnData(redmi, labelSeen = false))
+        assertFalse("made later", links.takeStaleOnData("AA:BB:CC:DD:EE:02", labelSeen = false))
+    }
 }

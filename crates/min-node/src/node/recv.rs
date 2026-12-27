@@ -576,6 +576,7 @@ pub(super) async fn on_packet<T: Transport>(
                     from,
                     &data.encrypted_token,
                     clock,
+                    me,
                     transport,
                     events_tx,
                     state,

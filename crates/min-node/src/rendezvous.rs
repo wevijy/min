@@ -1246,6 +1246,21 @@ impl Rendezvous {
         Some(addr)
     }
 
+    /// TASK-894: the address `peer` is sought on for a Link by a request sent
+    /// within `memory` that nobody has answered yet.
+    pub fn sought_for_link(
+        &self,
+        peer: &[u8; ADDRESS_LEN],
+        memory: Duration,
+    ) -> Option<[u8; ADDRESS_LEN]> {
+        let now = Instant::now();
+        self.sought
+            .iter()
+            .filter(|(_, s)| s.peer == *peer && s.for_link && s.in_flight(now, memory))
+            .max_by_key(|(_, s)| s.asked_at)
+            .map(|(addr, _)| *addr)
+    }
+
     /// TASK-860: the contacts whose pair still lives on the secret of the
     /// card it met by, but one on a revoked public card's.
     pub fn on_card_secret(&self) -> Vec<[u8; ADDRESS_LEN]> {

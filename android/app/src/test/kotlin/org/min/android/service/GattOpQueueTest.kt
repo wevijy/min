@@ -220,6 +220,17 @@ class GattOpQueueTest {
         assertEquals(listOf("proof"), issued)
     }
 
+    /** TASK-894: the question to a peer that may be gone does not wait as long as a data write. */
+    @Test
+    fun an_operation_may_bring_a_shorter_wait_of_its_own() {
+        val waits = mutableListOf<Long>()
+        val link = GattOpQueue(1_000, { delayMs, _ -> waits += delayMs; GattOpQueue.Cancel {} })
+        link.enqueue(GattOpQueue.Op(GattOpKind.WRITE_DESCRIPTOR, txCh, { GattOpQueue.ISSUED }, timeoutMs = 300) {})
+        assertTrue(link.complete(GattOpKind.WRITE_DESCRIPTOR, txCh, 0))
+        link.enqueue(GattOpQueue.Op(GattOpKind.NOTIFY, null, { GattOpQueue.ISSUED }) {})
+        assertEquals(listOf(300L, 1_000L), waits)
+    }
+
     @Test
     fun a_callback_during_issue_is_taken_and_leaves_no_timeout() {
         lateinit var fast: GattOpQueue.Op

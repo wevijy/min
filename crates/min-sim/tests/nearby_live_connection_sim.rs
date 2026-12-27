@@ -59,6 +59,18 @@ const PART_FRAME_FLOOR: usize = 200;
 const CLOCK_FRAME_FLOOR: usize = 80;
 /// Virtual time watched after an erase.
 const AFTER_ERASE: Duration = Duration::from_secs(30);
+/// TASK-894: when A writes with B gone, virtual time since the start: just
+/// past the end of [`WATCH`].
+const LATE_SEND_AT_MS: u64 = 98_000;
+/// How long after the two meet B dies: from the first request to the text.
+const DIES_AFTER_MS: [u64; 8] = [250, 500, 750, 1_000, 1_250, 1_500, 2_000, 2_500];
+/// When the two meet again after it.
+const MEET_AT_MS: u64 = 100_000;
+/// How long the connection that carries nothing stands before its ends hear
+/// it is gone, and how long after that the good one comes (Redmi Note 8 Pro
+/// and Pixel 6a, 2026-12-27: 4 s and 3 s).
+const DEAD_FOR: Duration = Duration::from_secs(4);
+const NEXT_AFTER: Duration = Duration::from_secs(3);
 
 fn hidden(_: NodeId) -> Config {
     let mut c = Config::default();
@@ -91,6 +103,12 @@ enum Arm {
     BBlocksA,
     /// The connection holds; after the marks A deletes B.
     AForgetsB,
+    /// TASK-894: the connection drops, A writes, and the first connection
+    /// after that carries nothing and dies; the next one is good.
+    LostRequest,
+    /// TASK-894: the connection drops, A writes, and this long after the two
+    /// connect again B dies, its Min restarted; they meet once more.
+    DiesInHandshake { after_ms: u64 },
 }
 
 #[derive(Debug, Default)]
@@ -110,6 +128,9 @@ struct Outcome {
     drops_at_a: u32,
     /// Nearby hellos A and B sent from the cards to the end of the watch.
     hellos: (u32, u32),
+    /// TASK-894: how long after the good connection A's late text reached B;
+    /// zero when it did before B died.
+    late_text: Option<Duration>,
     /// Clocks A and B sent in the same time (TASK-871).
     clocks: (u32, u32),
     /// Nearby set parts A and B sent in the same time.
@@ -135,6 +156,18 @@ fn note(o: &mut Outcome, node: NodeId, ev: &NodeEvent, phase: u8) {
     }
 }
 
+/// Lets `ms` of virtual time pass; whether B received a text in it.
+async fn silent(run: &mut min_sim::SimRun, ms: u64) -> bool {
+    let mut received = false;
+    let _ = tokio::time::timeout(Duration::from_millis(ms), async {
+        while let Some((node, _, ev)) = run.next_event().await {
+            received |= node == B && matches!(ev, NodeEvent::LxmfReceived { .. });
+        }
+    })
+    .await;
+    received
+}
+
 async fn run_scene(arm: Arm) -> Outcome {
     let send = |who, to| ScheduledEvent {
         at_ms: SEND_AT_MS,
@@ -144,13 +177,36 @@ async fn run_scene(arm: Arm) -> Outcome {
             payload_bytes: 64,
         },
     };
+    let mut schedule = vec![send(A, B), send(B, A)];
+    if arm == Arm::LostRequest {
+        schedule.push(ScheduledEvent {
+            at_ms: LATE_SEND_AT_MS,
+            ..send(A, B)
+        });
+    }
+    if let Arm::DiesInHandshake { after_ms } = arm {
+        schedule.push(ScheduledEvent {
+            at_ms: LATE_SEND_AT_MS,
+            ..send(A, B)
+        });
+        schedule.push(ScheduledEvent {
+            at_ms: MEET_AT_MS + after_ms,
+            action: ScheduledAction::NodeRestart {
+                id: B,
+                forget_pairs: false,
+                forget_prekeys: false,
+                backup_prekeys: false,
+                restore_prekeys: false,
+            },
+        });
+    }
     let scenario = Scenario {
         seed: 854,
         nodes: 2,
         topology: Topology::Graph { edges: Vec::new() },
         default_link: radio(),
         link_overrides: Vec::new(),
-        schedule: vec![send(A, B), send(B, A)],
+        schedule,
         medium: None,
         propagation: None,
         known_peers: vec![KnownPeer { who: A, peer: B }, KnownPeer { who: B, peer: A }],
@@ -231,7 +287,7 @@ async fn run_scene(arm: Arm) -> Outcome {
                 peer_hash: run.nodes[B.0 as usize].dest_hash,
             },
         )),
-        Arm::Live | Arm::Reconnect => None,
+        Arm::Live | Arm::Reconnect | Arm::LostRequest | Arm::DiesInHandshake { .. } => None,
     };
     if let Some((who, command)) = erase {
         run.nodes[who.0 as usize]
@@ -260,8 +316,69 @@ async fn run_scene(arm: Arm) -> Outcome {
         })
         .await;
     }
+    if matches!(arm, Arm::LostRequest | Arm::DiesInHandshake { .. }) {
+        run.net.disconnect(A, B);
+        let wait_ms = MEET_AT_MS - run.net.now_ms();
+        silent(&mut run, wait_ms).await;
+        run.net.connect_via(A, B, radio(), InterfaceKind::Ble);
+        if let Arm::DiesInHandshake { after_ms } = arm {
+            if silent(&mut run, after_ms).await {
+                o.late_text = Some(Duration::ZERO);
+            }
+            run.net.disconnect(A, B);
+        } else {
+            run.net
+                .disconnect_via_detected_after(A, B, InterfaceKind::Ble, DEAD_FOR);
+            silent(&mut run, DEAD_FOR.as_millis() as u64).await;
+        }
+        silent(&mut run, NEXT_AFTER.as_millis() as u64).await;
+        run.net.connect_via(A, B, radio(), InterfaceKind::Ble);
+        let back = run.net.now_ms();
+        let _ = tokio::time::timeout(3 * AFTER_ERASE, async {
+            while o.late_text.is_none() {
+                let Some((node, _, ev)) = run.next_event().await else {
+                    return;
+                };
+                if node == B && matches!(ev, NodeEvent::LxmfReceived { .. }) {
+                    o.late_text = Some(Duration::from_millis(run.net.now_ms() - back));
+                }
+            }
+        })
+        .await;
+    }
     run.shutdown().await;
     o
+}
+
+/// TASK-894: A's request for B went into a connection already dead, and the
+/// queue's one pull per 30 s was spent on it. B next to A again is asked at
+/// once (measured on the phones before: 29 s after the good connection).
+#[tokio::test(start_paused = true)]
+async fn a_contact_back_nearby_is_asked_again_when_the_first_request_was_lost() {
+    let o = run_scene(Arm::LostRequest).await;
+    assert_eq!(o.marked, (true, true), "scene: {o:?}");
+    assert!(
+        o.late_text.is_some_and(|t| t <= Duration::from_secs(5)),
+        "{o:?}"
+    );
+}
+
+/// TASK-894: B's Min restarted while A was raising the Link to it again. The
+/// handshake died with that connection, and A does not sit out its deadline
+/// (measured on the phones before: 58 s).
+#[tokio::test(start_paused = true)]
+async fn a_contact_that_died_in_the_handshake_is_asked_again_when_back() {
+    let mut late = Vec::new();
+    for after_ms in DIES_AFTER_MS {
+        let o = run_scene(Arm::DiesInHandshake { after_ms }).await;
+        assert_eq!(o.marked, (true, true), "scene: {o:?}");
+        late.push((after_ms, o.late_text));
+    }
+    assert!(
+        late.iter()
+            .all(|(_, t)| t.is_some_and(|t| t <= Duration::from_secs(5))),
+        "{late:?}"
+    );
 }
 
 /// AC#1/AC#2 (TASK-854): two who were connected before they became

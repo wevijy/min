@@ -397,11 +397,11 @@ class BleRadioManager(
     }
 
     @SuppressLint("MissingPermission")
-    private fun askIfAlive(peerHex: String) {
+    private fun askIfAlive(peerHex: String, evenIfBusy: Boolean = false) {
         val gatt = centralGatts[peerHex] ?: return
         val queue = centralQueues[gatt.device.address] ?: return
         // Operations under way: their own callbacks tell whether the link lives.
-        if (queue.size() > 0) return
+        if (!evenIfBusy && queue.size() > 0) return
         val ch = gatt.getService(SERVICE_UUID)?.getCharacteristic(AUTH_RESPONSE_CHAR_UUID)
         val cccd = ch?.getDescriptor(CCCD_UUID)
         if (ch == null || cccd == null) {
@@ -413,7 +413,7 @@ class BleRadioManager(
         var asked = false
         val ask = { enableNotify(gatt, ch, cccd).also { asked = it == GattOpQueue.ISSUED } }
         queue.enqueue(
-            GattOpQueue.Op(GattOpKind.WRITE_DESCRIPTOR, AUTH_RESPONSE_CHAR_UUID, ask) { status ->
+            GattOpQueue.Op(GattOpKind.WRITE_DESCRIPTOR, AUTH_RESPONSE_CHAR_UUID, ask, ALIVE_ANSWER_MS) { status ->
                 when {
                     status == GattOpQueue.CLOSED || !asked -> Unit
                     status == BluetoothGatt.GATT_SUCCESS ->
@@ -662,7 +662,7 @@ class BleRadioManager(
                         dropInheritedIfSilent(device)
                     }
                 }
-                linkToAskAtOnce(centralGatts, device.address) { it.device.address }?.let(::askIfAlive)
+                askOldLinkTo(device)
             }
             // TASK-472 review: every disconnect ends the held link, a second connection or not.
             if (newState == BluetoothProfile.STATE_DISCONNECTED) serverLinkGone(device)
@@ -721,7 +721,8 @@ class BleRadioManager(
             offset: Int,
             value: ByteArray,
         ) {
-            inheritedLinks.onRequest(device.address)
+            // TASK-894: what a write to RX says of the connection, [onRxWrite] decides.
+            if (characteristic.uuid != RX_CHAR_UUID) inheritedLinks.onRequest(device.address)
             // `BLE-PREPARED-WRITE-UNHANDLED`: a prepared write queues in the controller
             // and is applied on EXECUTE. The previous code executed such a fragment at once,
             // as a plain write — so the protocol ran twice and in the wrong order, and on
@@ -873,6 +874,7 @@ class BleRadioManager(
                 // `serverDeviceById` is filled AFTER auth (see the branch
                 // AUTH_PEER_RESPONSE — with `SEC-BLE-SYMMETRIC-AUTH` this is
                 // now the SECOND round, not the first).
+                inheritedLinks.onRequest(device.address)
                 serverPeerByAddr[device.address] = label
                 Timber.i(
                     "BLE peripheral: RX label received addr=%s len=%d authed=%b",
@@ -895,6 +897,10 @@ class BleRadioManager(
                             "BLE peripheral: RX write dropped before auth addr=%s len=%d label_seen=%b",
                             pseud(device.address), value.size, auth.peripheralLabelSeen(device.address),
                         )
+                    }
+                    if (inheritedLinks.takeStaleOnData(device.address, auth.peripheralLabelSeen(device.address))) {
+                        Timber.i("BLE peripheral: data for the process before this one — disconnect addr=%s", pseud(device.address))
+                        dropServerLink(device)
                     }
                 }
             }
@@ -1068,6 +1074,16 @@ class BleRadioManager(
         }
     }
 
+    /**
+     * TASK-890: [linkToAskAtOnce] for [device]. TASK-894: called at its handshake too,
+     * because a peer that dials on the ACL our own link holds up is not reported as
+     * connected. A data write needs no answer from the peer, so a queue at work says
+     * nothing about the link; the question takes its turn behind it.
+     */
+    private fun askOldLinkTo(device: BluetoothDevice) {
+        linkToAskAtOnce(centralGatts, device.address) { it.device.address }?.let { askIfAlive(it, evenIfBusy = true) }
+    }
+
     /** The central proved its pair: route to it, and tell the core once it can be notified. */
     private fun onCentralAuthenticated(device: BluetoothDevice) {
         serverProofTimeouts.remove(device.address)?.cancel()
@@ -1084,6 +1100,7 @@ class BleRadioManager(
             serverSubscribed[device.address] == true,
         )
         announceIfDue(device)
+        askOldLinkTo(device)
     }
 
     /**
@@ -1910,6 +1927,14 @@ class BleRadioManager(
          * intervals, so a callback still missing after this is lost, and the link is dropped.
          */
         const val GATT_OP_TIMEOUT_MS = 10_000L
+
+        /**
+         * TASK-894: how long a peer has to answer [askIfAlive]. The answer comes from its
+         * stack within a few connection intervals; the first message waits all this time
+         * when nobody is there (measured 10 s of 12.7 s, Redmi Note 8 Pro, 2026-12-27).
+         * A wrong verdict costs one dial.
+         */
+        const val ALIVE_ANSWER_MS = 3_000L
 
         /**
          * TASK-461 review: how long the peripheral waits for the central's proof after its

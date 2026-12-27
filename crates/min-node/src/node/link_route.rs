@@ -95,7 +95,7 @@ impl<T: Transport> LinkRouted<T> {
                     error = %e,
                     "Link route refused — back to every neighbour"
                 );
-                self.routes.forget(&link_id);
+                self.routes.loosen(&link_id);
                 if let Some(sink) = &self.events {
                     sink.note_link_tx_route_lost();
                 }

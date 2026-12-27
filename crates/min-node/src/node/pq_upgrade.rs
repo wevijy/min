@@ -1600,6 +1600,47 @@ async fn send_upgrade_message<T: Transport>(
 
 // ─────────────────────────────── the tick ────────────────────────────────────
 
+/// TASK-894: the BLE connection that `links` went through is gone and its
+/// neighbour is on no other interface. A chat Link of this node's own among
+/// them that was still being upgraded is given up now and the contact sought
+/// anew. A BLE label never comes back, and the far end may have died with
+/// it: its Min restarted mid-handshake, and the message waited the flight's
+/// whole deadline, 58 s (Redmi Note 8 Pro and Pixel 6a, 2026-12-27). A far
+/// end that lives costs one more handshake. An established session is not
+/// touched ([`super::ratchet_link::relink_stranded_sessions`]).
+pub(super) async fn give_up_on_lost_neighbour<T: Transport>(
+    links: &[[u8; min_packet::LINK_ID_LEN]],
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    for link_id in links {
+        let upgrading = state
+            .link_pq
+            .flights
+            .get(link_id)
+            .is_some_and(|f| !f.is_done());
+        let Some(peer) = state.client_legs.chat_peer(link_id).filter(|_| upgrading) else {
+            continue;
+        };
+        info!(
+            peer = %hex::encode(peer),
+            link_id = %hex::encode(link_id),
+            "TASK-894: the connection went in the middle of the handshake, sought anew"
+        );
+        fail(
+            *link_id,
+            LinkPqFailure::LinkClosed,
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
+        super::command::request_secure_session(peer, me, transport, events_tx, state).await;
+    }
+}
+
 /// On `resource_watchdog_tick` (1 s): failed receptions, LRs without LP,
 /// deadlines, `ANNOUNCE` and M4 resends (§6.2). `resource_failed` are the
 /// Links whose context gave up on the expected upgrade message, or on its

@@ -12,13 +12,23 @@ use std::sync::{Arc, Mutex};
 use min_packet::LINK_ID_LEN;
 use min_transport::TransportAddr;
 
+/// Where a Link was last heard.
+#[derive(Clone, Copy)]
+struct Bound {
+    peer: TransportAddr,
+    /// False once [`LinkRoutes::loosen`] took the route away: the packets go
+    /// to every neighbour, and `peer` only says whose leaving strands the
+    /// Link.
+    open: bool,
+}
+
 /// Link id → the transport address of its peer, shared between the
 /// registry (which binds) and the node's transport (which sends).
 #[derive(Clone, Default)]
-pub struct LinkRoutes(Arc<Mutex<HashMap<[u8; LINK_ID_LEN], TransportAddr>>>);
+pub struct LinkRoutes(Arc<Mutex<HashMap<[u8; LINK_ID_LEN], Bound>>>);
 
 impl LinkRoutes {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<[u8; LINK_ID_LEN], TransportAddr>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<[u8; LINK_ID_LEN], Bound>> {
         // The map holds plain values; a poisoned lock still holds a usable one.
         self.0
             .lock()
@@ -27,10 +37,20 @@ impl LinkRoutes {
 
     /// The Link's packets go to `peer` from now on.
     pub(crate) fn bind(&self, link_id: [u8; LINK_ID_LEN], peer: TransportAddr) {
-        self.lock().insert(link_id, peer);
+        self.lock().insert(link_id, Bound { peer, open: true });
     }
 
-    /// The Link's packets go to every neighbour until it is bound again.
+    /// The Link's packets go to every neighbour until it is bound again. Its
+    /// peer is still remembered for [`Self::bound_to`] (TASK-894): a send is
+    /// refused a moment before the transport tells of the lost connection,
+    /// and a Link forgotten there was not known to have lost its neighbour.
+    pub(crate) fn loosen(&self, link_id: &[u8; LINK_ID_LEN]) {
+        if let Some(bound) = self.lock().get_mut(link_id) {
+            bound.open = false;
+        }
+    }
+
+    /// The Link is gone.
     pub(crate) fn forget(&self, link_id: &[u8; LINK_ID_LEN]) {
         self.lock().remove(link_id);
     }
@@ -39,21 +59,24 @@ impl LinkRoutes {
     /// AutoInterface reports a lost peer with scope id 0, so a UDP address
     /// matches by its IP alone.
     pub(crate) fn forget_peer(&self, peer: &TransportAddr) {
-        self.lock().retain(|_, bound| !same_peer(bound, peer));
+        self.lock().retain(|_, bound| !same_peer(&bound.peer, peer));
     }
 
-    /// TASK-654: the Links whose traffic goes to `peer`, matched as
+    /// TASK-654: the Links last heard from `peer`, matched as
     /// [`Self::forget_peer`] matches.
     pub(crate) fn bound_to(&self, peer: &TransportAddr) -> Vec<[u8; LINK_ID_LEN]> {
         self.lock()
             .iter()
-            .filter(|(_, bound)| same_peer(bound, peer))
+            .filter(|(_, bound)| same_peer(&bound.peer, peer))
             .map(|(link_id, _)| *link_id)
             .collect()
     }
 
     pub(crate) fn get(&self, link_id: &[u8; LINK_ID_LEN]) -> Option<TransportAddr> {
-        self.lock().get(link_id).copied()
+        self.lock()
+            .get(link_id)
+            .filter(|bound| bound.open)
+            .map(|bound| bound.peer)
     }
 }
 
@@ -73,6 +96,18 @@ mod tests {
 
     fn tcp(port: u16) -> TransportAddr {
         TransportAddr::Tcp(SocketAddr::from(([10, 0, 0, 1], port)))
+    }
+
+    #[test]
+    fn a_loosened_link_is_still_named_when_its_peer_leaves() {
+        let routes = LinkRoutes::default();
+        routes.bind(LINK, tcp(1));
+        routes.loosen(&LINK);
+        assert_eq!(routes.get(&LINK), None, "to every neighbour");
+        assert_eq!(routes.bound_to(&tcp(1)), vec![LINK]);
+        routes.bind(LINK, tcp(2));
+        assert_eq!(routes.get(&LINK), Some(tcp(2)), "heard elsewhere");
+        assert!(routes.bound_to(&tcp(1)).is_empty());
     }
 
     #[test]

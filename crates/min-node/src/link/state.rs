@@ -639,7 +639,13 @@ impl LinkRegistry {
 
     /// TASK-709: `peer` is back; the Links still live here that were bound
     /// to it when it left ([`Self::forget_peer`]). Each is named once.
+    /// None for BLE: a label names one connection and never comes back, so
+    /// one met again (the simulator names nodes, not connections) says
+    /// nothing of the Links under it (TASK-894).
     pub fn take_stranded(&mut self, peer: &TransportAddr) -> Vec<[u8; LINK_ID_LEN]> {
+        if matches!(peer, TransportAddr::Ble(_)) {
+            return Vec::new();
+        }
         let Some(at) = self
             .stranded
             .iter()
@@ -1161,7 +1167,7 @@ impl LinkRegistry {
                             // TASK-345: the quiet may be a path that died
                             // without a word; the probe goes everywhere, and
                             // the answer binds a path that works.
-                            self.routes.forget(link_id);
+                            self.routes.loosen(link_id);
                             actions.push(TickAction::SendKeepalive { link_id: *link_id });
                         }
                     }

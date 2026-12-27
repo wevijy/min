@@ -300,6 +300,14 @@ impl ClientLegs {
             .any(|l| matches!(l, ClientLeg::Ratchet { peer_dest, .. } if peer_dest == peer))
     }
 
+    /// TASK-894: whose chat the leg on `link_id` is for; `None` for any other.
+    pub fn chat_peer(&self, link_id: &[u8; LINK_ID_LEN]) -> Option<[u8; ADDRESS_LEN]> {
+        match self.legs.get(link_id) {
+            Some(ClientLeg::Ratchet { peer_dest, .. }) => Some(*peer_dest),
+            _ => None,
+        }
+    }
+
     /// TASK-753: the restore-Link to `peer` waiting for its upgrade, if any.
     pub fn restore_in_flight(&self, peer: &[u8; ADDRESS_LEN]) -> Option<[u8; LINK_ID_LEN]> {
         self.legs.iter().find_map(|(link_id, l)| match l {
