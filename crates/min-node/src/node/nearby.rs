@@ -653,19 +653,20 @@ pub(super) async fn on_packet<T: Transport>(
 const SOUGHT_MEMORY: Duration = Duration::from_secs(60);
 
 /// TASK-894: `peer` is next to this node on the connection `from`, and a
-/// Link to it still waits for the answer to a path request. The request went
+/// path request for it, a Link's or a packet's, is still unanswered. It went
 /// out before this connection was known to lead to it, maybe into one
 /// already dead, and the queue pulls itself up for new neighbours only once
 /// per [`super::delivery::NEIGHBOUR_REDRIVE_MIN_GAP`]. So the contact itself
 /// is asked, on this connection alone: one small packet per meeting, and
-/// only while somebody waits.
+/// only while somebody waits. A packet's counts because a Link sought within
+/// its time sends none of its own (39 s on the phones, 2026-12-27).
 async fn ask_again<T: Transport>(
     peer: [u8; ADDRESS_LEN],
     from: TransportAddr,
     transport: &T,
     state: &mut NodeLoopState,
 ) {
-    let Some(addr) = state.rendezvous.sought_for_link(&peer, SOUGHT_MEMORY) else {
+    let Some(addr) = state.rendezvous.sought(&peer, SOUGHT_MEMORY) else {
         return;
     };
     state

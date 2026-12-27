@@ -1246,17 +1246,14 @@ impl Rendezvous {
         Some(addr)
     }
 
-    /// TASK-894: the address `peer` is sought on for a Link by a request sent
-    /// within `memory` that nobody has answered yet.
-    pub fn sought_for_link(
-        &self,
-        peer: &[u8; ADDRESS_LEN],
-        memory: Duration,
-    ) -> Option<[u8; ADDRESS_LEN]> {
+    /// TASK-894: the address `peer` is sought on by a request sent within
+    /// `memory` that nobody has answered yet. A packet's request counts as a
+    /// Link's does: the next [`Rendezvous::seek`] waits for its answer.
+    pub fn sought(&self, peer: &[u8; ADDRESS_LEN], memory: Duration) -> Option<[u8; ADDRESS_LEN]> {
         let now = Instant::now();
         self.sought
             .iter()
-            .filter(|(_, s)| s.peer == *peer && s.for_link && s.in_flight(now, memory))
+            .filter(|(_, s)| s.peer == *peer && s.in_flight(now, memory))
             .max_by_key(|(_, s)| s.asked_at)
             .map(|(addr, _)| *addr)
     }
@@ -1637,6 +1634,22 @@ mod tests {
         assert_eq!(bob.seek(&ALICE, IN_FLIGHT), Some(Seek::InFlight(addr)));
         let answer = alice.answer_key(&addr).expect("listened").public_bytes();
         assert!(bob.found(&addr, &answer).expect("answered").for_link);
+    }
+
+    /// TASK-894: a packet's request that went out with nobody near is still
+    /// told as unanswered when the contact comes, so that it is asked again:
+    /// a Link sought meanwhile sends no request of its own.
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_request_of_a_packet_is_told_like_a_links() {
+        let (alice, mut bob) = pair();
+        assert_eq!(bob.sought(&ALICE, IN_FLIGHT), None, "nothing asked");
+        let addr = bob.seek_for_packet(&ALICE).expect("asked");
+        assert_eq!(bob.sought(&ALICE, IN_FLIGHT), Some(addr));
+        assert_eq!(bob.seek(&ALICE, IN_FLIGHT), Some(Seek::InFlight(addr)));
+        assert_eq!(bob.sought(&ALICE, IN_FLIGHT), Some(addr));
+        let answer = alice.answer_key(&addr).expect("listened").public_bytes();
+        bob.found(&addr, &answer).expect("answered");
+        assert_eq!(bob.sought(&ALICE, IN_FLIGHT), None, "answered");
     }
 
     /// A contact deleted while the store refused the wipe does not come back

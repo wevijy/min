@@ -71,11 +71,24 @@ const MEET_AT_MS: u64 = 100_000;
 /// and Pixel 6a, 2026-12-27: 4 s and 3 s).
 const DEAD_FOR: Duration = Duration::from_secs(4);
 const NEXT_AFTER: Duration = Duration::from_secs(3);
+/// How much longer the second connection to a B that died stands: the phones
+/// drop their two in the same moment or seconds apart.
+const SECOND_OUTLIVES: Duration = Duration::from_millis(50);
+/// How long after the meeting A writes: across a period of the queue's slow
+/// tick.
+const WRITES_AFTER_MS: [u64; 5] = [2_000, 4_000, 6_000, 8_000, 10_000];
 
 fn hidden(_: NodeId) -> Config {
     let mut c = Config::default();
     c.announce.personal = false;
     c.announce.answers_permanent = false;
+    c
+}
+
+/// [`hidden`], but B announces itself to its neighbours.
+fn heard(id: NodeId) -> Config {
+    let mut c = hidden(id);
+    c.announce.personal = id == B;
     c
 }
 
@@ -109,6 +122,12 @@ enum Arm {
     /// TASK-894: the connection drops, A writes, and this long after the two
     /// connect again B dies, its Min restarted; they meet once more.
     DiesInHandshake { after_ms: u64 },
+    /// TASK-894: as [`Arm::DiesInHandshake`] with a second connection between
+    /// the two that outlives the first by [`SECOND_OUTLIVES`].
+    DiesOnTwo { after_ms: u64 },
+    /// TASK-894: B's Min restarts while the two are apart, and A writes only
+    /// `after_ms` past their meeting, on the Link B no longer has.
+    WritesAfterMeeting { after_ms: u64 },
 }
 
 #[derive(Debug, Default)]
@@ -177,6 +196,9 @@ async fn run_scene(arm: Arm) -> Outcome {
             payload_bytes: 64,
         },
     };
+    // On the phones A had heard B itself: the distance to it reads 0, and
+    // TASK-654 leaves the Link to such a neighbour alone when it goes.
+    let on_phones = matches!(arm, Arm::WritesAfterMeeting { .. });
     let mut schedule = vec![send(A, B), send(B, A)];
     if arm == Arm::LostRequest {
         schedule.push(ScheduledEvent {
@@ -184,13 +206,24 @@ async fn run_scene(arm: Arm) -> Outcome {
             ..send(A, B)
         });
     }
-    if let Arm::DiesInHandshake { after_ms } = arm {
+    let restarts_at_ms = match arm {
+        Arm::DiesInHandshake { after_ms } | Arm::DiesOnTwo { after_ms } => {
+            Some(MEET_AT_MS + after_ms)
+        }
+        Arm::WritesAfterMeeting { .. } => Some(LATE_SEND_AT_MS),
+        _ => None,
+    };
+    if let Some(at_ms) = restarts_at_ms {
+        let written_at_ms = match arm {
+            Arm::WritesAfterMeeting { after_ms } => MEET_AT_MS + after_ms,
+            _ => LATE_SEND_AT_MS,
+        };
         schedule.push(ScheduledEvent {
-            at_ms: LATE_SEND_AT_MS,
+            at_ms: written_at_ms,
             ..send(A, B)
         });
         schedule.push(ScheduledEvent {
-            at_ms: MEET_AT_MS + after_ms,
+            at_ms,
             action: ScheduledAction::NodeRestart {
                 id: B,
                 forget_pairs: false,
@@ -217,7 +250,7 @@ async fn run_scene(arm: Arm) -> Outcome {
     };
     let mut run = min_sim::spawn_scenario_unpaired(SpawnArgs {
         scenario: &scenario,
-        config_fn: &hidden,
+        config_fn: if on_phones { &heard } else { &hidden },
     })
     .expect("spawn");
     let mut o = Outcome::default();
@@ -287,7 +320,12 @@ async fn run_scene(arm: Arm) -> Outcome {
                 peer_hash: run.nodes[B.0 as usize].dest_hash,
             },
         )),
-        Arm::Live | Arm::Reconnect | Arm::LostRequest | Arm::DiesInHandshake { .. } => None,
+        Arm::Live
+        | Arm::Reconnect
+        | Arm::LostRequest
+        | Arm::DiesInHandshake { .. }
+        | Arm::DiesOnTwo { .. }
+        | Arm::WritesAfterMeeting { .. } => None,
     };
     if let Some((who, command)) = erase {
         run.nodes[who.0 as usize]
@@ -316,23 +354,41 @@ async fn run_scene(arm: Arm) -> Outcome {
         })
         .await;
     }
-    if matches!(arm, Arm::LostRequest | Arm::DiesInHandshake { .. }) {
+    if matches!(
+        arm,
+        Arm::LostRequest
+            | Arm::DiesInHandshake { .. }
+            | Arm::DiesOnTwo { .. }
+            | Arm::WritesAfterMeeting { .. }
+    ) {
         run.net.disconnect(A, B);
         let wait_ms = MEET_AT_MS - run.net.now_ms();
         silent(&mut run, wait_ms).await;
         run.net.connect_via(A, B, radio(), InterfaceKind::Ble);
-        if let Arm::DiesInHandshake { after_ms } = arm {
-            if silent(&mut run, after_ms).await {
-                o.late_text = Some(Duration::ZERO);
+        match arm {
+            Arm::DiesInHandshake { after_ms } | Arm::DiesOnTwo { after_ms } => {
+                if matches!(arm, Arm::DiesOnTwo { .. }) {
+                    run.net.connect_via(A, B, radio(), InterfaceKind::Auto);
+                }
+                if silent(&mut run, after_ms).await {
+                    o.late_text = Some(Duration::ZERO);
+                }
+                run.net.disconnect_via(A, B, InterfaceKind::Ble);
+                silent(&mut run, SECOND_OUTLIVES.as_millis() as u64).await;
+                run.net.disconnect(A, B);
             }
-            run.net.disconnect(A, B);
-        } else {
-            run.net
-                .disconnect_via_detected_after(A, B, InterfaceKind::Ble, DEAD_FOR);
-            silent(&mut run, DEAD_FOR.as_millis() as u64).await;
+            Arm::LostRequest => {
+                run.net
+                    .disconnect_via_detected_after(A, B, InterfaceKind::Ble, DEAD_FOR);
+                silent(&mut run, DEAD_FOR.as_millis() as u64).await;
+            }
+            _ => {}
         }
-        silent(&mut run, NEXT_AFTER.as_millis() as u64).await;
-        run.net.connect_via(A, B, radio(), InterfaceKind::Ble);
+        // The meeting itself is the good connection of those arms.
+        if !matches!(arm, Arm::WritesAfterMeeting { .. }) {
+            silent(&mut run, NEXT_AFTER.as_millis() as u64).await;
+            run.net.connect_via(A, B, radio(), InterfaceKind::Ble);
+        }
         let back = run.net.now_ms();
         let _ = tokio::time::timeout(3 * AFTER_ERASE, async {
             while o.late_text.is_none() {
@@ -377,6 +433,43 @@ async fn a_contact_that_died_in_the_handshake_is_asked_again_when_back() {
     assert!(
         late.iter()
             .all(|(_, t)| t.is_some_and(|t| t <= Duration::from_secs(5))),
+        "{late:?}"
+    );
+}
+
+/// TASK-894: the same with two connections between them. The one the Link was
+/// bound to went first, and the far end counted as still there on the second
+/// (measured on the phones before: 59 and 61 s).
+#[tokio::test(start_paused = true)]
+async fn a_contact_that_died_on_two_connections_is_asked_again_when_back() {
+    let mut late = Vec::new();
+    for after_ms in DIES_AFTER_MS {
+        let o = run_scene(Arm::DiesOnTwo { after_ms }).await;
+        assert_eq!(o.marked, (true, true), "scene: {o:?}");
+        late.push((after_ms, o.late_text));
+    }
+    assert!(
+        late.iter()
+            .all(|(_, t)| t.is_some_and(|t| t <= Duration::from_secs(5))),
+        "{late:?}"
+    );
+}
+
+/// TASK-894: B restarted out of reach, so nothing was unanswered when the two
+/// met; A's text goes on a Link B does not have and waits for its ACK no
+/// longer than that takes (measured on the phones before: 14 to 17 s).
+#[tokio::test(start_paused = true)]
+async fn a_text_written_after_the_meeting_does_not_wait_for_the_slow_tick() {
+    let mut late = Vec::new();
+    for after_ms in WRITES_AFTER_MS {
+        let o = run_scene(Arm::WritesAfterMeeting { after_ms }).await;
+        assert_eq!(o.marked, (true, true), "scene: {o:?}");
+        let took = o.late_text.map(|t| t - Duration::from_millis(after_ms));
+        late.push((after_ms, took));
+    }
+    assert!(
+        late.iter()
+            .all(|(_, t)| t.is_some_and(|t| t <= Duration::from_secs(8))),
         "{late:?}"
     );
 }

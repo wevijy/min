@@ -620,20 +620,32 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
         // TASK-889: a Resource repairs its own losses, a single frame has only
         // this row to be sent again by.
         let lost_neighbour = link_registry.lost_its_neighbour(&link_id);
-        let short_wait = if via_resource || lost_neighbour {
+        // TASK-894: on a Link that lost its neighbour the wait is as short, and
+        // the tick runs at its end: its own period made up to 10 s on top.
+        let sent_at = tokio::time::Instant::now();
+        let window = if lost_neighbour {
+            delivery.lost_neighbour_ack_wait()
+        } else {
+            delivery.unacked_deadline()
+        };
+        let short_wait = if via_resource {
             None
         } else {
             state.delivery.ack_waits.sent(
                 id,
                 &recipient_hash,
-                tokio::time::Instant::now(),
-                delivery.unacked_deadline(),
+                sent_at,
+                window,
                 delivery.ack_deadline_at(now_ms),
             )
         };
-        let deadline = if lost_neighbour {
-            delivery.lost_neighbour_ack_deadline_at(now_ms)
-        } else if let Some(wait) = short_wait {
+        let short_wait = if lost_neighbour && short_wait.is_none() {
+            state.delivery.ack_waits.wake_in(sent_at, window);
+            Some(window)
+        } else {
+            short_wait
+        };
+        let deadline = if let Some(wait) = short_wait {
             now_ms.saturating_add(wait.as_millis() as i64)
         } else {
             delivery.ack_deadline_at(now_ms)

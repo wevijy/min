@@ -107,6 +107,11 @@ impl AckWaits {
         Some(wait)
     }
 
+    /// The delivery tick is to run in `wait` rather than at its own period.
+    pub(super) fn wake_in(&mut self, now: Instant, wait: Duration) {
+        self.due.push(now + wait);
+    }
+
     /// Whether this retry of `row` is its early one: the deadline to put the
     /// row back to, told once. `None` for a step of the ladder, and for a
     /// retry before the short wait ran out: a session raised again resends

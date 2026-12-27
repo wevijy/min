@@ -722,13 +722,38 @@ pub(super) async fn on_outbox_tick<T: Transport>(
     .await;
     state.store = st;
     state.ratchet_registry = reg;
-    // PKT-F19: the row waits, there is no session — raise it HERE.
-    // Previously a repeat establish was triggered only by the incoming
-    // announce of the addressee, and it was wasted if it
-    // found a dead entry in the registry not yet collected by the gc tick
-    // `Pending*` (`start_initiator` → `AlreadyInFlight`).
-    // The condition is the same as on the announce path, so as not to
-    // open a second handshake to the same peer.
+    raise_for_waiting_rows(needs_establish, me, transport, events_tx, state).await;
+    // TASK-835: a pair bug-report request that waited goes once a path is
+    // there, by whatever way it came (announce, path answer, a neighbour).
+    // TASK-836: the owed service messages that are due.
+    super::owed::on_tick(clock, me, transport, events_tx, state).await;
+    // CB-9: and those owed long enough, to the storage node as well.
+    super::owed::hand_off_to_node(
+        clock,
+        me,
+        my_lxmf_dest,
+        transport,
+        events_tx,
+        &config.propagation,
+        state,
+    )
+    .await;
+    refresh_rendezvous_seeks(clock, transport, state).await;
+}
+
+/// PKT-F19: a row waits and there is no session with its addressee — raise it
+/// here. Previously a repeat establish was triggered only by the incoming
+/// announce of the addressee, and it was wasted if it found a dead entry in
+/// the registry not yet collected by the gc tick `Pending*`
+/// (`start_initiator` → `AlreadyInFlight`). The condition is the same as on
+/// the announce path, so as not to open a second handshake to the same peer.
+async fn raise_for_waiting_rows<T: Transport>(
+    needs_establish: Vec<[u8; ADDRESS_LEN]>,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
     for dest in needs_establish {
         let in_flight = state.delivery.pending_secure_establish.contains_key(&dest)
             || state
@@ -758,22 +783,6 @@ pub(super) async fn on_outbox_tick<T: Transport>(
         )
         .await;
     }
-    // TASK-835: a pair bug-report request that waited goes once a path is
-    // there, by whatever way it came (announce, path answer, a neighbour).
-    // TASK-836: the owed service messages that are due.
-    super::owed::on_tick(clock, me, transport, events_tx, state).await;
-    // CB-9: and those owed long enough, to the storage node as well.
-    super::owed::hand_off_to_node(
-        clock,
-        me,
-        my_lxmf_dest,
-        transport,
-        events_tx,
-        &config.propagation,
-        state,
-    )
-    .await;
-    refresh_rendezvous_seeks(clock, transport, state).await;
 }
 
 /// TASK-614: keep the search for each waiting contact alive at the relays.
@@ -1051,7 +1060,7 @@ pub(super) async fn on_secure_flush<T: Transport>(
         .take_due(tokio::time::Instant::now());
     if state.delivery.delivery_kick || wait_ran_out {
         state.delivery.delivery_kick = false;
-        let (st, reg, _needs) = delivery_tick(
+        let (st, reg, needs_establish) = delivery_tick(
             clock,
             delivery_policy,
             state.device.background_resend,
@@ -1067,6 +1076,9 @@ pub(super) async fn on_secure_flush<T: Transport>(
         .await;
         state.store = st;
         state.ratchet_registry = reg;
+        // TASK-894: the row whose Link lost its neighbour has no session now,
+        // and its deadline moved on: the next slow tick would not see it due.
+        raise_for_waiting_rows(needs_establish, me, transport, events_tx, state).await;
     }
 }
 

@@ -360,8 +360,8 @@ pub(crate) struct DeliveryPolicy {
 
 /// TASK-643: how long a send on a Link that lost its neighbour waits for its
 /// ACK. Long enough for a round trip over BLE, where a neighbour back under a
-/// new label answers on the old Link; the delivery tick comes on top.
-const LOST_NEIGHBOUR_ACK_WAIT_MS: i64 = 5_000;
+/// new label answers on the old Link. The delivery tick runs at its end.
+const LOST_NEIGHBOUR_ACK_WAIT: Duration = Duration::from_secs(5);
 
 impl DeliveryPolicy {
     pub(crate) fn from_config(c: &crate::config::OutboxConfig) -> Self {
@@ -379,11 +379,11 @@ impl DeliveryPolicy {
         now_ms.saturating_add(self.unacked_deadline_ms)
     }
 
-    /// TASK-643: [`Self::ack_deadline_at`] for a send on a Link that lost its
+    /// TASK-643: [`Self::unacked_deadline`] for a send on a Link that lost its
     /// neighbour: the peer is likelier gone than slow, so the answer is
-    /// waited for no longer than [`LOST_NEIGHBOUR_ACK_WAIT_MS`].
-    fn lost_neighbour_ack_deadline_at(&self, now_ms: i64) -> i64 {
-        now_ms.saturating_add(self.unacked_deadline_ms.min(LOST_NEIGHBOUR_ACK_WAIT_MS))
+    /// waited for no longer than [`LOST_NEIGHBOUR_ACK_WAIT`].
+    fn lost_neighbour_ack_wait(&self) -> Duration {
+        self.unacked_deadline().min(LOST_NEIGHBOUR_ACK_WAIT)
     }
 
     /// [`Self::ack_deadline_at`] as a span.
@@ -1691,16 +1691,14 @@ pub async fn node_loop<T: Transport>(
                         &mut state,
                     )
                     .await;
-                    if matches!(addr, TransportAddr::Ble(_)) && !stays {
-                        pq_upgrade::give_up_on_lost_neighbour(
-                            &stranded,
-                            env.me,
-                            &transport,
-                            &events_tx,
-                            &mut state,
-                        )
-                        .await;
-                    }
+                    pq_upgrade::give_up_on_lost_neighbour(
+                        &stranded,
+                        env.me,
+                        &transport,
+                        &events_tx,
+                        &mut state,
+                    )
+                    .await;
                     emit(&events_tx, NodeEvent::PeerDisconnected { addr });
                 }
                 TransportEvent::Packet { from, packet } => {

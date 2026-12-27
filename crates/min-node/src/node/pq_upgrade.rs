@@ -1600,14 +1600,16 @@ async fn send_upgrade_message<T: Transport>(
 
 // ─────────────────────────────── the tick ────────────────────────────────────
 
-/// TASK-894: the BLE connection that `links` went through is gone and its
-/// neighbour is on no other interface. A chat Link of this node's own among
-/// them that was still being upgraded is given up now and the contact sought
-/// anew. A BLE label never comes back, and the far end may have died with
-/// it: its Min restarted mid-handshake, and the message waited the flight's
-/// whole deadline, 58 s (Redmi Note 8 Pro and Pixel 6a, 2026-12-27). A far
-/// end that lives costs one more handshake. An established session is not
-/// touched ([`super::ratchet_link::relink_stranded_sessions`]).
+/// TASK-894: the connection that `links` went through is gone. A chat Link of
+/// this node's own among them that was still being upgraded is given up now
+/// and the contact sought anew: the far end may have died with it, its Min
+/// restarted mid-handshake, and the message waited the flight's whole
+/// deadline, 58 s (Redmi Note 8 Pro and Pixel 6a, 2026-12-27). The neighbour
+/// still being on another connection says nothing: that one leads to the
+/// restarted Min, or is as dead and about to drop, and the Link is bound to
+/// neither (59 and 61 s, the same phones). A far end that lives costs one
+/// more handshake. An established session is not touched
+/// ([`super::ratchet_link::relink_stranded_sessions`]).
 pub(super) async fn give_up_on_lost_neighbour<T: Transport>(
     links: &[[u8; min_packet::LINK_ID_LEN]],
     me: &PrivateIdentity,
