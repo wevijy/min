@@ -1451,17 +1451,18 @@ class BleRadioManager(
             }
         }
 
-        @SuppressLint("MissingPermission")
         /**
          * TASK-894: the services over there changed (Android 12+), which is what Min
          * stopping or starting anew looks like from here. Another app there does it too,
          * so the link is asked, not dropped; behind data the answer may come late.
          */
+        @SuppressLint("MissingPermission")
         override fun onServiceChanged(gatt: BluetoothGatt) {
             Timber.i("BLE central: services changed there addr=%s", pseud(gatt.device.address))
             askOldLinkTo(gatt.device, GATT_OP_TIMEOUT_MS)
         }
 
+        @SuppressLint("MissingPermission")
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
             Timber.i("BLE central: MTU mtu=%d status=%d addr=%s", mtu, status, pseud(gatt.device.address))
             if (!centralConnects.mtuKnown(gatt.device.address)) {
