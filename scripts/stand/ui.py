@@ -71,7 +71,8 @@ PKG = "org.min.android"
 RES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../android/app/src/main/res")
 FMT = re.compile(r"%(?:\d+\$)?[-#+ 0,(]*\d*(?:\.\d+)?([sdfxXc%])")
 POLL_S = {"app": 0.2, "adb": 1.0}
-APP_SOCKET = f"{PKG}.stand"
+SOCKET_FILE = "no_backup/stand.socket"
+SOCKET_NAME = re.compile(re.escape(f"{PKG}.stand.") + "[0-9a-f]{32}")
 APP_TIMEOUT_S = 15.0
 NOT_FOREGROUND = "NOT FOREGROUND"
 LONG_MS = 800
@@ -255,9 +256,30 @@ def adb_service(serial, service: str, payload: bytes, port: int = None) -> bytes
         raise NoFinger(str(e)) from e
 
 
+_SOCKET = {}
+
+
+def app_socket(serial) -> str:
+    """The name Min drew for this run and keeps in its private files.
+
+    Any app may bind an abstract name it can guess, and would then get the typed
+    text and answer with a screen of its own; this one it can neither read nor guess.
+    """
+    if serial not in _SOCKET:
+        name = adb(serial, "shell", f"run-as {PKG} cat {SOCKET_FILE}").stdout.strip()
+        if not SOCKET_NAME.fullmatch(name):
+            raise NoFinger("Min has not named its stand socket")
+        _SOCKET[serial] = name
+    return _SOCKET[serial]
+
+
 def app(serial, cmd, **args) -> dict:
     """Ask the finger inside Min. A refusal is an exception, never a silent miss."""
-    raw = adb_service(serial, f"localabstract:{APP_SOCKET}", (json.dumps({"cmd": cmd, **args}) + "\n").encode())
+    try:
+        raw = adb_service(serial, f"localabstract:{app_socket(serial)}", (json.dumps({"cmd": cmd, **args}) + "\n").encode())
+    except NoFinger:
+        _SOCKET.pop(serial, None)  # Min may have restarted under a new name
+        raise
     if not raw.strip():
         raise NoFinger("no answer")
     answer = json.loads(raw)

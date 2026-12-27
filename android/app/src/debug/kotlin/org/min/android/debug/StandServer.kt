@@ -12,28 +12,37 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.min.android.BuildConfig
 import timber.log.Timber
+import java.io.File
+import java.security.SecureRandom
 import kotlin.concurrent.thread
 
 /**
  * TASK-821: the line between the PC and [StandUi], debug build only. A local
- * socket: adb reaches it as `localabstract:org.min.android.stand`, nothing
- * listens on the network. Any app on the phone may connect to such a socket,
- * so the caller's uid is checked before a byte is read: only the shell and
- * root are served.
+ * socket, nothing listens on the network. Any app on the phone may connect to
+ * such a socket, so the caller's uid is checked before a byte is read: only the
+ * shell and root are served. Any app may also bind a name before Min does and
+ * pose as it, so the name is drawn anew by every process and left in Min's
+ * private files ([NAME_FILE]), where the PC reads it through `run-as`.
  *
  * One request per connection, one line of JSON each way:
  * `{"cmd":"dump"}` → `{"ok":true,"nodes":[…]}`, a refusal → `{"ok":false,"error":"…"}`.
  */
 internal object StandServer {
 
-    const val SOCKET = "org.min.android.stand"
+    const val NAME_FILE = "stand.socket"
+    private const val NAME_BYTES = 16
     private const val SHELL_UID = 2000
     private const val READ_TIMEOUT_MS = 5_000
 
-    fun start() {
+    fun newName(): String = "org.min.android.stand." +
+        ByteArray(NAME_BYTES).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
+
+    /** [dir] is private to Min; the name is written once the socket is bound to it. */
+    fun start(dir: File) {
         thread(name = "stand", isDaemon = true) {
-            val server = runCatching { LocalServerSocket(SOCKET) }
-                .onFailure { Timber.w(it, "stand: no socket") }
+            val name = newName()
+            val server = runCatching { LocalServerSocket(name).also { File(dir, NAME_FILE).writeText(name) } }
+                .onFailure { Timber.w("stand: no socket: %s", it.javaClass.simpleName) }
                 .getOrNull() ?: return@thread
             while (true) {
                 val client = runCatching { server.accept() }.getOrNull() ?: break
@@ -87,7 +96,7 @@ internal object StandServer {
 /** Starts [StandServer] with the process; holds no data. */
 class StandProvider : ContentProvider() {
     override fun onCreate(): Boolean {
-        StandServer.start()
+        StandServer.start(requireNotNull(context).noBackupFilesDir)
         return true
     }
 

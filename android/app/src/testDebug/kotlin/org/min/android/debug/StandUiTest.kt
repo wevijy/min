@@ -199,4 +199,12 @@ class StandUiTest {
         assertFalse("another app", StandServer.allowed(10_234))
         assertFalse("Min itself", StandServer.allowed(android.os.Process.myUid().coerceAtLeast(10_000)))
     }
+
+    /** `ui.py` accepts this shape only (`SOCKET_NAME`). */
+    @Test
+    fun the_socket_name_cannot_be_guessed() {
+        val names = List(50) { StandServer.newName() }
+        assertEquals(50, names.toSet().size)
+        assertTrue(names.all { Regex("""org\.min\.android\.stand\.[0-9a-f]{32}""").matches(it) })
+    }
 }

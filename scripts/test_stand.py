@@ -192,6 +192,9 @@ class Screen(unittest.TestCase):
         self.assertFalse(ui.guarded("emulator-5554", any_fg=False))
 
 
+SOCKET = "org.min.android.stand." + "0f" * 16
+
+
 class FakeAdb:
     """An adb server with one phone; `answers` are the finger's, `None` when Min has no socket."""
 
@@ -208,7 +211,7 @@ class FakeAdb:
             except OSError:
                 return
             with c, c.makefile("rb") as f:
-                for want in ("host:transport:PHONE", f"localabstract:{ui.APP_SOCKET}"):
+                for want in ("host:transport:PHONE", f"localabstract:{SOCKET}"):
                     got = f.read(int(f.read(4), 16)).decode()
                     if got != want or (self.answers is None and want.startswith("local")):
                         c.sendall(b"FAIL0000")
@@ -229,14 +232,21 @@ class Finger(unittest.TestCase):
         {"parent": 1, "text": "Wi-Fi", "content-desc": "", "clickable": False, "checkable": False, "checked": False, "bounds": "[20,120][200,180]"},
     ]}
 
-    def call(self, answers, *argv, way=""):
+    def call(self, answers, *argv, way="", name=SOCKET):
         fake = FakeAdb(answers)
         self.addCleanup(fake.srv.close)
         ui._VIA.clear()
+        ui._SOCKET.clear()
         shell = mock.Mock(return_value=mock.Mock(stdout=""))
+
+        def adb(serial, *args, **kw):
+            if args == ("shell", f"run-as {ui.PKG} cat {ui.SOCKET_FILE}"):
+                return mock.Mock(stdout=name)
+            return shell(serial, *args, **kw)
+
         out = io.StringIO()
         env = {"ANDROID_ADB_SERVER_PORT": str(fake.port), "STAND_UI": way}
-        with mock.patch.dict(os.environ, env), mock.patch.object(ui, "adb", shell), redirect_stdout(out):
+        with mock.patch.dict(os.environ, env), mock.patch.object(ui, "adb", adb), redirect_stdout(out):
             try:
                 rc = ui.main(["PHONE", *argv])
             except SystemExit as e:
@@ -270,6 +280,12 @@ class Finger(unittest.TestCase):
         rc, out, _, shell = self.call({}, "type", "Привет", way="adb")
         self.assertEqual(rc, 1)
         shell.assert_not_called()
+
+    def test_only_the_socket_min_named_in_its_own_files_is_spoken_to(self):
+        """Any app may bind a name it can guess; what it would get is the text typed."""
+        for name in ("", "org.min.android.stand", "run-as: unknown package", "org.other.stand." + "0f" * 16):
+            rc, out, asked, _ = self.call({"dump": self.NODES}, "type", "secret", way="app", name=name)
+            self.assertEqual((rc, asked), (1, []), name)
 
     def test_without_the_finger_it_is_adb_unless_the_finger_was_demanded(self):
         rc, out, _, _ = self.call(None, "via")
