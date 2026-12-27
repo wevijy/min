@@ -11,8 +11,11 @@
 //! measures that one, and from the last `LinkRequest` it sent, so on a path
 //! slower than the resend period it comes out several times too short (0.53 s
 //! for 4 s in `lost_frame_retry_sim`) and every message would go twice on the
-//! narrowest path. Here the count starts at the FIRST send of the message, so
-//! a retry can only make the measure longer; the next ACK corrects it.
+//! narrowest path. Here the count starts at the FIRST send of the message. The
+//! ACK of a message sent more than once does not tell which copy it answers,
+//! so it at most doubles the measure ([`AckWaits::acked`]): taken as it is, one
+//! lost frame cost the next message its early retry, and the delays came in a
+//! row on two phones.
 //!
 //! The early retry is one frame on top of the row's schedule, never instead
 //! of a step of it ([`AckWaits::take_early`]): after it the row stands at the
@@ -57,6 +60,8 @@ pub(super) struct AckWaits {
 /// The first send of a queue row.
 struct FirstSend {
     at: Instant,
+    /// Whether the row went again after it.
+    again: bool,
     /// While the early retry is ahead: when it is due, and the row's own ACK
     /// deadline, Unix ms.
     early: Option<(Instant, i64)>,
@@ -77,7 +82,8 @@ impl AckWaits {
     ) -> Option<Duration> {
         self.first_sent
             .retain(|_, first| now.saturating_duration_since(first.at) < REMEMBER);
-        if self.first_sent.contains_key(&row) {
+        if let Some(first) = self.first_sent.get_mut(&row) {
+            first.again = true;
             return None;
         }
         let wait = self
@@ -88,7 +94,14 @@ impl AckWaits {
             .saturating_mul(WAIT_ACK_TIMES)
             .max(MIN_WAIT);
         let early = (wait < full).then_some((now + wait, deadline_ms));
-        self.first_sent.insert(row, FirstSend { at: now, early });
+        self.first_sent.insert(
+            row,
+            FirstSend {
+                at: now,
+                again: false,
+                early,
+            },
+        );
         let (due, _) = early?;
         self.due.push(due);
         Some(wait)
@@ -103,11 +116,17 @@ impl AckWaits {
         (now >= due && now_ms < deadline_ms).then_some(deadline_ms)
     }
 
-    /// `peer` confirmed `row`.
+    /// `peer` confirmed `row`. The time of a row that went again is the path's
+    /// own or that of a lost frame, unknown which: it raises the measure
+    /// twofold at most, so a path that did grow slow is learned in a few rows.
     pub(super) fn acked(&mut self, row: i64, peer: [u8; ADDRESS_LEN], now: Instant) {
         if let Some(first) = self.first_sent.remove(&row) {
-            let took = now.saturating_duration_since(first.at);
+            let mut took = now.saturating_duration_since(first.at);
             if took < TIMED_WITHIN {
+                if first.again {
+                    let before = self.took.get(&peer).copied().unwrap_or(ASSUMED_ACK);
+                    took = took.min(before.saturating_mul(2));
+                }
                 self.took.insert(peer, took);
             }
         }
@@ -212,5 +231,44 @@ mod tests {
         );
         w.acked(2, PEER, after(t, 15_000));
         assert_eq!(w.sent(3, &PEER, t, FULL, UNTIL), None);
+    }
+
+    /// On two phones the messages after a lost one were late too: the time of
+    /// the lost one was taken for the path's own.
+    #[test]
+    fn a_lost_frame_does_not_put_off_the_retry_of_the_next_message() {
+        let t = Instant::now();
+        let mut w = AckWaits::default();
+        w.sent(1, &PEER, t, FULL, UNTIL);
+        w.acked(1, PEER, after(t, 1_000));
+        w.sent(2, &PEER, t, FULL, UNTIL);
+        w.sent(2, &PEER, after(t, 30_000), FULL, UNTIL);
+        w.acked(2, PEER, after(t, 31_000));
+        assert_eq!(
+            w.sent(3, &PEER, t, FULL, UNTIL),
+            Some(Duration::from_secs(4)),
+            "twice the wait before, not twice the 31 s"
+        );
+    }
+
+    /// The other half: a path that grew slow is learned from its retried
+    /// messages alone, or each of them would go twice for good.
+    #[test]
+    fn a_path_that_grew_slow_is_learned_from_retried_messages() {
+        let t = Instant::now();
+        let mut w = AckWaits::default();
+        w.sent(0, &PEER, t, FULL, UNTIL);
+        w.acked(0, PEER, after(t, 300));
+        let ack_ms = 8_000;
+        let mut twice = 0;
+        for row in 1..=20 {
+            let wait = w.sent(row, &PEER, t, FULL, UNTIL).unwrap_or(FULL);
+            if wait < Duration::from_millis(ack_ms) {
+                twice += 1;
+                w.sent(row, &PEER, t + wait, FULL, UNTIL);
+            }
+            w.acked(row, PEER, after(t, ack_ms));
+        }
+        assert!((1..=4).contains(&twice), "sent twice: {twice} of 20");
     }
 }
