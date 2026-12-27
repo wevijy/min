@@ -48,6 +48,9 @@ internal class InheritedLinks(private val windowMs: Long) {
         silent.remove(addr)
     }
 
+    /** [addr] is inherited and has said nothing yet. */
+    fun isSilent(addr: String): Boolean = addr in silent
+
     /** `true`, once, if [addr] is inherited and has said nothing. */
     fun takeSilent(addr: String): Boolean = silent.remove(addr)
 

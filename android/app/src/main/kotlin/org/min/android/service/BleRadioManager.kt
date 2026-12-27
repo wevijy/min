@@ -912,7 +912,7 @@ class BleRadioManager(
                     }
                     if (inheritedLinks.takeStaleOnData(device.address, auth.peripheralLabelSeen(device.address))) {
                         Timber.i("BLE peripheral: data for the process before this one — disconnect addr=%s", pseud(device.address))
-                        dropServerLink(device)
+                        sayStartedAnew(device) { dropServerLink(device) }
                     }
                 }
             }
@@ -1075,15 +1075,41 @@ class BleRadioManager(
         serverProofTimeouts.put(addr, job)?.cancel()
     }
 
-    /** TASK-887: an inherited connection that says nothing is dropped, so the scan dials. */
+    /**
+     * TASK-887: an inherited connection that says nothing is dropped, so the scan dials.
+     * TASK-894: its peer is told first. Dropping it here does not end it while the peer
+     * holds it, and the peer went on writing to the process that is gone.
+     */
     private fun dropInheritedIfSilent(device: BluetoothDevice) {
         val queue = serverQueues[device.address]
         scope.launch {
-            delay(INHERITED_SILENT_MS)
+            // The service the notice goes out on is added after the first connections are told.
+            delay(INHERITED_NOTICE_MS)
+            if (serverQueues[device.address] !== queue || !inheritedLinks.isSilent(device.address)) return@launch
+            sayStartedAnew(device) {}
+            delay(INHERITED_SILENT_MS - INHERITED_NOTICE_MS)
             if (serverQueues[device.address] !== queue || !inheritedLinks.takeSilent(device.address)) return@launch
             Timber.i("BLE peripheral: silent connection from before the start — disconnect addr=%s", pseud(device.address))
             dropServerLink(device)
         }
+    }
+
+    /**
+     * TASK-894: tell the central on [device] that its session is gone ([STARTED_ANEW]);
+     * [then] runs once the stack has the notice or did not take it. A central that is new
+     * on this connection has no session yet and ignores it.
+     */
+    private fun sayStartedAnew(device: BluetoothDevice, then: () -> Unit) {
+        val srv = gattServer
+        val ch = srv?.getService(SERVICE_UUID)?.getCharacteristic(AUTH_RESPONSE_CHAR_UUID)
+        val queue = serverQueues[device.address]
+        if (srv == null || ch == null || queue == null) return then()
+        queue.enqueue(
+            GattOpQueue.Op(GattOpKind.NOTIFY, null, { notifyChar(srv, device, ch, STARTED_ANEW) }) { status ->
+                Timber.i("BLE peripheral: told of the start addr=%s status=%d", pseud(device.address), status)
+                then()
+            },
+        )
     }
 
     /**
@@ -1738,6 +1764,13 @@ class BleRadioManager(
     @SuppressLint("MissingPermission")
     private fun handleAuthResponse(gatt: BluetoothGatt, payload: ByteArray) {
         val addr = gatt.device.address
+        if (saysStartedAnew(payload)) {
+            // TASK-894: only a session that is up can be gone; a handshake under way goes on.
+            val queue = centralQueues[addr]?.takeIf { auth.centralIsAuthed(addr) } ?: return
+            Timber.i("BLE central: Min was started anew there — disconnect addr=%s", pseud(addr))
+            dropCentralLinkOf(gatt, queue)
+            return
+        }
         Timber.i("BLE central: AUTH_RESPONSE received addr=%s len=%d", pseud(addr), payload.size)
         val peerId = pendingPeerId[addr] ?: run {
             Timber.w("BLE central: AUTH_RESPONSE without pending peer (addr=%s)", pseud(addr))
@@ -1977,6 +2010,9 @@ class BleRadioManager(
 
         /** TASK-887: how long such a connection may say nothing ([InheritedLinks]). */
         const val INHERITED_SILENT_MS = 2_000L
+
+        /** TASK-894: how soon the peer on such a connection is told of the start. */
+        const val INHERITED_NOTICE_MS = 300L
 
         /**
          * TASK-472: how long a held central link may carry no data and still count as

@@ -2,6 +2,7 @@
 package org.min.android.service
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.min.android.MainSourceTree
@@ -44,6 +45,25 @@ class BleOldLinkAskedOnceMoreTest {
         assertTrue(bodyOf("private fun askIfAlive(").contains("if (!evenIfBusy && queue.size() > 0) return"))
     }
 
+    /** Dropping the inherited connection does not end it: its peer has to hear that the session is gone. */
+    @Test
+    fun a_min_started_anew_tells_the_peer_of_the_old_session() {
+        val silent = bodyOf("private fun dropInheritedIfSilent(")
+        assertTrue(silent.contains("sayStartedAnew(device)"))
+        assertTrue("told before it is dropped", silent.indexOf("sayStartedAnew(") < silent.indexOf("dropServerLink("))
+        val heard = bodyOf("private fun handleAuthResponse(")
+        assertTrue(heard.contains("if (saysStartedAnew(payload))"))
+        assertTrue("a handshake under way is left alone", heard.contains("takeIf { auth.centralIsAuthed(addr) }"))
+        assertTrue(heard.contains("dropCentralLinkOf(gatt, queue)"))
+    }
+
+    @Test
+    fun the_notice_is_no_auth_response() {
+        assertTrue(saysStartedAnew(STARTED_ANEW))
+        assertFalse(saysStartedAnew(ByteArray(BleChallengeStateMachine.COMBINED_RESPONSE_LEN)))
+        assertFalse(saysStartedAnew(ByteArray(0)))
+    }
+
     /** The link may be dead with no new handshake at all: then only our own data can find out. */
     @Test
     fun data_into_a_quiet_link_has_it_asked_behind_a_busy_queue() {
@@ -58,7 +78,7 @@ class BleOldLinkAskedOnceMoreTest {
         val rx = bodyOf("private fun onRxWrite(")
         val dropped = rx.substring(rx.indexOf("PeripheralIngestDecision.Drop"))
         assertTrue(dropped.contains("inheritedLinks.takeStaleOnData("))
-        assertTrue(dropped.contains("dropServerLink(device)"))
+        assertTrue("the peer is told, then dropped", dropped.contains("sayStartedAnew(device) { dropServerLink(device) }"))
         assertTrue(
             bodyOf("override fun onCharacteristicWriteRequest(")
                 .contains("if (characteristic.uuid != RX_CHAR_UUID) inheritedLinks.onRequest("),
