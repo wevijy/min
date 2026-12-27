@@ -661,6 +661,7 @@ fn content_events() -> Vec<NodeEvent> {
             received_at_ms: 1_000,
             attachments_dropped: 0,
             arrival: None,
+            disappears: false,
         },
         NodeEvent::EditApplied {
             peer_hash: peer,

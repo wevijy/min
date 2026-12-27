@@ -210,6 +210,9 @@ pub struct HistoryItem {
     /// (`inbox.arrival_*`); `None` for outgoing rows and when not known.
     #[uniffi(default = None)]
     pub arrival: Option<crate::MessageArrival>,
+    /// TASK-892: this copy has a time it is erased at; the bubble's mark.
+    #[uniffi(default = false)]
+    pub disappears: bool,
 }
 
 /// MSGR-SEARCH: one match of the global search over message bodies. Android

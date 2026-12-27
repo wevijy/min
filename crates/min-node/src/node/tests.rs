@@ -1312,6 +1312,7 @@ mod node_helper_tests {
             received_at_ms: 1_000,
             attachments_dropped: 0,
             arrival: None,
+            disappears: false,
         };
 
         // tx + spooled go into the reliable lane (unbounded) — they are not dropped.
@@ -1532,6 +1533,7 @@ mod node_helper_tests {
         LxmfOutcome {
             inbox_id: None,
             arrival: None,
+            disappears: false,
             source_hash,
             destination_hash: [0; ADDRESS_LEN],
             timestamp: 1.0,
@@ -1958,6 +1960,7 @@ mod node_helper_tests {
         LxmfOutcome {
             inbox_id: None,
             arrival: None,
+            disappears: false,
             source_hash,
             destination_hash: [0; ADDRESS_LEN],
             timestamp: 1.0,
@@ -2028,6 +2031,7 @@ mod node_helper_tests {
         LxmfOutcome {
             inbox_id: None,
             arrival: None,
+            disappears: false,
             source_hash,
             destination_hash: [0; ADDRESS_LEN],
             timestamp: 1.0,

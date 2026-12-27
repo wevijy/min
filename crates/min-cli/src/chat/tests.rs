@@ -163,6 +163,7 @@ fn message(
         received_at_ms: 0,
         attachments_dropped: 0,
         arrival: None,
+        disappears: false,
     }
 }
 

@@ -514,6 +514,7 @@ fn inbox_item(store: &min_store::Store, e: min_store::inbox::InboxEntry) -> Hist
         voice: e.voice,
         attachments_dropped: e.attachments_dropped,
         arrival: e.arrival.map(Into::into),
+        disappears: e.expires_at_ms.is_some(),
     }
 }
 
@@ -554,5 +555,6 @@ fn outbox_item(store: &min_store::Store, e: min_store::outbox::OutboxEntry) -> H
         voice: e.voice,
         attachments_dropped: 0,
         arrival: None,
+        disappears: e.expires_at_ms.is_some(),
     }
 }

@@ -322,6 +322,7 @@ object NodeStateReducer {
             attachmentsDropped = ev.attachmentsDropped.toInt(),
             // TASK-812: how it reached the phone, for the message details.
             arrival = ev.arrival?.toUi(),
+            disappears = ev.disappears,
         )
 
     /**

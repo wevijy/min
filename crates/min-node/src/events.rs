@@ -178,6 +178,8 @@ pub enum NodeEvent {
         /// the inbox row records it; `None` when not known (a message that
         /// waited in the spool, or a hold released later).
         arrival: Option<min_store::inbox::Arrival>,
+        /// TASK-892: the sender set a time to live, so this copy is erased.
+        disappears: bool,
     },
     /// MSGR-CHANNEL C-S2: a channel post was accepted (`fields[0xFD]["min:channel"]`
     /// was present AND passed sender verification: `source_hash ==

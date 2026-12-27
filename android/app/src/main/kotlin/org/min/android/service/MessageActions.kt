@@ -296,6 +296,12 @@ class MessageActions internal constructor(
         // before the suspend sendLxmf call returns. id == sendId → a stable Compose
         // key (no re-mount of the bubble on reconcile).
         val sendId = "snd-$now-${(0 until 0xFFFFFF).random().toString(16)}"
+        // E1b-UI: per-chat TTL from sealed prefs (contact.<hash>.ttl_s).
+        // null = off → the message does not expire (as before). >0 → min-node
+        // sets outbox.expires_at_ms = created_at + ttl (E1b-node-2),
+        // the node_loop sweep deletes it (E1b-node-1). Scope E1: our own copy
+        // (from-send); the recipient's copy — E2 (LXMF-wire fields[0xFD]).
+        val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
         val list = msgMap.getOrPut(peerHashHex) { mutableListOf() }
         list.add(
             ChatMsg(
@@ -312,6 +318,7 @@ class MessageActions internal constructor(
                 fileName = file?.first,
                 fileBytes = file?.second,
                 voice = voice && file != null,
+                disappears = ttlSecs != null,
             ),
         )
         val previewText = chatPreviewText(
@@ -333,12 +340,6 @@ class MessageActions internal constructor(
             state.update { it.copy(error = R.string.err_service_connecting) }
             return
         }
-        // E1b-UI: per-chat TTL from sealed prefs (contact.<hash>.ttl_s).
-        // null = off → the message does not expire (as before). >0 → min-node
-        // sets outbox.expires_at_ms = created_at + ttl (E1b-node-2),
-        // the node_loop sweep deletes it (E1b-node-1). Scope E1: our own copy
-        // (from-send); the recipient's copy — E2 (LXMF-wire fields[0xFD]).
-        val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
         scope.launch {
             // R3: the quote (if any) goes into the wire fields[0xFD]["min:reply"]
             // via the R2 wiring; already truncated to MAX_REPLY_CHARS.
@@ -609,6 +610,7 @@ class MessageActions internal constructor(
                 fileName = name,
                 fileSize = size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                 preparing = true,
+                disappears = send.ttlSecs != null,
             ),
         )
         val line = ChatPreview(
@@ -824,6 +826,7 @@ class MessageActions internal constructor(
     ) {
         val now = System.currentTimeMillis()
         val sendId = "snd-$now-${(0 until 0xFFFFFF).random().toString(16)}"
+        val ttlSecs = contactStore.ttlSeconds(toPeer)?.toUInt()
         msgMap.getOrPut(toPeer) { mutableListOf() }.add(
             ChatMsg(
                 id = sendId,
@@ -834,6 +837,7 @@ class MessageActions internal constructor(
                 status = MsgStatus.SENDING,
                 fileName = fileName,
                 fileIdHex = fileIdHex,
+                disappears = ttlSecs != null,
             ),
         )
         chatMap[toPeer] = ChatPreview(
@@ -841,7 +845,6 @@ class MessageActions internal constructor(
             chatMap[toPeer]?.unread ?: 0,
         )
         publish()
-        val ttlSecs = contactStore.ttlSeconds(toPeer)?.toUInt()
         sendSealed(toPeer, sendId, fileIdHex, PendingFileSend(identity, text, null, null, ttlSecs))
     }
 
@@ -1053,6 +1056,9 @@ class MessageActions internal constructor(
         val quote = reply?.takeCodePoints(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
         val now = System.currentTimeMillis()
         val sendId = "snd-$now-${(0 until 0xFFFFFF).random().toString(16)}"
+        // E1b-UI: per-chat TTL from sealed prefs (mirrors `send`); the secure path
+        // builds an identical own-copy expiry (SendLxmfSecure.ttl_secs).
+        val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
         val list = msgMap.getOrPut(peerHashHex) { mutableListOf() }
         list.add(
             ChatMsg(
@@ -1063,6 +1069,7 @@ class MessageActions internal constructor(
                 sendId = sendId,
                 status = MsgStatus.SENDING,
                 replyQuote = quote,
+                disappears = ttlSecs != null,
             ),
         )
         chatMap[peerHashHex] = ChatPreview(
@@ -1076,9 +1083,6 @@ class MessageActions internal constructor(
             state.update { it.copy(error = R.string.err_service_connecting) }
             return
         }
-        // E1b-UI: per-chat TTL from sealed prefs (mirrors `send`); the secure path
-        // builds an identical own-copy expiry (SendLxmfSecure.ttl_secs).
-        val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
         scope.launch {
             // PROD-ANDROID-CONC: blocking UniFFI — on IO; onFailure (markFailed
             // mutates msgMap) stays on Main (launch without a dispatcher).

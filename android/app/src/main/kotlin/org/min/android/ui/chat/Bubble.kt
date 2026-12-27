@@ -75,11 +75,11 @@ import androidx.compose.ui.tooling.preview.PreviewParameter
 
 /**
  * Message bubble (Min.html Bubble, Variant A): asymmetric corners, status.
- * MSGR-EPHEMERAL E3: with `ephemeral` (per-chat TTL on, E1b-UI) —
+ * MSGR-EPHEMERAL E3: with [ChatMsg.disappears] —
  * a subtle, honest clock label (NOT a live countdown: a ticking timer
  * would imply enforced precision, which the feature does not have — the recipient
- * may not delete; honest-scope mandate). The label means "in this chat
- * messages disappear", not a per-message guarantee.
+ * may not delete; honest-scope mandate). TASK-892: the label is about this
+ * device's copy of this message, not about the chat's timer.
  */
 // MSGR-REPLY R3: long press → the "Reply" menu (onReply); when
 // msg.replyQuote != null — a quoted block above the text (Telegram style,
@@ -89,7 +89,6 @@ import androidx.compose.ui.tooling.preview.PreviewParameter
 fun Bubble(
     msg: ChatMsg,
     modifier: Modifier = Modifier,
-    ephemeral: Boolean = false,
     // IFACE-BACKING: whether to show the read state (blue ✓✓ read receipts). When false
     // a read message looks visually the same as a delivered one.
     showRead: Boolean = true,
@@ -286,7 +285,7 @@ fun Bubble(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BubbleReactions(msg, Modifier.weight(1f))
-                BubbleStatus(msg, ephemeral, time, showRead, wordsShown)
+                BubbleStatus(msg, time, showRead, wordsShown)
             }
             // TASK-182 item 7: actions live in a bottom sheet (MessageActionSheet);
             // TASK-691: details open from it ([BubbleSheets]).
@@ -504,7 +503,6 @@ private fun BubbleFile(
 @Composable
 private fun BubbleStatus(
     msg: ChatMsg,
-    ephemeral: Boolean,
     time: String,
     showRead: Boolean,
     wordsShown: Boolean,
@@ -539,7 +537,7 @@ private fun BubbleStatus(
                     modifier = Modifier.size(14.dp).chatTag(ChatElement.UNVERIFIED_MARK),
                 )
             }
-            if (ephemeral) {
+            if (msg.disappears) {
                 Icon(
                     MinIcons.Clock,
                     contentDescription = stringResource(R.string.chat_ephemeral_badge),

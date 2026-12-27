@@ -188,4 +188,6 @@ private fun HistoryItem.toChatMsg(id: String): ChatMsg = ChatMsg(
     attachmentsDropped = attachmentsDropped.toInt(),
     // TASK-812: how an incoming message reached the phone, as the row keeps it.
     arrival = arrival?.toUi(),
+    // TASK-892: this copy gets erased, whatever the chat's timer says now.
+    disappears = disappears,
 )

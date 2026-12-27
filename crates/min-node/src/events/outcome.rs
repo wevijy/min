@@ -391,6 +391,8 @@ pub struct LxmfOutcome {
     /// TASK-812: how the packet that delivered it reached the node, set by
     /// the live receive paths; the row is stamped with it at the emit.
     pub arrival: Option<min_store::inbox::Arrival>,
+    /// TASK-892: the sender set a time to live; `false` when unverified.
+    pub disappears: bool,
 }
 
 impl LxmfOutcome {
@@ -463,6 +465,7 @@ impl LxmfOutcome {
                 not_understood_meta: lxmf.not_understood_meta,
                 inbox_id: None,
                 arrival: None,
+                disappears: lxmf.ttl_secs.is_some(),
             }
         } else {
             Self {
@@ -526,6 +529,7 @@ impl LxmfOutcome {
                 not_understood_meta: false,
                 inbox_id: None,
                 arrival: None,
+                disappears: false,
             }
         }
     }

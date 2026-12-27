@@ -749,3 +749,40 @@ async fn the_relay_mark_follows_the_arrival_not_the_path_table() {
         );
     }
 }
+
+/// TASK-892: the live event tells that this very message has a time to live,
+/// as its history row does; the control was sent without one.
+#[tokio::test(start_paused = true)]
+async fn a_received_message_tells_that_it_disappears() {
+    let me = PrivateIdentity::generate();
+    let alice = PrivateIdentity::generate();
+    let mut told = Vec::new();
+    for ttl_secs in [Some(3_600), None] {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let wire = min_lxmf::build_with_attach(
+            &alice,
+            [0x09; ADDRESS_LEN],
+            MSG_TS,
+            b"hello",
+            ttl_secs,
+            None,
+            None,
+            min_lxmf::Attach::Inline {
+                image: None,
+                files: &[],
+            },
+        );
+        let parsed = min_lxmf::parse(&wire).expect("parse");
+        assert_eq!(parsed.ttl_secs, ttl_secs, "scene");
+        let events = told_for(
+            &store,
+            &me,
+            crate::events::LxmfOutcome::from_parsed(parsed, true),
+        );
+        told.extend(events.iter().filter_map(|ev| match ev {
+            NodeEvent::LxmfReceived { disappears, .. } => Some(*disappears),
+            _ => None,
+        }));
+    }
+    assert_eq!(told, [true, false]);
+}

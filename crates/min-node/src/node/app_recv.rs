@@ -435,6 +435,7 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             received_at_ms: lxmf.received_at_ms.unwrap_or_else(|| clock.unix_ms_i64()),
             attachments_dropped: lxmf.attachments_dropped,
             arrival: lxmf.arrival,
+            disappears: lxmf.disappears,
         },
     );
     if let Some(ev) = held_edit {

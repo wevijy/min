@@ -617,7 +617,6 @@ fun ChatScreen(
                                 .highlighted(highlight, msg.id, highlightColor)
                                 .arrival(arrivals, msg.id, if (msg.mine) barHeight else MinMotion.ArrivalRise),
                             spotlight = spotlight,
-                            ephemeral = ttlSel != null,
                             // IFACE-BACKING: read-receipt visibility + detail
                             // of the delivery status from the persistent settings.
                             //

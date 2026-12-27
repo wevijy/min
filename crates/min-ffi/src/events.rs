@@ -767,6 +767,9 @@ pub enum NodeEvent {
         /// TASK-812: how it came; `None` if not known.
         #[uniffi(default = None)]
         arrival: Option<MessageArrival>,
+        /// This copy will be erased.
+        #[uniffi(default = false)]
+        disappears: bool,
     },
     /// A transport-level peer connected.
     PeerConnected {

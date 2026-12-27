@@ -131,6 +131,9 @@ pub struct InboxEntry {
     /// TASK-812 (v78): how this copy reached the phone; `None` when not
     /// known (rows before v78, a message drained from the sealed spool).
     pub arrival: Option<Arrival>,
+    /// When this copy is erased (`inbox.expires_at_ms`), Unix ms; `None` for
+    /// a message that stays.
+    pub expires_at_ms: Option<i64>,
 }
 
 /// TASK-812: the kind of interface an incoming message's last packet came
@@ -304,6 +307,7 @@ struct RawInbox {
     attachments_dropped: u32,
     /// TASK-812: the sealed `inbox.arrival` value.
     arrival: Option<Vec<u8>>,
+    expires_at_ms: Option<i64>,
 }
 
 /// PROD-STORE-TX: arguments of [`Store::inbox_insert_full`] (RORO — mirrors
@@ -663,7 +667,7 @@ impl Store {
                     edit_content, edit_at_ms, deleted_at_ms, \
                     CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), \
                     file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms, \
-                    attachments_dropped, arrival{blobs} \
+                    attachments_dropped, arrival, expires_at_ms{blobs} \
              FROM inbox WHERE ({filter}) AND {INBOX_NOT_ERASED} \
              ORDER BY received_at_ms DESC, id DESC LIMIT ?1"
         );
@@ -707,8 +711,9 @@ impl Store {
                         heard_at_ms: row.get(23)?,
                         attachments_dropped: row.get(24)?,
                         arrival: row.get(25)?,
-                        image_bytes: if load_bytes { row.get(26)? } else { None },
-                        file_bytes: if load_bytes { row.get(27)? } else { None },
+                        expires_at_ms: row.get(26)?,
+                        image_bytes: if load_bytes { row.get(27)? } else { None },
+                        file_bytes: if load_bytes { row.get(28)? } else { None },
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -779,6 +784,7 @@ impl Store {
                     let plain = self.open_col(cells::INBOX_ARRIVAL, &sealed).ok()?;
                     Arrival::of_bytes(&plain)
                 }),
+                expires_at_ms: r.expires_at_ms,
             })
         })
     }

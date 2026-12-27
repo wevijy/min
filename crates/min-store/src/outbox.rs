@@ -306,7 +306,7 @@ pub struct OutboxEntry {
     /// MSGR-EPHEMERAL: expiry moment of THIS copy. MSGR-DELIVERY reads it,
     /// so that a retry restores the original `ttl_secs` and builds a byte-identical
     /// wire (otherwise the hash would change, and the recipient would lose the
-    /// time-to-live). `None` in the lite query and in claim_due, where it is not needed.
+    /// time-to-live). The history marks a disappearing message by it (TASK-892).
     pub expires_at_ms: Option<i64>,
     /// `OFFLINE-WAIT-NOT-DURABLE`: the moment when the offline leg FIRST refused
     /// to build a hand-off for this row ('the recipient is unreachable and there is no one
@@ -1170,7 +1170,7 @@ impl Store {
             // HISTORY-OUTBOX-CAP-KEEPS-OLDEST — see `outbox_list`.
             let mut stmt = self.conn.prepare(&format!(
                 "SELECT * FROM ( \
-                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms, payload_kind, file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms \
+                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms, payload_kind, file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms, expires_at_ms \
                  FROM outbox \
                  WHERE content IS NOT NULL AND ({filter}) AND {OUTBOX_NOT_ERASED} \
                  ORDER BY created_at_ms DESC, id DESC \
@@ -1513,9 +1513,8 @@ fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         file_bytes: None,
         image_size: row.get(23)?,
         file_size: row.get(24)?,
-        // The lite path serves the history list and does not need the expiry moment
-        // (only the resend reads it, and that goes through the full `outbox_get`).
-        expires_at_ms: None,
+        // TASK-892: the bubble's disappearing mark is the message's own.
+        expires_at_ms: row.get(32)?,
         // But this mark IS needed on the lite path: it is exactly what serves the chat history,
         // for whose bubble the column was added.
         waiting_peer_since_ms: row.get(25)?,

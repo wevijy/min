@@ -140,6 +140,9 @@ data class ChatMsg(
     // TASK-812: how an incoming message reached this phone, for «Сведения о
     // сообщении»; null for one's own and when the core does not know it.
     val arrival: MsgArrival? = null,
+    // TASK-892: this very message has a time it is erased at, whatever the
+    // chat's timer says now. The Bubble draws the clock mark by it.
+    val disappears: Boolean = false,
 )
 
 /**
