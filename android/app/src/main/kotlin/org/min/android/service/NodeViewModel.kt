@@ -392,6 +392,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     // code — in its own collector it raced this one on the
                     // main thread's dispatch order when init had no identity.
                     launch { binder.contentLost.collect(contentLoss::look) }
+                    // TASK-896: told once, maybe to a model that is gone. What
+                    // changed since is still in the parking, and comes next.
+                    binder.toldNow().forEach(::reduce)
                     binder.events.collect { ev -> reduce(ev) }
                 }
             }

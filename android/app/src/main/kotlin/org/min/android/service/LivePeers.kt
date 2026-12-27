@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import uniffi.min_ffi.NodeEvent
+import uniffi.min_ffi.NodeEventMore
 
 /**
  * TASK-428: the transport links that are up now, owned by [MinService].
@@ -29,14 +30,47 @@ internal class LivePeers {
     fun onEvent(event: NodeEvent) {
         when (event) {
             is NodeEvent.PeerConnected -> links.update { it + event.addr }
-            is NodeEvent.PeerDisconnected -> links.update { it.withoutLink(event.addr) }
+            is NodeEvent.PeerDisconnected -> {
+                links.update { it.withoutLink(event.addr) }
+                val gone = peerLinkKey(event.addr)
+                forget { it is NodeEvent.ContactNearby && peerLinkKey(it.addr) == gone }
+            }
+            is NodeEvent.ContactNearby -> keep(event)
+            is NodeEvent.SecureSessionEstablished -> {
+                forget { it.isSessionWith(event.destHex) }
+                keep(event)
+            }
+            is NodeEvent.SecureSessionDetached -> forget { it.isSessionWith(event.destHex) }
+            is NodeEvent.More -> (event.event as? NodeEventMore.ContactNotNearby)?.let { left ->
+                forget {
+                    it is NodeEvent.ContactNearby && it.peerHashHex == left.peerHashHex &&
+                        peerLinkKey(it.addr) == peerLinkKey(left.addr)
+                }
+            }
             else -> {}
         }
     }
 
+    private val standing = MutableStateFlow<List<NodeEvent>>(emptyList())
+
+    /**
+     * TASK-896: the contacts next to the phone and the sessions on a live
+     * Link, as the core told of them. It tells once, and the screen that heard
+     * may be closed while the links stay up; the next one starts from these.
+     */
+    fun told(): List<NodeEvent> = standing.value
+
+    private fun keep(event: NodeEvent) = standing.update { if (event in it) it else it + event }
+
+    private fun forget(ended: (NodeEvent) -> Boolean) = standing.update { it.filterNot(ended) }
+
+    private fun NodeEvent.isSessionWith(peer: String) =
+        this is NodeEvent.SecureSessionEstablished && destHex == peer
+
     /** The node stopped or is switching: no link survives it. */
     fun clear() {
         links.value = emptySet()
+        standing.value = emptyList()
     }
 
     private val downs = MutableStateFlow(0L)

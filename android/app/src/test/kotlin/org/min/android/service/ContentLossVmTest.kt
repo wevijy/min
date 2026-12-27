@@ -140,6 +140,7 @@ class ContentLossVmTest {
                 peers = MutableStateFlow(emptySet()),
                 nodeDowns = MutableStateFlow(0L),
                 contentLost = MutableStateFlow(lost),
+                toldNow = { emptyList() },
                 service = MinService(),
             ),
         )

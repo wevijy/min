@@ -1182,7 +1182,7 @@ class MinService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder =
-        MinBinder(nodeApi, events, transportErrors, peers.flow, peers.nodeDowns, eventFanout.lost, this)
+        MinBinder(nodeApi, events, transportErrors, peers.flow, peers.nodeDowns, eventFanout.lost, peers::told, this)
 
     /**
      * TASK-428: bring back an instance whose node "Stop" shut down — Min was

@@ -22,6 +22,7 @@ import uniffi.min_ffi.NodeEvent
  * ([LivePeers]); the UI shows this set instead of keeping its own.
  * `nodeDowns` — TASK-473: [LivePeers.nodeDowns].
  * `contentLost` — TASK-536: [EventFanout.lost] of `events`.
+ * `toldNow` — TASK-896: [LivePeers.told], for a screen that opens now.
  */
 class MinBinder(
     val nodeApi: NodeApi,
@@ -30,6 +31,7 @@ class MinBinder(
     val peers: StateFlow<Set<String>>,
     val nodeDowns: StateFlow<Long>,
     val contentLost: StateFlow<Int>,
+    val toldNow: () -> List<NodeEvent>,
     private val service: MinService,
 ) : Binder() {
     fun service(): MinService = service

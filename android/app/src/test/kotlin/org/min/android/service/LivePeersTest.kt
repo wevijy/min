@@ -3,7 +3,10 @@ package org.min.android.service
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import uniffi.min_ffi.LinkRole
 import uniffi.min_ffi.NodeEvent
+import uniffi.min_ffi.NodeEventMore
+import uniffi.min_ffi.PeerLink
 
 /**
  * TASK-428: the service's set of live links — the one the "Network" screen
@@ -56,6 +59,30 @@ class LivePeersTest {
         peers.nodeDown()
         assertEquals(emptySet<String>(), peers.flow.value)
         assertEquals("a stop is a node down", 1L, peers.nodeDowns.value)
+    }
+
+    private fun near(peer: String, addr: String) = NodeEvent.ContactNearby(peer, addr, PeerLink.WIFI)
+
+    /** TASK-896: the core tells of these once; a screen opened later asks here. */
+    @Test
+    fun what_was_told_once_is_kept_until_it_ends() {
+        val peers = LivePeers()
+        val wifi = "udp://[fe80::1%3]"
+        val session = NodeEvent.SecureSessionEstablished("aa", LinkRole.INITIATOR)
+        peers.onEvent(near("aa", wifi))
+        peers.onEvent(near("aa", "ble://ab"))
+        peers.onEvent(near("bb", wifi))
+        peers.onEvent(session)
+        assertEquals(listOf(near("aa", wifi), near("aa", "ble://ab"), near("bb", wifi), session), peers.told())
+
+        peers.onEvent(NodeEvent.More(NodeEventMore.ContactNotNearby("bb", wifi)))
+        assertEquals("one contact's mark", listOf(near("aa", wifi), near("aa", "ble://ab"), session), peers.told())
+        peers.onEvent(NodeEvent.PeerDisconnected("udp://[fe80::1%0]"))
+        assertEquals("the link's marks", listOf(near("aa", "ble://ab"), session), peers.told())
+        peers.onEvent(NodeEvent.SecureSessionDetached("aa"))
+        assertEquals(listOf<NodeEvent>(near("aa", "ble://ab")), peers.told())
+        peers.clear()
+        assertEquals("a stopped node", emptyList<NodeEvent>(), peers.told())
     }
 
     /**

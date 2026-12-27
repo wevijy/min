@@ -36,6 +36,7 @@ class BinderHandoverTest {
         peers = MutableStateFlow(emptySet()),
         nodeDowns = MutableStateFlow(0L),
         contentLost = MutableStateFlow(0),
+        toldNow = { emptyList() },
         service = MinService(),
     )
 

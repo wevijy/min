@@ -3,6 +3,8 @@ package org.min.android.service
 
 import android.content.Context
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +22,8 @@ import org.min.android.security.sealedContactPrefs
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.shadows.ShadowLooper
+import uniffi.min_ffi.NoHandle
+import uniffi.min_ffi.NodeApi
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.NodeEventMore
 import uniffi.min_ffi.PeerLink
@@ -63,6 +67,44 @@ class ContactNotNearbyReduceTest {
 
         vm.reduce(NodeEvent.More(NodeEventMore.ContactNotNearby(peerHashHex = misha, addr = bleAnya)))
         assertEquals("another link's mark is not this contact's", setOf(misha), nearby(vm))
+    }
+
+    /**
+     * TASK-896: Back closes the screen and its model (Android 11), the service
+     * and the links stay. The core told of the contact once, to the model that
+     * is gone; the new one takes the mark from the service.
+     */
+    @Test
+    fun a_reopened_screen_shows_the_contact_still_nearby() {
+        val app = RuntimeEnvironment.getApplication() as MinApp
+        val peers = LivePeers()
+        val told = NodeEvent.ContactNearby(peerHashHex = anya, addr = bleAnya, link = PeerLink.BLE)
+        val before = NodeViewModel(app)
+        ShadowLooper.idleMainLooper()
+        before.contacts.addContact(anya)
+        peers.onEvent(told)
+        before.reduce(told)
+        assertEquals("control: the first screen", setOf(anya), nearby(before))
+
+        val reopened = NodeViewModel(app)
+        AppContainer.setBinder(
+            MinBinder(
+                nodeApi = NodeApi(NoHandle),
+                events = MutableSharedFlow(),
+                transportError = MutableSharedFlow(),
+                peers = peers.flow,
+                nodeDowns = peers.nodeDowns,
+                contentLost = MutableStateFlow(0),
+                toldNow = peers::told,
+                service = MinService(),
+            ),
+        )
+        try {
+            ShadowLooper.idleMainLooper()
+            assertEquals(setOf(anya), nearby(reopened))
+        } finally {
+            AppContainer.setBinder(null)
+        }
     }
 
     /**
