@@ -217,6 +217,30 @@ internal fun linksToAsk(
 ): List<String> =
     lastInboundMs.filter { (peer, at) -> nowMs - maxOf(at, lastAliveMs[peer] ?: at) >= quietMs }.keys.toList()
 
+/**
+ * TASK-894: whether data going out to [peer] takes the question of [linksToAsk] with it.
+ *
+ * A data write asks for no answer, so a Min that was restarted gets what is meant for
+ * the process before it, drops it, and this side writes on until the quiet time is over.
+ * The question is refused there at once. It goes along when nothing came from the peer
+ * for [quietMs], and not more often than that ([lastAskedMs], written here): a burst of
+ * chunks takes one, a conversation takes none.
+ */
+internal fun askBesideData(
+    peer: String,
+    lastInboundMs: Map<String, Long>,
+    lastAliveMs: Map<String, Long>,
+    lastAskedMs: MutableMap<String, Long>,
+    nowMs: Long,
+    quietMs: Long,
+): Boolean {
+    val heard = lastInboundMs[peer] ?: return false
+    val last = maxOf(heard, lastAliveMs[peer] ?: heard, lastAskedMs[peer] ?: heard)
+    if (nowMs - last < quietMs) return false
+    lastAskedMs[peer] = nowMs
+    return true
+}
+
 /** `BLE-PREPARED-WRITE-UNHANDLED`: what to do with a fragment of an ATT write. */
 internal enum class BleWriteDisposition {
     /** A normal write: we run the protocol. */

@@ -108,6 +108,9 @@ class BleRadioManager(
 
     /** TASK-862: peer label (hex) → when its Min last answered [askQuietLinks]. */
     private val centralLastAlive = ConcurrentHashMap<String, Long>()
+
+    /** TASK-894: when data last took the question with it ([askBesideData]), same key. */
+    private val centralLastAsked = ConcurrentHashMap<String, Long>()
     private var aliveJob: Job? = null
     private val centralTx = ConcurrentHashMap<String, BluetoothGattCharacteristic>()
     private val centralMtu = ConcurrentHashMap<String, Int>()
@@ -272,6 +275,7 @@ class BleRadioManager(
         centralGatts.clear()
         centralLastInbound.clear()
         centralLastAlive.clear()
+        centralLastAsked.clear()
         centralTx.clear()
         centralMtu.clear()
         centralLabelByAddr.clear()
@@ -342,6 +346,10 @@ class BleRadioManager(
                                 }
                             },
                         )
+                        val now = SystemClock.elapsedRealtime()
+                        if (askBesideData(idHex, centralLastInbound, centralLastAlive, centralLastAsked, now, ASK_BESIDE_DATA_MS)) {
+                            askIfAlive(idHex, evenIfBusy = true, answerMs = GATT_OP_TIMEOUT_MS)
+                        }
                         continue
                     }
                 }
@@ -401,7 +409,7 @@ class BleRadioManager(
     }
 
     @SuppressLint("MissingPermission")
-    private fun askIfAlive(peerHex: String, evenIfBusy: Boolean = false) {
+    private fun askIfAlive(peerHex: String, evenIfBusy: Boolean = false, answerMs: Long = ALIVE_ANSWER_MS) {
         val gatt = centralGatts[peerHex] ?: return
         val queue = centralQueues[gatt.device.address] ?: return
         // Operations under way: their own callbacks tell whether the link lives.
@@ -417,7 +425,7 @@ class BleRadioManager(
         var asked = false
         val ask = { enableNotify(gatt, ch, cccd).also { asked = it == GattOpQueue.ISSUED } }
         queue.enqueue(
-            GattOpQueue.Op(GattOpKind.WRITE_DESCRIPTOR, AUTH_RESPONSE_CHAR_UUID, ask, ALIVE_ANSWER_MS) { status ->
+            GattOpQueue.Op(GattOpKind.WRITE_DESCRIPTOR, AUTH_RESPONSE_CHAR_UUID, ask, answerMs) { status ->
                 when {
                     status == GattOpQueue.CLOSED || !asked -> Unit
                     status == BluetoothGatt.GATT_SUCCESS ->
@@ -1429,6 +1437,7 @@ class BleRadioManager(
                         centralMtu.remove(peerHex)
                         centralLastInbound.remove(peerHex)
                         centralLastAlive.remove(peerHex)
+                        centralLastAsked.remove(peerHex)
                         hexToBytes(peerHex)?.let { pid ->
                             scope.launch {
                                 runCatching { nodeApi.blePeerDisconnected(pid) }
@@ -1987,6 +1996,14 @@ class BleRadioManager(
          */
         const val ALIVE_QUIET_MS = 40_000L
         const val ALIVE_CHECK_MS = 10_000L
+
+        /**
+         * TASK-894: how long the peer may be silent before data takes the question with it
+         * ([askBesideData]). It costs one small write and its answer per such time. The answer
+         * may come late behind the data, so it has the usual [GATT_OP_TIMEOUT_MS]: a peer
+         * that was restarted refuses at once, and only that has to be quick.
+         */
+        const val ASK_BESIDE_DATA_MS = 2_000L
 
         /** Bytes of a CCCD value (`ENABLE_NOTIFICATION_VALUE`), for the log. */
         private const val CCCD_LEN = 2

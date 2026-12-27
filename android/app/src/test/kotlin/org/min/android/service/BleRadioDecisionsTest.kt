@@ -609,4 +609,19 @@ class BleRadioDecisionsTest {
             linksToAsk(mapOf("silent" to 120_000L), answered, 140_000L, quiet),
         )
     }
+
+    /** TASK-894: a message into a quiet link finds out by itself that nobody reads it there. */
+    @Test
+    fun data_into_a_quiet_link_takes_one_question_with_it() {
+        val heard = mapOf("p" to 10_000L)
+        val asked = HashMap<String, Long>()
+        fun due(nowMs: Long, alive: Map<String, Long> = emptyMap()) =
+            askBesideData("p", heard, alive, asked, nowMs, quietMs = 2_000L)
+        assertFalse("the peer was heard just now", due(11_999L))
+        assertTrue(due(12_000L))
+        assertFalse("the next chunk of the same burst", due(12_001L))
+        assertFalse("answered a moment ago", due(14_100L, mapOf("p" to 12_200L)))
+        assertTrue("still sending, still nothing heard", due(14_200L, mapOf("p" to 12_200L)))
+        assertFalse("no central link to it", askBesideData("q", heard, emptyMap(), asked, 99_000L, 2_000L))
+    }
 }

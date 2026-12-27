@@ -44,6 +44,14 @@ class BleOldLinkAskedOnceMoreTest {
         assertTrue(bodyOf("private fun askIfAlive(").contains("if (!evenIfBusy && queue.size() > 0) return"))
     }
 
+    /** The link may be dead with no new handshake at all: then only our own data can find out. */
+    @Test
+    fun data_into_a_quiet_link_has_it_asked_behind_a_busy_queue() {
+        val pump = bodyOf("private fun startOutboundPump(")
+        assertTrue(pump.contains("if (askBesideData(idHex, centralLastInbound, centralLastAlive, centralLastAsked, now, ASK_BESIDE_DATA_MS))"))
+        assertTrue(pump.contains("askIfAlive(idHex, evenIfBusy = true"))
+    }
+
     /** A data write to the dead process must not pass for a neighbour that spoke. */
     @Test
     fun data_for_the_dead_process_ends_its_connection_at_once() {
