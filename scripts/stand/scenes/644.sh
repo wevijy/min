@@ -9,6 +9,8 @@
 # visible" is a person's look at the screenshot. The probe goes back as found.
 # --set surface=about scrolls About instead (an emulator's one-row chat list
 # draws no frames when swiped, and an empty gfxinfo is a FAIL).
+# No glass is drawn on About: that arm checks the instrument, not AC#5. The phones
+# were measured in a chat, whose feed runs under the glass input bar.
 gfx() {  # file -> "total janky_pct p90"
   python3 - $1 <<'PY'
 import re, sys
