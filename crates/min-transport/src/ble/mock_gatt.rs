@@ -19,6 +19,7 @@ use crate::ble::central::{
     run_central_link, CentralGatt, CentralLinkConfig, CentralLinkError, GattError,
 };
 use crate::ble::handshake::SystemCrypto;
+use crate::ble::link_policy::mint_label;
 use crate::ble::peripheral::AttError;
 use crate::ble::profile::GattChar;
 use crate::ble::radio::{lock, run_outbound_pump, RadioHub, SharedHub};
@@ -46,6 +47,20 @@ impl AirStats {
     }
 }
 
+/// How the peer answers the IDENTITY read on the first connection from now
+/// on (TASK-472). Its notifications stay open in every case: nothing else
+/// tells the central that it was forgotten.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HeldAnswer {
+    /// With the label of the connection.
+    #[default]
+    Kept,
+    /// With a new label: the peer took the connection for closed.
+    Renewed,
+    /// Not at all.
+    Mute,
+}
+
 /// The central's view of the peer's GATT server.
 pub struct MockGatt {
     peer: SharedHub<String>,
@@ -54,6 +69,7 @@ pub struct MockGatt {
     io_limit: usize,
     stats: Arc<AirStats>,
     ops: GattOps,
+    held_answer: Arc<Mutex<HeldAnswer>>,
 }
 
 /// The central's handshake reads, writes and subscriptions, in the order made.
@@ -116,6 +132,15 @@ impl CentralGatt for MockGatt {
 
     async fn read(&mut self, ch: GattChar) -> Result<Vec<u8>, GattError> {
         self.record("read", ch);
+        let answer = *self
+            .held_answer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match answer {
+            HeldAnswer::Kept => {}
+            HeldAnswer::Renewed => return Ok(mint_label().to_vec()),
+            HeldAnswer::Mute => std::future::pending().await,
+        }
         match ch {
             GattChar::Identity => lock(&self.peer)
                 .peripheral
@@ -195,6 +220,8 @@ pub struct MockGattPair {
     pub hub_a: SharedHub<String>,
     /// The peripheral's radio.
     pub hub_b: SharedHub<String>,
+    /// How the peer answers for the first connection.
+    pub held_answer: Arc<Mutex<HeldAnswer>>,
     redial: Redial,
     _pumps: [JoinHandle<()>; 2],
 }
@@ -223,6 +250,7 @@ impl MockGattPair {
             io_limit: self.redial.io_limit,
             stats: Arc::clone(&self.stats),
             ops: Arc::clone(&ops),
+            held_answer: Arc::default(),
         };
         (self.central_link(gatt), ops)
     }
@@ -257,6 +285,7 @@ pub fn mock_gatt_pair(att_mtu: u16, io_limit: usize, cfg: CentralLinkConfig) -> 
     ];
     let stats = Arc::new(AirStats::default());
     let ops = GattOps::default();
+    let held_answer = Arc::<Mutex<HeldAnswer>>::default();
     let redial = Redial {
         inbound_a: port_a.inbound_tx.clone(),
         inbound_b: port_b.inbound_tx.clone(),
@@ -271,6 +300,7 @@ pub fn mock_gatt_pair(att_mtu: u16, io_limit: usize, cfg: CentralLinkConfig) -> 
         io_limit,
         stats: Arc::clone(&stats),
         ops: Arc::clone(&ops),
+        held_answer: Arc::clone(&held_answer),
     };
     let link = tokio::spawn(run_central_link(
         gatt,
@@ -288,6 +318,7 @@ pub fn mock_gatt_pair(att_mtu: u16, io_limit: usize, cfg: CentralLinkConfig) -> 
         ops,
         hub_a,
         hub_b,
+        held_answer,
         redial,
         _pumps: pumps,
     }

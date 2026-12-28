@@ -31,6 +31,10 @@ use crate::ble::transport_handle::BleInbound;
 /// go before the phone dials us again, or its close lands on the new link.
 pub const PARK_POLL: Duration = Duration::from_millis(250);
 
+/// How long the peer has to answer whether it still holds the link
+/// (TASK-472): the read queues behind the data of the connection.
+pub const HELD_ANSWER_WAIT: Duration = Duration::from_secs(10);
+
 /// A failed GATT operation of the backend, as text (the backends' error types
 /// differ and the link only logs them).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -112,6 +116,10 @@ pub enum CentralLinkError {
     /// any handshake step (TASK-476), or at the claim (`claimCentralLabel`).
     #[error("label already held by a live link")]
     LabelHeld,
+    /// The peer took the link for closed while the connection stayed up
+    /// (TASK-472).
+    #[error("the peer no longer holds this link")]
+    Forgotten,
     /// The transport is gone.
     #[error("transport closed")]
     TransportClosed,
@@ -181,6 +189,7 @@ where
         warn!(%addr, peer = %hex_label(&peer), "BLE central: label already held by a live link, drop");
         return Err(CentralLinkError::LabelHeld);
     }
+    let doubt = lock(&hub).doubts_of(peer);
     info!(%addr, peer = %hex_label(&peer), att_mtu = gatt.att_mtu(), chunk = capacity, "BLE central: peer connected");
     let mut result = inbound_tx
         .send(BleInbound::PeerConnected {
@@ -217,6 +226,13 @@ where
                     chunks_out += 1;
                     max_out = max_out.max(out.chunk.len());
                     debug!(%addr, len = out.chunk.len(), "BLE central: data out");
+                }
+            }
+            () = doubt.notified() => {
+                if still_held(&mut gatt, &addr, &peer).await {
+                    info!(%addr, peer = %hex_label(&peer), "BLE central: the peer still holds this link");
+                } else {
+                    result = Err(CentralLinkError::Forgotten);
                 }
             }
         }
@@ -349,7 +365,31 @@ where
         }
         if !gatt.is_up().await {
             info!(%addr, peer = %hex_label(label), "BLE central: the parked connection is gone");
+            // The phone may have taken this for the end of the held link.
+            lock(hub).doubt_central(label);
             return;
+        }
+    }
+}
+
+/// TASK-472: whether the peer still holds the link under `label`, read over
+/// the link's own connection. Android reports the close of any connection
+/// from our address as us gone, forgets the held link with it and mints the
+/// next IDENTITY anew, while the held connection stays up and says nothing.
+async fn still_held<G: CentralGatt>(gatt: &mut G, addr: &str, label: &Label) -> bool {
+    match tokio::time::timeout(HELD_ANSWER_WAIT, gatt.read(GattChar::Identity)).await {
+        Ok(Ok(now)) if now == label.as_slice() => true,
+        Ok(Ok(_)) => {
+            warn!(%addr, "BLE central: the peer gives a new label on a held link, it forgot the link");
+            false
+        }
+        Ok(Err(e)) => {
+            warn!(%addr, error = %e, "BLE central: the peer refused the IDENTITY read on a held link");
+            false
+        }
+        Err(_) => {
+            warn!(%addr, "BLE central: no answer to the IDENTITY read on a held link");
+            false
         }
     }
 }

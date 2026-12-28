@@ -2,9 +2,10 @@
 use std::time::Duration;
 
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use crate::ble::mock_gatt::{mock_gatt_pair, GattOps};
+use crate::ble::mock_gatt::{mock_gatt_pair, GattOps, HeldAnswer};
 use crate::ble::radio::MAX_PARKED;
 
 /// The Android peripheral routes its first chunk to a central the moment the
@@ -157,6 +158,7 @@ async fn a_newcomer_presenting_the_held_label_leaves_the_held_link_up() {
         label: held,
         ops: Arc::clone(&ops),
         _auth: Vec::new(),
+        gone: Arc::default(),
     });
 
     tokio::time::sleep(PARK_POLL * 4).await;
@@ -195,6 +197,7 @@ async fn a_full_parking_pool_closes_the_newcomer_at_once() {
             label: held.clone(),
             ops: Arc::clone(ops),
             _auth: Vec::new(),
+            gone: Arc::default(),
         })
     };
     let mut parked = Vec::new();
@@ -236,6 +239,67 @@ async fn a_full_parking_pool_closes_the_newcomer_at_once() {
         .expect("the parking places did not come back after the held link ended");
 }
 
+/// TASK-472, field 2026-12-28: the parked connection to the Redmi went away
+/// by itself, and Android reported it as the PC gone: the phone dropped the
+/// held link too. The held connection stayed up on the air, so the PC heard
+/// nothing of it, wrote 9 chunks into it over 7 minutes and read none. So
+/// when a parked connection goes, the held link reads the IDENTITY again,
+/// over its own connection, where no outsider can answer: a new label or no
+/// answer means the phone has forgotten it, and the link ends.
+#[tokio::test(start_paused = true)]
+async fn a_held_link_the_peer_forgot_with_the_parked_one_ends() {
+    for answer in [HeldAnswer::Kept, HeldAnswer::Renewed, HeldAnswer::Mute] {
+        let mut pair = mock_gatt_pair(185, 4096, CentralLinkConfig::default());
+        wait_for(|| async { pair.a.peer_count().await == 1 && pair.b.peer_count().await == 1 })
+            .await
+            .unwrap_or_else(|| panic!("{answer:?}: the held link did not come up"));
+        let label = lock(&pair.hub_b)
+            .peripheral
+            .read_identity(&crate::ble::mock_gatt::MOCK_CENTRAL_ADDR.to_owned(), 0, 185)
+            .expect("the held link's label");
+        let gone = Arc::new(AtomicBool::new(false));
+        let newcomer = pair.central_link(ReplayGatt {
+            label,
+            ops: GattOps::default(),
+            _auth: Vec::new(),
+            gone: Arc::clone(&gone),
+        });
+        wait_for(|| async { lock(&pair.hub_a).parked_count() == 1 })
+            .await
+            .unwrap_or_else(|| panic!("{answer:?}: the newcomer was not parked"));
+        let reads = || {
+            let ops = pair.ops.lock().unwrap();
+            ops.iter().filter(|o| *o == "read Identity").count()
+        };
+        assert_eq!(reads(), 1, "{answer:?}: control, nothing asked yet");
+
+        *pair.held_answer.lock().unwrap() = answer;
+        gone.store(true, Ordering::Relaxed);
+        let newcomer = newcomer.await.expect("the newcomer panicked");
+        assert!(matches!(newcomer, Err(CentralLinkError::LabelHeld)));
+        tokio::time::sleep(HELD_ANSWER_WAIT * 2).await;
+        assert_eq!(reads(), 2, "{answer:?}: the held link is asked once");
+
+        if answer == HeldAnswer::Kept {
+            assert!(!pair.link.is_finished(), "a link the peer keeps was closed");
+            assert_eq!(pair.a.peer_count().await, 1);
+            continue;
+        }
+        let ended = tokio::time::timeout(Duration::from_secs(5), &mut pair.link)
+            .await
+            .unwrap_or_else(|_| panic!("{answer:?}: the PC holds a link the peer forgot"))
+            .expect("the held link panicked");
+        assert!(
+            matches!(ended, Err(CentralLinkError::Forgotten)),
+            "{answer:?}: {ended:?}"
+        );
+        assert_eq!(lock(&pair.hub_a).central_count(), 0, "{answer:?}");
+        wait_for(|| async { pair.a.peer_count().await == 0 })
+            .await
+            .unwrap_or_else(|| panic!("{answer:?}: the transport still counts the peer"));
+    }
+}
+
 /// TASK-488 security review: the label a central link is keyed by is the
 /// remote's IDENTITY value, so the remote picks it; the label of a central
 /// connected to OUR GATT server is minted by us, and travels in clear on
@@ -261,6 +325,7 @@ async fn a_central_link_cannot_take_a_label_our_peripheral_holds() {
         label: honest.clone(),
         ops: Arc::clone(&ops),
         _auth: Vec::new(),
+        gone: Arc::default(),
     });
     let impostor = tokio::time::timeout(Duration::from_secs(2), impostor).await;
     let ops = ops.lock().unwrap().clone();
@@ -288,6 +353,8 @@ struct ReplayGatt {
     ops: GattOps,
     /// The AUTH_RESPONSE senders, kept so the channels never close.
     _auth: Vec<mpsc::Sender<Vec<u8>>>,
+    /// Set once the connection is gone.
+    gone: Arc<AtomicBool>,
 }
 
 impl Drop for ReplayGatt {
@@ -327,7 +394,7 @@ impl CentralGatt for ReplayGatt {
     }
 
     async fn is_up(&mut self) -> bool {
-        true
+        !self.gone.load(Ordering::Relaxed)
     }
 }
 

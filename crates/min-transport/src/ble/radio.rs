@@ -13,8 +13,8 @@ use std::fmt;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{mpsc, Notify};
 use tracing::{debug, warn};
 
 use crate::ble::handshake::{HandshakeCrypto, Label, SystemCrypto};
@@ -43,6 +43,9 @@ pub struct RadioHub<A, C = SystemCrypto> {
     /// The GATT server.
     pub peripheral: PeripheralCore<A, C>,
     central_links: HashMap<Label, mpsc::Sender<BleOutbound>>,
+    /// TASK-472: wakes the central link of a label to ask its peer whether
+    /// it still holds the link.
+    doubts: HashMap<Label, Arc<Notify>>,
     parked: usize,
 }
 
@@ -55,6 +58,7 @@ impl<A: Clone + Eq + Hash + fmt::Display, C: HandshakeCrypto> RadioHub<A, C> {
         Self {
             peripheral: PeripheralCore::new(crypto),
             central_links: HashMap::new(),
+            doubts: HashMap::new(),
             parked: 0,
         }
     }
@@ -96,6 +100,21 @@ impl<A: Clone + Eq + Hash + fmt::Display, C: HandshakeCrypto> RadioHub<A, C> {
             .is_some_and(|held| held.same_channel(lane))
         {
             self.central_links.remove(label);
+            self.doubts.remove(label);
+        }
+    }
+
+    /// What the central link that claimed `label` waits on for
+    /// [`Self::doubt_central`].
+    pub fn doubts_of(&mut self, label: Label) -> Arc<Notify> {
+        Arc::clone(self.doubts.entry(label).or_default())
+    }
+
+    /// TASK-472: the peer behind `label` may have forgotten its central
+    /// link; the link asks it.
+    pub fn doubt_central(&self, label: &Label) {
+        if let Some(doubt) = self.doubts.get(label) {
+            doubt.notify_one();
         }
     }
 
