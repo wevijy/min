@@ -13,9 +13,9 @@ use bluer::gatt::{CharacteristicWriter, WriteOp};
 use bluer::{Adapter, AdapterEvent, Address, Device, DiscoveryFilter, DiscoveryTransport, Uuid};
 use futures::{Stream, StreamExt};
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
+use super::crew::Crew;
 use super::{BluezError, CONNECTION_SWEEP, REDIAL_BACKOFF};
 use crate::ble::central::{
     run_central_link, CentralGatt, CentralLinkConfig, CentralLinkError, GattError,
@@ -41,11 +41,12 @@ struct BluezGatt {
     chars: HashMap<GattChar, Characteristic>,
     att_mtu: u16,
     data: Option<CharacteristicWriter>,
+    crew: Crew,
 }
 
 impl BluezGatt {
     /// Connect, wait for the services, and find the Min characteristics.
-    async fn open(device: Device) -> Result<Self, GattError> {
+    async fn open(device: Device, crew: Crew) -> Result<Self, GattError> {
         if !device.is_connected().await.map_err(gatt_err)? {
             device.connect().await.map_err(gatt_err)?;
         }
@@ -75,6 +76,7 @@ impl BluezGatt {
             chars,
             att_mtu,
             data: None,
+            crew,
         })
     }
 
@@ -86,11 +88,12 @@ impl BluezGatt {
 /// Forward a notification stream to a channel that closes with the link:
 /// at the end of the stream, or once BlueZ reports the device disconnected.
 fn forward(
+    crew: &Crew,
     device: Device,
     stream: impl Stream<Item = Vec<u8>> + Send + 'static,
 ) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel(16);
-    tokio::spawn(async move {
+    crew.spawn(async move {
         let mut stream = Box::pin(stream);
         let mut tick = tokio::time::interval(CONNECTION_SWEEP);
         loop {
@@ -129,7 +132,7 @@ impl CentralGatt for BluezGatt {
 
     async fn subscribe(&mut self, ch: GattChar) -> Result<mpsc::Receiver<Vec<u8>>, GattError> {
         let stream = self.ch(ch).notify().await.map_err(gatt_err)?;
-        Ok(forward(self.device.clone(), stream))
+        Ok(forward(&self.crew, self.device.clone(), stream))
     }
 
     async fn open_data(&mut self) -> Result<usize, GattError> {
@@ -158,26 +161,35 @@ impl CentralGatt for BluezGatt {
 /// The addresses with a link (dialing or established), and when each was
 /// last let go.
 #[derive(Default)]
-struct Dialer {
+pub(super) struct Dialer {
     active: HashSet<Address>,
     released: HashMap<Address, Instant>,
 }
 
-type SharedDialer = Arc<Mutex<Dialer>>;
+pub(super) type SharedDialer = Arc<Mutex<Dialer>>;
 
 fn dialer(d: &SharedDialer) -> std::sync::MutexGuard<'_, Dialer> {
     d.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Start scanning; returns the task that dials.
+/// The addresses with a link now, dialing or established.
+pub(super) fn active(d: &SharedDialer) -> HashSet<Address> {
+    dialer(d).active.clone()
+}
+
+/// Start scanning, and dialing on `crew`; the links are listed in `state`.
 pub(super) async fn start(
     adapter: Adapter,
     hub: SharedHub<Address>,
     inbound: mpsc::Sender<BleInbound>,
     link: CentralLinkConfig,
-) -> Result<JoinHandle<()>, BluezError> {
+    state: SharedDialer,
+    crew: &Crew,
+) -> Result<(), BluezError> {
     let events = scan(&adapter).await?;
-    Ok(tokio::spawn(dial_loop(adapter, events, hub, inbound, link)))
+    let dialing = dial_loop(adapter, events, hub, inbound, link, state, crew.clone());
+    crew.spawn(dialing);
+    Ok(())
 }
 
 /// The LE discovery filter: by transport only. A service-UUID filter makes
@@ -206,9 +218,10 @@ async fn dial_loop(
     hub: SharedHub<Address>,
     inbound: mpsc::Sender<BleInbound>,
     link: CentralLinkConfig,
+    state: SharedDialer,
+    crew: Crew,
 ) {
     let mut events: Pin<Box<dyn Stream<Item = AdapterEvent> + Send>> = Box::pin(events);
-    let state = SharedDialer::default();
     let mut redial = tokio::time::interval(REDIAL_BACKOFF);
     loop {
         let candidates = tokio::select! {
@@ -259,7 +272,8 @@ async fn dial_loop(
                 go
             };
             if go {
-                tokio::spawn(dial(
+                crew.spawn(dial(
+                    crew.clone(),
                     adapter.clone(),
                     device,
                     Arc::clone(&state),
@@ -280,6 +294,7 @@ async fn advertises_min(device: &Device) -> bool {
 }
 
 async fn dial(
+    crew: Crew,
     adapter: Adapter,
     device: Device,
     state: SharedDialer,
@@ -303,7 +318,7 @@ async fn dial(
     }
     let mut forgotten = false;
     let connected =
-        match tokio::time::timeout(CONNECT_TIMEOUT, BluezGatt::open(device.clone())).await {
+        match tokio::time::timeout(CONNECT_TIMEOUT, BluezGatt::open(device.clone(), crew)).await {
             Ok(Ok(gatt)) => {
                 info!(%addr, att_mtu = gatt.att_mtu, "BLE central: connected, services resolved");
                 match run_central_link(gatt, addr, SystemCrypto, link, inbound, hub.clone()).await {

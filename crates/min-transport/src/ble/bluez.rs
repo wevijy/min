@@ -11,18 +11,21 @@
 //! callbacks and D-Bus calls into calls there.
 
 mod client;
+mod crew;
 mod server;
 
 use std::time::Duration;
 
 use bluer::Session;
 use thiserror::Error;
-use tokio::task::JoinHandle;
-use tracing::info;
+use tokio::runtime::Handle;
+use tracing::{debug, info};
 
 use crate::ble::central::CentralLinkConfig;
-use crate::ble::radio::{run_outbound_pump, RadioHub, SharedHub};
+use crate::ble::radio::{lock, run_outbound_pump, RadioHub, SharedHub};
 use crate::ble::transport_handle::BleRadioPort;
+use client::SharedDialer;
+use crew::Crew;
 
 /// Which roles the radio takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -70,17 +73,68 @@ const REDIAL_BACKOFF: Duration = Duration::from_secs(10);
 /// How often the server checks which centrals are still connected.
 const CONNECTION_SWEEP: Duration = Duration::from_secs(2);
 
-/// A running radio. Dropping it stops advertising, unregisters the GATT
-/// application and stops scanning.
+/// How long BlueZ may take to close one connection when the radio stops.
+const DISCONNECT_WAIT: Duration = Duration::from_secs(3);
+
+/// A running radio. Dropping it stops advertising and scanning, ends every
+/// task of the radio and closes its connections; [`Self::stop`] does the same
+/// and waits for it, which a process about to exit has to do.
 pub struct BluezRadio {
-    _server: Option<server::Server>,
-    tasks: Vec<JoinHandle<()>>,
+    running: Option<Running>,
+}
+
+impl BluezRadio {
+    /// Stop the radio and wait until its connections are closed.
+    pub async fn stop(mut self) {
+        if let Some(running) = self.running.take() {
+            running.stop().await;
+        }
+    }
 }
 
 impl Drop for BluezRadio {
     fn drop(&mut self) {
-        for task in &self.tasks {
-            task.abort();
+        let Some(running) = self.running.take() else {
+            return;
+        };
+        running.crew.close();
+        // Outside a runtime there is nothing to close the connections with.
+        if let Ok(runtime) = Handle::try_current() {
+            runtime.spawn(running.stop());
+        }
+    }
+}
+
+/// What a [`BluezRadio`] holds until it stops.
+struct Running {
+    adapter: bluer::Adapter,
+    hub: SharedHub<bluer::Address>,
+    dialer: SharedDialer,
+    crew: Crew,
+    server: Option<server::Server>,
+}
+
+impl Running {
+    /// TASK-647: BlueZ keeps a connection after the process that made it is
+    /// gone, and the phone then holds a link nobody answers on. Only the
+    /// radio's own neighbours are disconnected, never another device.
+    async fn stop(self) {
+        self.crew.stop().await;
+        drop(self.server);
+        let mut ours = client::active(&self.dialer);
+        ours.extend(lock(&self.hub).peripheral.addresses());
+        for addr in ours {
+            let Ok(device) = self.adapter.device(addr) else {
+                continue;
+            };
+            if !device.is_connected().await.unwrap_or(false) {
+                continue;
+            }
+            match tokio::time::timeout(DISCONNECT_WAIT, device.disconnect()).await {
+                Ok(Ok(())) => info!(%addr, "BLE: radio stopped, connection closed"),
+                Ok(Err(e)) => debug!(%addr, error = %e, "BLE: disconnect at the stop"),
+                Err(_) => debug!(%addr, "BLE: disconnect at the stop timed out"),
+            }
         }
     }
 }
@@ -109,21 +163,28 @@ pub async fn run_bluez_radio(
         outbound_rx,
     } = port;
     let hub: SharedHub<bluer::Address> = RadioHub::default().shared();
-    let mut tasks = vec![tokio::spawn(run_outbound_pump(outbound_rx, hub.clone()))];
-
-    let server = if cfg.role.serves() {
-        let (server, server_tasks) =
-            server::start(&adapter, hub.clone(), inbound_tx.clone()).await?;
-        tasks.extend(server_tasks);
-        Some(server)
-    } else {
-        None
+    let crew = Crew::default();
+    crew.spawn(run_outbound_pump(outbound_rx, hub.clone()));
+    let dialer = SharedDialer::default();
+    // From here on a failure drops this, which ends what already runs.
+    let mut radio = BluezRadio {
+        running: Some(Running {
+            adapter: adapter.clone(),
+            hub: hub.clone(),
+            dialer: dialer.clone(),
+            crew: crew.clone(),
+            server: None,
+        }),
     };
-    if cfg.role.dials() {
-        tasks.push(client::start(adapter.clone(), hub, inbound_tx, cfg.link).await?);
+
+    if cfg.role.serves() {
+        let server = server::start(&adapter, hub.clone(), inbound_tx.clone(), &crew).await?;
+        if let Some(running) = radio.running.as_mut() {
+            running.server = Some(server);
+        }
     }
-    Ok(BluezRadio {
-        _server: server,
-        tasks,
-    })
+    if cfg.role.dials() {
+        client::start(adapter, hub, inbound_tx, cfg.link, dialer, &crew).await?;
+    }
+    Ok(radio)
 }

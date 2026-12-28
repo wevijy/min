@@ -30,9 +30,9 @@ use bluer::gatt::{CharacteristicWriter, WriteOp};
 use bluer::{Adapter, Address, Uuid};
 use futures::{FutureExt, StreamExt};
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
+use super::crew::Crew;
 use super::{BluezError, CONNECTION_SWEEP};
 use crate::ble::peripheral::{AttError, WriteOutcome, HANDSHAKE_DEADLINE};
 use crate::ble::profile::{GattChar, SERVICE_UUID};
@@ -64,6 +64,7 @@ fn req_err(e: AttError) -> ReqError {
 #[derive(Clone, Default)]
 struct AuthNotify {
     session: Arc<tokio::sync::Mutex<Option<CharacteristicNotifier>>>,
+    crew: Crew,
 }
 
 impl AuthNotify {
@@ -89,7 +90,7 @@ impl AuthNotify {
         let (sink, mut responses) = mpsc::channel::<Vec<u8>>(2);
         lock(hub).peripheral.subscribe_auth(&addr, sink, att_mtu);
         let session = Arc::clone(&self.session);
-        tokio::spawn(async move {
+        self.crew.spawn(async move {
             while let Some(response) = responses.recv().await {
                 let len = response.len();
                 let mut session = session.lock().await;
@@ -150,7 +151,7 @@ fn writable(
                     }
                     if outcome.disconnect {
                         let addr = req.device_address;
-                        tokio::spawn(async move {
+                        auth.crew.spawn(async move {
                             if let Ok(device) = adapter.device(addr) {
                                 let _ = device.disconnect().await;
                             }
@@ -197,9 +198,13 @@ pub(super) async fn start(
     adapter: &Adapter,
     hub: SharedHub<Address>,
     inbound: mpsc::Sender<BleInbound>,
-) -> Result<(Server, Vec<JoinHandle<()>>), BluezError> {
+    crew: &Crew,
+) -> Result<Server, BluezError> {
     let (tx_control, tx_handle) = characteristic_control();
-    let auth = AuthNotify::default();
+    let auth = AuthNotify {
+        crew: crew.clone(),
+        ..Default::default()
+    };
     let characteristics = vec![
         Characteristic {
             uuid: uuid(GattChar::Tx),
@@ -272,17 +277,17 @@ pub(super) async fn start(
         "BLE peripheral: advertising the Min service"
     );
 
-    let tasks = vec![
-        tokio::spawn(serve_tx(tx_control, hub.clone(), inbound.clone())),
-        tokio::spawn(sweep_connections(adapter.clone(), hub, inbound)),
-    ];
-    Ok((
-        Server {
-            _app: app,
-            _adv: adv,
-        },
-        tasks,
-    ))
+    crew.spawn(serve_tx(
+        tx_control,
+        hub.clone(),
+        inbound.clone(),
+        crew.clone(),
+    ));
+    crew.spawn(sweep_connections(adapter.clone(), hub, inbound));
+    Ok(Server {
+        _app: app,
+        _adv: adv,
+    })
 }
 
 fn att_of(writer: &CharacteristicWriter) -> u16 {
@@ -294,6 +299,7 @@ async fn serve_tx(
     control: CharacteristicControl,
     hub: SharedHub<Address>,
     inbound: mpsc::Sender<BleInbound>,
+    crew: Crew,
 ) {
     let mut control = Box::pin(control);
     while let Some(event) = control.next().await {
@@ -306,7 +312,7 @@ async fn serve_tx(
         let announce = lock(&hub)
             .peripheral
             .subscribe_tx(&addr, sink, limit, att_of(&writer));
-        tokio::spawn(async move {
+        crew.spawn(async move {
             loop {
                 tokio::select! {
                     out = lane.recv() => {

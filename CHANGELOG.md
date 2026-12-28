@@ -29,6 +29,7 @@ a user or a packager would care about.
 
 - Scrolling up in a chat reaches its first message; it used to stop at the last 500. A tap on a quote reaches the quoted message however old it is.
 - Min opens faster with a long history: it reads the last messages of each chat at start and the older ones as you scroll to them.
+- A PC node over Bluetooth closes its connections when you stop it; the phone used to hold a link nobody answered on.
 - A PC linked to a phone over Bluetooth notices that the phone has dropped the link after changing its address, and connects again, instead of writing into a dead link.
 - A file download that fell back to Bluetooth because Wi-Fi failed for a moment returns to Wi-Fi by itself, instead of staying on Bluetooth to the end.
 - The menu of a message no longer closes by itself when a photo above loads, a new message comes or the keyboard hides.

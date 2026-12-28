@@ -504,8 +504,8 @@ async fn main() -> Result<()> {
                 } = *ble;
                 bridge_allowed(&cfg)?;
                 let radio = ble_radio_config(ble_role, adapter, ble_label_order);
-                let (ble, _radio) = start_ble_leg(radio).await?;
-                run_auto(
+                let (ble, radio) = start_ble_leg(radio).await?;
+                let ran = run_auto(
                     identity,
                     device,
                     aspect,
@@ -514,7 +514,9 @@ async fn main() -> Result<()> {
                     files_dir,
                     vec![ble],
                 )
-                .await
+                .await;
+                radio.stop().await;
+                ran
             }
             #[cfg(feature = "ble")]
             (None, None, false, true) => {
@@ -1514,9 +1516,8 @@ async fn run_ble(
     let store = open_node_store(&identity_name)?;
 
     let (handle, port) = start_ble_transport();
-    // Held until the node loop ends: dropping it stops advertising and
-    // scanning.
-    let _radio = run_bluez_radio(port, radio)
+    // Held until the node loop ends.
+    let radio = run_bluez_radio(port, radio)
         .await
         .context("start the BlueZ radio (is bluetoothd running and the adapter present?)")?;
     info!(
@@ -1530,7 +1531,7 @@ async fn run_ble(
     } else {
         None
     };
-    run_node_with_chat(
+    let ran = run_node_with_chat(
         MultiTransport::new(vec![Iface::Ble(handle)]),
         NodeContext {
             clock: Default::default(),
@@ -1547,7 +1548,10 @@ async fn run_ble(
         },
         files_dir,
     )
-    .await
+    .await;
+    // TASK-647: BlueZ would keep the connections after this process.
+    radio.stop().await;
+    ran
 }
 
 /// `PROP-NODE-STATS-ABSENT`: a human-readable snapshot of the propagation queue.
