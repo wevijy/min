@@ -28,6 +28,7 @@ a user or a packager would care about.
 ### Fixed
 
 - A file that began to travel over Bluetooth moves to Wi-Fi when Wi-Fi comes back; a phone that had left Wi-Fi was still counted as reachable there.
+- A new message vibrates, also on phones that give no vibration of their own.
 - Playing a voice message no longer shows its forwarded copies as playing too, and a tap on a copy plays that copy.
 - A voice message or a photo sent to someone whose Min has just restarted no longer waits up to a minute for the old connection to give up.
 - Two phones side by side find each other over Bluetooth again after a restart of Min; a connection left half-made kept them apart for minutes.

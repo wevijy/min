@@ -7,9 +7,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -113,5 +115,21 @@ class MinNotificationsTest {
         val bytes = app.resources.openRawResource(org.min.android.R.raw.min_notify).use { it.readBytes() }
         assertEquals("the motif file, Ogg Vorbis", "OggS", String(bytes, 0, 4, Charsets.US_ASCII))
         assertEquals("a message still pops up", NotificationManager.IMPORTANCE_HIGH, messages.importance)
+    }
+
+    /**
+     * TASK-904: a message vibrates. A channel does not unless it says so, and
+     * what an installed channel says is fixed, so the silent one is retired.
+     */
+    @Test
+    fun a_message_vibrates_also_over_an_older_install() {
+        nm.createNotificationChannel(
+            NotificationChannel("min_messages_motif", "Messages", NotificationManager.IMPORTANCE_HIGH),
+        )
+        assertFalse("control: a channel is still by default", nm.getNotificationChannel("min_messages_motif").shouldVibrate())
+        MinNotifications.ensureChannels(app)
+        assertNull("the still channel is gone", nm.getNotificationChannel("min_messages_motif"))
+        assertTrue(nm.getNotificationChannel(MinNotifications.MESSAGES_CHANNEL).shouldVibrate())
+        assertFalse("control: the service stays still", nm.getNotificationChannel(MinNotifications.SERVICE_CHANNEL).shouldVibrate())
     }
 }

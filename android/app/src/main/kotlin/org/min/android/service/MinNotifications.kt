@@ -39,12 +39,13 @@ internal object MinNotifications {
      * TASK-831: a channel's sound is fixed when it is created, so the channel
      * with Min's motif has a new id; `min_messages` (TASK-428, no sound of
      * its own) is retired. A person's own settings of the old channel (muted,
-     * say) do not carry over.
+     * say) do not carry over. TASK-904: vibration is fixed the same way, so
+     * the channel that vibrates has a new id too.
      */
-    const val MESSAGES_CHANNEL = "min_messages_motif"
+    const val MESSAGES_CHANNEL = "min_messages_motif_vibrate"
 
-    /** The ids before TASK-428 and TASK-831; deleted on every start. */
-    val RETIRED_CHANNELS = listOf("min_fg", "min_msgs", "min_messages")
+    /** The ids before TASK-428, TASK-831 and TASK-904; deleted on every start. */
+    val RETIRED_CHANNELS = listOf("min_fg", "min_msgs", "min_messages", "min_messages_motif")
 
     const val SERVICE_GROUP = "org.min.android.SERVICE"
     const val MESSAGES_GROUP = "org.min.android.MESSAGES"
@@ -69,6 +70,7 @@ internal object MinNotifications {
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
                 lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
+                enableVibration(true)
                 // TASK-831: the final motif of the promo, A4 → E5 → A5 (`res/raw/min_notify.ogg`).
                 // USAGE_NOTIFICATION: the COMMUNICATION_* usages are deprecated since
                 // API 33, and the builder turns them into this one anyway.
