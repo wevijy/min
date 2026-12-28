@@ -27,6 +27,10 @@ internal class OpenGatts<G : Any>(private val close: (G) -> Unit) {
     fun dial(connect: () -> G?): G? =
         if (accepting) connect()?.also { open.add(it) } else null
 
+    /** Whether [gatt] is still open here. */
+    @Synchronized
+    fun holds(gatt: G): Boolean = gatt in open
+
     /** [gatt] disconnected: closed and forgotten. */
     @Synchronized
     fun ended(gatt: G) {

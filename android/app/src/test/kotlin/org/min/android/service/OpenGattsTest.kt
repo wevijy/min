@@ -51,6 +51,16 @@ class OpenGattsTest {
         assertEquals("each closed once", listOf("hanging", "working"), closed)
     }
 
+    /** TASK-901: a client the stack said nothing about is held until it is closed. */
+    @Test
+    fun a_client_is_held_until_it_ended() {
+        gatts.begin()
+        dial("silent")
+        assertEquals(true, gatts.holds("silent"))
+        gatts.ended("silent")
+        assertEquals(false, gatts.holds("silent"))
+    }
+
     /** TASK-899: only a dial with no answer at all hangs; one in its handshake goes on. */
     @Test
     fun only_a_dial_without_a_connection_hangs() {

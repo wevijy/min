@@ -172,6 +172,9 @@ class BleRadioManager(
     /** TASK-894: Identity reads the peer has not answered yet. */
     private val identityReads = ReadDeadlines(scope, IDENTITY_ANSWER_MS)
 
+    /** TASK-901: central connections whose handshake has not ended yet. */
+    private val centralHandshakes = ReadDeadlines(scope, CENTRAL_HANDSHAKE_MS)
+
     /** TASK-832: when each central link's discovery was asked for, for the miss line. */
     private val discoveryAskedAt = ConcurrentHashMap<String, Long>()
 
@@ -292,6 +295,7 @@ class BleRadioManager(
         centralConnects.clear()
         refreshedLinks.clear()
         identityReads.clear()
+        centralHandshakes.clear()
         discoveryAskedAt.clear()
         missingService.clear()
         failedHandshakes.clear()
@@ -1066,10 +1070,17 @@ class BleRadioManager(
             delay(PROOF_TIMEOUT_MS)
             if (!auth.peripheralIsAuthed(addr)) {
                 Timber.w(
-                    "BLE peripheral: no proof within %d ms addr=%s label_seen=%b — disconnect",
+                    "BLE peripheral: no proof within %d ms addr=%s label_seen=%b — given up",
                     PROOF_TIMEOUT_MS, pseud(addr), auth.peripheralLabelSeen(addr),
                 )
-                dropServerLink(device)
+                // TASK-899: the ACL is our own working link to this peer: Android reports
+                // it to the server too. Only the server's half is forgotten; ending it
+                // left the peer deaf to us in 5 links of 9.
+                if (linkToAskAtOnce(centralGatts, addr) { it.device.address } != null) {
+                    serverLinkGone(device)
+                } else {
+                    dropServerLink(device)
+                }
             }
         }
         serverProofTimeouts.put(addr, job)?.cancel()
@@ -1410,6 +1421,61 @@ class BleRadioManager(
             .onFailure { Timber.w("BLE central: GATT refresh unavailable: %s", it.javaClass.simpleName) }
             .getOrDefault(false)
 
+    /**
+     * TASK-901: end a central connection the peer has gone silent on. The stack may tell
+     * nothing back: on a Redmi Note 8 Pro such a connection outlived its ACL, and while
+     * it was open the answers of our own GATT server did not reach that peer (5 reads of
+     * 9, against 1 of 27 without it, 2026-12-28). So without a callback it is closed.
+     */
+    @SuppressLint("MissingPermission")
+    private fun dropCentral(gatt: BluetoothGatt) {
+        runCatching { gatt.disconnect() }
+        scope.launch {
+            delay(DISCONNECT_CALLBACK_MS)
+            if (!openGatts.holds(gatt)) return@launch
+            Timber.w("BLE central: no word of the disconnect — closed addr=%s", pseud(gatt.device.address))
+            centralGone(gatt)
+        }
+    }
+
+    /** [gatt] is disconnected: its traces are cleared, the core is told, the client is closed. */
+    private fun centralGone(gatt: BluetoothGatt) {
+        centralConnects.gone(gatt.device.address)
+        refreshedLinks.remove(gatt.device.address)
+        identityReads.ended(gatt.device.address)
+        centralHandshakes.ended(gatt.device.address)
+        discoveryAskedAt.remove(gatt.device.address)
+        centralQueues.remove(gatt.device.address)?.close()
+        centralPreClaimDropLogged.remove(gatt.device.address)
+        val peerHex = centralDisconnectCleanup(
+            gatt.device.address,
+            gatt,
+            auth,
+            dialing,
+            pendingChallengeNonce,
+            pendingPeerId,
+            pendingMtu,
+            centralGatts,
+        )
+        centralLabelByAddr.remove(gatt.device.address)
+        // TASK-867: no peer means the dial ended short of a finished handshake.
+        if (peerHex == null) failedHandshakes.missed(gatt.device.address, SystemClock.elapsedRealtime())
+        if (peerHex != null) {
+            centralTx.remove(peerHex)
+            centralMtu.remove(peerHex)
+            centralLastInbound.remove(peerHex)
+            centralLastAlive.remove(peerHex)
+            centralLastAsked.remove(peerHex)
+            hexToBytes(peerHex)?.let { pid ->
+                scope.launch {
+                    runCatching { nodeApi.blePeerDisconnected(pid) }
+                        .onFailure { Timber.w(it, "BLE central: blePeerDisconnected failed") }
+                }
+            }
+        }
+        openGatts.ended(gatt)
+    }
+
     private val gattClientCallback = object : android.bluetooth.BluetoothGattCallback() {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(
@@ -1428,44 +1494,19 @@ class BleRadioManager(
                         // TASK-635: a repeat on a connection already up would run the
                         // handshake again, and its refused challenge drops the ACL.
                         Timber.i("BLE central: repeated connected state ignored addr=%s", pseud(gatt.device.address))
-                    } else if (!gatt.requestMtu(MAX_MTU)) {
-                        Timber.w("BLE central: requestMtu refused addr=%s", pseud(gatt.device.address))
-                    }
-                BluetoothProfile.STATE_DISCONNECTED -> {
-                    centralConnects.gone(gatt.device.address)
-                    refreshedLinks.remove(gatt.device.address)
-                    identityReads.ended(gatt.device.address)
-                    discoveryAskedAt.remove(gatt.device.address)
-                    centralQueues.remove(gatt.device.address)?.close()
-                    centralPreClaimDropLogged.remove(gatt.device.address)
-                    val peerHex = centralDisconnectCleanup(
-                        gatt.device.address,
-                        gatt,
-                        auth,
-                        dialing,
-                        pendingChallengeNonce,
-                        pendingPeerId,
-                        pendingMtu,
-                        centralGatts,
-                    )
-                    centralLabelByAddr.remove(gatt.device.address)
-                    // TASK-867: no peer means the dial ended short of a finished handshake.
-                    if (peerHex == null) failedHandshakes.missed(gatt.device.address, SystemClock.elapsedRealtime())
-                    if (peerHex != null) {
-                        centralTx.remove(peerHex)
-                        centralMtu.remove(peerHex)
-                        centralLastInbound.remove(peerHex)
-                        centralLastAlive.remove(peerHex)
-                        centralLastAsked.remove(peerHex)
-                        hexToBytes(peerHex)?.let { pid ->
-                            scope.launch {
-                                runCatching { nodeApi.blePeerDisconnected(pid) }
-                                    .onFailure { Timber.w(it, "BLE central: blePeerDisconnected failed") }
-                            }
+                    } else {
+                        centralHandshakes.asked(gatt.device.address) {
+                            Timber.w(
+                                "BLE central: handshake not over in %d ms addr=%s — disconnect",
+                                CENTRAL_HANDSHAKE_MS, pseud(gatt.device.address),
+                            )
+                            dropCentral(gatt)
+                        }
+                        if (!gatt.requestMtu(MAX_MTU)) {
+                            Timber.w("BLE central: requestMtu refused addr=%s", pseud(gatt.device.address))
                         }
                     }
-                    openGatts.ended(gatt)
-                }
+                BluetoothProfile.STATE_DISCONNECTED -> centralGone(gatt)
             }
         }
 
@@ -1534,7 +1575,7 @@ class BleRadioManager(
                     "BLE central: identity read unanswered for %d ms addr=%s — disconnect",
                     IDENTITY_ANSWER_MS, pseud(gatt.device.address),
                 )
-                runCatching { gatt.disconnect() }
+                dropCentral(gatt)
             }
             gatt.readCharacteristic(idCh)
         }
@@ -1872,6 +1913,7 @@ class BleRadioManager(
             runCatching { gatt.disconnect() }
             return
         }
+        centralHandshakes.ended(gatt.device.address)
         failedHandshakes.found(gatt.device.address)
         centralTx[peerHex] = tx
         centralLastInbound[peerHex] = SystemClock.elapsedRealtime()
@@ -2000,6 +2042,15 @@ class BleRadioManager(
          * twice the slowest good one. A wrong verdict costs one dial.
          */
         const val IDENTITY_ANSWER_MS = 4_000L
+
+        /**
+         * TASK-901: how long a central connection may take to its `peer connected`. The
+         * slowest of 76 good ones took 2.2 s (Pixel 6a and Redmi Note 8 Pro, 2026-12-28).
+         */
+        const val CENTRAL_HANDSHAKE_MS = 6_000L
+
+        /** TASK-901: how long the stack has to report a disconnect we asked for. */
+        const val DISCONNECT_CALLBACK_MS = 2_000L
 
         /**
          * TASK-461 review: how long the peripheral waits for the central's proof after its
