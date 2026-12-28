@@ -788,7 +788,7 @@ async fn offer_pair_rekey<T: Transport>(
     let to_move = matches!(
         state.store.rendezvous_get(&peer),
         Ok(Some(held)) if (held.card_born && *held.current == *secret)
-            || held.candidate.as_ref().is_some_and(|kept| **kept == *secret)
+            || held.kept().any(|kept| **kept == *secret)
     );
     if !to_move {
         return;
@@ -855,7 +855,7 @@ async fn on_pair_rekey<T: Transport>(
             }
             state
                 .store
-                .rendezvous_rekey_done(&peer, &offer.next, now_ms)
+                .rendezvous_rekey_done(&peer, &offer.next, Some(&*secret), now_ms)
         }
     };
     match moved {

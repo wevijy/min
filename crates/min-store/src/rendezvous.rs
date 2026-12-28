@@ -29,6 +29,9 @@ pub struct RendezvousSecrets {
     /// A replacement not yet confirmed by both sides; the node listens on
     /// its addresses too.
     pub candidate: Option<RendezvousSecret>,
+    /// TASK-918: the secrets the pair moved off before `candidate`, newest
+    /// first, at most [`EARLIER_SECRETS_MAX`]; listened on as it is.
+    pub earlier: Vec<RendezvousSecret>,
     /// TASK-595: the replacement this side derived on a Link of the pair
     /// and offered; listened on until the other side is known to hold it.
     pub pending: Option<RendezvousSecret>,
@@ -40,16 +43,43 @@ pub struct RendezvousSecrets {
     pub muted: bool,
 }
 
-type Row = (Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>, bool, bool);
+impl RendezvousSecrets {
+    /// The secrets held beside the current one: `candidate`, then `earlier`.
+    pub fn kept(&self) -> impl Iterator<Item = &RendezvousSecret> {
+        self.candidate.iter().chain(&self.earlier)
+    }
+
+    /// Whether `secret` is the current one or one kept beside it.
+    pub fn holds(&self, secret: &[u8; RENDEZVOUS_SECRET_LEN]) -> bool {
+        *self.current == *secret || self.kept().any(|kept| **kept == *secret)
+    }
+}
+
+type Row = (
+    Vec<u8>,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+    bool,
+    bool,
+    Option<Vec<u8>>,
+);
+
+/// TASK-918: a secret of `earlier` with the time it is dropped at.
+type Replaced = (i64, RendezvousSecret);
 
 /// The columns of a [`Row`], in its order.
-const ROW_COLUMNS: &str = "secret, candidate, pending, card_born, muted";
+const ROW_COLUMNS: &str = "secret, candidate, pending, card_born, muted, earlier";
 
 /// TASK-595: how long the secret a pair moved off is still listened on. A
 /// side restored from a backup taken before the move finds the pair on it,
 /// and a second holder of the card is still told the card was taken.
 /// Decision 2026-11-15.
 pub const REPLACED_SECRET_GRACE_MS: i64 = 30 * 24 * 3600 * 1000;
+
+/// TASK-918: how many secrets are kept beside the current one and the
+/// candidate. Each is one restore from a backup of its own; every one is an
+/// address more to listen on and to seek the contact on.
+pub const EARLIER_SECRETS_MAX: usize = 3;
 
 /// TASK-595: how many own cards nobody has used are held at once (our
 /// decision 2026-11-14). A card handed out past it retires the oldest:
@@ -106,7 +136,7 @@ impl Store {
                  secret = excluded.secret, candidate = NULL,
                  created_at_ms = excluded.created_at_ms, taken_at_ms = NULL,
                  card_born = excluded.card_born, pending = NULL,
-                 candidate_until_ms = NULL, muted = 0",
+                 candidate_until_ms = NULL, muted = 0, earlier = NULL",
             params![peer.as_slice(), sealed, now_ms, card_born],
         )?;
         Ok(())
@@ -140,63 +170,163 @@ impl Store {
         next: &[u8; RENDEZVOUS_SECRET_LEN],
         now_ms: i64,
     ) -> Result<bool> {
-        let holds = self.rendezvous_get(peer)?.is_some_and(|held| {
-            *held.current == *link_secret || held.candidate.is_some_and(|c| *c == *link_secret)
-        });
-        if !holds {
+        let Some(held) = self.rendezvous_get(peer)? else {
+            return Ok(false);
+        };
+        if !held.holds(link_secret) {
             return Ok(false);
         }
-        self.rendezvous_move(peer, next, link_secret, now_ms)?;
+        self.rendezvous_move(peer, &held, next, link_secret, now_ms)?;
         Ok(true)
     }
 
     /// TASK-595: the other side holds the replacement this side offered: it
-    /// becomes the secret of `peer`, and the one it replaces stays listened
-    /// on for [`REPLACED_SECRET_GRACE_MS`]. `false`, and nothing written,
+    /// becomes the secret of `peer`, and those it held stay listened on for
+    /// [`REPLACED_SECRET_GRACE_MS`]. `link_secret` is what the Link of the
+    /// offer was opened with, when known: a contact restored from a backup
+    /// is sought on it first the next time (TASK-918). `false`, and nothing written,
     /// when `offered` is not what the pair holds as pending — the offer was
     /// overtaken by the other side's.
     pub fn rendezvous_rekey_done(
         &self,
         peer: &[u8; ADDRESS_LEN],
         offered: &[u8; RENDEZVOUS_SECRET_LEN],
+        link_secret: Option<&[u8; RENDEZVOUS_SECRET_LEN]>,
         now_ms: i64,
     ) -> Result<bool> {
         let Some(held) = self.rendezvous_get(peer)? else {
             return Ok(false);
         };
-        if !held.pending.is_some_and(|p| *p == *offered) {
+        if !held.pending.as_ref().is_some_and(|p| **p == *offered) {
             return Ok(false);
         }
-        self.rendezvous_move(peer, offered, &held.current, now_ms)?;
+        let replaced = link_secret
+            .filter(|secret| held.holds(secret))
+            .unwrap_or(&held.current);
+        self.rendezvous_move(peer, &held, offered, replaced, now_ms)?;
         Ok(true)
     }
 
+    /// The pair of `peer`, `held` until now, moves to `next`; `replaced`
+    /// becomes the candidate. TASK-918: whatever else the pair held stays
+    /// listened on, each secret to its own deadline — a phone restored from
+    /// a backup may come back on any of them, and not only once.
     fn rendezvous_move(
         &self,
         peer: &[u8; ADDRESS_LEN],
+        held: &RendezvousSecrets,
         next: &[u8; RENDEZVOUS_SECRET_LEN],
         replaced: &[u8; RENDEZVOUS_SECRET_LEN],
         now_ms: i64,
     ) -> Result<()> {
+        let until_ms = now_ms.saturating_add(REPLACED_SECRET_GRACE_MS);
+        // A pair moving off a revoked public card's secret keeps nothing of
+        // it: the card must find nobody.
+        let revoked = |secret: &[u8; RENDEZVOUS_SECRET_LEN]| held.muted && *secret == *held.current;
+        let mut earlier = vec![(until_ms, held.current.clone())];
+        earlier.extend(self.replaced_before(peer, until_ms)?);
+        earlier.retain(|(_, s)| !revoked(s) && **s != *replaced && **s != *next);
+        let candidate = (!revoked(replaced))
+            .then(|| self.seal_col(cells::RENDEZVOUS_CANDIDATE, replaced))
+            .transpose()?;
         let next = self.seal_col(cells::RENDEZVOUS_SECRET, next)?;
-        let replaced = self.seal_col(cells::RENDEZVOUS_CANDIDATE, replaced)?;
         self.conn.execute(
-            // A pair moving off a revoked public card's secret keeps nothing
-            // of it: the card must find nobody.
             "UPDATE rendezvous_secrets SET
-                 secret = ?2,
-                 candidate = CASE WHEN muted THEN NULL ELSE ?3 END,
-                 candidate_until_ms = CASE WHEN muted THEN NULL ELSE ?4 END,
+                 secret = ?2, candidate = ?3, candidate_until_ms = ?4, earlier = ?5,
                  pending = NULL, card_born = 0, taken_at_ms = NULL, muted = 0
              WHERE peer = ?1",
             params![
                 peer.as_slice(),
                 next,
-                replaced,
-                now_ms.saturating_add(REPLACED_SECRET_GRACE_MS)
+                candidate,
+                candidate.as_ref().map(|_| until_ms),
+                self.seal_earlier(&earlier)?
             ],
         )?;
         Ok(())
+    }
+
+    /// TASK-918: the candidate of `peer` and the secrets before it with
+    /// their deadlines: what `earlier` holds once another secret takes the
+    /// candidate's place. A candidate without a deadline gets `until_ms`.
+    fn replaced_before(&self, peer: &[u8; ADDRESS_LEN], until_ms: i64) -> Result<Vec<Replaced>> {
+        type Kept = (Option<Vec<u8>>, Option<i64>, Option<Vec<u8>>);
+        let (candidate, deadline, earlier): Kept = self.conn.query_row(
+            "SELECT candidate, candidate_until_ms, earlier
+             FROM rendezvous_secrets WHERE peer = ?1",
+            params![peer.as_slice()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let mut kept = Vec::new();
+        if let Some(sealed) = candidate {
+            let secret = fixed(self.open_col(cells::RENDEZVOUS_CANDIDATE, &sealed)?)?;
+            kept.push((deadline.unwrap_or(until_ms), secret));
+        }
+        kept.extend(self.open_earlier(earlier)?);
+        Ok(kept)
+    }
+
+    /// The `earlier` cell of `kept`, the newest [`EARLIER_SECRETS_MAX`] of
+    /// them; `None` when there is none.
+    fn seal_earlier(&self, kept: &[Replaced]) -> Result<Option<Vec<u8>>> {
+        if kept.is_empty() {
+            return Ok(None);
+        }
+        let mut plain = Zeroizing::new(Vec::with_capacity(EARLIER_SECRETS_MAX * EARLIER_ENTRY_LEN));
+        for (until_ms, secret) in kept.iter().take(EARLIER_SECRETS_MAX) {
+            plain.extend_from_slice(&until_ms.to_be_bytes());
+            plain.extend_from_slice(&secret[..]);
+        }
+        self.seal_col(cells::RENDEZVOUS_EARLIER, &plain).map(Some)
+    }
+
+    fn open_earlier(&self, sealed: Option<Vec<u8>>) -> Result<Vec<Replaced>> {
+        let Some(sealed) = sealed else {
+            return Ok(Vec::new());
+        };
+        let plain = Zeroizing::new(self.open_col(cells::RENDEZVOUS_EARLIER, &sealed)?);
+        if plain.len() % EARLIER_ENTRY_LEN != 0 {
+            return Err(StoreError::Decrypt);
+        }
+        plain
+            .chunks_exact(EARLIER_ENTRY_LEN)
+            .map(|entry| {
+                let (until_ms, secret) = entry.split_at(DEADLINE_LEN);
+                let until_ms = until_ms.try_into().map_err(|_| StoreError::Decrypt)?;
+                Ok((i64::from_be_bytes(until_ms), fixed(secret.to_vec())?))
+            })
+            .collect()
+    }
+
+    /// Write `earlier` of `peer` without the secrets `keep` refuses. Returns
+    /// how many went.
+    fn thin_earlier(
+        &self,
+        peer: &[u8],
+        sealed: Vec<u8>,
+        keep: impl Fn(&Replaced) -> bool,
+    ) -> Result<usize> {
+        let mut kept = self.open_earlier(Some(sealed))?;
+        let before = kept.len();
+        kept.retain(keep);
+        if kept.len() < before {
+            self.conn.execute(
+                "UPDATE rendezvous_secrets SET earlier = ?2 WHERE peer = ?1",
+                params![peer, self.seal_earlier(&kept)?],
+            )?;
+        }
+        Ok(before - kept.len())
+    }
+
+    /// Every `earlier` cell with its peer.
+    fn earlier_cells(&self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT peer, earlier FROM rendezvous_secrets WHERE earlier IS NOT NULL")?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
     }
 
     /// TASK-595: stop listening on the secrets pairs moved off more than
@@ -205,11 +335,15 @@ impl Store {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        Ok(self.conn.execute(
+        let mut dropped = self.conn.execute(
             "UPDATE rendezvous_secrets SET candidate = NULL, candidate_until_ms = NULL
              WHERE candidate_until_ms IS NOT NULL AND candidate_until_ms <= ?1",
             params![now_ms],
-        )?)
+        )?;
+        for (peer, sealed) in self.earlier_cells()? {
+            dropped += self.thin_earlier(&peer, sealed, |(until_ms, _)| *until_ms > now_ms)?;
+        }
+        Ok(dropped)
     }
 
     /// Hold `candidate` beside the current secret of `peer`. `false` when
@@ -259,6 +393,7 @@ impl Store {
                         row.get(2)?,
                         row.get(3)?,
                         row.get(4)?,
+                        row.get(5)?,
                     ))
                 },
             )
@@ -285,6 +420,7 @@ impl Store {
                         row.get(3)?,
                         row.get(4)?,
                         row.get(5)?,
+                        row.get(6)?,
                     ),
                 ))
             })?
@@ -612,9 +748,9 @@ impl Store {
             row => row,
         };
         let Some((id, public, _)) = row else {
-            return Ok(self.rendezvous_get(peer)?.is_some_and(|held| {
-                *held.current == *secret || held.candidate.is_some_and(|c| *c == *secret)
-            }));
+            return Ok(self
+                .rendezvous_get(peer)?
+                .is_some_and(|held| held.holds(secret)));
         };
         if public {
             if self.rendezvous_get(peer)?.is_none() {
@@ -635,13 +771,23 @@ impl Store {
             cells::RENDEZVOUS_SECRET
         };
         let sealed = self.seal_col(cell, secret)?;
+        // TASK-918: the candidate it displaces is heard on.
+        let earlier = if beside {
+            let mut kept =
+                self.replaced_before(peer, now_ms.saturating_add(REPLACED_SECRET_GRACE_MS))?;
+            kept.retain(|(_, s)| **s != *secret);
+            self.seal_earlier(&kept)?
+        } else {
+            None
+        };
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM card_secrets WHERE id = ?1", params![id])?;
         if beside {
             tx.execute(
-                "UPDATE rendezvous_secrets SET candidate = ?2, candidate_until_ms = NULL
+                "UPDATE rendezvous_secrets
+                 SET candidate = ?2, candidate_until_ms = NULL, earlier = ?3
                  WHERE peer = ?1",
-                params![peer.as_slice(), sealed],
+                params![peer.as_slice(), sealed, earlier],
             )?;
         } else {
             // A peer with no row before is no contact of this side: the
@@ -654,7 +800,7 @@ impl Store {
                  ON CONFLICT(peer) DO UPDATE SET
                      secret = excluded.secret, candidate = NULL,
                      created_at_ms = excluded.created_at_ms, card_born = 1,
-                     pending = NULL, candidate_until_ms = NULL",
+                     pending = NULL, candidate_until_ms = NULL, earlier = NULL",
                 params![peer.as_slice(), sealed, now_ms],
             )?;
         }
@@ -693,6 +839,11 @@ impl Store {
                     "UPDATE rendezvous_secrets SET muted = 1 WHERE peer = ?1",
                     params![peer.as_slice()],
                 )?;
+            }
+        }
+        if public {
+            for (peer, sealed) in self.earlier_cells()? {
+                self.thin_earlier(&peer, sealed, |(_, kept)| **kept != *secret)?;
             }
         }
         tx.commit()?;
@@ -739,7 +890,7 @@ impl Store {
 
     fn rendezvous_open(
         &self,
-        (secret, candidate, pending, card_born, muted): Row,
+        (secret, candidate, pending, card_born, muted, earlier): Row,
     ) -> Result<RendezvousSecrets> {
         let current = fixed(self.open_col(cells::RENDEZVOUS_SECRET, &secret)?)?;
         let candidate = candidate
@@ -751,15 +902,27 @@ impl Store {
         let pending = pending
             .map(|p| self.open_col(cells::RENDEZVOUS_PENDING, &p).and_then(fixed))
             .transpose()?;
+        let earlier = self
+            .open_earlier(earlier)?
+            .into_iter()
+            .map(|(_, secret)| secret)
+            .collect();
         Ok(RendezvousSecrets {
             current,
             candidate,
+            earlier,
             pending,
             card_born,
             muted,
         })
     }
 }
+
+/// Width of a deadline in the `earlier` cell.
+const DEADLINE_LEN: usize = size_of::<i64>();
+
+/// Width of one secret with its deadline in the `earlier` cell.
+const EARLIER_ENTRY_LEN: usize = DEADLINE_LEN + RENDEZVOUS_SECRET_LEN;
 
 /// One row of `card_secrets`, opened.
 struct CardRow {
@@ -1084,12 +1247,12 @@ mod tests {
         assert!(held.card_born);
 
         assert!(
-            !s.rendezvous_rekey_done(&PEER, &K3, 5).unwrap(),
+            !s.rendezvous_rekey_done(&PEER, &K3, None, 5).unwrap(),
             "an answer to another offer moved the pair"
         );
         assert_eq!(current(&s, &PEER), Some(K1));
 
-        assert!(s.rendezvous_rekey_done(&PEER, &K2, 5).unwrap());
+        assert!(s.rendezvous_rekey_done(&PEER, &K2, None, 5).unwrap());
         let held = s.rendezvous_get(&PEER).unwrap().unwrap();
         assert_eq!(*held.current, K2);
         assert_eq!(
@@ -1099,7 +1262,10 @@ mod tests {
         );
         assert_eq!(held.pending, None);
         assert!(!held.card_born);
-        assert!(!s.rendezvous_rekey_done(&PEER, &K2, 6).unwrap(), "twice");
+        assert!(
+            !s.rendezvous_rekey_done(&PEER, &K2, None, 6).unwrap(),
+            "twice"
+        );
 
         assert_eq!(
             s.rendezvous_expire_replaced(5 + REPLACED_SECRET_GRACE_MS - 1)
@@ -1153,6 +1319,87 @@ mod tests {
         assert!(s.rendezvous_rekey_accept(&PEER, &K2, &K3, 4).unwrap());
         let held = s.rendezvous_get(&PEER).unwrap().unwrap();
         assert_eq!((*held.current, held.candidate.map(|c| *c)), (K3, Some(K2)));
+    }
+
+    fn kept(s: &Store, peer: &[u8; ADDRESS_LEN]) -> Vec<[u8; RENDEZVOUS_SECRET_LEN]> {
+        let held = s.rendezvous_get(peer).unwrap().unwrap();
+        held.kept().map(|k| **k).collect()
+    }
+
+    /// TASK-918: a contact restored by mistake from an old backup, on the
+    /// card's secret, and then from a newer one, on the secret the pair had
+    /// since. The pair is found on both, and on the old one once more.
+    #[test]
+    fn an_older_copy_then_a_newer_one_both_find_the_contact() {
+        let s = store();
+        s.rendezvous_set_from_card(&PEER, &K1, 1).unwrap();
+        assert!(s.rendezvous_rekey_accept(&PEER, &K1, &K2, 2).unwrap());
+
+        assert!(s.rendezvous_rekey_accept(&PEER, &K1, &K3, 3).unwrap());
+        assert_eq!(current(&s, &PEER), Some(K3));
+        assert_eq!(kept(&s, &PEER), vec![K1, K2]);
+
+        let k4 = [0x54; RENDEZVOUS_SECRET_LEN];
+        assert!(
+            s.rendezvous_rekey_accept(&PEER, &K2, &k4, 4).unwrap(),
+            "the newer backup's secret was dropped"
+        );
+        assert_eq!(kept(&s, &PEER), vec![K2, K3, K1]);
+
+        let k5 = [0x55; RENDEZVOUS_SECRET_LEN];
+        assert!(s.rendezvous_rekey_offer(&PEER, &k5).unwrap());
+        assert!(s.rendezvous_rekey_done(&PEER, &k5, Some(&K1), 5).unwrap());
+        assert_eq!(
+            kept(&s, &PEER),
+            vec![K1, k4, K2, K3],
+            "the secret the contact was found on comes first"
+        );
+
+        // No more than the candidate and `EARLIER_SECRETS_MAX`, oldest out.
+        let k6 = [0x56; RENDEZVOUS_SECRET_LEN];
+        assert!(s.rendezvous_rekey_accept(&PEER, &k5, &k6, 6).unwrap());
+        assert_eq!(kept(&s, &PEER), vec![k5, K1, k4, K2]);
+    }
+
+    /// TASK-918: each kept secret goes at its own time; a revoked public
+    /// card's goes at once, and a contact deleted or added anew keeps none.
+    #[test]
+    fn each_replaced_secret_keeps_its_own_deadline() {
+        const DAY: i64 = 24 * 3600 * 1000;
+        let k4 = [0x54; RENDEZVOUS_SECRET_LEN];
+        let moved = || {
+            let s = store();
+            s.public_card_set(&K1, 0).unwrap();
+            assert!(s.card_secret_adopt(&K1, &PEER, 0).unwrap());
+            assert!(s.rendezvous_rekey_accept(&PEER, &K1, &K2, 0).unwrap());
+            assert!(s.rendezvous_rekey_accept(&PEER, &K2, &K3, DAY).unwrap());
+            assert!(s.rendezvous_rekey_accept(&PEER, &K3, &k4, 2 * DAY).unwrap());
+            assert_eq!(kept(&s, &PEER), vec![K3, K2, K1], "scene");
+            s
+        };
+
+        let s = moved();
+        let at = |day: i64| day * DAY + REPLACED_SECRET_GRACE_MS;
+        assert_eq!(s.rendezvous_expire_replaced(at(0) - 1).unwrap(), 0);
+        assert_eq!(s.rendezvous_expire_replaced(at(0)).unwrap(), 1);
+        assert_eq!(kept(&s, &PEER), vec![K3, K2]);
+        assert_eq!(s.rendezvous_expire_replaced(at(1)).unwrap(), 1);
+        assert_eq!(kept(&s, &PEER), vec![K3]);
+        assert_eq!(s.rendezvous_expire_replaced(at(2)).unwrap(), 1);
+        assert!(kept(&s, &PEER).is_empty());
+        assert_eq!(current(&s, &PEER), Some(k4));
+
+        let s = moved();
+        assert!(s.card_secret_revoke(&K1).unwrap());
+        assert_eq!(kept(&s, &PEER), vec![K3, K2], "a revoked card is heard");
+
+        let s = moved();
+        s.rendezvous_set(&PEER, &K1, 3).unwrap();
+        assert!(kept(&s, &PEER).is_empty(), "the contact was added anew");
+        let s = moved();
+        assert!(s.rendezvous_forget(&PEER).unwrap());
+        s.rendezvous_set(&PEER, &K1, 3).unwrap();
+        assert!(kept(&s, &PEER).is_empty(), "the contact was deleted");
     }
 
     #[test]

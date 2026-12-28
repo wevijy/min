@@ -1932,11 +1932,12 @@ enum AfterRestore {
 /// a text each way and the pair moves to a secret of its own. Then the holder
 /// is put back on the card's secret, as a restore from a backup taken before
 /// its first Link leaves it, and the Links of the first exchange are let
-/// die. Returns the texts the holder and the owner received after that.
+/// die. All that `times` times over, always from the same backup. Returns
+/// the texts the holder and the owner received after each restore.
 ///
 /// The simulator restores the pair's secret only: a real restore also drops
 /// the 1:1 session (TASK-409), which this scene keeps.
-async fn restored_round(after: AfterRestore) -> (u32, u32) {
+async fn restored_round(after: AfterRestore, times: u64) -> Vec<(u32, u32)> {
     const OWNER: NodeId = NodeId(2);
     /// Long enough for the Links of the first exchange to be gone.
     const AGAIN_MS: u64 = 20 * 60_000;
@@ -1949,17 +1950,32 @@ async fn restored_round(after: AfterRestore) -> (u32, u32) {
             payload_bytes: 64,
         },
     };
-    let again = SEND_AT_MS + AGAIN_MS;
-    let later = match after {
-        AfterRestore::RestoredFirst => vec![
-            send(again, SENDER, OWNER),
-            send(again + TEXT_GAP_MS, OWNER, SENDER),
-        ],
-        AfterRestore::OtherFirst => vec![
-            send(again, OWNER, SENDER),
-            send(again + TEXT_GAP_MS, SENDER, OWNER),
-        ],
-        AfterRestore::OtherOnly => vec![send(again, OWNER, SENDER)],
+    let round = |n: u64| {
+        let again = SEND_AT_MS + (n + 1) * AGAIN_MS;
+        // The holder is away while it is restored: a restore is a new
+        // process, and no Link of the exchange before outlives the absence.
+        let mut events = vec![
+            ScheduledEvent {
+                at_ms: RESTORE_AT_MS + n * AGAIN_MS,
+                action: ScheduledAction::NodeOffline { id: SENDER },
+            },
+            ScheduledEvent {
+                at_ms: again - TEXT_GAP_MS,
+                action: ScheduledAction::NodeOnline { id: SENDER },
+            },
+        ];
+        events.extend(match after {
+            AfterRestore::RestoredFirst => vec![
+                send(again, SENDER, OWNER),
+                send(again + TEXT_GAP_MS, OWNER, SENDER),
+            ],
+            AfterRestore::OtherFirst => vec![
+                send(again, OWNER, SENDER),
+                send(again + TEXT_GAP_MS, SENDER, OWNER),
+            ],
+            AfterRestore::OtherOnly => vec![send(again, OWNER, SENDER)],
+        });
+        events
     };
     let scenario = Scenario {
         seed: 7,
@@ -1967,22 +1983,12 @@ async fn restored_round(after: AfterRestore) -> (u32, u32) {
         topology: Topology::Line,
         default_link: LinkModel::preset_tcp_lan(),
         link_overrides: Vec::new(),
-        // The holder is away while it is restored: a restore is a new
-        // process, and no Link of the first exchange outlives the absence.
         schedule: [
             send(SEND_AT_MS, SENDER, OWNER),
             send(SEND_AT_MS + TEXT_GAP_MS, OWNER, SENDER),
-            ScheduledEvent {
-                at_ms: RESTORE_AT_MS,
-                action: ScheduledAction::NodeOffline { id: SENDER },
-            },
-            ScheduledEvent {
-                at_ms: again - TEXT_GAP_MS,
-                action: ScheduledAction::NodeOnline { id: SENDER },
-            },
         ]
         .into_iter()
-        .chain(later)
+        .chain((0..times).flat_map(round))
         .collect(),
         medium: None,
         propagation: None,
@@ -2031,17 +2037,23 @@ async fn restored_round(after: AfterRestore) -> (u32, u32) {
 
     let restore = async {
         tokio::time::sleep(Duration::from_millis(RESTORE_AT_MS)).await;
-        holder.send(from_card()).await.expect("restore accepted");
+        for _ in 0..times {
+            holder.send(from_card()).await.expect("restore accepted");
+            tokio::time::sleep(Duration::from_millis(AGAIN_MS)).await;
+        }
     };
-    let (mut before, mut got) = ((0, 0), (0, 0));
+    let mut got = vec![(0, 0); 1 + usize::try_from(times).expect("a few")];
     let started = tokio::time::Instant::now();
     let watch = async {
         while let Some((node, _, ev)) = run.next_event().await {
             if !matches!(ev, NodeEvent::LxmfReceived { .. }) {
                 continue;
             }
-            let restored = started.elapsed() >= Duration::from_millis(RESTORE_AT_MS);
-            let count = if restored { &mut got } else { &mut before };
+            let past = started
+                .elapsed()
+                .checked_sub(Duration::from_millis(RESTORE_AT_MS));
+            let restores = past.map_or(0, |t| 1 + t.as_secs() / (AGAIN_MS / 1_000));
+            let count = &mut got[usize::try_from(restores.min(times)).expect("a few")];
             if node == SENDER {
                 count.0 += 1;
             } else if node == OWNER {
@@ -2051,10 +2063,14 @@ async fn restored_round(after: AfterRestore) -> (u32, u32) {
     };
     // The other end tries the pair's own secret first, twice over (a
     // restore request, then a plain one), before it turns to the card's.
-    let window = 4 * WINDOW + Duration::from_millis(AGAIN_MS + TEXT_GAP_MS);
+    let window = 4 * WINDOW + Duration::from_millis(times * AGAIN_MS + TEXT_GAP_MS);
     let _ = tokio::join!(restore, tokio::time::timeout(window, watch));
     run.shutdown().await;
-    assert_eq!(before, (1, 1), "scene: the first exchange, {after:?}");
+    assert_eq!(
+        got.remove(0),
+        (1, 1),
+        "scene: the first exchange, {after:?}"
+    );
     got
 }
 
@@ -2070,10 +2086,32 @@ async fn a_restored_end_finds_its_contact_again() {
         (AfterRestore::OtherFirst, (1, 1)),
         (AfterRestore::OtherOnly, (1, 0)),
     ] {
-        let got = restored_round(after).await;
+        let got = restored_round(after, 1).await;
         assert_eq!(
-            got, texts,
+            got,
+            vec![texts],
             "texts the holder and the owner received after the restore, {after:?}"
+        );
+    }
+}
+
+/// TASK-918. The same backup restored three times: each time the pair moves
+/// to a new secret, and the one in the backup must stay among those the
+/// other end keeps hearing. Not with a restored end that stays silent: the
+/// other asks on an earlier secret only after a Link nobody answered, not
+/// after a path request nobody answered (TASK-919).
+#[tokio::test(start_paused = true)]
+async fn a_copy_restored_twice_finds_its_contact_both_times() {
+    for (after, texts) in [
+        (AfterRestore::RestoredFirst, (1, 1)),
+        (AfterRestore::OtherFirst, (1, 1)),
+    ] {
+        let got = restored_round(after, 3).await;
+        println!("TASK-918 {after:?}: {got:?}");
+        assert_eq!(
+            got,
+            vec![texts; 3],
+            "texts the holder and the owner received after each restore, {after:?}"
         );
     }
 }

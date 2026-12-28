@@ -28,7 +28,9 @@ use min_crypto::rendezvous::{
     FIRST_CONTACT_PERIOD,
 };
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
-use min_store::rendezvous::{one_time_card_expired, RendezvousSecrets, CARD_SECRETS_MAX};
+use min_store::rendezvous::{
+    one_time_card_expired, RendezvousSecrets, CARD_SECRETS_MAX, EARLIER_SECRETS_MAX,
+};
 use tokio::time::Instant;
 
 use crate::clock::Clock;
@@ -129,9 +131,9 @@ struct Sought {
     /// A `LinkRequest` waits for the answer; `false` when only a packet
     /// outside a Link asked (TASK-602).
     for_link: bool,
-    /// TASK-595: the address is derived from the secret the pair keeps
-    /// beside its current one, not from the current.
-    beside: bool,
+    /// TASK-595: the address is derived from a secret the pair keeps beside
+    /// its current one ([`secret_of`]), not from the current.
+    beside: Option<usize>,
     /// TASK-860: only the direct neighbours were asked. Such a request
     /// stands in for no other: a message still has its own sent everywhere.
     near_only: bool,
@@ -166,10 +168,21 @@ impl HeardClock {
 /// TASK-871: one way to look for a contact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Way {
-    /// TASK-595: on the secret the pair keeps beside its current one.
-    beside: bool,
+    /// TASK-595: on a secret the pair keeps beside its current one
+    /// ([`secret_of`]).
+    beside: Option<usize>,
     /// The period of the address.
     period: u64,
+}
+
+/// The secret of the pair a search takes: the current one, or the one at
+/// `beside` among those kept beside it ([`RendezvousSecrets::kept`]). `None`
+/// when that one is kept no more.
+fn secret_of(secrets: &RendezvousSecrets, beside: Option<usize>) -> Option<&RendezvousSecret> {
+    match beside {
+        None => Some(&secrets.current),
+        Some(at) => secrets.kept().nth(at),
+    }
 }
 
 /// TASK-604: where a Link to a contact of a pair with a secret is asked.
@@ -485,6 +498,7 @@ impl Rendezvous {
             RendezvousSecrets {
                 current: secret,
                 candidate: None,
+                earlier: Vec::new(),
                 pending: None,
                 card_born,
                 muted: false,
@@ -534,6 +548,7 @@ impl Rendezvous {
                 if held.candidate.as_ref() == Some(&secret) {
                     held.candidate = None;
                 }
+                held.earlier.retain(|kept| *kept != secret);
                 if held.current == secret {
                     held.muted = true;
                 }
@@ -583,9 +598,10 @@ impl Rendezvous {
         !self.forgot(peer)
             && (self.public_card.as_ref() == Some(secret)
                 || self.holds_live_card(secret)
-                || self.secrets.get(peer).is_some_and(|held| {
-                    held.current == *secret || held.candidate.as_ref() == Some(secret)
-                }))
+                || self
+                    .secrets
+                    .get(peer)
+                    .is_some_and(|held| held.holds(secret)))
     }
 
     /// TASK-620: [`Self::adopt_card`] while the store is locked, from what
@@ -608,7 +624,10 @@ impl Rendezvous {
         self.cards.retain(|card| card.secret != *secret);
         match self.secrets.get_mut(&peer) {
             Some(held) if held.current != *secret => {
-                held.candidate = Some(secret.clone());
+                let displaced = held.candidate.replace(secret.clone());
+                held.earlier.splice(..0, displaced);
+                held.earlier.retain(|kept| *kept != *secret);
+                held.earlier.truncate(EARLIER_SECRETS_MAX);
                 self.rebuild();
             }
             _ => self.insert(peer, secret.clone(), true),
@@ -759,7 +778,7 @@ impl Rendezvous {
     /// TASK-871: the ways to look for `peer`, in the order they are tried:
     /// by its clock; by this node's, when the two differ — the contact may
     /// have set its clock right since; without a clock, while the pair lives
-    /// on a card's secret ([`FIRST_CONTACT_PERIOD`]); and on the secret kept
+    /// on a card's secret ([`FIRST_CONTACT_PERIOD`]); and on each secret kept
     /// beside the current one.
     fn ways(&self, peer: &[u8; ADDRESS_LEN]) -> Vec<Way> {
         let Some(secrets) = self.secrets.get(peer) else {
@@ -768,16 +787,14 @@ impl Rendezvous {
         let by_peer = speaking_period(self.clock_of(peer));
         let by_own = speaking_period(self.clock.unix_secs());
         let way = |beside, period| Way { beside, period };
-        let mut ways = vec![way(false, by_peer)];
+        let mut ways = vec![way(None, by_peer)];
         if by_own != by_peer {
-            ways.push(way(false, by_own));
+            ways.push(way(None, by_own));
         }
         if secrets.card_born {
-            ways.push(way(false, FIRST_CONTACT_PERIOD));
+            ways.push(way(None, FIRST_CONTACT_PERIOD));
         }
-        if secrets.candidate.is_some() {
-            ways.push(way(true, by_peer));
-        }
+        ways.extend((0..secrets.kept().count()).map(|at| way(Some(at), by_peer)));
         ways
     }
 
@@ -792,7 +809,9 @@ impl Rendezvous {
     /// it is looked for, on the pair's current secret.
     fn period_to(&self, peer: &[u8; ADDRESS_LEN]) -> Option<u64> {
         match self.way(peer)? {
-            Way { beside: true, .. } => Some(self.ways(peer).first()?.period),
+            Way {
+                beside: Some(_), ..
+            } => Some(self.ways(peer).first()?.period),
             way => Some(way.period),
         }
     }
@@ -808,7 +827,7 @@ impl Rendezvous {
         let Some(secrets) = self.secrets.get(peer) else {
             return;
         };
-        if way.beside {
+        if way.beside.is_some() {
             return;
         }
         let addr = memo_addr(&self.memo, &secrets.current, peer, way.period);
@@ -819,7 +838,11 @@ impl Rendezvous {
         if !silent {
             return;
         }
-        let plain = self.ways(peer).iter().filter(|way| !way.beside).count();
+        let plain = self
+            .ways(peer)
+            .iter()
+            .filter(|way| way.beside.is_none())
+            .count();
         let turn = self.turn.get(peer).copied().unwrap_or(0);
         self.turn.insert(*peer, (turn + 1) % plain.max(1));
         // The next round asks this address anew.
@@ -897,7 +920,7 @@ impl Rendezvous {
 
     /// The secret of the pair with `peer` that gives `addr` as an address
     /// `peer` listens on in a period near now, and that period. The current
-    /// secret first, then the one kept beside it.
+    /// secret first, then those kept beside it.
     fn secret_at(
         &self,
         peer: &[u8; ADDRESS_LEN],
@@ -905,7 +928,7 @@ impl Rendezvous {
     ) -> Option<(&RendezvousSecret, u64)> {
         let secrets = self.secrets.get(peer)?;
         std::iter::once(&secrets.current)
-            .chain(secrets.candidate.as_ref())
+            .chain(secrets.kept())
             .find_map(|secret| {
                 self.periods_of(peer)
                     .find(|period| memo_addr(&self.memo, secret, peer, *period) == *addr)
@@ -1011,7 +1034,7 @@ impl Rendezvous {
             (!secrets.muted)
                 .then_some(&secrets.current)
                 .into_iter()
-                .chain(secrets.candidate.as_ref())
+                .chain(secrets.kept())
                 .chain(secrets.pending.as_ref())
         });
         self.cards
@@ -1066,10 +1089,7 @@ impl Rendezvous {
         self.turn_on_silence(peer, now, in_flight);
         let Way { beside, period } = self.way(peer)?;
         let secrets = self.secrets.get(peer)?;
-        let secret = match &secrets.candidate {
-            Some(kept) if beside => kept,
-            _ => &secrets.current,
-        };
+        let secret = secret_of(secrets, beside)?;
         let addr = memo_addr(&self.memo, secret, peer, period);
         self.sought
             .retain(|_, s| now.duration_since(s.asked_at) < 2 * RENDEZVOUS_PATH_TTL);
@@ -1101,7 +1121,7 @@ impl Rendezvous {
     /// are capped, and a contact past its cap is silent. `None` on the secret
     /// kept beside the current one: only a Link asks there.
     pub fn just_found(&self, peer: &[u8; ADDRESS_LEN], fresh: Duration) -> Option<Found> {
-        if self.way(peer)?.beside {
+        if self.way(peer)?.beside.is_some() {
             return None;
         }
         let Dial { addr, key } = self.dial(peer)?;
@@ -1129,11 +1149,8 @@ impl Rendezvous {
         let asked = ways
             .iter()
             .position(|way| {
-                let secret = match &secrets.candidate {
-                    Some(kept) if way.beside => kept,
-                    _ => &secrets.current,
-                };
-                memo_addr(&self.memo, secret, peer, way.period) == *addr
+                secret_of(secrets, way.beside)
+                    .is_some_and(|secret| memo_addr(&self.memo, secret, peer, way.period) == *addr)
             })
             .unwrap_or(0);
         self.turn.insert(*peer, (asked + 1) % ways.len());
@@ -1173,7 +1190,7 @@ impl Rendezvous {
                 period,
                 asked_at: now,
                 for_link: false,
-                beside: false,
+                beside: None,
                 near_only: false,
             },
         );
@@ -1225,7 +1242,7 @@ impl Rendezvous {
                 period,
                 asked_at: now,
                 for_link,
-                beside: false,
+                beside: None,
                 near_only: false,
             },
         );
@@ -1259,7 +1276,7 @@ impl Rendezvous {
                 period,
                 asked_at: now,
                 for_link,
-                beside: false,
+                beside: None,
                 near_only: true,
             },
         );
@@ -1328,11 +1345,7 @@ impl Rendezvous {
 
     fn expected_key(&self, sought: &Sought) -> Option<[u8; RENDEZVOUS_KEY_LEN]> {
         let secrets = self.secrets.get(&sought.peer)?;
-        let secret = if sought.beside {
-            secrets.candidate.as_ref()?
-        } else {
-            &secrets.current
-        };
+        let secret = secret_of(secrets, sought.beside)?;
         Some(key(secret, &sought.peer, sought.period).public_bytes())
     }
 
@@ -1381,7 +1394,7 @@ impl Rendezvous {
             let heard = (!secrets.muted)
                 .then_some((&secrets.current, secrets.card_born))
                 .into_iter()
-                .chain(secrets.candidate.as_ref().map(|kept| (kept, true)))
+                .chain(secrets.kept().map(|kept| (kept, true)))
                 .chain(secrets.pending.as_ref().map(|next| (next, false)));
             for (secret, of_card) in heard {
                 let fixed = of_card.then_some((0, FIRST_CONTACT_PERIOD));
@@ -1906,6 +1919,41 @@ mod tests {
         store.lock();
         alice.load(&store);
         assert!(alice.has(&BOB), "a locked store does not empty the set");
+    }
+
+    /// TASK-918: every secret the pair moved off is listened on, and the
+    /// contact is sought on each in turn.
+    #[tokio::test(start_paused = true)]
+    async fn every_kept_secret_is_heard_and_sought() {
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        store.unlock([7; 32]);
+        store.rendezvous_set(&BOB, &[7; 32], 1).unwrap();
+        let now_ms = clock().unix_ms_i64();
+        for next in 8..=10 {
+            let link = [next - 1; 32];
+            let moved = store.rendezvous_rekey_accept(&BOB, &link, &[next; 32], now_ms);
+            assert!(moved.unwrap(), "scene");
+        }
+        let mut alice = Rendezvous::new(ALICE, clock());
+        alice.load(&store);
+        let t = rendezvous_period(T0);
+        for n in 7..=10 {
+            assert!(
+                alice.listens(&rendezvous_addr(&secret(n), &ALICE, t)),
+                "secret {n}"
+            );
+        }
+        for n in [10, 9, 8, 7, 10] {
+            let addr = rendezvous_addr(&secret(n), &BOB, t);
+            assert_eq!(
+                alice.seek(&BOB, Duration::ZERO),
+                Some(Seek::Ask(addr)),
+                "secret {n}"
+            );
+            let bobs = key(&secret(n), &BOB, t).public_bytes();
+            assert_eq!(alice.expects(&addr, &bobs), Some(true));
+            alice.unanswered(&BOB, &addr);
+        }
     }
 
     /// TASK-595: a Link on the pair's current secret nobody answered turns

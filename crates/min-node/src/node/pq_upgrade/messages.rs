@@ -497,7 +497,7 @@ fn pair_admits(
         // holds it, whatever became of its answer.
         match state
             .store
-            .rendezvous_rekey_done(&peer, &pair.secret, clock.unix_ms_i64())
+            .rendezvous_rekey_done(&peer, &pair.secret, None, clock.unix_ms_i64())
         {
             Ok(true) => {
                 state.link_pq.rekeys.remove(&peer);

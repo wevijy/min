@@ -309,7 +309,7 @@ pub(crate) struct MemorySidecars {
 
 /// Last migration number. Tests check against it rather than a literal —
 /// otherwise every new migration would edit a dozen `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 83;
+pub const LATEST_SCHEMA_VERSION: i64 = 84;
 
 /// Address width that `0021_address_width_cutover.sql` was written for.
 ///
@@ -485,6 +485,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (81, include_str!("migrations/0081_held_reactions.sql")),
     (82, include_str!("migrations/0082_peer_clock.sql")),
     (83, include_str!("migrations/0083_chat_order.sql")),
+    (84, include_str!("migrations/0084_earlier_secrets.sql")),
 ];
 
 /// DB file permissions. `messages.db` without a DEK keeps message bodies
