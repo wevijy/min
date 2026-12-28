@@ -470,16 +470,20 @@ struct DropFilter {
 struct DropHook {
     ctx: PktCtx,
     to: Option<NodeId>,
+    over: Option<InterfaceKind>,
     remaining: usize,
 }
 
 impl SimNetInner {
     /// Consume one packet with the hook, if it fits.
-    fn take_injected_drop(&mut self, ctx: Option<PktCtx>, target: NodeId) -> bool {
+    fn take_injected_drop(&mut self, ctx: Option<PktCtx>, (target, kind): Hop) -> bool {
         let Some(hook) = self.drop_hook.as_mut() else {
             return false;
         };
-        if ctx != Some(hook.ctx) || hook.to.is_some_and(|to| to != target) {
+        if ctx != Some(hook.ctx)
+            || hook.to.is_some_and(|to| to != target)
+            || hook.over.is_some_and(|over| over != kind)
+        {
             return false;
         }
         hook.remaining -= 1;
@@ -594,6 +598,7 @@ impl SimNet {
         self.inner.lock().expect("SimNet mutex poisoned").drop_hook = Some(DropHook {
             ctx,
             to: None,
+            over: None,
             remaining: 1,
         });
     }
@@ -605,6 +610,19 @@ impl SimNet {
         self.inner.lock().expect("SimNet mutex poisoned").drop_hook = Some(DropHook {
             ctx,
             to: Some(to),
+            over: None,
+            remaining: count,
+        });
+    }
+
+    /// TASK-911: drop the next `count` packets with this `ctx` that cross an
+    /// edge over `kind`; the same packet on another edge is untouched.
+    pub fn drop_pkts_over_with_ctx(&self, kind: InterfaceKind, ctx: PktCtx, count: usize) {
+        assert!(count > 0, "a hook on zero packets is not a hook");
+        self.inner.lock().expect("SimNet mutex poisoned").drop_hook = Some(DropHook {
+            ctx,
+            to: None,
+            over: Some(kind),
             remaining: count,
         });
     }
@@ -1443,7 +1461,7 @@ impl SimNet {
             return;
         }
         // `SYNC-IDENTIFY-RETRY`: a targeted drop, not tied to `LinkModel.loss`.
-        if inner.take_injected_drop(meta.ctx, target)
+        if inner.take_injected_drop(meta.ctx, (target, kind))
             || inner.filtered_out(from, (target, kind), &frame.bytes)
         {
             drop_with(inner, PktOutcome::Loss);
@@ -1590,7 +1608,7 @@ impl SimNet {
         }
         // `SYNC-IDENTIFY-RETRY`: targeted drop, not tied to `LinkModel.loss`.
         let injected_drop =
-            inner.take_injected_drop(meta.ctx, target) || inner.filtered_out(from, hop, &bytes);
+            inner.take_injected_drop(meta.ctx, hop) || inner.filtered_out(from, hop, &bytes);
         let loss_p = link.loss.packet_loss_p(bytes.len());
         let lost = injected_drop || inner.rng.random_bool(loss_p.clamp(0.0, 1.0));
         let (reordered, jitter, copies) = if lost {

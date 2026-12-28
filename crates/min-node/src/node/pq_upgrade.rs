@@ -162,6 +162,9 @@ pub(super) fn responder_facts(
 /// refusal is reported here so that every way of refusing an attempt is
 /// counted and named in one place.
 ///
+/// `via` is the one connection the LinkRequest goes to; `None`, or one that
+/// cannot be reached, asks every neighbour.
+///
 /// The outcome is returned as well as reported: `PROP-PEER-PQ-CHANNEL` is
 /// asked for a session and has to answer with a name, and the events go
 /// outside the loop.
@@ -169,6 +172,7 @@ pub(super) fn responder_facts(
 pub(super) async fn open_pq_link<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
     leg: PqLeg,
+    via: Option<min_transport::TransportAddr>,
     facts: Result<ResponderFacts, LinkPqFailure>,
     clock: Clock,
     my_lxmf_dest: &Destination,
@@ -243,7 +247,16 @@ pub(super) async fn open_pq_link<T: Transport>(
         .and_then(|_| state.rendezvous.dial(&dest_hash))
         .and_then(|dial| state.rendezvous.pair_at(&dest_hash, &dial.addr));
     let link_id = built.pending.expected_link_id;
-    transport.broadcast(built.lr.to_bytes()).await;
+    let lr = built.lr.to_bytes();
+    // TASK-911: asked over every connection, the Link is bound where the
+    // request comes first, and that may be the slow one the pull is leaving.
+    let asked = match via {
+        Some(addr) => transport.try_send_to(addr, lr.clone()).await.is_ok(),
+        None => false,
+    };
+    if !asked {
+        transport.broadcast(lr).await;
+    }
     if let Some(mask) = mask {
         // A mask outlives its upgrade by nothing: the ones whose Link is
         // neither asked nor in flight are dropped here.

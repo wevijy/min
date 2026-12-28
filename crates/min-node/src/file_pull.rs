@@ -451,6 +451,8 @@ struct MovedTo {
     at: Instant,
     /// How many times it has.
     moves: u32,
+    /// The Link of the last move is not asked for yet.
+    unasked: bool,
 }
 
 impl FilePulls {
@@ -880,10 +882,22 @@ impl FilePulls {
             }
             _ => 0,
         };
-        let moves = before.saturating_add(1);
-        self.moved_to
-            .insert(file_id, MovedTo { to, at: now, moves });
+        let moved = MovedTo {
+            to,
+            at: now,
+            moves: before.saturating_add(1),
+            unasked: true,
+        };
+        self.moved_to.insert(file_id, moved);
         self.end(link_id, None)
+    }
+
+    /// TASK-911: where the LinkRequest of the move [`Self::end_to_move`] made
+    /// goes, and nowhere else. Once per move: a request that got no answer
+    /// there is asked again of every neighbour.
+    pub fn take_move(&mut self, file_id: &[u8; FILE_ID_LEN]) -> Option<TransportAddr> {
+        let moved = self.moved_to.get_mut(file_id)?;
+        std::mem::take(&mut moved.unasked).then_some(moved.to)
     }
 
     /// TASK-856: the connection at `addr` is gone; a pull may move to it

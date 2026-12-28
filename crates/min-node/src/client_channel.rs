@@ -131,6 +131,9 @@ pub enum ClientLeg {
         file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],
         /// `peer` is the holder node, not the sender.
         from_holder: bool,
+        /// TASK-911: the pull moves to this connection of `peer`: its
+        /// LinkRequest goes there alone. `None` asks every neighbour.
+        via: Option<min_transport::TransportAddr>,
     },
     /// TASK-336: `file_id` is uploaded onto `node`, the propagation node
     /// named in its reference, once the client Link is post-quantum.
@@ -177,6 +180,14 @@ impl ClientLeg {
                 | Self::Upload { unnamed: true, .. }
                 | Self::Carry { unnamed: true, .. }
         )
+    }
+
+    /// TASK-911: the one connection this leg's LinkRequest goes to.
+    pub fn via(&self) -> Option<min_transport::TransportAddr> {
+        match self {
+            Self::FilePull { via, .. } => *via,
+            _ => None,
+        }
     }
 
     /// The upgrade this action rides on: the storage node's

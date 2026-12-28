@@ -144,6 +144,7 @@ pub(super) async fn on_command<T: Transport>(
             let _ = super::pq_upgrade::open_pq_link(
                 dest_hash,
                 leg,
+                None,
                 facts,
                 clock,
                 my_lxmf_dest,

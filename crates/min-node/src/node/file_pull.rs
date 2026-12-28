@@ -554,6 +554,7 @@ pub(super) async fn start_pulls<T: Transport>(
             peer: source,
             file_id: t.file_id,
             from_holder,
+            via: state.file_pulls.take_move(&t.file_id),
         };
         let facts = super::pq_upgrade::responder_facts(
             &source,
@@ -1284,9 +1285,10 @@ pub(super) async fn drive<T: Transport>(
 /// there. Its Link closes with `LINKCLOSE`, and the segment it was on is
 /// asked again from its start on a new Link: the pull resumes from the
 /// store as after any ended Link, without a failure's pause. The new
-/// LinkRequest goes to every neighbour, and the peer's answer comes over
-/// Wi-Fi first, so the new Link is bound there (measured:
-/// `transfer_wifi_midway_sim`). The same Link is not moved (the same
+/// LinkRequest goes to the peer's Wi-Fi address alone (TASK-911: sent to
+/// every neighbour, it came over Bluetooth first on the phones, and the new
+/// Link was bound there); without an answer the next one goes to every
+/// neighbour (measured: `transfer_wifi_midway_sim`). The same Link is not moved (the same
 /// `link_id` would then show on both connections and tie them together).
 /// TASK-911: a new Link that came up on Bluetooth again, because Wi-Fi was
 /// deaf just then, moves once more after a growing pause

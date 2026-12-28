@@ -16,11 +16,11 @@
 //! - `wifi_midway_gone`: as `wifi_midway`, and once B holds three quarters
 //!   the Wi-Fi edge stops carrying, heard gone after AutoInterface's
 //!   peering timeout;
-//! - `wifi_midway_laggy`, `wifi_midway_always_laggy` (TASK-911): as
-//!   `wifi_midway`, but the Wi-Fi edge comes up slower than Bluetooth
-//!   ([`LAG_MS`]), so the Link of the move is bound to Bluetooth; in the
-//!   first it is itself again [`LAGGY_FOR_MS`] later, and nobody hears of a
-//!   break.
+//! - `wifi_midway_slow` (TASK-911): as `wifi_midway`, but the Wi-Fi edge
+//!   takes longer than the Bluetooth one ([`LAG_MS`]);
+//! - `wifi_midway_deaf`, `wifi_midway_always_deaf` (TASK-911): the Wi-Fi edge
+//!   loses the first LinkRequests put on it ([`DEAF_FOR`]), or all of them,
+//!   and nobody hears of a break.
 //!
 //! No medium: one medium per scene, and the scene has two kinds of edge, so
 //! each edge is its preset alone (as the `mixed` row of
@@ -73,9 +73,12 @@ const DEADLINE: Duration = Duration::from_secs(3 * 3_600);
 const WIFI_DELAY_CEIL_MS: u64 = 15;
 
 /// TASK-911: the latency of a Wi-Fi edge that loses the race to Bluetooth.
-const LAG_MS: u64 = 400;
-/// TASK-911: how long the Wi-Fi edge of `wifi_midway_laggy` stays so.
-const LAGGY_FOR_MS: u64 = 15_000;
+/// On the phones (2026-12-28) the LinkRequest came over Wi-Fi 139 ms after
+/// the same one over Bluetooth.
+const LAG_MS: u64 = 140;
+/// TASK-911: the LinkRequests the Wi-Fi edge of `wifi_midway_deaf` loses: the
+/// move's own, and the copy of the one asked everywhere after it.
+const DEAF_FOR: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Arm {
@@ -83,8 +86,9 @@ enum Arm {
     WifiMidway,
     WifiFromStart,
     WifiMidwayGone,
-    WifiMidwayLaggy,
-    WifiMidwayAlwaysLaggy,
+    WifiMidwaySlow,
+    WifiMidwayDeaf,
+    WifiMidwayAlwaysDeaf,
 }
 
 impl Arm {
@@ -92,10 +96,28 @@ impl Arm {
         !matches!(self, Self::BleOnly | Self::WifiFromStart)
     }
 
+    /// Whether a part delivered after `delay_ms` crossed the Wi-Fi edge.
+    fn over_wifi(self, delay_ms: u64) -> bool {
+        if self == Self::WifiMidwaySlow {
+            delay_ms >= LAG_MS
+        } else {
+            delay_ms <= WIFI_DELAY_CEIL_MS
+        }
+    }
+
+    /// The LinkRequests the Wi-Fi edge loses.
+    fn deaf_for(self) -> Option<usize> {
+        match self {
+            Self::WifiMidwayDeaf => Some(DEAF_FOR),
+            Self::WifiMidwayAlwaysDeaf => Some(usize::MAX),
+            _ => None,
+        }
+    }
+
     /// The Wi-Fi edge as it comes up midway.
     fn midway_wifi(self) -> LinkModel {
         let mut wifi = LinkModel::preset_wifi_adhoc();
-        if matches!(self, Self::WifiMidwayLaggy | Self::WifiMidwayAlwaysLaggy) {
+        if self == Self::WifiMidwaySlow {
             wifi.latency_ms = LAG_MS;
         }
         wifi
@@ -107,8 +129,9 @@ impl Arm {
             Self::WifiMidway => "wifi_midway",
             Self::WifiFromStart => "wifi_from_start",
             Self::WifiMidwayGone => "wifi_midway_gone",
-            Self::WifiMidwayLaggy => "wifi_midway_laggy",
-            Self::WifiMidwayAlwaysLaggy => "wifi_midway_always_laggy",
+            Self::WifiMidwaySlow => "wifi_midway_slow",
+            Self::WifiMidwayDeaf => "wifi_midway_deaf",
+            Self::WifiMidwayAlwaysDeaf => "wifi_midway_always_deaf",
         }
     }
 }
@@ -177,7 +200,6 @@ async fn run_arm(arm: Arm, bytes: u64, seed: u64) -> Outcome {
     run.set_trace(trace_tx);
     let mut o = Outcome::default();
     let mut file = None;
-    let mut recovered = false;
     run.net.tap_wire();
     let _ = tokio::time::timeout(CONNECT_AT, async {
         while run.next_event().await.is_some() {}
@@ -216,18 +238,16 @@ async fn run_arm(arm: Arm, bytes: u64, seed: u64) -> Outcome {
                 FileTransferStatus::Progress { received, size, .. }
                     if arm.wifi_comes_midway() && o.wifi_ms.is_none() && 2 * received >= size =>
                 {
+                    if let Some(count) = arm.deaf_for() {
+                        run.net.drop_pkts_over_with_ctx(
+                            InterfaceKind::Auto,
+                            PktCtx::LinkRequest,
+                            count,
+                        );
+                    }
                     run.net
                         .connect_via(A, B, arm.midway_wifi(), InterfaceKind::Auto);
                     o.wifi_ms = Some(at_ms);
-                }
-                FileTransferStatus::Progress { .. }
-                    if arm == Arm::WifiMidwayLaggy
-                        && !recovered
-                        && o.wifi_ms.is_some_and(|w| at_ms >= w + LAGGY_FOR_MS) =>
-                {
-                    run.net
-                        .connect_via(A, B, LinkModel::preset_wifi_adhoc(), InterfaceKind::Auto);
-                    recovered = true;
                 }
                 FileTransferStatus::Progress { received, size, .. }
                     if arm == Arm::WifiMidwayGone
@@ -300,7 +320,7 @@ async fn run_arm(arm: Arm, bytes: u64, seed: u64) -> Outcome {
         } else {
             &mut o.parts_after
         };
-        if delay_ms <= WIFI_DELAY_CEIL_MS {
+        if arm.over_wifi(delay_ms) {
             side.1 += 1;
         } else {
             side.0 += 1;
@@ -380,8 +400,9 @@ async fn measure_transfer_wifi_midway() {
             Arm::WifiMidway,
             Arm::WifiFromStart,
             Arm::WifiMidwayGone,
-            Arm::WifiMidwayLaggy,
-            Arm::WifiMidwayAlwaysLaggy,
+            Arm::WifiMidwaySlow,
+            Arm::WifiMidwayDeaf,
+            Arm::WifiMidwayAlwaysDeaf,
         ] {
             let o = run_arm(arm, bytes, seed).await;
             println!("{}", line(arm, bytes, seed, &o));
@@ -468,37 +489,53 @@ async fn a_transfer_that_moved_to_wifi_outlives_the_wifi() {
     assert_eq!(o.same_content, Some(true), "{o:?}");
 }
 
-/// TASK-911: the Wi-Fi edge lags as the pull moves to it, and the new Link
-/// comes up on Bluetooth; Wi-Fi is itself again soon after, and its ends
-/// never hear a break. The pull moves once more, and parts cross Wi-Fi.
-/// Before the cure one move per connection was all, and the rest of the
-/// file went over Bluetooth.
+/// TASK-911: a Wi-Fi edge slower to answer than Bluetooth still takes the
+/// pull, at the first move: the LinkRequest of a move goes over Wi-Fi alone.
+/// Asked over both, as on the phones, the new Link was bound where the
+/// request came first, on Bluetooth. A part of this Wi-Fi edge takes at least
+/// [`LAG_MS`], and so do the few Bluetooth ones that waited in its queue.
+#[tokio::test(start_paused = true)]
+async fn a_transfer_moves_to_a_wifi_that_answers_after_bluetooth() {
+    let bytes = 18 * MIB;
+    let o = run_arm(Arm::WifiMidwaySlow, bytes, 1).await;
+    println!("{}", line(Arm::WifiMidwaySlow, bytes, 1, &o));
+    assert!(o.done_ms.is_some(), "the pull did not end: {o:?}");
+    assert_eq!(o.links, 2, "one move: {o:?}");
+    let (ble, wifi) = o.parts_after;
+    assert!(wifi > 9 * ble, "the rest took Bluetooth: {o:?}");
+    assert_eq!(o.same_content, Some(true), "{o:?}");
+}
+
+/// TASK-911: the Wi-Fi edge loses the LinkRequest as the pull moves to it,
+/// and the new Link comes up on Bluetooth; its ends never hear a break. The
+/// pull moves once more, and parts cross Wi-Fi. Before the cure one move per
+/// connection was all, and the rest of the file went over Bluetooth.
 #[tokio::test(start_paused = true)]
 async fn a_transfer_the_wifi_missed_once_moves_to_it_later() {
     let bytes = 18 * MIB;
-    let o = run_arm(Arm::WifiMidwayLaggy, bytes, 1).await;
-    println!("{}", line(Arm::WifiMidwayLaggy, bytes, 1, &o));
+    let o = run_arm(Arm::WifiMidwayDeaf, bytes, 1).await;
+    println!("{}", line(Arm::WifiMidwayDeaf, bytes, 1, &o));
     assert!(o.done_ms.is_some(), "the pull did not end: {o:?}");
     assert!(
-        o.parts_after.0 > 0,
+        o.parts_after.0 > 1_000,
         "control: the first move reached Wi-Fi at once: {o:?}"
     );
     assert!(o.parts_after.1 > 0, "the pull never reached Wi-Fi: {o:?}");
     assert_eq!(o.same_content, Some(true), "{o:?}");
 }
 
-/// TASK-911: a Wi-Fi edge that lags for good does not wear the pull out: the
-/// moves thin out, and the file arrives. The ~510 s after Wi-Fi came up hold
-/// four moves (at once, then after 60, 120 and 240 s), so five Links. Counted
-/// in Links and not in `served`, which also counts an advertisement sent
-/// again; in parts each move past the first cost ~1630, under one segment.
+/// TASK-911: a Wi-Fi edge deaf for good does not wear the pull out: the moves
+/// thin out, and the file arrives. The time after Wi-Fi came up holds four
+/// moves (at once, then after 60, 120 and 240 s), each a Link asked over
+/// Wi-Fi in vain and one that came up on Bluetooth. Counted in Links and not
+/// in `served`, which also counts an advertisement sent again.
 #[tokio::test(start_paused = true)]
 async fn a_wifi_that_never_takes_the_transfer_does_not_wear_it_out() {
     let bytes = 18 * MIB;
-    let o = run_arm(Arm::WifiMidwayAlwaysLaggy, bytes, 1).await;
-    println!("{}", line(Arm::WifiMidwayAlwaysLaggy, bytes, 1, &o));
+    let o = run_arm(Arm::WifiMidwayAlwaysDeaf, bytes, 1).await;
+    println!("{}", line(Arm::WifiMidwayAlwaysDeaf, bytes, 1, &o));
     assert!(o.done_ms.is_some(), "the pull did not end: {o:?}");
     assert!(o.parts_after.1 == 0, "control: Wi-Fi took it: {o:?}");
-    assert!((3..=5).contains(&o.links), "moves in a loop: {o:?}");
+    assert!((3..=9).contains(&o.links), "moves in a loop: {o:?}");
     assert_eq!(o.same_content, Some(true), "{o:?}");
 }

@@ -78,6 +78,7 @@ pub(super) async fn open<T: Transport>(
     match super::pq_upgrade::open_pq_link(
         node_dest,
         leg.pq_leg(),
+        leg.via(),
         facts,
         clock,
         my_lxmf_dest,
@@ -359,6 +360,7 @@ pub(super) fn note_failure(
             peer,
             file_id,
             from_holder,
+            ..
         } => {
             warn!(
                 link_id = %hex::encode(link_id),

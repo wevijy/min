@@ -707,8 +707,15 @@ fn a_pull_moves_to_the_same_connection_again_after_a_growing_pause() {
         pulls.end_to_move(&LINK, wifi(2), now).is_some(),
         "another one"
     );
+    assert_eq!(
+        pulls.take_move(&ID),
+        Some(wifi(2)),
+        "its request goes there"
+    );
+    assert_eq!(pulls.take_move(&ID), None, "and the next one everywhere");
     open(&mut pulls, now);
     assert!(pulls.end_to_move(&LINK, wifi(2), now).is_none());
+    assert_eq!(pulls.take_move(&ID), None, "no move, no request");
     pulls.forget_moves_to(&wifi(2));
     assert!(
         pulls.end_to_move(&LINK, wifi(2), now).is_some(),

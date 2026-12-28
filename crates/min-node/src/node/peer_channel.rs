@@ -60,6 +60,7 @@ pub(super) async fn acquire<T: Transport>(
     match super::pq_upgrade::open_pq_link(
         peer,
         PqLeg::Peer,
+        None,
         facts,
         clock,
         my_lxmf_dest,
