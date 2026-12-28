@@ -35,9 +35,13 @@ impl LinkRoutes {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The Link's packets go to `peer` from now on.
-    pub(crate) fn bind(&self, link_id: [u8; LINK_ID_LEN], peer: TransportAddr) {
-        self.lock().insert(link_id, Bound { peer, open: true });
+    /// The Link's packets go to `peer` from now on. True when the route had
+    /// been taken away ([`Self::loosen`]) and the first answer since came
+    /// from another address (TASK-914): the way before is likely dead.
+    pub(crate) fn bind(&self, link_id: [u8; LINK_ID_LEN], peer: TransportAddr) -> bool {
+        self.lock()
+            .insert(link_id, Bound { peer, open: true })
+            .is_some_and(|was| !was.open && !same_peer(&was.peer, &peer))
     }
 
     /// The Link's packets go to every neighbour until it is bound again. Its
@@ -90,6 +94,22 @@ pub(super) fn same_peer(bound: &TransportAddr, gone: &TransportAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TASK-914: with both ways alive the copy of an answer that comes second
+    /// moves nothing.
+    #[test]
+    fn only_the_first_answer_after_a_doubt_tells_of_a_move() {
+        let ble = |n| TransportAddr::Ble([n; 16]);
+        let link = [1; LINK_ID_LEN];
+        let routes = LinkRoutes::default();
+        assert!(!routes.bind(link, ble(1)), "a new Link");
+        assert!(!routes.bind(link, ble(2)), "no doubt before it");
+        routes.loosen(&link);
+        assert!(!routes.bind(link, ble(2)), "the way before answered");
+        assert!(!routes.bind(link, ble(1)), "the second copy");
+        routes.loosen(&link);
+        assert!(routes.bind(link, ble(2)), "another way answered");
+    }
     use std::net::{Ipv6Addr, SocketAddr};
 
     const LINK: [u8; LINK_ID_LEN] = [0x5A; LINK_ID_LEN];

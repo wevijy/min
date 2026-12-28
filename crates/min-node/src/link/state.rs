@@ -494,6 +494,9 @@ pub struct LinkRegistry {
     /// TASK-692: Links of ours confirmed narrowed, until the node takes them
     /// ([`Self::take_narrowed`]).
     narrowed: Vec<[u8; LINK_ID_LEN]>,
+    /// TASK-914: Links whose peer answered a probe from another address,
+    /// until the node takes them ([`Self::take_moved`]).
+    moved: Vec<[u8; LINK_ID_LEN]>,
     /// TASK-692: per peer, when its Link may next be raised again for a
     /// narrowed path, and the step that set it.
     narrow_backoff: HashMap<[u8; min_identity::ADDRESS_LEN], NarrowBackoff>,
@@ -656,6 +659,12 @@ impl LinkRegistry {
         let (_, mut links) = self.stranded.remove(at);
         links.retain(|link_id| self.sessions.contains_key(link_id));
         links
+    }
+
+    /// TASK-914: the Links whose peer answered from another address than the
+    /// one their packets went to before the probe; told once.
+    pub fn take_moved(&mut self) -> Vec<[u8; LINK_ID_LEN]> {
+        std::mem::take(&mut self.moved)
     }
 
     /// TASK-643: the neighbour `link_id` was bound to left and nothing has
@@ -1036,7 +1045,9 @@ impl LinkRegistry {
     pub fn note_inbound(&mut self, link_id: &[u8; 16], at: Instant) -> bool {
         if let Some(s) = self.sessions.get_mut(link_id) {
             if let Some(from) = self.inbound_from {
-                self.routes.bind(*link_id, from);
+                if self.routes.bind(*link_id, from) && !self.moved.contains(link_id) {
+                    self.moved.push(*link_id);
+                }
             }
             if let (LinkRole::Initiator, Some(from)) = (s.role, self.inbound_from) {
                 match self.inbound_hop_mtu {

@@ -1694,13 +1694,12 @@ pub async fn node_loop<T: Transport>(
                         &mut state,
                     )
                     .await;
-                    if stays {
-                        delivery::redrive_on_the_interface_left(
-                            &stranded,
-                            clock.unix_ms_i64(),
-                            &mut state,
-                        );
-                    }
+                    delivery::redrive_on_the_interface_left(
+                        &stranded,
+                        stays,
+                        clock.unix_ms_i64(),
+                        &mut state,
+                    );
                     pq_upgrade::give_up_on_lost_neighbour(
                         &stranded,
                         env.me,
@@ -1720,6 +1719,14 @@ pub async fn node_loop<T: Transport>(
                     recv::on_packet(from, packet, &env, &mut own_prekeys, &transport, &mut state)
                         .await;
                     state.link_registry.end_inbound();
+                    // TASK-914: what went to the address before is likely lost.
+                    let moved = state.link_registry.take_moved();
+                    delivery::redrive_on_the_interface_left(
+                        &moved,
+                        true,
+                        clock.unix_ms_i64(),
+                        &mut state,
+                    );
                     // TASK-692: a Link of ours whose path moved onto a
                     // narrower hop is raised again at that hop's MTU.
                     link_narrowed::raise_narrowed_again(

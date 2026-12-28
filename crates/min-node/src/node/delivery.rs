@@ -1266,21 +1266,29 @@ pub(super) fn redrive_sent_on_replaced_link(
     }
 }
 
-/// TASK-914: a neighbour left one interface and stays on another, and
-/// `links` ran through the one it left. What was sent before the loss was
-/// known went into that interface, its early retry ([`ack_wait`]) included,
-/// and the next retry stands at the 30 s deadline (33 s on two phones whose
-/// Wi-Fi went while Bluetooth held). The unanswered rows of a session still
-/// on such a Link are due now instead; the delivery tick, woken for them,
-/// raises the session on the interface that is left (TASK-643). A session
-/// relinked at the loss (TASK-739) is on no Link here and resends when it is
-/// back. A row that did arrive is a copy the peer drops by `msg_hash`; a
-/// Link loses its neighbour once, so a flapping interface costs at most one
-/// copy a Link.
+/// TASK-914: `links` ran through an interface that is lost, while the
+/// contact is reached over another. That is so when
+/// - the neighbour left, and its announces came by another address too
+///   (`stays`), or a neighbour that is left shows the contact
+///   ([`Nearby::shows`]): phones announce too seldom for the first to hold;
+/// - the peer answered a probe from another address before the loss was known
+///   (`LinkRegistry::take_moved`; the caller passes `stays`).
+///
+/// What was sent before that went into the lost interface, its early retry
+/// ([`ack_wait`]) included, and the next retry stands at the 30 s deadline:
+/// 33–42 s on two phones whose Wi-Fi went while Bluetooth held. The unanswered
+/// rows of a session still on such a Link are due now instead; the delivery
+/// tick, woken for them, raises the session again if its Link lost the
+/// neighbour (TASK-643). A session relinked at the loss (TASK-739) is on no
+/// Link here and resends when it is back. A row that did arrive costs one
+/// copy, which the peer drops by `msg_hash`; a Link loses its neighbour once
+/// and a probe tells of one move, so a flapping interface costs no more.
 ///
 /// [`ack_wait`]: super::ack_wait
+/// [`Nearby::shows`]: super::nearby::Nearby::shows
 pub(super) fn redrive_on_the_interface_left(
     links: &[[u8; min_packet::LINK_ID_LEN]],
+    stays: bool,
     now_ms: i64,
     state: &mut NodeLoopState,
 ) {
@@ -1292,6 +1300,9 @@ pub(super) fn redrive_on_the_interface_left(
         else {
             continue;
         };
+        if !stays && !state.nearby.shows(&peer) {
+            continue;
+        }
         match state.store.outbox_redrive_unacked(peer, now_ms) {
             Ok(0) => {}
             Ok(rows) => {

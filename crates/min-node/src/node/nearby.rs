@@ -261,6 +261,14 @@ impl Nearby {
         })
     }
 
+    /// TASK-914: whether some direct neighbour showed the contact `peer`
+    /// next to this node.
+    pub(super) fn shows(&self, peer: &[u8; ADDRESS_LEN]) -> bool {
+        self.peers
+            .values()
+            .any(|exchange| exchange.found.contains(peer))
+    }
+
     /// TASK-657: the beacons heard from the neighbour at `addr` on this
     /// connection.
     pub(super) fn heard(&mut self, addr: TransportAddr) -> &mut super::visible::Heard {
