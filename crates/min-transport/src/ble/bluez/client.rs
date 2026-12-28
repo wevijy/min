@@ -17,7 +17,9 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use super::{BluezError, CONNECTION_SWEEP, REDIAL_BACKOFF};
-use crate::ble::central::{run_central_link, CentralGatt, CentralLinkConfig, GattError};
+use crate::ble::central::{
+    run_central_link, CentralGatt, CentralLinkConfig, CentralLinkError, GattError,
+};
 use crate::ble::handshake::SystemCrypto;
 use crate::ble::link_policy::{should_dial_peer, MAX_CENTRAL_LINKS};
 use crate::ble::profile::{GattChar, SERVICE_UUID};
@@ -299,13 +301,17 @@ async fn dial(
             debug!(%addr, error = %e, "BLE central: disconnect");
         }
     }
+    let mut forgotten = false;
     let connected =
         match tokio::time::timeout(CONNECT_TIMEOUT, BluezGatt::open(device.clone())).await {
             Ok(Ok(gatt)) => {
                 info!(%addr, att_mtu = gatt.att_mtu, "BLE central: connected, services resolved");
                 match run_central_link(gatt, addr, SystemCrypto, link, inbound, hub.clone()).await {
                     Ok(()) => info!(%addr, "BLE central: link ended"),
-                    Err(e) => warn!(%addr, error = %e, "BLE central: link failed"),
+                    Err(e) => {
+                        forgotten = matches!(e, CentralLinkError::Forgotten);
+                        warn!(%addr, error = %e, "BLE central: link failed");
+                    }
                 }
                 true
             }
@@ -320,8 +326,10 @@ async fn dial(
         };
     // One LE connection carries both GATT roles: while the device is also a
     // central of our server, dropping the connection would cut that link too.
+    // Unless the peer forgot us (TASK-472): it dropped that link as well, and
+    // over a connection left up the next dial would find the same dead state.
     let serves_it = lock(&hub).peripheral.knows(&addr);
-    if !serves_it {
+    if !serves_it || forgotten {
         if let Err(e) = device.disconnect().await {
             debug!(%addr, error = %e, "BLE central: disconnect");
         }
@@ -331,6 +339,7 @@ async fn dial(
             let _ = adapter.remove_device(addr).await;
         }
     }
+    lock(&hub).doubt_centrals();
     let mut d = dialer(&state);
     d.active.remove(&addr);
     d.released.insert(addr, Instant::now());

@@ -239,7 +239,7 @@ where
             } => {
                 match ask_held(&mut gatt, &addr, &peer, &mut notifications, &inbound_tx, &mut chunks_in).await {
                     Ok(HeldLink::Up) => {
-                        info!(%addr, peer = %hex_label(&peer), "BLE central: the held link stays");
+                        debug!(%addr, peer = %hex_label(&peer), "BLE central: the held link stays");
                     }
                     Ok(HeldLink::Forgotten) => result = Err(CentralLinkError::Forgotten),
                     Ok(HeldLink::Closed) => break,
@@ -377,8 +377,6 @@ where
         }
         if !gatt.is_up().await {
             info!(%addr, peer = %hex_label(label), "BLE central: the parked connection is gone");
-            // The phone may have taken this for the end of the held link.
-            lock(hub).doubt_central(label);
             return;
         }
     }

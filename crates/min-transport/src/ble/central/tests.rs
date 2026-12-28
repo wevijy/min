@@ -301,6 +301,37 @@ async fn a_held_link_the_peer_forgot_with_the_parked_one_ends() {
     }
 }
 
+/// TASK-472, field 2026-12-28 14:21: the connection to the phone's new
+/// address ended half a second in, before the IDENTITY read, so it was never
+/// parked; the phone forgot the held link all the same.
+#[tokio::test(start_paused = true)]
+async fn a_dial_that_fails_before_the_identity_read_asks_the_held_link() {
+    let mut pair = mock_gatt_pair(185, 4096, CentralLinkConfig::default());
+    wait_for(|| async { pair.a.peer_count().await == 1 && pair.b.peer_count().await == 1 })
+        .await
+        .expect("the held link did not come up");
+    *pair.held_answer.lock().unwrap() = HeldAnswer::Renewed;
+    let newcomer = pair.central_link(ReplayGatt {
+        label: Vec::new(),
+        ops: GattOps::default(),
+        _auth: Vec::new(),
+        gone: Arc::default(),
+    });
+    let newcomer = newcomer.await.expect("the newcomer panicked");
+    assert!(
+        matches!(newcomer, Err(CentralLinkError::Handshake(_))),
+        "{newcomer:?}"
+    );
+    let ended = tokio::time::timeout(Duration::from_secs(5), &mut pair.link)
+        .await
+        .expect("the PC holds a link the peer forgot")
+        .expect("the held link panicked");
+    assert!(
+        matches!(ended, Err(CentralLinkError::Forgotten)),
+        "{ended:?}"
+    );
+}
+
 /// TASK-472 security review: whoever overheard the label can park and drop
 /// connections at will, and each drop brings the question up. A peer slow to
 /// answer that still sends keeps its link, what it sent meanwhile reaches the
@@ -312,20 +343,13 @@ async fn an_outsiders_doubts_do_not_cost_a_link_that_still_carries_data() {
     wait_for(|| async { pair.a.peer_count().await == 1 && pair.b.peer_count().await == 1 })
         .await
         .expect("the held link did not come up");
-    let central = crate::ble::mock_gatt::MOCK_CENTRAL_ADDR.to_owned();
-    let label: Label = lock(&pair.hub_b)
-        .peripheral
-        .read_identity(&central, 0, 185)
-        .expect("the held link's label")
-        .try_into()
-        .unwrap();
     *pair.held_answer.lock().unwrap() = HeldAnswer::Mute;
     let reads = |ops: &GattOps| {
         let ops = ops.lock().unwrap();
         ops.iter().filter(|o| *o == "read Identity").count()
     };
 
-    lock(&pair.hub_a).doubt_central(&label);
+    lock(&pair.hub_a).doubt_centrals();
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(reads(&pair.ops), 2, "the link was asked");
     let frame = min_packet::DataPacket::new([7; 24], vec![9; 64], 0).to_bytes();
@@ -346,7 +370,7 @@ async fn an_outsiders_doubts_do_not_cost_a_link_that_still_carries_data() {
         "data that came during the question is held back"
     );
     for _ in 0..5 {
-        lock(&pair.hub_a).doubt_central(&label);
+        lock(&pair.hub_a).doubt_centrals();
         tokio::time::sleep(HELD_ANSWER_WAIT / 4).await;
     }
     assert!(!pair.link.is_finished(), "a link with data was closed");

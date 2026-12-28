@@ -256,19 +256,26 @@ impl MockGattPair {
     }
 
     /// Run another central link of `a` over any backend, such as a fake
-    /// peripheral in a test.
+    /// peripheral in a test. Its end is told to the held links, as
+    /// `bluez::client::dial` does.
     pub fn central_link<G: CentralGatt + 'static>(
         &self,
         gatt: G,
     ) -> JoinHandle<Result<(), CentralLinkError>> {
-        tokio::spawn(run_central_link(
+        let hub = Arc::clone(&self.hub_a);
+        let link = run_central_link(
             gatt,
             MOCK_PERIPHERAL_ADDR,
             SystemCrypto,
             self.redial.cfg,
             self.redial.inbound_a.clone(),
-            Arc::clone(&self.hub_a),
-        ))
+            Arc::clone(&hub),
+        );
+        tokio::spawn(async move {
+            let result = link.await;
+            lock(&hub).doubt_centrals();
+            result
+        })
     }
 }
 
