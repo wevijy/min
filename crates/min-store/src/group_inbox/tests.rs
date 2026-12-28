@@ -212,7 +212,7 @@ fn pending_list_sees_only_pending_rows_and_drop_removes_exactly_one() {
 }
 
 #[test]
-fn limit_caps_results() {
+fn group_history_keeps_the_newest() {
     let store = Store::open_in_memory().unwrap();
     let gid = vec![0xDD; 32];
     for i in 0..10 {
@@ -230,9 +230,9 @@ fn limit_caps_results() {
     }
     let items = store.group_history(&gid, 3).unwrap();
     assert_eq!(items.len(), 3);
-    assert_eq!(items[0].plaintext, b"msg0");
-    assert_eq!(items[1].plaintext, b"msg1");
-    assert_eq!(items[2].plaintext, b"msg2");
+    assert_eq!(items[0].plaintext, b"msg7");
+    assert_eq!(items[1].plaintext, b"msg8");
+    assert_eq!(items[2].plaintext, b"msg9");
 }
 
 const G: [u8; 32] = [0xE1; 32];

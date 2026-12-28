@@ -241,19 +241,29 @@ object NodeStateReducer {
         return !a.mine && !b.mine && sameSender && a.timeMs == b.timeMs && a.text == b.text
     }
 
-    /** TASK-291: history first, then the live messages it does not hold. */
+    /** TASK-291: the history and the live messages it does not hold, by time. */
     fun mergeGroupHistory(hist: List<GroupMsg>, live: List<GroupMsg>): List<GroupMsg> =
-        hist + live.filterNot { l -> hist.any { sameGroupMessage(it, l) } }
+        live.filterNot { l -> hist.any { sameGroupMessage(it, l) } }.fold(hist, ::placeByTime)
 
     /**
-     * TASK-291: append a received group message unless the chat holds it.
+     * TASK-509: [list] with [msg] after the last message no newer than it,
+     * the order the history has (`group_history`). The end of the list is
+     * then the group's latest message, which the chat list shows.
+     */
+    fun placeByTime(list: List<GroupMsg>, msg: GroupMsg): List<GroupMsg> {
+        val at = list.indexOfLast { it.timeMs <= msg.timeMs } + 1
+        return list.subList(0, at) + msg + list.subList(at, list.size)
+    }
+
+    /**
+     * TASK-291: add a received group message unless the chat holds it.
      * TASK-317: a message that names its author names the earlier unnamed
      * ones of the same sender key.
      */
     fun appendGroupMessage(state: NodeUiState, groupIdHex: String, msg: GroupMsg): NodeUiState {
         val current = state.groupMessages[groupIdHex] ?: emptyList()
         val named = nameEarlier(current, msg)
-        val next = if (named.any { sameGroupMessage(it, msg) }) named else named + msg
+        val next = if (named.any { sameGroupMessage(it, msg) }) named else placeByTime(named, msg)
         if (next === current) return state
         return state.copy(groupMessages = state.groupMessages + (groupIdHex to next))
     }

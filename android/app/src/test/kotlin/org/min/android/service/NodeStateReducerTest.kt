@@ -494,6 +494,35 @@ class NodeStateReducerTest {
         assertEquals(2, merged.size)
     }
 
+    // TASK-509: a message carries its sender's time. A late one stands where
+    // the history will show it, and the group keeps its place in the list.
+
+    @Test
+    fun a_late_group_message_does_not_drop_the_group() {
+        val newest = received("grx-new", text = "new")
+        val late = received("grx-late", text = "late").copy(timeMs = NOW - 60_000)
+        val start = NodeUiState(groupMessages = mapOf(GID to listOf(newest)))
+        val next = NodeStateReducer.appendGroupMessage(start, GID, late).groupMessages.getValue(GID)
+        assertEquals(listOf("grx-late", "grx-new"), next.map { it.id })
+        assertEquals(NOW, next.last().timeMs)
+    }
+
+    @Test
+    fun messages_of_one_time_keep_their_order_of_arrival() {
+        val start = NodeUiState(groupMessages = mapOf(GID to listOf(received("a", text = "a"))))
+        val next = NodeStateReducer.appendGroupMessage(start, GID, received("b", text = "b"))
+        assertEquals(listOf("a", "b"), next.groupMessages.getValue(GID).map { it.id })
+    }
+
+    @Test
+    fun a_live_message_older_than_the_history_is_merged_by_time() {
+        val merged = NodeStateReducer.mergeGroupHistory(
+            hist = listOf(received("grx-hist-0")),
+            live = listOf(received("grx-late", text = "late").copy(timeMs = NOW - 60_000)),
+        )
+        assertEquals(listOf("grx-late", "grx-hist-0"), merged.map { it.id })
+    }
+
     // TASK-317: a message whose author the core cannot name yet carries no
     // sender, only the sender's key; a later message of that key that names
     // its author names the earlier ones too.

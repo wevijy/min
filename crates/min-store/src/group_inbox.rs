@@ -143,15 +143,18 @@ impl Store {
         Ok(affected)
     }
 
-    /// Per-group history in ascending `ts_ms` order (like inbox for 1:1: the caller
-    /// renders it straight to the UI in arrival order). Decrypts the sealed `plaintext`.
+    /// The newest `limit` rows of a group in ascending `ts_ms` order (the caller
+    /// renders them straight to the UI). Decrypts the sealed `plaintext`.
+    /// TASK-509: it used to keep the oldest ones, so a long group reopened
+    /// without its latest messages.
     pub fn group_history(&self, group_id: &[u8], limit: i64) -> Result<Vec<GroupInboxEntry>> {
-        let raws = self.group_inbox_raw(
+        let mut raws = self.group_inbox_raw(
             "SELECT id, group_id, sender, mine, plaintext, ts_ms, pending_send_id, sender_key \
              FROM group_inbox WHERE group_id = ?1 \
-             ORDER BY ts_ms ASC, id ASC LIMIT ?2",
+             ORDER BY ts_ms DESC, id DESC LIMIT ?2",
             params![group_id, limit],
         )?;
+        raws.reverse();
         self.group_inbox_open(raws)
     }
 

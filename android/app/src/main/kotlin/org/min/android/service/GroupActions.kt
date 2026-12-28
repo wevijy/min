@@ -223,7 +223,7 @@ class GroupActions internal constructor(
         state.update { st ->
             val current = st.groupMessages[gid] ?: emptyList()
             val updated = st.groupMessages.toMutableMap()
-            updated[gid] = current + msg
+            updated[gid] = NodeStateReducer.placeByTime(current, msg)
             st.copy(groupMessages = updated)
         }
         launchGroupSend(gid, msg)
