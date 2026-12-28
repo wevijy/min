@@ -37,6 +37,10 @@ const SEND_AT_MS: u64 = 5_000;
 /// session standing and goes the way every later text goes.
 const TEXT_GAP_MS: u64 = 60_000;
 
+/// How long before the text of [`Extra::TypingFirst`] the "typing" goes: the
+/// answer to its path request is in, and no older than on the stand (0.4 s).
+const JUST_BEFORE_MS: u64 = 400;
+
 /// How long the receipts and "typing" of a chat get to cross the line.
 const CHATTER_WINDOW: Duration = Duration::from_secs(30);
 
@@ -104,6 +108,9 @@ enum Extra {
     Unpaired,
     /// The sender's app resolves the target as a contact added by hand.
     Resolve,
+    /// TASK-906: the sender says "typing" [`JUST_BEFORE_MS`] before its
+    /// first text, with no session to the target yet.
+    TypingFirst,
 }
 
 /// A run with `texts` texts from the sender, [`TEXT_GAP_MS`] apart;
@@ -194,6 +201,19 @@ async fn round_tapped(nodes: u32, arm: Arm, texts: u32, extra: Extra) -> (Round,
             })
             .await
             .expect("ForgetContact accepted");
+    }
+
+    if extra == Extra::TypingFirst {
+        let lead = SEND_AT_MS - JUST_BEFORE_MS - run.net.now_ms();
+        let settle = async { while run.next_event().await.is_some() {} };
+        let _ = tokio::time::timeout(Duration::from_millis(lead), settle).await;
+        run.nodes[SENDER.0 as usize]
+            .cmd_tx
+            .send(NodeCommand::SendTyping {
+                peer_hash: target_addr,
+            })
+            .await
+            .expect("SendTyping accepted");
     }
 
     let mut arrived = 0;
@@ -413,6 +433,26 @@ async fn delivery_via_rendezvous_address() {
         without.path_requests, 0,
         "a known neighbour is not asked for by its permanent address: {without:?}"
     );
+}
+
+/// TASK-906: a text sent right after the contact answered a path request goes
+/// up on that answer. Asked again, the contact may be past its cap of answers
+/// and silent: on the stand the first text after a restart waited 39 s.
+#[tokio::test(start_paused = true)]
+async fn a_text_right_after_a_path_answer_asks_no_second_time() {
+    for nodes in [2, 4] {
+        let (plain, _) = round_tapped(nodes, Arm::Both, 1, Extra::None).await;
+        let (typed, _) = round_tapped(nodes, Arm::Both, 1, Extra::TypingFirst).await;
+        println!(
+            "TASK-906 nodes={nodes}: path requests {} after a typing, {} without",
+            typed.path_requests, plain.path_requests
+        );
+        assert!(plain.received && typed.received, "nodes={nodes}: a text");
+        assert_eq!(
+            typed.path_requests, plain.path_requests,
+            "nodes={nodes}: one request serves both"
+        );
+    }
 }
 
 /// TASK-598 AC#2. A known contact behind two relays that never heard its

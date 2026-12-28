@@ -1095,6 +1095,26 @@ impl Rendezvous {
         Some(Seek::Ask(addr))
     }
 
+    /// TASK-906: the answer that came within `fresh` for the address `peer`
+    /// is sought on now, whoever asked for it. A Link goes up on it at once:
+    /// a request sent again so soon only spends the contact's answers, which
+    /// are capped, and a contact past its cap is silent. `None` on the secret
+    /// kept beside the current one: only a Link asks there.
+    pub fn just_found(&self, peer: &[u8; ADDRESS_LEN], fresh: Duration) -> Option<Found> {
+        if self.way(peer)?.beside {
+            return None;
+        }
+        let Dial { addr, key } = self.dial(peer)?;
+        let at = self.reached.get(&addr)?;
+        (Instant::now().duration_since(*at) < fresh).then_some(Found {
+            peer: *peer,
+            addr,
+            key,
+            for_link: true,
+            near: false,
+        })
+    }
+
     /// TASK-595: a Link to `peer` asked on `addr` got no answer. A path
     /// answer says nothing of the contact — a relay gives it from its table
     /// — so only the Link tells that nobody listens there. A contact
@@ -1623,6 +1643,30 @@ mod tests {
         bob.unproved(&ALICE);
         assert!(bob.found(&addr, &answer).expect("answered").for_link);
         bob.unproved(&[9u8; ADDRESS_LEN]);
+    }
+
+    /// TASK-906: the answer to a packet's request serves the Link sought right
+    /// after it; an old one, one a packet went unproved past, and one of
+    /// another contact do not.
+    #[tokio::test(start_paused = true)]
+    async fn a_link_takes_the_answer_that_has_just_come() {
+        let (alice, mut bob) = pair();
+        assert_eq!(bob.just_found(&ALICE, IN_FLIGHT), None, "nothing asked");
+        let addr = bob.seek_for_packet(&ALICE).expect("asked");
+        assert_eq!(bob.just_found(&ALICE, IN_FLIGHT), None, "no answer yet");
+        let answer = alice.answer_key(&addr).expect("listened").public_bytes();
+        bob.found(&addr, &answer).expect("answered");
+        let found = bob.just_found(&ALICE, IN_FLIGHT).expect("just came");
+        assert_eq!((found.peer, found.addr, found.key), (ALICE, addr, answer));
+        assert_eq!(bob.just_found(&[9u8; ADDRESS_LEN], IN_FLIGHT), None);
+        tokio::time::advance(IN_FLIGHT).await;
+        assert_eq!(bob.just_found(&ALICE, IN_FLIGHT), None, "old");
+
+        let again = bob.seek_for_news(&ALICE, IN_FLIGHT).expect("asked");
+        bob.found(&again, &answer).expect("answered");
+        assert!(bob.just_found(&ALICE, IN_FLIGHT).is_some());
+        bob.unproved(&ALICE);
+        assert_eq!(bob.just_found(&ALICE, IN_FLIGHT), None, "unproved");
     }
 
     /// TASK-602: a Link asked while the packet's request is in flight takes

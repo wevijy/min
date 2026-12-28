@@ -222,7 +222,8 @@ pub(super) enum SecureEstablishStart {
     /// TASK-598: the peer is reached by the rendezvous address of the pair. A
     /// path request for it is on the air (this call's or an earlier one's);
     /// the `LinkRequest` follows its verified answer (`rendezvous_found`),
-    /// never before it.
+    /// never before it. An answer that has just come is used at once
+    /// ([`SecureEstablishStart::RatchetLink`], TASK-906).
     RendezvousPath,
 }
 
@@ -284,7 +285,37 @@ pub(super) async fn begin_secure_establish<T: Transport>(
         // request first, however well its identity is known: a
         // `LinkRequest` sent blind dies at the first relay that never saw
         // the responder's key (plan §0.1 P6).
-        PqReadiness::Bound(_) if seeker.rendezvous.has(&dest_hash) => {
+        PqReadiness::Bound(identity) if seeker.rendezvous.has(&dest_hash) => {
+            if pending_ratchet_links
+                .values()
+                .any(|p| p.peer_dest_hash == dest_hash)
+            {
+                return SecureEstablishStart::RatchetLink;
+            }
+            // TASK-906: a packet's request was answered a moment ago.
+            if let Some(found) = seeker
+                .rendezvous
+                .just_found(&dest_hash, RATCHET_ESTABLISH_PATH_TTL)
+            {
+                let pair_psk = seeker.rendezvous.link_psk_to(&dest_hash, &found.addr);
+                initiate_ratchet_link(
+                    dest_hash,
+                    identity,
+                    me,
+                    ratchet_registry,
+                    transport,
+                    pending_ratchet_links,
+                    events_tx,
+                    store,
+                    allow_restore,
+                    path_table,
+                    client_legs,
+                    Some(found),
+                    pair_psk,
+                )
+                .await;
+                return SecureEstablishStart::RatchetLink;
+            }
             let seek = seeker
                 .rendezvous
                 .seek(&dest_hash, RATCHET_ESTABLISH_PATH_TTL);
