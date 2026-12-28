@@ -5,6 +5,7 @@
 #           writes neither notifies A nor shows;
 #   863     a blocked contact's link is refused, and taken after "Unblock";
 #           then texts go both ways again (the block erased the pair's secret);
+#   909     until that exchange A's chat with B says that cards are needed;
 #   875     A's "Sent" and "Messages received" are not zero, and are not
 #           smaller after Min was stopped and started;
 #   866     A writes, Min at B is stopped while the text is unread and started
@@ -47,8 +48,12 @@ scene_run() {
   ui A tap @string/blocked_unblock --timeout 3 >/dev/null
   ui A has @string/blocked_empty --timeout 10 >/dev/null; judge block-unblocked $? eq 0 "A Blocked: empty"
   # The secret of the pair is erased by the block: a new exchange brings it back.
+  to_root A >/dev/null; open_chat A "$a"
+  ui A has @string/chat_no_pair_action --timeout 10 >/dev/null; judge 909-says $? eq 0 "A chat with B: exchange cards"
   to_root A >/dev/null; take_link A "$l"; judge 863-taken $? eq 0 "A: the same link is taken after Unblock"
-  sleep 3; m=$(journal_mark B); send_text A "$a" ${x}yes
+  sleep 3; to_root A >/dev/null; open_chat A "$a"; sleep 2
+  judge 909-gone "$(ui A count @string/chat_no_pair_action)" eq 0 "A chat with B: the line is gone after the exchange"
+  m=$(journal_mark B); send_text A "$a" ${x}yes
   wait_jline B 'app_recv: received' "$m" 60; judge block-after-to "$JSECS" le 60 "journal B: A's text after the new exchange"
   m=$(journal_mark A); send_text B "$b" ${x}too
   wait_jline A 'MSGR-NOTIFY|app_recv: received' "$m" 60; judge block-after-from "$JSECS" le 60 "journal A: B's text after the new exchange"

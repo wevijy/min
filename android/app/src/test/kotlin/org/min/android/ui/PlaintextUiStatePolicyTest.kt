@@ -47,6 +47,7 @@ class PlaintextUiStatePolicyTest {
         "ui/chats/ChatListScreen.kt::folderIdx" to "filter tab index",
         "ui/chat/ChatScreen.kt::searchOpen" to "flag \"search expanded\", not the query",
         "ui/chat/ImageViewerDialog.kt::chrome" to "flag \"viewer panels shown\", not the picture",
+        "ui/chat/NoPairNote.kt::exchanging" to "flag \"exchange sheet open\" (TASK-909), not the card",
         "ui/chat/PhotoSendPreview.kt::sendMenu" to "flag \"long-press menu open\" (TASK-691)",
         "ui/identity/IdentityScreen.kt::showEditName" to "dialog flag",
         "ui/identity/IdentityScreen.kt::draft" to "profile name edit — public material",

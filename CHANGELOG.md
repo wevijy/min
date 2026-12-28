@@ -28,6 +28,7 @@ a user or a packager would care about.
 ### Fixed
 
 - The first message after you or your contact restarted Min no longer waits 30 to 40 seconds when both are in reach.
+- After you unblock a contact, the chat says that you need to exchange contact cards again and opens the exchange; it used to take messages and only show them as waiting.
 - A file no longer stops for minutes when its sender has just restarted Min.
 - After a storage node restarts, a client that collects mail under its permanent address gets it on the next try, not a quarter of an hour later.
 - A message that did not get through while a contact nearby was away is sent again about 10 seconds after the contact is back, not 30.

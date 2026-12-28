@@ -131,6 +131,18 @@ class ContactActions internal constructor(
     }
 
     /**
+     * TASK-909: whether this device holds a pair secret with [hash]
+     * (`NodeApi.hasPair`, a store read); `null` when the read failed, and
+     * then the chat says nothing about it.
+     */
+    suspend fun hasPair(hash: String): Boolean? {
+        val identity = app.activeIdentity ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching { app.nodeRepository.hasPair(identity, hash) }.getOrNull()
+        }
+    }
+
+    /**
      * TASK-691: when this device last heard [hash] — its announce or its
      * keys (`NodeApi.peerLastHeardMs`, a store read); `null` when never, or
      * when the read failed. The chat header says "seen N ago" from it, never

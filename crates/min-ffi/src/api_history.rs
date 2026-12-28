@@ -165,6 +165,18 @@ impl NodeApi {
         binding_of(&store, peer_hash).map_err(FfiError::from)
     }
 
+    /// TASK-909: whether this device holds a pair secret with the peer. It is
+    /// erased when the person blocks the peer; without it nothing sent reaches
+    /// a phone, which does not answer on its permanent address, until the two
+    /// exchange contact cards. Separate from [`Self::pq_binding`]: the key may
+    /// be known with no pair, and unknown with one. Read-only, like it.
+    pub fn has_pair(&self, identity: String, peer_hash_hex: String) -> Result<bool, FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let store = self.open_store(&identity)?;
+        let secrets = store.rendezvous_get(&peer_hash).map_err(FfiError::from)?;
+        Ok(secrets.is_some())
+    }
+
     /// TASK-691: when this device last heard [`peer_hash_hex`] — the wall-clock
     /// millis of `known_destinations.last_seen_ms`, which the node writes on a
     /// fresh announce of the peer and when the peer's keys are bound. `None`

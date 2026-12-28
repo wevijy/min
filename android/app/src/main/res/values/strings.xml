@@ -882,6 +882,8 @@
     <string name="pq_core_only">Your contact’s key is still on its way — it arrives when you are both online</string>
     <string name="pq_unknown">This address is unknown yet — waiting for it to show up on the network</string>
     <string name="pq_card_taken">Needs a new link</string>
+    <string name="chat_no_pair_note">%1$s will get your messages only after you two exchange contact cards.</string>
+    <string name="chat_no_pair_action">Exchange cards</string>
     <string name="chat_card_taken_note">The link you used to add %1$s has already been used by someone else, so your messages will not arrive. Ask for a new link and add it — the chat continues here.</string>
     <!-- TASK-871: %1$s is the contact, %2$s a time such as "5 h". -->
     <string name="chat_clock_off_note">The clocks on your phone and on %1$s\'s differ by %2$s, so message times are wrong. Check the date and time on both phones.</string>

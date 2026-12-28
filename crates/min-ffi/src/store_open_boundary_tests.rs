@@ -180,7 +180,13 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// dropped under the same condition in the same transaction. The loop
 /// mirrors no `files` row and writes `dropped_at_ms` straight to the
 /// table, so no `NodeLoopState` field is crossed.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 63;
+///
+/// 2026-12-28, TASK-909: +1, `has_pair`. It reads whether the pair's
+/// `rendezvous_secrets` row is there, as `contact_requests` reads its mark.
+/// The loop mirrors the row (`Rendezvous`) and writes it straight through —
+/// `BlockContact` erases it, a card taken in sets it — so the read sees the
+/// last change the loop finished; this site writes nothing.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 64;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {

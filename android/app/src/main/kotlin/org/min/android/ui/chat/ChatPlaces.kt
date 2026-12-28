@@ -75,6 +75,7 @@ enum class ChatElement(val place: ChatPlace) {
     TRUST_BANNER_CLOSE(ChatPlace.BANNER),
     CARD_TAKEN(ChatPlace.BANNER),
     CLOCK_OFF(ChatPlace.BANNER),
+    NO_PAIR(ChatPlace.BANNER),
 
     SEARCH_BAR(ChatPlace.FEED),
     SEARCH_RESULTS(ChatPlace.FEED),

@@ -121,6 +121,37 @@ fn a_peer_whose_card_was_taken_reads_as_card_taken() {
     );
 }
 
+/// TASK-909: blocking erases the pair's secret and keeps the peer's key, so
+/// "is there a pair" is a separate answer from the key state.
+#[tokio::test]
+async fn blocking_leaves_no_pair_until_a_new_exchange() {
+    let dir = temp_dir("nopair");
+    let api = api_with_identity(&dir);
+    let peer = seed_peer(&dir, "alice", true);
+    let has_pair = || api.has_pair("alice".into(), hex::encode(peer)).unwrap();
+    let exchange = || {
+        let path = min_ffi::account_store_path(&dir, "alice", Some(DEK)).unwrap();
+        let store = Store::open(&path, Some(DEK)).unwrap();
+        store.rendezvous_set(&peer, &[0x50; 32], 1).unwrap();
+    };
+    assert!(!has_pair(), "a known key is not a pair");
+    exchange();
+    assert!(has_pair());
+
+    api.block_contact("alice".into(), hex::encode(peer))
+        .await
+        .unwrap();
+    assert!(!has_pair());
+    assert_eq!(
+        api.pq_binding("alice".into(), hex::encode(peer)).unwrap(),
+        PqBinding::Bound,
+        "the key stays known"
+    );
+
+    exchange();
+    assert!(has_pair());
+}
+
 #[test]
 fn absent_peer_reads_as_unknown() {
     let dir = temp_dir("unknown");
