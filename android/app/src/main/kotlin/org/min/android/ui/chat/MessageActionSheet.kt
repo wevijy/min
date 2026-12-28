@@ -21,6 +21,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +31,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.LocalPinnableContainer
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinSheet
@@ -169,7 +172,12 @@ internal fun BubbleSheets(
     chatDims: Boolean,
 ) {
     var detailsOpen by remember(msg.id) { mutableStateOf(false) }
+    if (menuOpen || detailsOpen) KeepRow()
     if (menuOpen) {
+        // The message may go for good under its menu (its sender took it
+        // back): the chat must not stay dimmed around nothing.
+        val closed by rememberUpdatedState(onMenuClosed)
+        DisposableEffect(Unit) { onDispose { closed() } }
         MessageActionSheet(
             msg = msg,
             canRetry = canRetry,
@@ -187,6 +195,21 @@ internal fun BubbleSheets(
     }
     if (detailsOpen && detailsTo != null) {
         MessageDetailsSheet(msg, detailsTo, showRead, onDismiss = { detailsOpen = false })
+    }
+}
+
+/**
+ * TASK-910: keeps this row of a lazy list alive while it is off the screen.
+ * The sheets live in the row; a photo above that decodes, a new message or
+ * the keyboard moves the row out, and without this the list drops it
+ * together with the sheet the person is reading.
+ */
+@Composable
+private fun KeepRow() {
+    val row = LocalPinnableContainer.current
+    DisposableEffect(row) {
+        val pin = row?.pin()
+        onDispose { pin?.release() }
     }
 }
 

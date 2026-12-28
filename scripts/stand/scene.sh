@@ -260,14 +260,16 @@ measure() {  # item value op threshold-key source
 }
 
 # Back to the tab bar of the main screen: start Min when it is not on top,
-# otherwise step back until the tabs show.
+# otherwise step back until the tabs show. A system window over Min ("the camera
+# is off" on a phone with the camera switched off) stays through a start; a
+# stop of Min takes it away without a touch outside of Min.
 to_root() {
   local r=$1 i
   for i in {1..6}; do
     if [[ $(ui $r fg) == 1 ]] || is_emu $r; then
       ui $r has @string/tab_settings >/dev/null && ui $r has @string/tab_chats >/dev/null && return 0
     fi
-    if [[ $(ui $r fg) != 1 ]]; then min_start $r; sleep 3; else ui $r back >/dev/null; settle $r 1; fi
+    if [[ $(ui $r fg) != 1 ]]; then (( i >= 3 )) && min_stop $r; min_start $r; sleep 3; else ui $r back >/dev/null; settle $r 1; fi
   done
   echo "to_root: tabs not reached on ${SER[$r]}"; return 1
 }
