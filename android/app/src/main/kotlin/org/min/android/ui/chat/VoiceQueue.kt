@@ -17,6 +17,14 @@ import org.min.android.media.voiceKey
 import org.min.android.service.NodeViewModel
 
 /**
+ * TASK-902: what names this row to the player. Not [ChatMsg.id]: a received
+ * row gets another one when the history is read again, and the voice that
+ * plays would lose its bubble.
+ */
+internal fun ChatMsg.voiceRow(): String =
+    (if (mine) sendId else null) ?: lxmfTimestampF64?.let { "at-$it" } ?: id
+
+/**
  * TASK-665: the index of the voice that plays after the row [afterId] — the
  * next later voice of the peer the user has not started yet (`heardAtMs`
  * unset, TASK-446) — or `null`. Our own voices and the ones already heard are
@@ -64,7 +72,7 @@ class ChatVoiceQueue internal constructor(
                 title = chat.name,
                 chat = chat,
                 onStart = { onStart(m) },
-                messageId = m.id,
+                messageId = m.voiceRow(),
                 next = { after(m.id) },
             )
         }
@@ -119,7 +127,7 @@ internal fun VoiceFocusEffect(messages: List<ChatMsg>, listState: LazyListState)
     val focus by playback.focus.collectAsState()
     LaunchedEffect(focus, messages.size) {
         val id = focus ?: return@LaunchedEffect
-        val i = messages.indexOfFirst { it.id == id }
+        val i = messages.indexOfFirst { it.voiceRow() == id }
         if (i < 0) return@LaunchedEffect
         listState.animateScrollToItem(i)
         playback.focusDone(id)

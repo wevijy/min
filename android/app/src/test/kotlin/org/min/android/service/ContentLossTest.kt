@@ -12,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
+import org.min.android.ui.chat.voiceRow
 import org.min.android.ui.chat.PreviewLabels
 import uniffi.min_ffi.HistoryItem
 import uniffi.min_ffi.NodeEvent
@@ -130,6 +131,19 @@ class ContentLossTest {
         assertEquals("a chat the store holds nothing of is empty", emptyList<String>(), msgMap.getValue(bob).map { it.text })
         assertEquals("and its line too", "", chatMap.getValue(bob).lastText)
         assertEquals(0, chatMap.getValue(bob).unread)
+    }
+
+    /** TASK-902: the voice that plays keeps its bubble when the history is read again. */
+    @Test
+    fun a_row_keeps_its_name_for_the_player_over_a_reread() {
+        val live = ChatMsg(id = "rx-live", mine = false, text = "m2", timeMs = 2, lxmfTimestampF64 = 2.0)
+        val msgMap = linkedMapOf(alice to mutableListOf(live))
+        val rows = listOf(row(alice, 1, mine = true), row(alice, 2))
+        rereadHistory(rows, msgMap, linkedMapOf(), emptySet(), { it }, labels)
+        val (ours, theirs) = msgMap.getValue(alice)
+        assertFalse("control: the feed id did change", theirs.id == live.id)
+        assertEquals(live.voiceRow(), theirs.voiceRow())
+        assertEquals("snd-1", ours.voiceRow())
     }
 
     /**

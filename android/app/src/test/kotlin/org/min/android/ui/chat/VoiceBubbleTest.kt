@@ -181,6 +181,27 @@ class VoiceBubbleTest {
         compose.onNodeWithText("0:07 / 0:10").assertIsDisplayed()
     }
 
+    /** TASK-902: forwarded copies share their bytes; only the one tapped plays. */
+    @Test
+    fun a_forwarded_copy_of_the_playing_voice_stays_at_rest() {
+        known(10_000)
+        compose.setContent {
+            MinTheme {
+                CompositionLocalProvider(LocalVoicePlayback provides playback) {
+                    androidx.compose.foundation.layout.Column {
+                        VoicePlayerChip(bytes = bytes, sizeText = "1 KB", mine = false, chat = chat, messageId = "m1")
+                        VoicePlayerChip(bytes = bytes, sizeText = "2 KB", mine = false, chat = chat, messageId = "m2")
+                    }
+                }
+            }
+        }
+        awaitButtons(count = 2)
+        compose.onAllNodesWithContentDescription(str(R.string.voice_play))[0].performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithContentDescription(str(R.string.voice_pause)).assertCountEquals(1)
+        compose.onNodeWithText("0:10, 2 KB").assertIsDisplayed()
+    }
+
     @Test
     fun a_second_bubble_takes_over_and_the_first_shows_play_again() {
         known(10_000)

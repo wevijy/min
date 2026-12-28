@@ -154,7 +154,7 @@ fun VoicePlayerChip(
     val now = playback?.now?.collectAsState()?.value
     val failed = playback?.failed?.collectAsState()?.value.orEmpty()
     val measured = info
-    val current = now?.takeIf { measured != null && it.key == measured.key }
+    val current = now?.takeIf { measured != null && it.isOf(measured.key, messageId) }
     val view = VoiceView(
         mode = when {
             unavailable || (measured != null && measured.key in failed) -> VoiceMode.Failed
@@ -472,7 +472,7 @@ internal fun VoiceAttachment(
         unheard = unheard,
         onStart = onStart,
         modifier = modifier,
-        messageId = msg.id,
+        messageId = msg.voiceRow(),
         next = queue?.let { q -> { q.after(msg.id) } },
     )
 }

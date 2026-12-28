@@ -39,6 +39,30 @@ class VoicePlaybackTest {
         onStart = { startedFromRest += key },
     )
 
+    private fun copy(messageId: String) = VoiceSource(
+        key = "clip",
+        bytes = ByteArray(4),
+        durationMs = 10_000,
+        title = "Alexandra",
+        chat = null,
+        messageId = messageId,
+    )
+
+    /** TASK-902: a forwarded copy has the same clip but is another voice of the chat. */
+    @Test
+    fun a_copy_of_the_playing_clip_starts_as_its_own_voice() = runTest {
+        val p = playback()
+        p.toggle(copy("m1"))
+        p.toggle(copy("m2"))
+        assertEquals("m2", p.now.value?.messageId)
+        assertEquals("the tap started the copy, not a pause", true, p.now.value?.playing)
+        p.seek(copy("m1"), 0.5f)
+        assertEquals("m1", p.now.value?.messageId)
+        assertEquals(5_000L, p.now.value?.positionMs)
+        p.toggle(copy("m1"))
+        assertEquals("its own second tap still pauses", false, p.now.value?.playing)
+    }
+
     /**
      * TASK-426: the "heard" moment is a start from rest — by the button or
      * by a seek on an idle voice — not a resume, a pause or a seek inside

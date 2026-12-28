@@ -25,7 +25,8 @@ data class VoiceChat(val hash: String, val name: String)
  * [onStart] runs each time the clip starts from rest (TASK-426: the moment a
  * voice note counts as heard), not on a resume and not on a failed start.
  *
- * TASK-665: [messageId] is the chat row the mini-player leads back to; [next]
+ * TASK-665: [messageId] is the chat row the mini-player leads back to; with
+ * [key] it names the voice that plays (TASK-902, [VoiceNow.isOf]). [next]
  * loads the voice that plays after this one (the next unheard voice of the
  * same chat), `null` when there is none.
  */
@@ -50,7 +51,13 @@ data class VoiceNow(
     val playing: Boolean,
     /** TASK-665: the chat row of this voice, see [VoiceSource.messageId]. */
     val messageId: String? = null,
-)
+) {
+    /**
+     * TASK-902: whether this is the voice of the row [messageId] with the clip
+     * [key]. The clip alone does not tell: forwarded copies share it.
+     */
+    fun isOf(key: String, messageId: String?): Boolean = this.key == key && this.messageId == messageId
+}
 
 /**
  * The audio half of [VoicePlayback]: the real one is [ExoVoiceEngine], tests
@@ -142,7 +149,7 @@ class VoicePlayback(
     fun toggle(voice: VoiceSource) {
         val cur = _now.value
         when {
-            cur?.key != voice.key -> begin(voice, fromMs = 0)
+            cur == null || !cur.isOf(voice.key, voice.messageId) -> begin(voice, fromMs = 0)
             cur.playing -> pause()
             else -> resume()
         }
@@ -155,7 +162,7 @@ class VoicePlayback(
     fun seek(voice: VoiceSource, fraction: Float) {
         val f = fraction.coerceIn(0f, 1f)
         val cur = _now.value
-        if (cur?.key != voice.key) {
+        if (cur == null || !cur.isOf(voice.key, voice.messageId)) {
             begin(voice, fromMs = (voice.durationMs * f).toLong())
             return
         }

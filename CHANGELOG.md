@@ -27,6 +27,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- Playing a voice message no longer shows its forwarded copies as playing too, and a tap on a copy plays that copy.
 - A voice message or a photo sent to someone whose Min has just restarted no longer waits up to a minute for the old connection to give up.
 - Two phones side by side find each other over Bluetooth again after a restart of Min; a connection left half-made kept them apart for minutes.
 - The clock mark of a disappearing message stands on the messages that disappear, not on every message of a chat whose timer is on; it no longer goes away when the timer is switched off.
