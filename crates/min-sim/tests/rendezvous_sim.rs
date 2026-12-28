@@ -443,10 +443,6 @@ async fn a_text_right_after_a_path_answer_asks_no_second_time() {
     for nodes in [2, 4] {
         let (plain, _) = round_tapped(nodes, Arm::Both, 1, Extra::None).await;
         let (typed, _) = round_tapped(nodes, Arm::Both, 1, Extra::TypingFirst).await;
-        println!(
-            "TASK-906 nodes={nodes}: path requests {} after a typing, {} without",
-            typed.path_requests, plain.path_requests
-        );
         assert!(plain.received && typed.received, "nodes={nodes}: a text");
         assert_eq!(
             typed.path_requests, plain.path_requests,
