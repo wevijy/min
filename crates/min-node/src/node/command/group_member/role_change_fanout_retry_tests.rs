@@ -145,7 +145,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
                 crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
             ),
             held_announces: Default::default(),
-            path_answer_rl: IncomingPerSourceLimiter::new(),
+            path_answer_rl: PathAnswerLimiter::new(),
             announce_app_data: Vec::new(),
             neighbour_announces: Default::default(),
             diag: Default::default(),

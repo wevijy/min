@@ -146,7 +146,7 @@ pub(super) struct AnnounceState {
     pub(super) announce_per_source_rl: IncomingPerSourceLimiter,
     pub(super) announce_verify_budget: AnnounceVerifyBudget,
     pub(super) held_announces: crate::announce_hold::HeldAnnounces,
-    pub(super) path_answer_rl: IncomingPerSourceLimiter,
+    pub(super) path_answer_rl: PathAnswerLimiter,
     pub(super) announce_app_data: Vec<u8>,
     /// TASK-395: when each neighbour last got our card on meeting.
     pub(super) neighbour_announces: super::neighbour_announce::NeighbourAnnounces,

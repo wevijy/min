@@ -521,3 +521,96 @@ fn verify_budget_resets_after_the_window() {
         "window expired — counter reset"
     );
 }
+
+fn path_asker(n: u8) -> TransportAddr {
+    TransportAddr::Udp {
+        addr: std::net::Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, n.into()),
+        scope_id: 1,
+    }
+}
+
+/// TASK-908 AC#1: over Wi-Fi one ask comes as four copies. Fifteen seconds
+/// apart, all four asks of a minute are answered, and so is the tenth.
+#[test]
+fn copies_of_one_path_request_are_one_ask() {
+    let mut l = PathAnswerLimiter::new();
+    let t0 = Instant::now();
+    for ask in 0..PER_ORIGINATOR_ANNOUNCE_CAPACITY as u8 {
+        for copy in 0..4 {
+            assert!(
+                l.admit(
+                    path_asker(copy),
+                    [1; ADDRESS_LEN],
+                    [ask; TAG_LEN],
+                    PATH_ANSWERS_PER_ASK_DIRECT,
+                    t0 + Duration::from_secs(ask.into()),
+                ),
+                "ask {ask}, copy {copy}"
+            );
+        }
+    }
+    assert!(!l.admit(
+        path_asker(0),
+        [1; ADDRESS_LEN],
+        [99; TAG_LEN],
+        PATH_ANSWERS_PER_ASK_DIRECT,
+        t0 + Duration::from_secs(20),
+    ));
+}
+
+/// TASK-908 AC#2: the tag is anybody's to repeat. From 200 addresses it buys
+/// four direct answers or one broadcast, and with fresh tags as well one
+/// address of ours gives 40 or 10 answers in a window.
+#[test]
+fn a_replayed_path_request_tag_buys_a_bounded_number_of_answers() {
+    let t0 = Instant::now();
+    for (per_ask, one_tag, many_tags) in [
+        (PATH_ANSWERS_PER_ASK_DIRECT, 4, 40),
+        (PATH_ANSWERS_PER_ASK_BROADCAST, 1, 10),
+    ] {
+        let flood = |tags: u8| {
+            let mut l = PathAnswerLimiter::new();
+            (0..tags)
+                .flat_map(|tag| (0..200).map(move |from| (tag, from)))
+                .filter(|&(tag, from)| {
+                    l.admit(
+                        path_asker(from),
+                        [1; ADDRESS_LEN],
+                        [tag; TAG_LEN],
+                        per_ask,
+                        t0,
+                    )
+                })
+                .count()
+        };
+        assert_eq!(flood(1), one_tag);
+        assert_eq!(flood(50), many_tags);
+    }
+}
+
+/// An ask is remembered for one window only.
+#[test]
+fn a_path_request_tag_is_forgotten_after_the_window() {
+    let mut l = PathAnswerLimiter::new();
+    let t0 = Instant::now();
+    let mut admit = |tag: u8, at: Duration| {
+        l.admit(
+            path_asker(1),
+            [1; ADDRESS_LEN],
+            [tag; TAG_LEN],
+            PATH_ANSWERS_PER_ASK_BROADCAST,
+            t0 + at,
+        )
+    };
+    assert!(admit(1, Duration::ZERO));
+    assert!(!admit(1, PER_SOURCE_ANNOUNCE_WINDOW));
+    assert!(admit(
+        2,
+        PER_SOURCE_ANNOUNCE_WINDOW + Duration::from_secs(1)
+    ));
+    assert!(admit(
+        1,
+        PER_SOURCE_ANNOUNCE_WINDOW + Duration::from_secs(1)
+    ));
+    assert_eq!(l.asks.len(), 2);
+}

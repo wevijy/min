@@ -95,7 +95,7 @@ pub(super) async fn on_path_request<T: Transport>(
             || !state
                 .announce
                 .path_answer_rl
-                .allow(from, pr.target_hash, now_pr)
+                .admit_neighbour(from, pr.target_hash, now_pr)
         {
             tracing::debug!(?from, "TASK-657: visible path answer skipped");
             return;
@@ -132,21 +132,19 @@ pub(super) async fn on_path_request<T: Transport>(
     // answer is the key of that address, not our card.
     let rendezvous_key = state.rendezvous.answer_key(&pr.target_hash);
     if let Some(key) = rendezvous_key.filter(|_| own == Some(OwnKind::Rendezvous)) {
-        if !state
-            .announce
-            .path_answer_rl
-            .allow(from, pr.target_hash, now_pr)
-        {
+        if !state.announce.path_answer_rl.admit(
+            from,
+            pr.target_hash,
+            pr.tag,
+            PATH_ANSWERS_PER_ASK_DIRECT,
+            now_pr,
+        ) {
             tracing::debug!(
                 ?from,
                 "rendezvous path answer skipped (per-source answer cap)"
             );
             return;
         }
-        state
-            .announce
-            .path_answer_rl
-            .charge_originator(pr.target_hash, now_pr);
         let raw = crate::handlers::announce_wire_observed(
             &crate::handlers::build_rendezvous_path_response(
                 &key,
@@ -180,10 +178,13 @@ pub(super) async fn on_path_request<T: Transport>(
     // the signature is the most expensive part of the reply, and
     // until now anyone who sent a packet could buy it.
     let answer_budget_ok = (for_delivery || for_propagation)
-        && state
-            .announce
-            .path_answer_rl
-            .allow(from, pr.target_hash, now_pr);
+        && state.announce.path_answer_rl.admit(
+            from,
+            pr.target_hash,
+            pr.tag,
+            PATH_ANSWERS_PER_ASK_BROADCAST,
+            now_pr,
+        );
     if (for_delivery || for_propagation) && !answer_budget_ok {
         tracing::debug!(
             ?from,
@@ -198,10 +199,6 @@ pub(super) async fn on_path_request<T: Transport>(
         // between admission and credit was introduced for cards, where
         // a check exists; here it leaves
         // this axis's behaviour exactly as it was.
-        state
-            .announce
-            .path_answer_rl
-            .charge_originator(pr.target_hash, now_pr);
         let dest = if for_delivery {
             my_lxmf_dest
         } else {

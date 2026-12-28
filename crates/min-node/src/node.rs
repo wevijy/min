@@ -20,7 +20,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use zeroize::Zeroizing;
 
-use crate::announce_rate::{AnnounceRateLimiter, AnnounceVerifyBudget, IncomingPerSourceLimiter};
+use crate::announce_rate::{
+    AnnounceRateLimiter, AnnounceVerifyBudget, IncomingPerSourceLimiter, PathAnswerLimiter,
+    PATH_ANSWERS_PER_ASK_BROADCAST, PATH_ANSWERS_PER_ASK_DIRECT,
+};
 use crate::clock::Clock;
 use crate::config::{Config, PathfinderConfig, TransportMode, PATH_GC_INTERVAL_SECS};
 use crate::events::{NodeCommand, NodeEvent, RefusedCommand, SendFailReason, SendStatus};
@@ -948,7 +951,7 @@ pub async fn node_loop<T: Transport>(
     // is asked about), so the axes are the same too: a neighbour relay does not lock
     // out the others, and the total rate of replies about one of our addresses is
     // bounded globally.
-    let path_answer_rl = IncomingPerSourceLimiter::new();
+    let path_answer_rl = PathAnswerLimiter::new();
 
     let relay = RelayState::<TransportAddr>::new();
     // SIM-FIND-13: suppression of relay duplicates of LR, by hops, as for Data and

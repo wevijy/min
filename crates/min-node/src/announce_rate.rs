@@ -15,6 +15,7 @@
 //! verify becomes a DoS amplifier).
 
 use min_identity::ADDRESS_LEN;
+use min_packet::path::TAG_LEN;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -374,6 +375,22 @@ impl IncomingPerSourceLimiter {
         }
     }
 
+    /// The neighbour axis alone, charged on admission.
+    fn allow_neighbour(&mut self, from: TransportAddr, now: Instant) -> bool {
+        let ok = bucket_under_cap(
+            &mut self.buckets,
+            from,
+            self.capacity,
+            self.window,
+            self.max_sources,
+            now,
+        );
+        if ok {
+            bump(&mut self.buckets, from);
+        }
+        ok
+    }
+
     /// Credit the card to the AUTHOR. Call only where authorship is proven:
     /// after `verify()` (for a card), or where there is nothing to prove and the admission
     /// is itself the event (a path request carries no signature at all).
@@ -412,6 +429,80 @@ impl IncomingPerSourceLimiter {
     #[cfg(test)]
     pub fn originator_charges(&self, originator: &[u8; ADDRESS_LEN]) -> u32 {
         self.originators.get(originator).map_or(0, |b| b.count)
+    }
+}
+
+/// TASK-908: how many copies of one path request are answered when the answer
+/// goes only to the neighbour a copy came from. One ask reaches us once per
+/// path between the two nodes (three or four copies over Wi-Fi), and any one
+/// of those paths may be the only one that carries the answer back.
+pub const PATH_ANSWERS_PER_ASK_DIRECT: u32 = 4;
+/// The same for an answer that is broadcast: the first one reaches everybody.
+pub const PATH_ANSWERS_PER_ASK_BROADCAST: u32 = 1;
+
+/// TASK-908: which path requests for our own addresses get an answer.
+///
+/// The per-address cap ([`PER_ORIGINATOR_ANNOUNCE_CAPACITY`]) counts asks, not
+/// copies: copies of one ask share its `tag`. The tag is not authenticated, so
+/// a replayed one buys no more than the `per_ask` answers of its ask. Whatever
+/// the number of source addresses, one of our addresses gives at most
+/// `PER_ORIGINATOR_ANNOUNCE_CAPACITY * per_ask` answers per window: 40 direct
+/// or 10 broadcast.
+#[derive(Default)]
+pub struct PathAnswerLimiter {
+    rl: IncomingPerSourceLimiter,
+    /// Asks admitted in the window: answers given and when the ask came. Only
+    /// an admitted ask gets here, so the per-address cap bounds the map.
+    asks: HashMap<([u8; ADDRESS_LEN], [u8; TAG_LEN]), SourceBucket>,
+}
+
+impl PathAnswerLimiter {
+    /// Limiter with the production ceilings and no ask seen.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether this copy of the ask `tag` for `target` is answered; charges
+    /// everything it has to.
+    pub fn admit(
+        &mut self,
+        from: TransportAddr,
+        target: [u8; ADDRESS_LEN],
+        tag: [u8; TAG_LEN],
+        per_ask: u32,
+        now: Instant,
+    ) -> bool {
+        let window = self.rl.window;
+        let live = |ask: &SourceBucket| now.saturating_duration_since(ask.window_start) <= window;
+        let key = (target, tag);
+        if let Some(ask) = self.asks.get_mut(&key).filter(|ask| live(ask)) {
+            let ok = ask.count < per_ask && self.rl.allow_neighbour(from, now);
+            ask.count += u32::from(ok);
+            return ok;
+        }
+        if !self.rl.allow(from, target, now) {
+            return false;
+        }
+        self.rl.charge_originator(target, now);
+        self.asks.retain(|_, ask| live(ask));
+        self.asks.insert(
+            key,
+            SourceBucket {
+                count: 1,
+                window_start: now,
+            },
+        );
+        true
+    }
+
+    /// Admission by the neighbour's own cap, with nothing charged to `target`.
+    pub fn admit_neighbour(
+        &mut self,
+        from: TransportAddr,
+        target: [u8; ADDRESS_LEN],
+        now: Instant,
+    ) -> bool {
+        self.rl.allow(from, target, now)
     }
 }
 
