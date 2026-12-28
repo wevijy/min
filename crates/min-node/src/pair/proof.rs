@@ -6,7 +6,7 @@
 //! `need` of its packets. Memory only.
 //!
 //! Silence alone does not tell a lost pair from a peer offline. A pair is
-//! dead only when a message to B stays unproven past [`PAIR_PROOF_WAIT`]
+//! dead only when a message to B stays unproven past [`pair_proof_wait`]
 //! while B shows life after it was sent; then the pair is dropped and what
 //! the classes of §5 step 5 keep is sent again, no more often than the
 //! peer's backoff allows.
@@ -34,6 +34,24 @@ type PacketHash = [u8; min_identity::TRUNCATED_HASH_LEN];
 /// How long a proof is waited for: a later one is dropped at the relay
 /// (`relay::REVERSE_PATH_TTL`). The first step of the resend backoff.
 pub(crate) const PAIR_PROOF_WAIT: Duration = crate::relay::REVERSE_PATH_TTL;
+
+/// TASK-478: the least a packet's proof is waited for, a neighbour's. Over Bluetooth
+/// between two phones 74 proofs took 0.22 s at most; the rest is for a proof behind a
+/// file on the same link, and the Link proof has the same floor.
+pub(crate) const PAIR_PROOF_WAIT_NEAR: Duration = Duration::from_secs(10);
+
+/// TASK-478: how long the proof of a packet to a peer `hops` away is waited for, as
+/// [`crate::link::budget::link_proof_wait`] does for a Link: the least for a neighbour,
+/// longer with the distance, [`PAIR_PROOF_WAIT`] at most and when the distance is not
+/// known. `hops` comes from an announce anyone may forge: a false one moves the wait
+/// within these bounds, and the peer's backoff bounds the resends.
+pub(crate) fn pair_proof_wait(hops: Option<u8>) -> Duration {
+    let Some(hops) = hops else {
+        return PAIR_PROOF_WAIT;
+    };
+    (crate::link::budget::ESTABLISHMENT_TIMEOUT_PER_HOP * u32::from(hops))
+        .clamp(PAIR_PROOF_WAIT_NEAR, PAIR_PROOF_WAIT)
+}
 
 /// The longest step of the resend backoff.
 pub(crate) const PAIR_RESEND_BACKOFF_MAX: Duration = Duration::from_secs(3600);
@@ -96,10 +114,17 @@ struct Unproven {
 }
 
 impl Unproven {
-    /// B showed life after the send and its proof is past the wait at `now`.
-    fn unproven_past_wait(&self, now: Instant) -> bool {
+    /// B showed life after the send and its proof is past `wait` at `now`. A transfer
+    /// has no packet to prove, and its ack takes as long as its bytes do: it always has
+    /// the whole [`PAIR_PROOF_WAIT`].
+    fn unproven_past_wait(&self, now: Instant, wait: Duration) -> bool {
+        let wait = if self.spk.is_some() {
+            PAIR_PROOF_WAIT
+        } else {
+            wait
+        };
         self.alive_at
-            .is_some_and(|life| now.saturating_duration_since(life) >= PAIR_PROOF_WAIT)
+            .is_some_and(|life| now.saturating_duration_since(life) >= wait)
     }
 
     /// The entry of `key` that waits for its resend payload; a miss takes
@@ -131,9 +156,9 @@ struct ServiceProbe {
 }
 
 impl ServiceProbe {
-    fn unproven_past_wait(&self, now: Instant) -> bool {
+    fn unproven_past_wait(&self, now: Instant, wait: Duration) -> bool {
         self.alive_at
-            .is_some_and(|life| now.saturating_duration_since(life) >= PAIR_PROOF_WAIT)
+            .is_some_and(|life| now.saturating_duration_since(life) >= wait)
     }
 }
 
@@ -590,7 +615,7 @@ impl ProofWait {
                             u.spk == Some(*spk)
                                 && !u.opened
                                 && !u.leg_lost
-                                && u.unproven_past_wait(now)
+                                && u.unproven_past_wait(now, PAIR_PROOF_WAIT)
                         })
                         .count()
                 };
@@ -622,7 +647,7 @@ impl ProofWait {
         stale
     }
 
-    /// The pairs dead at `now`: a message unproven [`PAIR_PROOF_WAIT`] past
+    /// The pairs dead at `now`: a message unproven its wait past
     /// B's first sign of life after it. Each takes every entry of its peer, and the
     /// peer's backoff steps. A suspect pair (no sign of life) and one inside
     /// its backoff stay as they are.
@@ -632,25 +657,41 @@ impl ProofWait {
     /// a Link B forgot by restarting — was waited for forever. A judged
     /// transfer hands back its payload and stays as a miss on its SPK; the
     /// transfers still inside the wait stay as they are.
-    pub(crate) fn verdict(&mut self, now: Instant) -> Vec<Dead> {
-        let judged = |u: &Unproven| !u.missed && u.unproven_past_wait(now);
+    ///
+    /// TASK-478: `wait_for` gives the wait for a peer's proof ([`pair_proof_wait`]). It is
+    /// asked only of peers past the shortest one.
+    pub(crate) fn verdict(
+        &mut self,
+        now: Instant,
+        wait_for: impl Fn(&Address) -> Duration,
+    ) -> Vec<Dead> {
+        let judged = |u: &Unproven, wait| !u.missed && u.unproven_past_wait(now, wait);
+        let past = |peer: &Address, wait| {
+            self.peers
+                .get(peer)
+                .is_some_and(|entries| entries.iter().any(|u| judged(u, wait)))
+                || self
+                    .probes
+                    .get(peer)
+                    .is_some_and(|probe| probe.unproven_past_wait(now, wait))
+        };
         let mut peers: Vec<Address> = self
             .peers
-            .iter()
-            .filter(|(_, entries)| entries.iter().any(judged))
-            .map(|(peer, _)| *peer)
-            .chain(
-                self.probes
-                    .iter()
-                    .filter(|(_, probe)| probe.unproven_past_wait(now))
-                    .map(|(peer, _)| *peer),
-            )
+            .keys()
+            .chain(self.probes.keys())
+            .copied()
             .filter(|peer| !self.backoff.get(peer).is_some_and(|b| now < b.until))
+            .filter(|peer| past(peer, PAIR_PROOF_WAIT_NEAR))
             .collect();
         peers.sort_unstable();
         peers.dedup();
+        let peers: Vec<(Address, Duration)> = peers
+            .into_iter()
+            .map(|peer| (peer, wait_for(&peer)))
+            .filter(|(peer, wait)| past(peer, *wait))
+            .collect();
         let mut dead = Vec::with_capacity(peers.len());
-        for peer in peers {
+        for (peer, wait) in peers {
             let entries = self.peers.remove(&peer).unwrap_or_default();
             let mut kept = VecDeque::new();
             let mut taken = Vec::new();
@@ -658,8 +699,8 @@ impl ProofWait {
                 match entry.spk {
                     None => taken.push(entry),
                     // TASK-653: a lost envelope is no miss of its SPK.
-                    Some(_) if entry.leg_lost && judged(&entry) => taken.push(entry),
-                    Some(_) if judged(&entry) => {
+                    Some(_) if entry.leg_lost && judged(&entry, wait) => taken.push(entry),
+                    Some(_) if judged(&entry, wait) => {
                         taken.push(Unproven {
                             key: entry.key,
                             packets: Vec::new(),
@@ -698,7 +739,7 @@ impl ProofWait {
                     life_ago: entry
                         .alive_at
                         .map(|life| now.saturating_duration_since(life)),
-                    judged: entry.unproven_past_wait(now),
+                    judged: entry.unproven_past_wait(now, wait),
                 });
                 match &entry.resend {
                     Some(payload) => out.resend.push(payload.clone()),

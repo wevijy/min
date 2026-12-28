@@ -11734,6 +11734,33 @@ mod pair_carry_direct_tests {
         );
     }
 
+    /// TASK-478: the wait is taken by the distance the path table holds for the address
+    /// the packets go to.
+    #[tokio::test]
+    async fn a_neighbours_dead_pair_is_judged_sooner() {
+        use crate::pair::proof::PAIR_PROOF_WAIT_NEAR;
+        for (hops, dead) in [(1, 1), (9, 0)] {
+            let mut scene = Scene::new();
+            scene.group_message_under_the_pair().await;
+            let bob = scene.bob_dest.hash;
+            let dest = scene.state.rendezvous.wire_address(&bob).unwrap_or(bob);
+            scene.state.paths.path_table.seed(
+                dest,
+                min_path::PathEntry {
+                    public_identity: scene.bob.public(),
+                    hops,
+                    app_data: Vec::new(),
+                    last_seen: std::time::Instant::now(),
+                    announce_wire: None,
+                },
+            );
+            scene.bob_says(b"still here").await;
+            let life = tokio::time::Instant::now();
+            scene.judge(life + PAIR_PROOF_WAIT_NEAR).await;
+            assert_eq!(scene.metrics.snapshot().pair_dead, dead, "hops {hops}");
+        }
+    }
+
     /// §7.3, acceptance (b): B lost the pair and shows signs of life — the message
     /// goes unproven, the pair is dropped, and the group message goes again
     /// as a catch-up under a new seed. B's ack starts the backoff over.
@@ -13090,11 +13117,10 @@ mod bundle_relay_node_tests {
             if sends {
                 node.take_push(&[0x5A; 2_000]).await;
             }
-            let dead = node
-                .state
-                .pairs
-                .proofs
-                .verdict(tokio::time::Instant::now() + crate::pair::proof::PAIR_PROOF_WAIT);
+            let dead = node.state.pairs.proofs.verdict(
+                tokio::time::Instant::now() + crate::pair::proof::PAIR_PROOF_WAIT,
+                |_| crate::pair::proof::PAIR_PROOF_WAIT,
+            );
             assert_eq!(dead.len(), want, "proved {proved}, sends {sends}");
         }
     }
@@ -13123,7 +13149,11 @@ mod bundle_relay_node_tests {
         let frame = DataPacket::new_for_link(SYNC_LINK, payload, ctx).to_bytes();
         let dead_after = |node: &mut Node| {
             let due = tokio::time::Instant::now() + crate::pair::proof::PAIR_PROOF_WAIT;
-            node.state.pairs.proofs.verdict(due).len()
+            node.state
+                .pairs
+                .proofs
+                .verdict(due, |_| crate::pair::proof::PAIR_PROOF_WAIT)
+                .len()
         };
         assert!(node.deliver(SYNC_LINK, &frame).await, "scene: a frame");
         node.state

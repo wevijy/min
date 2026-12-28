@@ -156,7 +156,15 @@ pub(super) async fn drive_proof_wait<T: Transport>(
             wait_for_bundle(&mut state.pairs.wait, events_tx, stale.peer, payload);
         }
     }
-    let dead = state.pairs.proofs.verdict(now);
+    // TASK-478: by the distance of the address its packets go to.
+    let dead = state.pairs.proofs.verdict(now, |peer| {
+        let dest = state.rendezvous.wire_address(peer).unwrap_or(*peer);
+        crate::pair::proof::pair_proof_wait(crate::link::budget::hops_to(
+            &dest,
+            Some(&state.paths.path_table),
+            Some(&state.store),
+        ))
+    });
     if let (Some(sink), true) = (events_tx, expired > 0 || !dead.is_empty()) {
         sink.set_unproven_bytes(state.pairs.proofs.bytes());
     }

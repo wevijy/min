@@ -35,7 +35,14 @@
 //! each packet under the pair by its hash: at send, at proof, and at the
 //! verdict.
 //!
-//! # Measured 2026-10-26, seeds 1–3
+//! # Since TASK-478 (2026-12-28)
+//!
+//! C is a direct neighbour, so its wait is `pair_proof_wait(1)` = 10 s, not
+//! 30 s: the verdict comes 10.2–10.5 s after the first announce, before the
+//! indicator at 110 s. That one goes outside the dropped pair, so C opens one
+//! envelope fewer in the two dead arms: 3 and 6. The rest of the table holds.
+//!
+//! # Measured 2026-10-26, seeds 1–3, with the flat 30 s wait
 //!
 //! Identical across seeds except for the verdict time (seed 1 and 3:
 //! 30 522 / 30 520 ms, seed 2: 30 172 ms).
@@ -326,16 +333,17 @@ async fn a_link_delivery_does_not_kill_the_pair_and_a_blocked_send_does() {
             );
             let expected_dead = u64::from(matches!(arm, Arm::Silent | Arm::InboundOnly));
             // Two typing indicators before the block and two after it
-            // reach C in every arm; the three during it only when C → P
-            // alone is blocked.
+            // reach C under a pair; the three during it only when C → P
+            // alone is blocked. After a verdict the first of the late two
+            // goes outside the dropped pair (TASK-478).
             let (opened, lost_to_c, proofs_lost) = match arm {
                 Arm::Control | Arm::LinkOnly => (4, 0, 0),
-                Arm::Silent => (4, 3, 0),
-                Arm::InboundOnly => (7, 0, 3),
+                Arm::Silent => (3, 3, 0),
+                Arm::InboundOnly => (6, 0, 3),
             };
             let verdict_on_time = out
                 .verdict_after_announce_ms()
-                .map_or(expected_dead == 0, |ms| (30_000..31_000).contains(&ms));
+                .map_or(expected_dead == 0, |ms| (10_000..11_000).contains(&ms));
             if out.opened_at_c != opened
                 || !out.text_delivered
                 || (arm != Arm::Control && out.links_up_after == 0)

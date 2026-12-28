@@ -11,8 +11,9 @@
 //!   after it (an upper bound of each packet's proof latency);
 //! - when the message lost at 420 s reaches B after its return at 600 s.
 //!
-//! Run with `--no-capture`; the readings are printed, and the test asserts
-//! only that the scene ran (samples taken, the lost message delivered).
+//! Run with `--no-capture` for the readings. The test asserts that the lost
+//! message is back within [`BACK_WITHIN_MS`]: with the flat 30 s wait it took
+//! 30.5–63.8 s, with the neighbour's 10 s it takes 10.5–11.1 s (2026-12-28).
 
 #![allow(clippy::print_stdout)]
 
@@ -28,6 +29,9 @@ const LAST_ONLINE_SEND_MS: u64 = 330_000;
 const SEND_EVERY_MS: u64 = 10_000;
 const LOST_SEND_MS: u64 = 420_000;
 const B_BACK_MS: u64 = 600_000;
+/// A neighbour's wait (10 s) from its first announce (each 5 s), and the
+/// resend: below the flat 30 s that a far peer has.
+const BACK_WITHIN_MS: u64 = 20_000;
 
 fn scene(preset: &str) -> String {
     let mut toml = format!(
@@ -219,6 +223,10 @@ fn proof_latency_and_the_share_of_the_wait() {
                 after_return.len(),
                 1,
                 "{preset} seed {seed}: the lost message reaches B once after its return"
+            );
+            assert!(
+                after_return[0] <= BACK_WITHIN_MS,
+                "{preset} seed {seed}: a neighbour's wait is short: {after_return:?} ms"
             );
         }
     }

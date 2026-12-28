@@ -187,14 +187,17 @@ fn silence_is_no_verdict_and_life_is() {
     let start = Instant::now();
     proofs.record(PEER, key(1), vec![packet(1)], 1, start);
     let past_wait = start + PAIR_PROOF_WAIT;
-    assert!(proofs.verdict(past_wait).is_empty(), "suspect, not dead");
+    assert!(
+        proofs.verdict(past_wait, far).is_empty(),
+        "suspect, not dead"
+    );
     let life = start + Duration::from_secs(1);
     proofs.note_life(&PEER, life);
     assert!(
-        proofs.verdict(past_wait).is_empty(),
+        proofs.verdict(past_wait, far).is_empty(),
         "inside the wait from the life"
     );
-    let dead = proofs.verdict(life + PAIR_PROOF_WAIT);
+    let dead = proofs.verdict(life + PAIR_PROOF_WAIT, far);
     assert_eq!(dead.len(), 1);
     assert_eq!((dead[0].peer, dead[0].lost), (PEER, 1));
     assert_eq!(proofs.unproven(&PEER), 0);
@@ -214,7 +217,7 @@ fn life_before_the_send_does_not_count() {
         start + Duration::from_secs(1),
     );
     proofs.note_life(&PEER, start);
-    assert!(proofs.verdict(start + PAIR_PROOF_WAIT * 2).is_empty());
+    assert!(proofs.verdict(start + PAIR_PROOF_WAIT * 2, far).is_empty());
 }
 
 /// A proof of a later send is a sign of life for the earlier one.
@@ -231,7 +234,7 @@ fn a_later_proof_is_life_for_the_earlier() {
         start + Duration::from_secs(1),
     );
     assert!(proofs.on_proof(&packet(2)));
-    let dead = proofs.verdict(start + Duration::from_secs(1) + PAIR_PROOF_WAIT);
+    let dead = proofs.verdict(start + Duration::from_secs(1) + PAIR_PROOF_WAIT, far);
     assert_eq!(dead.len(), 1, "the earlier one is lost");
 }
 
@@ -244,11 +247,11 @@ fn an_announce_counts_past_the_stamps_seen_before() {
     proofs.record(PEER, key(1), vec![packet(1)], 1, start);
     let past_wait = start + PAIR_PROOF_WAIT;
     proofs.note_announce(&PEER, Some(100), Some(100), start);
-    assert!(proofs.verdict(past_wait).is_empty(), "seen before");
+    assert!(proofs.verdict(past_wait, far).is_empty(), "seen before");
     proofs.note_announce(&PEER, Some(100), Some(100), start);
-    assert!(proofs.verdict(past_wait).is_empty(), "pinned at 100");
+    assert!(proofs.verdict(past_wait, far).is_empty(), "pinned at 100");
     proofs.note_announce(&PEER, Some(100), Some(101), start);
-    assert_eq!(proofs.verdict(past_wait).len(), 1);
+    assert_eq!(proofs.verdict(past_wait, far).len(), 1);
 }
 
 /// B's clock may trail A's: a stamp in A's past still counts when it is
@@ -259,7 +262,7 @@ fn a_stamp_is_compared_with_b_stamps_not_a_clock() {
     let start = Instant::now();
     proofs.record(PEER, key(1), vec![packet(1)], 1, start);
     proofs.note_announce(&PEER, Some(5), Some(6), start);
-    assert_eq!(proofs.verdict(start + PAIR_PROOF_WAIT).len(), 1);
+    assert_eq!(proofs.verdict(start + PAIR_PROOF_WAIT, far).len(), 1);
 }
 
 /// A peer back from a long absence gets the whole wait from its first
@@ -275,14 +278,14 @@ fn the_wait_runs_from_the_first_sign_of_life() {
     let back = start + PAIR_PROOF_WAIT * 7;
     proofs.note_life(&PEER, back);
     proofs.note_announce(&OTHER, Some(5), Some(6), back);
-    assert!(proofs.verdict(back).is_empty(), "just back");
+    assert!(proofs.verdict(back, far).is_empty(), "just back");
     proofs.note_life(&PEER, back + Duration::from_secs(10));
     let inside = back + PAIR_PROOF_WAIT - Duration::from_secs(1);
     assert!(
-        proofs.verdict(inside).is_empty(),
+        proofs.verdict(inside, far).is_empty(),
         "inside the wait from the return"
     );
-    assert_eq!(proofs.verdict(back + PAIR_PROOF_WAIT).len(), 2);
+    assert_eq!(proofs.verdict(back + PAIR_PROOF_WAIT, far).len(), 2);
 }
 
 /// The same wait holds a dead-SPK suspicion: transfers sent while B was
@@ -309,7 +312,7 @@ fn a_dead_pair_hands_back_its_payloads() {
     proofs.attach_resend(&PEER, &key(2), body(10));
     proofs.record(OTHER, key(3), vec![packet(3)], 1, start);
     proofs.note_life(&PEER, start);
-    let dead = proofs.verdict(start + PAIR_PROOF_WAIT);
+    let dead = proofs.verdict(start + PAIR_PROOF_WAIT, far);
     assert_eq!(dead.len(), 1, "OTHER showed no life");
     assert_eq!((dead[0].resend.len(), dead[0].lost), (1, 1));
     assert_eq!(proofs.bytes(), 0);
@@ -326,7 +329,7 @@ fn resends_back_off_and_an_ack_starts_over() {
     let die = |proofs: &mut ProofWait, at: Instant, judged: Instant| {
         proofs.record(PEER, key(1), vec![packet(1)], 1, at);
         proofs.note_life(&PEER, at);
-        proofs.verdict(judged).len()
+        proofs.verdict(judged, far).len()
     };
     assert_eq!(die(&mut proofs, t0, t0 + PAIR_PROOF_WAIT), 1);
     let until = t0 + PAIR_PROOF_WAIT * 2;
@@ -335,7 +338,7 @@ fn resends_back_off_and_an_ack_starts_over() {
         0,
         "inside the first step, past the wait"
     );
-    assert_eq!(proofs.verdict(until).len(), 1, "the step passed");
+    assert_eq!(proofs.verdict(until, far).len(), 1, "the step passed");
     let mut until = until;
     let mut steps = Vec::new();
     for _ in 0..10 {
@@ -356,7 +359,7 @@ fn a_quiet_backoff_is_forgotten() {
     let start = Instant::now();
     proofs.record(PEER, key(1), vec![packet(1)], 1, start);
     proofs.note_life(&PEER, start);
-    assert_eq!(proofs.verdict(start + PAIR_PROOF_WAIT).len(), 1);
+    assert_eq!(proofs.verdict(start + PAIR_PROOF_WAIT, far).len(), 1);
     assert!(!proofs.is_empty(), "the backoff is held");
     proofs.expire(start + PAIR_PROOF_WAIT * 2 + PAIR_RESEND_HORIZON);
     assert!(proofs.is_empty());
@@ -447,13 +450,13 @@ fn a_lone_transfer_goes_dead_and_stays_as_a_miss() {
     proofs.note_life(&PEER, start);
     let late = start + Duration::from_secs(10);
     proofs.record_transfer(PEER, key(2), SPK, late);
-    let dead = proofs.verdict(start + PAIR_PROOF_WAIT);
+    let dead = proofs.verdict(start + PAIR_PROOF_WAIT, far);
     assert_eq!(dead.len(), 1);
     assert_eq!((dead[0].resend.len(), dead[0].lost), (1, 0));
     assert_eq!(proofs.transfers(&PEER), 2, "the miss and the late one");
     assert_eq!(proofs.bytes(), 0, "the payload went with the verdict");
     assert!(
-        proofs.verdict(start + PAIR_PROOF_WAIT * 10).is_empty(),
+        proofs.verdict(start + PAIR_PROOF_WAIT * 10, far).is_empty(),
         "a miss is not judged again, nor the late one without life"
     );
 
@@ -519,7 +522,7 @@ fn transfers_b_said_it_opened_do_not_make_their_spk_stale() {
     proofs.note_alive(&PEER, &SPK);
     assert!(proofs.stale_spks(start + PAIR_PROOF_WAIT).is_empty());
     assert!(!proofs.spk_stale(&PEER, &SPK));
-    let dead = proofs.verdict(start + PAIR_PROOF_WAIT);
+    let dead = proofs.verdict(start + PAIR_PROOF_WAIT, far);
     assert_eq!(dead.len(), 1, "an opened transfer is still unproven");
     assert_eq!((dead[0].resend.len(), dead[0].lost), (1, 1));
 
@@ -596,7 +599,7 @@ fn a_silent_group_copy_is_parked_once() {
     assert_eq!(proofs.unproven(&PEER), 1, "the entry stays");
     let life = start + PAIR_PROOF_WAIT * 2;
     proofs.note_life(&PEER, life);
-    let dead = proofs.verdict(life + PAIR_PROOF_WAIT);
+    let dead = proofs.verdict(life + PAIR_PROOF_WAIT, far);
     assert_eq!(dead.len(), 1);
     assert_eq!(dead[0].resend.len(), 1, "B back gets the resend too");
 }
@@ -665,7 +668,7 @@ fn a_group_copy_survives_a_failed_direct_leg() {
         "a lost leg is no stale SPK"
     );
 
-    let dead = proofs.verdict(back + PAIR_PROOF_WAIT);
+    let dead = proofs.verdict(back + PAIR_PROOF_WAIT, far);
     assert_eq!(dead.len(), 1, "the verdict takes the lost transfer");
     assert_eq!(dead[0].resend.len(), 1, "its payload goes again");
     assert_eq!(proofs.transfers(&PEER), 0, "and no miss stays behind");
@@ -691,7 +694,7 @@ fn an_unproven_service_packet_ends_the_pair() {
     assert!(!proofs.is_empty());
     assert_eq!(proofs.unproven(&PEER), 0, "no entry of the cap is taken");
     assert!(
-        proofs.verdict(start + PAIR_PROOF_WAIT * 3).is_empty(),
+        proofs.verdict(start + PAIR_PROOF_WAIT * 3, far).is_empty(),
         "silence is no verdict"
     );
     let life = start + Duration::from_secs(5);
@@ -699,9 +702,9 @@ fn an_unproven_service_packet_ends_the_pair() {
     // The ladder sends again: the verdict is not put off.
     proofs.record_service(PEER, life + Duration::from_secs(20));
     assert!(proofs
-        .verdict(life + PAIR_PROOF_WAIT - Duration::from_millis(1))
+        .verdict(life + PAIR_PROOF_WAIT - Duration::from_millis(1), far)
         .is_empty());
-    let dead = proofs.verdict(life + PAIR_PROOF_WAIT);
+    let dead = proofs.verdict(life + PAIR_PROOF_WAIT, far);
     assert_eq!(dead.len(), 1);
     assert_eq!(dead[0].peer, PEER);
     assert!(dead[0].service);
@@ -711,8 +714,8 @@ fn an_unproven_service_packet_ends_the_pair() {
     let again = life + PAIR_PROOF_WAIT;
     proofs.record_service(PEER, again);
     proofs.note_announce(&PEER, Some(5), Some(6), again);
-    assert!(proofs.verdict(again + PAIR_PROOF_WAIT / 2).is_empty());
-    assert_eq!(proofs.verdict(again + PAIR_PROOF_WAIT).len(), 1);
+    assert!(proofs.verdict(again + PAIR_PROOF_WAIT / 2, far).is_empty());
+    assert_eq!(proofs.verdict(again + PAIR_PROOF_WAIT, far).len(), 1);
 }
 
 /// TASK-866: what shows that B holds the pair ends the probe: a service
@@ -728,7 +731,7 @@ fn a_working_pair_clears_the_service_probe() {
         proofs.note_life(&PEER, later);
         proofs
     };
-    let dead = |mut proofs: ProofWait| proofs.verdict(later + PAIR_PROOF_WAIT).len();
+    let dead = |mut proofs: ProofWait| proofs.verdict(later + PAIR_PROOF_WAIT, far).len();
     assert_eq!(dead(probed(start)), 1, "the control");
 
     let mut proofs = probed(start);
@@ -767,4 +770,49 @@ fn service_probes_stop_at_the_peer_cap() {
         proofs.record_service(peer, now);
     }
     assert_eq!(proofs.probes.len(), PAIR_UNPROVEN_PEERS_MAX);
+}
+
+/// The wait these scenes are written for: the distance is not known.
+fn far(_: &Address) -> Duration {
+    pair_proof_wait(None)
+}
+
+/// TASK-478: a neighbour proves within a fraction of a second, so its lost message is
+/// not held for as long as one to a peer many hops away.
+#[test]
+fn a_neighbour_is_waited_for_less_than_a_far_peer() {
+    let secs = |hops| pair_proof_wait(hops).as_secs();
+    assert_eq!([secs(Some(0)), secs(Some(1))], [10, 10]);
+    assert_eq!([secs(Some(2)), secs(Some(4))], [12, 24]);
+    assert_eq!([secs(Some(5)), secs(Some(255))], [30, 30], "never past it");
+    assert_eq!(secs(None), 30, "not known is not near");
+
+    let start = Instant::now();
+    let judged = |hops, after: Duration| {
+        let mut proofs = ProofWait::default();
+        proofs.record(PEER, key(1), vec![packet(1)], 1, start);
+        proofs.note_life(&PEER, start);
+        proofs
+            .verdict(start + after, |_| pair_proof_wait(hops))
+            .len()
+    };
+    assert_eq!(judged(Some(1), Duration::from_millis(9_999)), 0);
+    assert_eq!(judged(Some(1), Duration::from_secs(10)), 1);
+    assert_eq!(judged(Some(4), Duration::from_secs(23)), 0);
+    assert_eq!(judged(Some(4), Duration::from_secs(24)), 1);
+    assert_eq!(judged(None, Duration::from_secs(29)), 0);
+}
+
+/// TASK-478: a neighbour's transfer keeps the whole wait, its ack comes after its bytes.
+#[test]
+fn a_transfer_to_a_neighbour_has_the_whole_wait() {
+    let mut proofs = ProofWait::default();
+    let start = Instant::now();
+    proofs.record_transfer(PEER, key(1), [7; 32], start);
+    proofs.note_life(&PEER, start);
+    let near = |_: &Address| pair_proof_wait(Some(1));
+    assert!(proofs
+        .verdict(start + Duration::from_secs(29), near)
+        .is_empty());
+    assert_eq!(proofs.verdict(start + PAIR_PROOF_WAIT, near).len(), 1);
 }

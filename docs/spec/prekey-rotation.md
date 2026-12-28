@@ -343,9 +343,11 @@ lost the slot while a cache still serves its part B (counter
 - If the owner gives the same SPK again, the peer's threshold doubles, up to 8
   (`PAIR_SPK_SUSPECT_MAX`), so lost acks do not pull part B in a loop.
 
-**Dead pair.** A message sent under a pair that stays unproven past
-`PAIR_PROOF_WAIT` while the peer has shown life since means the peer lost the
-pair. The sender drops the pair and sends again what it keeps for a resend
+**Dead pair.** A message sent under a pair that stays unproven past its wait
+while the peer has shown life since means the peer lost the pair. The wait
+grows with the distance (`pair_proof_wait`): 6 s per hop, at least 10 s
+(`PAIR_PROOF_WAIT_NEAR`) and at most `PAIR_PROOF_WAIT`, which is also the wait
+when the distance is unknown. The sender drops the pair and sends again what it keeps for a resend
 (counters `pair_dead`, `pair_resent`). The next resend to the same peer backs
 off, starting at `PAIR_PROOF_WAIT` and doubling up to 1 hour
 (`PAIR_RESEND_BACKOFF_MAX`). Silence without a sign of life does not count as

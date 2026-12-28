@@ -100,10 +100,11 @@
 //!
 //! m at 120 s, its three frames lost on R → B; A makes B an admin at 125 s
 //! (`group_role`), and the Commit reaches B at 125.0 s. B restarts without
-//! its pairs at 135 s and again, keeping them, at 170 s. The first resend
-//! rides a Resource over a new Link at 151–156 s; the pair ack, not a packet
+//! its pairs at 130 s and again, keeping them, at 150 s (135 s and 170 s
+//! before TASK-478 made A's wait 12 s over one relay). The first resend
+//! rides a Resource over a new Link at 133–135 s; the pair ack, not a packet
 //! proof, is what proves it, and the hook loses that one ack on R → A, so m
-//! goes again at 185.5 s, after the second restart emptied B's memory of it.
+//! goes again at 166 s, after the second restart emptied B's memory of it.
 //! Rows are read from B's store file after the stop (`RunReport::group_rows`).
 //!
 //! | arm | events at B | rows at B | decrypt refused at B | `pair_dead`, resent |
@@ -961,16 +962,16 @@ fn a_message_lost_on_the_relay_is_caught_up_after_later_ones_land() {
 }
 
 /// (r), first half: m at 120 s, then A makes B an admin at 125 s — a Commit
-/// that reaches B — and B restarts at 135 s without its pairs, and again at
-/// 170 s; the scene to 400 s.
+/// that reaches B — and B restarts at 130 s without its pairs, before A's wait
+/// for the proof of m ends (TASK-478: 12 s over one relay), and again at 150 s; the scene to 400 s.
 fn scene_commit_then_dead_pair() -> String {
     SCENE_A
         .replace("name = \"pair_over_relay\"", "name = \"pair_commit_dead\"")
         .replace(
             "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
             "[[schedule]]\nat_ms = 125000\naction = \"group_role\"\nnode = 0\npeer = 2\nrole = 1\n\n\
-             [[schedule]]\nat_ms = 135000\naction = \"node_restart\"\nnode = 2\nforget_pairs = true\n\n\
-             [[schedule]]\nat_ms = 170000\naction = \"node_restart\"\nnode = 2\n\n",
+             [[schedule]]\nat_ms = 130000\naction = \"node_restart\"\nnode = 2\nforget_pairs = true\n\n\
+             [[schedule]]\nat_ms = 150000\naction = \"node_restart\"\nnode = 2\n\n",
         )
         .replace("duration_ms = 240000", "duration_ms = 400000")
 }
@@ -989,7 +990,7 @@ fn a_message_lost_before_a_commit_is_caught_up_on_a_new_pair() {
             arm_at(net, 119_000, |net| {
                 net.drop_pkts_to_with_ctx(NodeId(B), PktCtx::Lxmf, PROOFS_OF_ONE_MESSAGE)
             });
-            arm_at(net, 140_000, |net| {
+            arm_at(net, 131_000, |net| {
                 net.drop_pkts_to_with_ctx(NodeId(A), PktCtx::DataOther, 1)
             });
         });
@@ -997,7 +998,7 @@ fn a_message_lost_before_a_commit_is_caught_up_on_a_new_pair() {
         let b = &out.metrics[B as usize];
         println!(
             "seed {seed}: delivered at={:?} commits at B={:?} restarts at B={:?} rows at B={:?} \
-             decrypt failed={} (epoch {}) lxmf lost={} acks lost={} pair_dead={} resent={}",
+             decrypt failed={} (epoch {}) lxmf lost={} acks lost={} pair_dead={} resent={} acks at B={:?}",
             out.delivered_at,
             out.b_commits_at,
             out.b_restarted_at,
@@ -1008,14 +1009,15 @@ fn a_message_lost_before_a_commit_is_caught_up_on_a_new_pair() {
             out.data_other_lost_to_a,
             a.pair_dead,
             a.pair_resent,
+            out.b_data_other_at,
         );
         assert_eq!(
             out.b_restarted_at,
-            [135_000, 170_000],
+            [130_000, 150_000],
             "seed {seed}: B restarted twice"
         );
         assert!(
-            matches!(out.b_commits_at.as_slice(), [(at, _)] if *at < 135_000),
+            matches!(out.b_commits_at.as_slice(), [(at, _)] if *at < 130_000),
             "seed {seed}: the Commit reached B before its pair died"
         );
         assert_eq!(
@@ -1027,6 +1029,11 @@ fn a_message_lost_before_a_commit_is_caught_up_on_a_new_pair() {
             "seed {seed}: the hook lost the first resend's pair ack"
         );
         assert_eq!(a.pair_resent, 2, "seed {seed}: m went twice");
+        assert!(
+            out.b_data_other_at.last().is_some_and(|&at| at > 150_000),
+            "seed {seed}: the second copy came after the second restart: {:?}",
+            out.b_data_other_at
+        );
         assert_eq!(decrypt_failed(b), 0, "seed {seed}: B refused nothing");
         assert_eq!(out.delivered, 1, "seed {seed}: one event at B");
         assert_eq!(
@@ -1035,7 +1042,7 @@ fn a_message_lost_before_a_commit_is_caught_up_on_a_new_pair() {
             "seed {seed}: one row at B"
         );
         assert!(
-            out.delivered_at[0] > 135_000,
+            out.delivered_at[0] > 130_000,
             "seed {seed}: delivered by the resend after B lost its pair"
         );
     }
@@ -1176,8 +1183,9 @@ fn scene_announce_life() -> String {
 
 /// TASK-230: B's announce stamps advance on the scene's clock, so an
 /// announce after an unproven send is life on every run: the verdict and
-/// the resend's ack land `PAIR_PROOF_WAIT` past one of B's first announces
-/// after the send, at 150-160 s. Before TASK-230 they spread over
+/// the resend's ack land the wait for B's distance (`pair_proof_wait`, TASK-478)
+/// past one of B's first announces after the send, at 130-142 s; with the flat
+/// 30 s it was 150-160 s. Before TASK-230 they spread over
 /// 150-561 s or never came. Which announce is the first life moves run to
 /// run on one seed (about 121 or 126 s, measured 2026-10-04; cause
 /// UNCONFIRMED), now that the wait runs from it rather than from the send.
@@ -1211,7 +1219,7 @@ fn an_announce_is_life_on_the_scene_clock() {
         for acks in &runs {
             let resend_ack = *acks.last().expect("the resend's ack");
             assert!(
-                (150_000..=160_000).contains(&resend_ack),
+                (130_000..=142_000).contains(&resend_ack),
                 "seed {seed}: the verdict a wait past B's first announces after 120 s: {acks:?}"
             );
         }

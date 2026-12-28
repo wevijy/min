@@ -28,7 +28,7 @@ const WRITER: NodeId = NodeId(0);
 const READER: NodeId = NodeId(1);
 const TEXTS_AT_MS: [u64; 2] = [5_000, 60_000];
 const RESTART_AT_MS: u64 = 45_000;
-/// The verdict waits `PAIR_PROOF_WAIT` (30 s) from a sign of life of the
+/// The verdict waits `pair_proof_wait` (30 s at most, 10 s for a neighbour) from a sign of life of the
 /// writer (an announce each 10 s), and the mark then goes on the next tick.
 const MARK_WITHIN_MS: u64 = 60_000;
 
