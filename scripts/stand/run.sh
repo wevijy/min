@@ -42,6 +42,7 @@ STEPS=(
   "856|856|"
   "clock|clock|"
   "block|block|"
+  "restart|restart|"
   "onetime|onetime|"
   "reports|reports|"
 )
