@@ -36,6 +36,12 @@ const LATE_AT_MS: u64 = 63_000;
 const END_MS: u64 = 1_200_000;
 /// Between texts, so that each stands on its own.
 const CALM: Duration = Duration::from_secs(40);
+/// From the text to B's return on Bluetooth, as on the stand.
+const BACK_AFTER: Duration = Duration::from_millis(2_500);
+/// The shortest wait (3 s), a new Link and the text.
+const SEEN_BACK_WITHIN: Duration = Duration::from_secs(5);
+/// Four times the ACK assumed while none was timed (5 s), and a new Link.
+const UNTIMED_WITHIN: Duration = Duration::from_secs(23);
 const AWAY_WINDOW: Duration = Duration::from_secs(300);
 /// Measured with the rule 1332 B (A had raised the Link) and 1131 B (B had),
 /// without it 1265 B and 2388 B: a request for the path is smaller than the
@@ -242,4 +248,89 @@ async fn a_contact_that_is_away_costs_no_more_air() {
             "opener {opener:?}: {asked} LR, {frames} frames, {bytes} B"
         );
     }
+}
+
+/// How long A's first text took to a B restarted while the two hold a Link
+/// over Wi-Fi, B back on Bluetooth [`BACK_AFTER`] the send. A has timed no ACK
+/// of B's, so its own waits are the long ones.
+async fn first_text_to_a_contact_seen_back(back: bool) -> Option<Duration> {
+    let scenario = Scenario {
+        seed: 9170,
+        nodes: 2,
+        topology: Topology::Graph { edges: Vec::new() },
+        default_link: LinkModel::preset_ble(),
+        link_overrides: Vec::new(),
+        schedule: vec![ScheduledEvent {
+            at_ms: RESTART_AT_MS,
+            action: ScheduledAction::NodeRestart {
+                id: B,
+                forget_pairs: false,
+                forget_prekeys: false,
+                backup_prekeys: false,
+                restore_prekeys: false,
+            },
+        }],
+        medium: None,
+        propagation: None,
+        known_peers: vec![KnownPeer { who: A, peer: B }, KnownPeer { who: B, peer: A }],
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    };
+    let config_fn = |_: NodeId| {
+        let mut c = Config::default();
+        c.announce.personal = false;
+        c.announce.answers_permanent = false;
+        c
+    };
+    let mut run = min_sim::spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn pair");
+    run.net
+        .connect_via(A, B, LinkModel::preset_wifi_adhoc(), InterfaceKind::Auto);
+    let _ = pass(&mut run, B, Duration::from_secs(10)).await;
+    text(&run, B, A, "before").await;
+    assert_eq!(pass(&mut run, A, CALM).await, 1, "scene: B's text is in");
+    let until_restart = RESTART_AT_MS + 1_000 - run.net.now_ms();
+    let _ = pass(&mut run, B, Duration::from_millis(until_restart)).await;
+    text(&run, A, B, "late").await;
+    let mut before = Duration::ZERO;
+    if back {
+        assert_eq!(pass(&mut run, B, BACK_AFTER).await, 0, "scene: not in yet");
+        run.net
+            .connect_via(A, B, LinkModel::preset_ble(), InterfaceKind::Ble);
+        before = BACK_AFTER;
+    }
+    let start = tokio::time::Instant::now();
+    let took = tokio::time::timeout(Duration::from_secs(600), async {
+        while let Some((who, _, ev)) = run.next_event().await {
+            if who == B && matches!(ev, NodeEvent::LxmfReceived { .. }) {
+                return Some(before + start.elapsed());
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten();
+    run.shutdown().await;
+    println!("TASK-917 first text, seen back {back}: {took:?}");
+    took
+}
+
+/// The contact that comes back into reach with the message unanswered was
+/// most likely restarted: a few seconds of silence are enough then. The arm
+/// without the meeting shows what the wait is otherwise.
+#[tokio::test(start_paused = true)]
+async fn a_contact_seen_back_gets_the_unanswered_text_at_once() {
+    let took = first_text_to_a_contact_seen_back(true).await;
+    assert!(took.is_some_and(|t| t <= SEEN_BACK_WITHIN), "{took:?}");
+    let blind = first_text_to_a_contact_seen_back(false).await;
+    assert!(
+        blind.is_some_and(|t| t > SEEN_BACK_WITHIN && t <= UNTIMED_WITHIN),
+        "{blind:?}"
+    );
 }

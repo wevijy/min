@@ -678,6 +678,7 @@ pub(super) async fn on_packet<T: Transport>(
                 state,
             );
             for peer in came {
+                state.delivery.ack_waits.seen_back(&peer);
                 raise_again(peer, me, transport, events_tx, state).await;
                 ask_again(peer, from, transport, state).await;
             }

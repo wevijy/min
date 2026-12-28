@@ -141,6 +141,18 @@ impl AckWaits {
         due
     }
 
+    /// TASK-917: `peer` has come into reach anew while something sent to it is
+    /// unanswered. A Min that was restarted does that, so the shortest wait is
+    /// silence enough, counted like the longer one from the send.
+    pub(super) fn seen_back(&mut self, peer: &[u8; ADDRESS_LEN]) {
+        if let Some((at, span)) = self.silence.get_mut(peer) {
+            if *span > MIN_WAIT {
+                *at -= *span - MIN_WAIT;
+                *span = MIN_WAIT;
+            }
+        }
+    }
+
     /// See [`Self::take_silence_due`].
     pub(super) fn look_again(&mut self, peer: [u8; ADDRESS_LEN], at: Instant, span: Duration) {
         self.silence.insert(peer, (at, span));
@@ -281,6 +293,23 @@ mod tests {
         assert!(w.take_silence_due(after(t, 60_000)).is_empty(), "once");
         w.look_again(PEER, after(t, 61_000), span);
         assert_eq!(w.take_silence_due(after(t, 61_000)), vec![(PEER, span)]);
+    }
+
+    #[test]
+    fn a_contact_seen_back_needs_the_shortest_silence() {
+        let t = Instant::now();
+        let mut w = AckWaits::default();
+        w.seen_back(&PEER);
+        assert!(w.take_silence_due(after(t, 99_000)).is_empty(), "no send");
+        w.watch_silence(PEER, t);
+        w.seen_back(&PEER);
+        w.seen_back(&PEER);
+        assert!(w.take_silence_due(after(t, 2_900)).is_empty());
+        assert_eq!(
+            w.take_silence_due(after(t, 3_000)),
+            vec![(PEER, MIN_WAIT)],
+            "from the send, not from the meeting"
+        );
     }
 
     #[test]
