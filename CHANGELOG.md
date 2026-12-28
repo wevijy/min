@@ -27,6 +27,8 @@ a user or a packager would care about.
 
 ### Fixed
 
+- A long press on a file's name or a video in a chat opens the message menu (reply, forward, delete).
+- A message sent just as the other phone loses Wi-Fi goes over Bluetooth at once when both are in range, instead of waiting for the next retry.
 - Scrolling up in a chat reaches its first message; it used to stop at the last 500. A tap on a quote reaches the quoted message however old it is.
 - Min opens faster with a long history: it reads the last messages of each chat at start and the older ones as you scroll to them.
 - A PC node over Bluetooth closes its connections when you stop it; the phone used to hold a link nobody answered on.

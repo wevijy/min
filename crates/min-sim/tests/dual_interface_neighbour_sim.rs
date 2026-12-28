@@ -677,3 +677,65 @@ fn a_claim_of_a_neighbours_identity_does_not_cost_it_path_answers() {
         "N answered X {attacked} times with the claimer, {control} without"
     );
 }
+
+/// TASK-914: two phones side by side with both radios; the one their Link
+/// rides goes silent, and a message is sent before anyone has noticed. Its
+/// early retry (TASK-889) goes into the silent radio too. The other radio is
+/// there all along, so the message goes over it once the loss is known, not
+/// at a later retry (33 s on the phones, 2026-12-28).
+#[test]
+fn a_message_sent_into_a_silent_radio_goes_over_the_other_once_the_loss_is_known() {
+    /// From the drop to the ends hearing of it, as on the phones.
+    const DETECT: Duration = Duration::from_secs(13);
+    /// From the send to the ends hearing of the drop.
+    const KNOWN_AFTER: Duration = Duration::from_secs(5);
+    /// A new Link and the send.
+    const RESENT_WITHIN: Duration = Duration::from_secs(2);
+    /// Far enough apart for each ACK to be timed on its own.
+    const CALM: Duration = Duration::from_secs(40);
+
+    for (from, to) in [(0, 1), (1, 0)] {
+        let took = paused().block_on(async {
+            let net = SimNet::new(1);
+            let ifaces = [net.add_node().1, net.add_node().1];
+            net.connect_via(A, R, link(), InterfaceKind::Ble);
+            net.connect_via(A, R, link(), InterfaceKind::Tcp);
+            let mut nodes: Vec<Node> = ifaces
+                .into_iter()
+                .zip(["a", "b"])
+                .map(|(iface, name)| spawn_node(name, iface, false))
+                .collect();
+            let dest = [nodes[0].dest_hash, nodes[1].dest_hash];
+            // Both ends learn how soon the other answers.
+            for (n, (from, to)) in [(0, 1), (1, 0), (0, 1), (1, 0)].into_iter().enumerate() {
+                tokio::time::sleep(CALM).await;
+                let id = format!("before-{n}");
+                nodes[from]
+                    .cmd_tx
+                    .send(plain_send_lxmf(&id, dest[to], b"hello".to_vec()))
+                    .await
+                    .expect("send");
+                let came = received_within(&mut nodes[to], SETUP_WINDOW).await;
+                assert!(came.is_some(), "scene: {id} must arrive");
+            }
+            tokio::time::sleep(CALM).await;
+            net.disconnect_via_detected_after(A, R, InterfaceKind::Tcp, DETECT);
+            tokio::time::sleep(DETECT - KNOWN_AFTER).await;
+            nodes[from]
+                .cmd_tx
+                .send(plain_send_lxmf("late", dest[to], b"still there?".to_vec()))
+                .await
+                .expect("send");
+            let took = received_within(&mut nodes[to], WATCH_WINDOW).await;
+            for node in nodes {
+                node.cancel.cancel();
+                let _ = tokio::time::timeout(Duration::from_secs(5), node.join).await;
+            }
+            took
+        });
+        assert!(
+            took.is_some_and(|t| t > KNOWN_AFTER && t <= KNOWN_AFTER + RESENT_WITHIN),
+            "{from} to {to}: took {took:?}, the loss was known {KNOWN_AFTER:?} after the send"
+        );
+    }
+}

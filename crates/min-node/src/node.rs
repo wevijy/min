@@ -1694,6 +1694,13 @@ pub async fn node_loop<T: Transport>(
                         &mut state,
                     )
                     .await;
+                    if stays {
+                        delivery::redrive_on_the_interface_left(
+                            &stranded,
+                            clock.unix_ms_i64(),
+                            &mut state,
+                        );
+                    }
                     pq_upgrade::give_up_on_lost_neighbour(
                         &stranded,
                         env.me,

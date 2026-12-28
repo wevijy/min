@@ -1266,6 +1266,50 @@ pub(super) fn redrive_sent_on_replaced_link(
     }
 }
 
+/// TASK-914: a neighbour left one interface and stays on another, and
+/// `links` ran through the one it left. What was sent before the loss was
+/// known went into that interface, its early retry ([`ack_wait`]) included,
+/// and the next retry stands at the 30 s deadline (33 s on two phones whose
+/// Wi-Fi went while Bluetooth held). The unanswered rows of a session still
+/// on such a Link are due now instead; the delivery tick, woken for them,
+/// raises the session on the interface that is left (TASK-643). A session
+/// relinked at the loss (TASK-739) is on no Link here and resends when it is
+/// back. A row that did arrive is a copy the peer drops by `msg_hash`; a
+/// Link loses its neighbour once, so a flapping interface costs at most one
+/// copy a Link.
+///
+/// [`ack_wait`]: super::ack_wait
+pub(super) fn redrive_on_the_interface_left(
+    links: &[[u8; min_packet::LINK_ID_LEN]],
+    now_ms: i64,
+    state: &mut NodeLoopState,
+) {
+    for link_id in links {
+        let Some(peer) = state
+            .ratchet_registry
+            .dest_for_link(link_id)
+            .filter(|peer| state.ratchet_registry.established_link_id(peer) == Some(*link_id))
+        else {
+            continue;
+        };
+        match state.store.outbox_redrive_unacked(peer, now_ms) {
+            Ok(0) => {}
+            Ok(rows) => {
+                info!(
+                    peer = %hex::encode(peer),
+                    rows,
+                    "TASK-914: the neighbour left one interface, unanswered rows go over the other",
+                );
+                state
+                    .delivery
+                    .ack_waits
+                    .wake_in(tokio::time::Instant::now(), Duration::ZERO);
+            }
+            Err(e) => warn!(error = %e, "TASK-914: re-drive after a lost interface failed"),
+        }
+    }
+}
+
 /// TASK-352: how long an ACK waits for others to the same peer. After an
 /// offline spell the queued texts arrive in one burst (`delivery_ack_bytes_sim`:
 /// ten within one millisecond on `tcp_lan` and `tcp_wan`); texts typed a second
