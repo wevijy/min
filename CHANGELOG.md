@@ -27,6 +27,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- When Android keeps refusing to send over a Bluetooth connection, Min drops it after a second and takes another way instead of waiting a minute.
 - Min starts by itself after the phone restarts and after Min is updated, so messages arrive without opening it; stopped with "Stop", it stays stopped.
 - A file that began to travel over Bluetooth moves to Wi-Fi when Wi-Fi comes back; a phone that had left Wi-Fi was still counted as reachable there.
 - A new message vibrates, also on phones that give no vibration of their own.

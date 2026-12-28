@@ -300,4 +300,43 @@ class GattOpQueueTest {
             ended,
         )
     }
+
+    /** TASK-886: 49 chunks in a row were refused, and the core waited a minute on the link. */
+    @Test
+    fun a_link_the_stack_takes_no_data_on_carries_nothing() {
+        for (code in listOf(GattOpQueue.REFUSED, GattOpQueue.THREW, 201)) {
+            val q = GattOpQueue(timeoutMs = 1_000, timer = timer)
+            assertFalse(q.carriesNothing(code, 0))
+            assertFalse("a busy moment refuses a whole packet", (1..40).any { q.carriesNothing(code, 999) })
+            assertTrue(q.carriesNothing(code, 1_000))
+        }
+    }
+
+    @Test
+    fun a_refusal_now_and_then_does_not_end_a_link() {
+        for (at in 0L..60_000L step 5_000L) {
+            assertFalse(queue.carriesNothing(GattOpQueue.REFUSED, at))
+            assertFalse(queue.carriesNothing(GattOpQueue.ISSUED, at + 1))
+        }
+        assertFalse("one", queue.carriesNothing(GattOpQueue.REFUSED, 100_000))
+        assertFalse("a chunk of an ended session says nothing", queue.carriesNothing(GattOpQueue.STALE, 105_000))
+        assertFalse("two, however far apart", queue.carriesNothing(GattOpQueue.REFUSED, 110_000))
+        assertTrue("control: the third", queue.carriesNothing(GattOpQueue.REFUSED, 110_001))
+    }
+
+    @Test
+    fun the_class_of_what_was_thrown_is_kept() {
+        queue.enqueue(GattOpQueue.Op(GattOpKind.NOTIFY, null, { throw IllegalArgumentException("too long") }) {})
+        assertEquals("IllegalArgumentException", queue.thrown)
+    }
+
+    /** Both ways out ask, and the answer ends the link. */
+    @Test
+    fun the_radio_drops_a_link_that_carries_nothing() {
+        val src = java.io.File("src/main/kotlin/org/min/android/service/BleRadioManager.kt").readText()
+        val body = src.substring(src.indexOf("private fun dataEnded(")).substringBefore("\n    }\n")
+        assertTrue(body.contains("queue.carriesNothing(status"))
+        assertTrue(body.substringAfter("if (carriesNothing) {").substringBefore("}").contains("drop()"))
+        assertTrue(body.contains("queue.thrown"))
+    }
 }

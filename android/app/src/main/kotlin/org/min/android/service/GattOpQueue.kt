@@ -80,6 +80,13 @@ internal class GattOpQueue(
     private var inFlight: Op? = null
     private var timeout: Cancel? = null
     private var closed = false
+    private var refusedInRow = 0
+    private var refusedSinceMs = 0L
+
+    /** TASK-886: the class of what the last [Op.issue] that ended with [THREW] threw. */
+    @Volatile
+    var thrown: String? = null
+        private set
 
     /** TASK-867: the authenticated session this connection carries now; see [newSession]. */
     @Volatile
@@ -162,6 +169,22 @@ internal class GattOpQueue(
         dropped.forEach { it.done(CLOSED) }
     }
 
+    /**
+     * TASK-886: a data chunk ended with [status] at [nowMs]. `true` when the stack has
+     * taken none for [REFUSED_FOR_MS], [REFUSED_IN_ROW] of them at least: the link is up
+     * and carries nothing, and only its end tells the core to look for another way. Both
+     * marks are needed: a refusal has no callback to wait for, so a stack busy for a
+     * moment refuses a whole packet of chunks at once.
+     */
+    fun carriesNothing(status: Int, nowMs: Long): Boolean = synchronized(lock) {
+        when (status) {
+            ISSUED -> refusedInRow = 0
+            STALE -> Unit
+            else -> if (refusedInRow++ == 0) refusedSinceMs = nowMs
+        }
+        refusedInRow >= REFUSED_IN_ROW && nowMs - refusedSinceMs >= REFUSED_FOR_MS
+    }
+
     /** Operations not yet ended, the one in flight included. */
     fun size(): Int = synchronized(lock) { pending.size + if (inFlight != null) 1 else 0 }
 
@@ -176,6 +199,7 @@ internal class GattOpQueue(
             val code = try {
                 op.issue()
             } catch (e: RuntimeException) {
+                thrown = e.javaClass.simpleName
                 THREW
             }
             if (code == ISSUED) {
@@ -225,6 +249,10 @@ internal class GattOpQueue(
 
         /** [Op.issue] threw (a permission revoked under the call). */
         const val THREW = -2
+
+        /** TASK-886: how long and how many chunks in a row the stack may refuse; see [carriesNothing]. */
+        const val REFUSED_FOR_MS = 1_000L
+        const val REFUSED_IN_ROW = 3
 
         /** The callback did not come in time. */
         const val TIMEOUT = -3

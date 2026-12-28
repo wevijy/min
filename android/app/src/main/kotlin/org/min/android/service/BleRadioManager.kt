@@ -345,7 +345,7 @@ class BleRadioManager(
                             GattOpQueue.Op(GattOpKind.WRITE_CHARACTERISTIC, RX_CHAR_UUID, {
                                 writeChar(gatt, rx, out.chunk, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
                             }) { status ->
-                                dataEnded(BleStep.RX_DATA, gatt.device.address, out.chunk.size, status) {
+                                dataEnded(BleStep.RX_DATA, queue, gatt.device.address, out.chunk.size, status) {
                                     dropCentralLinkOf(gatt, queue)
                                 }
                             },
@@ -376,7 +376,7 @@ class BleRadioManager(
                     if (ch != null && queue != null) {
                         queue.enqueueWithRoom(
                             GattOpQueue.Op(GattOpKind.NOTIFY, null, { notifyChar(srv, dev, ch, out.chunk) }) { status ->
-                                dataEnded(BleStep.TX_DATA, dev.address, out.chunk.size, status) {
+                                dataEnded(BleStep.TX_DATA, queue, dev.address, out.chunk.size, status) {
                                     dropServerLinkOf(dev, queue)
                                 }
                             },
@@ -450,9 +450,11 @@ class BleRadioManager(
      * TASK-461: a data chunk's write or notification ended with [status]. A failure is
      * logged with its code, which used to go unread. A timeout means the stack lost a
      * callback on this link and the queue closed itself; a closed queue (review) means
-     * the link is dead either way: [drop] ends it, without a line per chunk.
+     * the link is dead either way: [drop] ends it, without a line per chunk. TASK-886:
+     * so does a stack that goes on refusing ([GattOpQueue.carriesNothing]).
      */
-    private fun dataEnded(step: BleStep, addr: String, len: Int, status: Int, drop: () -> Unit) {
+    private fun dataEnded(step: BleStep, queue: GattOpQueue, addr: String, len: Int, status: Int, drop: () -> Unit) {
+        val carriesNothing = queue.carriesNothing(status, SystemClock.elapsedRealtime())
         when (status) {
             BluetoothGatt.GATT_SUCCESS, GattOpQueue.STALE -> Unit
             GattOpQueue.CLOSED -> drop()
@@ -460,7 +462,14 @@ class BleRadioManager(
                 Timber.w("BLE: %s timed out addr=%s len=%d — drop the link", step, pseud(addr), len)
                 drop()
             }
-            else -> Timber.w("BLE: %s failed addr=%s len=%d status=%d", step, pseud(addr), len, status)
+            else -> {
+                val threw = if (status == GattOpQueue.THREW) queue.thrown else null
+                Timber.w("BLE: %s failed addr=%s len=%d status=%d threw=%s", step, pseud(addr), len, status, threw)
+                if (carriesNothing) {
+                    Timber.w("BLE: the stack takes no data addr=%s — drop the link", pseud(addr))
+                    drop()
+                }
+            }
         }
     }
 
