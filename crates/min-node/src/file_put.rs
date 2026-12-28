@@ -201,7 +201,7 @@ impl FileUploads {
     pub fn note_peer(&mut self, addr: TransportAddr, connected: bool) {
         let key = match addr {
             TransportAddr::Ble(_) => return,
-            // A gone UDP peer is told without its scope.
+            // One key per address, whatever scope it is told with.
             TransportAddr::Udp { addr, .. } => TransportAddr::Udp { addr, scope_id: 0 },
             tcp => tcp,
         };

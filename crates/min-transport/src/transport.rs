@@ -323,7 +323,7 @@ pub trait Transport: Send {
 
 // ---- impls ----
 
-use crate::auto_iface::{AutoInterfaceHandle, PeerEvent};
+use crate::auto_iface::{AutoInterfaceHandle, PeerEvent, PeerState};
 use crate::tcp_client::{ClientEvent, TcpClientHandle};
 use crate::tcp_server::{SendError, ServerEvent, ServerHandle};
 
@@ -563,14 +563,10 @@ impl Transport for AutoInterfaceHandle {
                     PeerEvent::Connected(state) => TransportEvent::PeerConnected(
                         TransportAddr::Udp { addr: state.addr, scope_id: state.scope_id },
                     ),
-                    PeerEvent::Disconnected(addr) => {
-                        // the peer is already removed from live_peers — fallback 0 is ok,
-                        // scope is not needed
-                        // for post-disconnect: send_to is not called, the anti-loop match
-                        // is not run.
-                        TransportEvent::PeerDisconnected(
-                            TransportAddr::Udp { addr, scope_id: 0 },
-                        )
+                    // TASK-903: the same scope as `PeerConnected` had: the
+                    // node knows the neighbour by the whole address.
+                    PeerEvent::Disconnected(PeerState { addr, scope_id, .. }) => {
+                        TransportEvent::PeerDisconnected(TransportAddr::Udp { addr, scope_id })
                     }
                 })
             }

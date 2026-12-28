@@ -22,6 +22,10 @@ impl TickOutcome {
     }
 }
 
+fn addresses(peers: &[PeerState]) -> Vec<Ipv6Addr> {
+    peers.iter().map(|peer| peer.addr).collect()
+}
+
 /// `IFACE-AUTO-MULTI-REMAINDER` (4): each adopted interface has its own
 /// echo clock. Two interfaces; after one shared echo only interface 1 keeps
 /// echoing. Interface 0 must be reported lost, and only it: with one shared
@@ -90,7 +94,7 @@ fn only_the_entrys_own_interface_keeps_it_alive() {
     );
     let outcome = elsewhere.tick(past_timeout);
     assert_eq!(
-        outcome.disconnected,
+        addresses(&outcome.disconnected),
         vec!["fe80::1".parse::<Ipv6Addr>().unwrap()],
         "heard only on interface 3, the entry of interface 2 expires"
     );
@@ -276,7 +280,7 @@ fn a_peer_confirmed_by_traffic_survives_a_continued_flood() {
         !table.peers().any(|peer| peer.addr == idle),
         "control: the unconfirmed peer next to it is displaced"
     );
-    let evicted = table.take_evicted();
+    let evicted = addresses(&table.take_evicted());
     assert_eq!(
         evicted.len() as u64,
         table.evicted(),
@@ -813,7 +817,7 @@ fn tick_drops_expired_peers() {
     let outcome = table.tick(t0 + Duration::from_secs(23));
     assert_eq!(outcome.disconnected.len(), 1);
     assert_eq!(
-        outcome.disconnected[0],
+        outcome.disconnected[0].addr,
         "fe80::1".parse::<Ipv6Addr>().unwrap()
     );
     assert!(table.is_empty());
@@ -896,7 +900,7 @@ fn two_peers_tracked_independently() {
 
     let outcome = table.tick(t0 + Duration::from_secs(25));
     assert_eq!(
-        outcome.disconnected,
+        addresses(&outcome.disconnected),
         vec!["fe80::1".parse::<Ipv6Addr>().unwrap()]
     );
     assert_eq!(table.len(), 1);

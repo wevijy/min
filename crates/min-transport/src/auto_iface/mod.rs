@@ -370,8 +370,8 @@ pub fn start_auto_interface(
                         .await
                         .insert(state.addr, state.scope_id);
                 }
-                PeerEvent::Disconnected(addr) => {
-                    live_for_forwarder.write().await.remove(addr);
+                PeerEvent::Disconnected(state) => {
+                    live_for_forwarder.write().await.remove(&state.addr);
                 }
             }
             if user_peer_tx.send(event).await.is_err() {
@@ -433,6 +433,11 @@ mod tests {
     /// `alive` and never finishes by itself. The liveness of a task is observable
     /// from outside via `Arc::strong_count`: an aborted task drops its clone.
     async fn handle_with_pending_tasks(alive: &Arc<()>) -> AutoInterfaceHandle {
+        handle_with_events(alive).await.0
+    }
+
+    /// The same handle with the sender of its peer events.
+    async fn handle_with_events(alive: &Arc<()>) -> (AutoInterfaceHandle, mpsc::Sender<PeerEvent>) {
         let spawn_pending = || {
             let held = Arc::clone(alive);
             tokio::spawn(async move {
@@ -440,9 +445,9 @@ mod tests {
                 std::future::pending::<()>().await;
             })
         };
-        let (_peer_tx, peer_events) = mpsc::channel(1);
+        let (peer_tx, peer_events) = mpsc::channel(2);
         let (_data_tx, incoming) = mpsc::channel(1);
-        AutoInterfaceHandle {
+        let handle = AutoInterfaceHandle {
             peer_events,
             incoming,
             data_sock: Arc::new(data::build_data_socket(0).expect("bind data socket")),
@@ -458,7 +463,43 @@ mod tests {
             _data_recv_task: spawn_pending(),
             _data_drops: Arc::new(data::DataDropCounts::default()),
             carrier: CarrierWatch::up_for_tests(),
-        }
+        };
+        (handle, peer_tx)
+    }
+
+    /// TASK-903: the node keeps a neighbour under the address it came with.
+    /// A departure told with another scope is about a neighbour it never
+    /// had, and the real one stays for good.
+    #[tokio::test]
+    async fn a_wifi_neighbour_leaves_under_the_address_it_came_with() {
+        use crate::transport::{Transport, TransportEvent};
+        use discovery::DiscoveryEvent;
+
+        let mut table = PeerTable::with_default_timings();
+        let at = std::time::Instant::now();
+        let came = table
+            .apply_event(DiscoveryEvent::PeerAlive {
+                addr: "fe80::1".parse().unwrap(),
+                scope_id: 47,
+                at,
+            })
+            .expect("a new peer");
+        let gone = table.tick(at + Duration::from_secs(60)).disconnected;
+        assert_eq!(gone.len(), 1, "control: the silent peer expired");
+
+        let (mut handle, peer_tx) = handle_with_events(&Arc::new(())).await;
+        peer_tx.send(came).await.unwrap();
+        peer_tx
+            .send(PeerEvent::Disconnected(gone[0].clone()))
+            .await
+            .unwrap();
+        let Some(TransportEvent::PeerConnected(came)) = handle.recv().await else {
+            panic!("PeerConnected");
+        };
+        let Some(TransportEvent::PeerDisconnected(gone)) = handle.recv().await else {
+            panic!("PeerDisconnected");
+        };
+        assert_eq!(came, gone);
     }
 
     /// `IFACE-AUTO-CARRY-FOUR` item 3. What is checked is not "`abort` was called" but

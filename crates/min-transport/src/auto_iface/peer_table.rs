@@ -56,8 +56,9 @@ struct Entry {
 pub enum PeerEvent {
     /// A peer was heard for the first time and admitted to the table.
     Connected(PeerState),
-    /// A peer was removed (timed out or displaced); carries its address.
-    Disconnected(Ipv6Addr),
+    /// A peer was removed (timed out or displaced); carries its last state, so
+    /// whoever tells of it names the same address and scope as `Connected` did.
+    Disconnected(PeerState),
 }
 
 /// `IFACE-AUTO-LIMITS` item 4: what happened to the carrier during this tick.
@@ -86,7 +87,7 @@ pub enum CarrierEvent {
 #[derive(Default, Debug)]
 pub struct TickOutcome {
     /// Peers removed by timeout — the caller must emit [`PeerEvent::Disconnected`].
-    pub disconnected: Vec<Ipv6Addr>,
+    pub disconnected: Vec<PeerState>,
     /// Peers ready for a unicast reverse — the caller must send peering_hash to
     /// `[addr%scope_id]:DEFAULT_DISCOVERY_PORT`, then call [`PeerTable::mark_reverse_sent`].
     pub reverse_targets: Vec<(Ipv6Addr, u32)>,
@@ -268,9 +269,9 @@ pub struct PeerTable {
     /// `rejected`, the counter is the instrument: displacement under a flood
     /// is otherwise indistinguishable from ordinary peer churn.
     evicted: u64,
-    /// Displaced addresses not yet taken by [`Self::take_evicted`]; the caller
+    /// Displaced peers not yet taken by [`Self::take_evicted`]; the caller
     /// owes each one a [`PeerEvent::Disconnected`].
-    evicted_pending: Vec<Ipv6Addr>,
+    evicted_pending: Vec<PeerState>,
     next_admission: u64,
 }
 
@@ -405,9 +406,9 @@ impl PeerTable {
         let Some((_, victim)) = oldest else {
             return false;
         };
-        self.peers.remove(&victim);
+        let displaced = self.peers.remove(&victim);
         self.evicted += 1;
-        self.evicted_pending.push(victim);
+        self.evicted_pending.extend(displaced.map(|e| e.state));
         true
     }
 
@@ -427,9 +428,9 @@ impl PeerTable {
         }
     }
 
-    /// `TASK-204`: addresses displaced since the last call. Each is owed a
+    /// `TASK-204`: peers displaced since the last call. Each is owed a
     /// [`PeerEvent::Disconnected`], or the data plane keeps sending to it.
-    pub fn take_evicted(&mut self) -> Vec<Ipv6Addr> {
+    pub fn take_evicted(&mut self) -> Vec<PeerState> {
         std::mem::take(&mut self.evicted_pending)
     }
 
@@ -439,10 +440,10 @@ impl PeerTable {
         let timeout = self.timeout;
         let reverse_interval = self.reverse_interval;
 
-        self.peers.retain(|addr, entry| {
+        self.peers.retain(|_, entry| {
             let state = &entry.state;
             if now.duration_since(state.last_heard) > timeout {
-                outcome.disconnected.push(*addr);
+                outcome.disconnected.push(state.clone());
                 return false;
             }
             let should_reverse = state

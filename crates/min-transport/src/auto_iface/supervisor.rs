@@ -321,8 +321,8 @@ pub fn start(
                         evictions_reported = evicted_now;
                     }
 
-                    for addr in outcome.disconnected {
-                        let _ = peer_tx.send(PeerEvent::Disconnected(addr)).await;
+                    for peer in outcome.disconnected {
+                        let _ = peer_tx.send(PeerEvent::Disconnected(peer)).await;
                     }
 
                     // `borrow()` holds the lock: take the values BEFORE await.

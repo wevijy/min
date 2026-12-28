@@ -1112,7 +1112,7 @@ fn on_a_shared_segment_a_dead_interface_hands_the_peer_to_the_live_one() {
                 tokio::select! {
                     _ = tokio::time::sleep_until(down_at + window) => break,
                     event = node.peer_events.recv() => match event {
-                        Some(PeerEvent::Disconnected(addr)) if addr == peer_addr => {
+                        Some(PeerEvent::Disconnected(state)) if state.addr == peer_addr => {
                             disconnected_after.get_or_insert(down_at.elapsed());
                             known_scope = None;
                         }
