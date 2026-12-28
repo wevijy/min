@@ -161,6 +161,22 @@ send_text() {  # role name text
   return 0
 }
 
+one_link() {  # role -> min://intro?…; the clipboard is read back through the Scan tab
+  open_tab $1 @string/tab_nearby >/dev/null
+  ui $1 tapdesc @string/nearby_add_contact --timeout 5 >/dev/null || ui $1 tap @string/nearby_add_contact --timeout 5 >/dev/null
+  ui $1 tap @string/card_link --timeout 8 >/dev/null; sleep 1
+  ui $1 tap @string/card_tab_scan --timeout 5 >/dev/null
+  ui $1 tap @string/card_link_paste --timeout 8 >/dev/null; sleep 1
+  ui $1 dump | command grep -oE "min://intro\?[^']+" | sed -n 1p
+  ui $1 back >/dev/null
+}
+take_link() {  # role link
+  sh_ $1 am start -a android.intent.action.VIEW -d "'$2'" $PKG >/dev/null
+  # Somebody already saved is taken without the question.
+  ui $1 tap @string/intro_link_confirm_add --timeout 8 >/dev/null; ui $1 has @string/intro_link_confirmed --timeout 15 >/dev/null
+  local rc=$?; ui $1 back >/dev/null; return $rc
+}
+
 # Seconds until the row of <name> on the Contacts tab says "nearby" (any link,
 # or `ble`/`wifi`: over that link); empty on timeout. PC clock, ±1 dump (1–2 s).
 near_secs() {  # role name any|ble|wifi timeout-s [t0]

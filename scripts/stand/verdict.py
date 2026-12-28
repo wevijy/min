@@ -18,6 +18,7 @@ usage:
   verdict.py jlines  <journal> [--after-ms N]      lines a journal holds
   verdict.py jlast   <journal>                     the last line's ms, empty if none
   verdict.py finish  <tsv>
+  verdict.py report  <run-dir> <seconds>           report.md of a whole run (run.sh)
 op: le, lt, ge, gt, eq, ne.
 """
 import operator
@@ -121,6 +122,65 @@ def finish(tsv) -> int:
     return 1 if bad else 0
 
 
+def checks_of(tsv):
+    """The rows of a verdict file but the frame; none when it is not there."""
+    if not os.path.isfile(tsv):
+        return []
+    with open(tsv, encoding="utf-8") as f:
+        rows = [l.rstrip("\n").split("\t") for l in f if "\t" in l]
+    return [r for r in rows if r[0] != "frame"]
+
+
+def report(run, seconds) -> int:
+    """`report.md` of a run of many scenes: what failed first, then a row per
+    step, then what is left for a person. `steps.tsv` holds `name  exit code
+    seconds`. A step with no row of a verdict is a failure of its own: its
+    scene died before it judged anything. Exit code 1 on either, and when no
+    check ran at all."""
+    with open(os.path.join(run, "steps.tsv"), encoding="utf-8") as f:
+        steps = [l.rstrip("\n").split("\t") for l in f if l.strip()]
+    total = dict.fromkeys(STATUSES, 0)
+    failed, left, table = [], [], []
+    for name, code, took in steps:
+        checks = checks_of(os.path.join(run, name, "verdict.tsv"))
+        count = {s: sum(1 for r in checks if r[1] == s) for s in STATUSES}
+        for s in STATUSES:
+            total[s] += count[s]
+        if not checks:
+            failed.append(f"- **{name}**: вердикта нет, выход {code} (`{name}.log`)")
+        ran = count["PASS"] + count["FAIL"]
+        if ran and code != "0" and not count["FAIL"]:
+            failed.append(f"- **{name}**: выход {code} без проваленных пунктов (`{name}.log`)")
+        for r in checks:
+            if r[1] == "FAIL":
+                failed.append(f"- **{name}** / {r[0]}: {r[2]}, надо {r[3]} ({r[4]})")
+            elif r[1] in ("SKIP", "PERSON"):
+                left.append(f"- {name} / {r[0]}: {r[2]}")
+        table.append(f"| {name} | {count['PASS']} | {count['FAIL']} | {count['SKIP']} | "
+                     f"{count['PERSON']} | {took} |")
+    person = os.path.join(run, "person.txt")
+    hands = []
+    if os.path.isfile(person):
+        with open(person, encoding="utf-8") as f:
+            hands = [f"- [ ] {l.strip()}" for l in f if l.strip()]
+    head = (f"{len(steps)} шагов, {sum(total.values())} пунктов: {total['PASS']} pass, "
+            f"{total['FAIL']} fail, {total['SKIP']} skip, {total['PERSON']} person; "
+            f"{int(seconds) // 60} мин {int(seconds) % 60} с")
+    parts = ["# Прогон на стенде", head, "## Не прошло", "\n".join(failed) or "Ничего.",
+             "## По шагам",
+             "\n".join(["| шаг | pass | fail | skip | person | секунд |",
+                        "|---|---|---|---|---|---|"] + table),
+             "## Не проверено", "\n".join(left) or "Ничего.",
+             "## Осталось человеку", "\n".join(hands) or "Ничего."]
+    out = os.path.join(run, "report.md")
+    with open(out, "w", encoding="utf-8") as f:
+        f.write("\n\n".join(parts) + "\n")
+    print(head)
+    print("\n".join(failed))
+    print(f"report: {out}")
+    return 1 if failed or total["PASS"] + total["FAIL"] == 0 else 0
+
+
 def opt(args, name, conv=str):
     if name in args:
         i = args.index(name)
@@ -155,6 +215,8 @@ def main(argv) -> int:
         return 0
     if cmd == "finish":
         return finish(args[0])
+    if cmd == "report":
+        return report(*args)
     print(__doc__)
     return 2
 

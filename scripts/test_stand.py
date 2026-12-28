@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests of the stand runner's judge and of ui.py's resource lookup (TASK-821)."""
+import contextlib
 import io
 import json
 import os
@@ -30,6 +31,52 @@ NETWORK = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy 
   <node text="Chats" checkable="false" checked="false" clickable="false" bounds="[165,2182][237,2216]" />
  </node>
 </node></hierarchy>"""
+
+
+class Report(unittest.TestCase):
+    """`verdict.py report`: one report of a run of many scenes."""
+
+    def run_of(self, steps):
+        """steps: name -> (exit code, rows of its verdict or None)"""
+        run = tempfile.TemporaryDirectory()
+        self.addCleanup(run.cleanup)
+        with open(os.path.join(run.name, "steps.tsv"), "w", encoding="utf-8") as f:
+            f.writelines(f"{name}\t{code}\t7\n" for name, (code, _) in steps.items())
+        for name, (_, rows) in steps.items():
+            if rows is None:
+                continue
+            os.mkdir(os.path.join(run.name, name))
+            with open(os.path.join(run.name, name, "verdict.tsv"), "w", encoding="utf-8") as f:
+                f.write("frame\tPASS\t-\t-\t-\n")
+                f.writelines(f"{item}\t{status}\tv\tt\ts\n" for item, status in rows)
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = verdict.report(run.name, "125")
+        with open(os.path.join(run.name, "report.md"), encoding="utf-8") as f:
+            return code, f.read()
+
+    def test_green_run_names_what_was_not_checked(self):
+        code, text = self.run_of({"a": (0, [("x", "PASS"), ("y", "SKIP")]), "b": (0, [("z", "PASS")])})
+        self.assertEqual(code, 0)
+        self.assertIn("2 шагов, 3 пунктов: 2 pass, 0 fail, 1 skip, 0 person; 2 мин 5 с", text)
+        self.assertIn("a / y", text)
+
+    def test_a_failed_check_is_named(self):
+        code, text = self.run_of({"a": (1, [("x", "PASS"), ("y", "FAIL")])})
+        self.assertEqual(code, 1)
+        self.assertIn("**a** / y", text)
+
+    def test_a_scene_that_died_is_a_failure(self):
+        code, text = self.run_of({"a": (0, [("x", "PASS")]), "dead": (3, None)})
+        self.assertEqual(code, 1)
+        self.assertIn("**dead**: вердикта нет, выход 3", text)
+
+    def test_a_scene_that_died_halfway_is_a_failure(self):
+        code, _ = self.run_of({"a": (126, [("x", "PASS")])})
+        self.assertEqual(code, 1)
+
+    def test_a_run_of_skips_only_is_not_green(self):
+        code, _ = self.run_of({"a": (1, [("x", "SKIP")])})
+        self.assertEqual(code, 1)
 
 
 class Judge(unittest.TestCase):

@@ -8,13 +8,20 @@
 #                                                     23: a sparse series, the link goes quiet between
 #   --set link=BLE                                    the link the journal must name; `any`: not judged
 #   --set msg_s=10 --set total_s=180                  thresholds: one message, the whole series
-# The radio is the caller's: for BLE only, Min's Wi-Fi is off on both.
+#   --set ble_only=1                                  Min's Wi-Fi is off on both for the series, on after
+#                                                     it; without it the radio is the caller's
 # Arm that must go red: --set deaf=1 (Min's Bluetooth is off at the receiver
 # for the whole series, and on again after it).
 scene_run() {
   local from=$(cfg from B) to=$(cfg to A) name=$(cfg name) n=$(cfg n 50) every=$(cfg every_s 0) link=$(cfg link BLE)
   local limit=$(cfg msg_s 10) i t0 t1 m got=0 lost=0 worst=0 s tag=$(( EPOCHSECONDS % 100000 ))
   [[ -n $name ]] && attached $from $to || { vrow series FAIL "нет --set name или телефона" - "--set"; return }
+  if has_cfg ble_only; then
+    ble_ready $from $to || { skip_rows "нужен Bluetooth у обоих" series-received series-link; return }
+    m=$(journal_mark $from); set_wifi $from off; set_wifi $to off
+    # The link itself is judged by series-link: this only lets it come up.
+    wait_jline $from 'nearby links wifi=0 ble=[1-9]' "$m" 60 || sleep 5
+  fi
   if has_cfg deaf; then set_ble $to off || { vrow series-deaf FAIL "Bluetooth не выключился" - "journal stand: ble"; return }; fi
   to_root $to >/dev/null
   open_tab $from @string/tab_chats >/dev/null && ui $from tap "$name" --timeout 5 >/dev/null \
@@ -46,6 +53,8 @@ scene_run() {
   to_root $from >/dev/null
   open_tab $to @string/tab_chats >/dev/null; ui $to has "s$tag-$n" --timeout 5 >/dev/null; judge series-shown $? eq 0 "Chats of $to: the last text"
   has_cfg deaf && set_ble $to on
+  has_cfg ble_only && { set_wifi $from on; set_wifi $to on }
+  return 0
 }
 # Lines "received" in <role>'s journal after <ms>, with <text> in them.
 received() {
