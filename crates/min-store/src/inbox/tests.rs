@@ -1371,3 +1371,49 @@ fn an_arrival_reads_back_with_its_row() {
         "a locked store writes no arrival"
     );
 }
+
+/// TASK-537: the start numbers every message of every chat to find the last
+/// ones. The numbering takes no column from a table row: a row holds the
+/// message body, and reading them all took seconds on a phone. The program
+/// SQLite runs is checked, not its plan: for a partial index the plan does
+/// not say whether the rows are read.
+#[test]
+fn numbering_the_messages_of_every_chat_reads_no_row() {
+    let store = Store::open_in_memory().unwrap();
+    let mut stmt = store
+        .conn
+        .prepare(&format!("EXPLAIN {}", numbered_from_newest()))
+        .unwrap();
+    let program: Vec<(String, i64, i64)> = stmt
+        .query_map([], |row| Ok((row.get(1)?, row.get(2)?, row.get(3)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let opened = |name: &str| -> i64 {
+        let root: i64 = store
+            .conn
+            .query_row(
+                "SELECT rootpage FROM sqlite_master WHERE name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let open = program
+            .iter()
+            .find(|(op, _, page)| op == "OpenRead" && *page == root);
+        open.map_or(-1, |(_, cursor, _)| *cursor)
+    };
+    let columns_of = |cursor: i64| {
+        program
+            .iter()
+            .filter(|(op, from, _)| op == "Column" && *from == cursor)
+            .count()
+    };
+    for (table, index) in [
+        ("inbox", "inbox_chat_order"),
+        ("outbox", "outbox_chat_order"),
+    ] {
+        assert!(columns_of(opened(index)) > 0, "{index} is not read");
+        assert_eq!(columns_of(opened(table)), 0, "{table} rows are read");
+    }
+}

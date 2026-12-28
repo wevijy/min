@@ -81,6 +81,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     t.elapsed(),
                     memory()
                 );
+                let t = Instant::now();
+                let mine = store.outbox_list_lite_per_chat(limit)?.len();
+                let own_side = t.elapsed();
+                let t = Instant::now();
+                let unread = store.inbox_unread_older_per_chat(limit)?;
+                println!(
+                    "  outbox rows={mine} {own_side:?}, unread older chats={} {:?}",
+                    unread.len(),
+                    t.elapsed()
+                );
             }
             Ok(())
         }
