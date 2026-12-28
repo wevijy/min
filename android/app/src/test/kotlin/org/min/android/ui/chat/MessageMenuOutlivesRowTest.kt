@@ -118,8 +118,11 @@ class MessageMenuOutlivesRowTest {
     fun the_menu_stays_when_its_row_leaves_the_screen_and_the_row_goes_after_it() {
         openMenu()
         compose.runOnIdle { list.requestScrollToItem(0) }
+        // The new layout may come after the first idle on a loaded machine
+        // (red once in a full gate); a list that jumped back stays red.
+        compose.waitUntil(10_000) { !shown() }
         compose.waitForIdle()
-        assertFalse("control: the row is still on screen", shown())
+        assertFalse("control: the row is back on screen", shown())
         assertTrue("the menu closed by itself", menuIsOpen())
         compose.onNodeWithText(string(R.string.chat_reply)).performClick()
         compose.waitForIdle()
