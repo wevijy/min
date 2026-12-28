@@ -196,6 +196,21 @@ pub(super) async fn delivery_tick<T: Transport>(
                 .delivery
                 .ack_waits
                 .take_early(row.id, tokio::time::Instant::now(), now_ms);
+        // TASK-914: the interface the message went into may be gone, and the
+        // transport says so only after ~20 s (AutoInterface). With the contact
+        // shown over another one too, the early retry goes to every neighbour,
+        // as a keepalive probe does, and the answer binds the Link again.
+        if early_retry_of.is_some() {
+            if let Some(link_id) = registry.established_link_id(&row.dest_hash) {
+                let routes = state.link_registry.routes();
+                if routes
+                    .get(&link_id)
+                    .is_some_and(|on| state.nearby.shows_beside(&row.dest_hash, &on))
+                {
+                    routes.loosen(&link_id);
+                }
+            }
+        }
 
         // TASK-374: the bubble's verdict for this row, surfaced after the
         // sends below so that a retry's `Sending` does not take it back. An

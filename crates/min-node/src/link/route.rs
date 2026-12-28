@@ -99,16 +99,15 @@ mod tests {
     /// moves nothing.
     #[test]
     fn only_the_first_answer_after_a_doubt_tells_of_a_move() {
-        let ble = |n| TransportAddr::Ble([n; 16]);
         let link = [1; LINK_ID_LEN];
         let routes = LinkRoutes::default();
-        assert!(!routes.bind(link, ble(1)), "a new Link");
-        assert!(!routes.bind(link, ble(2)), "no doubt before it");
+        assert!(!routes.bind(link, tcp(1)), "a new Link");
+        assert!(!routes.bind(link, tcp(2)), "no doubt before it");
         routes.loosen(&link);
-        assert!(!routes.bind(link, ble(2)), "the way before answered");
-        assert!(!routes.bind(link, ble(1)), "the second copy");
+        assert!(!routes.bind(link, tcp(2)), "the way before answered");
+        assert!(!routes.bind(link, tcp(1)), "the second copy");
         routes.loosen(&link);
-        assert!(routes.bind(link, ble(2)), "another way answered");
+        assert!(routes.bind(link, tcp(2)), "another way answered");
     }
     use std::net::{Ipv6Addr, SocketAddr};
 

@@ -29,6 +29,8 @@ const B: NodeId = NodeId(1);
 const DETECT: Duration = Duration::from_secs(15);
 /// From the send to the ends hearing of the drop.
 const KNOWN_AFTER: Duration = Duration::from_secs(13);
+/// The early retry's shortest wait (3 s) and the way there.
+const EARLY_RETRY_WITHIN: Duration = Duration::from_secs(4);
 /// A new Link over Bluetooth, its post-quantum upgrade and the message.
 const RESENT_WITHIN: Duration = Duration::from_secs(2);
 /// Far enough apart for each message to be on its own.
@@ -64,17 +66,22 @@ async fn received(run: &mut SimRun, node: NodeId, window: Duration) -> Option<Du
     .flatten()
 }
 
-async fn send(run: &SimRun, from: NodeId, to: NodeId, id: &str) {
+async fn send(run: &SimRun, from: NodeId, to: NodeId, id: &str, len: usize) {
     let peer = run.nodes[to.0 as usize].dest_hash;
     run.nodes[from.0 as usize]
         .cmd_tx
-        .send(plain_send_lxmf(id, peer, b"still there?".to_vec()))
+        .send(plain_send_lxmf(id, peer, vec![b'x'; len]))
         .await
         .expect("sender alive");
 }
 
 /// How long the message sent into the silent Wi-Fi took.
-async fn sent_into_a_silent_wifi(from: NodeId, to: NodeId, latency_ms: u64) -> Option<Duration> {
+async fn sent_into_a_silent_wifi(
+    from: NodeId,
+    to: NodeId,
+    latency_ms: u64,
+    len: usize,
+) -> Option<Duration> {
     let scenario = Scenario {
         seed: 914,
         nodes: 2,
@@ -100,7 +107,7 @@ async fn sent_into_a_silent_wifi(from: NodeId, to: NodeId, latency_ms: u64) -> O
     run.net.connect_via(A, B, wifi, InterfaceKind::Auto);
     for (n, (from, to)) in [(A, B), (B, A), (A, B), (B, A)].into_iter().enumerate() {
         let _ = received(&mut run, NodeId(u32::MAX), CALM).await;
-        send(&run, from, to, &format!("before-{n}")).await;
+        send(&run, from, to, &format!("before-{n}"), 20).await;
         let came = received(&mut run, to, WINDOW).await;
         assert!(came.is_some(), "scene: message {n} must arrive over Wi-Fi");
     }
@@ -111,25 +118,36 @@ async fn sent_into_a_silent_wifi(from: NodeId, to: NodeId, latency_ms: u64) -> O
     run.net
         .disconnect_via_detected_after(A, B, InterfaceKind::Auto, DETECT);
     let _ = received(&mut run, NodeId(u32::MAX), DETECT - KNOWN_AFTER).await;
-    send(&run, from, to, "late").await;
+    send(&run, from, to, "late", len).await;
     let took = received(&mut run, to, WINDOW).await;
     run.shutdown().await;
     took
 }
 
-/// The latencies are the two ways out: on a fast Wi-Fi the Link's probe finds
-/// the contact over Bluetooth before the loss is known, on a slow one nothing
-/// is known until then.
-#[tokio::test(start_paused = true)]
-async fn a_message_sent_into_a_lost_wifi_goes_over_bluetooth_once_the_loss_is_known() {
+/// Both latencies: on a fast Wi-Fi the Link's probe may find the contact over
+/// Bluetooth before the loss is known.
+async fn each_way_takes_at_most(len: usize, most: Duration) {
     for latency_ms in [3, 60] {
         for (from, to) in [(A, B), (B, A)] {
-            let took = sent_into_a_silent_wifi(from, to, latency_ms).await;
+            let took = sent_into_a_silent_wifi(from, to, latency_ms, len).await;
             assert!(
-                took.is_some_and(|t| t <= KNOWN_AFTER + RESENT_WITHIN),
-                "Wi-Fi of {latency_ms} ms, {from:?} to {to:?}: took {took:?}, \
+                took.is_some_and(|t| t <= most),
+                "{len} B, Wi-Fi of {latency_ms} ms, {from:?} to {to:?}: took {took:?}, \
                  the loss was known {KNOWN_AFTER:?} after the send"
             );
         }
     }
+}
+
+/// The early retry goes over Bluetooth too, the loss is not waited for.
+#[tokio::test(start_paused = true)]
+async fn a_text_sent_into_a_lost_wifi_goes_over_bluetooth_with_the_early_retry() {
+    each_way_takes_at_most(20, EARLY_RETRY_WITHIN).await;
+}
+
+/// A voice message is a transfer, it has no early retry: it goes again once
+/// the loss is known.
+#[tokio::test(start_paused = true)]
+async fn a_voice_sent_into_a_lost_wifi_goes_over_bluetooth_once_the_loss_is_known() {
+    each_way_takes_at_most(13_000, KNOWN_AFTER + RESENT_WITHIN).await;
 }

@@ -261,6 +261,14 @@ impl Nearby {
         })
     }
 
+    /// TASK-914: whether the contact `peer` is shown next to this node over
+    /// another address than `on`.
+    pub(super) fn shows_beside(&self, peer: &[u8; ADDRESS_LEN], on: &TransportAddr) -> bool {
+        self.peers
+            .iter()
+            .any(|(addr, exchange)| addr != on && exchange.found.contains(peer))
+    }
+
     /// TASK-914: whether some direct neighbour showed the contact `peer`
     /// next to this node.
     pub(super) fn shows(&self, peer: &[u8; ADDRESS_LEN]) -> bool {
