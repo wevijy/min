@@ -174,7 +174,12 @@ class StandUiTest {
         val answer = press("Wi-Fi")
         assertTrue("the finger's answer: $answer", answer.getBoolean("ok"))
         assertTrue("the touch reached the row", on)
-        assertTrue("the screen shows it", row().checked)
+        // Red once in a full run (2026-12-28), green alone and in the next one. Supposed, not proven:
+        // both looks of a dump came before the redraw. The count tells a late screen from a stuck one.
+        var looks = 1
+        while (!row().checked && looks < 100) looks++
+        println("STAND-LOOKS $looks")
+        assertTrue("the screen shows it after $looks looks", row().checked)
         val nodes = off { StandUi.dump() }
         val label = nodes.first { it.text == "Wi-Fi" }
         assertTrue("the label's parent is the row", nodes[label.parent!!].checkable)
