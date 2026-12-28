@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::ble::mock_gatt::{mock_gatt_pair, GattOps, HeldAnswer};
 use crate::ble::radio::MAX_PARKED;
+use crate::transport::{Transport, TransportEvent};
 
 /// The Android peripheral routes its first chunk to a central the moment the
 /// proof lands (`blePeerConnected`, then its TASK-395 card) and drops it if
@@ -298,6 +299,68 @@ async fn a_held_link_the_peer_forgot_with_the_parked_one_ends() {
             .await
             .unwrap_or_else(|| panic!("{answer:?}: the transport still counts the peer"));
     }
+}
+
+/// TASK-472 security review: whoever overheard the label can park and drop
+/// connections at will, and each drop brings the question up. A peer slow to
+/// answer that still sends keeps its link, what it sent meanwhile reaches the
+/// core, and the questions come no closer than [`HELD_ASK_GAP`]. Once the
+/// peer is silent too, the waiting question ends the link.
+#[tokio::test(start_paused = true)]
+async fn an_outsiders_doubts_do_not_cost_a_link_that_still_carries_data() {
+    let mut pair = mock_gatt_pair(185, 4096, CentralLinkConfig::default());
+    wait_for(|| async { pair.a.peer_count().await == 1 && pair.b.peer_count().await == 1 })
+        .await
+        .expect("the held link did not come up");
+    let central = crate::ble::mock_gatt::MOCK_CENTRAL_ADDR.to_owned();
+    let label: Label = lock(&pair.hub_b)
+        .peripheral
+        .read_identity(&central, 0, 185)
+        .expect("the held link's label")
+        .try_into()
+        .unwrap();
+    *pair.held_answer.lock().unwrap() = HeldAnswer::Mute;
+    let reads = |ops: &GattOps| {
+        let ops = ops.lock().unwrap();
+        ops.iter().filter(|o| *o == "read Identity").count()
+    };
+
+    lock(&pair.hub_a).doubt_central(&label);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(reads(&pair.ops), 2, "the link was asked");
+    let frame = min_packet::DataPacket::new([7; 24], vec![9; 64], 0).to_bytes();
+    assert_eq!(pair.b.broadcast(frame).await, 1);
+    let got = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match pair.a.recv().await {
+                Some(TransportEvent::Packet { .. }) => return true,
+                Some(_) => {}
+                None => return false,
+            }
+        }
+    })
+    .await;
+    assert_eq!(
+        got,
+        Ok(true),
+        "data that came during the question is held back"
+    );
+    for _ in 0..5 {
+        lock(&pair.hub_a).doubt_central(&label);
+        tokio::time::sleep(HELD_ANSWER_WAIT / 4).await;
+    }
+    assert!(!pair.link.is_finished(), "a link with data was closed");
+    assert_eq!(reads(&pair.ops), 2, "asked again before the gap");
+
+    let ended = tokio::time::timeout(HELD_ASK_GAP + HELD_ANSWER_WAIT * 2, &mut pair.link)
+        .await
+        .expect("the question that waited was lost")
+        .expect("the held link panicked");
+    assert!(
+        matches!(ended, Err(CentralLinkError::Forgotten)),
+        "{ended:?}"
+    );
+    assert_eq!(reads(&pair.ops), 3);
 }
 
 /// TASK-488 security review: the label a central link is keyed by is the

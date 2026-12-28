@@ -35,6 +35,10 @@ pub const PARK_POLL: Duration = Duration::from_millis(250);
 /// (TASK-472): the read queues behind the data of the connection.
 pub const HELD_ANSWER_WAIT: Duration = Duration::from_secs(10);
 
+/// The least time between two such questions on one link. An outsider can
+/// bring them up at will; one that comes sooner waits, it is not lost.
+pub const HELD_ASK_GAP: Duration = Duration::from_secs(30);
+
 /// A failed GATT operation of the backend, as text (the backends' error types
 /// differ and the link only logs them).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -202,6 +206,7 @@ where
     // Counted for the close line: the field proof that data moved, and that
     // no write exceeded one ATT value.
     let (mut chunks_in, mut chunks_out, mut max_out) = (0usize, 0usize, 0usize);
+    let mut next_ask = tokio::time::Instant::now();
     while result.is_ok() {
         tokio::select! {
             note = notifications.recv() => match note {
@@ -228,12 +233,19 @@ where
                     debug!(%addr, len = out.chunk.len(), "BLE central: data out");
                 }
             }
-            () = doubt.notified() => {
-                if still_held(&mut gatt, &addr, &peer).await {
-                    info!(%addr, peer = %hex_label(&peer), "BLE central: the peer still holds this link");
-                } else {
-                    result = Err(CentralLinkError::Forgotten);
+            () = async {
+                tokio::time::sleep_until(next_ask).await;
+                doubt.notified().await;
+            } => {
+                match ask_held(&mut gatt, &addr, &peer, &mut notifications, &inbound_tx, &mut chunks_in).await {
+                    Ok(HeldLink::Up) => {
+                        info!(%addr, peer = %hex_label(&peer), "BLE central: the held link stays");
+                    }
+                    Ok(HeldLink::Forgotten) => result = Err(CentralLinkError::Forgotten),
+                    Ok(HeldLink::Closed) => break,
+                    Err(e) => result = Err(e),
                 }
+                next_ask = tokio::time::Instant::now() + HELD_ASK_GAP;
             }
         }
     }
@@ -372,26 +384,68 @@ where
     }
 }
 
-/// TASK-472: whether the peer still holds the link under `label`, read over
-/// the link's own connection. Android reports the close of any connection
+/// What the peer's side of a held link looks like from here.
+enum HeldLink {
+    /// The peer holds it, as far as this side can tell.
+    Up,
+    /// The peer took it for closed, or neither answers nor sends.
+    Forgotten,
+    /// The connection itself is gone.
+    Closed,
+}
+
+/// TASK-472: ask the peer, over the link's own connection, whether it still
+/// holds the link under `label`. Android reports the close of any connection
 /// from our address as us gone, forgets the held link with it and mints the
 /// next IDENTITY anew, while the held connection stays up and says nothing.
-async fn still_held<G: CentralGatt>(gatt: &mut G, addr: &str, label: &Label) -> bool {
-    match tokio::time::timeout(HELD_ANSWER_WAIT, gatt.read(GattChar::Identity)).await {
-        Ok(Ok(now)) if now == label.as_slice() => true,
+///
+/// An outsider can bring the question up (a replayed label, parked and then
+/// dropped), so only another label settles it alone. A failed or missing
+/// answer counts only when nothing came in meanwhile: a slow peer that still
+/// sends keeps its link. What comes in goes on to the core as ever.
+async fn ask_held<G: CentralGatt>(
+    gatt: &mut G,
+    addr: &str,
+    label: &Label,
+    notifications: &mut mpsc::Receiver<Vec<u8>>,
+    inbound_tx: &mpsc::Sender<BleInbound>,
+    chunks_in: &mut usize,
+) -> Result<HeldLink, CentralLinkError> {
+    let read = tokio::time::timeout(HELD_ANSWER_WAIT, gatt.read(GattChar::Identity));
+    tokio::pin!(read);
+    let mut heard = false;
+    let answer = loop {
+        tokio::select! {
+            answer = &mut read => break answer,
+            note = notifications.recv() => {
+                let Some(chunk) = note else {
+                    return Ok(HeldLink::Closed);
+                };
+                heard = true;
+                *chunks_in += 1;
+                debug!(%addr, len = chunk.len(), "BLE central: data in");
+                inbound_tx
+                    .send(BleInbound::Chunk { from: *label, chunk })
+                    .await
+                    .map_err(|_| CentralLinkError::TransportClosed)?;
+            }
+        }
+    };
+    let why = match answer {
+        Ok(Ok(now)) if now == label.as_slice() => return Ok(HeldLink::Up),
         Ok(Ok(_)) => {
             warn!(%addr, "BLE central: the peer gives a new label on a held link, it forgot the link");
-            false
+            return Ok(HeldLink::Forgotten);
         }
-        Ok(Err(e)) => {
-            warn!(%addr, error = %e, "BLE central: the peer refused the IDENTITY read on a held link");
-            false
-        }
-        Err(_) => {
-            warn!(%addr, "BLE central: no answer to the IDENTITY read on a held link");
-            false
-        }
-    }
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => "no answer".to_owned(),
+    };
+    warn!(%addr, error = %why, heard, "BLE central: the IDENTITY read on a held link failed");
+    Ok(if heard {
+        HeldLink::Up
+    } else {
+        HeldLink::Forgotten
+    })
 }
 
 /// The one RX label write of the connection. Never repeated: the Android
