@@ -171,8 +171,10 @@ class StandUiTest {
         show { Box(Modifier.fillMaxWidth().height(60.dp).toggleable(on) { on = it }) { Text("Wi-Fi") } }
         fun row() = off { StandUi.dump() }.first { it.checkable }
         assertFalse(row().checked)
-        press("Wi-Fi")
-        assertTrue(row().checked)
+        val answer = press("Wi-Fi")
+        assertTrue("the finger's answer: $answer", answer.getBoolean("ok"))
+        assertTrue("the touch reached the row", on)
+        assertTrue("the screen shows it", row().checked)
         val nodes = off { StandUi.dump() }
         val label = nodes.first { it.text == "Wi-Fi" }
         assertTrue("the label's parent is the row", nodes[label.parent!!].checkable)
