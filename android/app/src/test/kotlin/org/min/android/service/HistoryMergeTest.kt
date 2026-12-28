@@ -71,6 +71,15 @@ class HistoryMergeTest {
     private val msgMap = linkedMapOf<String, MutableList<ChatMsg>>()
     private val chatMap = linkedMapOf<String, ChatPreview>()
 
+    /** TASK-537: a name costs reads of the sealed prefs on the main thread. */
+    @Test
+    fun a_name_is_looked_up_once_per_chat() {
+        val asked = mutableListOf<String>()
+        mergeHistory(history, msgMap, chatMap, emptySet(), { asked += it; it.take(4) }, labels)
+        assertEquals(listOf(alice, bob), asked)
+        assertEquals(listOf("aaaa", "bbbb"), chatMap.values.map { it.name })
+    }
+
     private fun merge(blocked: Set<String>, only: String? = null) =
         mergeHistory(history, msgMap, chatMap, blocked, { it.take(4) }, labels, only)
 

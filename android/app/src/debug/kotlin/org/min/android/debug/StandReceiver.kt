@@ -31,6 +31,8 @@ import timber.log.Timber
  * Bluetooth links at once (`linksUp`, TASK-473). It holds until the next
  * restart of the service, which wants Bluetooth again (`MinApp.bleOn`).
  *
+ * `history` measures a start with a long history ([StandHistory]).
+ *
  * Another command (the history seeding of K6) is one more `cmd`.
  */
 class StandReceiver : BroadcastReceiver() {
@@ -50,6 +52,17 @@ class StandReceiver : BroadcastReceiver() {
                     }
                 }
             }
+            CMD_HISTORY -> {
+                val app = context.applicationContext as MinApp
+                val pending = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        StandHistory.measure(app)
+                    } finally {
+                        pending.finish()
+                    }
+                }
+            }
             else -> Timber.w("stand: unknown command")
         }
     }
@@ -59,6 +72,7 @@ class StandReceiver : BroadcastReceiver() {
         const val EXTRA_CMD = "cmd"
         const val EXTRA_ON = "on"
         const val CMD_BLE = "ble"
+        const val CMD_HISTORY = "history"
 
         /**
          * Bluetooth in Min [on] or off, the rest as it is. `false` when no

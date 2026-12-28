@@ -37,6 +37,8 @@ internal fun mergeHistory(
     // all the history.
     val live = HashMap<String, List<ChatMsg>>()
     val livePreview = HashMap<String, ChatPreview>()
+    // TASK-537: a name is read from the sealed prefs, so once per chat, not per row.
+    val names = HashMap<String, String>()
     items.forEach { h ->
         if (h.peerHashHex in blockedPeers) return@forEach
         if (only != null && h.peerHashHex != only) return@forEach
@@ -62,7 +64,7 @@ internal fun mergeHistory(
         val prev = chatMap[h.peerHashHex]
         chatMap[h.peerHashHex] = ChatPreview(
             peerHashHex = h.peerHashHex,
-            name = nameFor(h.peerHashHex),
+            name = names.getOrPut(h.peerHashHex) { nameFor(h.peerHashHex) },
             // TASK-515 (2): the line shows the edit, as the bubble does.
             // TASK-700: and the stub of a message this version cannot show.
             lastText = msg.previewText(labels),
