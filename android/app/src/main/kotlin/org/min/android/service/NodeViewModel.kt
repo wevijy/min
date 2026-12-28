@@ -734,7 +734,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val nodeApi = getApplication<MinApp>().nodeRepository
             val loaded = loadGroupsOnceUnlocked(gids, getApplication<MinApp>().dekUnlocks) { gid ->
-                nodeApi.groupHistory(identity, gid, HISTORY_LIMIT)
+                nodeApi.groupHistory(identity, gid, GROUP_HISTORY_LIMIT)
             }
             val per: MutableMap<String, List<GroupMsg>> = mutableMapOf()
             for ((gid, items) in loaded) {
@@ -782,8 +782,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             // TASK-821 K4: the last read's start, after any wait for the unlock.
             var readAt = 0L
             var readMs = 0L
+            var unreadOlder = emptyMap<String, Int>()
             val items = loadOnceUnlocked(getApplication<MinApp>().dekUnlocks) {
                 readAt = SystemClock.elapsedRealtime()
+                unreadOlder = readUnreadOlder(identity)
                 getApplication<MinApp>().nodeRepository.history(identity, HISTORY_LIMIT)
                     .also { readMs = SystemClock.elapsedRealtime() - readAt }
             } ?: return@launch
@@ -857,7 +859,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
             mergeHistory(
                 items, msgMap, chatMap, blockedPeers, ::nameFor,
-                getApplication<Application>().previewLabels(), only,
+                getApplication<Application>().previewLabels(), only, unreadOlder,
             )
             // TASK-396: a contact who never wrote still has a row after a restart.
             // TASK-631: and after an unblock, whose reload of one address
@@ -891,18 +893,25 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private fun rereadChats() {
         val identity = getApplication<MinApp>().activeIdentity ?: return
         viewModelScope.launch(Dispatchers.IO) {
+            var unreadOlder = emptyMap<String, Int>()
             val items = loadOnceUnlocked(getApplication<MinApp>().dekUnlocks) {
+                unreadOlder = readUnreadOlder(identity)
                 getApplication<MinApp>().nodeRepository.history(identity, HISTORY_LIMIT)
             } ?: return@launch
             withContext(Dispatchers.Main) {
                 rereadHistory(
                     items, msgMap, chatMap, _state.value.blocked, ::nameFor,
-                    getApplication<Application>().previewLabels(),
+                    getApplication<Application>().previewLabels(), unreadOlder,
                 )
                 publish()
             }
         }
     }
+
+    /** TASK-537: the unread messages of each chat before its last [HISTORY_LIMIT]. */
+    private fun readUnreadOlder(identity: String): Map<String, Int> =
+        getApplication<MinApp>().nodeRepository.historyUnreadOlder(identity, HISTORY_LIMIT)
+            .mapValues { it.value.toInt() }
 
     // Priority: the user's alias > live nearby announce > the stored
     // announce name > name from the session chat > hex placeholder
@@ -1436,7 +1445,15 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         /** TASK-657: the window «Быть видимым» opens by default (decided 2026-12-16). */
         const val VISIBLE_DEFAULT_MINUTES = 10
-        const val HISTORY_LIMIT = 500u
+
+        /**
+         * How many last messages of each chat the start reads; older ones come
+         * as the reader scrolls up ([MessageActions.loadOlder], TASK-537).
+         */
+        const val HISTORY_LIMIT = 100u
+
+        /** The same for a group or channel, which has no reading further back yet. */
+        const val GROUP_HISTORY_LIMIT = 500u
 
         // MSGR-TYPING:
         // - Receive-side visibility: the "X is typing…" indicator is visible for 8 s

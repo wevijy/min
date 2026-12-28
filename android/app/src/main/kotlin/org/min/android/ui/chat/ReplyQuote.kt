@@ -137,12 +137,12 @@ fun quoteView(msg: ChatMsg, chat: List<ChatMsg>): QuoteView? {
 }
 
 /**
- * The tap on [msg]'s quote: scroll to the target's index in [chat], or
- * `null` when the target is not loaded (or was deleted).
+ * The message a tap on [msg]'s quote leads to, or `null` when there is none:
+ * not a reply, or the target is gone from this device. A target older than
+ * the loaded part of [chat] is reached by loading it ([reachReplyTarget]).
  */
-fun replyScroll(msg: ChatMsg, chat: List<ChatMsg>, scrollTo: (Int) -> Unit): (() -> Unit)? {
+fun replyScroll(msg: ChatMsg, chat: List<ChatMsg>, scrollTo: (ReplyTarget) -> Unit): (() -> Unit)? {
     val target = msg.replyTo ?: return null
-    val i = indexOfReplyTarget(chat, target)
-    if (i < 0) return null
-    return { scrollTo(i) }
+    if (msg.replyQuote == null && indexOfReplyTarget(chat, target) < 0) return null
+    return { scrollTo(target) }
 }

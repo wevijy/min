@@ -434,6 +434,7 @@ fun ChatScreen(
     val spotlight = rememberMessageSpotlight()
     // TASK-665: the mini-player leads back to its voice's row.
     VoiceFocusEffect(messages, listState)
+    LoadOlderOnScroll(listState, messages.firstOrNull { !it.system }?.id) { nodeVm.messaging.loadOlder(peerHashHex) }
     // TASK-668: the message a search hit leads to is lit for a moment.
     val highlight = rememberFeedHighlight()
     val keyboardGone = rememberKeyboardGone()
@@ -694,8 +695,13 @@ fun ChatScreen(
                             // chat; a tap scrolls to it when it is loaded.
                             quote = quoteView(msg, messages),
                             quoteThumbs = quoteThumbs,
-                            onQuoteClick = replyScroll(msg, messages) { i ->
-                                pickScope.launch { listState.animateScrollToItem(i) }
+                            onQuoteClick = replyScroll(msg, messages) { target ->
+                                pickScope.launch {
+                                    val i = reachReplyTarget(target, { latestMessages }) {
+                                        nodeVm.messaging.loadOlder(peerHashHex)
+                                    }
+                                    if (i >= 0) listState.animateScrollToItem(i)
+                                }
                             },
                             // MSGR-REACT (v9): the React menu is available if the
                             // row has a wire-ts (legacy/pre-v8 ⇒ null ⇒

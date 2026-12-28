@@ -260,3 +260,97 @@ fn history_chat_between_reads_one_chat_over_a_stretch_of_time() {
         "oldest first, as history()"
     );
 }
+
+/// TASK-537: scrolling back reads a chat page by page: each page is the last
+/// `limit` messages of that chat up to the oldest one shown, both sides
+/// counted together, and the pages reach its first message with none missing.
+#[test]
+fn history_chat_before_pages_back_to_the_first_message() {
+    let (api, dir) = api_with_identity("before");
+    let scene: Vec<Row> = (1..=20)
+        .map(|at_s| Row {
+            peer: if at_s % 4 == 0 { CAROL } else { A },
+            mine: at_s % 3 == 0,
+            at_s,
+        })
+        .collect();
+    write(&dir, &scene);
+    let page = |before_ms: i64| {
+        api.history_chat_before("alice".to_string(), hex::encode(A), before_ms, 4)
+            .unwrap()
+    };
+
+    let first = page(13_000);
+    assert_eq!(
+        shown_of(&first, A),
+        BTreeSet::from([(9, true), (10, false), (11, false), (13, false)]),
+        "the last four up to 13 s, both sides"
+    );
+    assert_eq!(first.len(), 4, "no row of another chat");
+
+    let mut seen = BTreeSet::new();
+    let mut before = i64::MAX;
+    let mut pages = 0;
+    loop {
+        let items = page(before);
+        assert!(
+            items
+                .windows(2)
+                .all(|w| w[0].timestamp_ms <= w[1].timestamp_ms),
+            "oldest first, as history()"
+        );
+        seen.extend(shown_of(&items, A));
+        pages += 1;
+        assert!(pages < 20, "the pages do not move back");
+        if items.len() < 4 {
+            break;
+        }
+        before = items[0].timestamp_ms;
+    }
+    let due: BTreeSet<(i64, bool)> = scene
+        .iter()
+        .filter(|r| r.peer == A)
+        .map(|r| (r.at_s, r.mine))
+        .collect();
+    assert_eq!(due.len(), 15, "execution proof: more than one page");
+    assert!(pages > 3, "execution proof: {pages} pages read");
+    assert_eq!(seen, due);
+}
+
+/// TASK-537: the unread messages before the window are counted, those in it
+/// are not (the app counts them from the rows), and ours never are.
+#[test]
+fn history_unread_older_counts_what_the_window_leaves_out() {
+    let (api, dir) = api_with_identity("unread");
+    let mut scene: Vec<Row> = (1..=5)
+        .map(|at_s| Row {
+            peer: A,
+            mine: false,
+            at_s,
+        })
+        .collect();
+    scene.push(Row {
+        peer: A,
+        mine: true,
+        at_s: 6,
+    });
+    scene.push(Row {
+        peer: B,
+        mine: false,
+        at_s: 7,
+    });
+    write(&dir, &scene);
+
+    let older = |limit| {
+        api.history_unread_older("alice".to_string(), limit)
+            .unwrap()
+    };
+    // The last two of A: ours at 6 s and theirs at 5 s; four unread before.
+    assert_eq!(
+        older(LIMIT),
+        std::collections::HashMap::from([(hex::encode(A), 4)])
+    );
+    assert_eq!(older(100), std::collections::HashMap::new());
+    store(&dir).inbox_mark_peer_read(A).unwrap();
+    assert_eq!(older(LIMIT), std::collections::HashMap::new());
+}

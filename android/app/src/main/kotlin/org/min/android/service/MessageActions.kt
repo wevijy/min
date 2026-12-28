@@ -142,6 +142,33 @@ class MessageActions internal constructor(
         publish()
     }
 
+    /**
+     * TASK-537: the next older messages of the chat [peerHashHex], in front of
+     * what it holds; [NodeViewModel] reads only the last ones of each chat. A
+     * page may hold nothing to show (messages deleted), so it reads on until
+     * one does or the chat starts. Call on Main, as [loadChatBack].
+     *
+     * @return whether the chat got any message.
+     */
+    suspend fun loadOlder(peerHashHex: String): Boolean {
+        val identity = app.activeIdentity ?: return false
+        var before = msgMap[peerHashHex]?.firstOrNull { !it.system }?.timeMs ?: return false
+        while (true) {
+            val items = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.nodeRepository.historyChatBefore(identity, peerHashHex, before, OLDER_PAGE)
+                }.onFailure { Timber.w(it, "older history read failed") }.getOrNull()
+            } ?: return false
+            if (prependHistory(items, msgMap, peerHashHex)) {
+                publish()
+                return true
+            }
+            val oldest = items.firstOrNull()?.timestampMs ?: return false
+            if (items.size < OLDER_PAGE.toInt() || oldest >= before) return false
+            before = oldest
+        }
+    }
+
     private fun toPagedHits(page: SearchPage): PagedHits<MsgSearchResult, SearchCursor> =
         PagedHits(
             hits = page.hits.map {
@@ -1184,6 +1211,9 @@ class MessageActions internal constructor(
     }
 
     private companion object {
+        /** TASK-537: how many older messages one scroll back to the top of a chat reads. */
+        const val OLDER_PAGE = 100u
+
         // MSGR-SEARCH: cap on the number of global search matches (freshest first).
         const val SEARCH_LIMIT = 200u
 

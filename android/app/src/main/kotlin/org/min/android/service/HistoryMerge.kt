@@ -16,7 +16,8 @@ import uniffi.min_ffi.HistoryItem
  * Rows append without clearing, so a second full pass doubles every chat.
  * With [only] set, that peer is rebuilt from scratch and every other chat
  * is left untouched (UNBLOCK-DUPLICATES-HISTORY). [labels] name a voice
- * note and a photo in the chat list (`previewText`).
+ * note and a photo in the chat list (`previewText`). [unreadOlder] is how
+ * many unread messages each chat has before [items] (TASK-537).
  */
 internal fun mergeHistory(
     items: List<HistoryItem>,
@@ -26,6 +27,7 @@ internal fun mergeHistory(
     nameFor: (String) -> String,
     labels: PreviewLabels,
     only: String? = null,
+    unreadOlder: Map<String, Int> = emptyMap(),
 ) {
     if (only != null) {
         msgMap.remove(only)
@@ -72,6 +74,10 @@ internal fun mergeHistory(
             unread = (prev?.unread ?: 0) + if (!h.mine && !h.read && shownLive == null) 1 else 0,
         )
     }
+    live.keys.forEach { peer ->
+        val older = unreadOlder[peer] ?: return@forEach
+        chatMap[peer]?.let { chatMap[peer] = it.copy(unread = it.unread + older) }
+    }
     // TASK-510: live messages the history did not bring came after it; they
     // follow it, and the row keeps the preview they had set.
     live.forEach { (peer, held) ->
@@ -101,6 +107,7 @@ internal fun rereadHistory(
     blockedPeers: Set<String>,
     nameFor: (String) -> String,
     labels: PreviewLabels,
+    unreadOlder: Map<String, Int> = emptyMap(),
 ) {
     val stored = items.mapTo(HashSet()) { it.peerHashHex }
     val sent = items.mapNotNullTo(HashSet()) { it.sendId }
@@ -119,7 +126,7 @@ internal fun rereadHistory(
             }
         }
     }
-    mergeHistory(items, msgMap, chatMap, blockedPeers, nameFor, labels)
+    mergeHistory(items, msgMap, chatMap, blockedPeers, nameFor, labels, unreadOlder = unreadOlder)
 }
 
 /**
@@ -127,12 +134,14 @@ internal fun rereadHistory(
  * part of it this device holds, go in front of what the chat holds. A row the
  * chat already shows (the stretch's newest edge) is not added twice; a
  * deleted one shows no bubble, as in [mergeHistory].
+ *
+ * @return whether the chat got any row.
  */
 internal fun prependHistory(
     items: List<HistoryItem>,
     msgMap: MutableMap<String, MutableList<ChatMsg>>,
     peer: String,
-) {
+): Boolean {
     val list = msgMap.getOrPut(peer) { mutableListOf() }
     val held = list.mapTo(HashSet()) { it.historyKey() }
     val older = items
@@ -142,7 +151,7 @@ internal fun prependHistory(
             h.toChatMsg(id)
         }
         .filter { it.historyKey() !in held }
-    list.addAll(0, older)
+    return list.addAll(0, older)
 }
 
 /** What names one message across a history read and the live chat. */

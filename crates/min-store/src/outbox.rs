@@ -1158,6 +1158,22 @@ impl Store {
         )
     }
 
+    /// TASK-537: the outgoing rows among the last `limit` messages of the
+    /// chat with `peer` written at `before_ms` or earlier, both sides counted
+    /// together, oldest → newest and without the attachment bytes. The other
+    /// half is [`Store::inbox_list_lite_chat_before`].
+    pub fn outbox_list_lite_chat_before(
+        &self,
+        peer: [u8; ADDRESS_LEN],
+        before_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<OutboxEntry>> {
+        self.outbox_select_lite(
+            &crate::inbox::last_of_chat_before(true),
+            params![-1_i64, &peer[..], before_ms, limit as i64],
+        )
+    }
+
     /// The rows with content that `filter` selects, at most `?1` of the
     /// newest, oldest → newest. A row whose erase waits for the unlock is
     /// not listed (TASK-508).

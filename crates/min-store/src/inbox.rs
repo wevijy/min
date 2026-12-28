@@ -33,16 +33,41 @@ pub(crate) const OUTBOX_NOT_ERASED: &str = "NOT EXISTS (SELECT 1 FROM direct_tom
 /// both caps was not listed at all.
 pub(crate) fn last_of_each_chat(mine: bool) -> String {
     format!(
+        "id IN (SELECT id FROM ({}) WHERE side = {} AND nth <= ?2)",
+        numbered_from_newest(),
+        u8::from(mine)
+    )
+}
+
+/// Every message of both sides with its chat (`peer`), side, id and place
+/// (`nth`, 1 = the newest of its chat).
+fn numbered_from_newest() -> String {
+    format!(
+        "SELECT side, id, peer, ROW_NUMBER() OVER ( \
+             PARTITION BY peer ORDER BY at_ms DESC, side DESC, id DESC) AS nth \
+         FROM ( \
+             SELECT 0 AS side, id, from_hash AS peer, received_at_ms AS at_ms \
+             FROM inbox WHERE {INBOX_NOT_ERASED} \
+             UNION ALL \
+             SELECT 1, id, dest_hash, created_at_ms FROM outbox \
+             WHERE content IS NOT NULL AND {OUTBOX_NOT_ERASED})"
+    )
+}
+
+/// TASK-537: a filter on the ids of one side's rows (`mine`: the outbox)
+/// among the last `?4` messages of the chat with `?2` dated `?3` or earlier,
+/// both sides counted together, in the order of [`last_of_each_chat`].
+pub(crate) fn last_of_chat_before(mine: bool) -> String {
+    format!(
         "id IN (SELECT id FROM ( \
-             SELECT side, id, ROW_NUMBER() OVER ( \
-                 PARTITION BY peer ORDER BY at_ms DESC, side DESC, id DESC) AS nth \
-             FROM ( \
-                 SELECT 0 AS side, id, from_hash AS peer, received_at_ms AS at_ms \
-                 FROM inbox WHERE {INBOX_NOT_ERASED} \
-                 UNION ALL \
-                 SELECT 1, id, dest_hash, created_at_ms FROM outbox \
-                 WHERE content IS NOT NULL AND {OUTBOX_NOT_ERASED})) \
-         WHERE side = {} AND nth <= ?2)",
+             SELECT 0 AS side, id, received_at_ms AS at_ms FROM inbox \
+             WHERE from_hash = ?2 AND received_at_ms <= ?3 AND {INBOX_NOT_ERASED} \
+             UNION ALL \
+             SELECT 1, id, created_at_ms FROM outbox \
+             WHERE dest_hash = ?2 AND created_at_ms <= ?3 \
+                 AND content IS NOT NULL AND {OUTBOX_NOT_ERASED} \
+             ORDER BY at_ms DESC, side DESC, id DESC LIMIT ?4) \
+         WHERE side = {})",
         u8::from(mine)
     )
 }
@@ -629,6 +654,44 @@ impl Store {
             "from_hash = ?2 AND received_at_ms BETWEEN ?3 AND ?4",
             params![-1_i64, &peer[..], from_ms, to_ms],
         )
+    }
+
+    /// TASK-537: the incoming rows among the last `limit` messages of the
+    /// chat with `peer` received at `before_ms` or earlier, both sides counted
+    /// together, newest first and without the attachment bytes: the page a
+    /// reader scrolling back needs next. The other half is
+    /// [`Store::outbox_list_lite_chat_before`].
+    pub fn inbox_list_lite_chat_before(
+        &self,
+        peer: [u8; ADDRESS_LEN],
+        before_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<InboxEntry>> {
+        self.inbox_select(
+            false,
+            &last_of_chat_before(false),
+            params![-1_i64, &peer[..], before_ms, limit as i64],
+        )
+    }
+
+    /// TASK-537: how many unread incoming messages of each chat are older
+    /// than its last `per_chat` messages, so not among the rows of
+    /// [`Store::inbox_list_lite_per_chat`]. Chats with none are left out.
+    pub fn inbox_unread_older_per_chat(
+        &self,
+        per_chat: usize,
+    ) -> Result<Vec<([u8; ADDRESS_LEN], u64)>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT n.peer, COUNT(*) FROM ({}) n JOIN inbox i ON i.id = n.id \
+             WHERE n.side = 0 AND n.nth > ?1 AND i.read = 0 AND i.deleted_at_ms IS NULL \
+             GROUP BY n.peer",
+            numbered_from_newest()
+        ))?;
+        let rows = stmt.query_map(params![per_chat as i64], |row| {
+            Ok((row.get::<_, [u8; ADDRESS_LEN]>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        rows.map(|r| r.map(|(peer, n)| (peer, n as u64)).map_err(Into::into))
+            .collect()
     }
 
     fn inbox_list_inner(

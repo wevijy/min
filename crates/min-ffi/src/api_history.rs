@@ -4,6 +4,7 @@
 //! Moved out of `lib.rs` verbatim (TASK-167 row J).
 
 use super::*;
+use std::collections::HashMap;
 
 #[uniffi::export]
 impl NodeApi {
@@ -292,6 +293,61 @@ impl NodeApi {
         }
         items.sort_by_key(|i| i.timestamp_ms);
         Ok(items)
+    }
+
+    /// TASK-537: the last `limit` messages of the chat with `peer_hash_hex`
+    /// dated `before_ms` or earlier, both sides counted together, as
+    /// [`Self::history`] gives them and sorted the same way. The app reads
+    /// the next page when the reader scrolls up to the oldest message it
+    /// holds; the page may hold that message again. Fewer than `limit` rows
+    /// mean the chat starts there.
+    pub fn history_chat_before(
+        &self,
+        identity: String,
+        peer_hash_hex: String,
+        before_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<HistoryItem>, FfiError> {
+        let peer = parse_dest_hash(&peer_hash_hex)?;
+        let store_path = self.store_path(&identity)?;
+        let store =
+            min_store::Store::open(&store_path, self.dek_unlocked()?).map_err(FfiError::from)?;
+        let n = limit as usize;
+        let mut items: Vec<HistoryItem> = Vec::new();
+        for e in store
+            .inbox_list_lite_chat_before(peer, before_ms, n)
+            .map_err(FfiError::from)?
+        {
+            items.push(inbox_item(&store, e));
+        }
+        for e in store
+            .outbox_list_lite_chat_before(peer, before_ms, n)
+            .map_err(FfiError::from)?
+        {
+            items.push(outbox_item(&store, e));
+        }
+        items.sort_by_key(|i| i.timestamp_ms);
+        Ok(items)
+    }
+
+    /// TASK-537: for each chat, by its `peer_hash_hex`, how many unread
+    /// messages lie before the last `limit` ones, which are all that
+    /// [`Self::history`] with the same `limit` gives. Chats with none are
+    /// left out.
+    pub fn history_unread_older(
+        &self,
+        identity: String,
+        limit: u32,
+    ) -> Result<HashMap<String, u32>, FfiError> {
+        let store_path = self.store_path(&identity)?;
+        let store =
+            min_store::Store::open(&store_path, self.dek_unlocked()?).map_err(FfiError::from)?;
+        Ok(store
+            .inbox_unread_older_per_chat(limit as usize)
+            .map_err(FfiError::from)?
+            .into_iter()
+            .map(|(peer, n)| (hex::encode(peer), u32::try_from(n).unwrap_or(u32::MAX)))
+            .collect())
     }
 
     /// MSGR-SEARCH: global substring (case-insensitive) search over the bodies

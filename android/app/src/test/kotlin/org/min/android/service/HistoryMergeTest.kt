@@ -240,4 +240,15 @@ class HistoryMergeTest {
         assertEquals(listOf(5L, 7L, 10L, 11L), chat.map { it.timeMs })
         assertEquals("ids stay unique", chat.size, chat.map { it.id }.toSet().size)
     }
+
+    /** TASK-537: a chat's badge counts the unread messages before the loaded ones too. */
+    @Test
+    fun unread_messages_before_the_window_are_on_the_badge() {
+        val older = mapOf(bob to 150)
+        mergeHistory(history, msgMap, chatMap, emptySet(), { it.take(4) }, labels, unreadOlder = older)
+        assertEquals(listOf(1, 152), listOf(alice, bob).map { chatMap.getValue(it).unread })
+        rereadHistory(history, msgMap, chatMap, emptySet(), { it.take(4) }, labels, older)
+        assertEquals("a second read does not add them again", 152, chatMap.getValue(bob).unread)
+        assertEquals("one with nothing new says so", false, prependHistory(listOf(row(alice, 1)), msgMap, alice))
+    }
 }

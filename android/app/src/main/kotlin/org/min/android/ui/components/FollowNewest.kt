@@ -11,6 +11,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -71,6 +72,7 @@ fun FollowNewest(
     place: FeedPlace? = null,
 ): Int {
     var seen by remember { mutableIntStateOf(0) }
+    var seenKey by remember { mutableStateOf<Any?>(null) }
     var missed by remember { mutableIntStateOf(0) }
     val latestCount by rememberUpdatedState(count)
     LaunchedEffect(listState) {
@@ -90,9 +92,12 @@ fun FollowNewest(
         val leaving = place
         onDispose { leaving?.let { it.positions[it.chat] = spotOf(listState) } }
     }
+    // TASK-537: older entries loaded in front of the list are not new ones.
+    LaunchedEffect(count) { if (lastKey == seenKey) seen = count }
     LaunchedEffect(lastKey) {
         val prev = seen
         seen = count
+        seenKey = lastKey
         if (count == 0) return@LaunchedEffect
         if (prev == 0) {
             // TASK-672: back where the reader left this chat; at the newest

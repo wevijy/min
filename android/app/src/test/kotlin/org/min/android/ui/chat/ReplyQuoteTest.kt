@@ -69,7 +69,8 @@ class ReplyQuoteTest {
     fun a_reply_to_a_target_outside_the_window_keeps_the_cores_quote() {
         val chat = listOf(reply("the code is 0412", ref))
         assertEquals(QuoteView.Text("the code is 0412"), quoteView(chat[0], chat))
-        assertNull(replyScroll(chat[0], chat) {})
+        // TASK-537: the tap reads the chat back to the target.
+        assertNotNull(replyScroll(chat[0], chat) {})
     }
 
     @Test
@@ -83,11 +84,12 @@ class ReplyQuoteTest {
     fun a_tap_on_the_quote_scrolls_to_the_target() {
         val other = target.copy(id = "o", mine = true)
         val chat = listOf(other, target, reply("x", ref))
-        var scrolled = -1
+        var scrolled: ReplyTarget? = null
         val tap = replyScroll(chat[2], chat) { scrolled = it }
         assertNotNull(tap)
         tap!!.invoke()
-        assertEquals("the side tells same-stamp messages apart", 1, scrolled)
+        assertEquals(ref, scrolled)
+        assertEquals("the side tells same-stamp messages apart", 1, indexOfReplyTarget(chat, ref))
     }
 
     @Test

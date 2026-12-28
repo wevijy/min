@@ -29,6 +29,9 @@ internal object StandHistory {
     private const val ACCOUNT = "stand"
     private const val DEK_BYTE: Byte = 7
     private const val REPS = 3
+
+    /** What a start reads of each chat (`NodeViewModel.HISTORY_LIMIT`). */
+    private const val WINDOW = 100u
     private const val NAMES = 500
 
     suspend fun measure(app: MinApp) {
@@ -38,7 +41,7 @@ internal object StandHistory {
         NodeApi(dir.absolutePath, ByteArray(32) { DEK_BYTE }).use { api ->
             repeat(REPS) {
                 lateinit var items: List<HistoryItem>
-                val ffi = measureTimeMillis { items = api.history(ACCOUNT, 500u) }
+                val ffi = measureTimeMillis { items = api.history(ACCOUNT, WINDOW) }
                 val chats = HashMap<String, ChatPreview>()
                 val messages = HashMap<String, MutableList<ChatMsg>>()
                 val merge = withContext(Dispatchers.Main) {

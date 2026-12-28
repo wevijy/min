@@ -186,7 +186,14 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// The loop mirrors the row (`Rendezvous`) and writes it straight through —
 /// `BlockContact` erases it, a card taken in sets it — so the read sees the
 /// last change the loop finished; this site writes nothing.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 64;
+///
+/// 2026-12-28, TASK-537: +2, `history_chat_before` and
+/// `history_unread_older`. The first reads one chat's inbox and outbox rows
+/// as `history_chat_between` does, by count instead of by time; the second
+/// counts `inbox.read = 0` rows, which `history` reads row by row. The node
+/// writes those rows, these sites write nothing, and no `NodeLoopState`
+/// field mirrors them.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 66;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {

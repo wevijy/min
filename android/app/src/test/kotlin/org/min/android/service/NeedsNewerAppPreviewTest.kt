@@ -47,6 +47,7 @@ class NeedsNewerAppPreviewTest {
         override fun history(identity: String, limit: UInt): List<HistoryItem> = rows
         override fun contactRequests(identity: String): List<String> = emptyList()
         override fun identityLoad(name: String) = IdentityInfo(name, "", self, "", "", null)
+        override fun historyUnreadOlder(identity: String, limit: UInt): Map<String, UInt> = emptyMap()
         override fun groupHistory(identity: String, groupIdHex: String, limit: UInt): List<GroupHistoryItem> =
             emptyList()
         override fun rosterList(identity: String): List<RosterInfo> = emptyList()

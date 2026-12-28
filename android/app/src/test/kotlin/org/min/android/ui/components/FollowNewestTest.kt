@@ -37,9 +37,11 @@ class FollowNewestTest {
     }
     private val state = LazyListState()
 
+    private var missed = 0
+
     private fun show() {
         compose.setContent {
-            FollowNewest(
+            missed = FollowNewest(
                 listState = state,
                 count = entries.size,
                 lastKey = entries.lastOrNull()?.id,
@@ -96,6 +98,24 @@ class FollowNewestTest {
         readHistory()
         arrive(mine = true)
         assertEquals(START, lastVisible())
+    }
+
+    /** TASK-537: scrolling up loads older entries in front of the list. */
+    @Test
+    fun older_entries_loaded_in_front_are_not_new_ones() {
+        show()
+        readHistory()
+        compose.runOnIdle { entries.addAll(0, List(START) { Entry(-1 - it, mine = false) }.reversed()) }
+        compose.waitForIdle()
+        assertEquals("the row on screen stays", 0, entries[state.firstVisibleItemIndex].id)
+        // Down to where the newest stood before the load, short of the newest now.
+        compose.onNode(hasScrollAction()).performScrollToIndex(START + 5)
+        compose.waitForIdle()
+        val at = state.firstVisibleItemIndex
+        compose.runOnIdle { entries += Entry(START, mine = false) }
+        compose.waitForIdle()
+        assertEquals("pulled out of the history", at, state.firstVisibleItemIndex)
+        assertEquals("only the arrival is new", 1, missed)
     }
 
     private companion object {
