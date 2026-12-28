@@ -171,14 +171,16 @@ near_one() {  # port
   return $rc
 }
 
+# The pause after the name: the row on Contacts has a "Message" button, the
+# same word as the chat's empty field, and the finger is faster than the chat opens.
 hello() {
   local -a ps=($(up_ports)); local i j a b n rc=0
   for (( i = 1; i < ${#ps}; i++ )); do for (( j = i + 1; j <= ${#ps}; j++ )); do
     a=$ps[$i] b=$ps[$j]
     $A -s emulator-$a shell am start -n $PKG/.MainActivity >> $LOGS/hello.log 2>&1
     for n in 1 2 3; do ui $a has @string/tab_settings >> $LOGS/hello.log && break; $A -s emulator-$a shell input keyevent 4; sleep 1; done
-    { ui $a tap @string/tab_nearby --timeout 5 && ui $a tap $NAME[$b] --timeout 8 \
-      && ui $a tap @string/chat_input --timeout 8 && $A -s emulator-$a shell input text hello$b && sleep 1 \
+    { ui $a tap @string/tab_nearby --timeout 5 && ui $a tap $NAME[$b] --timeout 8 && sleep 1 \
+      && ui $a tap @string/chat_input --timeout 8 && ui $a type hello$b && sleep 1 \
       && ui $a tapdesc @string/chat_send_cd --timeout 5; } >> $LOGS/hello.log 2>&1 || { echo "$NAME[$a] could not write to $NAME[$b]"; rc=1; continue; }
     sleep 1; ui $a tap @string/sec_send_anyway >> $LOGS/hello.log
     if ui $a has '@string/nearby_presence_near|@string/nearby_presence_near_via' --timeout 60 >> $LOGS/hello.log; then echo "$NAME[$a] <-> $NAME[$b] nearby"
