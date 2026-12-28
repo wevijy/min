@@ -21,6 +21,18 @@ internal object TempFiles {
         files(dir).mapNotNull { file -> file.length().takeIf { file.delete() } },
     )
 
+    /**
+     * TASK-915: delete the voice takes under [dir] left from before
+     * [startedMs]. The sweep runs in the background, and a take begun
+     * meanwhile stays.
+     */
+    fun sweepVoice(dir: File, startedMs: Long): Int = dir
+        .listFiles { f -> f.isFile && f.name.startsWith("voice_") }.orEmpty()
+        .count { it.lastModified() < startedMs - MTIME_SLACK_MS && it.delete() }
+
+    /** A file's time may lag the clock a little. */
+    private const val MTIME_SLACK_MS = 1_000L
+
     private fun files(dir: File): List<File> =
         dir.walkTopDown().filter { it.isFile && !OutgoingCopy.isLive(it) }.toList()
 

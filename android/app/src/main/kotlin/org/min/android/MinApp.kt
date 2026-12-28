@@ -53,6 +53,7 @@ import org.min.android.service.NotificationContent
 import org.min.android.service.OutgoingCopy
 import org.min.android.service.PowerReading
 import org.min.android.service.PowerStateReader
+import org.min.android.service.TempFiles
 import org.min.android.service.PlatformInstallSessions
 import org.min.android.store.ContactPrefs
 import org.min.android.store.FileLimitsStore
@@ -212,12 +213,8 @@ class MinApp : Application() {
         // sessions in the cache — they must be deleted once, otherwise the fix does not touch those
         // where
         // the defect has already fired.
-        sec9Scope.launch {
-            runCatching {
-                cacheDir.listFiles { f -> f.isFile && f.name.startsWith("voice_") }
-                    ?.forEach { it.delete() }
-            }
-        }
+        val startedMs = System.currentTimeMillis()
+        sec9Scope.launch { runCatching { TempFiles.sweepVoice(cacheDir, startedMs) } }
         // `config.toml` is rewritten from the prefs at every start.
         NodeConfig.write(filesDir, relayForwarding)
         // FGS only when there is something to run: before onboarding / without an identity the node
