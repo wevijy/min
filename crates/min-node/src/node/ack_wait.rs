@@ -36,6 +36,10 @@ const MIN_WAIT: Duration = Duration::from_secs(3);
 /// The wait in ACK times of the peer.
 const WAIT_ACK_TIMES: u32 = 2;
 
+/// TASK-917: the silence that gives a Link up, in short waits: one for the
+/// message, one for its early retry.
+const SILENT_WAITS: u32 = 2;
+
 /// What an ACK is taken to need while none of the peer's was timed: the first
 /// message after a start. Too short for the path, it costs one frame, once.
 const ASSUMED_ACK: Duration = Duration::from_secs(5);
@@ -55,6 +59,9 @@ pub(super) struct AckWaits {
     took: HashMap<[u8; ADDRESS_LEN], Duration>,
     /// When the short waits handed out run out.
     due: Vec<Instant>,
+    /// TASK-917: peer → when to look whether its Link has been silent since
+    /// something was sent on it, and the silence that gives the Link up.
+    silence: HashMap<[u8; ADDRESS_LEN], (Instant, Duration)>,
 }
 
 /// The first send of a queue row.
@@ -86,13 +93,7 @@ impl AckWaits {
             first.again = true;
             return None;
         }
-        let wait = self
-            .took
-            .get(peer)
-            .copied()
-            .unwrap_or(ASSUMED_ACK)
-            .saturating_mul(WAIT_ACK_TIMES)
-            .max(MIN_WAIT);
+        let wait = self.short_wait(peer);
         let early = (wait < full).then_some((now + wait, deadline_ms));
         self.first_sent.insert(
             row,
@@ -105,6 +106,44 @@ impl AckWaits {
         let (due, _) = early?;
         self.due.push(due);
         Some(wait)
+    }
+
+    /// How long an answer of `peer` is waited for.
+    fn short_wait(&self, peer: &[u8; ADDRESS_LEN]) -> Duration {
+        self.took
+            .get(peer)
+            .copied()
+            .unwrap_or(ASSUMED_ACK)
+            .saturating_mul(WAIT_ACK_TIMES)
+            .max(MIN_WAIT)
+    }
+
+    /// TASK-917: something `peer` answers went to it on its Link. The Link is
+    /// looked at once the early retry has had as long as the first send.
+    pub(super) fn watch_silence(&mut self, peer: [u8; ADDRESS_LEN], now: Instant) {
+        let span = self.short_wait(&peer).saturating_mul(SILENT_WAITS);
+        self.silence.entry(peer).or_insert((now + span, span));
+    }
+
+    /// TASK-917: the peers whose Link is to be looked at now, each with the
+    /// silence that gives it up. Told once; [`Self::look_again`] puts back one
+    /// that has not been silent for that long yet.
+    pub(super) fn take_silence_due(&mut self, now: Instant) -> Vec<([u8; ADDRESS_LEN], Duration)> {
+        let due: Vec<_> = self
+            .silence
+            .iter()
+            .filter(|(_, (at, _))| *at <= now)
+            .map(|(peer, (_, span))| (*peer, *span))
+            .collect();
+        for (peer, _) in &due {
+            self.silence.remove(peer);
+        }
+        due
+    }
+
+    /// See [`Self::take_silence_due`].
+    pub(super) fn look_again(&mut self, peer: [u8; ADDRESS_LEN], at: Instant, span: Duration) {
+        self.silence.insert(peer, (at, span));
     }
 
     /// The delivery tick is to run in `wait` rather than at its own period.
@@ -222,6 +261,26 @@ mod tests {
         w.sent(3, &PEER, t, FULL, UNTIL);
         assert_eq!(w.take_early(3, after(t, 500), 500), None, "a redrive");
         assert_eq!(w.take_early(3, due, 10_000), None, "and none after it");
+    }
+
+    #[test]
+    fn a_silent_link_is_looked_at_once_after_the_early_retry_had_its_time() {
+        let t = Instant::now();
+        let mut w = AckWaits::default();
+        w.sent(1, &PEER, t, FULL, UNTIL);
+        w.acked(1, PEER, after(t, 300));
+        w.watch_silence(PEER, t);
+        w.watch_silence(PEER, after(t, 5_000));
+        assert!(w.take_silence_due(after(t, 5_900)).is_empty());
+        let span = MIN_WAIT * SILENT_WAITS;
+        assert_eq!(
+            w.take_silence_due(after(t, 6_000)),
+            vec![(PEER, span)],
+            "from the first send"
+        );
+        assert!(w.take_silence_due(after(t, 60_000)).is_empty(), "once");
+        w.look_again(PEER, after(t, 61_000), span);
+        assert_eq!(w.take_silence_due(after(t, 61_000)), vec![(PEER, span)]);
     }
 
     #[test]

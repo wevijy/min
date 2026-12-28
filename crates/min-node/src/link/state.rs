@@ -1104,6 +1104,15 @@ impl LinkRegistry {
             .is_none_or(|s| s.awaiting_reply_since.is_some())
     }
 
+    /// TASK-917: how long the peer has owed an answer on this Link, `None`
+    /// when it owes none.
+    pub fn unanswered_for(&self, link_id: &[u8; 16], now: Instant) -> Option<Duration> {
+        self.sessions
+            .get(link_id)?
+            .awaiting_reply_since
+            .map(|since| now.saturating_duration_since(since))
+    }
+
     /// Mark that we sent a keepalive (call after a real send).
     pub fn note_keepalive_sent(&mut self, link_id: &[u8; 16], at: Instant) {
         if let Some(s) = self.sessions.get_mut(link_id) {

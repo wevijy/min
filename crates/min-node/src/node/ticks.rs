@@ -1080,6 +1080,7 @@ pub(super) async fn on_secure_flush<T: Transport>(
         // and its deadline moved on: the next slow tick would not see it due.
         raise_for_waiting_rows(needs_establish, me, transport, events_tx, state).await;
     }
+    super::ratchet_link::give_up_silent_links(clock, me, transport, events_tx, state).await;
 }
 
 /// `announce_tick`: rate-capped self-announce (and the propagation node's own announce).

@@ -844,6 +844,62 @@ async fn relink_through<T: Transport>(
     }
 }
 
+/// The session with `peer` leaves its Link `link_id`, taken for dead, and is
+/// raised on a new one now. What is unanswered goes again once it is up
+/// (`DeliveryState::relinked_from`).
+pub(super) async fn give_up_link<T: Transport>(
+    peer: [u8; ADDRESS_LEN],
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    super::delivery::drop_unanswered_on(&mut state.resources.resource_links, &link_id);
+    note_ratchet_link_closed(&mut state.ratchet_registry, &link_id, events_tx);
+    state.delivery.relinked_from.insert(peer, link_id);
+    super::command::request_secure_session(peer, me, transport, events_tx, state).await;
+}
+
+/// TASK-917: gives up each Link on which nothing has come since a message
+/// went into it and again with its early retry. A peer whose Min was
+/// restarted forgot the Link, and over Wi-Fi nothing tells this side. The
+/// probes of TASK-233 find that out only at the end that raised the Link, the
+/// other one waited for the idle limit (677 s in
+/// `restarted_peer_message_sim`). A transfer is watched the same way: the
+/// peer asks for its parts, and any packet of its ends the silence. A peer
+/// that is away costs no more air than before: the rows then ask for a path
+/// on their ladder where they repeated the message into the Link.
+pub(super) async fn give_up_silent_links<T: Transport>(
+    clock: Clock,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let at = tokio::time::Instant::now();
+    for (peer, span) in state.delivery.ack_waits.take_silence_due(at) {
+        let Some(link_id) = state.ratchet_registry.established_link_id(&peer) else {
+            continue;
+        };
+        let Some(silent) = state.link_registry.unanswered_for(&link_id, clock.now()) else {
+            continue;
+        };
+        if silent < span {
+            let left = span - silent;
+            state.delivery.ack_waits.look_again(peer, at + left, span);
+            continue;
+        }
+        info!(
+            peer = %hex::encode(peer),
+            link_id = %hex::encode(link_id),
+            silent_ms = silent.as_millis() as u64,
+            "TASK-917: no answer on the Link, not to the early retry either — session raised again"
+        );
+        give_up_link(peer, link_id, me, transport, events_tx, state).await;
+    }
+}
+
 /// TASK-654: the distance [`crate::link::budget::hops_to`] gives a peer
 /// heard directly (measured in `dual_interface_neighbour_sim`: 0 for the
 /// direct arm, 1 through a relay).

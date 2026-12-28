@@ -28,6 +28,7 @@ a user or a packager would care about.
 ### Fixed
 
 - A voice message you start recording right after opening Min is no longer lost to the start-up cleanup.
+- A message to a contact whose Min has just been restarted or updated arrives in seconds even if the contact writes nothing; it could wait for up to eleven minutes with both phones side by side.
 - A long press on a file's name or a video in a chat opens the message menu (reply, forward, delete).
 - A message sent just as the other phone loses Wi-Fi goes over Bluetooth at once when both are in range, instead of waiting for the next retry.
 - Scrolling up in a chat reaches its first message; it used to stop at the last 500. A tap on a quote reaches the quoted message however old it is.

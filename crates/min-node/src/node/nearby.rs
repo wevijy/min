@@ -780,10 +780,7 @@ async fn raise_again<T: Transport>(
         link_id = %hex::encode(link_id),
         "TASK-894: back on a new connection, no answer on the old one, session raised again"
     );
-    super::delivery::drop_unanswered_on(&mut state.resources.resource_links, &link_id);
-    super::ratchet_link::note_ratchet_link_closed(&mut state.ratchet_registry, &link_id, events_tx);
-    state.delivery.relinked_from.insert(peer, link_id);
-    super::command::request_secure_session(peer, me, transport, events_tx, state).await;
+    super::ratchet_link::give_up_link(peer, link_id, me, transport, events_tx, state).await;
 }
 
 /// Match a part's tags against this node's contacts; report each new one,

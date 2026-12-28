@@ -693,6 +693,11 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
     // probes on the scale of its RTT until something comes back.
     if outbox_id.is_some() {
         link_registry.note_awaiting_reply(&link_id, clock.now());
+        // TASK-917: and is given up if nothing does.
+        state
+            .delivery
+            .ack_waits
+            .watch_silence(recipient_hash, tokio::time::Instant::now());
     }
     if via_resource {
         // `PKT-F12-mtu-policy`: the same ciphertext, a different transport.
