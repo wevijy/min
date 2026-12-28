@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
@@ -22,6 +23,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -52,6 +55,7 @@ class MessageMenuOutlivesRowTest {
 
     private val bytesArrive = CompletableDeferred<Unit>()
     private lateinit var list: LazyListState
+    private lateinit var scope: CoroutineScope
     private lateinit var spotlight: MessageSpotlight
     private var replies = 0
 
@@ -69,10 +73,16 @@ class MessageMenuOutlivesRowTest {
 
     private fun shown() = list.layoutInfo.visibleItemsInfo.any { it.key == NEWEST }
 
+    private fun where() = list.layoutInfo.run {
+        "first=${list.firstVisibleItemIndex}+${list.firstVisibleItemScrollOffset} viewport=$viewportSize " +
+            visibleItemsInfo.map { "${it.key}@${it.offset}h${it.size}" }
+    }
+
     private fun openMenu() {
         compose.setContent {
             MinTheme {
                 list = rememberLazyListState()
+                scope = rememberCoroutineScope()
                 spotlight = rememberMessageSpotlight()
                 FollowNewest(list, chat.size, chat.last().id, lastIsMine = true, followKeyboard = false)
                 Box(Modifier.height(500.dp)) {
@@ -117,12 +127,13 @@ class MessageMenuOutlivesRowTest {
     @Test
     fun the_menu_stays_when_its_row_leaves_the_screen_and_the_row_goes_after_it() {
         openMenu()
-        compose.runOnIdle { list.requestScrollToItem(0) }
-        // The new layout may come after the first idle on a loaded machine
-        // (red once in a full gate); a list that jumped back stays red.
+        // As the app scrolls: `requestScrollToItem` only asks for a layout, and
+        // with the menu open none came here in 10 s. The scroll starts once the
+        // test clock moves, which `waitForIdle` alone does not do.
+        compose.runOnIdle { scope.launch { list.scrollToItem(0) } }
         compose.waitUntil(10_000) { !shown() }
         compose.waitForIdle()
-        assertFalse("control: the row is back on screen", shown())
+        assertFalse("control: the row is back on screen: ${where()}", shown())
         assertTrue("the menu closed by itself", menuIsOpen())
         compose.onNodeWithText(string(R.string.chat_reply)).performClick()
         compose.waitForIdle()
