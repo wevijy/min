@@ -27,6 +27,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- A voice message or a photo sent to someone whose Min has just restarted no longer waits up to a minute for the old connection to give up.
 - The clock mark of a disappearing message stands on the messages that disappear, not on every message of a chat whose timer is on; it no longer goes away when the timer is switched off.
 - A voice message longer than about a minute shows its wave and length on slower phones too.
 - The contact card QR code has larger squares, so a weaker camera reads it more easily.

@@ -1034,6 +1034,41 @@ fn compressible_resource_roundtrips_via_zstd() {
     );
 }
 
+/// TASK-900: on a Link that lost its neighbour a transfer nobody asked a part
+/// of goes away and frees its row; one the peer has asked for stays.
+#[test]
+fn only_an_unanswered_transfer_is_dropped() {
+    let link = |role| ResourceLinkContext::new([0x7A; 64], [0x5C; 16], role, min_packet::RNS_MTU);
+    let mut a = link(crate::events::LinkRole::Initiator);
+    let mut b = link(crate::events::LinkRole::Responder);
+    let (ctx, adv) = a
+        .start_send_tracked(
+            &incompressible(20_000, 1),
+            &[1; 4],
+            &[2; 4],
+            "asked".into(),
+            1,
+        )
+        .expect("start")
+        .expect("not queued");
+    for (ctx, req) in b.on_link_packet(ctx, &adv, 0.0).sends {
+        a.on_link_packet(ctx, &req, 0.0);
+    }
+    a.start_send_tracked(
+        &incompressible(20_000, 2),
+        &[3; 4],
+        &[4; 4],
+        "silent".into(),
+        2,
+    )
+    .expect("start")
+    .expect("not queued");
+
+    assert_eq!(a.drop_unanswered_outgoing(), 1);
+    assert!(a.has_outgoing_for_outbox(1), "the peer asked for a part");
+    assert!(!a.has_outgoing_for_outbox(2), "nobody answered");
+}
+
 /// `PKT-F20`/`PKT-F21`: the delivery-tick gate holds the transfer **from the moment
 /// of the announce**, not from the first part handed out.
 ///

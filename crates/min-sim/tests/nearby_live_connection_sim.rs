@@ -77,6 +77,8 @@ const SECOND_OUTLIVES: Duration = Duration::from_millis(50);
 /// How long after the meeting A writes: across a period of the queue's slow
 /// tick.
 const WRITES_AFTER_MS: [u64; 5] = [2_000, 4_000, 6_000, 8_000, 10_000];
+/// TASK-900: a body well over one Link packet.
+const LONG_BODY: usize = 8_000;
 
 fn hidden(_: NodeId) -> Config {
     let mut c = Config::default();
@@ -128,6 +130,8 @@ enum Arm {
     /// TASK-894: B's Min restarts while the two are apart, and A writes only
     /// `after_ms` past their meeting, on the Link B no longer has.
     WritesAfterMeeting { after_ms: u64 },
+    /// TASK-900: the same with a body that goes as a Resource.
+    WritesLongAfterMeeting { after_ms: u64 },
 }
 
 #[derive(Debug, Default)]
@@ -198,7 +202,10 @@ async fn run_scene(arm: Arm) -> Outcome {
     };
     // On the phones A had heard B itself: the distance to it reads 0, and
     // TASK-654 leaves the Link to such a neighbour alone when it goes.
-    let on_phones = matches!(arm, Arm::WritesAfterMeeting { .. });
+    let on_phones = matches!(
+        arm,
+        Arm::WritesAfterMeeting { .. } | Arm::WritesLongAfterMeeting { .. }
+    );
     let mut schedule = vec![send(A, B), send(B, A)];
     if arm == Arm::LostRequest {
         schedule.push(ScheduledEvent {
@@ -210,17 +217,24 @@ async fn run_scene(arm: Arm) -> Outcome {
         Arm::DiesInHandshake { after_ms } | Arm::DiesOnTwo { after_ms } => {
             Some(MEET_AT_MS + after_ms)
         }
-        Arm::WritesAfterMeeting { .. } => Some(LATE_SEND_AT_MS),
+        Arm::WritesAfterMeeting { .. } | Arm::WritesLongAfterMeeting { .. } => {
+            Some(LATE_SEND_AT_MS)
+        }
         _ => None,
     };
     if let Some(at_ms) = restarts_at_ms {
-        let written_at_ms = match arm {
-            Arm::WritesAfterMeeting { after_ms } => MEET_AT_MS + after_ms,
-            _ => LATE_SEND_AT_MS,
+        let (written_at_ms, payload_bytes) = match arm {
+            Arm::WritesAfterMeeting { after_ms } => (MEET_AT_MS + after_ms, 64),
+            Arm::WritesLongAfterMeeting { after_ms } => (MEET_AT_MS + after_ms, LONG_BODY),
+            _ => (LATE_SEND_AT_MS, 64),
         };
         schedule.push(ScheduledEvent {
             at_ms: written_at_ms,
-            ..send(A, B)
+            action: ScheduledAction::Send {
+                who: A,
+                to: B,
+                payload_bytes,
+            },
         });
         schedule.push(ScheduledEvent {
             at_ms,
@@ -325,7 +339,8 @@ async fn run_scene(arm: Arm) -> Outcome {
         | Arm::LostRequest
         | Arm::DiesInHandshake { .. }
         | Arm::DiesOnTwo { .. }
-        | Arm::WritesAfterMeeting { .. } => None,
+        | Arm::WritesAfterMeeting { .. }
+        | Arm::WritesLongAfterMeeting { .. } => None,
     };
     if let Some((who, command)) = erase {
         run.nodes[who.0 as usize]
@@ -360,6 +375,7 @@ async fn run_scene(arm: Arm) -> Outcome {
             | Arm::DiesInHandshake { .. }
             | Arm::DiesOnTwo { .. }
             | Arm::WritesAfterMeeting { .. }
+            | Arm::WritesLongAfterMeeting { .. }
     ) {
         run.net.disconnect(A, B);
         let wait_ms = MEET_AT_MS - run.net.now_ms();
@@ -385,7 +401,7 @@ async fn run_scene(arm: Arm) -> Outcome {
             _ => {}
         }
         // The meeting itself is the good connection of those arms.
-        if !matches!(arm, Arm::WritesAfterMeeting { .. }) {
+        if !on_phones {
             silent(&mut run, NEXT_AFTER.as_millis() as u64).await;
             run.net.connect_via(A, B, radio(), InterfaceKind::Ble);
         }
@@ -470,6 +486,25 @@ async fn a_text_written_after_the_meeting_does_not_wait_for_the_slow_tick() {
     assert!(
         late.iter()
             .all(|(_, t)| t.is_some_and(|t| t <= Duration::from_secs(8))),
+        "{late:?}"
+    );
+}
+
+/// TASK-900: the same with a voice's worth of body. Its transfer on the dead
+/// Link gets no answer, and must not hold the row back until it gives up by
+/// itself (46 s on the phones, 2026-12-28).
+#[tokio::test(start_paused = true)]
+async fn a_long_body_written_after_the_meeting_leaves_the_dead_link_as_soon() {
+    let mut late = Vec::new();
+    for after_ms in WRITES_AFTER_MS {
+        let o = run_scene(Arm::WritesLongAfterMeeting { after_ms }).await;
+        assert_eq!(o.marked, (true, true), "scene: {o:?}");
+        let took = o.late_text.map(|t| t - Duration::from_millis(after_ms));
+        late.push((after_ms, took));
+    }
+    assert!(
+        late.iter()
+            .all(|(_, t)| t.is_some_and(|t| t <= Duration::from_secs(12))),
         "{late:?}"
     );
 }

@@ -1648,6 +1648,27 @@ impl ResourceLinkContext {
             .any(|(rh, _)| self.state.outgoing.contains_key(rh))
     }
 
+    /// TASK-900: drop the queue rows' transfers nobody has asked a part of,
+    /// the deferred ones too. For a Link that lost its neighbour: silence
+    /// there means the advertisement went nowhere, and the row is free for
+    /// the session's next Link at once instead of when the repeats run out.
+    /// A transfer already asked for stays: a peer that kept the Link goes on
+    /// from where it stopped. Returns how many were dropped.
+    pub fn drop_unanswered_outgoing(&mut self) -> usize {
+        let outgoing = &mut self.state.outgoing;
+        let before = self.outgoing_ids.len() + self.outgoing_pending.len();
+        self.outgoing_ids.retain(|rh, _| {
+            let unanswered = outgoing.get(rh).is_some_and(|s| !s.was_requested());
+            if unanswered {
+                outgoing.remove(rh);
+            }
+            !unanswered
+        });
+        self.outgoing_pending
+            .retain(|p| !matches!(p, PendingOutgoing::Tracked { .. }));
+        before - self.outgoing_ids.len() - self.outgoing_pending.len()
+    }
+
     /// Drain all bindings of outgoing Resources — for lifetime sync on
     /// teardown of the Link (watchdog STALE): node_loop emits `Failed`
     /// for each `(send_id, outbox_id)`, so that the UI does not hang forever.

@@ -37,6 +37,24 @@ pub(super) const DELIVERY_TICK_BATCH: usize = 32;
 /// background" must work with the app minimised. The Link wrapper is rebuilt on the
 /// CURRENT Link, since the old one died together with the peer's departure.
 ///
+/// TASK-900: [`ResourceLinkContext::drop_unanswered_outgoing`] on `link_id`,
+/// a Link that lost its neighbour and whose session is about to leave it.
+pub(super) fn drop_unanswered_on(
+    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    link_id: &[u8; min_packet::LINK_ID_LEN],
+) {
+    let dropped = resource_links
+        .get_mut(link_id)
+        .map_or(0, |rctx| rctx.drop_unanswered_outgoing());
+    if dropped > 0 {
+        info!(
+            link_id = %hex::encode(link_id),
+            dropped,
+            "TASK-900: transfers nobody answered dropped, their Link lost its neighbour",
+        );
+    }
+}
+
 /// `PKT-F19`: the third element of the result is the peers that have a row past its
 /// deadline and NO session. Before this the tick could only resend over an existing
 /// session or defer, and there was no one to raise a session again: the only trigger
@@ -206,6 +224,14 @@ pub(super) async fn delivery_tick<T: Transport>(
         // repeat of the saved frame, and the column gets it after unlock.
         // `PKT-F21`: the re-encrypt below must not start a second transfer on top of a
         // Resource that is going; see [`offline_upload_in_flight`] for the measurement.
+        // TASK-900: a transfer on a Link whose neighbour left holds nothing
+        // back unless the peer has asked for a part of it.
+        let lost_link = registry
+            .established_link_id(&row.dest_hash)
+            .filter(|link_id| state.link_registry.lost_its_neighbour(link_id));
+        if let Some(link_id) = lost_link {
+            drop_unanswered_on(&mut state.resources.resource_links, &link_id);
+        }
         let resource_in_flight = state
             .resources
             .resource_links
@@ -289,10 +315,7 @@ pub(super) async fn delivery_tick<T: Transport>(
         // neighbour leaves (TASK-654): a passer-by costs no air unless there
         // is something to say to them.
         if row.has_retry_frame && !resource_in_flight {
-            let lost = registry
-                .established_link_id(&row.dest_hash)
-                .filter(|link_id| state.link_registry.lost_its_neighbour(link_id));
-            if let Some(link_id) = lost {
+            if let Some(link_id) = lost_link {
                 info!(
                     outbox_id = row.id,
                     peer = %hex::encode(row.dest_hash),

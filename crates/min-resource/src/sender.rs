@@ -173,6 +173,12 @@ pub struct ResourceSender {
 }
 
 impl ResourceSender {
+    /// TASK-900: whether the receiver has asked for anything yet. Until then
+    /// nobody is known to have heard the advertisement.
+    pub fn was_requested(&self) -> bool {
+        self.progress_marker > 0
+    }
+
     /// `__init__`-initiator (`:384-478`) + `ResourceAdvertisement`
     /// (`:1278-1355`). Returns `(sender, advertisement)`. `encrypt`
     /// = the link-encrypt seam (sans-io: an XChaCha20 keystream in the driver; identity in
