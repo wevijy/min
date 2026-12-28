@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -182,6 +183,53 @@ class ImageFileAsPictureTest {
             .fetchSemanticsNodes().size
         assertEquals("the message menu after a long press on the picture", 1, menu)
         assertTrue("a long press does not open the viewer: ${calls.opened}", calls.opened.isEmpty())
+    }
+
+    /**
+     * TASK-913: a file's name and a video's tile take a tap of their own, and
+     * a long press on them opened the file's menu or nothing. It is the
+     * bubble's menu everywhere in the bubble.
+     */
+    private fun longPressOpensTheMessageMenu(name: String, mime: String, press: () -> SemanticsNodeInteraction) {
+        val calls = Calls()
+        val actions = actions(meta(name, mime, null), null, calls)
+        compose.setContent {
+            MinTheme {
+                Bubble(
+                    ChatMsg("1", mine = false, text = "", timeMs = 0L, fileIdHex = id),
+                    onReply = {},
+                    fileRef = { m ->
+                        FileRefChip(id, null, false, FileLive(FilePhase.DONE), null, false, null, 0, actions, m)
+                    },
+                )
+            }
+        }
+        press().performTouchInput { longClick() }
+        compose.waitForIdle()
+        compose.onAllNodesWithText(str(R.string.file_share), useUnmergedTree = true).assertCountEquals(0)
+        compose.onAllNodesWithTag("chat:${ChatElement.REPLY.name}", useUnmergedTree = true).assertCountEquals(1)
+        assertTrue("a long press opens nothing: ${calls.external}", calls.external.isEmpty())
+    }
+
+    @Test
+    fun a_long_press_on_a_file_name_opens_the_message_menu() =
+        longPressOpensTheMessageMenu("report.pdf", "application/pdf") {
+            compose.onNodeWithText("report.pdf", useUnmergedTree = true)
+        }
+
+    @Test
+    fun a_long_press_on_a_video_tile_opens_the_message_menu() =
+        longPressOpensTheMessageMenu("clip.mp4", "video/mp4") {
+            compose.onNodeWithTag(VIDEO_TILE_TAG, useUnmergedTree = true)
+        }
+
+    /** CONTROL: a tap on the name is still the file's own menu. */
+    @Test
+    fun a_tap_on_a_file_name_opens_the_file_menu() {
+        val calls = Calls()
+        show(meta("report.pdf", "application/pdf", null), null, calls) { FileLive(FilePhase.DONE) }
+        compose.onNodeWithText("report.pdf", useUnmergedTree = true).performClick()
+        compose.onAllNodesWithText(str(R.string.file_share), useUnmergedTree = true).assertCountEquals(1)
     }
 
     /** CONTROL: a file of another type stays a file once here, and a video keeps its ▶. */

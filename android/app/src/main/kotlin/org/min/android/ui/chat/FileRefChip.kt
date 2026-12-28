@@ -6,7 +6,6 @@ import androidx.compose.foundation.Image
 import org.min.android.ui.theme.MinSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -188,7 +187,7 @@ fun FileRefChip(
         if (shownPicture == null) Box {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.clickable(enabled = whole, role = Role.Button) { menuOpen = true },
+                modifier = Modifier.fileTap(enabled = whole) { menuOpen = true },
             ) {
                 Icon(MinIcons.File, null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(18.dp))
                 // TASK-719 (design audit №36): the size and the length on their own
@@ -431,7 +430,7 @@ private fun FilePreviewTile(image: ImageBitmap?, durationMs: Long, video: Boolea
             .aspectRatio(aspect)
             .clip(MinShapes.inBubbleChip)
             .background(MaterialTheme.minColors.border)
-            .clickable(enabled = playable, role = Role.Button, onClick = onPlay),
+            .fileTap(enabled = playable, onClick = onPlay),
     ) {
         if (image != null) {
             Image(image, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize().testTag(VIDEO_FRAME_TAG))
@@ -487,6 +486,20 @@ internal const val VIDEO_PLAY_TAG = "file_video_play"
  * a menu. A picture inside takes the bubble's taps, so it passes the hold on.
  */
 internal val LocalBubbleHold = compositionLocalOf<(() -> Unit)?> { null }
+
+/**
+ * TASK-913: the tap of a part of the file tile. It takes the bubble's
+ * touches, so a long press goes on to the bubble's menu ([LocalBubbleHold]).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Modifier.fileTap(enabled: Boolean, onClick: () -> Unit): Modifier = combinedClickable(
+    enabled = enabled,
+    role = Role.Button,
+    hapticFeedbackEnabled = false,
+    onLongClick = LocalBubbleHold.current,
+    onClick = onClick,
+)
 
 /**
  * TASK-710: a picture file that is here, drawn as an inline picture is
