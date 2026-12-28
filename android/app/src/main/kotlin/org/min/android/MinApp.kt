@@ -47,6 +47,7 @@ import org.min.android.service.ApkInstall
 import org.min.android.service.ConscryptTlsConnector
 import org.min.android.service.DekUnlocks
 import org.min.android.service.MinService
+import org.min.android.service.startedUnlessRefused
 import org.min.android.service.NodeRepository
 import org.min.android.service.NotificationContent
 import org.min.android.service.OutgoingCopy
@@ -224,7 +225,7 @@ class MinApp : Application() {
         // After onboarding the Service is started by MainActivity.onOnboardingComplete().
         // TASK-428: "Stop" in the notification holds until Min is opened
         // ([MainActivity.onStart] starts the node, whatever started the process).
-        if (canRunNode() && !nodeStoppedByUser) startNodeService()
+        if (canRunNode() && !nodeStoppedByUser) startedUnlessRefused(::startNodeService)
     }
 
     /** TASK-567: the picker Min opened for a result, see [ExternalResultHold]. */

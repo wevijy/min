@@ -27,6 +27,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- Min starts by itself after the phone restarts and after Min is updated, so messages arrive without opening it; stopped with "Stop", it stays stopped.
 - A file that began to travel over Bluetooth moves to Wi-Fi when Wi-Fi comes back; a phone that had left Wi-Fi was still counted as reachable there.
 - A new message vibrates, also on phones that give no vibration of their own.
 - Playing a voice message no longer shows its forwarded copies as playing too, and a tap on a copy plays that copy.

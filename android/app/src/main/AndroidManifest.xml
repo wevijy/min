@@ -63,6 +63,9 @@
          offers the exemption once, the network settings keep a row for it. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- TASK-895: the node comes up after a reboot, before Min is opened. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <!-- TASK-451: package visibility (targetSdk 30+) hides MIUI's security
          center, and the autostart row looks its screen up before opening it. -->
     <queries>
@@ -198,6 +201,16 @@
         <receiver
             android:name=".service.ApkInstallReceiver"
             android:exported="false" />
+
+        <!-- TASK-895: not exported, the system still delivers both. -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name="androidx.profileinstaller.ProfileInstallReceiver"
