@@ -531,6 +531,60 @@ pub(super) fn resume_restored_session(
         );
         return;
     }
+    bind_restored_session(peer_dest, link_id, clock, events_tx, state);
+}
+
+/// TASK-907: the peer sends its session's frames on a restore-Link this node
+/// left unbound for a crossing ([`super::ratchet_link::crossed_restore_winner`]).
+/// The peer keeps the session there, so it was no crossing: it restarted, and
+/// the Link kept here is one it no longer has. The session moves to the
+/// peer's Link, unless the kept one was heard since that came up: then both
+/// ends hold it, and the frame is one sent before they settled.
+///
+/// Call it only for a frame that opened under the Link's key.
+pub(super) fn take_up_unbound_restore(
+    link_id: [u8; 16],
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    if state.ratchet_registry.dest_for_link(&link_id).is_some() {
+        return;
+    }
+    let Some(theirs) = state.link_registry.get(&link_id) else {
+        return;
+    };
+    let Some(peer) = theirs.pq.restore_peer else {
+        return;
+    };
+    let proved = state
+        .link_registry
+        .verified_peer(&link_id)
+        .is_some_and(|p| p.address == peer);
+    let kept = state.ratchet_registry.established_link_id(&peer);
+    let kept_heard = kept
+        .and_then(|kept| state.link_registry.get(&kept))
+        .is_some_and(|kept| kept.last_inbound > theirs.activated_at);
+    if !proved || kept.is_none() || kept_heard {
+        return;
+    }
+    info!(
+        peer = %hex::encode(peer),
+        link_id = %hex::encode(link_id),
+        "TASK-907: the peer's session is on its restore-Link, the kept one is silent"
+    );
+    bind_restored_session(peer, link_id, clock, events_tx, state);
+}
+
+/// Bind the stored session with `peer_dest` to `link_id`, the peer's
+/// restore-Link, and send the queue to it.
+fn bind_restored_session(
+    peer_dest: [u8; ADDRESS_LEN],
+    link_id: [u8; 16],
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
     // TASK-712: the Link the session ran on here, if the peer's restore
     // replaces a live one.
     let replaced = state

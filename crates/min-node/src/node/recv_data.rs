@@ -797,6 +797,15 @@ pub(super) async fn on_ratchet_data<T: Transport>(
         return;
     }
     if let Some(dk) = state.link_registry.derived_key(&link_id) {
+        // TASK-907: a session frame on a Link no session is bound to.
+        let rx_dir = state.link_registry.get(&link_id).map(|s| s.role.rx_dir());
+        if state.ratchet_registry.dest_for_link(&link_id).is_none()
+            && rx_dir.is_some_and(|dir| {
+                crate::ratchet_session::is_session_frame(&data.encrypted_token, &link_id, dir, &dk)
+            })
+        {
+            super::recv_link::take_up_unbound_restore(link_id, clock, events_tx, state);
+        }
         // OPT-2-followup: on_link_message runs a sync MLS
         // decrypt + sync rusqlite save (persist_after_op →
         // mls_state_save_cas) — we move it into spawn_blocking

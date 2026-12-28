@@ -422,6 +422,18 @@ pub fn unwrap_ratchet(
         .map_err(|e| RatchetSessionError::Wrap(e.to_string()))
 }
 
+/// TASK-907: whether `wrapped` opens under the Link's key and carries what
+/// only an established session sends: an app message or its ACK.
+pub(crate) fn is_session_frame(
+    wrapped: &[u8],
+    link_id: &[u8; 16],
+    peer_dir: u8,
+    link_key: &[u8; 64],
+) -> bool {
+    unwrap_ratchet(wrapped, link_id, peer_dir, link_key)
+        .is_ok_and(|(flags, _)| flags & (F_MLS_APP_MESSAGE | F_DELIVERY_ACK) != 0)
+}
+
 /// Rotate-in-progress: the peer sent a BUNDLE_REQUEST while a live Established
 /// session exists (it lost MLS state: reinstall / restore identity from backup).
 /// Lives inside [`Entry::Established`] until a valid WELCOME; the old session

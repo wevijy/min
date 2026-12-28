@@ -356,6 +356,10 @@ pub(super) async fn on_resource_data<T: Transport>(
         other => other,
     };
     if let Some(raw) = completed {
+        // TASK-907: a long body of the session on a Link it is not bound to.
+        if crate::ratchet_session::unwrap_secure_resource(&raw).is_some() {
+            super::recv_link::take_up_unbound_restore(link_id, clock, events_tx, state);
+        }
         // ANNOUNCE-A3b: the reply to our request for a
         // PQ bundle — neither LXMF nor an envelope.
         // The CONTEXT decides, not the content:
