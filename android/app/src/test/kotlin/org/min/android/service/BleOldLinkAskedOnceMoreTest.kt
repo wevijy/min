@@ -73,4 +73,16 @@ class BleOldLinkAskedOnceMoreTest {
                 .contains("if (characteristic.uuid != RX_CHAR_UUID) inheritedLinks.onRequest("),
         )
     }
+
+    /** TASK-899: our dial to a neighbour that got through first is not left to fail and take the ACL down. */
+    @Test
+    fun a_dial_still_open_after_the_neighbour_got_through_is_given_up() {
+        assertTrue(bodyOf("private fun onCentralAuthenticated(").contains("giveUpHangingDial(device.address)"))
+        val body = bodyOf("private fun giveUpHangingDial(")
+        val wait = body.indexOf("delay(HANGING_DIAL_MS)")
+        assertTrue("asked again after the wait", wait in 0 until body.lastIndexOf("dialHangs("))
+        assertTrue(body.contains("openGatts.giveUp"))
+        assertTrue(body.contains("dialing.remove(addr)"))
+        assertTrue("a connection that came at the last moment", body.contains("centralConnects.gone(addr)"))
+    }
 }

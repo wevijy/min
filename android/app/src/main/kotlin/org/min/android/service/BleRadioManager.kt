@@ -1114,6 +1114,24 @@ class BleRadioManager(
         )
         announceIfDue(device)
         askOldLinkTo(device)
+        giveUpHangingDial(device.address)
+    }
+
+    /**
+     * TASK-899: the neighbour got through to us, so our own dial to it, if it still
+     * [dialHangs] after [HANGING_DIAL_MS], is closed. No callback follows a close, so
+     * the traces of the dial are cleared here.
+     */
+    private fun giveUpHangingDial(addr: String) {
+        if (!dialHangs(addr, dialing.keys, centralConnects)) return
+        scope.launch {
+            delay(HANGING_DIAL_MS)
+            if (addr !in serverQueues.keys || !dialHangs(addr, dialing.keys, centralConnects)) return@launch
+            val closed = openGatts.giveUp { it.device.address == addr }
+            centralConnects.gone(addr)
+            dialing.remove(addr)
+            Timber.i("BLE central: hanging dial given up, the neighbour is connected addr=%s closed=%d", pseud(addr), closed)
+        }
     }
 
     /**
@@ -1970,6 +1988,12 @@ class BleRadioManager(
          * A wrong verdict costs one dial.
          */
         const val ALIVE_ANSWER_MS = 3_000L
+
+        /**
+         * TASK-899: how long our own dial may go on once the neighbour got through to
+         * us. A dial that succeeds takes up to 4 s (Redmi Note 8 Pro, 2026-12-28).
+         */
+        const val HANGING_DIAL_MS = 5_000L
 
         /**
          * TASK-894: how long a peer has to answer the Identity read ([ReadDeadlines]):

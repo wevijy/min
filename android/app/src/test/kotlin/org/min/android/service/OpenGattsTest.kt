@@ -37,4 +37,27 @@ class OpenGattsTest {
         gatts.closeAll()
         assertEquals("each closed once", listOf("ended", "under way"), closed)
     }
+
+    /** TASK-899: a dial the neighbour's own one made needless is given up alone. */
+    @Test
+    fun a_dial_given_up_is_closed_and_the_others_stay() {
+        gatts.begin()
+        dial("hanging")
+        dial("working")
+        assertEquals("one client given up", 1, gatts.giveUp { it == "hanging" })
+        assertEquals(listOf("hanging"), closed)
+        assertEquals("nothing left to give up", 0, gatts.giveUp { it == "hanging" })
+        gatts.closeAll()
+        assertEquals("each closed once", listOf("hanging", "working"), closed)
+    }
+
+    /** TASK-899: only a dial with no answer at all hangs; one in its handshake goes on. */
+    @Test
+    fun only_a_dial_without_a_connection_hangs() {
+        val connects = CentralConnects()
+        assertEquals("no answer yet", true, dialHangs("a", setOf("a"), connects))
+        assertEquals("no dial", false, dialHangs("b", setOf("a"), connects))
+        connects.connected("a")
+        assertEquals("connected, in its handshake", false, dialHangs("a", setOf("a"), connects))
+    }
 }

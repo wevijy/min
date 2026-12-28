@@ -38,6 +38,7 @@ a user or a packager would care about.
 - After Min restarts, a neighbour comes back over Bluetooth sooner: Min no longer waits 15 seconds on a connection left from before the restart.
 - A contact next to you on the same Wi-Fi shows as nearby even when the network loses packets; one lost packet used to hide them until the phones reconnected.
 - A long message or voice the other phone could not open is no longer shown as delivered; it is sent again.
+- When two phones call each other over Bluetooth at the same moment, the call left without an answer no longer breaks the working connection a minute later.
 - A short message lost on the way goes again in a few seconds instead of 40.
 - A contact nearby is still shown as nearby after Min is closed with Back and opened again.
 - An open chat no longer stands still, with new messages coming only as notifications, after Android starts Min over a Min already on screen.

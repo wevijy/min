@@ -34,6 +34,14 @@ internal class OpenGatts<G : Any>(private val close: (G) -> Unit) {
         runCatching { close(gatt) }
     }
 
+    /** TASK-899: closes the clients [which] picks, before any answer from the peer; how many. */
+    @Synchronized
+    fun giveUp(which: (G) -> Boolean): Int {
+        val picked = open.filter(which)
+        picked.forEach { ended(it) }
+        return picked.size
+    }
+
     /** The radio stops: no dial from now on, and every client still open is closed. */
     @Synchronized
     fun closeAll() {

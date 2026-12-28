@@ -140,6 +140,8 @@ internal class CentralConnects {
 
     fun mtuKnown(addr: String): Boolean = withMtu.add(addr)
 
+    fun isUp(addr: String): Boolean = addr in up
+
     fun gone(addr: String) {
         up.remove(addr)
         withMtu.remove(addr)
@@ -150,6 +152,15 @@ internal class CentralConnects {
         withMtu.clear()
     }
 }
+
+/**
+ * TASK-899: whether our dial to [addr] has had no answer. Two phones dial each
+ * other at once, one gets through, and the other's dial stays open: the Redmi's
+ * did for 61 s (2026-12-28), then failed with 133 and the working link went down
+ * with it, in the middle of a voice.
+ */
+internal fun dialHangs(addr: String, dialing: Set<String>, connects: CentralConnects): Boolean =
+    addr in dialing && !connects.isUp(addr)
 
 /**
  * TASK-494: the central link that gives way when [shouldDialPeer] refuses a new
