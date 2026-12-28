@@ -995,8 +995,10 @@ pub(super) async fn on_resource_data<T: Transport>(
                 Err(e) => {
                     // The bytes arrived, but there is nothing
                     // to open them with (a foreign MLS epoch,
-                    // the session was recreated). We must not stay
-                    // silent: the sender gets the Resource proof.
+                    // the session was recreated). TASK-898: nothing
+                    // kept the body, so it is not proven; the sender
+                    // encrypts the row again at its ACK deadline.
+                    proof_withheld = true;
                     warn!(
                         error = %e,
                         link_id = %hex::encode(link_id),
@@ -1226,6 +1228,19 @@ pub(super) async fn on_resource_data<T: Transport>(
                     state.device.background_delivery,
                     rhash_hex,
                 );
+                // TASK-898: a body of a secure session this node no longer
+                // has on this Link (it restarted under its lock, and the
+                // session began anew). Asked only of what did not parse: a
+                // signed LXMF may begin with the same two bytes.
+                if ingested.is_none()
+                    && crate::ratchet_session::unwrap_secure_resource(&lxmf_bytes).is_some()
+                {
+                    proof_withheld = true;
+                    warn!(
+                        link_id = %hex::encode(link_id),
+                        "TASK-898: secure body without its session, proof withheld"
+                    );
+                }
                 // TASK-282: nothing kept it — no proof, and nothing shown;
                 // the sender's retry is the copy that lands.
                 if ingested.as_ref().is_some_and(|lxmf| lxmf.not_stored) {

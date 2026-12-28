@@ -38,13 +38,15 @@ enum Refusal {
     Message,
     /// The session state the decrypt advanced: its write to `mls_state`.
     SessionState,
+    /// TASK-898: the session itself: bob dropped it, the Link lives on.
+    Session,
 }
 
 impl Refusal {
     /// SQL that stages the refusal on bob's database, and SQL that lifts it.
     fn sql(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Refusal::Nothing => None,
+            Refusal::Nothing | Refusal::Session => None,
             Refusal::Message => Some((
                 "CREATE TRIGGER task314_refuse BEFORE INSERT ON inbox \
                  BEGIN SELECT RAISE(ABORT, 'TASK-314: staged refusal'); END;",
@@ -154,8 +156,11 @@ async fn scene(refusal: Refusal, len: usize) -> Seen {
     let addr = server.local_addr.to_string();
     let bob_db = tmp_db("b");
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
-    let (_cmd_b_tx, cmd_b_rx) = mpsc::channel::<NodeCommand>(16);
+    let (cmd_b_tx, cmd_b_rx) = mpsc::channel::<NodeCommand>(16);
     let cancel_b = CancellationToken::new();
+    let alice_dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"])
+        .unwrap()
+        .hash;
     let store_b = Store::open(&bob_db, None).unwrap();
     let store_a = Store::open(tmp_db("a"), None).unwrap();
     common::exchange_cards((&store_a, &alice), (&store_b, &bob));
@@ -193,6 +198,17 @@ async fn scene(refusal: Refusal, len: usize) -> Seen {
     let fault = Store::open(&bob_db, None).unwrap();
     if let Some((refuse, _)) = refusal.sql() {
         fault.test_execute_batch(refuse).unwrap();
+    }
+
+    if matches!(refusal, Refusal::Session) {
+        cmd_b_tx
+            .send(NodeCommand::ForgetContact {
+                peer_hash: alice_dest,
+            })
+            .await
+            .unwrap();
+        // The command has no event of its own on success.
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 
     let content = vec![b'R'; len];
@@ -313,5 +329,16 @@ async fn a_short_body_the_store_refused_lands_once_the_store_writes() {
     assert!(
         matches!(seen.landed_after, Some(Some(_))),
         "the retry after the refusal did not land"
+    );
+}
+
+/// TASK-898: a phone whose Min restarted under its lock lost the session and
+/// kept the Link; a voice of 215 KB came under that session, nothing could
+/// open it, and the sender was told "delivered" (Redmi to Pixel, 2026-12-28).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_body_no_session_can_open_is_not_proven_delivered() {
+    assert!(
+        !scene(Refusal::Session, LONG).await.proven,
+        "the sender was told 'delivered' for a body bob had no session for"
     );
 }
