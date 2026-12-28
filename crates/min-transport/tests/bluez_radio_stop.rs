@@ -29,18 +29,34 @@ fn tasks() -> usize {
 
 /// The connected devices that offer the Min service.
 async fn connections(adapter: &bluer::Adapter) -> usize {
+    connected(adapter).await.len()
+}
+
+async fn connected(adapter: &bluer::Adapter) -> Vec<bluer::Device> {
     let min = bluer::Uuid::from_u128(SERVICE_UUID);
-    let mut count = 0;
+    let mut found = Vec::new();
     for addr in adapter.device_addresses().await.expect("known devices") {
         let Ok(device) = adapter.device(addr) else {
             continue;
         };
         let offers = matches!(device.uuids().await, Ok(Some(uuids)) if uuids.contains(&min));
         if offers && device.is_connected().await.unwrap_or(false) {
-            count += 1;
+            found.push(device);
         }
     }
-    count
+    found
+}
+
+/// `bluer` 0.17.4 leaves its own listeners behind with every session it
+/// drops; how many, by a session with no radio on it.
+async fn left_by_the_library() -> usize {
+    let before = tasks();
+    let session = bluer::Session::new().await.expect("bluetoothd");
+    let adapter = session.default_adapter().await.expect("an adapter");
+    adapter.is_powered().await.expect("the adapter answers");
+    drop((session, adapter));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    tasks() - before
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -48,6 +64,11 @@ async fn connections(adapter: &bluer::Adapter) -> usize {
 async fn a_dropped_radio_leaves_no_task_and_no_connection() {
     let session = bluer::Session::new().await.expect("bluetoothd");
     let adapter = session.default_adapter().await.expect("an adapter");
+    // An earlier run may have left a connection; it is no evidence here.
+    for device in connected(&adapter).await {
+        let _ = device.disconnect().await;
+    }
+    let library = left_by_the_library().await;
     let (handle, port) = start_ble_transport();
     let (tasks_before, links_before) = (tasks(), connections(&adapter).await);
 
@@ -60,18 +81,20 @@ async fn a_dropped_radio_leaves_no_task_and_no_connection() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     // Past the handshake: the link's own tasks run now.
-    tokio::time::sleep(Duration::from_secs(10)).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
     let (tasks_up, links_up) = (tasks(), connections(&adapter).await);
 
     drop(radio);
     let dropped = Instant::now();
     let (mut tasks_after, mut links_after) = (tasks(), connections(&adapter).await);
-    while (tasks_after > tasks_before || links_after > 0) && dropped.elapsed() < GONE_WAIT {
+    while (tasks_after > tasks_before + library || links_after > 0) && dropped.elapsed() < GONE_WAIT
+    {
         tokio::time::sleep(Duration::from_millis(200)).await;
         (tasks_after, links_after) = (tasks(), connections(&adapter).await);
     }
     println!(
-        "before: tasks {tasks_before}, connections {links_before}\n\
+        "the library leaves {library} tasks a session\n\
+         before: tasks {tasks_before}, connections {links_before}\n\
          running: tasks {tasks_up}, connections {links_up}\n\
          after {:?}: tasks {tasks_after}, connections {links_after}",
         dropped.elapsed()
@@ -85,6 +108,9 @@ async fn a_dropped_radio_leaves_no_task_and_no_connection() {
         tasks_up > tasks_before,
         "the radio ran no task: no evidence"
     );
-    assert!(tasks_after <= tasks_before, "a task of the radio is left");
+    assert!(
+        tasks_after <= tasks_before + library,
+        "a task of the radio is left"
+    );
     assert_eq!(links_after, 0, "a connection of the radio is left");
 }

@@ -116,18 +116,21 @@ struct Running {
 
 impl Running {
     /// TASK-647: BlueZ keeps a connection after the process that made it is
-    /// gone, and the phone then holds a link nobody answers on. Only the
-    /// radio's own neighbours are disconnected, never another device.
+    /// gone, and the phone then holds a link nobody answers on. A connection
+    /// the phone made and has not used yet is on no list of ours, so every
+    /// connected Min device goes; any other device is left alone.
     async fn stop(self) {
         self.crew.stop().await;
         drop(self.server);
         let mut ours = client::active(&self.dialer);
         ours.extend(lock(&self.hub).peripheral.addresses());
-        for addr in ours {
+        for addr in self.adapter.device_addresses().await.unwrap_or_default() {
             let Ok(device) = self.adapter.device(addr) else {
                 continue;
             };
-            if !device.is_connected().await.unwrap_or(false) {
+            if !device.is_connected().await.unwrap_or(false)
+                || !(ours.contains(&addr) || client::advertises_min(&device).await)
+            {
                 continue;
             }
             match tokio::time::timeout(DISCONNECT_WAIT, device.disconnect()).await {

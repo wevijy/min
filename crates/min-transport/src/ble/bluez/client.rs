@@ -286,7 +286,7 @@ async fn dial_loop(
     }
 }
 
-async fn advertises_min(device: &Device) -> bool {
+pub(super) async fn advertises_min(device: &Device) -> bool {
     match device.uuids().await {
         Ok(Some(uuids)) => uuids.contains(&Uuid::from_u128(SERVICE_UUID)),
         _ => false,
