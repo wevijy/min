@@ -11,6 +11,16 @@
 # --set peer_A=<B's name at A>, peer_B=<A's name at B>; deliver_max_s (60);
 # note_max_s (60). Arm that must go red: --set skew_only=1 (the clock is set
 # back to right before the look, so the note must be missing).
+# The journal of a phone whose clock was moved holds stamps from the future: a
+# later scene, taking its mark there, would wait for lines past them for ever
+# (the whole sheet, 2026-12-28: 10 false FAILs). Kept in the report, then gone.
+drop_moved_journal() {  # role
+  local before=$(journal_mark $1)
+  pull_journal $1 $(dir_of $1)/clock-journal.txt
+  min_stop $1; sh_ $1 run-as $PKG rm -f files/logs/diag.log files/logs/diag.1.log
+  min_start $1; sleep 5
+  judge clock-journal "$(journal_mark $1)" lt $before "journal $1: the last stamp is under the moved clock's"
+}
 note() { ui $1 has @string/chat_clock_off_note "${@:2}" >/dev/null }
 texts() {  # arm
   local s txt=${1//-/}$(date +%s) t0 T=$(cfg deliver_max_s 60)
@@ -58,4 +68,5 @@ scene_run() {
     note $r --timeout 3; judge clock-true-note-$r "$(( $? == 0 ))" eq 0 "chat at $r: the note is gone"
   done
   texts clock-true
+  drop_moved_journal B
 }
