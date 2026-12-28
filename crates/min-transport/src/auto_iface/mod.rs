@@ -436,8 +436,15 @@ mod tests {
         handle_with_events(alive).await.0
     }
 
-    /// The same handle with the sender of its peer events.
-    async fn handle_with_events(alive: &Arc<()>) -> (AutoInterfaceHandle, mpsc::Sender<PeerEvent>) {
+    /// The same handle with the senders of its peer events and its data: a
+    /// dropped one reads as a closed interface.
+    async fn handle_with_events(
+        alive: &Arc<()>,
+    ) -> (
+        AutoInterfaceHandle,
+        mpsc::Sender<PeerEvent>,
+        mpsc::Sender<(Ipv6Addr, u32, IncomingPacket)>,
+    ) {
         let spawn_pending = || {
             let held = Arc::clone(alive);
             tokio::spawn(async move {
@@ -446,7 +453,7 @@ mod tests {
             })
         };
         let (peer_tx, peer_events) = mpsc::channel(2);
-        let (_data_tx, incoming) = mpsc::channel(1);
+        let (data_tx, incoming) = mpsc::channel(1);
         let handle = AutoInterfaceHandle {
             peer_events,
             incoming,
@@ -464,7 +471,7 @@ mod tests {
             _data_drops: Arc::new(data::DataDropCounts::default()),
             carrier: CarrierWatch::up_for_tests(),
         };
-        (handle, peer_tx)
+        (handle, peer_tx, data_tx)
     }
 
     /// TASK-903: the node keeps a neighbour under the address it came with.
@@ -487,7 +494,7 @@ mod tests {
         let gone = table.tick(at + Duration::from_secs(60)).disconnected;
         assert_eq!(gone.len(), 1, "control: the silent peer expired");
 
-        let (mut handle, peer_tx) = handle_with_events(&Arc::new(())).await;
+        let (mut handle, peer_tx, _data_tx) = handle_with_events(&Arc::new(())).await;
         peer_tx.send(came).await.unwrap();
         peer_tx
             .send(PeerEvent::Disconnected(gone[0].clone()))
