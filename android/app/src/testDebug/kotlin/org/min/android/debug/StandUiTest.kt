@@ -22,12 +22,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import kotlin.coroutines.ContinuationInterceptor
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -50,6 +53,21 @@ class StandUiTest {
     private var typed by mutableStateOf("")
     private var on by mutableStateOf(false)
     private var backs by mutableIntStateOf(0)
+
+    /**
+     * Compose posts a redraw to the main looper and remembers that it did. Robolectric empties the
+     * looper between tests, so a class that ended with one posted leaves the mark set, and nothing
+     * redraws in this process again: the switch test was red in two full runs (2026-12-28), and is
+     * red every time with the mark set by hand.
+     */
+    @Before
+    fun letComposeRedraw() = markRedrawPosted(false)
+
+    private fun markRedrawPosted(posted: Boolean) {
+        val main = AndroidUiDispatcher.Main[ContinuationInterceptor]!!
+        listOf("scheduledTrampolineDispatch", "scheduledFrameDispatch")
+            .forEach { ReflectionHelpers.setField(main, it, posted) }
+    }
 
     private fun show(content: @Composable () -> Unit) {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
@@ -174,11 +192,8 @@ class StandUiTest {
         val answer = press("Wi-Fi")
         assertTrue("the finger's answer: $answer", answer.getBoolean("ok"))
         assertTrue("the touch reached the row", on)
-        // Red once in a full run (2026-12-28), green alone and in the next one. Supposed, not proven:
-        // both looks of a dump came before the redraw. The count tells a late screen from a stuck one.
         var looks = 1
         while (!row().checked && looks < 100) looks++
-        println("STAND-LOOKS $looks")
         assertTrue("the screen shows it after $looks looks", row().checked)
         val nodes = off { StandUi.dump() }
         val label = nodes.first { it.text == "Wi-Fi" }
