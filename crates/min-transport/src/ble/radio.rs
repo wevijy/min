@@ -110,6 +110,13 @@ impl<A: Clone + Eq + Hash + fmt::Display, C: HandshakeCrypto> RadioHub<A, C> {
         Arc::clone(self.doubts.entry(label).or_default())
     }
 
+    /// TASK-472: the central link that claimed `label` asks its peer now.
+    pub fn doubt_central(&self, label: &Label) {
+        if let Some(doubt) = self.doubts.get(label) {
+            doubt.notify_one();
+        }
+    }
+
     /// TASK-472: a connection of ours ended, whatever became of it. A phone
     /// dialled under a new address takes that for our end and forgets the
     /// link it holds; which phone it was is not known before the IDENTITY

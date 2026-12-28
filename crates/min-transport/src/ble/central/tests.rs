@@ -272,14 +272,17 @@ async fn a_held_link_the_peer_forgot_with_the_parked_one_ends() {
             let ops = pair.ops.lock().unwrap();
             ops.iter().filter(|o| *o == "read Identity").count()
         };
-        assert_eq!(reads(), 1, "{answer:?}: control, nothing asked yet");
+        // The parking itself asks; the answer changes only after that.
+        wait_for(|| async { reads() == 2 })
+            .await
+            .unwrap_or_else(|| panic!("{answer:?}: the parking asked nothing"));
 
         *pair.held_answer.lock().unwrap() = answer;
         gone.store(true, Ordering::Relaxed);
         let newcomer = newcomer.await.expect("the newcomer panicked");
         assert!(matches!(newcomer, Err(CentralLinkError::LabelHeld)));
-        tokio::time::sleep(HELD_ANSWER_WAIT * 2).await;
-        assert_eq!(reads(), 2, "{answer:?}: the held link is asked once");
+        tokio::time::sleep(HELD_ASK_GAP + HELD_ANSWER_WAIT * 2).await;
+        assert_eq!(reads(), 3, "{answer:?}: the held link is asked once more");
 
         if answer == HeldAnswer::Kept {
             assert!(!pair.link.is_finished(), "a link the peer keeps was closed");
@@ -298,6 +301,47 @@ async fn a_held_link_the_peer_forgot_with_the_parked_one_ends() {
         wait_for(|| async { pair.a.peer_count().await == 0 })
             .await
             .unwrap_or_else(|| panic!("{answer:?}: the transport still counts the peer"));
+    }
+}
+
+/// TASK-472, field 2026-12-28 14:33–14:57: with a second connection from
+/// our address up, the Redmi's app gets nothing from the held one, 6 of 6,
+/// so the held link is dead for as long as the parked connection lives (431 s
+/// once). The parking asks the held link at once; one that answers stays.
+#[tokio::test(start_paused = true)]
+async fn a_parked_connection_makes_the_held_link_prove_itself() {
+    for answer in [HeldAnswer::Kept, HeldAnswer::Mute] {
+        let mut pair = mock_gatt_pair(185, 4096, CentralLinkConfig::default());
+        wait_for(|| async { pair.a.peer_count().await == 1 && pair.b.peer_count().await == 1 })
+            .await
+            .unwrap_or_else(|| panic!("{answer:?}: the held link did not come up"));
+        let label = lock(&pair.hub_b)
+            .peripheral
+            .read_identity(&crate::ble::mock_gatt::MOCK_CENTRAL_ADDR.to_owned(), 0, 185)
+            .expect("the held link's label");
+        *pair.held_answer.lock().unwrap() = answer;
+        let mut newcomer = pair.central_link(ReplayGatt {
+            label,
+            ops: GattOps::default(),
+            _auth: Vec::new(),
+            gone: Arc::default(),
+        });
+        let ended = tokio::time::timeout(HELD_ANSWER_WAIT * 2, &mut pair.link).await;
+        if answer == HeldAnswer::Kept {
+            assert!(ended.is_err(), "a link the peer keeps was closed");
+            assert!(!newcomer.is_finished(), "the newcomer stays parked");
+            continue;
+        }
+        let ended = ended.expect("the PC holds a dead link").expect("no panic");
+        assert!(
+            matches!(ended, Err(CentralLinkError::Forgotten)),
+            "{ended:?}"
+        );
+        let newcomer = tokio::time::timeout(PARK_POLL * 4, &mut newcomer)
+            .await
+            .expect("the parked connection outlived the link it waits on")
+            .expect("no panic");
+        assert!(matches!(newcomer, Err(CentralLinkError::LabelHeld)));
     }
 }
 

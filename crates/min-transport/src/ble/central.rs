@@ -33,11 +33,15 @@ pub const PARK_POLL: Duration = Duration::from_millis(250);
 
 /// How long the peer has to answer whether it still holds the link
 /// (TASK-472): the read queues behind the data of the connection.
-pub const HELD_ANSWER_WAIT: Duration = Duration::from_secs(10);
+///
+/// A phone that holds it answers in 0.1 s, 0.3 s at most (field 2026-12-28,
+/// 83 answers); one that does not is silent, and the link stays dead until
+/// it is remade.
+pub const HELD_ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 /// The least time between two such questions on one link. An outsider can
 /// bring them up at will; one that comes sooner waits, it is not lost.
-pub const HELD_ASK_GAP: Duration = Duration::from_secs(30);
+pub const HELD_ASK_GAP: Duration = Duration::from_secs(10);
 
 /// A failed GATT operation of the backend, as text (the backends' error types
 /// differ and the link only logs them).
@@ -302,6 +306,11 @@ where
             return Err(CentralLinkError::LabelHeld);
         }
         info!(%addr, peer = %hex_label(&label), "BLE central: IDENTITY label held by a live link, parking the new connection");
+        // TASK-472: some phones carry one connection per address of ours, the
+        // newest, and hear nothing on the held one from here on (Redmi Note 8
+        // Pro, 2026-12-28, 6 of 6). The held link proves itself or ends; a
+        // replayed label costs it one read.
+        lock(hub).doubt_central(&label);
         return Ok(Handshook::Parked(label));
     }
     // `BLE-IDENTITY-CHAR-WORLD-READABLE`: our RX label is a one-off of this
