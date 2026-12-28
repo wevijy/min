@@ -39,7 +39,7 @@ PKG=org.min.android
 LOGS=target/stand/emu; mkdir -p $LOGS
 PORTS=(${=STAND_PORTS:-5560 5562 5564})
 KEEP=(${=STAND_KEEP:-})
-typeset -A NAME; NAME=(5560 StandA 5562 StandB 5564 StandR 5570 WalkA 5572 WalkB)
+typeset -A NAME; NAME=(5560 StandA 5562 StandB 5564 StandR 5566 StandT 5570 WalkA 5572 WalkB)
 
 ui() { local p=$1; shift; timeout 60 python3 scripts/stand/ui.py emulator-$p "$@" }
 up_ports() { local p; for p in $PORTS; do [[ $($A -s emulator-$p get-state 2>/dev/null) == device ]] && echo $p; done }
