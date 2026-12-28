@@ -172,6 +172,12 @@ pub(super) async fn on_path_retry<T: Transport>(
                 waited_s = st.response_wait.as_secs(),
                 "PKT-F10d G1: node accepted the Link but did not answer the request"
             );
+            // TASK-828: not a word on the Link since the request, not even to
+            // a probe: the node no longer has it, and the next sync raises
+            // its own. A node that is only slow answers the probe.
+            if state.link_registry.is_unanswered(&link_id) {
+                state.client_legs.forget_raised_link(&link_id);
+            }
             emit(
                 events_tx,
                 NodeEvent::PropagationSyncState {

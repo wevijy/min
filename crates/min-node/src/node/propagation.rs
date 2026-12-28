@@ -1196,6 +1196,11 @@ pub(super) async fn send_sync_request<T: Transport>(
         // from scratch.
         sync_state.last_request = Some(req.clone());
     }
+    // TASK-828: a node that restarted forgot this Link; the watchdog finds
+    // out in seconds.
+    state
+        .link_registry
+        .note_awaiting_reply(&link_id, clock.now());
     true
 }
 

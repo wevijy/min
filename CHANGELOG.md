@@ -28,6 +28,8 @@ a user or a packager would care about.
 ### Fixed
 
 - The first message after you or your contact restarted Min no longer waits 30 to 40 seconds when both are in reach.
+- A file no longer stops for minutes when its sender has just restarted Min.
+- After a storage node restarts, a client that collects mail under its permanent address gets it on the next try, not a quarter of an hour later.
 - A message that did not get through while a contact nearby was away is sent again about 10 seconds after the contact is back, not 30.
 - When Android keeps refusing to send over a Bluetooth connection, Min drops it after a second and takes another way instead of waiting a minute.
 - Min starts by itself after the phone restarts and after Min is updated, so messages arrive without opening it; stopped with "Stop", it stays stopped.

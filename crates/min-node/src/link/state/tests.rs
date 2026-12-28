@@ -164,6 +164,23 @@ fn an_inbound_packet_ends_the_wait() {
     assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Active);
 }
 
+/// TASK-828: a peer that says nothing to a request but answers the probe is
+/// slow, not gone; one that answers neither is taken for gone.
+#[test]
+fn only_a_link_silent_since_the_request_is_unanswered() {
+    let mut reg = LinkRegistry::new();
+    let t0 = Instant::now();
+    let (session, fast) = fast_session(LinkRole::Initiator, t0);
+    let _ = reg.insert(session);
+    assert!(!reg.is_unanswered(&[0xAB; 16]), "nothing was asked");
+    reg.note_awaiting_reply(&[0xAB; 16], t0);
+    assert!(reg.is_unanswered(&[0xAB; 16]));
+    assert!(has_keepalive(&reg.tick(t0 + fast)));
+    reg.note_inbound(&[0xAB; 16], t0 + fast);
+    assert!(!reg.is_unanswered(&[0xAB; 16]), "the probe was answered");
+    assert!(reg.is_unanswered(&[0xCD; 16]), "no such Link");
+}
+
 /// TASK-233: a responder does not probe (as in `Link.py`), so its wait
 /// changes nothing: a lost answer must not tear a healthy Link down.
 #[test]

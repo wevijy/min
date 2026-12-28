@@ -641,6 +641,49 @@ async fn a_pull_rides_the_chat_link_the_recipient_raised() {
     );
 }
 
+/// TASK-869: the recipient's chat Link to the sender is up, the sender
+/// restarts and comes back with a Link of its own, over which the reference
+/// arrives. The pull must not ride the Link the sender has forgotten: at a
+/// round trip of 0.4 s that one is found dead only minutes later.
+#[tokio::test(start_paused = true)]
+async fn a_pull_after_the_sender_restarted_does_not_wait_on_its_old_link() {
+    let (from, to) = (NodeId(0), NodeId(1));
+    let bytes = 256 * 1024;
+    let mut link = wired_link(10_000_000);
+    link.latency_ms = 200;
+    let mut scenario = scenario(2, link, from, to, bytes);
+    scenario.schedule.push(ScheduledEvent {
+        at_ms: SEND_AT_MS / 3,
+        action: ScheduledAction::Send {
+            who: to,
+            to: from,
+            payload_bytes: 64,
+        },
+    });
+    scenario.schedule.push(ScheduledEvent {
+        at_ms: SEND_AT_MS - 3_000,
+        action: ScheduledAction::NodeRestart {
+            id: from,
+            forget_pairs: false,
+            forget_prekeys: false,
+            backup_prekeys: false,
+            restore_prekeys: false,
+        },
+    });
+    scenario.schedule.sort_by_key(|event| event.at_ms);
+    let mut run = spawn(&scenario, None);
+    let pulled = pull_until_done(&mut run, to, Duration::from_secs(900), |_, _| {}).await;
+    let took_ms = run.net.now_ms() - SEND_AT_MS;
+    let recipient = run.nodes[to.0 as usize].metrics.snapshot();
+    assert_same_content(&run, from, to, &pulled.file_id, bytes);
+    run.shutdown().await;
+    println!(
+        "TASK-869: done {took_ms} ms after the send, upgrades {}, reused {}",
+        recipient.link_pq_upgrade_started, recipient.client_link_reused
+    );
+    assert!(took_ms < 30_000, "the file took {took_ms} ms");
+}
+
 /// Bytes of every transmission of the run, each counted once, announces and
 /// path responses excluded.
 fn bytes_beside_announces(run: &SimRun) -> u64 {

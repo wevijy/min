@@ -255,6 +255,11 @@ impl ClientLegs {
         self.raised.remove(dest);
     }
 
+    /// TASK-828: no later leg rides `link_id`, whoever it was raised to.
+    pub fn forget_raised_link(&mut self, link_id: &[u8; LINK_ID_LEN]) {
+        self.raised.retain(|_, raised| raised != link_id);
+    }
+
     /// The action of `link_id`, removed: it runs once, whether it runs
     /// because the Link was upgraded or is dropped because it was not.
     pub fn take(&mut self, link_id: &[u8; LINK_ID_LEN]) -> Option<ClientLeg> {

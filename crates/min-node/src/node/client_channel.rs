@@ -144,6 +144,11 @@ fn idle_link(
         }
         return None;
     }
+    // TASK-869: the peer has raised a Link in this one's stead.
+    if state.link_registry.is_superseded(&link_id) {
+        state.client_legs.forget_raised(dest);
+        return None;
+    }
     let busy = state.client_legs.is_waiting(&link_id)
         || state.propagation.sync_links.contains_key(&link_id)
         || state.resources.tracked_uploads.contains_key(&link_id)

@@ -878,6 +878,22 @@ impl LinkRegistry {
         }
     }
 
+    /// TASK-869: the peer proved on `link_id` has come back with a
+    /// restore-Link of its own since it was last heard on this one. A peer
+    /// raises one when it has lost the Links it had, as after a restart.
+    pub fn is_superseded(&self, link_id: &[u8; 16]) -> bool {
+        let (Some(peer), Some(kept)) = (self.verified_peer(link_id), self.get(link_id)) else {
+            return false;
+        };
+        self.sessions.values().any(|s| {
+            s.pq.restore_peer == Some(peer.address)
+                && s.activated_at > kept.last_inbound
+                && self
+                    .verified_peer(&s.link_id)
+                    .is_some_and(|p| p.address == peer.address)
+        })
+    }
+
     /// TASK-365: the hybrid identity a live Link's upgrade proved for
     /// `address`. A first contact can finish its upgrade before the sender's
     /// announce, and a stranger gets no `known_dest` row from M3; the proof
@@ -1067,6 +1083,14 @@ impl LinkRegistry {
         if let Some(s) = self.sessions.get_mut(link_id) {
             s.awaiting_reply_since.get_or_insert(at);
         }
+    }
+
+    /// Whether nothing has come on this Link since the send that
+    /// [`Self::note_awaiting_reply`] noted; a Link that is gone counts.
+    pub fn is_unanswered(&self, link_id: &[u8; 16]) -> bool {
+        self.sessions
+            .get(link_id)
+            .is_none_or(|s| s.awaiting_reply_since.is_some())
     }
 
     /// Mark that we sent a keepalive (call after a real send).
