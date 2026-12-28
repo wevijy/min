@@ -4,6 +4,7 @@ package org.min.android.ui.chat
 import android.content.Context
 import android.media.MediaRecorder
 import android.os.Build
+import org.min.android.media.OggOpusPack
 import timber.log.Timber
 import java.io.File
 import kotlin.math.sqrt
@@ -114,6 +115,7 @@ class VoiceRecorder(private val ctx: Context) {
     /**
      * Stop the recording. Returns `(filename, bytes)`, or `null` if
      * the recording was not started (recorder == null) or the file is empty.
+     * An Opus clip goes out on fewer Ogg pages than recorded (TASK-905).
      */
     fun stop(): Pair<String, ByteArray>? {
         val rec = recorder ?: return null
@@ -130,7 +132,7 @@ class VoiceRecorder(private val ctx: Context) {
         file.delete()
         if (bytes == null || bytes.isEmpty()) return null
         val ts = System.currentTimeMillis() / 1000
-        return "voice_$ts.$ext" to bytes
+        return "voice_$ts.$ext" to OggOpusPack.pack(bytes)
     }
 
     /**

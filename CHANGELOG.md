@@ -27,6 +27,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- A voice message weighs about 40 % less: the sound is the same, the file no longer spends almost half of itself on headers.
 - The first message after you or your contact restarted Min no longer waits 30 to 40 seconds when both are in reach.
 - After you unblock a contact, the chat says that you need to exchange contact cards again and opens the exchange; it used to take messages and only show them as waiting.
 - A file no longer stops for minutes when its sender has just restarted Min.
