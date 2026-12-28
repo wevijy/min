@@ -15,7 +15,12 @@
 //!   field's "sent again over Wi-Fi");
 //! - `wifi_midway_gone`: as `wifi_midway`, and once B holds three quarters
 //!   the Wi-Fi edge stops carrying, heard gone after AutoInterface's
-//!   peering timeout.
+//!   peering timeout;
+//! - `wifi_midway_laggy`, `wifi_midway_always_laggy` (TASK-911): as
+//!   `wifi_midway`, but the Wi-Fi edge comes up slower than Bluetooth
+//!   ([`LAG_MS`]), so the Link of the move is bound to Bluetooth; in the
+//!   first it is itself again [`LAGGY_FOR_MS`] later, and nobody hears of a
+//!   break.
 //!
 //! No medium: one medium per scene, and the scene has two kinds of edge, so
 //! each edge is its preset alone (as the `mixed` row of
@@ -67,21 +72,43 @@ const DEADLINE: Duration = Duration::from_secs(3 * 3_600);
 /// one takes at least the edge's latency, 30 ms.
 const WIFI_DELAY_CEIL_MS: u64 = 15;
 
+/// TASK-911: the latency of a Wi-Fi edge that loses the race to Bluetooth.
+const LAG_MS: u64 = 400;
+/// TASK-911: how long the Wi-Fi edge of `wifi_midway_laggy` stays so.
+const LAGGY_FOR_MS: u64 = 15_000;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Arm {
     BleOnly,
     WifiMidway,
     WifiFromStart,
     WifiMidwayGone,
+    WifiMidwayLaggy,
+    WifiMidwayAlwaysLaggy,
 }
 
 impl Arm {
+    fn wifi_comes_midway(self) -> bool {
+        !matches!(self, Self::BleOnly | Self::WifiFromStart)
+    }
+
+    /// The Wi-Fi edge as it comes up midway.
+    fn midway_wifi(self) -> LinkModel {
+        let mut wifi = LinkModel::preset_wifi_adhoc();
+        if matches!(self, Self::WifiMidwayLaggy | Self::WifiMidwayAlwaysLaggy) {
+            wifi.latency_ms = LAG_MS;
+        }
+        wifi
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::BleOnly => "ble_only",
             Self::WifiMidway => "wifi_midway",
             Self::WifiFromStart => "wifi_from_start",
             Self::WifiMidwayGone => "wifi_midway_gone",
+            Self::WifiMidwayLaggy => "wifi_midway_laggy",
+            Self::WifiMidwayAlwaysLaggy => "wifi_midway_always_laggy",
         }
     }
 }
@@ -96,6 +123,8 @@ struct Outcome {
     wifi_gone_ms: Option<u64>,
     /// Segments A served: its Resource advertisements on Links B raised.
     served: u64,
+    /// TASK-911: Links B raised to pull: the first one and one per move.
+    links: usize,
     /// Segments in the file.
     segments: u64,
     /// B's file is A's byte for byte and hashes to the hash A declared.
@@ -148,6 +177,7 @@ async fn run_arm(arm: Arm, bytes: u64, seed: u64) -> Outcome {
     run.set_trace(trace_tx);
     let mut o = Outcome::default();
     let mut file = None;
+    let mut recovered = false;
     run.net.tap_wire();
     let _ = tokio::time::timeout(CONNECT_AT, async {
         while run.next_event().await.is_some() {}
@@ -184,13 +214,20 @@ async fn run_arm(arm: Arm, bytes: u64, seed: u64) -> Outcome {
                         .expect("recipient alive");
                 }
                 FileTransferStatus::Progress { received, size, .. }
-                    if matches!(arm, Arm::WifiMidway | Arm::WifiMidwayGone)
-                        && o.wifi_ms.is_none()
-                        && 2 * received >= size =>
+                    if arm.wifi_comes_midway() && o.wifi_ms.is_none() && 2 * received >= size =>
+                {
+                    run.net
+                        .connect_via(A, B, arm.midway_wifi(), InterfaceKind::Auto);
+                    o.wifi_ms = Some(at_ms);
+                }
+                FileTransferStatus::Progress { .. }
+                    if arm == Arm::WifiMidwayLaggy
+                        && !recovered
+                        && o.wifi_ms.is_some_and(|w| at_ms >= w + LAGGY_FOR_MS) =>
                 {
                     run.net
                         .connect_via(A, B, LinkModel::preset_wifi_adhoc(), InterfaceKind::Auto);
-                    o.wifi_ms = Some(at_ms);
+                    recovered = true;
                 }
                 FileTransferStatus::Progress { received, size, .. }
                     if arm == Arm::WifiMidwayGone
@@ -232,6 +269,7 @@ async fn run_arm(arm: Arm, bytes: u64, seed: u64) -> Outcome {
         .filter_map(|(_, _, frame)| min_packet::LinkRequest::from_bytes(frame).ok())
         .map(|lr| min_packet::compute_link_id(&lr))
         .collect();
+    o.links = raised_by_b.len();
     let mut upgraded = std::collections::HashSet::new();
     o.served = frames
         .iter()
@@ -301,13 +339,11 @@ fn env_u64(name: &str) -> Option<u64> {
 fn line(arm: Arm, bytes: u64, seed: u64, o: &Outcome) -> String {
     let secs =
         |ms: Option<u64>| ms.map_or_else(|| "STALL".into(), |ms| format!("{:.1}", ms as f64 / 1e3));
-    let wifi = o
-        .wifi_ms
-        .filter(|_| matches!(arm, Arm::WifiMidway | Arm::WifiMidwayGone));
+    let wifi = o.wifi_ms.filter(|_| arm.wifi_comes_midway());
     format!(
         "MIDWAY arm={} file_mib={} seed={} time_s={} wifi_at_s={} after_wifi_s={} \
          parts_before_ble={} parts_before_wifi={} parts_after_ble={} parts_after_wifi={} \
-         served={} segments={} same_content={:?} wifi_gone_at_s={}",
+         served={} links={} segments={} same_content={:?} wifi_gone_at_s={}",
         arm.name(),
         bytes / MIB,
         seed,
@@ -322,6 +358,7 @@ fn line(arm: Arm, bytes: u64, seed: u64, o: &Outcome) -> String {
         o.parts_after.0,
         o.parts_after.1,
         o.served,
+        o.links,
         o.segments,
         o.same_content,
         o.wifi_gone_ms
@@ -343,6 +380,8 @@ async fn measure_transfer_wifi_midway() {
             Arm::WifiMidway,
             Arm::WifiFromStart,
             Arm::WifiMidwayGone,
+            Arm::WifiMidwayLaggy,
+            Arm::WifiMidwayAlwaysLaggy,
         ] {
             let o = run_arm(arm, bytes, seed).await;
             println!("{}", line(arm, bytes, seed, &o));
@@ -426,5 +465,40 @@ async fn a_transfer_that_moved_to_wifi_outlives_the_wifi() {
     assert!(o.wifi_gone_ms.is_some(), "Wi-Fi was not cut: {o:?}");
     assert!(o.parts_after.1 > 0, "the pull never moved to Wi-Fi: {o:?}");
     assert!(o.done_ms.is_some(), "the pull did not end: {o:?}");
+    assert_eq!(o.same_content, Some(true), "{o:?}");
+}
+
+/// TASK-911: the Wi-Fi edge lags as the pull moves to it, and the new Link
+/// comes up on Bluetooth; Wi-Fi is itself again soon after, and its ends
+/// never hear a break. The pull moves once more, and parts cross Wi-Fi.
+/// Before the cure one move per connection was all, and the rest of the
+/// file went over Bluetooth.
+#[tokio::test(start_paused = true)]
+async fn a_transfer_the_wifi_missed_once_moves_to_it_later() {
+    let bytes = 18 * MIB;
+    let o = run_arm(Arm::WifiMidwayLaggy, bytes, 1).await;
+    println!("{}", line(Arm::WifiMidwayLaggy, bytes, 1, &o));
+    assert!(o.done_ms.is_some(), "the pull did not end: {o:?}");
+    assert!(
+        o.parts_after.0 > 0,
+        "control: the first move reached Wi-Fi at once: {o:?}"
+    );
+    assert!(o.parts_after.1 > 0, "the pull never reached Wi-Fi: {o:?}");
+    assert_eq!(o.same_content, Some(true), "{o:?}");
+}
+
+/// TASK-911: a Wi-Fi edge that lags for good does not wear the pull out: the
+/// moves thin out, and the file arrives. The ~510 s after Wi-Fi came up hold
+/// four moves (at once, then after 60, 120 and 240 s), so five Links. Counted
+/// in Links and not in `served`, which also counts an advertisement sent
+/// again; in parts each move past the first cost ~1630, under one segment.
+#[tokio::test(start_paused = true)]
+async fn a_wifi_that_never_takes_the_transfer_does_not_wear_it_out() {
+    let bytes = 18 * MIB;
+    let o = run_arm(Arm::WifiMidwayAlwaysLaggy, bytes, 1).await;
+    println!("{}", line(Arm::WifiMidwayAlwaysLaggy, bytes, 1, &o));
+    assert!(o.done_ms.is_some(), "the pull did not end: {o:?}");
+    assert!(o.parts_after.1 == 0, "control: Wi-Fi took it: {o:?}");
+    assert!((3..=5).contains(&o.links), "moves in a loop: {o:?}");
     assert_eq!(o.same_content, Some(true), "{o:?}");
 }

@@ -1288,6 +1288,9 @@ pub(super) async fn drive<T: Transport>(
 /// Wi-Fi first, so the new Link is bound there (measured:
 /// `transfer_wifi_midway_sim`). The same Link is not moved (the same
 /// `link_id` would then show on both connections and tie them together).
+/// TASK-911: a new Link that came up on Bluetooth again, because Wi-Fi was
+/// deaf just then, moves once more after a growing pause
+/// ([`crate::file_pull::move_pause`]).
 /// `true` when a pull moved: the caller starts it again at once.
 pub(super) async fn move_to_faster<T: Transport>(
     transport: &T,
@@ -1295,6 +1298,7 @@ pub(super) async fn move_to_faster<T: Transport>(
     state: &mut NodeLoopState,
 ) -> bool {
     let mut moved = false;
+    let now = tokio::time::Instant::now();
     for link in state.file_pulls.link_ids() {
         if state.client_legs.is_waiting(&link)
             || !matches!(
@@ -1310,7 +1314,7 @@ pub(super) async fn move_to_faster<T: Transport>(
         let Some(wifi) = state.nearby.wifi_addr_of(&peer) else {
             continue;
         };
-        let Some(pull) = state.file_pulls.end_to_move(&link, wifi) else {
+        let Some(pull) = state.file_pulls.end_to_move(&link, wifi, now) else {
             continue;
         };
         info!(

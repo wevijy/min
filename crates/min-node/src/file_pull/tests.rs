@@ -674,3 +674,44 @@ fn a_partial_file_holds_the_whole_segments_before_its_end() {
         "never the last"
     );
 }
+
+/// TASK-911: a pull that moved to Wi-Fi and came up on Bluetooth again moves
+/// once more after a pause that doubles up to `MOVE_RETRY_MAX`; another
+/// connection, or the same one gone and back, is taken at once.
+#[test]
+fn a_pull_moves_to_the_same_connection_again_after_a_growing_pause() {
+    let wifi = |last: u16| TransportAddr::Udp {
+        addr: std::net::Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, last),
+        scope_id: 1,
+    };
+    let mut now = Instant::now();
+    let mut pulls = FilePulls::default();
+    let open = |pulls: &mut FilePulls, now| {
+        pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, now);
+    };
+    open(&mut pulls, now);
+    assert!(pulls.end_to_move(&LINK, wifi(1), now).is_some());
+    for secs in [60, 120, 240, 480, 900, 900] {
+        open(&mut pulls, now);
+        let pause = Duration::from_secs(secs);
+        let early = now + pause - Duration::from_millis(1);
+        assert!(
+            pulls.end_to_move(&LINK, wifi(1), early).is_none(),
+            "{secs} s"
+        );
+        now += pause;
+        assert!(pulls.end_to_move(&LINK, wifi(1), now).is_some(), "{secs} s");
+    }
+    open(&mut pulls, now);
+    assert!(
+        pulls.end_to_move(&LINK, wifi(2), now).is_some(),
+        "another one"
+    );
+    open(&mut pulls, now);
+    assert!(pulls.end_to_move(&LINK, wifi(2), now).is_none());
+    pulls.forget_moves_to(&wifi(2));
+    assert!(
+        pulls.end_to_move(&LINK, wifi(2), now).is_some(),
+        "gone and back"
+    );
+}

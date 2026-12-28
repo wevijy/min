@@ -96,6 +96,24 @@ pub fn stale_pause(restarts: u32) -> Option<Duration> {
     Some(PULL_RETRY.saturating_mul(factor).min(STALE_RETRY_MAX))
 }
 
+/// TASK-911: the pause before a pull that moved to a faster connection, and
+/// whose new Link came up on the slow one all the same, moves again: the
+/// faster one was deaf for a moment. A move costs the Link's post-quantum
+/// upgrade and the segment under way, so the pause doubles with each move,
+/// up to [`MOVE_RETRY_MAX`], and the segments in between keep the pull going.
+pub const MOVE_RETRY: Duration = Duration::from_secs(60);
+
+/// TASK-911: the longest pause between two moves to one connection.
+pub const MOVE_RETRY_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// TASK-911: the pause after the `moves`-th move to one connection.
+pub fn move_pause(moves: u32) -> Duration {
+    let factor = 1u32
+        .checked_shl(moves.saturating_sub(1))
+        .unwrap_or(u32::MAX);
+    MOVE_RETRY.saturating_mul(factor).min(MOVE_RETRY_MAX)
+}
+
 /// The pause before a request the sender called busy is asked again.
 pub const BUSY_RETRY: Duration = Duration::from_secs(1);
 
@@ -423,7 +441,16 @@ pub struct FilePulls {
     /// TASK-770: the pulls whose reference arrived under the lock.
     pub locked: LockedRefs,
     /// TASK-856: the faster connection each file's pull last moved to.
-    moved_to: HashMap<[u8; FILE_ID_LEN], TransportAddr>,
+    moved_to: HashMap<[u8; FILE_ID_LEN], MovedTo>,
+}
+
+/// TASK-911: the moves of one file's pull to one faster connection.
+struct MovedTo {
+    to: TransportAddr,
+    /// When it last moved there.
+    at: Instant,
+    /// How many times it has.
+    moves: u32,
 }
 
 impl FilePulls {
@@ -834,22 +861,35 @@ impl FilePulls {
 
     /// TASK-856: the pull on `link_id` ends to resume over the faster
     /// connection at `to`, without the pause of a failure. `None`, and
-    /// nothing ends, when its file already moved for `to`: a new Link that
-    /// came up on the slow connection again is not closed in a loop, each
-    /// time with a new upgrade.
-    pub fn end_to_move(&mut self, link_id: &[u8; LINK_ID_LEN], to: TransportAddr) -> Option<Pull> {
+    /// nothing ends, while [`move_pause`] since its file last moved for `to`
+    /// runs: a new Link that came up on the slow connection again is not
+    /// closed in a loop, each time with a new upgrade.
+    pub fn end_to_move(
+        &mut self,
+        link_id: &[u8; LINK_ID_LEN],
+        to: TransportAddr,
+        now: Instant,
+    ) -> Option<Pull> {
         let file_id = self.by_link.get(link_id)?.file_id;
-        if self.moved_to.get(&file_id) == Some(&to) {
-            return None;
-        }
-        self.moved_to.insert(file_id, to);
+        let before = match self.moved_to.get(&file_id) {
+            Some(last) if last.to == to => {
+                if now.duration_since(last.at) < move_pause(last.moves) {
+                    return None;
+                }
+                last.moves
+            }
+            _ => 0,
+        };
+        let moves = before.saturating_add(1);
+        self.moved_to
+            .insert(file_id, MovedTo { to, at: now, moves });
         self.end(link_id, None)
     }
 
     /// TASK-856: the connection at `addr` is gone; a pull may move to it
     /// again once it is back.
     pub fn forget_moves_to(&mut self, addr: &TransportAddr) {
-        self.moved_to.retain(|_, to| to != addr);
+        self.moved_to.retain(|_, last| last.to != *addr);
     }
 
     /// The Links that carry a pull.

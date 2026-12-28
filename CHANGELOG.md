@@ -27,6 +27,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- A file download that fell back to Bluetooth because Wi-Fi failed for a moment returns to Wi-Fi by itself, instead of staying on Bluetooth to the end.
 - The menu of a message no longer closes by itself when a photo above loads, a new message comes or the keyboard hides.
 - A voice message weighs about 40 % less: the sound is the same, the file no longer spends almost half of itself on headers.
 - The first message after you or your contact restarted Min no longer waits 30 to 40 seconds when both are in reach.
