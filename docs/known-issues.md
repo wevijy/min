@@ -34,7 +34,8 @@ closures has been re-checked on a phone.
   next one only after ~4 min, and toggling restarts the node; on Android 10–11 BLE
   permissions are never requested. Not measured. **How to reproduce:** two phones,
   same Wi-Fi, open Nearby, wait 5 min; record models, API, and `min-report.txt`
-  from both. TASK-395, **open**: the fix is merged and waits for two phones.
+  from both. TASK-395, closed `c31217fce`: measured on two phones, 2026-12-28, Wi-Fi in
+  3.3–7.5 s and Bluetooth in 3.5–9.9 s from the start of Min.
 
 ## How to file a new one
 

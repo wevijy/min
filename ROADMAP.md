@@ -190,8 +190,9 @@ other people. This is the milestone that gates publication.*
   slow delivery: it is a promise the interface cannot keep. A photo is now
   downscaled to 1024 px and re-encoded (WebP or JPEG, whichever is smaller)
   before it leaves the phone, unless the user chooses to send the original. A
-  voice note is recorded as Opus at 16 kbps; that is not yet verified on a
-  device (`MEDIA-VOICE-OPUS`).
+  voice note is recorded as Opus at 16 kbps, checked between two phones on
+  2026-12-25: a minute weighs about 207 KB, because the container adds two
+  fifths to the sound (TASK-905).
 
 ### v0.3 — Meeting people without a computer in the middle
 
