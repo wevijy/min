@@ -89,6 +89,37 @@ class CardSheetModelTest {
     }
 
     /** TASK-584: an import refused after "Add" says so; nobody is added. */
+    /**
+     * TASK-927: "Write" on a card not taken in yet is an answer too. The chat
+     * opened over nothing: the name was gone after the first message and
+     * nothing sent there could arrive.
+     */
+    @Test
+    fun write_takes_the_card_in_before_the_chat_opens() {
+        val (asking, _) = run(
+            CardSheetState(CardSheetMode.SCAN),
+            CardSheetEvent.Paste(link),
+            CardSheetEvent.LinkRead(link, "Bob", bob),
+        )
+        val (added, pressed) = run(asking, CardSheetEvent.WriteLink)
+        assertEquals("only the import starts", listOf(CardSheetEffect.ImportLink(link)), pressed)
+        val (_, imported) = run(added, CardSheetEvent.CardImported(bob, CardSource.LINK))
+        assertEquals(listOf(CardSheetEffect.AddContact(bob, writeTo = "Bob")), imported)
+    }
+
+    @Test
+    fun write_on_a_card_the_import_refuses_opens_no_chat() {
+        val (end, effects) = run(
+            CardSheetState(CardSheetMode.SCAN),
+            CardSheetEvent.Paste(link),
+            CardSheetEvent.LinkRead(link, "Bob", bob),
+            CardSheetEvent.WriteLink,
+            CardSheetEvent.LinkRefused(NfcNotice.NotOurCard),
+        )
+        assertEquals(CardLink.Refused(link, NfcNotice.NotOurCard), end.link)
+        assertNull(effects.filterIsInstance<CardSheetEffect.AddContact>().firstOrNull())
+    }
+
     @Test
     fun an_import_refused_after_the_confirm_is_an_error() {
         val (state, effects) = run(

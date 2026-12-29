@@ -140,10 +140,15 @@ private fun LinkError(link: CardLink) {
 /**
  * TASK-414 (artboard `Scan2Link`): the card a pasted link carried. "Add …?"
  * with the ID until the user answers; the contact list hears of it only
- * through [onConfirm].
+ * through [onConfirm] or [onConfirmAndWrite].
  */
 @Composable
-internal fun LinkedCard(link: CardLink, onConfirm: () -> Unit, onWrite: (hash: String, name: String) -> Unit) {
+internal fun LinkedCard(
+    link: CardLink,
+    onConfirm: () -> Unit,
+    onConfirmAndWrite: () -> Unit,
+    onWrite: (hash: String, name: String) -> Unit,
+) {
     when (link) {
         is CardLink.Confirm -> {
             ContactRow(
@@ -156,7 +161,7 @@ internal fun LinkedCard(link: CardLink, onConfirm: () -> Unit, onWrite: (hash: S
                 horizontalArrangement = Arrangement.spacedBy(MinSpacing.s12),
             ) {
                 CardPrimaryButton(MinIcons.PersonAdd, stringResource(R.string.intro_link_confirm_add), onConfirm, Modifier.weight(1f))
-                CardButton(MinIcons.Chat, stringResource(R.string.btn_write), { onWrite(link.hash, link.name) }, Modifier.weight(1f))
+                CardButton(MinIcons.Chat, stringResource(R.string.btn_write), onConfirmAndWrite, Modifier.weight(1f))
             }
         }
         is CardLink.Added -> {

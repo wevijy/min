@@ -89,6 +89,7 @@ internal fun CardScanPane(
     onPaste: (String) -> Unit,
     onClearLink: () -> Unit,
     onConfirmLink: () -> Unit,
+    onWriteLink: () -> Unit,
     onTap: () -> Unit,
 ) {
     val linked = link is CardLink.Reading || link is CardLink.Confirm || link is CardLink.Added
@@ -104,7 +105,7 @@ internal fun CardScanPane(
     val failed = camera != null && added == null
     Viewfinder(running = !linked && added == null && !failed, done = added != null, linked = linked, onFrame = onFrame)
     if (linked) {
-        LinkedCard(link, onConfirmLink, onWrite)
+        LinkedCard(link, onConfirmLink, onWriteLink, onWrite)
     } else {
         CameraState(scan, camera, added, onWrite, onAnother)
     }
@@ -377,6 +378,7 @@ private fun CardScanPaneProgressPreview() {
                 onPaste = {},
                 onClearLink = {},
                 onConfirmLink = {},
+                onWriteLink = {},
                 onTap = {},
             )
         }
@@ -398,6 +400,7 @@ private fun CardScanPaneDonePreview() {
                 onPaste = {},
                 onClearLink = {},
                 onConfirmLink = {},
+                onWriteLink = {},
                 onTap = {},
             )
         }
@@ -419,6 +422,7 @@ private fun CardScanPaneLinkPreview() {
                 onPaste = {},
                 onClearLink = {},
                 onConfirmLink = {},
+                onWriteLink = {},
                 onTap = {},
             )
         }
@@ -440,6 +444,7 @@ private fun CardScanPaneBadLinkPreview() {
                 onPaste = {},
                 onClearLink = {},
                 onConfirmLink = {},
+                onWriteLink = {},
                 onTap = {},
             )
         }

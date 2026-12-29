@@ -84,6 +84,7 @@ class LinkContactConfirmTest {
                         onPaste = { host.dispatch(CardSheetEvent.Paste(it)) },
                         onClearLink = { host.dispatch(CardSheetEvent.ClearLink) },
                         onConfirmLink = { host.dispatch(CardSheetEvent.ConfirmLink) },
+                        onWriteLink = { host.dispatch(CardSheetEvent.WriteLink) },
                         onTap = {},
                     )
                 }
@@ -124,6 +125,20 @@ class LinkContactConfirmTest {
         assertEquals(CardSheetEffect.AddContact(bob), host.effects.last())
         compose.onNodeWithText(app.getString(R.string.intro_link_confirmed, "Bob")).assertExists()
         compose.onAllNodesWithText(app.getString(R.string.intro_link_confirm_add)).assertCountEquals(0)
+    }
+
+    /** TASK-927: the button takes the card in; it does not open a chat over nothing. */
+    @Test
+    fun write_on_an_unanswered_link_starts_the_import() {
+        val host = show()
+        clip(link)
+        paste()
+        compose.runOnIdle { host.dispatch(CardSheetEvent.LinkRead(link, "Bob", bob)) }
+
+        compose.onNodeWithText(app.getString(R.string.btn_write)).performScrollTo().performClick()
+        compose.waitForIdle()
+
+        assertEquals(listOf(CardSheetEffect.PeekLink(link), CardSheetEffect.ImportLink(link)), host.effects)
     }
 
     @Test

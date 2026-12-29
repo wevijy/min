@@ -102,6 +102,10 @@ internal fun ContactCardSheet(
                 // A pasted link's chat row waits for its confirmed import (TASK-584).
                 onCardImported(effect.hash, CardSource.LINK)
                 onAddContact(effect.hash)
+                effect.writeTo?.let { name ->
+                    close()
+                    onOpenChat(effect.hash, name)
+                }
             }
             is CardSheetEffect.SeedChat -> onCardImported(effect.hash, effect.source)
             null -> Unit
@@ -231,6 +235,7 @@ private fun CardPane(
                 dispatch(CardSheetEvent.ClearLink)
             },
             onConfirmLink = { dispatch(CardSheetEvent.ConfirmLink) },
+            onWriteLink = { dispatch(CardSheetEvent.WriteLink) },
             onTap = { dispatch(CardSheetEvent.OpenTap) },
         )
     }

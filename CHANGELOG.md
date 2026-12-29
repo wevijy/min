@@ -28,6 +28,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- "Write" on a card opened from a link adds the contact before the chat opens. It used to open a chat with nobody behind it: the name turned into letters and digits and the message never arrived.
 - A Bluetooth call the radio fails is made again at once, so a contact nearby connects sooner after Min starts.
 - A changed profile photo that waited while Min was locked goes to your contacts as soon as you unlock; before, it could wait up to an hour.
 - A message that went to a storage node while you were briefly unreachable is picked up as soon as the contact is connected again, not up to five minutes later.

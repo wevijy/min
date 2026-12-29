@@ -29,8 +29,17 @@ internal sealed interface CardLink {
     /** The card is good; "Add [name]?" waits for the user. */
     data class Confirm(override val text: String, val name: String, val hash: String) : CardLink
 
-    /** The user confirmed, or added this person before; the import runs, and the contact joins the list once it is in. */
-    data class Added(override val text: String, val name: String, val hash: String) : CardLink
+    /**
+     * The user confirmed, or added this person before; the import runs, and the
+     * contact joins the list once it is in. [write] — they pressed "Write", so
+     * the chat opens after it (TASK-927).
+     */
+    data class Added(
+        override val text: String,
+        val name: String,
+        val hash: String,
+        val write: Boolean = false,
+    ) : CardLink
 }
 
 /**
@@ -65,6 +74,9 @@ internal sealed interface CardSheetEvent {
     data object ClearLink : CardSheetEvent
     data object ConfirmLink : CardSheetEvent
 
+    /** TASK-927: "Write" on a card not taken in yet — it is taken in first. */
+    data object WriteLink : CardSheetEvent
+
     /** `intro_card_import` took a card in, by any carrier. */
     data class CardImported(val hash: String, val source: CardSource) : CardSheetEvent
 }
@@ -77,7 +89,9 @@ internal sealed interface CardSheetEffect {
 
     /** TASK-584: the user confirmed, or its owner is a contact already — take the link's card in. */
     data class ImportLink(val raw: String) : CardSheetEffect
-    data class AddContact(val hash: String) : CardSheetEffect
+
+    /** The contact joins the list; [writeTo] is the name of the chat to open then, `null` — none. */
+    data class AddContact(val hash: String, val writeTo: String? = null) : CardSheetEffect
 
     /** The imported card's chat row goes into the feed now. */
     data class SeedChat(val hash: String, val source: CardSource) : CardSheetEffect
@@ -128,11 +142,12 @@ internal fun reduce(state: CardSheetState, event: CardSheetEvent): CardSheetStep
                 CardSheetStep(state)
             }
         CardSheetEvent.ClearLink -> CardSheetStep(state.copy(link = CardLink.Empty))
-        // TASK-584: only "Add" takes a stranger's card in; the contact follows the import.
-        CardSheetEvent.ConfirmLink ->
+        // TASK-584: only "Add" or "Write" takes a stranger's card in; the contact follows the import.
+        CardSheetEvent.ConfirmLink, CardSheetEvent.WriteLink ->
             if (link is CardLink.Confirm) {
+                val write = event == CardSheetEvent.WriteLink
                 CardSheetStep(
-                    state.copy(link = CardLink.Added(link.text, link.name, link.hash)),
+                    state.copy(link = CardLink.Added(link.text, link.name, link.hash, write)),
                     CardSheetEffect.ImportLink(link.text),
                 )
             } else {
@@ -143,7 +158,7 @@ internal fun reduce(state: CardSheetState, event: CardSheetEvent): CardSheetStep
         is CardSheetEvent.CardImported ->
             if (event.source == CardSource.LINK) {
                 if (link is CardLink.Added && link.hash == event.hash) {
-                    CardSheetStep(state, CardSheetEffect.AddContact(event.hash))
+                    CardSheetStep(state, CardSheetEffect.AddContact(event.hash, link.name.takeIf { link.write }))
                 } else {
                     CardSheetStep(state)
                 }
