@@ -47,7 +47,7 @@ impl Transport for Nowhere {
 }
 
 struct Scene {
-    me: PrivateIdentity,
+    me: Arc<PrivateIdentity>,
     peer: PrivateIdentity,
     peer_dest: [u8; ADDRESS_LEN],
     state: NodeLoopState,
@@ -63,7 +63,7 @@ impl Scene {
             .unwrap()
             .hash;
         Self {
-            me,
+            me: Arc::new(me),
             peer,
             peer_dest,
             state: minimal_state(my_lxmf.hash),
@@ -136,9 +136,28 @@ impl Scene {
         .await;
     }
 
-    async fn unlocked(&mut self) {
+    /// The command the app sends when the user opens the lock.
+    async fn unlock(&mut self, dek: [u8; 32]) {
+        let config = crate::config::Config::default();
+        let gate = crate::propagation::PropagationGate::from_config(&config.propagation);
+        let (offline_dk, _) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(&[7; 32]);
+        let my_lxmf = Destination::single_input(&self.me.public(), "lxmf", &["delivery"]).unwrap();
+        let env = LoopEnv {
+            clock: Clock::real(),
+            config: &config,
+            delivery_policy: DeliveryPolicy::from_config(&config.outbox),
+            identity_name: "test",
+            me: &self.me,
+            my_lxmf_dest: &my_lxmf,
+            my_propagation_dest: &None,
+            pathfinder_cfg: &PathfinderConfig::default(),
+            legacy_offline_dk: &offline_dk,
+            propagation_gate: &gate,
+            events_tx: &None,
+        };
+        let command = NodeCommand::DekUnlock { dek: dek.into() };
         let transport = Capture(Arc::clone(&self.sent));
-        on_unlock(Clock::real(), &self.me, &transport, &None, &mut self.state).await;
+        crate::node::command::on_command(command, &env, &transport, &mut self.state).await;
     }
 
     /// Packets to the peer on the wire so far.
@@ -544,13 +563,11 @@ async fn an_avatar_held_by_the_lock_goes_at_the_unlock() {
             scene.news().await;
         }
         assert_eq!(sent(&scene), frames, "held under the lock");
-        scene.state.store.unlock(dek);
-        scene.unlocked().await;
+        scene.unlock(dek).await;
         assert_eq!(sent(&scene), frames + 1, "gone at the unlock");
         assert_eq!(ladder(&scene).1.tries, due.tries + 1, "one step, not four");
         scene.state.store.lock();
-        scene.state.store.unlock(dek);
-        scene.unlocked().await;
+        scene.unlock(dek).await;
         scene.tick().await;
         assert_eq!(sent(&scene), frames + 1, "not again");
         let now_ms = Clock::real().unix_ms_i64();
