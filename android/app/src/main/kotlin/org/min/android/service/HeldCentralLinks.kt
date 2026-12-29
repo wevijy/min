@@ -64,7 +64,6 @@ internal class HeldCentralLinks(private val quietMs: Long) {
         var second = false
         var newConnection = false
         var secondLabelTaken = false
-        var ownConnectMs: Long? = null
     }
 
     private val held = HashMap<String, Held>()
@@ -101,24 +100,6 @@ internal class HeldCentralLinks(private val quietMs: Long) {
         if (!link.second || link.secondLabelTaken) return false
         link.secondLabelTaken = true
         return true
-    }
-
-    /** TASK-899: this side asked the stack at [nowMs] to keep the link on [addr] (`connect()`). */
-    @Synchronized
-    fun onOwnConnect(addr: String, nowMs: Long) {
-        held[addr]?.ownConnectMs = nowMs
-    }
-
-    /**
-     * Whether a connected state on [addr] at [nowMs] only answers [onOwnConnect]: once, and
-     * within [OWN_CONNECT_ANSWER_MS]. It is no sign of a second connection then.
-     */
-    @Synchronized
-    fun takeOwnConnectAnswer(addr: String, nowMs: Long): Boolean {
-        val link = held[addr] ?: return false
-        val asked = link.ownConnectMs ?: return false
-        link.ownConnectMs = null
-        return nowMs - asked < OWN_CONNECT_ANSWER_MS
     }
 
     /** Data from the `Authed` [addr] reached the core at [nowMs]. */
@@ -161,9 +142,4 @@ internal class HeldCentralLinks(private val quietMs: Long) {
     }
 
     private fun flows(link: Held, nowMs: Long): Boolean = nowMs - link.lastInboundMs < quietMs
-
-    companion object {
-        /** How long after our own `connect()` a connected state is taken for its answer. */
-        const val OWN_CONNECT_ANSWER_MS = 2_000L
-    }
 }
