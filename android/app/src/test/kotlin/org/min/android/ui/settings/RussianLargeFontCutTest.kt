@@ -62,7 +62,7 @@ class RussianLargeFontCutTest {
             Choice("Никогда", "Файл получат, только пока вы в сети"),
         )
         narrowLargeFont {
-            ChoiceList(title = "Через почтовый узел", choices = choices, selected = 1, onSelect = {})
+            ChoiceList(title = "Файлы через узел", choices = choices, selected = 1, onSelect = {})
         }
         choices.forEach {
             compose.assertWholeText(it.label)
@@ -100,7 +100,7 @@ class RussianLargeFontCutTest {
             // As in «Privacy»: an icon on the left, a switch on the right.
             MinRow(
                 title = title,
-                subtitle = "Min собеседника спрячет пересылку ваших сообщений",
+                subtitle = "Min у контакта не даст переслать ваши сообщения",
                 left = { Box(Modifier.size(48.dp)) },
                 right = { Box(Modifier.size(width = 52.dp, height = 32.dp)) },
             )

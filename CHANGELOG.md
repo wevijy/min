@@ -26,7 +26,12 @@ a user or a packager would care about.
 - `deploy/release.sh` builds the node for x86_64 and ARM from one commit in one run and signs both together.
 - The first launch and Settings → Network say how to write over the internet: no node is built in, and both people need the same one.
 - "Send card" sends your contact card as a file through any messenger; your friend opens the file and Min offers to add you. The link was too long for a single message.
+- Settings → Network says what a node is before the list of nodes, and what it does with messages for someone who is offline.
 - Settings remind you to save a backup once the recovery phrase is checked: the phrase alone does not bring an account back.
+
+### Changed
+
+- The app's texts are plainer in both languages and call one thing by one name: a contact card, a node, a node that keeps messages, holding phones together.
 
 ### Fixed
 

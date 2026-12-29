@@ -205,7 +205,7 @@ internal fun NodesGroup(
     SettingsGroup(
         modifier = Modifier.settingTag(Setting.NODES),
         label = stringResource(R.string.nodes_title),
-        footer = stringResource(R.string.nodes_footer),
+        intro = stringResource(R.string.nodes_intro),
         dividerInset = MinSpacing.s16,
     ) {
         nodes.forEach { addr ->
@@ -433,7 +433,7 @@ internal fun MailNodeRow(node: MailOnlyNode, mailHere: Boolean, seen: Age?, onMa
     }
 }
 
-/** TASK-720: "Keep my mail here" — under the node it belongs to. */
+/** TASK-720: "Keep my messages here" — under the node it belongs to. */
 @Composable
 private fun MailHereSwitch(on: Boolean, onChange: (Boolean) -> Unit) {
     SettingsRow(
@@ -565,7 +565,7 @@ private fun AddDialog(
 @Composable
 private fun ServerRowsPreview() {
     MinPreviewSurface {
-        SettingsGroup(footer = stringResource(R.string.nodes_footer), dividerInset = MinSpacing.s16) {
+        SettingsGroup(intro = stringResource(R.string.nodes_intro), dividerInset = MinSpacing.s16) {
             NodeRow(
                 addr = "Kolya · 203.0.113.7:4242",
                 verified = true,

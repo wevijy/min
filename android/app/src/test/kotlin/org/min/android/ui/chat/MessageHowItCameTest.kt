@@ -47,7 +47,7 @@ class MessageHowItCameTest {
     fun incoming_details_say_how_it_came() {
         var shown by mutableStateOf(incoming(MsgArrival(ArrivalVia.WIFI, hops = 1)))
         compose.setContent { MinTheme { MessageDetails(shown, "Анна", showRead = true, nowMs = 0L) } }
-        compose.onAllNodesWithText("Wi-Fi, via 1 node", useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodesWithText("Wi-Fi, 1 relay", useUnmergedTree = true).assertCountEquals(1)
         compose.onAllNodesWithTag(arrivalTag, useUnmergedTree = true).assertCountEquals(1)
         compose.onAllNodesWithText("From", useUnmergedTree = true).assertCountEquals(1)
 
@@ -57,13 +57,13 @@ class MessageHowItCameTest {
 
         shown = incoming(MsgArrival(ArrivalVia.INTERNET, hops = 3))
         compose.waitForIdle()
-        compose.onAllNodesWithText("Internet, via 3 nodes", useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodesWithText("Internet, 3 relays", useUnmergedTree = true).assertCountEquals(1)
 
         // A mail node handed it over: no hop count to that node.
         shown = incoming(MsgArrival(ArrivalVia.INTERNET, hops = 1, mailNode = true))
         compose.waitForIdle()
-        compose.onAllNodesWithText("Internet, from a mail node", useUnmergedTree = true).assertCountEquals(1)
-        compose.onAllNodesWithText("via 1 node", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        compose.onAllNodesWithText("Internet, from the node that kept it", useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodesWithText("1 relay", substring = true, useUnmergedTree = true).assertCountEquals(0)
 
         // Not known (an old row, a message from the locked spool): no line, no guess.
         shown = incoming(null)
@@ -83,19 +83,19 @@ class MessageHowItCameTest {
     fun the_russian_arrival_line() {
         var shown by mutableStateOf(incoming(MsgArrival(ArrivalVia.WIFI, hops = 1)))
         compose.setContent { MinTheme { MessageDetails(shown, "Анна", showRead = true, nowMs = 0L) } }
-        compose.onAllNodesWithText("Wi-Fi, через 1 узел", useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodesWithText("Wi-Fi, 1 пересылка", useUnmergedTree = true).assertCountEquals(1)
         shown = incoming(MsgArrival(ArrivalVia.INTERNET, hops = 2))
         compose.waitForIdle()
-        compose.onAllNodesWithText("Интернет, через 2 узла", useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodesWithText("Интернет, 2 пересылки", useUnmergedTree = true).assertCountEquals(1)
         shown = incoming(MsgArrival(ArrivalVia.WIFI, hops = 5))
         compose.waitForIdle()
-        compose.onAllNodesWithText("Wi-Fi, через 5 узлов", useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodesWithText("Wi-Fi, 5 пересылок", useUnmergedTree = true).assertCountEquals(1)
         shown = incoming(MsgArrival(ArrivalVia.BLUETOOTH, hops = 0))
         compose.waitForIdle()
         compose.onAllNodesWithText("Bluetooth, напрямую", useUnmergedTree = true).assertCountEquals(1)
         shown = incoming(MsgArrival(ArrivalVia.INTERNET, hops = 0, mailNode = true))
         compose.waitForIdle()
-        compose.onAllNodesWithText("Интернет, с почтового узла", useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodesWithText("Интернет, с узла, где оно ждало", useUnmergedTree = true).assertCountEquals(1)
     }
 
     /** The core's record reaches the bubble's model live and from the history. */

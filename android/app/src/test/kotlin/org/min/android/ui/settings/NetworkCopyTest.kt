@@ -3,6 +3,7 @@ package org.min.android.ui.settings
 
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -36,6 +37,17 @@ class NetworkCopyTest {
 
     private fun count(text: String, substring: Boolean = false): Int =
         compose.onAllNodes(hasText(text, substring = substring), useUnmergedTree = true).fetchSemanticsNodes().size
+
+    /** TASK-925: what a node is stands before the list, not in small print under it. */
+    @Test
+    fun the_node_is_explained_above_the_list() {
+        val vm = NodeViewModel(app)
+        ShadowLooper.idleMainLooper()
+        compose.setContent { MinTheme { NetSettingsScreen(nodeVm = vm, onBack = {}) } }
+        compose.waitForIdle()
+        fun top(id: Int) = compose.onNodeWithText(app.getString(id), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
+        assertTrue("the phrase stands above the rows", top(R.string.nodes_intro) < top(R.string.net_node_add))
+    }
 
     @Test
     fun network_screen_has_no_always_label() {

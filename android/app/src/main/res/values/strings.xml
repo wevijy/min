@@ -10,7 +10,7 @@
     <string name="onb_name_label">Your name</string>
     <string name="onb_name_hint">This is how people nearby will see you</string>
     <string name="onb_gen_keys">Creating your keys…</string>
-    <string name="onb_err_create">Couldn\'t create the profile. Try again.</string>
+    <string name="onb_err_create">Couldn\'t create the account. Try again.</string>
     <!-- IDEXPORT base-3 M4: mandatory backup-phrase display on create -->
     <string name="onb_backup_title">Your recovery phrase</string>
     <string name="onb_backup_hint">Write the words on paper, in order, and keep them safe. To get your account back on a new phone you will need this phrase, your password and a backup file. You can set the password and make the backup later: Settings → Account.</string>
@@ -43,11 +43,11 @@
     <string name="id_show">Show</string>
     <string name="id_copy">Copy</string>
     <string name="copied">Copied</string>
-    <string name="id_backup_warn">Never share the recovery phrase. Whoever has it is you, on the network.</string>
+    <string name="id_backup_warn">Never share the recovery phrase. Whoever has it can pass themselves off as you.</string>
     <string name="id_change_name">Change name</string>
-    <string name="id_name_hint">Profile name</string>
-    <string name="id_err_no_profile">No profile found. Restart Min; if it is still missing, restore from a backup.</string>
-    <string name="id_err_load">Couldn\'t load the profile. Close this screen and open it again.</string>
+    <string name="id_name_hint">Your name</string>
+    <string name="id_err_no_profile">No account found. Restart Min; if it is still missing, restore it from a backup.</string>
+    <string name="id_err_load">Couldn\'t load the account. Close this screen and open it again.</string>
     <string name="id_rename_failed">Couldn\'t change the name. It may already be taken — try another one.</string>
     <string name="id_save">Save</string>
     <string name="id_backup_unavailable">Recovery phrase is unavailable for this account (created on an older version or imported).</string>
@@ -74,7 +74,6 @@
 
     <!-- chats placeholder + temp nav -->
     <string name="chats_title">Chats</string>
-    <string name="nav_profile">Profile</string>
     <!-- new chat -->
     <string name="newchat_title">New chat</string>
     <string name="newchat_hash_hint">Contact address (%1$d characters)</string>
@@ -90,11 +89,11 @@
     <string name="tab_settings">Settings</string>
 
     <!-- FFI-CONFIG-ERRORS-SWALLOWED: the node started, but not on your settings -->
-    <string name="cfg_ignored_title">Node settings were not applied</string>
-    <string name="cfg_ignored_read">The settings file could not be read. The node is running on defaults. Check the node settings in Network.</string>
-    <string name="cfg_ignored_malformed">There is a typo in the settings file. The node is running on defaults. Check the node settings in Network.</string>
-    <string name="cfg_ignored_unsupported">The settings file asks for something the node cannot do yet. The node is running on defaults. Check the node settings in Network.</string>
-    <string name="cfg_ignored_unknown">The settings file was not applied. The node is running on defaults. Check the node settings in Network.</string>
+    <string name="cfg_ignored_title">Network settings were not applied</string>
+    <string name="cfg_ignored_read">The settings file could not be read, so Min is running on defaults. Check them in Network.</string>
+    <string name="cfg_ignored_malformed">There is a mistake in the settings file, so Min is running on defaults. Check them in Network.</string>
+    <string name="cfg_ignored_unsupported">The settings file asks for something Min cannot do yet, so it is running on defaults. Check them in Network.</string>
+    <string name="cfg_ignored_unknown">The settings file was not applied, so Min is running on defaults. Check them in Network.</string>
     <string name="cfg_ignored_detail">Details</string>
     <string name="cfg_ignored_dismiss">Dismiss</string>
 
@@ -118,9 +117,9 @@
     <string name="settings_search_sections">Sections</string>
     <string name="settings_search_section">Section</string>
     <string name="settings_search_nothing">Nothing found</string>
-    <string name="settings_search_nothing_body">No setting matches «%1$s». Check the spelling or open a section:</string>
-    <string name="settings_search_retried">Showing results for «%1$s»</string>
-    <string name="settings_search_by_word">%1$s · by the word «%2$s»</string>
+    <string name="settings_search_nothing_body">No setting matches “%1$s”. Check the spelling or open a section:</string>
+    <string name="settings_search_retried">Showing results for “%1$s”</string>
+    <string name="settings_search_by_word">%1$s · by the word “%2$s”</string>
     <string name="search_title_show_phrase">Show the phrase</string>
     <string name="search_title_clear_cache">Clear cache</string>
     <string name="search_title_delete_chat_files">Delete files of all chats</string>
@@ -142,7 +141,7 @@
     <string name="search_syn_relay">help the network, repeater</string>
     <string name="search_syn_battery">charge</string>
     <string name="search_syn_metered">internet, limit, cellular</string>
-    <string name="search_syn_nodes">server, internet, mail node</string>
+    <string name="search_syn_nodes">server, internet, keep messages, mail</string>
     <string name="search_syn_app_lock">PIN, password, code, fingerprint</string>
     <string name="search_syn_hide_screen">screen capture, recents</string>
     <string name="search_syn_clipboard">clipboard</string>
@@ -169,8 +168,8 @@
     <string name="search_syn_logs">logs, debug</string>
     <string name="search_syn_bug_report">bug report, logs</string>
     <string name="search_syn_address">address, identifier, ID</string>
-    <string name="s_account">Account &amp; identity</string>
-    <string name="s_account_sub">Account · profile, ID, backup</string>
+    <string name="s_account">Account</string>
+    <string name="s_account_sub">Account · name, photo, backup</string>
     <string name="s_net">Network</string>
     <string name="s_net_sub">Wi-Fi, Bluetooth, helping the network</string>
     <string name="s_data">Data and storage</string>
@@ -186,7 +185,6 @@
     <string name="iface_accent_option">Color %1$d of %2$d</string>
     <string name="iface_dark_theme">Theme</string>
     <string name="iface_wallpaper">Chat wallpaper</string>
-    <string name="iface_wallpaper_sub">Message feed background</string>
     <string name="iface_text_size">Message text size</string>
     <!-- IFACE-BACKING: theme mode + wallpaper presets -->
     <string name="iface_theme_system">As on the phone</string>
@@ -218,36 +216,36 @@
     <!-- PROD-OBS-CRASH: crash-log sharing -->
     <string name="about_share_log">Share diagnostics</string>
     <string name="about_share_log_busy">Preparing diagnostics…</string>
-    <string name="about_clear_log">Clear journal</string>
-    <string name="about_clear_log_title">Clear the journal?</string>
-    <string name="about_clear_log_body">The journal starts anew. What it has recorded so far is erased and cannot be shared.</string>
+    <string name="about_clear_log">Clear log</string>
+    <string name="about_clear_log_title">Clear the log?</string>
+    <string name="about_clear_log_body">The log starts over. What it has recorded so far is erased and cannot be shared.</string>
     <string name="about_clear_log_confirm">Clear</string>
-    <string name="about_log_cleared">Journal cleared</string>
-    <string name="about_log_clear_failed">Could not clear the journal. Try again.</string>
-    <string name="about_log_switch_failed">Could not change the journal setting. Try again.</string>
+    <string name="about_log_cleared">Log cleared</string>
+    <string name="about_log_clear_failed">Could not clear the log. Try again.</string>
+    <string name="about_log_switch_failed">Could not change the log setting. Try again.</string>
     <string name="about_share_failed">Could not prepare the report to share. Try again.</string>
     <string name="about_log_chooser">Send bug report</string>
     <string name="about_diag_title">Share diagnostics?</string>
     <string name="about_diag_body">This is everything that will leave the phone, exactly as shown. Check it before you send it.</string>
     <string name="about_diag_share">Share</string>
-    <string name="about_diag_empty">Nothing to send yet: the bug-report journal is empty or turned off.</string>
-    <string name="about_diag_pair_note">A pair report: a name starting with # is the same peer in the other side\'s report.</string>
+    <string name="about_diag_empty">Nothing to send yet: the bug-report log is empty or turned off.</string>
+    <string name="about_diag_pair_note">A report for two: a name starting with # is the same contact in the other person\'s report.</string>
     <string name="chat_ask_bug_report">Ask for a bug report</string>
     <string name="chat_ask_bug_report_failed">Couldn\'t send the request: Min is not running</string>
     <string name="diag_pair_title">Bug report requested</string>
     <string name="diag_pair_body">%1$s asks for a report on a bug you both saw. You will see the report before anything leaves the phone.</string>
     <string name="diag_pair_review">Review report</string>
     <string name="diag_pair_later">Not now</string>
-    <string name="diag_pair_waiting">%1$s is out of reach: the report request goes once they are back</string>
+    <string name="diag_pair_waiting">%1$s is offline. The report request goes out once they are back.</string>
     <string name="diag_pair_sent">Report request sent to %1$s</string>
-    <string name="about_journal_title">Journal for reports</string>
+    <string name="about_journal_title">Log for bug reports</string>
     <string name="about_journal_sub">No names or texts, only on this phone</string>
     <!-- PROD-OBS-CRASH Part 2: node lifetime counters -->
     <string name="about_metric_rx">Messages received</string>
     <string name="about_metric_tx">Sent</string>
     <string name="about_metric_spooled">Queued</string>
     <string name="about_metric_dropped">Dropped events</string>
-    <string name="about_metric_ble_dropped">Lost Bluetooth chunks</string>
+    <string name="about_metric_ble_dropped">Lost Bluetooth fragments</string>
     <!-- U6 FT-9/FT-10: settings hubs -->
     <string name="s_privacy">Privacy</string>
     <string name="s_privacy_sub">Lock and screenshots</string>
@@ -264,24 +262,21 @@
     <!-- TASK-576: below Android 13 the lock hides the screen by itself (ScreenSecurityPolicy) -->
     <string name="s_scrsec_lock_sub">While the app lock is on, the screen is always hidden</string>
     <string name="s_bg_delivery">Receive in the background</string>
-    <string name="s_bg_delivery_sub">Don\'t lose messages that arrive while the app is in the background — they are buffered encrypted and delivered when you return</string>
+    <string name="s_bg_delivery_sub">Messages that arrive while Min is in the background are kept encrypted and show up when you open it</string>
     <!-- MSGR-DELIVERY: outgoing half of background work + read receipts. -->
     <string name="s_bg_resend">Send in the background</string>
-    <string name="s_bg_resend_sub">Keep sending undelivered messages while the app is in the background — they go out as soon as the recipient is online</string>
+    <string name="s_bg_resend_sub">If a message has not gone out yet, Min sends it on its own, even in the background, as soon as the recipient is online</string>
     <string name="s_read_receipts">Read receipts</string>
     <string name="s_read_receipts_sub">They work both ways</string>
     <string name="s_typing">Typing indicator</string>
     <string name="s_typing_sub">Both ways too</string>
     <string name="s_ask_nofwd">Ask not to forward</string>
-    <string name="s_ask_nofwd_sub">They will not have “Forward”</string>
+    <string name="s_ask_nofwd_sub">They will not have the Forward button</string>
 
     <!-- net settings -->
     <string name="net_title">Network</string>
     <string name="net_transports">Connection</string>
-    <string name="net_peer_label">Node address</string>
     <string name="net_peer_hint">127.0.0.1:4242 or 192.168.1.5:4242</string>
-    <string name="net_connect">Connect</string>
-    <string name="net_disconnect">Disconnect</string>
     <string name="net_wifi_vpn_hint">A VPN is on, and it keeps Min from finding people nearby over Wi-Fi. Open the VPN app (an ad blocker can be one too) and exclude Min in its list of apps.</string>
     <string name="net_wifi_sub">People on the same Wi-Fi network</string>
     <string name="net_ble_sub">For talking without the internet</string>
@@ -291,8 +286,8 @@
     <string name="net_relay_threshold_title">Battery threshold</string>
     <string name="net_relay_metered_title">Mobile data</string>
     <string name="net_relay_metered_field">MB per day</string>
-    <string name="net_relay_metered_sub">Up to this much of other people\'s traffic a day through an internet node over mobile data, then only over Wi-Fi. Your own messages, Bluetooth and Wi-Fi nearby are not limited.</string>
-    <string name="net_relay_metered_sub_zero">Other people\'s messages go through an internet node only over an unlimited network, usually Wi-Fi. Your own messages, Bluetooth and Wi-Fi nearby are not limited.</string>
+    <string name="net_relay_metered_sub">How much of other people\'s traffic a day may go through a node over mobile data. After that, only over Wi-Fi. Your own messages, Bluetooth and Wi-Fi nearby are not limited.</string>
+    <string name="net_relay_metered_sub_zero">Other people\'s messages go through a node only over an unlimited network, usually Wi-Fi. Your own messages, Bluetooth and Wi-Fi nearby are not limited.</string>
 
     <string name="net_node_add">Add node</string>
     <string name="net_node_connected">Connected</string>
@@ -300,22 +295,18 @@
     <string name="net_node_no_link">No connection</string>
     <string name="net_node_saved">Not connected</string>
     <string name="net_node_unverified">not verified</string>
-    <string name="net_node_unverified_note">This node is not verified — there is no way to check it is really that server. Messages are encrypted either way. Filters recognise the connection to this node as an unknown protocol.</string>
+    <string name="net_node_unverified_note">This node is not verified: there is no way to check it is really that server. Messages are encrypted either way. A connection like this is easier to notice and block.</string>
     <string name="net_node_scan">Scan QR</string>
     <string name="net_node_scan_prompt">Point at the node\'s QR code</string>
     <string name="net_node_scan_invalid">This is not a node\'s QR code</string>
     <string name="net_add_confirm">Add</string>
     <string name="net_node_delete_title">Remove node?</string>
-    <string name="net_node_delete_body">You will stop communicating through it. Other people\'s link to this node keeps working — it cannot be revoked.</string>
+    <string name="net_node_delete_body">You will no longer connect through it. Other people\'s links to this node keep working — they cannot be revoked.</string>
     <string name="net_node_delete_confirm">Remove</string>
     <string name="net_node_delete_cd">Remove node</string>
-    <string name="net_prop_body">Holds messages while the recipient is offline and delivers them later. Paste the node address (32 characters: 0–9, a–f) or leave empty.</string>
-    <string name="net_prop_save">Save</string>
-    <string name="net_prop_invalid">Need 32 characters: digits 0–9 and letters a–f</string>
-    <string name="net_prop_saved">Saved</string>
 
     <!-- `PROP-ACK-MVP`: discoverable propagation-node list. -->
-    <string name="net_propagation_disabled_badge">not accepting mail right now</string>
+    <string name="net_propagation_disabled_badge">not keeping messages right now</string>
 
     <!-- foreground service -->
     <string name="svc_notif_title">Min is running</string>
@@ -327,7 +318,7 @@
         <item quantity="one">%1$d person nearby</item>
         <item quantity="other">%1$d people nearby</item>
     </plurals>
-    <string name="svc_via_node">Connected through an internet node</string>
+    <string name="svc_via_node">Connected through a node</string>
     <string name="svc_reconnecting">Reconnecting…</string>
     <string name="svc_stop">Stop</string>
     <string name="svc_channel">Min background activity</string>
@@ -364,12 +355,11 @@
     <string name="chat_typing">typing…</string>
     <!-- SCRSEC-2 M3: service line about the peer's screenshot -->
     <string name="chat_screenshot_taken">%1$s took a screenshot</string>
-    <string name="chat_send_hint">Will be sent over local mesh</string>
     <string name="chat_unverified">unverified</string>
     <!-- SEC-15 TOFU: unverified banner + name-impersonation detect + confirm
          dialog before first send. -->
     <string name="sec_unverified_banner">Contact not verified — check via QR when you meet</string>
-    <string name="sec_impersonation_banner">⚠ Another contact uses this same name — possible impersonation. Check via QR</string>
+    <string name="sec_impersonation_banner">⚠ You already have a contact with this name — possible impersonation. Check via QR</string>
     <string name="sec_send_unverified_title">Contact not verified</string>
     <string name="sec_send_unverified_body">Contact “%1$s” is not verified via QR. Send anyway?</string>
     <string name="sec_send_anyway">Send</string>
@@ -386,13 +376,13 @@
     <!-- MSGR-EPHEMERAL E1b-UI: disappearing messages (honest copy — not
          end-to-end enforced: the recipient may not delete) -->
     <string name="chat_ephemeral">Disappearing messages</string>
-    <string name="chat_ephemeral_hint">Deleted on your device by a timer. The recipient may not delete their copy.</string>
+    <string name="chat_ephemeral_hint">Deleted on your phone by a timer. Your contact may still have a copy.</string>
     <string name="chat_ephemeral_off">Off</string>
     <string name="chat_ephemeral_1h">After 1 hour</string>
     <string name="chat_ephemeral_1d">After 1 day</string>
     <string name="chat_ephemeral_badge">Disappearing message</string>
     <!-- UX-D-3 (2026-05-28): per-message via-relay icon. -->
-    <string name="chat_via_relay">Via relay</string>
+    <string name="chat_via_relay">Did not come directly</string>
     <string name="group_msg_not_sent">Not sent — tap to try again</string>
     <!-- TASK-317: the author of a group message whose dest is not known yet. -->
     <string name="group_author_unknown">Group member</string>
@@ -415,13 +405,12 @@
         <item quantity="other">%1$d unread</item>
     </plurals>
     <!-- MSGR-DELIVERY: outgoing message states (icon description + label). -->
-    <string name="msg_status_pending">Pending</string>
+    <string name="msg_status_pending">On its way</string>
     <string name="msg_status_delivered">Delivered</string>
     <string name="msg_status_read">Read</string>
     <string name="msg_status_failed">Not delivered</string>
     <string name="msg_status_waiting">Waiting for recipient</string>
     <string name="msg_status_awaiting_transport">Waiting for a connection</string>
-    <string name="msg_retry_hint">Tap to send again</string>
     <!-- Unit 11: pinning a chat to the top of the list (device-local). -->
     <string name="saved_title">Saved</string>
     <!-- TASK-572: the chat row of a chat with an unsent draft, before its text. -->
@@ -440,7 +429,7 @@
     <!-- TASK-668: the action of a tap on a search result (TalkBack). -->
     <string name="chat_search_open_hit">Show in chat</string>
     <string name="chat_search_hit_gone">This message is no longer in the chat</string>
-    <string name="saved_subtitle">Only on this device</string>
+    <string name="saved_subtitle">Only on this phone</string>
     <string name="saved_hint">Note to self…</string>
     <string name="chat_pin">Pin to top</string>
     <string name="chat_unpin">Unpin</string>
@@ -455,14 +444,14 @@
     <!-- UX-D-slice3: contact deletion (forget_contact). -->
     <string name="chat_delete_contact">Delete contact</string>
     <string name="chat_delete_dialog_title">Delete contact?</string>
-    <string name="chat_delete_dialog_body">The conversation and all data for \"%1$s\" will be permanently deleted.</string>
+    <string name="chat_delete_dialog_body">The conversation and all data for “%1$s” will be permanently deleted.</string>
     <string name="chat_delete_confirm">Delete</string>
     <!-- A-S1-S4b: desync prompt (reset a desynchronized MLS session). -->
     <string name="desync_title">Messages from %1$s don\'t open</string>
     <string name="desync_body">Encryption with %1$s got out of step. Reset it — your old messages stay.</string>
     <string name="desync_reset">Reset</string>
     <string name="desync_dismiss">Not now</string>
-    <string name="chat_image_attachment">Image attachment</string>
+    <string name="chat_image_attachment">Image</string>
     <!-- TASK-671: an animated GIF in a bubble; the badge is the same word in every language. -->
     <string name="chat_gif_attachment">GIF animation</string>
     <string name="chat_gif_badge" translatable="false">GIF</string>
@@ -518,7 +507,7 @@
     <string name="applock_delete">Delete</string>
     <string name="applock_digits_entered">Digits entered: %1$d</string>
     <string name="applock_forgot">Forgot PIN?</string>
-    <string name="applock_forgot_body">The PIN cannot be recovered — it only guards against someone accessing an unlocked device. Resetting removes the lock. Your messages stay intact (they are encrypted separately).\n\nAfter a reset the recovery phrase is no longer shown on this device: there would be nothing left to prove ownership with.</string>
+    <string name="applock_forgot_body">The PIN cannot be recovered. It keeps Min closed to anyone who picks up your unlocked phone. Resetting removes the lock, and your messages stay: they are encrypted separately.\n\nAfter a reset the recovery phrase is no longer shown on this phone: Min could not be sure it is you.</string>
     <string name="applock_forgot_confirm">Reset PIN</string>
     <!-- MSGR-APPLOCK A4: settings + biometrics -->
     <string name="s_applock">App lock</string>
@@ -527,13 +516,13 @@
     <string name="applock_enable_sub">Ask for PIN when opening</string>
     <string name="applock_change">Change PIN</string>
     <string name="applock_biometric">Biometrics</string>
-    <string name="applock_biometric_sub">Unlock with fingerprint/face</string>
-    <string name="applock_biometric_unavailable">Not available on this device</string>
+    <string name="applock_biometric_sub">Unlock with a fingerprint or face</string>
+    <string name="applock_biometric_unavailable">Not available on this phone</string>
     <string name="applock_biometric_needs_pin">Set a PIN first</string>
     <string name="applock_biometric_title">Unlock Min</string>
     <string name="applock_biometric_cancel">Use PIN</string>
     <string name="applock_biometric_use">Use biometrics</string>
-    <string name="applock_footer">The PIN guards against access to an unlocked device. There is no recovery. Messages on the phone are encrypted separately and do not depend on the PIN.</string>
+    <string name="applock_footer">The PIN keeps Min closed to anyone who picks up your unlocked phone. It cannot be recovered. Messages are encrypted separately and do not depend on the PIN.</string>
     <string name="applock_set_title">Set a PIN</string>
     <string name="applock_change_verify">Current PIN</string>
     <string name="applock_change_new">New PIN</string>
@@ -566,12 +555,12 @@
     <string name="recovery_logout_title">Log out?</string>
     <string name="recovery_logout_body">The app will lock. The only way back in is this password — there is no password recovery. Conversations stay (encrypted separately).</string>
     <string name="recovery_logout_confirm">Log out</string>
-    <string name="recovery_logout_busy">Signing out…</string>
-    <string name="recovery_logout_needs_password">To sign out, first set an account password: it is how you sign in again. Signing out goes on after that.</string>
+    <string name="recovery_logout_busy">Logging out…</string>
+    <string name="recovery_logout_needs_password">To log out, first set an account password: you will use it to log in again. Logging out continues after that.</string>
     <string name="recovery_gate_title">Enter account password</string>
     <string name="recovery_gate_hint">This is the account password — not the PIN, not the recovery phrase. Without it you cannot get in.</string>
     <string name="recovery_wrong">Wrong password</string>
-    <string name="recovery_sign_in">Sign in</string>
+    <string name="recovery_sign_in">Log in</string>
     <string name="secret_show">Show password</string>
     <string name="secret_hide">Hide password</string>
     <string name="action_confirm">Confirm</string>
@@ -598,19 +587,19 @@
     <string name="backup_import_sub">Pick a backup file</string>
     <string name="backup_footer">A new phone = the backup file + the recovery phrase + the account password. Keep the file as carefully as the password.</string>
     <string name="backup_warn_title">Keep this file safe</string>
-    <string name="backup_warn_body">A backup holds the keys to all your conversations. It opens only with the password AND your words together — the file alone is not enough.</string>
-    <string name="backup_warn_lost">The account password cannot be recovered. Forget it and the backup will not open, even with your words intact. There is no back door, by design.</string>
+    <string name="backup_warn_body">A backup holds the keys to all your conversations. It opens only with the password and the recovery phrase together — the file alone is not enough.</string>
+    <string name="backup_warn_lost">The account password cannot be recovered. Forget it and the backup will not open, even if you still have the recovery phrase. There is no back door, by design.</string>
     <string name="backup_warn_ack">I understand: without the password nobody can open it, including me</string>
     <string name="backup_continue">Continue</string>
     <string name="backup_recovery_title">Confirm with account password</string>
     <string name="backup_recovery_hint">The backup file will be locked with this same password. Enter it.</string>
     <string name="backup_pin_title">Confirm with your PIN</string>
-    <string name="backup_pin_hint">Export is protected by your app-lock PIN. Enter it.</string>
+    <string name="backup_pin_hint">The backup is protected by your app-lock PIN. Enter it.</string>
     <string name="backup_pw_title">Account password</string>
-    <string name="backup_pw_policy">At least 12 characters, with two kinds of four: lower case, upper case, digits, other symbols. Or any 20 characters</string>
-    <string name="backup_pw_hint">Four unrelated words in a row beat a short «Passw0rd!» and are easier to remember. Spaces are fine.</string>
-    <string name="backup_pw_intro">It locks the backup. It also becomes your account password: you sign back in on this phone with it after logging out.</string>
-    <string name="backup_pw_stronger">The backup needs a stronger password than the current one. The new one becomes your account password: you sign back in on this phone with it after logging out.</string>
+    <string name="backup_pw_policy">At least 12 characters of at least two kinds: lower case, upper case, digits, other symbols. Or any 20 characters</string>
+    <string name="backup_pw_hint">Four unrelated words in a row beat a short “Passw0rd!” and are easier to remember. Spaces are fine.</string>
+    <string name="backup_pw_intro">It locks the backup. It also becomes your account password: you log back in on this phone with it.</string>
+    <string name="backup_pw_stronger">The backup needs a stronger password than the current one. The new one becomes your account password: you log back in on this phone with it.</string>
     <string name="recovery_change_note">Backups saved earlier still open with the previous password.</string>
     <string name="backup_save_name">min-backup.mbk</string>
     <string name="backup_saved_size">Backup saved: %1$s</string>
@@ -618,7 +607,7 @@
     <string name="backup_not_saved_locked">Backup not saved: Min locked while the file picker was open. Save it again.</string>
     <string name="backup_export_fail">Could not create the backup. Check that the phone has free space and try again.</string>
     <string name="backup_too_big">This file is too large to be a Min backup. Pick the file Min saved.</string>
-    <string name="backup_secret_title">Account password and words</string>
+    <string name="backup_secret_title">Account password and 24 words</string>
     <string name="backup_secret_hint">The backup opens only with the account password and the 24 words together.</string>
     <string name="backup_mnem_label">24 words separated by spaces</string>
     <string name="backup_open">Open</string>
@@ -626,20 +615,18 @@
     <string name="backup_checking">Checking…</string>
     <string name="backup_phrase_24_only">The phrase must be 24 words. 12-word phrases are no longer supported.</string>
     <string name="backup_confirm_title">Is this your account?</string>
-    <string name="backup_confirm_body">Is this your account “%1$s”, code %2$s?</string>
+    <string name="backup_confirm_body">The backup holds the account “%1$s”, code %2$s.</string>
     <string name="backup_confirm_ok">Restore</string>
-    <string name="backup_exists_body">This device already has an account. Restoring over it is only possible via “Wipe and restore”: the current account and all messages will be erased permanently.</string>
+    <string name="backup_exists_body">This phone already has an account. A backup can only replace it: the current account and all messages will be erased for good.</string>
     <string name="backup_wipe">Wipe and restore</string>
     <string name="backup_wipe_title">Wipe the current account?</string>
-    <string name="backup_wipe_body">This erases the current account and all messages on this device. This cannot be undone.</string>
+    <string name="backup_wipe_body">This erases the current account and all messages on this phone. This cannot be undone.</string>
     <string name="backup_wipe_token">WIPE</string>
     <string name="backup_wipe_token_hint">Type “%1$s” to confirm</string>
     <string name="backup_wipe_confirm">Wipe and restore</string>
     <string name="backup_restored">Account restored</string>
     <string name="backup_restore_fail">Could not restore from the backup. Your previous account is back as it was. Check the file and try again.</string>
     <!-- MSGR-CHANNEL/GROUP UI-1: roster list + create + invite-QR -->
-    <string name="s_rosters">Channels</string>
-    <string name="s_rosters_sub">Create or join via QR</string>
     <string name="rosters_title">Channels</string>
     <string name="rosters_empty">None yet. Accept an invite or scan its QR; to start your own channel, open Find channels.</string>
     <string name="rosters_role_owner">Owner</string>
@@ -648,7 +635,7 @@
     <string name="rosters_invite_loading">Preparing QR…</string>
     <string name="rosters_invite_error">Could not get the invite. Check the connection and try again.</string>
     <string name="channel_post_send_failed">Not sent. Try again later.</string>
-    <string name="rosters_invite_hint">Show this QR — the other person scans it to join.</string>
+    <string name="rosters_invite_hint">Show this QR — your friend scans it to join.</string>
     <!-- UI-2: scan invite + member-list + delete -->
     <string name="rosters_scan">Accept invite</string>
     <string name="rosters_scan_prompt">Point the camera at an invite QR</string>
@@ -665,7 +652,7 @@
     <string name="rosters_delete">Delete</string>
     <string name="rosters_leave">Leave channel</string>
     <string name="rosters_leave_title">Leave channel?</string>
-    <string name="rosters_leave_body">You will leave \"%1$s\". Posts of this channel will be removed from this device.</string>
+    <string name="rosters_leave_body">You will leave “%1$s”. Posts of this channel will be removed from this phone.</string>
     <string name="rosters_member_remove">Remove</string>
     <string name="rosters_member_remove_title">Remove this subscriber?</string>
     <string name="rosters_member_block">Block</string>
@@ -678,15 +665,15 @@
     <string name="rosters_view_menu">Channel menu</string>
     <string name="rosters_posts_empty">No posts yet</string>
     <string name="rosters_post_hint">Post to channel…</string>
-    <string name="rosters_post_send">Send</string>
+    <string name="rosters_post_send">Publish</string>
     <string name="rosters_delete_title">Delete the channel?</string>
-    <string name="rosters_delete_confirm">Delete \"%1$s\"? This removes all subscribers.</string>
+    <string name="rosters_delete_confirm">Delete “%1$s”? All subscribers will be removed from the channel.</string>
     <!-- ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH: push invite directly to a contact -->
     <string name="rosters_invite_member">Invite contact</string>
     <string name="rosters_invite_member_title">Invite whom?</string>
     <string name="rosters_invite_member_empty">No available contacts</string>
     <string name="rosters_invite_prompt_title">Channel invite</string>
-    <string name="rosters_invite_prompt_body">\"%1$s\" invites you to join</string>
+    <string name="rosters_invite_prompt_body">“%1$s” invites you to join</string>
     <string name="rosters_invite_accept">Accept</string>
     <string name="rosters_invite_decline">Decline</string>
     <string name="rosters_invite_sent">Invite sent. The contact will see it and can accept.</string>
@@ -695,7 +682,7 @@
     <string name="rosters_err_member_block">Could not change the block. Try again.</string>
     <!-- GROUP-UNPINNED-WELCOME-JOINS-SILENTLY: an unpinned group invitation -->
     <string name="group_invite_offered_title">Group invitation from %1$s</string>
-    <string name="group_invite_offered_owner_unverified">Owner unverified: %1$s</string>
+    <string name="group_invite_offered_owner_unverified">Owner not verified: %1$s</string>
     <string name="group_invite_offered_accept">Join</string>
     <string name="group_invite_offered_decline">Decline</string>
     <string name="group_invites_refused">Invitations from new senders are not shown: the list is full, %1$d turned away</string>
@@ -707,14 +694,14 @@
     <string name="chat_edit_save">Save</string>
     <string name="chat_msg_edited">(edited)</string>
     <!-- TASK-686: a received message this version cannot show -->
-    <string name="chat_msg_needs_newer_app">This message needs a newer version of Min</string>
+    <string name="chat_msg_needs_newer_app">Update Min to see this message</string>
     <!-- TASK-700: a received attachment the app could not take (too large or damaged) -->
     <string name="chat_msg_attachment_dropped">The attachment could not be received</string>
-    <string name="chat_photo_freed">Photo freed on this device</string>
-    <string name="chat_voice_freed">Voice message freed on this device</string>
+    <string name="chat_photo_freed">Photo removed from this phone</string>
+    <string name="chat_voice_freed">Voice message removed from this phone</string>
     <!-- TASK-417: delete a message, for me or for everyone -->
     <string name="chat_msg_delete_title">Delete message?</string>
-    <string name="chat_msg_delete_warning">“Delete for everyone” also asks your contact’s app to erase it. This is not guaranteed: your contact may still have a copy in their backup, and restoring that backup brings the message back.</string>
+    <string name="chat_msg_delete_warning">“Delete for everyone” also asks your contact\'s Min to erase it. This is not guaranteed: if the message is in their backup, restoring it brings the message back.</string>
     <string name="chat_msg_delete_for_me">Delete for me</string>
     <string name="chat_msg_delete_for_everyone">Delete for everyone</string>
     <!-- MSGR-BLOCK-unblock-ui: Settings entry-point to unblock contacts -->
@@ -723,8 +710,6 @@
     <string name="blocked_empty">No blocked contacts.</string>
     <string name="blocked_unblock">Unblock</string>
     <!-- GROUP-FS F11: MLS groups (separate from roster) -->
-    <string name="s_groups">Groups</string>
-    <string name="s_groups_sub">End-to-end encrypted group chats</string>
     <string name="groups_title">Groups</string>
     <string name="groups_empty">No groups yet. Tap + to create one.</string>
     <string name="groups_create">Create group</string>
@@ -764,7 +749,7 @@
     <string name="group_chat_unblock_member">Unblock</string>
     <string name="group_chat_invite_qr">Show invite QR</string>
     <string name="group_invite_qr_title">Group invite QR</string>
-    <string name="group_invite_qr_body">Show this QR to a friend or guest. One QR — one invite; for the next person, generate a new one.</string>
+    <string name="group_invite_qr_body">Show this QR to a friend or guest. One QR — one invite; for the next person, make a new one.</string>
     <string name="group_invite_qr_generating">Preparing invite…</string>
     <string name="group_invite_qr_failed">Could not prepare the invite. Close and try again.</string>
     <string name="err_group_leave">Could not leave the group. Try again.</string>
@@ -776,16 +761,16 @@
     <string name="invite_accept_title">Accept invite?</string>
     <string name="invite_accept_body">%1$s invites you to a group. Accept?</string>
     <string name="invite_accept_confirm">Accept</string>
-    <string name="invite_stale_format">This invite is in the old format — it carries no signing key, so there is no way to check who sent it. Ask for a new QR code.</string>
-    <string name="group_block_title">Block users</string>
+    <string name="invite_stale_format">This invite is in an old format: it has no signing key, so there is no way to check who sent it. Ask for a new QR code.</string>
+    <string name="group_block_title">Block members</string>
     <string name="group_block_confirm">Block</string>
-    <string name="group_unblock_title">Unblock users</string>
+    <string name="group_unblock_title">Unblock members</string>
     <string name="group_unblock_confirm">Unblock</string>
     <string name="group_remove_title">Remove members</string>
     <string name="group_remove_confirm">Remove</string>
     <string name="group_remove_no_members">No other members in this group.</string>
     <string name="group_leave_title">Leave group?</string>
-    <string name="group_leave_body">You will leave \"%1$s\". Local messages of this group will be removed. The others get a notice, but new messages will keep going to you as well until the owner removes you from the group.</string>
+    <string name="group_leave_body">You will leave “%1$s”. Messages of this group will be removed from this phone. The others get a notice, but new messages will keep going to you as well until the owner removes you from the group.</string>
     <string name="group_leave_confirm">Leave</string>
     <!-- UX-unified: empty main feed + new-conversation bottom sheet -->
     <!-- MSGR-SEARCH: global message search -->
@@ -799,31 +784,31 @@
         <item quantity="other">Showing results from the last %1$d messages</item>
     </plurals>
     <string name="search_more">Search further</string>
-    <string name="new_conv_title">New conversation</string>
-    <string name="new_conv_add_contact_sub">Your card, a QR code or a tap</string>
+    <string name="new_conv_title">New chat</string>
+    <string name="new_conv_add_contact_sub">A QR code, a file or two phones together</string>
     <string name="new_conv_no_contacts">No contacts yet. Add the first one: show your contact card or scan a friend\'s.</string>
     <string name="new_conv_group_title">New group</string>
-    <string name="new_conv_group_sub">Private group: everyone posts, end-to-end encrypted</string>
+    <string name="new_conv_group_sub">Everyone posts, messages are encrypted</string>
     <string name="new_conv_channel_title">New channel</string>
-    <string name="new_conv_channel_sub">Channel: owner posts, subscribers read</string>
+    <string name="new_conv_channel_sub">The owner posts, subscribers read</string>
 
     <!-- ONBOARD-1-NFC: tap-to-exchange contact cards -->
     <string name="nfc_service_description">Min contact card</string>
-    <string name="nfc_aid_group_description">Exchange a Min contact card by tapping</string>
-    <string name="nfc_title">Tap to exchange</string>
+    <string name="nfc_aid_group_description">Exchange Min contact cards by holding two phones together</string>
+    <string name="nfc_title">Tap phones</string>
     <!-- TASK-398: the exchange in one tap (artboard Exchange). -->
-    <string name="nfc_ready_title">Hold your phone to theirs</string>
-    <string name="nfc_ready_body">Put the phones back to back. Contacts go both ways in one tap, nobody has to pick who shows. The other phone needs this screen open too.</string>
+    <string name="nfc_ready_title">Hold the phones together</string>
+    <string name="nfc_ready_body">Put the phones back to back. You both end up in each other\'s contacts. The other phone needs this screen open too.</string>
     <string name="nfc_running_title">Keep the phones together</string>
-    <string name="nfc_running_body">Contacts go both ways in one tap. Keep both screens on and unlocked.</string>
+    <string name="nfc_running_body">Cards go both ways. Keep both screens on and unlocked.</string>
     <string name="nfc_done_title">You are in each other\'s contacts</string>
     <string name="nfc_done_body">Contact verified, you can put the phones away. Write now or add someone else.</string>
     <string name="nfc_ring_percent">%1$d%%</string>
     <string name="nfc_ring_stage">stage %1$d of %2$d</string>
     <string name="nfc_ring_done">done</string>
     <string name="nfc_stage_found">The phones found each other</string>
-    <string name="nfc_stage_receiving">Receiving their contact</string>
-    <string name="nfc_stage_sending">Sending your contact</string>
+    <string name="nfc_stage_receiving">Receiving their card</string>
+    <string name="nfc_stage_sending">Sending your card</string>
     <string name="nfc_stage_checking">Checking the keys</string>
     <string name="nfc_stage_done">Done, you are in each other\'s contacts</string>
     <plurals name="nfc_stage_parts">
@@ -837,22 +822,22 @@
     <string name="nfc_another">Another one</string>
     <string name="nfc_peer_verified">in contacts · verified</string>
     <string name="nfc_result_theirs_title">%1$s is in your contacts</string>
-    <string name="nfc_result_theirs_retry">Your contact did not get through. Touch the phones again so they get it too.</string>
-    <string name="nfc_result_theirs_old">Their Min is an older version that only gives its contact. Have them tap “Read”, then touch the phones again.</string>
-    <string name="nfc_result_ours_title">Your contact went through</string>
-    <string name="nfc_result_ours_retry">Theirs did not arrive. Touch the phones again.</string>
-    <string name="nfc_result_ours_old">Their Min is an older version that only reads. Have them tap “Show”, then touch the phones again.</string>
-    <string name="nfc_no_hardware">This device has no NFC. Go back and use the QR code or the contact card link.</string>
+    <string name="nfc_result_theirs_retry">Your card did not get through. Hold the phones together again so they get it too.</string>
+    <string name="nfc_result_theirs_old">Their Min is an older version that only gives its card. Have them tap “Read”, then hold the phones together again.</string>
+    <string name="nfc_result_ours_title">Your card went through</string>
+    <string name="nfc_result_ours_retry">Your friend\'s card did not arrive. Hold the phones together again.</string>
+    <string name="nfc_result_ours_old">Their Min is an older version that only reads. Have them tap “Show”, then hold the phones together again.</string>
+    <string name="nfc_no_hardware">This phone has no NFC. Go back and show the QR code, or send your card as a file.</string>
     <string name="nfc_disabled">NFC is off. Turn it on in system settings.</string>
     <string name="nfc_open_settings">NFC settings</string>
-    <string name="nfc_err_not_armed">The other phone is not on the exchange screen. Have them open “Tap to exchange”.</string>
+    <string name="nfc_err_not_armed">The other phone is not ready. Have them open “Tap phones”.</string>
     <string name="nfc_err_not_ours">That is not a Min contact card.</string>
-    <string name="nfc_err_interrupted">The tap was interrupted. Tap again and hold.</string>
-    <string name="nfc_err_rejected">The contact card failed verification. Tap the phones together again.</string>
+    <string name="nfc_err_interrupted">The phones moved apart too soon. Hold them together again.</string>
+    <string name="nfc_err_rejected">The contact card failed verification. Hold the phones together again.</string>
     <string name="nfc_err_import">Couldn\'t save the contact on this phone. Try again.</string>
     <string name="nfc_err_expired">This contact card is out of date — its key has already been replaced. Ask your friend for a fresh one.</string>
     <string name="nfc_err_own">This is your own contact card. Send it to a friend, and add theirs here.</string>
-    <string name="intro_link_blocked">This contact is blocked. Unblock them in Settings, then paste the link again.</string>
+    <string name="intro_link_blocked">This contact is blocked. Unblock them in Settings, then add the card again.</string>
     <string name="nfc_err_export">Could not build your contact card. Restart Min and try again.</string>
     <!-- ONBOARD-1: the card link — a second carrier for the same material. -->
     <string name="intro_link_confirm">Add %1$s to contacts?</string>
@@ -861,18 +846,18 @@
     <string name="intro_link_confirmed">%1$s is in your contacts</string>
     <!-- The card as a loop of QR codes: a third carrier, without a network. -->
     <string name="intro_qr_progress">Collected %1$d of %2$d</string>
-    <string name="intro_qr_corrupt">Read wrong — collecting again</string>
+    <string name="intro_qr_corrupt">The code was read with an error — starting over</string>
     <string name="image_send_undecodable">This is not an image — nothing to send.</string>
-    <string name="image_send_original_over_limit">The original is over the file send limit (Settings → Data and storage). Nothing was sent: send it shrunk.</string>
-    <string name="about_license_title">Licences</string>
+    <string name="image_send_original_over_limit">The original is over the file send limit (Settings → Data and storage). Nothing was sent: choose normal quality.</string>
+    <string name="about_license_title">Licenses</string>
     <string name="about_license_sub">Libraries inside Min</string>
-    <string name="licenses_intro">Min is distributed under the Apache 2.0 licence. Below is everything built into the app; tap a row to read its licence.</string>
+    <string name="licenses_intro">Min is distributed under the Apache 2.0 license. Below is everything built into the app; tap a row to read its license.</string>
     <string name="licenses_group_app">App</string>
     <string name="licenses_group_native">Native libraries</string>
     <string name="licenses_group_rust">Rust crates</string>
     <string name="licenses_group_maven">Android libraries</string>
     <string name="licenses_source">Source: %1$s</string>
-    <string name="licenses_error">Could not read the list of licences. Close this screen and open it again.</string>
+    <string name="licenses_error">Could not read the list of licenses. Close this screen and open it again.</string>
     <string name="licenses_group_header" translatable="false">%1$s · %2$d</string>
     <string name="licenses_row_sub" translatable="false">%1$s · %2$s</string>
     <string name="verify_loading">Loading…</string>
@@ -880,26 +865,26 @@
     <string name="verify_scan">Scan their QR</string>
     <string name="verify_peer_address">Contact\'s address</string>
     <string name="msg_status_stored_on_node">On a node, not picked up yet</string>
-    <string name="pq_core_only">Your contact’s key is still on its way — it arrives when you are both online</string>
+    <string name="pq_core_only">Waiting for your contact\'s key: it arrives when you are both online</string>
     <string name="pq_unknown">Waiting for them to come online</string>
-    <string name="pq_card_taken">Needs a new link</string>
+    <string name="pq_card_taken">Needs a new card</string>
     <string name="chat_no_pair_note">%1$s will get your messages only after you two exchange contact cards.</string>
     <string name="chat_no_pair_action">Exchange cards</string>
-    <string name="chat_card_taken_note">The link you used to add %1$s has already been used by someone else, so your messages will not arrive. Ask for a new link and add it — the chat continues here.</string>
+    <string name="chat_card_taken_note">The card you used to add %1$s has already been used by someone else, so your messages will not arrive. Ask for a new card and add it — the chat continues here.</string>
     <!-- TASK-871: %1$s is the contact, %2$s a time such as "5 h". -->
     <string name="chat_clock_off_note">The clocks on your phone and on %1$s\'s differ by %2$s, so message times are wrong. Check the date and time on both phones.</string>
     <!-- CHANNEL-S4: channel discovery. -->
     <string name="channels_find">Find channels</string>
-    <string name="channels_find_hint">Heard nearby, a node catalog, a link</string>
+    <string name="channels_find_hint">Nearby, from a node\'s catalog or by a link</string>
     <string name="channels_show_strangers">Show strangers</string>
-    <string name="channels_show_strangers_hint">Channels nobody handed over and whose owner is not a contact</string>
+    <string name="channels_show_strangers_hint">Channels nobody shared with you and whose owner is not your contact</string>
     <string name="channels_link_label">Channel link</string>
     <string name="channels_link_add">Add</string>
     <string name="channels_link_invalid">This is not a channel link</string>
     <string name="channels_catalog_title">Node catalogs</string>
     <string name="channels_catalog_fetch">Node\'s channels</string>
     <string name="channels_empty">No channels yet</string>
-    <string name="channels_no_card">No card yet</string>
+    <string name="channels_no_card">No description yet</string>
     <string name="channels_fetch_card">Description</string>
     <string name="channels_fetching">Requesting…</string>
     <string name="channels_private">Private</string>
@@ -937,7 +922,7 @@
     <string name="channel_invite_open">Open the channel</string>
     <string name="channel_invite_failed">Couldn\'t join. Try again.</string>
     <string name="nav_back">Back</string>
-    <string name="chat_identity_verified">Identity verified</string>
+    <string name="chat_identity_verified">Contact verified</string>
     <string name="err_service_connecting">Min is still starting, try again in a second</string>
     <string name="err_wifi_iface_missing">Wi-Fi is off — turn it on</string>
     <string name="err_node_connect">Could not connect to the node. Check the address and the network.</string>
@@ -1001,7 +986,7 @@
     <string name="apk_failed_conflict">This app is already installed, signed by someone else. Android does not let it be replaced.</string>
     <string name="apk_failed_invalid">This file is not an app, or it is damaged.</string>
     <string name="apk_failed_storage">There is not enough space to install the app.</string>
-    <string name="apk_failed_incompatible">This app is not made for this device.</string>
+    <string name="apk_failed_incompatible">This app is not made for this phone.</string>
     <string name="apk_failed_installer">Android refused to install the app.</string>
     <string name="apk_ok">OK</string>
     <string name="video_play">Play</string>
@@ -1038,7 +1023,7 @@
     <string name="data_hours">%1$d h</string>
     <!-- TASK-338: storage, keep-files, file bubble states, backup with files -->
     <string name="file_download_again">Download again · %1$s</string>
-    <string name="file_dropped_needs_sender">Freed on this device; the sender must be online</string>
+    <string name="file_dropped_needs_sender">Removed from this phone; the sender must be online</string>
     <string name="file_peer_has_it">Downloaded by the recipient</string>
     <string name="file_upload_to_node">Upload to node</string>
     <string name="file_uploading">Uploading to node · %1$d%%</string>
@@ -1047,8 +1032,8 @@
     <string name="file_on_node">On the node: the recipient gets it without you</string>
     <string name="file_node_refused">The node did not take it: it downloads when you are both online</string>
     <string name="file_upload_needs_network">Uploading needs the network on</string>
-    <string name="file_gone">Freed on this device</string>
-    <string name="data_nothing">No files on this device</string>
+    <string name="file_gone">Removed from this phone</string>
+    <string name="data_nothing">No files on this phone</string>
     <string name="data_usage_failed">Could not count the space files take</string>
     <string name="data_clear_failed">Nothing was freed: the files could not be cleared.</string>
     <string name="data_pinned_sub">Sent files a recipient has not downloaded yet. Kept until they do or the wait ends</string>
@@ -1084,7 +1069,7 @@
     <string name="data_keep_forever">Forever</string>
     <string name="data_hold">Wait for a recipient</string>
     <string name="data_hold_sub">How long a file you sent is kept for a recipient who has not downloaded it</string>
-    <string name="data_upload_mode">Files through a mail node</string>
+    <string name="data_upload_mode">Files through a node</string>
     <string name="data_upload_auto">Always</string>
     <string name="data_upload_not_ble">Except Bluetooth</string>
     <string name="data_upload_button">Manually</string>
@@ -1092,7 +1077,7 @@
     <string name="data_days">%1$d d</string>
     <string name="backup_with_files">Include files</string>
     <string name="backup_with_files_sub">%1$s more in the backup</string>
-    <string name="backup_with_files_sub_unknown">Without them, files show as freed after a restore</string>
+    <string name="backup_with_files_sub_unknown">Without them, files will be missing from the phone after a restore</string>
     <string name="backup_restored_missing">Restored. Files not in the backup: %1$d</string>
     <!-- TASK-676: chats, contacts and the contact card redesigned (design page chats-v1). -->
     <string name="chats_empty_title_direct">Your chats will be here</string>
@@ -1159,7 +1144,6 @@
     <string name="nearby_ble_reason_no_adapter">this phone has none</string>
     <string name="nearby_ble_reason_radio_failed">the phone would not start it</string>
     <!-- Breaks only before the dot: the state wraps whole, "Bluetooth" / "· not working". -->
-    <string name="nearby_pill_separator" translatable="false">" · "</string>
     <string name="nearby_pill_on">on</string>
     <string name="nearby_pill_off">off</string>
     <string name="nearby_pill_down">not working</string>
@@ -1221,7 +1205,7 @@
     <string name="card_link_clear_cd">Clear the link</string>
     <string name="card_link_bad">This is not a Min contact card. Ask your friend to send it again.</string>
     <string name="card_link_paused">Camera paused</string>
-    <string name="card_link_read_cd">Contact card read from the link</string>
+    <string name="card_link_read_cd">Contact card read</string>
     <string name="card_frames_cd">Frame %1$d of %2$d</string>
     <string name="card_scan_hint">Hold the camera on your friend\'s code until all frames are in.</string>
     <string name="card_scan_checking">Checking the contact card…</string>
@@ -1248,13 +1232,13 @@
     <string name="net_node_link_title">Add this node?</string>
     <string name="net_node_link_address">Address</string>
     <string name="net_node_link_from">From</string>
-    <string name="net_node_link_mail">Keep my mail on this node</string>
-    <string name="net_node_link_mail_sub">It holds your messages while you are offline.</string>
+    <string name="net_node_link_mail">Keep my messages on this node</string>
+    <string name="net_node_link_mail_sub">Holds encrypted messages while you are offline. Only one node at a time can do this.</string>
     <string name="net_node_link_broken_title">The link did not open</string>
     <string name="net_node_link_known_title">Node already added</string>
     <string name="net_node_seen">online %1$s ago</string>
     <string name="card_scan_rejected">This code did not pass the check. Scan it again, or ask your friend to show it again.</string>
-    <string name="card_link_rejected">This link did not pass the check. Ask your friend to send it again.</string>
+    <string name="card_link_rejected">This card did not pass the check. Ask your friend to send it again.</string>
     <string name="onb_restore">I already have an account</string>
     <!-- TASK-804: before the file manager -->
     <string name="onb_restore_title">Restore from a backup file</string>
@@ -1284,7 +1268,6 @@
     <string name="phrase_check_reminder_sub">Without these words you cannot get your account back on a new phone.</string>
     <string name="backup_card_title">Save a backup</string>
     <string name="backup_card_sub">The phrase alone is not enough: to get your account back you also need the backup file and your password.</string>
-    <string name="phrase_check_passed">Phrase checked.</string>
     <string name="recovery_forgot">Forgot the password?</string>
     <string name="recovery_forgot_title">Without the password this data cannot be opened</string>
     <string name="recovery_forgot_body">Nobody can reset the account password, not even us. You can restore your account from a backup file, or erase everything on this phone and start over.</string>
@@ -1348,14 +1331,14 @@
     <string name="s_scrsec_info_2">This one is certain: Android itself enforces it.</string>
     <string name="s_scrsec_info_note">To ask the people you talk to not to screenshot your chats, there is “Ask not to take screenshots”.</string>
     <string name="s_clip_clear_sheet">How soon a copied message, link or phrase leaves the clipboard</string>
-    <string name="s_read_receipts_info_1">The person sees that you read their message: two ticks appear under it.</string>
+    <string name="s_read_receipts_info_1">Your contact sees that you read their message: two ticks appear under it.</string>
     <string name="s_read_receipts_info_2">It is mutual. Turned off, you will not see whether your messages were read either.</string>
     <string name="s_read_receipts_info_note">You can read quietly with receipts on: a long press on a chat in the list.</string>
-    <string name="s_ask_noss_info_1">The other person\'s Min will not take a screenshot or a screen recording of your conversation.</string>
+    <string name="s_ask_noss_info_1">Your contact\'s Min will not take a screenshot or a screen recording of your conversation.</string>
     <string name="s_ask_noss_info_2">It is a request, and only Min keeps it: another app will not notice it, and a screen can be filmed with a second phone.</string>
     <string name="s_ask_noss_info_note">To shut your own screen from screenshots, there is “Hide the screen from screenshots”.</string>
-    <string name="s_ask_nofwd_info_1">The other person\'s Min hides forwarding of your messages, Saved included.</string>
-    <string name="s_ask_nofwd_info_2">Files can still be saved. A camera, a screenshot or another app do not keep the request.</string>
+    <string name="s_ask_nofwd_info_1">Your contact\'s Min will not forward your messages, not even to Saved.</string>
+    <string name="s_ask_nofwd_info_2">Files can still be saved. The request does not stop a camera, a screenshot or another app.</string>
     <string name="blocked_none">None</string>
     <string name="notif_preview_sender">Anna</string>
     <string name="notif_preview_app">Min · now</string>
@@ -1369,10 +1352,10 @@
     <string name="s_bg_delivery_short">While Min is minimized</string>
     <string name="s_bg_resend_short">Unsent messages go out on their own</string>
     <string name="net_autostart_info">On Xiaomi, turn autostart on for Min, or the system closes it in the background.</string>
-    <string name="net_wifi_info">Finds people on the same Wi-Fi network. Turned off, Min reaches them only over Bluetooth or through an internet node.</string>
-    <string name="net_wifi_vpn_short">A VPN is on — neighbours on Wi-Fi are not seen.</string>
+    <string name="net_wifi_info">Finds people on the same Wi-Fi network. Turned off, Min reaches them only over Bluetooth or through a node.</string>
+    <string name="net_wifi_vpn_short">A VPN is on — people nearby on Wi-Fi are not seen.</string>
     <string name="net_wifi_vpn_fix">How to fix</string>
-    <string name="net_wifi_vpn_title">A VPN and Wi-Fi neighbours</string>
+    <string name="net_wifi_vpn_title">A VPN and people nearby on Wi-Fi</string>
     <string name="net_relay_state_battery">While the battery is above %1$d%%</string>
     <string name="net_relay_info_1">Your phone passes on messages of people nearby, so they reach further than a direct link. It cannot read them.</string>
     <string name="net_relay_info_2">Talking without the internet rests on this, so it does not turn off. You can limit it by battery and mobile data.</string>
@@ -1382,7 +1365,7 @@
     <string name="data_summary_files">on this phone · files: %1$d</string>
     <string name="data_cache_part">Cache · %1$s</string>
     <string name="data_hold_row_sub">If your file was not downloaded</string>
-    <string name="data_upload_sheet">A mail node keeps a file until it is downloaded.</string>
+    <string name="data_upload_sheet">A node keeps a file until it is downloaded.</string>
     <string name="data_upload_auto_sub">Over Bluetooth too — a big file holds it for hours</string>
     <string name="data_upload_not_ble_sub">Over Wi-Fi and the internet</string>
     <string name="data_upload_button_sub">With the button at the file in the chat</string>
@@ -1395,7 +1378,7 @@
     <string name="data_cache">Cache</string>
     <string name="data_cache_footer">Clearing the cache leaves the files in chats.</string>
     <string name="data_temp">Temporary files</string>
-    <string name="data_temp_sub">Voice takes, copies for sending, backup export</string>
+    <string name="data_temp_sub">Voice drafts, copies for sending and for the backup</string>
     <string name="data_partial">Unfinished downloads</string>
     <string name="data_partial_sub">Started downloads; they start over</string>
     <string name="data_clear_cache_size">Clear cache · %1$s</string>
@@ -1443,7 +1426,7 @@
     <string name="about_report_label">Bug report</string>
     <!-- TASK-809: the permanent address, for troubleshooting only -->
     <string name="about_address_label">Permanent address</string>
-    <string name="about_address_warning">This address never changes, so whoever has it can recognise you in the network. Give it only to someone helping you sort out a problem; to add a contact, show your card.</string>
+    <string name="about_address_warning">This address never changes, so whoever has it can recognize you on the network. Give it only to someone helping you sort out a problem; to add a contact, show your card.</string>
     <string name="about_address_show">Show address</string>
     <string name="about_address_hide">Hide</string>
     <string name="about_journal_info">Errors and counters, without names, addresses or message texts. Stays on the phone until you share it, and starts afresh when you clear it.</string>
@@ -1468,16 +1451,16 @@
     <!-- TASK-812: an incoming message's details -->
     <string name="msg_details_from">From</string>
     <string name="msg_details_received">Received</string>
-    <string name="msg_details_came">Came</string>
+    <string name="msg_details_came">Came via</string>
     <string name="msg_arrival_line">%1$s, %2$s</string>
     <string name="msg_arrival_ble">Bluetooth</string>
     <string name="msg_arrival_wifi">Wi-Fi</string>
     <string name="msg_arrival_internet">Internet</string>
     <string name="msg_arrival_direct">directly</string>
-    <string name="msg_arrival_mail_node">from a mail node</string>
+    <string name="msg_arrival_mail_node">from the node that kept it</string>
     <plurals name="msg_arrival_hops">
-        <item quantity="one">via %d node</item>
-        <item quantity="other">via %d nodes</item>
+        <item quantity="one">%d relay</item>
+        <item quantity="other">%d relays</item>
     </plurals>
     <string name="msg_details_next_sending">It is leaving now. If %1$s is not online, it waits and leaves by itself.</string>
     <string name="msg_details_next_waiting">It leaves by itself when %1$s is online. If it is not delivered within 7 days, it becomes “Not delivered”, and you can send it again.</string>
@@ -1489,29 +1472,29 @@
     <string name="msg_details_no_history">The phone keeps no history of the steps: only where the message is now.</string>
     <!-- TASK-711: why the node refused a send, in a person's words (SendFailure). -->
     <string name="msg_details_reason">Why</string>
-    <string name="send_failure_no_path">No way to the other person was found</string>
-    <string name="send_failure_expired">The other person did not come online while it waited</string>
-    <string name="send_failure_no_secure_session">No secure connection with the other person</string>
+    <string name="send_failure_no_path">No way to your contact was found</string>
+    <string name="send_failure_expired">Your contact did not come online while the message waited</string>
+    <string name="send_failure_no_secure_session">No secure connection with your contact</string>
     <string name="send_failure_too_large">Too large for one message</string>
     <string name="send_failure_attachment_too_large">The attachment is too large: send it as a file</string>
     <string name="send_failure_file_over_limit">The file is over this phone’s sending limit</string>
-    <string name="send_failure_one_file_per_message">Several files do not go at once: one per message</string>
+    <string name="send_failure_one_file_per_message">Files are sent one per message</string>
     <string name="send_failure_file_missing">The file is no longer on this phone: attach it again</string>
     <string name="send_failure_file_unreadable">The file did not open on this phone</string>
     <string name="send_failure_file_name_refused">This file name or type cannot be sent: rename the file</string>
-    <string name="send_failure_interrupted_by_restart">Restarting the app broke off the sending</string>
-    <string name="send_failure_old_format">A message of the old format no longer goes</string>
-    <string name="send_failure_too_many_waiting">Too many messages wait for the other person’s keys</string>
+    <string name="send_failure_interrupted_by_restart">An app restart interrupted the sending</string>
+    <string name="send_failure_old_format">An old-format message, it can no longer be sent</string>
+    <string name="send_failure_too_many_waiting">Too many messages are waiting for your contact\'s key</string>
     <string name="send_failure_connection_lost">The connection broke during the transfer</string>
-    <string name="send_failure_peer_silent">The other person stopped answering during the transfer</string>
-    <string name="send_failure_peer_gave_up">The other person stopped receiving it</string>
+    <string name="send_failure_peer_silent">Your contact stopped answering during the transfer</string>
+    <string name="send_failure_peer_gave_up">Your contact stopped receiving it</string>
     <string name="send_failure_transfer_not_started">The transfer did not start</string>
     <string name="send_failure_node_unreachable">No secure connection with the node</string>
-    <string name="send_failure_node_malformed">The node did not take it: the letter is damaged</string>
-    <string name="send_failure_node_no_stamp">The node did not take it: the letter lacks its spam protection</string>
+    <string name="send_failure_node_malformed">The node did not take it: the message is damaged</string>
+    <string name="send_failure_node_no_stamp">The node did not take it: the message has no spam protection</string>
     <string name="send_failure_node_full">The node did not take it: its queue is full</string>
-    <string name="send_failure_node_not_admitted">The node does not take your letters</string>
-    <string name="send_failure_node_throttled">The node is limiting letters for now: try later</string>
+    <string name="send_failure_node_not_admitted">The node does not take your messages</string>
+    <string name="send_failure_node_throttled">The node is limiting messages for now: try later</string>
     <string name="send_failure_device_error">Something failed on this phone</string>
     <string name="send_failure_unknown">This version of Min does not know the reason</string>
     <string name="chat_empty_near">%1$s is nearby — write, the message arrives at once.</string>
@@ -1524,41 +1507,41 @@
     <string name="photo_cost_single">Photo — %1$s.</string>
     <string name="photo_send_original">Send original · %1$s</string>
     <plurals name="photo_original_banner">
-        <item quantity="one">Original — %1$s: %2$d time more packets, and it takes as much longer.</item>
-        <item quantity="other">Original — %1$s: %2$d times more packets, and it takes as much longer.</item>
+        <item quantity="one">Original — %1$s: takes about %2$d× as long to send.</item>
+        <item quantity="other">Original — %1$s: takes about %2$d× as long to send.</item>
     </plurals>
     <string name="photo_original_close">Send normal quality instead</string>
     <string name="photo_original_over_limit">The original is larger than %1$s — it cannot be sent this way.</string>
     <!-- TASK-716 / TASK-715: what the original carries, and the switch that removes its metadata (said before the send). -->
-    <string name="photo_original_as_is">Goes as is: with the place it was taken and the camera\'s data.</string>
-    <string name="photo_original_camera_data">Android already removed the place it was taken. The camera\'s data goes: its model and the time of the shot.</string>
+    <string name="photo_original_as_is">Sent as is: with the place it was taken and the camera\'s data.</string>
+    <string name="photo_original_camera_data">Android has already removed the place it was taken. The camera\'s data stays: its model and the time of the shot.</string>
     <string name="photo_original_cleaning">Removing the metadata…</string>
-    <string name="photo_original_cleaned">Goes without metadata: no place, camera or time. The live photo\'s video and HDR stay.</string>
+    <string name="photo_original_cleaned">Sent without metadata: no place, camera or time. The live photo\'s video and HDR stay.</string>
     <string name="photo_original_cut">Part of this photo cannot be cleaned, so it will be cut off: the live photo\'s video or HDR will not go.</string>
     <string name="photo_original_unclean">The metadata cannot be removed from this photo, so it cannot go this way. Send it as is or in normal quality.</string>
     <string name="photo_original_clean_location">Remove metadata</string>
     <!-- TASK-810: a photo picked as "File" asks before it leaves -->
     <string name="file_send_title">Send the photo as a file</string>
-    <string name="file_send_as_is">It goes as it is: the place, the camera and the time stay if the photo has them.</string>
+    <string name="file_send_as_is">Sent as is: the place, the camera and the time stay if the photo has them.</string>
     <string name="file_send_stripped">The place, the camera and the time are removed; the picture, a live photo\'s video and HDR stay. A photo that cannot be cleaned is not sent.</string>
     <string name="photo_clean_refused">Could not remove the metadata from this photo. Nothing was sent: send it as is or in normal quality.</string>
     <!-- TASK-715: the setting that removes the metadata from photos sent as "File". -->
     <string name="err_file_location_unclean">Could not remove the metadata from this photo. Nothing was sent: turn off “Remove metadata from photos” in Privacy to send it as is.</string>
     <string name="profile_link_label">Connection</string>
-    <string name="profile_link_footer">For sorting out problems with the connection.</string>
+    <string name="profile_link_footer">Helps to find out why the connection does not work.</string>
     <string name="profile_secure_on">Established</string>
     <string name="profile_secure_pending">Establishing…</string>
     <string name="profile_secure_off">Tap to establish</string>
     <string name="sec_unverified_banner_close">Hide this note</string>
     <!-- TASK-720: Nodes, one list -->
     <string name="nodes_title">Nodes</string>
-    <string name="nodes_footer">Through a node Min reaches people over the internet. You and the person you write to need the same node: whoever has one shares its link or QR code. One node keeps your mail while you are offline: switch it on for another, and the mail moves there.</string>
-    <string name="nodes_mail_here">Keep my mail here</string>
-    <string name="nodes_heard">Heard on the network</string>
-    <string name="nodes_not_heard">Not heard</string>
+    <string name="nodes_intro">A node is a computer or server that lets you write to friends far away. You and your friend need the same one.</string>
+    <string name="nodes_mail_here">Keep my messages here</string>
+    <string name="nodes_heard">Found on the network</string>
+    <string name="nodes_not_heard">Not seen on the network</string>
     <!-- TASK-657: «Быть видимым» on Nearby. -->
     <string name="visible_title">Be visible</string>
-    <string name="visible_hint">For 10 minutes, people next to you over Bluetooth and Wi-Fi see a code. Not your name.</string>
+    <string name="visible_hint">For 10 minutes, people nearby on Bluetooth and Wi-Fi see a code, not your name.</string>
     <string name="visible_start">Be visible · 10 min</string>
     <plurals name="visible_on_title">
         <item quantity="one">You are visible · %1$d min left</item>
@@ -1578,7 +1561,7 @@
     <string name="net_node_ping">ping %1$d ms</string>
     <string name="net_node_available">Available</string>
     <string name="net_node_silent">Not answering</string>
-    <string name="net_node_keeps_mail">keeps my mail</string>
+    <string name="net_node_keeps_mail">keeps my messages</string>
     <string name="net_node_switch_cd">Connection to %1$s</string>
     <string name="node_title">Node</string>
     <string name="node_address">Address</string>
@@ -1614,18 +1597,18 @@
     <string name="node_setup_key_hint">Paste the whole key, with its first and last lines</string>
     <string name="node_setup_key_file">Choose the key file</string>
     <string name="node_setup_key_file_bad">This file could not be read as a key.</string>
-    <string name="node_setup_passphrase">Password of the key</string>
+    <string name="node_setup_passphrase">Key password</string>
     <string name="node_setup_passphrase_hint">If the key has one</string>
     <string name="node_setup_sudo">Password for sudo</string>
     <string name="node_setup_sudo_hint_password">Leave empty if it is the same as the login password</string>
     <string name="node_setup_sudo_hint_key">Leave empty if the server does not ask for one</string>
     <string name="node_setup_not_kept">Min does not keep the login, password or key: they are needed only while the node is being installed, and they never get into the node’s link.</string>
     <string name="node_setup_more">More settings</string>
-    <string name="node_setup_more_sub">Mail and ports. You can leave them as they are.</string>
+    <string name="node_setup_more_sub">Message storage and ports. You can leave them as they are.</string>
     <string name="node_setup_more_show">Show</string>
     <string name="node_setup_more_hide">Hide</string>
     <string name="node_setup_mail">Keep messages for people offline</string>
-    <string name="node_setup_mail_sub">The node holds sealed messages until the person comes online. Without this it only passes them on.</string>
+    <string name="node_setup_mail_sub">The node holds encrypted messages until the person comes online. Without this it only passes them on.</string>
     <string name="node_setup_ssh_port">SSH port</string>
     <string name="node_setup_ssh_port_hint">22, unless the hosting company says otherwise</string>
     <string name="node_setup_node_port">Port of the node</string>
@@ -1671,7 +1654,7 @@
     <string name="node_setup_may_finish">Min has disconnected, but the server may finish the installation by itself. To get that node, press “Continue” again.</string>
     <string name="node_setup_other_title">There is a node here already</string>
     <string name="node_setup_other_body">You entered %1$s, but its link leads to another address:</string>
-    <string name="node_setup_other_advice">Add the node only if you recognise this address as yours. If the server was broken into, this may be someone else’s node.</string>
+    <string name="node_setup_other_advice">Add the node only if you recognize this address as yours. If the server was broken into, this may be someone else’s node.</string>
     <string name="node_setup_other_no">Do not add</string>
     <string name="node_setup_other_yes">It is my address, add</string>
     <string name="node_setup_ready">The node is ready</string>
@@ -1701,7 +1684,7 @@
     <string name="node_setup_key_unreadable">This is not a private key</string>
     <string name="node_setup_key_unreadable_body">You need the file without “.pub” at the end. Paste it whole.</string>
     <string name="node_setup_key_locked">The key has a password</string>
-    <string name="node_setup_key_locked_body">Enter the password of the key.</string>
+    <string name="node_setup_key_locked_body">Enter the key password.</string>
     <string name="node_setup_second_factor">The server asks for one more code</string>
     <string name="node_setup_second_factor_body">Min cannot log in with a second code. Turn it off for this login, or use another login.</string>
     <string name="node_setup_expired">The server wants a new password</string>

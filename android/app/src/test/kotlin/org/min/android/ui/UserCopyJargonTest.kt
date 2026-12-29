@@ -11,7 +11,8 @@ import org.junit.Test
  * the user approved on 2026-11-02 replaced engineering terms ("security
  * verification", "a single packet", "Wi-Fi interface"), bracketed role
  * letters and shouting capitals; this keeps them from coming back, in both
- * languages.
+ * languages. TASK-926 (decided 2026-12-29) settled one name for each thing: a
+ * node, a contact card, a contact; the names they replaced are here too.
  */
 class UserCopyJargonTest {
 
@@ -19,14 +20,16 @@ class UserCopyJargonTest {
     private val retired = mapOf(
         "values" to listOf(
             "Security verification", "end-to-end encryption is confirmed", "key has been substituted",
-            "connection out of sync", "keys verified", "via a node", "single packet", "Wi-Fi interface",
+            "connection out of sync", "keys verified", "single packet", "Wi-Fi interface",
             "dangerous file", "ALL your", "any device, forever", "our commitments", "[O]", "[A]", "[S]",
-            "node busy", "Channels and groups",
+            "node busy", "Channels and groups", "internet node", "mail node", "my mail", "Tap to exchange",
+            "Identity verified",
         ),
         "values-ru" to listOf(
             "Сверка безопасности", "шифрование подтверждено", "подмены ключа", "связь сбилась",
-            "ключи проверены", "через узел", "одним пакетом", "Wi-Fi-интерфейс", "опасный файл", "ВСЕМ",
+            "ключи проверены", "одним пакетом", "Wi-Fi-интерфейс", "опасный файл", "ВСЕМ",
             "устройстве, навсегда", "наши обязательства", "[В]", "[А]", "[П]", "узел занят", "Каналы и группы",
+            "интернет-узел", "почтов", "мою почту", "по касанию", "собеседник", "Собеседник", "дентичность",
         ),
     )
 

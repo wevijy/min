@@ -60,7 +60,7 @@ class SilentFailuresTest {
     }
 
     /**
-     * П.6: a failed count is not "no files on this device", and a failed
+     * П.6: a failed count is not "no files on this phone", and a failed
      * clear leaves the bubbles as they were (the screen says it freed
      * nothing).
      */

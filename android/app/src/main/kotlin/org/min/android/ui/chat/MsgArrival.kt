@@ -34,7 +34,7 @@ internal fun MessageArrival.toUi(): MsgArrival = MsgArrival(
     mailNode = mailNode,
 )
 
-/** «Wi-Fi, через 1 узел», «Bluetooth, напрямую», «Интернет, с почтового узла». */
+/** «Wi-Fi, 1 пересылка», «Bluetooth, напрямую», «Интернет, с узла, где оно ждало». */
 @Composable
 internal fun arrivalText(arrival: MsgArrival): String {
     val via = stringResource(

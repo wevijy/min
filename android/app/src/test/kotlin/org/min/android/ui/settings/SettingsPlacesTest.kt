@@ -119,10 +119,10 @@ class SettingsPlacesTest {
         kept(ABOUT, "tagline", "VERSION", SettingsPage.ABOUT),
         kept(ABOUT, "Version, Build", "VERSION", SettingsPage.ABOUT),
         kept(ABOUT, "the five counters", "COUNTERS", SettingsPage.ABOUT),
-        kept(ABOUT, "Licences", "LICENSES", SettingsPage.ABOUT),
-        kept(ABOUT, "Journal for bug reports", "JOURNAL", SettingsPage.ABOUT),
+        kept(ABOUT, "Licenses", "LICENSES", SettingsPage.ABOUT),
+        kept(ABOUT, "Log for bug reports", "JOURNAL", SettingsPage.ABOUT),
         kept(ABOUT, "Share diagnostics", "SHARE_DIAGNOSTICS", SettingsPage.ABOUT),
-        kept(ABOUT, "Clear journal", "CLEAR_JOURNAL", SettingsPage.ABOUT),
+        kept(ABOUT, "Clear log", "CLEAR_JOURNAL", SettingsPage.ABOUT),
         Old("Chat list, long press", "Pin / Rename / Block / Delete contact", null, null, dropped = "not settings: 8.1, TASK-673"),
     )
 

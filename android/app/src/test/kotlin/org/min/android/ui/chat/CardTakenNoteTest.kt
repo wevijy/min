@@ -36,12 +36,12 @@ class CardTakenNoteTest {
 
     @Test
     fun theNoteNamesTheContactAndTheWayOut() {
-        assertTrue(shown().contains("new link"))
+        assertTrue(shown().contains("new card"))
     }
 
     @Test
     @Config(qualifiers = "ru")
     fun theNoteIsShownInRussian() {
-        assertTrue(shown().contains("новую ссылку"))
+        assertTrue(shown().contains("новую визитку"))
     }
 }

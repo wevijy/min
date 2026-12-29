@@ -70,7 +70,7 @@ class ShadeTransportTest {
         assertEquals("No connection", serviceNoticeLine(context, false, emptySet(), null))
         assertEquals("1 person nearby", serviceNoticeLine(context, false, setOf(ble), null))
         assertEquals("2 people nearby", serviceNoticeLine(context, false, setOf(ble, wifi, node), null))
-        assertEquals("Connected through an internet node", serviceNoticeLine(context, false, setOf(node), null))
+        assertEquals("Connected through a node", serviceNoticeLine(context, false, setOf(node), null))
         assertEquals("Reconnecting…", serviceNoticeLine(context, true, setOf(node), null))
     }
 
@@ -80,7 +80,7 @@ class ShadeTransportTest {
         assertEquals("Нет связи", serviceNoticeLine(context, false, emptySet(), null))
         assertEquals("Рядом 1 человек", serviceNoticeLine(context, false, setOf(ble), null))
         assertEquals("Рядом 2 человека", serviceNoticeLine(context, false, setOf(ble, wifi), null))
-        assertEquals("Связь через интернет-узел", serviceNoticeLine(context, false, setOf(node), null))
+        assertEquals("Связь через узел", serviceNoticeLine(context, false, setOf(node), null))
     }
 
     @Test

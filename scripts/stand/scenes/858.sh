@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # TASK-858: deleting photos in "Data and storage" lowers the Photos figure by
-# the size the delete showed, and the chat says "Photo freed on this device"
+# the size the delete showed, and the chat says "Photo removed from this phone"
 # (run sheet, session 2; plan §3). Only the stand chat is touched: the delete
 # goes through "By chat -> <pc_name>" with Photos alone ticked and the sent
 # side off, never through "By type", which takes the photos of every chat —

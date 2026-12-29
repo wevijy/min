@@ -73,7 +73,7 @@ class CardSheetBackTest {
         systemBack()
 
         assertEquals("Back on the page must not close the sheet", 0, dismissed)
-        compose.onAllNodesWithText(app.getString(R.string.nfc_title)).assertCountEquals(0)
+        compose.onNodeWithText(app.getString(R.string.card_tab_show)).assertExists()
         compose.onNodeWithText(app.getString(R.string.card_show_hint)).assertExists()
     }
 

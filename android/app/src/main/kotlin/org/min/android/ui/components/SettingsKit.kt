@@ -122,20 +122,30 @@ sealed interface Trailing {
 
 /**
  * A titled group of settings on its own card. [count] stands at the end of
- * the label (a list's length); [footer] is one line under the card. Rows
- * inside are separated by hairlines inset to [dividerInset].
+ * the label (a list's length); [intro] says what the list is, between the label
+ * and the card; [footer] is one line under the card. Rows inside are
+ * separated by hairlines inset to [dividerInset].
  */
 @Composable
 fun SettingsGroup(
     modifier: Modifier = Modifier,
     label: String? = null,
     count: Int? = null,
+    intro: String? = null,
     footer: String? = null,
     dividerInset: Dp = SettingsTextInset,
     content: @Composable () -> Unit,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         if (label != null) SettingsGroupLabel(label, count)
+        if (intro != null) {
+            Text(
+                intro,
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(start = MinSpacing.s28, end = MinSpacing.s28, bottom = MinSpacing.s8),
+            )
+        }
         val rule = MaterialTheme.minColors.border
         val cuts = remember { mutableListOf<Int>() }
         Layout(

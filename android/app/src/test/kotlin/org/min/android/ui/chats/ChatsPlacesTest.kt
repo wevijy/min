@@ -68,7 +68,7 @@ class ChatsPlacesTest {
         kept("RefusedInvitesRow", "«N invitations refused» · Clear", "REFUSED_INVITES", C),
         kept("ChatListScreen", "empty list «Your chats appear here. Tap +»", "EMPTY_STATE", C),
         kept("ChatListScreen", "«+» (new conversation)", "NEW_CONV_FAB", C),
-        kept("NewConversationSheet", "title «New conversation»", "NEW_CONV_TITLE", N),
+        kept("NewConversationSheet", "title «New chat»", "NEW_CONV_TITLE", N),
         kept("NewConversationSheet", "«Add contact» + its two-line subtitle", "NEW_CONV_ADD", N),
         kept("NewConversationSheet", "«New group», «New channel» (hidden by the flag)", "NEW_CONV_GROUP_CHANNEL", N),
         kept("NewConversationSheet", "«No contacts yet. Add the first…»", "NEW_CONV_EMPTY", N),
