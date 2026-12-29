@@ -27,6 +27,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- A Bluetooth link no longer drops a few seconds after two phones call each other at the same moment.
 - A changed profile photo that waited while Min was locked goes to your contacts as soon as you unlock; before, it could wait up to an hour.
 - A message that went to a storage node while you were briefly unreachable is picked up as soon as the contact is connected again, not up to five minutes later.
 - A message left on a storage node for a contact who meanwhile reinstalled the app from a backup is sent again once they are back; before, it was lost without a word.

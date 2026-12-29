@@ -85,4 +85,14 @@ class BleOldLinkAskedOnceMoreTest {
         assertTrue(body.contains("dialing.remove(addr)"))
         assertTrue("a connection that came at the last moment", body.contains("centralConnects.gone(addr)"))
     }
+
+    /** TASK-899: an accepted link is kept by this side, so closing our own dial does not end it. */
+    @Test
+    fun an_accepted_link_is_kept_by_this_side_too() {
+        assertTrue(bodyOf("private fun onCentralAuthenticated(").contains("keepLink(device)"))
+        val keep = bodyOf("private fun keepLink(")
+        val noted = keep.indexOf("heldLinks.onOwnConnect(")
+        assertTrue("noted before the stack can answer", noted in 0 until keep.indexOf("gattServer?.connect(device, false)"))
+        assertTrue("the giving up lets it go", bodyOf("private fun dropServerLink(").contains("cancelConnection(device)"))
+    }
 }

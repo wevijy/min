@@ -124,4 +124,18 @@ class HeldCentralLinksTest {
         after.onConnectionSign(PC)
         assertEquals(HeldCentralLinks.Rehandshake.KEEP_HELD, after.onRehandshake(PC, T0 + 230))
     }
+
+    /** TASK-899: the stack's answer to our own `connect()` is no second connection; the next one is. */
+    @Test
+    fun the_answer_to_our_own_connect_is_not_a_second_connection() {
+        val links = heldAt(T0)
+        assertFalse("nothing was asked", links.takeOwnConnectAnswer(PC, T0))
+        links.onOwnConnect(PC, T0)
+        assertTrue(links.takeOwnConnectAnswer(PC, T0 + 50))
+        assertFalse("once", links.takeOwnConnectAnswer(PC, T0 + 60))
+        assertEquals(HeldCentralLinks.Rehandshake.RESTART, links.onRehandshake(PC, T0 + 230))
+
+        links.onOwnConnect(PC, T0)
+        assertFalse("too late", links.takeOwnConnectAnswer(PC, T0 + HeldCentralLinks.OWN_CONNECT_ANSWER_MS))
+    }
 }

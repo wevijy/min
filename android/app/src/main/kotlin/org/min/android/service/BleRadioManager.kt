@@ -675,6 +675,12 @@ class BleRadioManager(
                 "BLE peripheral: connection state=%d status=%d addr=%s",
                 newState, status, pseud(device.address),
             )
+            if (newState == BluetoothProfile.STATE_CONNECTED &&
+                heldLinks.takeOwnConnectAnswer(device.address, SystemClock.elapsedRealtime())
+            ) {
+                Timber.i("BLE peripheral: the link is kept by this side too addr=%s", pseud(device.address))
+                return
+            }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 // TASK-472: a second connection from a held central keeps the held queue.
                 if (heldLinks.holds(device.address)) {
@@ -1132,9 +1138,24 @@ class BleRadioManager(
             pseud(device.address), negotiatedMtu(device), auth.peripheralLabelSeen(device.address),
             serverSubscribed[device.address] == true,
         )
+        keepLink(device)
         announceIfDue(device)
         askOldLinkTo(device)
         giveUpHangingDial(device.address)
+    }
+
+    /**
+     * TASK-899: keep the connection the neighbour opened. An accepted connection does not
+     * hold the link in Android's stack, only a `connect()` does: our own dial to the same
+     * neighbour held it, and once that was closed the stack ended the link under the
+     * working one (Pixel 6a, 24 of 38 within 3.5-5.5 s). `cancelConnection` and the
+     * server's `close` let it go again.
+     */
+    @SuppressLint("MissingPermission")
+    private fun keepLink(device: BluetoothDevice) {
+        heldLinks.onOwnConnect(device.address, SystemClock.elapsedRealtime())
+        val asked = runCatching { gattServer?.connect(device, false) == true }.getOrDefault(false)
+        if (!asked) Timber.w("BLE peripheral: the stack refused to keep the link addr=%s", pseud(device.address))
     }
 
     /**
