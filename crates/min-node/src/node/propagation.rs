@@ -1134,6 +1134,11 @@ fn note_comeback(
     state: &mut NodeLoopState,
 ) {
     use crate::propagation::sync::Comeback;
+    // TASK-929: another node was chosen while this one answered; its refusal
+    // says nothing of the new one.
+    if state.link_pq.settings.own_node.as_ref() != Some(node) {
+        return;
+    }
     match comeback {
         None => {}
         Some(Comeback::Never) => {
@@ -2120,5 +2125,25 @@ mod admission_mark_tests {
         );
         let other = PrivateIdentity::from_private_bytes(&[8; 64]);
         assert_ne!(mark, mark_of(&one, &other, 1_000), "another node");
+    }
+}
+
+/// TASK-929: a node let go while its answer was on the way cannot hold off the
+/// one chosen after it; the chosen one's own refusal still counts.
+#[cfg(test)]
+mod comeback_of_the_last_node_tests {
+    use super::*;
+    use crate::propagation::sync::Comeback;
+
+    #[tokio::test]
+    async fn a_late_refusal_of_the_last_node_does_not_hold_the_chosen_one() {
+        let (last, chosen) = ([1; ADDRESS_LEN], [2; ADDRESS_LEN]);
+        let mut state =
+            super::super::tests::queue_rebuild_refuses_multi_file::minimal_state([3; ADDRESS_LEN]);
+        state.link_pq.settings.own_node = Some(chosen);
+        note_comeback(&last, Some(Comeback::AfterSecs(65_535)), &mut state);
+        assert!(!sync_held(&chosen, &mut state));
+        note_comeback(&chosen, Some(Comeback::AfterSecs(60)), &mut state);
+        assert!(sync_held(&chosen, &mut state));
     }
 }
