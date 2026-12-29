@@ -194,10 +194,17 @@ pub(super) async fn send_opportunistic<T: Transport>(
                 // TASK-836: no packet proves a carrying envelope; an owed
                 // service row goes again on its ladder, a packet once the
                 // pair is up.
+                let spk = prekey.as_ref().map(|k| k.x25519_pub);
                 if let Some(sent) = push.service.as_deref_mut() {
                     sent.reached = sent.reached.max(1);
                     sent.carried = watch.zip(on_held);
-                } else if let Some(spk) = prekey.as_ref().map(|k| k.x25519_pub) {
+                    // TASK-921: B's ack proves it too.
+                    if let Some(spk) = spk {
+                        let now = tokio::time::Instant::now();
+                        let proofs = &mut push.pairs.proofs;
+                        proofs.record_service_transfer(dest_hash, spk, now);
+                    }
+                } else if let Some(spk) = spk {
                     note_transfer(push, events_tx, dest_hash, signed_lxmf, spk);
                 }
                 return OpportunisticSend::Sent;

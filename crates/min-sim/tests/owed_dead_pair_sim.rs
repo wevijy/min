@@ -12,6 +12,11 @@
 //! restarts without its pairs, writes again, node 1 reads again. Nothing but
 //! marks goes from node 1 to node 0 under the pair. The control restarts
 //! node 0 with its pairs.
+//!
+//! TASK-921: node 0 comes back from a backup, without its prekeys too. The
+//! pair is judged dead as above, but the mark then goes in an envelope
+//! sealed to the prekey node 0 lost, and nothing judged that prekey by it
+//! (the phones, 2026-12-29: a night of marks, none opened).
 
 #![allow(clippy::print_stdout)]
 
@@ -26,11 +31,35 @@ use min_sim::{
 
 const WRITER: NodeId = NodeId(0);
 const READER: NodeId = NodeId(1);
-const TEXTS_AT_MS: [u64; 2] = [5_000, 60_000];
-const RESTART_AT_MS: u64 = 45_000;
+const TEXTS_AT_MS: [u64; 3] = [5_000, 60_000, 150_000];
+/// The writer restarts before the second text and before the third.
+const RESTARTS_AT_MS: [u64; 2] = [45_000, 135_000];
 /// The verdict waits `pair_proof_wait` (30 s at most, 10 s for a neighbour) from a sign of life of the
 /// writer (an announce each 10 s), and the mark then goes on the next tick.
 const MARK_WITHIN_MS: u64 = 60_000;
+/// TASK-921: two envelopes on the lost prekey, a ladder step apart, and then
+/// the pull of the new one.
+const MARK_AFTER_BACKUP_WITHIN_MS: u64 = 15 * 60_000;
+
+/// What node 0 comes back without.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lost {
+    Nothing,
+    Pairs,
+    /// The pairs at the first restart, so that the reader takes the prekey
+    /// for its mark, and that prekey with the new pair at the second.
+    PairsThenPrekeys,
+}
+
+impl Lost {
+    /// The texts of the arm: the last restart comes before the last one.
+    fn texts(self) -> &'static [u64] {
+        match self {
+            Self::Nothing | Self::Pairs => &TEXTS_AT_MS[..2],
+            Self::PairsThenPrekeys => &TEXTS_AT_MS,
+        }
+    }
+}
 
 fn config() -> Config {
     let mut c = Config::default();
@@ -40,8 +69,9 @@ fn config() -> Config {
     c
 }
 
-fn scenario(seed: u64, forget_pairs: bool) -> Scenario {
-    let mut schedule: Vec<ScheduledEvent> = TEXTS_AT_MS
+fn scenario(seed: u64, lost: Lost) -> Scenario {
+    let texts = lost.texts();
+    let mut schedule: Vec<ScheduledEvent> = texts
         .iter()
         .map(|&at_ms| ScheduledEvent {
             at_ms,
@@ -52,19 +82,19 @@ fn scenario(seed: u64, forget_pairs: bool) -> Scenario {
             },
         })
         .collect();
-    schedule.insert(
-        1,
-        ScheduledEvent {
-            at_ms: RESTART_AT_MS,
+    for (n, &at_ms) in RESTARTS_AT_MS.iter().take(texts.len() - 1).enumerate() {
+        schedule.push(ScheduledEvent {
+            at_ms,
             action: ScheduledAction::NodeRestart {
                 id: WRITER,
-                forget_pairs,
-                forget_prekeys: false,
+                forget_pairs: lost != Lost::Nothing,
+                forget_prekeys: n == 1,
                 backup_prekeys: false,
                 restore_prekeys: false,
             },
-        },
-    );
+        });
+    }
+    schedule.sort_by_key(|e| e.at_ms);
     Scenario {
         seed,
         nodes: 2,
@@ -117,9 +147,14 @@ async fn wait_for<R>(
     }
 }
 
-/// Ms from each read to its mark at the writer, and the reader's dead pairs.
-async fn run_arm(seed: u64, forget_pairs: bool) -> (Vec<Option<u64>>, u64) {
-    let scenario = scenario(seed, forget_pairs);
+/// Ms from each read to its mark at the writer, the reader's dead pairs and
+/// the prekeys it found stale.
+async fn run_arm(seed: u64, lost: Lost) -> (Vec<Option<u64>>, u64, u64) {
+    let scenario = scenario(seed, lost);
+    let within = match lost {
+        Lost::PairsThenPrekeys => MARK_AFTER_BACKUP_WITHIN_MS,
+        Lost::Nothing | Lost::Pairs => MARK_WITHIN_MS,
+    };
     let config_fn = |_: NodeId| config();
     let mut run = min_sim::spawn_scenario(SpawnArgs {
         scenario: &scenario,
@@ -127,7 +162,7 @@ async fn run_arm(seed: u64, forget_pairs: bool) -> (Vec<Option<u64>>, u64) {
     })
     .expect("spawn");
     let mut marks = Vec::new();
-    for text_at in TEXTS_AT_MS {
+    for &text_at in lost.texts() {
         let (read_at, read_to_f64) = wait_for(&mut run, text_at + 30_000, |node, ev| match ev {
             NodeEvent::LxmfReceived { timestamp, .. } if node == READER => Some(*timestamp),
             _ => None,
@@ -143,7 +178,7 @@ async fn run_arm(seed: u64, forget_pairs: bool) -> (Vec<Option<u64>>, u64) {
             })
             .await
             .expect("reader alive");
-        let until = read_at + MARK_WITHIN_MS;
+        let until = read_at + within;
         let applied = wait_for(&mut run, until.max(text_at), |node, ev| {
             matches!(ev, NodeEvent::ReadReceiptApplied { .. } if node == WRITER).then_some(())
         })
@@ -151,7 +186,8 @@ async fn run_arm(seed: u64, forget_pairs: bool) -> (Vec<Option<u64>>, u64) {
         marks.push(applied.map(|(at, ())| at - read_at));
     }
     let report = run.shutdown().await;
-    (marks, report.node_metrics[READER.0 as usize].pair_dead)
+    let reader = &report.node_metrics[READER.0 as usize];
+    (marks, reader.pair_dead, reader.pair_spk_stale)
 }
 
 #[tokio::test(start_paused = true)]
@@ -163,13 +199,15 @@ async fn a_mark_reaches_a_peer_that_lost_the_pair() {
         .try_init();
     let mut wrong = Vec::new();
     for seed in 1..=3 {
-        for forget_pairs in [false, true] {
-            let (marks, dead) = run_arm(seed, forget_pairs).await;
-            println!(
-                "TASK-866 seed={seed} forget_pairs={forget_pairs} marks={marks:?} dead={dead}"
-            );
-            if marks.iter().any(Option::is_none) || dead != u64::from(forget_pairs) {
-                wrong.push((seed, forget_pairs, marks, dead));
+        for (lost, want) in [
+            (Lost::Nothing, (0, 0)),
+            (Lost::Pairs, (1, 0)),
+            (Lost::PairsThenPrekeys, (2, 1)),
+        ] {
+            let (marks, dead, stale) = run_arm(seed, lost).await;
+            println!("seed={seed} lost={lost:?} marks={marks:?} dead={dead} stale={stale}");
+            if marks.iter().any(Option::is_none) || (dead, stale) != want {
+                wrong.push((seed, lost, marks, dead, stale));
             }
         }
     }

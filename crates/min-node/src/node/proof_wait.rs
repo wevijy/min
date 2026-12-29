@@ -152,6 +152,10 @@ pub(super) async fn drive_proof_wait<T: Transport>(
             waiting = stale.resend.len(),
             "TASK-170: the peer's SPK is stale, part B is pulled from the peer"
         );
+        // TASK-921: the rows owed to it go now, and wait for part B.
+        if stale.service {
+            super::owed::due_now(state, stale.peer, now_ms);
+        }
         for payload in stale.resend {
             wait_for_bundle(&mut state.pairs.wait, events_tx, stale.peer, payload);
         }

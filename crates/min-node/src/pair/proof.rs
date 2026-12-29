@@ -20,7 +20,7 @@
 //! it. Transfers on one SPK unacked while B shows life make that SPK stale
 //! (§7.3 "dead SPK"): B lost the slot and a cache still serves its part B.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use min_identity::ADDRESS_LEN;
@@ -202,6 +202,8 @@ pub(crate) struct Taken {
 pub(crate) struct Stale {
     pub(crate) peer: Address,
     pub(crate) resend: Vec<WaitPayload>,
+    /// TASK-921: an owed service message went on it; its row goes again.
+    pub(crate) service: bool,
 }
 
 /// The dead-SPK suspicion of a peer: the SPK found stale, and the threshold
@@ -250,6 +252,10 @@ pub(crate) struct ProofWait {
     peers: HashMap<Address, VecDeque<Unproven>>,
     /// TASK-866: at most [`PAIR_UNPROVEN_PEERS_MAX`], one a peer.
     probes: HashMap<Address, ServiceProbe>,
+    /// TASK-921: the owed service messages that went in a carrying envelope
+    /// and are not acked, with the SPK they went on. At most
+    /// [`PAIR_UNPROVEN_PEERS_MAX`] peers, [`PAIR_SPK_SUSPECT_MAX`] a peer.
+    service_transfers: HashMap<Address, Vec<(Spk, ServiceProbe)>>,
     by_packet: HashMap<PacketHash, Address>,
     shared: SharedBytes,
     backoff: HashMap<Address, Backoff>,
@@ -290,6 +296,34 @@ impl ProofWait {
     /// B holds the pair.
     pub(crate) fn on_service_proof(&mut self, peer: &Address) {
         self.probes.remove(peer);
+    }
+
+    /// TASK-921: an owed service message went to `peer` at `now` in a
+    /// carrying envelope on `spk`. It is judged as a transfer is, by B's ack,
+    /// and holds no entry of the peer's cap: its row sends it again. What
+    /// goes within one wait is one sample, since one lost Link takes it all.
+    pub(crate) fn record_service_transfer(&mut self, peer: Address, spk: Spk, now: Instant) {
+        if self.service_transfers.len() >= PAIR_UNPROVEN_PEERS_MAX
+            && !self.service_transfers.contains_key(&peer)
+        {
+            return;
+        }
+        let sent = self.service_transfers.entry(peer).or_default();
+        sent.retain(|(on, _)| *on == spk);
+        let same_wait = sent
+            .last()
+            .is_some_and(|(_, last)| now.duration_since(last.sent_at) < PAIR_PROOF_WAIT);
+        if same_wait || sent.len() >= PAIR_SPK_SUSPECT_MAX {
+            return;
+        }
+        sent.push((
+            spk,
+            ServiceProbe {
+                sent_at: now,
+                stamp_before: None,
+                alive_at: None,
+            },
+        ));
     }
 
     /// `key` went to `peer` at `now` in a carrying envelope on `spk`.
@@ -470,6 +504,15 @@ impl ProofWait {
         parked
     }
 
+    /// What waits of the owed service messages to `peer`, however they went.
+    fn service_probes(&mut self, peer: &Address) -> impl Iterator<Item = &mut ServiceProbe> {
+        let carried = self.service_transfers.get_mut(peer).into_iter().flatten();
+        self.probes
+            .get_mut(peer)
+            .into_iter()
+            .chain(carried.map(|(_, probe)| probe))
+    }
+
     /// B was heard live at `at` — a packet or a Link message, not one a
     /// propagation node kept: a sign of life for what went before.
     pub(crate) fn note_life(&mut self, peer: &Address, at: Instant) {
@@ -478,7 +521,7 @@ impl ProofWait {
                 entry.alive_at.get_or_insert(at);
             }
         }
-        if let Some(probe) = self.probes.get_mut(peer).filter(|p| p.sent_at <= at) {
+        for probe in self.service_probes(peer).filter(|p| p.sent_at <= at) {
             probe.alive_at.get_or_insert(at);
         }
     }
@@ -495,7 +538,12 @@ impl ProofWait {
         at: Instant,
     ) {
         let entries = self.peers.get_mut(peer).into_iter().flatten();
-        let probe = self.probes.get_mut(peer).into_iter();
+        let carried = self.service_transfers.get_mut(peer).into_iter().flatten();
+        let probe = self
+            .probes
+            .get_mut(peer)
+            .into_iter()
+            .chain(carried.map(|(_, probe)| probe));
         for (stamp_before, alive_at) in entries
             .map(|e| (&mut e.stamp_before, &mut e.alive_at))
             .chain(probe.map(|p| (&mut p.stamp_before, &mut p.alive_at)))
@@ -559,6 +607,9 @@ impl ProofWait {
                 entry.opened = true;
             }
         }
+        if let Some(sent) = self.service_transfers.get_mut(peer) {
+            sent.retain(|(on, _)| on != spk);
+        }
         let Some(suspicion) = self.suspicion.get_mut(peer) else {
             return;
         };
@@ -580,12 +631,22 @@ impl ProofWait {
             .into_iter()
             .flatten()
             .filter_map(|u| u.spk)
+            .chain(self.service_spks(peer))
         {
             if !spks.contains(&spk) {
                 spks.push(spk);
             }
         }
         spks
+    }
+
+    /// The SPKs the owed service messages to `peer` went on.
+    fn service_spks(&self, peer: &Address) -> impl Iterator<Item = Spk> + '_ {
+        self.service_transfers
+            .get(peer)
+            .into_iter()
+            .flatten()
+            .map(|(spk, _)| *spk)
     }
 
     /// `spk` of `peer` was found stale and no part B from B came since.
@@ -600,17 +661,23 @@ impl ProofWait {
     /// every transfer of its peer. A peer past [`PAIR_UNPROVEN_PEERS_MAX`]
     /// suspicions is not judged.
     pub(crate) fn stale_spks(&mut self, now: Instant) -> Vec<Stale> {
-        let mut found: Vec<(Address, Spk)> = self
+        let peers: HashSet<Address> = self
             .peers
-            .iter()
-            .filter_map(|(peer, entries)| {
+            .keys()
+            .chain(self.service_transfers.keys())
+            .copied()
+            .collect();
+        let mut found: Vec<(Address, Spk)> = peers
+            .into_iter()
+            .filter_map(|peer| {
                 let threshold = self
                     .suspicion
-                    .get(peer)
+                    .get(&peer)
                     .map_or(PAIR_SPK_SUSPECT_AFTER, |s| s.threshold);
+                let entries = || self.peers.get(&peer).into_iter().flatten();
+                let service = || self.service_transfers.get(&peer).into_iter().flatten();
                 let unacked = |spk: &Spk| {
-                    entries
-                        .iter()
+                    entries()
                         .filter(|u| {
                             u.spk == Some(*spk)
                                 && !u.opened
@@ -618,12 +685,17 @@ impl ProofWait {
                                 && u.unproven_past_wait(now, PAIR_PROOF_WAIT)
                         })
                         .count()
+                        + service()
+                            .filter(|(on, probe)| {
+                                on == spk && probe.unproven_past_wait(now, PAIR_PROOF_WAIT)
+                            })
+                            .count()
                 };
-                entries
-                    .iter()
+                entries()
                     .filter_map(|u| u.spk)
+                    .chain(self.service_spks(&peer))
                     .find(|spk| unacked(spk) >= threshold)
-                    .map(|spk| (*peer, spk))
+                    .map(|spk| (peer, spk))
             })
             .filter(|(peer, _)| {
                 self.suspicion.contains_key(peer) || self.suspicion.len() < PAIR_UNPROVEN_PEERS_MAX
@@ -641,6 +713,7 @@ impl ProofWait {
                 .stale = Some(spk);
             stale.push(Stale {
                 peer,
+                service: self.service_transfers.contains_key(&peer),
                 resend: self.take_transfers(&peer),
             });
         }
@@ -777,6 +850,10 @@ impl ProofWait {
         });
         self.probes
             .retain(|_, p| now.saturating_duration_since(p.sent_at) < PAIR_RESEND_HORIZON);
+        self.service_transfers.retain(|_, sent| {
+            sent.retain(|(_, p)| now.saturating_duration_since(p.sent_at) < PAIR_RESEND_HORIZON);
+            !sent.is_empty()
+        });
         // A backoff quiet for a horizon past its step is forgotten.
         self.backoff
             .retain(|_, b| now.saturating_duration_since(b.until) < PAIR_RESEND_HORIZON);
@@ -793,7 +870,10 @@ impl ProofWait {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.peers.is_empty() && self.probes.is_empty() && self.backoff.is_empty()
+        self.peers.is_empty()
+            && self.probes.is_empty()
+            && self.service_transfers.is_empty()
+            && self.backoff.is_empty()
     }
 
     /// Resends to `peer` wait for its backoff.
@@ -816,8 +896,10 @@ impl ProofWait {
             .map_or(0, |e| e.iter().filter(|u| u.spk.is_some()).count())
     }
 
-    /// Take the transfers of `peer`: their payloads.
+    /// Take the transfers of `peer`: their payloads. An owed service message
+    /// has none here, its row keeps it.
     fn take_transfers(&mut self, peer: &Address) -> Vec<WaitPayload> {
+        self.service_transfers.remove(peer);
         let Some(entries) = self.peers.get_mut(peer) else {
             return Vec::new();
         };

@@ -760,6 +760,48 @@ fn a_working_pair_clears_the_service_probe() {
     assert!(proofs.is_empty(), "gone at the horizon");
 }
 
+/// TASK-921: a contact back from a backup opens nothing sealed to its old
+/// SPK. Two owed service messages on it, each a wait after a sign of life
+/// with no ack, make it stale; no packet and no chat message is needed.
+#[test]
+fn unacked_service_transfers_make_the_spk_stale() {
+    let wait = PAIR_PROOF_WAIT;
+    let start = Instant::now();
+    let sent = |alive: bool| {
+        let mut proofs = ProofWait::default();
+        for at in [start, start + Duration::from_secs(1), start + wait] {
+            proofs.record_service_transfer(PEER, SPK, at);
+            if alive {
+                proofs.note_life(&PEER, at);
+            }
+        }
+        proofs
+    };
+    let due = start + wait * 2;
+    assert!(sent(false).stale_spks(due).is_empty(), "silence");
+    let mut proofs = sent(true);
+    assert_eq!(proofs.unproven(&PEER), 0, "no entry of the cap is taken");
+    assert_eq!(proofs.transfer_spks(&PEER), [SPK], "a receipt may name it");
+    assert!(
+        proofs.stale_spks(due - Duration::from_millis(1)).is_empty(),
+        "two within one wait are one miss"
+    );
+    let stale = proofs.stale_spks(due);
+    assert_eq!(stale.len(), 1);
+    assert!(stale[0].service && stale[0].resend.is_empty());
+    assert!(proofs.spk_stale(&PEER, &SPK));
+
+    let mut proofs = sent(true);
+    proofs.note_ack(&PEER);
+    assert!(proofs.stale_spks(due).is_empty(), "acked");
+    let mut proofs = sent(true);
+    proofs.note_alive(&PEER, &SPK);
+    assert!(proofs.stale_spks(due).is_empty(), "B says the SPK lives");
+    let mut proofs = sent(true);
+    proofs.expire(start + wait + PAIR_RESEND_HORIZON);
+    assert!(proofs.is_empty(), "gone at the horizon");
+}
+
 #[test]
 fn service_probes_stop_at_the_peer_cap() {
     let mut proofs = ProofWait::default();
