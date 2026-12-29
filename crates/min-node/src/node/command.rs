@@ -595,6 +595,8 @@ pub(super) async fn on_command<T: Transport>(
             // TASK-484: the DEK opens the file keys again; the copies the
             // lock left for the pulls go.
             super::file_pull::erase_key_copies(state, "unlock");
+            // TASK-924: what waited only for the store to open goes now.
+            super::owed::on_unlock(clock, me, transport, events_tx, state).await;
             // TASK-770: the drain above recorded the references the lock
             // spooled, and took up what was pulled of them; the store's rows
             // carry these pulls from now on.

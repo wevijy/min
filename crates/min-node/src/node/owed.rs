@@ -33,7 +33,7 @@
 //!   twice; their stamps are kept as seen (`service_seen`) and a repeat is
 //!   dropped. The others apply once by themselves.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use super::*;
 use crate::spool::{seal_owed_service_to_self, unseal_owed_service};
@@ -295,6 +295,9 @@ pub(crate) struct OwedState {
     /// Resource is watched under: the peer, the Link, when (unix ms). One
     /// leaves on its proof or after [`CARRY_PROOF_WAIT`].
     carried: HashMap<PacketHash, (Address, LinkId, i64)>,
+    /// TASK-924: rows the locked store held ([`withheld`]), with the peer and
+    /// the ladder they had when first held; they go at the unlock.
+    held_by_lock: HashMap<i64, (Address, OwedLadder)>,
 }
 
 impl OwedState {
@@ -549,6 +552,11 @@ pub(super) async fn attempt<T: Transport>(
         let waits = matches!(&service, Service::Reaction { target_ts, .. }
             if reaction_waits(&state.store, peer, *target_ts, stamp, now_ms));
         if waits || withheld(state, &peer, &service) {
+            // TASK-924: a store that cannot say is asked again at the unlock.
+            if !waits && state.store.is_locked() && matches!(service, Service::Avatar(_)) {
+                let held = &mut state.delivery.owed.held_by_lock;
+                held.entry(row.id).or_insert((peer, row.ladder));
+            }
             // TASK-920: the avatar of a contact under the lock, for one. A row
             // that never went steps on the asks for a path ([`note_sought`]);
             // one that went would stay due, and the peer be sought every tick.
@@ -775,6 +783,42 @@ pub(super) async fn on_news<T: Transport>(
         &mut budget,
     )
     .await;
+}
+
+/// TASK-924: the store is unlocked: the rows its lock held go now, to the
+/// peers a path is known to, as on news of them. The steps the holds cost are
+/// given back, so without a path a row waits as if it had just come due. At
+/// most [`SENDS_PER_TICK`] packets an unlock; the ticks take the rest.
+pub(super) async fn on_unlock<T: Transport>(
+    clock: Clock,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let held = std::mem::take(&mut state.delivery.owed.held_by_lock);
+    let mut peers = BTreeSet::new();
+    for (id, (peer, ladder)) in held {
+        // A row proved or replaced since is gone, and this writes nothing.
+        if let Err(e) = state.store.owed_service_set_ladder(id, ladder) {
+            warn!(error = %e, "TASK-924: owed service ladder not restored");
+        }
+        peers.insert(peer);
+    }
+    let mut budget = SENDS_PER_TICK;
+    for peer in peers {
+        attempt(
+            clock,
+            me,
+            transport,
+            events_tx,
+            state,
+            peer,
+            Trigger::News,
+            &mut budget,
+        )
+        .await;
+    }
 }
 
 /// Start the pull of `peer`'s bundle for the rows owed to it; a pull

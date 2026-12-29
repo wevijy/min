@@ -122,6 +122,25 @@ impl Scene {
         on_tick(Clock::real(), &self.me, &transport, &None, &mut self.state).await;
     }
 
+    async fn news(&mut self) {
+        let transport = Capture(Arc::clone(&self.sent));
+        let peer = self.peer_dest;
+        on_news(
+            Clock::real(),
+            &self.me,
+            &transport,
+            &None,
+            &mut self.state,
+            peer,
+        )
+        .await;
+    }
+
+    async fn unlocked(&mut self) {
+        let transport = Capture(Arc::clone(&self.sent));
+        on_unlock(Clock::real(), &self.me, &transport, &None, &mut self.state).await;
+    }
+
     /// Packets to the peer on the wire so far.
     fn packets(&self) -> Vec<DataPacket> {
         self.sent
@@ -490,6 +509,53 @@ async fn a_held_row_that_went_steps_its_ladder() {
         peers_to_seek(&scene.state.store, now_ms).is_empty(),
         "nobody is sought for a held row"
     );
+}
+
+/// TASK-924: the contact is there and only its photo is missing: an avatar
+/// the locked store held goes at the unlock, not when the ladder comes round,
+/// and once. Rows at the top of the ladder wait for news, and go too.
+#[tokio::test]
+async fn an_avatar_held_by_the_lock_goes_at_the_unlock() {
+    for top in [false, true] {
+        let mut scene = Scene::new();
+        scene.give_path();
+        let secret = min_crypto::rendezvous::RendezvousSecret::from([0xA7; 32]);
+        let store = &mut scene.state.store;
+        store.rendezvous_set(&scene.peer_dest, &secret, 1).unwrap();
+        scene.state.rendezvous.load(&scene.state.store);
+        assert!(scene.owe(Service::Avatar(vec![1, 2, 3])).await, "a path");
+        let ladder = |scene: &Scene| {
+            let rows = scene.state.store.owed_service_ladders(&scene.peer_dest);
+            rows.unwrap()[0]
+        };
+        let sent = |scene: &Scene| scene.sent.lock().unwrap().len();
+        let (id, went) = ladder(&scene);
+        let due = OwedLadder {
+            next_at_ms: 0,
+            tries: if top { 20 } else { went.tries },
+            ..went
+        };
+        scene.state.store.owed_service_set_ladder(id, due).unwrap();
+        let dek = [0x24; 32];
+        scene.state.store.lock();
+        let frames = sent(&scene);
+        for _ in 0..3 {
+            scene.tick().await;
+            scene.news().await;
+        }
+        assert_eq!(sent(&scene), frames, "held under the lock");
+        scene.state.store.unlock(dek);
+        scene.unlocked().await;
+        assert_eq!(sent(&scene), frames + 1, "gone at the unlock");
+        assert_eq!(ladder(&scene).1.tries, due.tries + 1, "one step, not four");
+        scene.state.store.lock();
+        scene.state.store.unlock(dek);
+        scene.unlocked().await;
+        scene.tick().await;
+        assert_eq!(sent(&scene), frames + 1, "not again");
+        let now_ms = Clock::real().unix_ms_i64();
+        assert!(peers_to_seek(&scene.state.store, now_ms).is_empty());
+    }
 }
 
 /// Pass 2 (г): a row at the ladder's top goes on news only, and no path is
