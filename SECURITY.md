@@ -11,11 +11,6 @@ repository → **Report a vulnerability**. The report is visible only to the
 maintainers. That is the channel — there is no security mailing address, and
 none is planned.
 
-> ⚠️ **The channel opens together with the repository.** Min has not been
-> released and the repository is not public yet, so until publication there is
-> nowhere to send a report. Private vulnerability reporting is switched on as
-> part of publishing, not after it.
-
 Please include: what you found, how to reproduce it, which version you tested,
 and what an attacker gains. A proof of concept helps more than a description.
 
@@ -250,8 +245,7 @@ server and against bundle serving, and reliability defects without a
 confidentiality or authenticity impact — are tracked for the release and not
 listed here.
 
-The current list is tracked as GitHub issues, once this repository is
-published.
+The current list is tracked as GitHub issues.
 
 ## Supported versions
 

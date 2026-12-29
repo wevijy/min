@@ -665,12 +665,10 @@ This arm is mandatory, not optional: a network that cannot be reached is no
 better than a blocked one. The app must reach the user even when the store or the
 site is cut off.
 
-**How it is today: there is not a single distribution channel.** This is a state,
-not a plan: the repository is not published, there are no builds, and the site
-says so in plain text ("Download APK — after v1.0", `site/index.html:700`).
-`ROADMAP.md` §v1.0 describes publication as git remote + CI + SPDX headers + the
-first tag; **no delivery channel is named in the milestone**. This is an open
-gap in the model, and here it is named before it is closed.
+**How it is today: one channel, GitHub Releases, starting with the beta
+`v0.1.0`** (`ROADMAP.md`, decision of 2026-12-29). One site is one address to
+block, so this is an open gap in the model, and here it is named before it is
+closed.
 
 **What is already in the tree and works for this arm:**
 

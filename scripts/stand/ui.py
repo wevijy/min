@@ -65,7 +65,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
-ADB = os.environ.get("ADB", "/home/user/Android/Sdk/platform-tools/adb")
+ADB = os.environ.get("ADB", os.path.expanduser("~/Android/Sdk/platform-tools/adb"))
 PKG = "org.min.android"
 RES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../android/app/src/main/res")
 FMT = re.compile(r"%(?:\d+\$)?[-#+ 0,(]*\d*(?:\.\d+)?([sdfxXc%])")

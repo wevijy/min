@@ -5,7 +5,7 @@
 # Bob restarts, his bundle binds; dump the header without reopening.
 set -u
 cd "${0:A:h}/../.."
-A=/home/user/Android/Sdk/platform-tools/adb
+A=${ADB:-$HOME/Android/Sdk/platform-tools/adb}
 APK=android/app/build/outputs/apk/debug/app-debug.apk
 NAME=$1; OUT=$2
 ua() { python3 scripts/stand/ui.py emulator-5554 "$@"; }

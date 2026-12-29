@@ -31,8 +31,8 @@
 # not responding: `am_anr` in `logcat -b events` tells such a run.
 set -u
 cd "${0:A:h}/../.."
-SDK=${STAND_SDK:-/home/user/Android/Sdk}
-AVD_HOME=${STAND_AVD_HOME:-/home/user/.config/.android/avd}
+SDK=${STAND_SDK:-$HOME/Android/Sdk}
+AVD_HOME=${STAND_AVD_HOME:-$HOME/.config/.android/avd}
 AVD=${STAND_AVD:-min_test}
 A=$SDK/platform-tools/adb
 PKG=org.min.android

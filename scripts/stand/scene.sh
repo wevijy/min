@@ -34,7 +34,7 @@ export LC_NUMERIC=C
 cd "${0:A:h}/../.."
 ROOT=$PWD
 STAND=$ROOT/scripts/stand
-A=${ADB:-/home/user/Android/Sdk/platform-tools/adb}
+A=${ADB:-$HOME/Android/Sdk/platform-tools/adb}
 PKG=org.min.android
 MIN_BIN=${MIN_BIN:-$ROOT/target/debug/min}
 

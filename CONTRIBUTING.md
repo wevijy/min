@@ -4,7 +4,7 @@
 
 ## Before you write code
 
-Min is pre-release and moves fast. Once the repository is published, the
+Min is pre-release and moves fast. The
 **single source of truth for what is open** is GitHub Issues — not
 `ROADMAP.md`, and not the git log. If you plan
 to work on something, check there first and say so, so two people do not fix
@@ -22,9 +22,8 @@ Every change must pass, at the final commit:
 scripts/gate.sh rust     # fmt, mod check, SPDX, task files, licenses, secret scan, RustSec advisories, clippy -D warnings, test --workspace
 ```
 
-That one script is what a hook runs and what CI will run once CI exists —
-there is no `.github/workflows` at all today (`PROD-CI-GATE`) — so there is only ever
-one definition of "green". Individual stages: `scripts/gate.sh fmt|clippy|test`,
+That one script is what a hook runs and what CI runs
+(`.github/workflows/gate.yml`), so there is only ever one definition of "green". Individual stages: `scripts/gate.sh fmt|clippy|test`,
 and `scripts/gate.sh android` for the Android half.
 
 Install the hooks once:
@@ -43,9 +42,7 @@ module check exists because this project commits with explicit paths (the git
 index is shared by everyone working in the same tree), and `git commit -- <path>` will happily
 leave a newly created file untracked — a module declaration then builds fine
 on your disk and breaks every fresh clone. It has happened. `pre-push` runs the full Rust gate and then the supply-chain audit
-(`gate.sh supply`); while the project has no remote that hook is dormant, so run `scripts/gate.sh rust` yourself before calling work done.
-Whether the remote exists is stated once, in `ROADMAP.md`, and re-checked with
-`git remote -v` — not asserted again here.
+(`gate.sh supply`).
 
 The test stage runs the whole workspace — `cargo nextest run --workspace` plus
 doctests, which the gate runs (install `cargo-nextest`) — not `cargo check`,

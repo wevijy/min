@@ -151,7 +151,7 @@ cargo run -p min-cli -- run --identity alice --auto    # auto-detect a local int
 | | |
 |---|---|
 | Where the project is going | `ROADMAP.md` |
-| Open task list (single source of truth) | GitHub Issues, once this repository is published |
+| Open task list (single source of truth) | GitHub Issues |
 | How Min works, in plain language | `docs/how-min-works-simple.md` |
 | How Min works: layers, wire, the path of a message | `docs/how-min-works.md` |
 | Protocol specifications | `docs/spec/` |
@@ -165,7 +165,7 @@ Min has not been audited. The threat model that guided the design is in
 `docs/threat-model-and-defense-layers.md`, and the honest limits — what is
 protected, what is merely obscured, and what is visible to a network observer —
 are stated there rather than glossed over. Notable open items are tracked as
-GitHub issues once this repository is published; for example, a relay can
+GitHub issues; for example, a relay can
 tell group traffic from one-to-one traffic by the frame class in byte `[0]` —
 without key material and without measuring a length.
 

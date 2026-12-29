@@ -6,7 +6,7 @@
 # TASK-387. Start and end in the open chat with <peer-name>.
 set -u
 cd "${0:A:h}/../.."
-A=/home/user/Android/Sdk/platform-tools/adb
+A=${ADB:-$HOME/Android/Sdk/platform-tools/adb}
 cmd=$1; s=$2
 u() { python3 scripts/stand/ui.py $s "$@"; }
 case $cmd in

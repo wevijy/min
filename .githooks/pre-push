@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
 # The full Rust gate before anything leaves this machine.
 #
-# NOTE: this project has no git remote yet by deliberate decision (see
-# ROADMAP.md), so this hook does not fire today — it is here so that the day a
-# remote appears, unreviewed work cannot be the first thing to reach it. Until
-# then the pre-commit hook and `scripts/gate.sh rust` are what actually run.
-#
 # The supply-chain audit (`gate.sh supply`: cargo-deny advisories + Android
 # CVEs) runs here too: it needs the network, which a push has by definition,
 # while pre-commit must stay offline.

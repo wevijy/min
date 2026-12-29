@@ -3,10 +3,9 @@
 Русская версия: [ROADMAP.ru.md](ROADMAP.ru.md)
 
 > **This file says where the project is going and why.** It is *not* a task
-> tracker. Open work is tracked internally until publication; from then on,
-> GitHub Issues are the single source of truth for what is open.
-> Closed work from before publication is summarised in `CHANGELOG.md`; from
-> the first public commit on, it lives in the git log.
+> tracker. GitHub Issues are the single source of truth for what is
+> open. What changed for a user is summarised in `CHANGELOG.md`; the rest
+> lives in the git log.
 
 ## Vision
 
@@ -32,19 +31,11 @@ August 2026, and the last of them shipped avatars over the wire. **What
 remains before the release is the human acceptance run on real phones, the
 release signing key, and a short list of open items.**
 
-Internally, every open line carries a milestone label (`→v0.1` / `→v0.2` /
-`→v0.3` / `→v1.0` / `→post-v1`), so the split below is checked against the
-backlog name by name instead of inferred.
+**The project goes public with the beta `v0.1.0`** (decision of 2026-12-29):
+the source on GitHub first, then a signed APK in GitHub Releases. The beta
+collects no statistics. An app store comes later, if at all.
 
-There is no git remote and no public repository yet, and that is a decision
-rather than an omission: the project goes public when its basic quality is
-something to stand behind. **This paragraph owns that fact**; its discriminator
-is `git remote -v` (empty on 2026-09-01). The day it stops being empty, every
-document repeating it turns false at once, so the push checklist includes
-`grep -rn 'git remote\|no public repository\|CI will run' *.md docs/` and
-fixing what that lists — starting here.
-
-Honest limits as of today: no external audit, no published build, no field
+Honest limits as of today: no external audit, no field
 validation beyond the author's own phones, and group traffic distinguishable from one-to-one traffic — by the
 frame class in byte `[0]`, not by packet size. The earlier wording here ("by
 packet size alone") was wrong, and it is corrected rather than quietly
@@ -70,10 +61,8 @@ stays visible is listed in `SECURITY.md`.
 ## Milestones
 
 **Sequencing decision (2026-08-19):** publication comes *after* basic quality
-confidence, not before it (the state of the remote itself is stated once,
-above). Releasing a messenger whose users would immediately meet a known
+confidence, not before it. Releasing a messenger whose users would immediately meet a known
 data-loss defect would cost more trust than an early launch could buy.
-The gates that catch regressions run locally in the meantime.
 
 ### v0.1 — Acceptance on the bench
 
@@ -109,15 +98,15 @@ in the loop.*
 
 ### v0.2 — Basic quality
 
-*Goal: enough confidence that the thing is correct to consider showing it to
-other people. This is the milestone that gates publication.*
+*Goal: enough confidence that the thing is correct to recommend it beyond a
+beta. Until 2026-12-29 this milestone gated publication; the beta now comes
+first, because what is left here needs people who use the app.*
 
 - **A local pre-push gate** — written and in place: `.githooks/pre-push` runs
   `scripts/gate.sh rust` (`fmt`, module check, SPDX headers, task files,
   licenses, secret scan, `clippy -D warnings`, `test --workspace`), then
-  `scripts/gate.sh supply`. It has never fired: `git remote -v` is
-  empty, so the hook waits on exactly the remote CI waits on. What is left of
-  this item is `.github/workflows/**` (`PROD-CI-GATE`), not the local gate.
+  `scripts/gate.sh supply`. CI calls
+  the same script (`.github/workflows/gate.yml`).
 - **Supply-chain checks locally** — partly done. `deny.toml` is in place and
   `scripts/gate.sh deny` / `supply` run `cargo deny` and the Maven CVE check;
   the secret scan runs on every commit, and `.gitleaks.toml` is verified to
@@ -220,9 +209,7 @@ other people. This is the milestone that gates publication.*
 - ~~**`PREKEY-ROTATION`**~~ — **done**: signed prekeys rotate on a periodic
   tick (`docs/spec/prekey-rotation.md`).
 
-### v1.0 — Audited, proven, and released
-
-*Only at this point does the project become public.*
+### v1.0 — Audited, proven, and out of beta
 
 - ~~**`AUDIT-PRE-RELEASE`**~~ — **done internally** (October 2026): supply chain,
   a fuzz smoke run of the wire parsers, an `unsafe`/panic sweep, the threat model. The
@@ -232,9 +219,8 @@ other people. This is the milestone that gates publication.*
   convergence measured on real devices rather than in the simulator.
 - ~~**`WIRE-CRYPTO-2` remainder**~~ — **done**: the hybrid post-quantum suite
   verified between two phones on 2026-12-20, one-to-one conversations only.
-- **Publication** — a git remote (`OPS-1`, also the answer to the current
-  bus-factor risk of a repository that exists on one machine), CI running the
-  same gate contributors run, and a first tagged release.
+- **A release that is not a beta** — what the beta's users found is fixed or
+  named in `docs/known-issues.md`.
 
 ### After 1.0
 
