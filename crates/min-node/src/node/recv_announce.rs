@@ -70,12 +70,12 @@ pub(super) async fn on_propagation_node_chosen<T: Transport>(
     let node = env.config.propagation.node_dest();
     tracing::info!(chosen = node.is_some(), "TASK-929: storage node changed");
     state.link_pq.settings.own_node = node;
-    if node_path_is_live(env, state) {
-        state
-            .propagation
-            .sync_debt
-            .neighbour_came(tokio::time::Instant::now());
-    } else {
+    let running = state.client_legs.is_syncing() || !state.propagation.sync_links.is_empty();
+    state
+        .propagation
+        .sync_debt
+        .node_chosen(tokio::time::Instant::now(), running);
+    if !node_path_is_live(env, state) {
         state.propagation.node_path_requested = false;
         request_node_path_at_start(env, transport, state).await;
     }

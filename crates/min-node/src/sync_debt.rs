@@ -256,6 +256,21 @@ impl SyncDebt {
         self.neighbour_pull_at = Some(at);
     }
 
+    /// TASK-929: another node keeps the mailbox from now on. What the last
+    /// one earned goes with it: its refusals, its pause, its pace. The new
+    /// one is owed a pull [`NEIGHBOUR_PULL_DELAY`] from `now`; a sync with
+    /// the last one, `running` still, leaves it owed however it ends.
+    pub fn node_chosen(&mut self, now: Instant, running: bool) {
+        let at = now + NEIGHBOUR_PULL_DELAY;
+        *self = Self {
+            owed: true,
+            next_at: (!running).then_some(at),
+            session_cue: running.then_some(at),
+            neighbour_cue: running.then_some(at),
+            ..Self::default()
+        };
+    }
+
     /// TASK-824: the node refused this client for good ("you are not
     /// served here"). No attempt starts while [`Self::held`] is asked with
     /// the same `mark`; the sync stays owed for when it changes.
@@ -383,6 +398,35 @@ mod tests {
         for s in [0, 60, ONLINE_PULL_EVERY.as_secs() - 1] {
             assert!(!debt.poll(now + Duration::from_secs(s), true));
         }
+    }
+
+    /// TASK-929: a busy node's "come back in 18 hours" and a refusal for
+    /// good are the last node's, not the chosen one's. A sync still running
+    /// with the last one does not pay the new one's pull.
+    #[test]
+    fn a_chosen_node_owes_nothing_to_the_last_one() {
+        let now = Instant::now();
+        let soon = now + NEIGHBOUR_PULL_DELAY;
+        let mut busy = SyncDebt::default();
+        busy.started(now);
+        busy.refused_until(now, Duration::from_secs(65_535));
+        assert!(busy.held(soon, None), "scene: the last node holds us off");
+        busy.node_chosen(now, false);
+        assert!(!busy.held(now, None));
+        assert!(!busy.poll(now, true));
+        assert!(busy.poll(soon, true));
+
+        let mut barred = SyncDebt::default();
+        barred.refused_for_good([1; 32]);
+        barred.node_chosen(now, false);
+        assert!(!barred.held(now, None));
+
+        let mut running = SyncDebt::default();
+        running.started(now);
+        running.node_chosen(now, true);
+        running.finished();
+        assert!(!running.poll(now, true));
+        assert!(running.poll(soon, true));
     }
 
     /// TASK-761: online, a finished sync is followed by one pull a period
