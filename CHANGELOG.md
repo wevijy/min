@@ -26,6 +26,7 @@ a user or a packager would care about.
 - `deploy/release.sh` builds the node for x86_64 and ARM from one commit in one run and signs both together.
 
 ### Fixed
+- A message left on a storage node for a contact who meanwhile reinstalled the app from a backup is sent again once they are back; before, it was lost without a word.
 
 - After a contact restores Min from a backup, read marks, reactions and the profile photo you send reach them again; they were resent without end and never opened.
 - While Min is locked, a profile photo waiting for a contact no longer makes the phone ask the network for that contact every few seconds all night; it drained the battery.

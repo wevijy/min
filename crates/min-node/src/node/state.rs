@@ -221,6 +221,8 @@ pub(super) struct DeliveryState {
     /// ([`super::delivery::redrive_sent_on_replaced_link`]) or a new one is
     /// established.
     pub(super) relinked_from: HashMap<[u8; ADDRESS_LEN], [u8; min_packet::LINK_ID_LEN]>,
+    /// TASK-922: peers that came back to letters of ours on the node.
+    pub(super) node_letters: super::node_letters::NodeLetters,
 }
 
 /// TASK-379: one step of [`WireClock`], the clock's own resolution.

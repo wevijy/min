@@ -616,6 +616,7 @@ fn bind_restored_session(
         Ok(()) => {
             // PKT-F19: see Established on the initiator's path.
             redrive_after_session_up(&state.store, peer_dest, clock.unix_ms_i64());
+            state.delivery.node_letters.note_session_up(peer_dest);
             if let Some(old) = replaced {
                 redrive_sent_on_replaced_link(&state.store, peer_dest, &old, clock.unix_ms_i64());
             }

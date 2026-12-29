@@ -1445,3 +1445,55 @@ fn an_older_card_does_not_roll_the_prekey_back() {
         "the older card rolled the prekey back"
     );
 }
+
+/// TASK-922: a prekey issued before the held one retires means the owner
+/// lost the held slot, and a letter on the node under it goes again. The
+/// slot issued on time by an ordinary rotation leaves the letter there: the
+/// owner still opens the old one. Part B and a scanned card alike.
+#[test]
+fn a_prekey_issued_early_returns_the_letters_of_the_lost_one() {
+    use min_ratchet::prekey_rotation::PREKEY_ROTATION_PERIOD_SECS;
+    use min_store::outbox::Status;
+
+    for (issued_after, by_card, want) in [
+        (3600, false, Status::InFlight),
+        (3600, true, Status::InFlight),
+        (PREKEY_ROTATION_PERIOD_SECS, false, Status::StoredOnNode),
+        (PREKEY_ROTATION_PERIOD_SECS, true, Status::StoredOnNode),
+    ] {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        let mut p = bound_peer(&store, &mut table);
+        let now_ms = NOW_MS + (issued_after * 1000) as i64;
+        let bind = |p: &Peer, spk: &PrekeyPublic| {
+            bind_verified_part_b(
+                &part_b_of(p, spk, [0x5A; FRESHNESS_LEN]),
+                p.dest.hash,
+                &NO_CHALLENGE,
+                &table,
+                &store,
+                now_ms,
+            )
+            .unwrap();
+        };
+        bind(&p, &p.spk);
+        let letter = store.outbox_insert(p.dest.hash, b"hi", now_ms - 1).unwrap();
+        store
+            .outbox_promote_to_in_flight_until(letter, now_ms)
+            .unwrap();
+        assert!(store.outbox_mark_stored_on_node(letter).unwrap());
+        let status = || store.outbox_get(letter).unwrap().unwrap().status;
+        // The same prekey again says nothing.
+        bind(&p, &p.spk);
+        assert_eq!(status(), Status::StoredOnNode, "control");
+
+        p.spk = OfflinePrekeyStore::new(T0 + issued_after).current();
+        if by_card {
+            bind_verified_intro_card(&p.card(""), &store, now_ms).unwrap();
+        } else {
+            bind(&p, &p.spk);
+        }
+        assert_eq!(held_prekey(&store, &p), Some(stored(&p.spk)), "scene");
+        assert_eq!(status(), want, "after {issued_after} s, card {by_card}");
+    }
+}

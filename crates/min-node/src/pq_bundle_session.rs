@@ -883,7 +883,54 @@ pub fn bind_verified_part_b(
             prekey: Some(stored_prekey(&prekey)),
         })
         .map_err(|e| BundleBindError::Store(e.to_string()))?;
+    let held = row.and_then(|r| r.prekey);
+    return_letters_of_lost_slot(store, peer, held.as_ref(), &prekey, now_ms);
     Ok(checked)
+}
+
+/// TASK-922: whether `new`, the prekey `peer` vouches for now, was issued
+/// while the slot of `held` was still current. A node issues a slot when the
+/// one before it retires, so an earlier one means that the slot is gone: the
+/// peer came back from a backup, which carries no slots, or lost them any
+/// other way. Both times are of the peer's clock. (A peer whose clock was put
+/// back also reissues early and still opens the old slot; its letters come
+/// twice and the copies are dropped.)
+fn slot_lost(held: &PeerPrekey, new: &SignedPrekey) -> bool {
+    held.x25519_pub != new.x25519_pub
+        && held
+            .valid_until
+            .checked_add(PREKEY_ROTATION_PERIOD_SECS)
+            .is_some_and(|next_retires| new.valid_until < next_retires)
+}
+
+/// TASK-922: a letter on the storage node written before this is past the
+/// queue's default term and is left alone.
+pub(crate) fn letters_on_node_since(now_ms: i64) -> i64 {
+    let term_ms = i64::try_from(crate::config::DEFAULT_OUTBOX_QUEUE_TTL_SECS * 1000)
+        .expect("a week of ms fits");
+    now_ms.saturating_sub(term_ms)
+}
+
+/// TASK-922: `peer` lost the slot of `held`, so the letters waiting for it on
+/// the storage node under that slot open for nobody: send them again.
+fn return_letters_of_lost_slot(
+    store: &min_store::Store,
+    peer: [u8; ADDRESS_LEN],
+    held: Option<&PeerPrekey>,
+    new: &SignedPrekey,
+    now_ms: i64,
+) {
+    if !held.is_some_and(|held| slot_lost(held, new)) {
+        return;
+    }
+    match store.outbox_return_from_node(peer, letters_on_node_since(now_ms), now_ms) {
+        Ok(rows) => info!(
+            peer = %hex::encode(peer),
+            rows,
+            "TASK-922: the peer lost the key it was written to — its letters on the node go again"
+        ),
+        Err(e) => warn!(error = %e, "TASK-922: letters on the node not sent again"),
+    }
 }
 
 /// What [`bind_verified_part_b`] checked: enough for the caller to keep the
@@ -1203,10 +1250,11 @@ pub fn bind_verified_intro_card(
     // TASK-587 item 9: an older card does not roll the prekey back — the
     // same rule as part B's `Rollback`, but the card itself still binds.
     let held = row.and_then(|r| r.prekey);
-    let prekey = match held {
-        Some(held) if held.valid_until >= prekey.valid_until => held,
+    let kept = match &held {
+        Some(held) if held.valid_until >= prekey.valid_until => held.clone(),
         _ => stored_prekey(&prekey),
     };
+    let replaced = kept.x25519_pub == prekey.x25519_pub;
     store
         .known_dest_upsert(&min_store::known_dest::KnownDest {
             dest_hash,
@@ -1214,9 +1262,12 @@ pub fn bind_verified_intro_card(
             next_hop,
             hops,
             last_seen_ms: now_ms,
-            prekey: Some(prekey),
+            prekey: Some(kept),
         })
         .map_err(|e| IntroCardError::Store(e.to_string()))?;
+    if replaced {
+        return_letters_of_lost_slot(store, dest_hash, held.as_ref(), &prekey, now_ms);
+    }
 
     Ok(IntroCardBound {
         dest_hash,

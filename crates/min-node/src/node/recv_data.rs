@@ -525,6 +525,7 @@ pub(super) async fn on_link_data<T: Transport>(
                 );
                 // TASK-336: the message is on the node; its file follows.
                 if let Some(outbox_id) = stored {
+                    state.delivery.node_letters.note_stored();
                     super::file_put::on_message_stored(outbox_id, clock, events_tx, state);
                 }
             }

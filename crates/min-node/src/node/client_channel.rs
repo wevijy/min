@@ -562,6 +562,7 @@ pub(super) async fn start_chat<T: Transport>(
             Ok(()) => {
                 // PKT-F19: see Established on the initiator path.
                 redrive_after_session_up(&state.store, peer_dest, clock.unix_ms_i64());
+                state.delivery.node_letters.note_session_up(peer_dest);
                 // TASK-712: the session a relink of ours took off a dead Link.
                 if let Some(old) = state.delivery.relinked_from.remove(&peer_dest) {
                     redrive_sent_on_replaced_link(

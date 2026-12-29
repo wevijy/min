@@ -6,6 +6,11 @@
 
 use super::*;
 
+/// TASK-922: the unread letters to `?1` on the storage node, written after
+/// `?2`.
+const LETTERS_ON_NODE: &str = "dest_hash = ?1 AND status = 'stored_on_node' \
+     AND created_at_ms > ?2 AND read_at_ms IS NULL";
+
 impl Store {
     /// Resurrect: reset `in_flight` rows back to `pending`,
     /// setting `next_attempt_at_ms = now_ms` (ready for replay immediately).
@@ -306,6 +311,51 @@ impl Store {
             )
             .optional()?;
         Ok(id)
+    }
+
+    /// TASK-922: the storage node holds these letters to `dest_hash` sealed
+    /// to a key their reader lost, so nobody will open them: they go back in
+    /// flight, due at `now_ms`, and the delivery tick sends them again. Only
+    /// rows created after `created_after_ms` (an older one has outlived the
+    /// queue, and the tick would call it undelivered although it may have
+    /// been read before the loss) and not read since. A letter the reader did
+    /// open before is a copy it drops by `msg_hash`. An own message counts its
+    /// attempts anew, so the direct path is tried before the node; a signed
+    /// row keeps them, since only the hand-off to the node carries it.
+    /// Returns the number of rows. Plain columns ⇒ works with locked-Store.
+    pub fn outbox_return_from_node(
+        &self,
+        dest_hash: [u8; ADDRESS_LEN],
+        created_after_ms: i64,
+        now_ms: i64,
+    ) -> Result<usize> {
+        let n = self.conn.execute(
+            &format!(
+                "UPDATE outbox SET status = 'in_flight', next_attempt_at_ms = ?3, \
+                 attempts = CASE WHEN payload_kind = ?4 THEN attempts ELSE 1 END \
+                 WHERE {LETTERS_ON_NODE}"
+            ),
+            params![
+                &dest_hash[..],
+                created_after_ms,
+                now_ms,
+                PAYLOAD_KIND_SIGNED_LXMF
+            ],
+        )?;
+        Ok(n)
+    }
+
+    /// TASK-922: whether [`Store::outbox_return_from_node`] would find any.
+    pub fn outbox_has_letters_on_node(
+        &self,
+        dest_hash: [u8; ADDRESS_LEN],
+        created_after_ms: i64,
+    ) -> Result<bool> {
+        Ok(self.conn.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM outbox WHERE {LETTERS_ON_NODE})"),
+            params![&dest_hash[..], created_after_ms],
+            |r| r.get(0),
+        )?)
     }
 
     /// MSGR-DELIVERY: does the peer have unacknowledged messages? Needed by the

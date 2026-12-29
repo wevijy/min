@@ -1507,6 +1507,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                 crate::propagation::UploadVerdict::Accepted,
             );
             if let Some(outbox_id) = stored {
+                state.delivery.node_letters.note_stored();
                 super::file_put::on_message_stored(outbox_id, clock, events_tx, state);
             }
         }

@@ -73,6 +73,7 @@ mod link_route;
 mod metrics;
 mod nearby;
 mod neighbour_announce;
+mod node_letters;
 mod opportunistic;
 mod outgoing_rows;
 mod owed;
@@ -1245,6 +1246,7 @@ pub async fn node_loop<T: Transport>(
             neighbour_redrive_at: None,
             owed_receipts_asked_at: None,
             relinked_from: HashMap::new(),
+            node_letters: Default::default(),
         },
         device: DeviceState {
             background_delivery,

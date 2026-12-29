@@ -288,6 +288,7 @@ pub(super) fn fit_prekey(
 /// to the owner directly; the cache is not asked (step 4c) — ends a dead SPK
 /// suspicion.
 pub(super) fn note_part_b_from_owner(peer: [u8; ADDRESS_LEN], state: &mut NodeLoopState) {
+    state.delivery.node_letters.note_checked(peer);
     if let Some(prekey) = state.store.known_dest_prekey(peer).ok().flatten() {
         state.pairs.proofs.note_part_b(&peer, &prekey.x25519_pub);
     }
@@ -335,36 +336,48 @@ pub(super) async fn drive_bundle_wait<T: Transport>(
         if release_bundle_wait(peer, me, transport, events_tx, now_ms, state).await {
             continue;
         }
-        if state.bundles.bundle_pulls.values().any(|p| p.peer == peer) {
-            continue;
-        }
-        // The owner said "busy": it is asked again only when it said so (TASK-170 (e)).
-        if state.bundles.bundle_relay.is_owner_busy(&peer, now) {
-            continue;
-        }
-        let (identity, want) = match pq_readiness(&peer, &state.paths.path_table, &state.store) {
-            PqReadiness::Bound(identity) => {
-                if !crate::pq_bundle_session::serves_prekey(&peer, &identity) {
-                    continue;
-                }
-                (identity, PqBundleWant::Prekey)
-            }
-            PqReadiness::NeedsBundle(core) => (core, PqBundleWant::Verify),
-            PqReadiness::Unknown => continue,
-        };
-        let noted = note_prekey_intent(&state.store, peer, PullIntent::ToSend);
-        initiate_bundle_pull(
-            peer,
-            identity,
-            want,
-            noted,
-            transport,
-            &state.bundles.bundle_relay,
-            &mut state.bundles.bundle_pulls,
-            &mut state.rendezvous,
-            events_tx,
-        )
-        .await;
+        ask_for_part_b(peer, now, transport, events_tx, state).await;
     }
     bundle_relay::ask_storage_node(now, transport, events_tx, state).await;
+}
+
+/// Pull part B of `peer` from the peer itself, unless a pull of it runs, it
+/// said "busy" or it serves none.
+pub(super) async fn ask_for_part_b<T: Transport>(
+    peer: [u8; ADDRESS_LEN],
+    now: tokio::time::Instant,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    if state.bundles.bundle_pulls.values().any(|p| p.peer == peer) {
+        return;
+    }
+    // The owner said "busy": it is asked again only when it said so (TASK-170 (e)).
+    if state.bundles.bundle_relay.is_owner_busy(&peer, now) {
+        return;
+    }
+    let (identity, want) = match pq_readiness(&peer, &state.paths.path_table, &state.store) {
+        PqReadiness::Bound(identity) => {
+            if !crate::pq_bundle_session::serves_prekey(&peer, &identity) {
+                return;
+            }
+            (identity, PqBundleWant::Prekey)
+        }
+        PqReadiness::NeedsBundle(core) => (core, PqBundleWant::Verify),
+        PqReadiness::Unknown => return,
+    };
+    let noted = note_prekey_intent(&state.store, peer, PullIntent::ToSend);
+    initiate_bundle_pull(
+        peer,
+        identity,
+        want,
+        noted,
+        transport,
+        &state.bundles.bundle_relay,
+        &mut state.bundles.bundle_pulls,
+        &mut state.rendezvous,
+        events_tx,
+    )
+    .await;
 }

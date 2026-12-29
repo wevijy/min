@@ -236,6 +236,7 @@ mod queue1_blocked_send_drops {
                 neighbour_redrive_at: None,
                 owed_receipts_asked_at: None,
                 relinked_from: Default::default(),
+                node_letters: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -1235,6 +1236,7 @@ mod node_helper_tests {
                 neighbour_redrive_at: None,
                 owed_receipts_asked_at: None,
                 relinked_from: Default::default(),
+                node_letters: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -5800,6 +5802,7 @@ mod delivery_tick_establish_tests {
                 neighbour_redrive_at: None,
                 owed_receipts_asked_at: None,
                 relinked_from: Default::default(),
+                node_letters: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -6303,6 +6306,7 @@ mod prekey_rotation_tick_tests {
                 neighbour_redrive_at: None,
                 owed_receipts_asked_at: None,
                 relinked_from: Default::default(),
+                node_letters: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -6728,6 +6732,7 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
                 neighbour_redrive_at: None,
                 owed_receipts_asked_at: None,
                 relinked_from: Default::default(),
+                node_letters: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,

@@ -2193,3 +2193,58 @@ fn a_frame_written_after_delivery_does_not_come_back() {
         "control: on a node"
     );
 }
+
+/// TASK-922: letters on the node under a key their reader lost go back in
+/// flight, and only they: not another peer's, not one past the queue's term,
+/// not one already read, not one delivered.
+#[test]
+fn letters_of_a_lost_key_return_from_the_node() {
+    let store = Store::open_in_memory().unwrap();
+    let peer = [1; ADDRESS_LEN];
+    let on_node = |dest, created_at_ms| {
+        let id = store.outbox_insert(dest, b"hi", created_at_ms).unwrap();
+        store.outbox_promote_to_in_flight_until(id, 31_000).unwrap();
+        store.outbox_reschedule_unacked(id, 32_000).unwrap();
+        assert!(store.outbox_mark_stored_on_node(id).unwrap());
+        id
+    };
+    let letter = on_node(peer, 10_000);
+    let others = on_node([2; ADDRESS_LEN], 10_000);
+    let old = on_node(peer, 1_000);
+    let read = on_node(peer, 10_000);
+    store.outbox_set_lxmf_timestamp(read, 5.0).unwrap();
+    assert_eq!(store.outbox_mark_read_to(peer, 5.0, 11_000).unwrap(), 1);
+    let signed = on_node(peer, 10_000);
+    store
+        .outbox_update_payload(signed, b"signed", PayloadKind::SignedLxmf)
+        .unwrap();
+    let attempts = |id| store.outbox_get(id).unwrap().unwrap().attempts;
+    assert_eq!((attempts(letter), attempts(signed)), (2, 2), "scene");
+    let waiting = |since| store.outbox_has_letters_on_node(peer, since).unwrap();
+    assert!(waiting(1_000));
+    assert!(!waiting(10_000), "past the term");
+
+    assert_eq!(
+        store.outbox_return_from_node(peer, 1_000, 50_000).unwrap(),
+        2
+    );
+
+    for (id, want) in [
+        (letter, Status::InFlight),
+        (signed, Status::InFlight),
+        (others, Status::StoredOnNode),
+        (old, Status::StoredOnNode),
+        (read, Status::StoredOnNode),
+    ] {
+        assert_eq!(store.outbox_get(id).unwrap().unwrap().status, want);
+    }
+    assert_eq!((attempts(letter), attempts(signed)), (1, 2));
+    assert!(!waiting(1_000), "none left but the old and the read");
+    let due: Vec<i64> = store
+        .outbox_due_unacked(50_000, 10)
+        .unwrap()
+        .iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(due, [letter, signed], "due at once");
+}

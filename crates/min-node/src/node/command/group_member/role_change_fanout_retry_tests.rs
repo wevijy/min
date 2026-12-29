@@ -178,6 +178,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
             neighbour_redrive_at: None,
             owed_receipts_asked_at: None,
             relinked_from: HashMap::new(),
+            node_letters: Default::default(),
         },
         device: crate::node::DeviceState {
             background_delivery: false,
