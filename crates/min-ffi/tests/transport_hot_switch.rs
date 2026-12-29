@@ -511,3 +511,51 @@ fn removing_a_tcp_node_keeps_the_node_running() {
     });
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Asks for the mail and returns why there was no node to ask.
+async fn no_node_reason(api: &NodeApi) -> String {
+    api.sync_propagation().await.expect("the node runs");
+    let seen = wait_for(
+        api,
+        |e| matches!(e, NodeEvent::PropagationSyncState { state, .. } if state == "no_node"),
+    )
+    .await;
+    match seen.last() {
+        Some(NodeEvent::PropagationSyncState { reason, .. }) => reason.clone(),
+        other => panic!("not a sync state: {other:?}"),
+    }
+}
+
+/// TASK-929: the storage node chosen on a running node reaches it without a
+/// restart, and so does the choice of none. The node chosen here is never
+/// heard, so the reason of the refusal tells the two apart.
+#[test]
+fn the_storage_node_is_chosen_and_dropped_on_a_running_node() {
+    let dir = temp_dir("mail-node");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x11u8; 32])).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
+
+    runtime().block_on(async {
+        // Not running: nothing to tell, and not an error.
+        api.apply_propagation_node().await.expect("no node runs");
+        api.start_combined("alice".into(), vec![], false, true, None, "delivery".into())
+            .await
+            .expect("start_combined");
+        let unset = no_node_reason(&api).await;
+
+        api.set_propagation_node_hex(Some("5e".repeat(ADDRESS_LEN)));
+        assert_eq!(
+            no_node_reason(&api).await,
+            unset,
+            "control: set, not applied"
+        );
+        api.apply_propagation_node().await.expect("applied");
+        assert_ne!(no_node_reason(&api).await, unset, "the choice reached it");
+
+        api.set_propagation_node_hex(None);
+        api.apply_propagation_node().await.expect("applied");
+        assert_eq!(no_node_reason(&api).await, unset, "no node is chosen");
+        api.stop().await.expect("stop");
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}

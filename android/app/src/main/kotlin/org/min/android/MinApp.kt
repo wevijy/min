@@ -620,14 +620,20 @@ class MinApp : Application() {
     /**
      * Hex destination hash of the propagation node (Step 4.5 Phase 5). META-1: sealed
      * in prefs and handed to the core through `set_propagation_node_hex`, not
-     * written to `config.toml` — the file sits on disk in the clear. The core
-     * applies it on the next `start_*`; blank → propagation off.
+     * written to `config.toml` — the file sits on disk in the clear. A running
+     * node is told at once (TASK-929): the network switches do not restart it.
+     * Blank → propagation off.
      */
     var propagationNodeHex: String?
         get() = scalarPrefs.getString(KEY_PROP_NODE)
         set(value) {
             putSealed(KEY_PROP_NODE, value)
-            _nodeApi?.setPropagationNodeHex(value)
+            val api = _nodeApi ?: return
+            api.setPropagationNodeHex(value)
+            sec9Scope.launch {
+                runCatching { api.applyPropagationNode() }
+                    .onFailure { Timber.w(it, "applyPropagationNode failed") }
+            }
         }
 
     /**

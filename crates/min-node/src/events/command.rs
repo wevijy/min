@@ -170,6 +170,14 @@ pub enum NodeCommand {
         /// The limits to apply.
         limits: crate::file_policy::FileLimits,
     },
+    /// TASK-929: the storage node the user chose, or `None` for none, in place
+    /// of `[propagation] node_dest_hex`. The app switches it on a running node,
+    /// so the choice must not wait for the next start. Intercepted in
+    /// `node_loop`, which holds the config.
+    SetPropagationNode {
+        /// The node's propagation destination.
+        node: Option<[u8; min_identity::ADDRESS_LEN]>,
+    },
     /// TASK-333: the user asked for a referenced file — a tap on the
     /// download button, or "continue" on a slow one (`accept_slow`). The
     /// pull starts at the next tick, from where it stopped. Intercepted in

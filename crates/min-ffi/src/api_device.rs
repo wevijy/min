@@ -170,6 +170,33 @@ impl NodeApi {
         Ok(())
     }
 
+    /// TASK-929: hand the storage node the app chose
+    /// ([`Self::set_propagation_node_hex`]) to the running node. Transports
+    /// switch without a restart (TASK-477, TASK-613), so no `start_*` follows
+    /// the choice and nothing else would tell the node. Without a node running
+    /// there is nothing to do: the next start reads the choice.
+    pub async fn apply_propagation_node(&self) -> Result<(), FfiError> {
+        let path = self.config_dir.join(NODE_CONFIG_FILE);
+        let (config, _) = tokio::task::spawn_blocking(move || Self::load_config_reporting(&path))
+            .await
+            .map_err(|e| FfiError::Io(format!("apply_propagation_node join: {e}")))?;
+        let guard = self.state.lock().await;
+        // Read under the lock: a start that held it took the choice as it was.
+        let node = self.with_app_overrides(config).propagation.node_dest();
+        if let Some(state) = guard.as_ref() {
+            state
+                .commands_tx
+                .try_send(CoreCommand::SetPropagationNode { node })
+                .map_err(|e| match e {
+                    mpsc::error::TrySendError::Full(_) => {
+                        FfiError::Transport("command buffer full".to_string())
+                    }
+                    mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+                })?;
+        }
+        Ok(())
+    }
+
     /// MSGR-PROFILE: update the self status in the live announce `app_data`.
     /// Fire-and-forget, modeled on `set_background_delivery`: the command
     /// is intercepted in `node_loop`, rebuilds `announce_app_data`, and

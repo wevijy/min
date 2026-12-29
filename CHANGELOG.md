@@ -35,6 +35,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- "Keep my mail here" on a node works at once. It used to be saved but had no effect until Min was restarted: messages for someone offline were not left on the node, and waiting ones were not collected.
 - The recovery phrase screen says what a new phone needs: the phrase, the password and the backup file. It used to promise that the phrase was enough.
 - An empty chat with someone far away says that a common node is needed, instead of promising that the message leaves when they come online.
 - The question about working in the background comes with the first contact, not over the empty first screen.

@@ -47,6 +47,40 @@ pub(super) async fn request_node_path_at_start<T: Transport>(
     .await;
 }
 
+/// Whether our propagation node was heard in this session: a path only loaded
+/// from disk has no `announce_wire`.
+pub(super) fn node_path_is_live(env: &LoopEnv<'_>, state: &NodeLoopState) -> bool {
+    env.config.propagation.node_dest().is_some_and(|node| {
+        state
+            .paths
+            .path_table
+            .get(&node)
+            .is_some_and(|entry| entry.announce_wire.is_some())
+    })
+}
+
+/// TASK-929: another storage node was chosen, or none, while the node runs.
+/// `env.config` already names it. Its mail is asked for as at start: a node
+/// already heard is due a pull, any other is sought, and its answer starts one.
+pub(super) async fn on_propagation_node_chosen<T: Transport>(
+    env: &LoopEnv<'_>,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let node = env.config.propagation.node_dest();
+    tracing::info!(chosen = node.is_some(), "TASK-929: storage node changed");
+    state.link_pq.settings.own_node = node;
+    if node_path_is_live(env, state) {
+        state
+            .propagation
+            .sync_debt
+            .neighbour_came(tokio::time::Instant::now());
+    } else {
+        state.propagation.node_path_requested = false;
+        request_node_path_at_start(env, transport, state).await;
+    }
+}
+
 /// TASK-598: an address this node seeks a contact on takes one key, the
 /// pair's. `false` — the announce carries another and must not be recorded:
 /// the first key seen for an address is pinned, and whoever saw the path

@@ -187,7 +187,7 @@ internal fun NodesGroup(
             onIncomingLinkTaken()
         }
     }
-    val mail = rememberMailNodeChoice(app, nodeVm)
+    val mail = rememberMailNodeChoice(app)
     val scope = rememberCoroutineScope()
     val now = rememberMinuteClock()
 
@@ -277,8 +277,8 @@ internal fun NodesGroup(
             onConfirm = { mailHere ->
                 offeredLink = null
                 scope.launch {
-                    // The mail node is set before the connect restarts the
-                    // node, which reads it on start.
+                    // The mail node is set first: the connect may be the
+                    // node's start, which reads it.
                     mailNodeChoice(offer.link, mailHere)?.let { mail.save(it) }
                     nodes = addNode(
                         nodes = nodes,

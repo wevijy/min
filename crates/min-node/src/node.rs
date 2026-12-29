@@ -1276,7 +1276,7 @@ pub async fn node_loop<T: Transport>(
     ));
     channel::restore(&events_tx, &mut state);
 
-    let env = LoopEnv {
+    let start_env = LoopEnv {
         clock,
         config: &config,
         delivery_policy,
@@ -1292,7 +1292,7 @@ pub async fn node_loop<T: Transport>(
     // TASK-409: before the drain, which seals the group posts written with
     // the transport off.
     command::rotate_after_restore(clock, &me, &transport, &events_tx, &mut state).await;
-    drain_awaiting_transport_at_startup(&env, &transport, &mut state).await;
+    drain_awaiting_transport_at_startup(&start_env, &transport, &mut state).await;
     // TASK-417: a delete made while the node was not running, or cut short.
     delete::resume(clock, &me, &transport, &events_tx, &mut state).await;
     // TASK-484: a run that died locked left its file key copies; a node that
@@ -1303,7 +1303,14 @@ pub async fn node_loop<T: Transport>(
         seal_held_mirror_under_dek(&me, &state.store, "start");
     }
 
+    // TASK-929: the storage node is chosen while the node runs, so the loop
+    // reads a config of its own.
+    let mut config = config.clone();
     loop {
+        let env = LoopEnv {
+            config: &config,
+            ..start_env
+        };
         let deadline_fut = async {
             match deadline {
                 Some(d) => tokio::time::sleep_until(d).await,
@@ -1566,7 +1573,16 @@ pub async fn node_loop<T: Transport>(
         }
 
         cmd = cmd_fut => {
-            if let Some(command) = cmd {
+            if let Some(NodeCommand::SetPropagationNode { node }) = cmd {
+                if config.propagation.node_dest() != node {
+                    config.propagation.node_dest_hex = node.map(hex::encode);
+                    let env = LoopEnv {
+                        config: &config,
+                        ..start_env
+                    };
+                    recv_announce::on_propagation_node_chosen(&env, &transport, &mut state).await;
+                }
+            } else if let Some(command) = cmd {
                 // TASK-170 4g: an unlock owes the store the epoch issued while
                 // it was locked, and the rotation that waited for it.
                 let unlocking = matches!(command, NodeCommand::DekUnlock { .. });
@@ -1639,13 +1655,7 @@ pub async fn node_loop<T: Transport>(
                     // Only with a live path: without one the node's
                     // announce opens it and starts the sync by itself.
                     // TASK-818: it also ends the pause of a failed sync.
-                    if env.config.propagation.node_dest().is_some_and(|node| {
-                        state
-                            .paths
-                            .path_table
-                            .get(&node)
-                            .is_some_and(|entry| entry.announce_wire.is_some())
-                    }) {
+                    if recv_announce::node_path_is_live(&env, &state) {
                         state
                             .propagation
                             .sync_debt

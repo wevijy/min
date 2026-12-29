@@ -16,7 +16,6 @@ import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.NodePing
-import org.min.android.service.NodeViewModel
 import org.min.android.ui.chat.Age
 import org.min.android.ui.chat.ageText
 
@@ -27,7 +26,6 @@ import org.min.android.ui.chat.ageText
  */
 internal class MailNodeChoice(
     private val app: MinApp,
-    private val nodeVm: NodeViewModel,
     private val scope: CoroutineScope,
 ) {
     var chosen by mutableStateOf<String?>(null)
@@ -37,29 +35,24 @@ internal class MailNodeChoice(
         chosen = withContext(Dispatchers.IO) { app.propagationNodeHex }
     }
 
-    /** Saved without a restart, for a caller that restarts the node itself. */
+    /** My mail is kept on [id], or on no node ([id] null); a running node hears it at once. */
     suspend fun save(id: String?) {
         chosen = id
         withContext(Dispatchers.IO) { app.propagationNodeHex = id }
     }
 
-    /** My mail is kept on [id], or on no node ([id] null); the node restarts to read it. */
+    /** [save] for a tap. */
     fun keepOn(id: String?) {
-        scope.launch {
-            save(id)
-            // `start_combined` rereads config.toml.
-            val ui = nodeVm.state.value
-            if (ui.wifiOn || ui.bleOn || ui.tcpOn) nodeVm.transport.setTransport(wifi = ui.wifiOn, ble = ui.bleOn)
-        }
+        scope.launch { save(id) }
     }
 
     fun isChosen(id: String?) = id != null && chosen?.equals(id, ignoreCase = true) == true
 }
 
 @Composable
-internal fun rememberMailNodeChoice(app: MinApp, nodeVm: NodeViewModel): MailNodeChoice {
+internal fun rememberMailNodeChoice(app: MinApp): MailNodeChoice {
     val scope = rememberCoroutineScope()
-    val choice = remember { MailNodeChoice(app, nodeVm, scope) }
+    val choice = remember { MailNodeChoice(app, scope) }
     LaunchedEffect(choice) { choice.load() }
     return choice
 }

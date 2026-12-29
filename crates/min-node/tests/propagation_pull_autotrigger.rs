@@ -34,7 +34,7 @@
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
-use min_node::events::{LinkRole, PropagationSyncStatus};
+use min_node::events::{LinkRole, NodeCommand, PropagationSyncStatus};
 use min_node::{node_loop, NodeContext, NodeEvent};
 use min_store::known_dest::KnownDest;
 use min_store::Store;
@@ -58,6 +58,7 @@ fn envelope_tid(envelope: &[u8]) -> Vec<u8> {
 struct Scene {
     evc_rx: mpsc::Receiver<NodeEvent>,
     evb_rx: mpsc::Receiver<NodeEvent>,
+    b_commands: mpsc::Sender<NodeCommand>,
     cancel_c: CancellationToken,
     cancel_b: CancellationToken,
     jc: tokio::task::JoinHandle<Result<(), std::convert::Infallible>>,
@@ -202,6 +203,7 @@ async fn spawn_scene(
 
     let cancel_b = CancellationToken::new();
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
+    let (b_commands, b_commands_rx) = mpsc::channel::<NodeCommand>(4);
     let ctx_b = NodeContext {
         clock: Default::default(),
         identity_name: "bob".to_string(),
@@ -213,10 +215,10 @@ async fn spawn_scene(
         config: b_config,
         events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
-        // The key difference from propagation_pull_e2e.rs: there is NO command channel.
-        // The sync, if it happens at all, must come up without a single
-        // NodeCommand — otherwise it is not an auto-trigger but the same manual path.
-        commands: None,
+        // The key difference from propagation_pull_e2e.rs: no arm here asks for a
+        // sync. If one happens, it came up by itself; the TASK-929 arms send only
+        // the choice of the node.
+        commands: Some(b_commands_rx),
     };
     tokio::time::sleep(b_start_delay).await;
     let b_client = connect_persistent(&c_addr, None)
@@ -227,6 +229,7 @@ async fn spawn_scene(
     Scene {
         evc_rx,
         evb_rx,
+        b_commands,
         cancel_c,
         cancel_b,
         jc,
@@ -640,4 +643,80 @@ async fn start_sync_is_not_repeated_by_the_nodes_next_announces() {
         "exactly one sync for one start: {seen:?}"
     );
     teardown(scene).await;
+}
+
+/// TASK-929: the storage node is chosen while the client runs, and the client
+/// has never heard that node. The choice alone finds it and collects the mail;
+/// before, it was read only at start, and the switch in the app did nothing
+/// until the process was restarted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_chosen_on_the_run_is_found_and_asked_for_the_mail() {
+    let mut scene = spawn_scene(
+        "live-nopath",
+        false,
+        false,
+        SILENT_NODE_INTERVAL_SECS,
+        AFTER_THE_NODES_FIRST_ANNOUNCE,
+    )
+    .await;
+    let bodies = scene.contents.len();
+    let before = watch_client_syncs(&mut scene, Duration::from_secs(2), None).await;
+    assert_eq!(before.linking, 0, "no node is chosen yet: {before:?}");
+    choose(&scene, Some(scene.node_dest)).await;
+    let seen = watch_client_syncs(&mut scene, START_SYNC_DEADLINE, Some(bodies)).await;
+    assert_eq!(
+        (seen.linking, seen.offered, seen.received),
+        (1, Some((2, 2)), 2),
+        "one sync after the choice must pull both envelopes: {seen:?}"
+    );
+    teardown(scene).await;
+}
+
+/// TASK-929: the same, with the node already heard, as when the app adds a
+/// node and turns "keep my mail here" on later. Its next announce is a refresh
+/// and starts nothing. Turned off again, the client has no node to ask.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_heard_before_the_choice_is_asked_and_then_let_go() {
+    let mut scene = spawn_scene("live-heard", false, false, 1, Duration::ZERO).await;
+    let bodies = scene.contents.len();
+    let before = watch_client_syncs(&mut scene, Duration::from_secs(3), None).await;
+    assert!(before.node_announces > 0, "the node is heard: {before:?}");
+    assert_eq!(before.linking, 0, "no node is chosen yet: {before:?}");
+    choose(&scene, Some(scene.node_dest)).await;
+    let seen = watch_client_syncs(&mut scene, START_SYNC_DEADLINE, Some(bodies)).await;
+    assert_eq!(
+        (seen.linking, seen.offered, seen.received),
+        (1, Some((2, 2)), 2),
+        "one sync after the choice must pull both envelopes: {seen:?}"
+    );
+
+    choose(&scene, None).await;
+    scene
+        .b_commands
+        .send(NodeCommand::SyncPropagation)
+        .await
+        .expect("the client runs");
+    let let_go = async {
+        loop {
+            match scene.evb_rx.recv().await {
+                Some(NodeEvent::PropagationSyncState {
+                    status: PropagationSyncStatus::NoNode { .. },
+                }) => break,
+                Some(_) => continue,
+                None => panic!("B events closed"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), let_go)
+        .await
+        .expect("a sync asked for after the switch is off finds no node");
+    teardown(scene).await;
+}
+
+async fn choose(scene: &Scene, node: Option<[u8; min_identity::ADDRESS_LEN]>) {
+    scene
+        .b_commands
+        .send(NodeCommand::SetPropagationNode { node })
+        .await
+        .expect("the client runs");
 }

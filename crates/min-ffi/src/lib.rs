@@ -902,7 +902,7 @@ impl NodeApi {
     /// META-1: set the delivery (propagation) node hash, overriding
     /// `[propagation] node_dest_hex` of `config.toml`. Blank turns the
     /// offline leg off; `None` drops the override. Applied on the next
-    /// `start_*`.
+    /// `start_*`; [`Self::apply_propagation_node`] hands it to a running node.
     pub fn set_propagation_node_hex(&self, hex: Option<String>) {
         let mut guard = match self.propagation_node_hex.lock() {
             Ok(guard) => guard,

@@ -78,7 +78,7 @@ import uniffi.min_ffi.NodeInstallStep
  */
 @Composable
 fun NodeSetupScreen(nodeVm: NodeViewModel, onBack: () -> Unit, onOpenNode: (String) -> Unit) {
-    val mail = rememberMailNodeChoice(MinApp.from(LocalContext.current), nodeVm)
+    val mail = rememberMailNodeChoice(MinApp.from(LocalContext.current))
     NodeSetupFlow(nodeVm.nodeSetup, mail::isChosen, mail::keepOn, onBack, onOpenNode)
 }
 

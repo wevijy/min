@@ -958,6 +958,7 @@ pub(super) async fn handle_command<T: Transport>(
         | NodeCommand::SetBackgroundDelivery { .. }
         | NodeCommand::SetBackgroundResend { .. }
         | NodeCommand::SetFileLimits { .. }
+        | NodeCommand::SetPropagationNode { .. }
         | NodeCommand::FileDownload { .. }
         | NodeCommand::FilePause { .. }
         | NodeCommand::FileUpload { .. }

@@ -87,7 +87,7 @@ fun NodeScreen(node: String?, nodeVm: NodeViewModel, onBack: () -> Unit, onMoved
         return
     }
     val ui by nodeVm.state.collectAsState()
-    val mail = rememberMailNodeChoice(app, nodeVm)
+    val mail = rememberMailNodeChoice(app)
     val active = node in ui.activeNodes
     val linked = node in rememberLinkedNodes(ui.activeNodes, ui.peers)
     // Measured when the page opens and when the link comes up or goes.
