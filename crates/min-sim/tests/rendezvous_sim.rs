@@ -2107,7 +2107,6 @@ async fn a_copy_restored_twice_finds_its_contact_both_times() {
         (AfterRestore::OtherFirst, (1, 1)),
     ] {
         let got = restored_round(after, 3).await;
-        println!("TASK-918 {after:?}: {got:?}");
         assert_eq!(
             got,
             vec![texts; 3],
