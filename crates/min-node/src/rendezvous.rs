@@ -1217,8 +1217,8 @@ impl Rendezvous {
     /// answer is the news ([`Rendezvous::found`]). Unlike
     /// [`Rendezvous::seek_for_packet`] an address answered for in this
     /// period is asked again: the answer told where the contact was, not
-    /// that it still is. `None` when the pair has no secret or a request
-    /// younger than `in_flight` is out.
+    /// that it still is. `None` when the pair has no secret, or a request or
+    /// an answer younger than `in_flight` is there.
     pub fn seek_for_news(
         &mut self,
         peer: &[u8; ADDRESS_LEN],
@@ -1229,6 +1229,14 @@ impl Rendezvous {
         let secret = &self.secrets.get(peer)?.current;
         let period = self.period_to(peer)?;
         let addr = memo_addr(&self.memo, secret, peer, period);
+        // TASK-920: the answer took the request out of `sought`.
+        if self
+            .reached
+            .get(&addr)
+            .is_some_and(|at| now.duration_since(*at) < in_flight)
+        {
+            return None;
+        }
         let for_link = match self.sought.get(&addr) {
             Some(sought) if sought.in_flight(now, in_flight) => return None,
             // A Link's request that got no answer keeps its claim on one.
@@ -1680,6 +1688,22 @@ mod tests {
         assert!(bob.just_found(&ALICE, IN_FLIGHT).is_some());
         bob.unproved(&ALICE);
         assert_eq!(bob.just_found(&ALICE, IN_FLIGHT), None, "unproved");
+    }
+
+    /// TASK-920: a contact that answered a moment ago is not asked again for
+    /// what is owed to it; past the wait, or for a new neighbour (no wait),
+    /// it is.
+    #[tokio::test(start_paused = true)]
+    async fn news_answered_a_moment_ago_is_not_sought_again() {
+        let (alice, mut bob) = pair();
+        let addr = bob.seek_for_news(&ALICE, IN_FLIGHT).expect("asked");
+        let answer = alice.answer_key(&addr).expect("listened").public_bytes();
+        bob.found(&addr, &answer).expect("answered");
+        assert_eq!(bob.seek_for_news(&ALICE, IN_FLIGHT), None, "just answered");
+        assert_eq!(bob.seek_for_news(&ALICE, Duration::ZERO), Some(addr));
+        bob.found(&addr, &answer).expect("answered");
+        tokio::time::advance(IN_FLIGHT).await;
+        assert_eq!(bob.seek_for_news(&ALICE, IN_FLIGHT), Some(addr), "later");
     }
 
     /// TASK-602: a Link asked while the packet's request is in flight takes

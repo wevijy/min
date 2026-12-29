@@ -446,6 +446,52 @@ async fn a_sent_row_waits_for_its_step() {
     assert!(ladder.sent);
 }
 
+/// TASK-920: the avatar of a contact is held while the store is locked. A row
+/// that went before and is held now steps its ladder; it stayed due, and the
+/// contact was sought on every tick of a night.
+#[tokio::test]
+async fn a_held_row_that_went_steps_its_ladder() {
+    let mut scene = Scene::new();
+    scene.give_path();
+    let secret = min_crypto::rendezvous::RendezvousSecret::from([0xA7; 32]);
+    scene
+        .state
+        .store
+        .rendezvous_set(&scene.peer_dest, &secret, 1)
+        .unwrap();
+    scene.state.rendezvous.load(&scene.state.store);
+    assert!(
+        scene.owe(Service::Avatar(vec![1, 2, 3])).await,
+        "execution: a path"
+    );
+    let row = |scene: &Scene| {
+        scene
+            .state
+            .store
+            .owed_service_ladders(&scene.peer_dest)
+            .unwrap()[0]
+    };
+    let (id, went) = row(&scene);
+    assert!(went.sent, "control: an unlocked store lets it go");
+    let frames = scene.sent.lock().unwrap().len();
+    let due = OwedLadder {
+        next_at_ms: 0,
+        ..went
+    };
+    scene.state.store.owed_service_set_ladder(id, due).unwrap();
+    scene.state.store.lock();
+    scene.tick().await;
+    assert_eq!(scene.sent.lock().unwrap().len(), frames, "held");
+    let now_ms = Clock::real().unix_ms_i64();
+    let (_, held) = row(&scene);
+    assert_eq!(held.tries, went.tries + 1, "the hold is a step");
+    assert!(held.next_at_ms > now_ms, "not due again at once");
+    assert!(
+        peers_to_seek(&scene.state.store, now_ms).is_empty(),
+        "nobody is sought for a held row"
+    );
+}
+
 /// Pass 2 (г): a row at the ladder's top goes on news only, and no path is
 /// asked for it.
 #[tokio::test]

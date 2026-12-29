@@ -515,15 +515,7 @@ pub(super) async fn attempt<T: Transport>(
         PqReadiness::NeedsBundle(core) => {
             pull_bundle(transport, events_tx, state, peer, core).await;
             for (id, l) in ladders.iter().filter(|(_, l)| due(l)) {
-                let tries = l.tries.saturating_add(1);
-                let ladder = OwedLadder {
-                    tries,
-                    sent: l.sent,
-                    next_at_ms: now_ms + delay_after(tries).as_millis() as i64,
-                };
-                if let Err(e) = state.store.owed_service_set_ladder(*id, ladder) {
-                    warn!(error = %e, "TASK-836: owed service ladder not kept");
-                }
+                step(&state.store, *id, *l, now_ms);
             }
             info!(
                 peer = %hex::encode(peer),
@@ -554,12 +546,15 @@ pub(super) async fn attempt<T: Transport>(
             let _ = state.store.owed_service_delete(row.id);
             continue;
         };
-        if let Service::Reaction { target_ts, .. } = &service {
-            if reaction_waits(&state.store, peer, *target_ts, stamp, now_ms) {
-                continue;
+        let waits = matches!(&service, Service::Reaction { target_ts, .. }
+            if reaction_waits(&state.store, peer, *target_ts, stamp, now_ms));
+        if waits || withheld(state, &peer, &service) {
+            // TASK-920: the avatar of a contact under the lock, for one. A row
+            // that never went steps on the asks for a path ([`note_sought`]);
+            // one that went would stay due, and the peer be sought every tick.
+            if row.ladder.sent {
+                step(&state.store, row.id, row.ladder, now_ms);
             }
-        }
-        if withheld(state, &peer, &service) {
             continue;
         }
         ready.push(Ready {
@@ -871,6 +866,19 @@ pub(super) fn peers_to_seek(store: &min_store::Store, now_ms: i64) -> Vec<Addres
             })
         })
         .collect()
+}
+
+/// Row `id` takes the next step of its ladder without going.
+fn step(store: &min_store::Store, id: i64, ladder: OwedLadder, now_ms: i64) {
+    let tries = ladder.tries.saturating_add(1);
+    let next = OwedLadder {
+        tries,
+        sent: ladder.sent,
+        next_at_ms: now_ms + delay_after(tries).as_millis() as i64,
+    };
+    if let Err(e) = store.owed_service_set_ladder(id, next) {
+        warn!(error = %e, "TASK-836: owed service ladder not kept");
+    }
 }
 
 /// A path was asked for `peer`: its rows that never went step their ladder.

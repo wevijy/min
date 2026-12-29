@@ -27,6 +27,7 @@ a user or a packager would care about.
 
 ### Fixed
 
+- While Min is locked, a profile photo waiting for a contact no longer makes the phone ask the network for that contact every few seconds all night; it drained the battery.
 - After an account is restored from an old backup a second time, or from an old one and then a newer one, contacts find it again; messages stopped both ways until cards were exchanged anew.
 - A voice message you start recording right after opening Min is no longer lost to the start-up cleanup.
 - A message to a contact whose Min has just been restarted or updated arrives in seconds even if the contact writes nothing; it could wait for up to eleven minutes with both phones side by side.
