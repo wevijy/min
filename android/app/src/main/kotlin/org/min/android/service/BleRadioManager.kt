@@ -151,6 +151,9 @@ class BleRadioManager(
     /** TASK-887: connections left by the process before this one, until they speak. */
     private val inheritedLinks = InheritedLinks(INHERITED_WINDOW_MS)
 
+    /** TASK-887: connections let go of and not over yet; the neighbour is dialled after. */
+    private val lingeringLinks = LingeringLinks(LINGERING_LINK_CAP_MS)
+
     /** TASK-461 review: RX writes dropped before auth, by address — logged once, counted. */
     private val serverPreAuthDrops = ConcurrentHashMap<String, Int>()
 
@@ -324,6 +327,7 @@ class BleRadioManager(
         centralPreClaimDropLogged.clear()
         heldLinks.clear()
         inheritedLinks.clear()
+        lingeringLinks.clear()
         Timber.i("BLE radio stopped peers_down=%d", down.size)
     }
 
@@ -685,6 +689,7 @@ class BleRadioManager(
                 newState, status, pseud(device.address),
             )
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                lingeringLinks.connected(device.address)
                 // TASK-472: a second connection from a held central keeps the held queue.
                 if (heldLinks.holds(device.address)) {
                     secondConnectionSeen(device, "connect")
@@ -699,7 +704,10 @@ class BleRadioManager(
                 askOldLinkTo(device)
             }
             // TASK-472 review: every disconnect ends the held link, a second connection or not.
-            if (newState == BluetoothProfile.STATE_DISCONNECTED) serverLinkGone(device)
+            if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                serverLinkGone(device)
+                lingeringLinks.ended(device.address)
+            }
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
@@ -1212,6 +1220,7 @@ class BleRadioManager(
     @SuppressLint("MissingPermission")
     private fun dropServerLink(device: BluetoothDevice) {
         runCatching { gattServer?.cancelConnection(device) }
+        lingeringLinks.gaveUp(device.address, SystemClock.elapsedRealtime())
         serverLinkGone(device)
     }
 
@@ -1345,7 +1354,7 @@ class BleRadioManager(
             }
             val now = SystemClock.elapsedRealtime()
             if (!missingService.mayDial(addr, now) || !failedHandshakes.mayDial(addr, now)) return
-            if (!unreachedDials.mayDial(addr, now)) return
+            if (!unreachedDials.mayDial(addr, now) || !lingeringLinks.mayDial(addr, now)) return
             if (dialing.putIfAbsent(addr, true) != null) return
             Timber.i("BLE central: dial addr=%s links=%d", pseud(addr), dialing.size + centralGatts.size)
             // TASK-277: a dial the stack refused leaves no callback to clear
@@ -1460,6 +1469,7 @@ class BleRadioManager(
     /** [gatt] is disconnected: its traces are cleared, the core is told, the client is closed. */
     private fun centralGone(gatt: BluetoothGatt) {
         val reached = centralConnects.isUp(gatt.device.address)
+        if (reached) lingeringLinks.gaveUp(gatt.device.address, SystemClock.elapsedRealtime())
         centralConnects.gone(gatt.device.address)
         refreshedLinks.remove(gatt.device.address)
         identityReads.ended(gatt.device.address)
@@ -2088,6 +2098,9 @@ class BleRadioManager(
 
         /** TASK-887: how long such a connection may say nothing ([InheritedLinks]). */
         const val INHERITED_SILENT_MS = 2_000L
+
+        /** TASK-887: the longest wait for a connection given up to end; it took up to 4.2 s. */
+        const val LINGERING_LINK_CAP_MS = 4_500L
 
         /**
          * TASK-472: how long a held central link may carry no data and still count as
