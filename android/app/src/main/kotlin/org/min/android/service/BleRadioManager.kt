@@ -191,6 +191,14 @@ class BleRadioManager(
     /** TASK-867: peers whose last dials ended short of a finished handshake. */
     private val failedHandshakes = MissingServiceBackoff(FAILED_HANDSHAKE_BASE_MS, FAILED_HANDSHAKE_CAP_MS)
 
+    /**
+     * TASK-887: peers whose last dials the radio failed before any connection. On a
+     * Pixel 6a about every fifth dial ends so within a second (status 147, 50 of 225),
+     * at any distance from the last link; nothing is wrong with the peer, so the next
+     * try comes at once and only a row of them slows down.
+     */
+    private val unreachedDials = MissingServiceBackoff(UNREACHED_DIAL_BASE_MS, FAILED_HANDSHAKE_CAP_MS)
+
     /** TASK-867: the core being told that a peer left, for the next `blePeerConnected` of its label. */
     private val serverDownReports = ConcurrentHashMap<String, Job>()
 
@@ -299,6 +307,7 @@ class BleRadioManager(
         discoveryAskedAt.clear()
         missingService.clear()
         failedHandshakes.clear()
+        unreachedDials.clear()
         serverDownReports.clear()
         scanSeenPeer.set(false)
         pendingChallengeNonce.clear()
@@ -1336,6 +1345,7 @@ class BleRadioManager(
             }
             val now = SystemClock.elapsedRealtime()
             if (!missingService.mayDial(addr, now) || !failedHandshakes.mayDial(addr, now)) return
+            if (!unreachedDials.mayDial(addr, now)) return
             if (dialing.putIfAbsent(addr, true) != null) return
             Timber.i("BLE central: dial addr=%s links=%d", pseud(addr), dialing.size + centralGatts.size)
             // TASK-277: a dial the stack refused leaves no callback to clear
@@ -1449,6 +1459,7 @@ class BleRadioManager(
 
     /** [gatt] is disconnected: its traces are cleared, the core is told, the client is closed. */
     private fun centralGone(gatt: BluetoothGatt) {
+        val reached = centralConnects.isUp(gatt.device.address)
         centralConnects.gone(gatt.device.address)
         refreshedLinks.remove(gatt.device.address)
         identityReads.ended(gatt.device.address)
@@ -1468,7 +1479,10 @@ class BleRadioManager(
         )
         centralLabelByAddr.remove(gatt.device.address)
         // TASK-867: no peer means the dial ended short of a finished handshake.
-        if (peerHex == null) failedHandshakes.missed(gatt.device.address, SystemClock.elapsedRealtime())
+        if (peerHex == null) {
+            val pauses = if (reached) failedHandshakes else unreachedDials
+            pauses.missed(gatt.device.address, SystemClock.elapsedRealtime())
+        }
         if (peerHex != null) {
             centralTx.remove(peerHex)
             centralMtu.remove(peerHex)
@@ -1924,6 +1938,7 @@ class BleRadioManager(
         }
         centralHandshakes.ended(gatt.device.address)
         failedHandshakes.found(gatt.device.address)
+        unreachedDials.found(gatt.device.address)
         centralTx[peerHex] = tx
         centralLastInbound[peerHex] = SystemClock.elapsedRealtime()
         val mtu = pendingMtu[gatt.device.address] ?: DEFAULT_MTU
@@ -2131,6 +2146,9 @@ class BleRadioManager(
          */
         const val FAILED_HANDSHAKE_BASE_MS = 2_000L
         const val FAILED_HANDSHAKE_CAP_MS = 60_000L
+
+        /** TASK-887: the first pause after a dial that never connected; doubles as the others do. */
+        const val UNREACHED_DIAL_BASE_MS = 250L
 
         /**
          * TASK-832: the wait between the GATT cache refresh and the next

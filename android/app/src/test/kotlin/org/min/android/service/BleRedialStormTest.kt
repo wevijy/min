@@ -66,4 +66,20 @@ class BleRedialStormTest {
         val late = sm.centralOnResponse(addr, good) as BleChallengeStateMachine.AuthResult.Reject
         assertFalse("and nothing revives a failed handshake", unaskedAnswer(late))
     }
+
+    /** TASK-887: a dial the radio failed is made again at once, a failed handshake still waits its 2 s. */
+    @Test
+    fun a_dial_that_never_connected_is_made_again_at_once() {
+        val b = MissingServiceBackoff(BleRadioManager.UNREACHED_DIAL_BASE_MS, BleRadioManager.FAILED_HANDSHAKE_CAP_MS)
+        b.missed("peer", 0)
+        assertTrue(b.mayDial("peer", 250))
+        repeat(20) { b.missed("peer", 0) }
+        assertFalse("a row of them slows down", b.mayDial("peer", 59_999))
+
+        val radio = java.io.File("src/main/kotlin/org/min/android/service/BleRadioManager.kt").readText()
+        val gone = radio.substring(radio.indexOf("private fun centralGone("))
+        val asked = gone.indexOf("val reached = centralConnects.isUp(")
+        assertTrue("asked before it is forgotten", asked in 0 until gone.indexOf("centralConnects.gone("))
+        assertTrue(gone.contains("if (reached) failedHandshakes else unreachedDials"))
+    }
 }
