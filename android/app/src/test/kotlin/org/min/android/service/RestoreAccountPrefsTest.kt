@@ -182,6 +182,23 @@ class RestoreAccountPrefsTest {
         )
     }
 
+    /** TASK-931: a later switch of Wi-Fi sends the model's nodes too, so it must hold the restored ones. */
+    @Test
+    fun the_open_model_takes_the_restored_nodes() {
+        val vm = oldAccountOnThePhone()
+        assertEquals("scene", emptyList<String>(), vm.state.value.activeNodes)
+        val epoch = vm.state.value.filesEpoch
+        app.nodeAddresses = listOf("node.example:4242")
+        app.activeNodes = listOf("node.example:4242")
+        app.tcpOn = true
+
+        restore("Other", other, contactsRestored = false)
+        settle { vm.state.value.filesEpoch > epoch }
+
+        assertEquals(listOf("node.example:4242"), vm.state.value.activeNodes)
+        assertTrue(vm.state.value.tcpOn)
+    }
+
     @Test
     fun a_restore_of_the_same_account_keeps_its_settings() {
         val vm = oldAccountOnThePhone()

@@ -134,6 +134,31 @@ class AccountSettingsTest {
         assertEquals("the restored settings are the backup's, in ${scenes.size} scenes", emptyList<String>(), wrong)
     }
 
+    /**
+     * TASK-931: the nodes came back switched off, so a person on a new phone
+     * was out of reach from afar until they found the switch.
+     */
+    @Test
+    fun a_node_in_use_is_in_use_after_the_restore() {
+        myAccountsSettings()
+        sealed().putString(MinApp.KEY_ACTIVE_NODES, "node.example:4242")
+        prefs.edit().putBoolean(MinApp.KEY_TCP_ON, true).commit()
+        val used = AccountSettings.snapshot(prefs, sealed(), "Me")
+        sealed().remove(MinApp.KEY_ACTIVE_NODES)
+        prefs.edit().putBoolean(MinApp.KEY_TCP_ON, false).commit()
+        val saved = AccountSettings.snapshot(prefs, sealed(), "Me")
+
+        anotherPhone(fresh = true)
+        restore(used, former = null)
+        assertEquals("node.example:4242", sealed().getString(MinApp.KEY_ACTIVE_NODES))
+        assertTrue("the node is on", prefs.getBoolean(MinApp.KEY_TCP_ON, false))
+
+        // Over an account whose node is on: a backup with none in use leaves none on.
+        restore(saved, former = other)
+        assertEquals(null, sealed().getString(MinApp.KEY_ACTIVE_NODES))
+        assertEquals("the node is off", false, prefs.getBoolean(MinApp.KEY_TCP_ON, true))
+    }
+
     @Test
     fun an_old_backup_without_settings_still_restores() {
         myAccountsSettings()

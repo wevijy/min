@@ -14,8 +14,8 @@ const val SETTINGS_SNAPSHOT_KEY = "android.settings"
  * one:
  * - the privacy switches: read receipts, "typing", the asks not to
  *   screenshot and not to forward;
- * - the nodes: the saved node addresses and the chosen delivery node ("we
- *   keep them like contacts");
+ * - the nodes: the saved node addresses, which of them are in use
+ *   (TASK-931) and the chosen delivery node ("we keep them like contacts");
  * - pins, muted chats, hidden channels, groups, the own profile.
  *
  * A backup made before carries no snapshot, and the restore then does what
@@ -45,7 +45,7 @@ object AccountSettings {
     private val RETIRED_SWITCH_KEYS = listOf(MinApp.KEY_STRIP_PHOTO_METADATA)
 
     /** The nodes (`MinApp`), sealed strings. */
-    private val NODE_KEYS = setOf(MinApp.KEY_NODE_ADDRS, MinApp.KEY_PROP_NODE)
+    private val NODE_KEYS = setOf(MinApp.KEY_NODE_ADDRS, MinApp.KEY_ACTIVE_NODES, MinApp.KEY_PROP_NODE)
 
     /** The account's own named whole: pins, mutes, hidden channels, the group index and its queue. */
     private val ACCOUNT_KEYS = setOf(
@@ -128,6 +128,8 @@ object AccountSettings {
         val edit = prefs.edit()
         for (k in SWITCH_KEYS) edit.remove(k)
         for ((k, v) in oursSwitches) edit.putBoolean(k, v)
+        // TASK-931: on exactly when a node is in use, as [MinApp.tcpOn] is kept.
+        edit.putBoolean(MinApp.KEY_TCP_ON, ours.any { (k, v) -> k == MinApp.KEY_ACTIVE_NODES && v.isNotBlank() })
         edit.apply()
         return ours.size + oursSwitches.size
     }
