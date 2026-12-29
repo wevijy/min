@@ -63,7 +63,6 @@ import org.min.android.store.ProfilePhotoStore
 import org.min.android.store.ProfileStore
 import org.min.android.ui.applock.ExternalResultHold
 import org.min.android.ui.backup.BackupSaveWatch
-import org.min.android.uri.CardFile
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
@@ -102,11 +101,6 @@ class MinApp : Application() {
             // TASK-464: how the previous processes ended (a background kill
             // leaves no line of its own).
             runCatching { DiagExits.note(this@MinApp, prefs) }
-        }
-        // TASK-928: a contact card handed to another app some time ago.
-        sec9Scope.launch(Dispatchers.IO) {
-            runCatching { CardFile.sweep(cacheDir, System.currentTimeMillis()) }
-                .onFailure { Timber.w(it, "card file sweep failed") }
         }
         // TASK-713: stripped photo copies left by a process that died mid-seal.
         sec9Scope.launch(Dispatchers.IO) {

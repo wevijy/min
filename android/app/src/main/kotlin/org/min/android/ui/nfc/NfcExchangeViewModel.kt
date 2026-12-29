@@ -10,7 +10,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +32,7 @@ import org.min.android.qr.IntroQr
 import org.min.android.qr.IntroQrAssembler
 import org.min.android.qr.IntroQrScanLog
 import org.min.android.security.sealedContactPrefs
+import org.min.android.service.ExportItem
 import org.min.android.service.needsNewerApp
 import org.min.android.store.ContactStore
 import org.min.android.ui.components.QR_FRAME_INTERVAL_MS
@@ -131,8 +131,8 @@ sealed interface NfcNotice {
      */
     class LinkReady(val link: String, val public: Boolean = false) : NfcNotice
 
-    /** TASK-928: our card is written to [file]; what remains is to hand it to an app the person picks. */
-    class FileReady(val file: File) : NfcNotice
+    /** TASK-928: our card as a [file]; what remains is to hand it to an app the person picks. */
+    class FileReady(val file: ExportItem) : NfcNotice
 }
 
 data class NfcExchangeUi(
@@ -403,7 +403,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** TASK-928: the same one-time card as [exportLink], as a file to send. */
     fun exportFile() {
-        viewModelScope.launch { ownCard()?.let { writeFile(it) } }
+        viewModelScope.launch { ownCard()?.let { fileReady(it) } }
     }
 
     /** TASK-928: the public link that is out already, as a file. */
@@ -413,7 +413,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 runCatching { app.nodeRepository.publicCardExport(identity, identity) }
-            }.onSuccess { writeFile(it) }.onFailure { e ->
+            }.onSuccess { fileReady(it) }.onFailure { e ->
                 Timber.w(e, "public card could not be assembled")
                 _state.update {
                     it.copy(notice = NfcNotice.ExportFailed(e.message ?: "export", newer = needsNewerApp(e)))
@@ -422,17 +422,9 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun writeFile(card: ByteArray) {
-        val app = getApplication<MinApp>()
-        val owner = app.activeIdentity.orEmpty()
-        val written = withContext(Dispatchers.IO) {
-            runCatching { CardFile.write(app.cacheDir, owner, IntroUri.build(card)) }
-        }
-        val notice = written.fold({ NfcNotice.FileReady(it) }, { e ->
-            Timber.w(e, "card file not written")
-            NfcNotice.ExportFailed(e.message ?: "file")
-        })
-        _state.update { it.copy(notice = notice) }
+    private fun fileReady(card: ByteArray) {
+        val owner = getApplication<MinApp>().activeIdentity.orEmpty()
+        _state.update { it.copy(notice = NfcNotice.FileReady(CardFile.item(owner, IntroUri.build(card)))) }
     }
 
     /**
@@ -470,6 +462,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) {
                 runCatching { app.nodeRepository.publicCardRevoke(identity) }
             }.onSuccess {
+                CardFile.letGo()
                 _state.update { it.copy(publicLink = false, notice = null) }
             }.onFailure { e ->
                 Timber.w(e, "public card not revoked")

@@ -4,12 +4,16 @@ package org.min.android.uri
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.core.content.FileProvider
-import java.io.File
 import java.io.InputStream
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.media.FileProxyProvider
+import org.min.android.service.ExportItem
 import timber.log.Timber
 
 /**
@@ -18,12 +22,12 @@ import timber.log.Timber
  * (Telegram's limit is 4096) and none of the pieces opens. The file carries
  * the same link as text, so [IntroUri] stays the only owner of the format.
  *
- * The file holds the secret of the first contact, like the link. It lives in
- * the app's cache, one at a time, and goes at a later start ([sweep]).
+ * The file holds the secret of the first contact, like the link, so it is
+ * never written: the other app reads it from memory through
+ * [FileProxyProvider], under an address no earlier share had. One address
+ * serves at a time, for [SERVE_MS] at most ([letGo]).
  */
 internal object CardFile {
-    /** Under the cache directory; `res/xml/file_paths.xml` opens exactly this folder. */
-    const val DIR = "cards"
     const val EXTENSION = "mincard"
 
     /** What a messenger keeps for a file it does not know; the manifest filter names the same. */
@@ -32,7 +36,11 @@ internal object CardFile {
     /** A card is ~9.5k characters; a longer file is somebody else's. */
     private const val MAX_BYTES = 64 * 1024
     private const val MAX_NAME = 40
-    private const val KEEP_MS = 60L * 60 * 1000
+
+    /** How long the app it was given to may read it; as long as a shared picture. */
+    private const val SERVE_MS = 5L * 60 * 1000
+
+    private val served = AtomicReference<Uri?>(null)
 
     /** The file's name: [owner]'s name without what a file system or a manifest pattern trips over. */
     fun fileName(owner: String): String {
@@ -41,12 +49,12 @@ internal object CardFile {
         return "${safe.ifEmpty { "min" }}.$EXTENSION"
     }
 
-    /** Writes [link] under [cacheDir], in place of the card written before. */
-    fun write(cacheDir: File, owner: String, link: String): File {
-        val dir = File(cacheDir, DIR)
-        dir.listFiles().orEmpty().forEach { it.delete() }
-        dir.mkdirs()
-        return File(dir, fileName(owner)).apply { writeText(link) }
+    /** [link] as a file named after [owner]. */
+    fun item(owner: String, link: String): ExportItem {
+        val bytes = link.toByteArray(Charsets.UTF_8)
+        return ExportItem(fileName(owner), MIME, bytes.size.toLong()) { offset, len ->
+            bytes.copyOfRange(offset.toInt(), offset.toInt() + len)
+        }
     }
 
     /** The card link a file holds, or `null`: too long, or not a card. */
@@ -63,13 +71,27 @@ internal object CardFile {
         return text.takeIf { IntroUri.parse(it) != null }
     }
 
-    /** Deletes a card shared over an hour before [nowMs]: whoever it was given to has read it. */
-    fun sweep(cacheDir: File, nowMs: Long): Int = File(cacheDir, DIR).listFiles().orEmpty()
-        .count { it.lastModified() < nowMs - KEEP_MS && it.delete() }
+    /** A fresh address that serves [card]; the one given out before serves nothing from here on. */
+    fun serve(context: Context, card: ExportItem): Uri {
+        val uri = FileProxyProvider.uriFor(context, card)
+        served.getAndSet(uri)?.let(FileProxyProvider::forget)
+        return uri
+    }
 
-    /** Hands [file] to an app the person picks, with a line that says what to do with it. */
-    fun share(context: Context, file: File) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    /** The card given out last is not served any more: its time is over, or it was revoked. */
+    fun letGo(uri: Uri? = served.get()) {
+        if (uri == null) return
+        served.compareAndSet(uri, null)
+        FileProxyProvider.forget(uri)
+    }
+
+    /** Hands [card] to an app the person picks, with a line that says what to do with it. */
+    fun share(context: Context, card: ExportItem) {
+        val uri = serve(context, card)
+        MinApp.from(context).exportScope.launch {
+            delay(SERVE_MS)
+            letGo(uri)
+        }
         val send = Intent(Intent.ACTION_SEND).apply {
             type = MIME
             putExtra(Intent.EXTRA_STREAM, uri)

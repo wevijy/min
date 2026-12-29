@@ -1,31 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.uri
 
-import java.io.File
-import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.min.android.media.FileProxyProvider
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 
 /** TASK-928: the card as a file carries the link whole, and nothing else passes for a card. */
+@RunWith(RobolectricTestRunner::class)
 class CardFileTest {
-    private val cache: File = Files.createTempDirectory("card").toFile()
     private val link = IntroUri.build(ByteArray(7_100) { it.toByte() })
 
     @After
-    fun clean() {
-        cache.deleteRecursively()
-    }
+    fun clean() = FileProxyProvider.forgetAll()
 
     @Test
     fun a_card_file_gives_the_same_link_back() {
-        val file = CardFile.write(cache, "Анна Петрова", link)
+        val file = CardFile.item("Анна Петрова", link)
         assertEquals("Анна_Петрова.mincard", file.name)
         assertTrue("longer than one Telegram message", link.length > 4096)
-        assertEquals(link, file.inputStream().use(CardFile::read))
+        val bytes = runBlocking { file.read(0, file.size.toInt()) }
+        assertEquals(link, CardFile.read(bytes.inputStream()))
     }
 
     @Test
@@ -46,13 +49,18 @@ class CardFileTest {
     }
 
     @Test
-    fun one_card_is_kept_and_only_for_an_hour() {
-        CardFile.write(cache, "Old", link)
-        val file = CardFile.write(cache, "New", link)
-        assertEquals(listOf("New.mincard"), File(cache, CardFile.DIR).list()!!.toList())
-        assertEquals(0, CardFile.sweep(cache, file.lastModified() + 30 * 60_000))
-        assertTrue(file.exists())
-        assertEquals(1, CardFile.sweep(cache, file.lastModified() + 61 * 60_000))
-        assertFalse(file.exists())
+    fun each_share_has_its_own_address_and_ends_the_one_before() {
+        val app = RuntimeEnvironment.getApplication()
+        val first = CardFile.serve(app, CardFile.item("Anna", link))
+        assertNotNull("control: it is served", FileProxyProvider.reader(first))
+        val second = CardFile.serve(app, CardFile.item("Anna", link))
+        assertNotEquals(first, second)
+        assertEquals("the app still sees the file's name", "Anna.mincard", second.lastPathSegment)
+        assertNull("the earlier address does not reach the later card", FileProxyProvider.reader(first))
+        assertNotNull(FileProxyProvider.reader(second))
+        CardFile.letGo(first)
+        assertNotNull("an old share's end leaves the new one alone", FileProxyProvider.reader(second))
+        CardFile.letGo()
+        assertNull(FileProxyProvider.reader(second))
     }
 }
