@@ -7,7 +7,8 @@
 //! schedule: while the node is reachable and nothing is owed, the mailbox is
 //! pulled again [`ONLINE_PULL_EVERY`] after the last sync started, so mail
 //! that reached the node after it is not held until the next path or
-//! neighbour. A sync that did not
+//! neighbour. TASK-923 (decided 2026-12-29): a session with a contact is a cue to
+//! pull sooner. A sync that did not
 //! reach its end is not a schedule: the mail it was for is still on the node,
 //! and no later event starts another one (the next announce does not "open"
 //! a path that is already there). So a sync is owed from its start until the
@@ -81,6 +82,15 @@ pub const SYNC_ATTEMPTS_PER_WINDOW_AT_MOST: u64 = ATTEMPT_CAP_WINDOW.as_secs()
 /// user sees for mail the node holds.
 pub const ONLINE_PULL_EVERY: Duration = Duration::from_secs(5 * 60);
 
+/// TASK-923 (decided 2026-12-29): the least pause between two pulls owed to a
+/// session that came up. A session is a cue that a letter may have gone onto
+/// the node a moment before it, while we did not answer. Sessions over BLE
+/// come up many times an hour; a cue inside the pause is dropped, not put
+/// off, because the pull of the period ([`ONLINE_PULL_EVERY`]) is due by the
+/// same time. So sessions add at most twelve pulls an hour to the twelve of
+/// the period, and none while a sync keeps failing.
+pub const SESSION_PULL_MIN_GAP: Duration = ONLINE_PULL_EVERY;
+
 /// TASK-824: what names a storage node's announce for a refusal that holds
 /// until it changes: the node's keys and what its card says, without the
 /// card's clock. The caller computes it; here it is only compared.
@@ -118,6 +128,12 @@ pub struct SyncDebt {
     hastened_at: Option<Instant>,
     /// TASK-824: the last refusal said when to come back.
     hold: Option<Hold>,
+    /// TASK-923: when the last pull owed to a session was due, for
+    /// [`SESSION_PULL_MIN_GAP`].
+    session_pull_at: Option<Instant>,
+    /// TASK-923: a session came up while a sync was running, which may have
+    /// passed the letter by; if that sync finishes, one more pull is owed.
+    session_cue: Option<Instant>,
 }
 
 impl Default for SyncDebt {
@@ -132,6 +148,8 @@ impl Default for SyncDebt {
             neighbour_cue: None,
             hastened_at: None,
             hold: None,
+            session_pull_at: None,
+            session_cue: None,
         }
     }
 }
@@ -143,16 +161,48 @@ impl SyncDebt {
         self.next_at = None;
         self.last_started = Some(now);
         self.neighbour_cue = None;
+        self.session_cue = None;
     }
 
-    /// The node said there is nothing more: nothing is owed.
+    /// The node said there is nothing more: nothing is owed, but for a
+    /// session that came up meanwhile ([`Self::session_came_up`]).
     pub fn finished(&mut self) {
+        let cue = self.session_cue;
         *self = Self {
             neighbour_pull_at: self.neighbour_pull_at,
             last_started: self.last_started,
             hastened_at: self.hastened_at,
+            session_pull_at: self.session_pull_at,
+            owed: cue.is_some(),
+            next_at: cue,
             ..Self::default()
         };
+    }
+
+    /// TASK-923: a session with a contact came up. What the contact wrote
+    /// while we did not answer may lie on the node since a moment ago, and
+    /// its row is the node's: nobody sends it here directly. The mailbox is
+    /// owed a pull [`NEIGHBOUR_PULL_DELAY`] from `now`, once per
+    /// [`SESSION_PULL_MIN_GAP`].
+    ///
+    /// A sync already owed takes the letter with it, and its pause stays as
+    /// it is: a session says nothing of the node, so a refusing or
+    /// unreachable one costs no attempt more (TASK-818).
+    pub fn session_came_up(&mut self, now: Instant) {
+        let paced = self
+            .session_pull_at
+            .is_some_and(|last| now < last + SESSION_PULL_MIN_GAP);
+        if paced || (self.owed && self.next_at.is_some()) {
+            return;
+        }
+        let at = now + NEIGHBOUR_PULL_DELAY;
+        self.session_pull_at = Some(at);
+        if self.owed {
+            self.session_cue = Some(at);
+        } else {
+            self.owed = true;
+            self.next_at = Some(at);
+        }
     }
 
     /// TASK-594: a neighbour connected while the path to the node is live,
@@ -391,6 +441,103 @@ mod tests {
         let due = start + NEIGHBOUR_PULL_DELAY + NEIGHBOUR_PULL_MIN_GAP;
         assert!(!debt.poll(due - Duration::from_secs(1), true));
         assert!(debt.poll(due, true));
+    }
+
+    /// TASK-923: a session owes one pull soon, and the next only after the
+    /// pause.
+    #[test]
+    fn a_session_owes_one_paced_pull() {
+        let start = Instant::now();
+        let mut debt = SyncDebt::default();
+        debt.session_came_up(start);
+        debt.session_came_up(start + Duration::from_secs(1));
+        assert!(!debt.poll(start + Duration::from_secs(1), true));
+        let first = start + NEIGHBOUR_PULL_DELAY;
+        assert!(debt.poll(first, true));
+        debt.started(first);
+        debt.finished();
+        // Inside the pause: dropped, the pull of the period covers it.
+        debt.session_came_up(first + Duration::from_secs(60));
+        assert!(!debt.poll(first + SESSION_PULL_MIN_GAP - Duration::from_secs(1), true));
+        assert!(debt.poll(first + ONLINE_PULL_EVERY, true));
+        debt.started(first + ONLINE_PULL_EVERY);
+        debt.finished();
+        // The pause is over: the session is a cue again.
+        let again = first + ONLINE_PULL_EVERY + Duration::from_secs(10);
+        debt.session_came_up(again);
+        assert!(debt.poll(again + NEIGHBOUR_PULL_DELAY, true));
+    }
+
+    /// TASK-923: the running sync may have listed the mailbox before the
+    /// letter came to it.
+    #[test]
+    fn a_session_during_a_running_sync_owes_a_pull_after_it() {
+        let start = Instant::now();
+        let mut debt = SyncDebt::default();
+        debt.started(start);
+        debt.session_came_up(start + Duration::from_secs(1));
+        assert!(!debt.poll(start + Duration::from_secs(4), false));
+        debt.finished();
+        let now = start + Duration::from_secs(5);
+        assert!(debt.poll(now, true));
+        debt.started(now);
+        debt.finished();
+        assert!(!debt.poll(now + Duration::from_secs(60), true));
+    }
+
+    /// Starts of a sync over `secs` seconds, with a session coming up every
+    /// `sessions` seconds and a neighbour every `flap` (0: never); each sync
+    /// takes a second and ends as `succeeds` says.
+    fn starts_with_sessions(secs: u64, sessions: u64, flap: u64, succeeds: bool) -> Vec<u64> {
+        let start = Instant::now();
+        let mut debt = SyncDebt::default();
+        debt.started(start);
+        let mut starts = vec![0];
+        let mut running_until = Some(start + Duration::from_secs(1));
+        let every = |s: u64, period: u64| period != 0 && s.is_multiple_of(period);
+        for s in 1..secs {
+            let now = start + Duration::from_secs(s);
+            if every(s, sessions) {
+                debt.session_came_up(now);
+            }
+            if every(s, flap) {
+                debt.neighbour_came(now);
+            }
+            if running_until.is_some_and(|end| now >= end) {
+                running_until = None;
+                if succeeds {
+                    debt.finished();
+                }
+            }
+            if debt.poll(now, running_until.is_none()) {
+                starts.push(s);
+                debt.started(now);
+                running_until = Some(now + Duration::from_secs(1));
+            }
+        }
+        starts
+    }
+
+    /// TASK-923, the worst case an hour: sessions add twelve pulls to the
+    /// twelve of the period, and none to a node that keeps failing us.
+    #[test]
+    fn sessions_buy_twelve_pulls_an_hour_and_none_from_a_failing_node() {
+        let hour = 3_600;
+        let quiet = starts_with_sessions(hour, 0, 0, true).len();
+        for every in [1, 7, 60, 299, 301] {
+            let busy = starts_with_sessions(hour, every, 0, true).len();
+            assert!(
+                (quiet + 1..=quiet + 12).contains(&busy),
+                "a session every {every} s: {busy} pulls an hour against {quiet}"
+            );
+            for flap in [0, 5, 20] {
+                assert_eq!(
+                    starts_with_sessions(4 * hour, every, flap, false),
+                    starts_with_sessions(4 * hour, 0, flap, false),
+                    "a session every {every} s, a neighbour every {flap} s, a failing node"
+                );
+            }
+        }
     }
 
     #[test]

@@ -1568,7 +1568,7 @@ pub(super) async fn on_sync_debt<T: Transport>(
     {
         return;
     }
-    info!("BOOT-SYNC: a mailbox sync is due — the last one did not finish, or the online pull (TASK-761)");
+    info!("BOOT-SYNC: a mailbox sync is due — the last one did not finish, a neighbour or a session came, or the online pull (TASK-761)");
     begin_propagation_sync(
         clock,
         my_lxmf_dest,

@@ -227,3 +227,21 @@ async fn a_letter_on_the_node_under_a_lost_key_reaches_its_reader() {
     }
     assert!(wrong.is_empty(), "arms off: {wrong:?}");
 }
+
+/// TASK-923: the writer's text goes onto the node over a Link the restarted
+/// reader does not answer, and the session is raised again a moment later. The
+/// row is the node's by then, so the reader has to look into its mailbox: on
+/// the session's return, not at the next pull of the period (TASK-761).
+#[tokio::test(start_paused = true)]
+async fn a_letter_on_the_node_comes_when_the_session_is_back() {
+    let got = run_arm(1, false, WRITER).await;
+    println!("{got:?}");
+    assert_eq!(got.in_inbox, 3, "each letter once: {got:?}");
+    assert_eq!(got.texts_at.len(), 3, "each letter once: {got:?}");
+    let sent = AGAIN_AT_MS + 60_000 - RESTART_AT_MS;
+    let waited = got.texts_at[2] - sent;
+    assert!(
+        waited <= 15_000,
+        "the last letter waited {waited} ms: {got:?}"
+    );
+}

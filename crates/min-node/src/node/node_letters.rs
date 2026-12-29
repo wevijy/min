@@ -8,6 +8,10 @@
 //! but over a secure session nothing asks for that prekey: a new text arrives
 //! and the older letter never does. So when a session with the peer comes up
 //! and letters to it lie on the node unread, its part B is pulled once.
+//!
+//! TASK-923, the other way round: what the peer wrote while we did not answer
+//! may have gone onto the node just before the session, so the session is a
+//! cue to look into our own mailbox ([`crate::sync_debt`] keeps the pace).
 
 use std::collections::HashSet;
 
@@ -43,7 +47,8 @@ impl NodeLetters {
     }
 }
 
-/// Pull part B of the peers that came back to letters of ours on the node.
+/// Pull part B of the peers that came back to letters of ours on the node, and
+/// owe our mailbox a look.
 pub(super) async fn drive<T: Transport>(
     transport: &T,
     events_tx: &Option<EventSink>,
@@ -51,7 +56,11 @@ pub(super) async fn drive<T: Transport>(
     now: tokio::time::Instant,
     state: &mut NodeLoopState,
 ) {
-    for peer in std::mem::take(&mut state.delivery.node_letters.returned) {
+    let returned = std::mem::take(&mut state.delivery.node_letters.returned);
+    if !returned.is_empty() {
+        state.propagation.sync_debt.session_came_up(now);
+    }
+    for peer in returned {
         if state.delivery.node_letters.checked.contains(&peer) {
             continue;
         }
